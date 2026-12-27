@@ -1,10 +1,107 @@
-import { readdirSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
+import { parseSync } from 'oxc-parser'
 
 const root = join(import.meta.dirname, '..')
 const ignored = new Set(['.git', '.jex', '.zig-cache', 'zig-out', 'dist', 'node_modules'])
 const sourceDirs = new Set(['src', 'tests', 'scripts'])
+const maxFileLines = 600
+const maxFnLines = 120
 const failures: string[] = []
+
+function lineNumber(text: string, offset: number): number {
+  let line = 1
+  for (let i = 0; i < offset && i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) line++
+  }
+  return line
+}
+
+function checkTsFunctions(file: string, content: string) {
+  const ast = parseSync(file, content)
+  function walk(node: unknown) {
+    if (!node || typeof node !== 'object') return
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item)
+      return
+    }
+    const rec = node as Record<string, unknown>
+    const type = rec.type
+    if (
+      (type === 'FunctionDeclaration' ||
+        type === 'FunctionExpression' ||
+        type === 'ArrowFunctionExpression') &&
+      typeof rec.start === 'number' &&
+      typeof rec.end === 'number'
+    ) {
+      const startLine = lineNumber(content, rec.start)
+      const endLine = lineNumber(content, rec.end)
+      const span = endLine - startLine + 1
+      if (span > maxFnLines) {
+        const id = rec.id as { name?: string } | null | undefined
+        const label = id?.name ?? '<anonymous>'
+        failures.push(`${file}:${startLine} function ${label} is ${span} lines (max ${maxFnLines})`)
+      }
+    }
+    for (const value of Object.values(rec)) walk(value)
+  }
+  walk(ast.program)
+}
+
+function checkZigFunctions(file: string, content: string) {
+  const lines = content.split('\n')
+  let i = 0
+  while (i < lines.length) {
+    const match = /^(\s*)(?:pub\s+)?fn\s+([A-Za-z0-9_]+)\s*\(/.exec(lines[i])
+    if (!match) {
+      i++
+      continue
+    }
+    const indent = match[1]
+    const name = match[2]
+    const start = i
+    let openLine = i
+    while (openLine < lines.length && !lines[openLine].includes('{')) {
+      if (lines[openLine].trimEnd().endsWith(';')) {
+        openLine = lines.length
+        break
+      }
+      openLine++
+    }
+    if (openLine >= lines.length) {
+      i++
+      continue
+    }
+    if (lines[openLine].trimEnd().endsWith('}')) {
+      i = openLine + 1
+      continue
+    }
+    const closing = `${indent}}`
+    let end = openLine + 1
+    while (end < lines.length && lines[end] !== closing) end++
+    if (end < lines.length) {
+      const span = end - start + 1
+      if (span > maxFnLines) {
+        failures.push(`${file}:${start + 1} fn ${name} is ${span} lines (max ${maxFnLines})`)
+      }
+      i = end + 1
+    } else {
+      i = openLine + 1
+    }
+  }
+}
+
+function checkSize(file: string, ext: string) {
+  const content = readFileSync(join(root, file), 'utf8').replace(/\r\n/g, '\n')
+  const lineCount = content.endsWith('\n')
+    ? content.split('\n').length - 1
+    : content.split('\n').length
+  if (lineCount > maxFileLines) {
+    failures.push(`${file} is ${lineCount} lines (max ${maxFileLines}); split by responsibility`)
+  }
+  if (ext === '.ts') checkTsFunctions(file, content)
+  else if (ext === '.zig') checkZigFunctions(file, content)
+}
 
 function visit(dir: string) {
   for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
@@ -40,9 +137,12 @@ function visit(dir: string) {
       failures.push(`${file} belongs in src, scripts or tests`)
     } else if (ext === '.zig' && area !== 'src') {
       failures.push(`${file} belongs in src or dist`)
+    } else if (!sample && (ext === '.ts' || ext === '.zig')) {
+      checkSize(file, ext)
     }
   }
 }
+
 visit('')
 if (failures.length) {
   console.error(failures.join('\n'))
