@@ -131,6 +131,22 @@ try {
     return exe
   }
   for (const flags of [[], ['--no-arc']]) checkCollections(collections, flags, [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    const binary = checkCollections('tests/fixtures/standard.ts', flags, [[], [''], ['  Jex  ']])
+    const lone = spawnSync(binary, ['😊'], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
+    assert.equal(lone.status, 2)
+    assert.match(lone.stderr, /isolated UTF-16 surrogate/)
+  }
+  const writer = checkCollections('tests/fixtures/array-write.ts', [], [[]])
+  const loop = spawnSync(writer, ['cycle'], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
+  assert.equal(loop.status, 2)
+  assert.match(loop.stderr, /cyclic reference/)
+  for (const method of ['push', 'pop']) {
+    assert.throws(
+      () => lower('mutation.ts', `const a=[]; a.${method}()`, { noArc: true }),
+      /array mutation requires ARC/,
+    )
+  }
   const mutation = join(tmp, 'mutation.ts')
   const source = `
     function update(v: any) { v.name = "new" + 1 }
@@ -168,6 +184,10 @@ try {
     'const a = [1,,3]',
     'const x = {__proto__: null}',
     'const x = {...{}}',
+    'Math.random()',
+    'const Math = {abs: 1}; Math.abs(-1)',
+    'const Array = {}; Array.isArray([])',
+    'const s="x"; s.nonexistent()',
   ]
   for (const code of invalid) {
     assert.throws(() => lower('invalid.ts', code), /invalid\.ts:\d+:\d+/)
@@ -175,7 +195,7 @@ try {
   console.log(
     'PASS',
     invalid.length,
-    'invalid sources, 1 no-ARC write and 3 invalid runtime writes rejected',
+    'invalid sources, 3 no-ARC writes and 6 invalid runtime operations rejected',
   )
 } finally {
   rmSync(tmp, { recursive: true, force: true })

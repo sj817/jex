@@ -23,6 +23,8 @@ Use Node 24 and Zig 0.16.0. Run `npm ci --ignore-scripts` and `npm run check` fr
 
 ## Current boundaries
 
+For a new built-in, check lexical shadowing in `src/frontend.ts` and implement the operation in `src/builtins.zig`. The generator embeds that file alongside the runtime. Method calls consume the receiver and arguments, so acquire or transfer any return value that must outlive them. Extend the Node comparison fixtures under `tests/fixtures/` and exercise both memory modes for read-only methods.
+
 Use `tests/modules.ts` for module regressions. `src/modules.ts` resolves local modules, rejects cycles and links imports to their original binding. `src/frontend.ts` lowers module initializers in dependency order and keeps functions reachable through direct calls. Module slots live through the entry function and are released at its exit. Preserve top-level side effects and test both memory modes when changing this path.
 
 Collections are dense arrays or plain objects. In ARC mode each slot owns its contents and a write must reject back edges. In no-ARC mode deep copies preserve identity and all member writes are rejected. A direct read from a local borrows the parent. Always acquire the child before dropping a temporary parent. Revisit this optimization if closures or assignment expressions can rebind the parent during key evaluation.

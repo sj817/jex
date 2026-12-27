@@ -86,6 +86,29 @@ fn emit(n: Json) WriteError!void {
         try put("str(\"");
         for (args[0].string) |b| try out.print("\\x{x:0>2}", .{b});
         try put("\")");
+    } else if (is(op, "special")) {
+        try put(if (is(args[0].string, "NaN")) "num(std.math.nan(f64))" else "num(std.math.inf(f64))");
+    } else if (is(op, "math") or is(op, "method") or is(op, "isArray")) {
+        const method = is(op, "method");
+        const test_array = is(op, "isArray");
+        if (test_array) {
+            try put("Builtins.isArray(");
+        } else {
+            try put(if (method) "Builtins.method(\"" else "Builtins.math(\"");
+            for (args[0].string) |b| try out.print("\\x{x:0>2}", .{b});
+            try put("\", ");
+            if (method) {
+                try emit(args[1]);
+                try put(", ");
+            }
+        }
+        try put("&.{");
+        const start: usize = if (test_array) 0 else if (method) 2 else 1;
+        for (args[start..], 0..) |arg, i| {
+            if (i != 0) try put(", ");
+            try emit(arg);
+        }
+        try put("})");
     } else if (is(op, "num")) {
         const f = switch (args[0]) {
             .float => |v| v,
@@ -205,6 +228,7 @@ pub fn main(init: std.process.Init) !void {
     var buffer = std.Io.Writer.Allocating.init(a);
     out = &buffer.writer;
     try put(@embedFile("runtime.zig"));
+    try put(@embedFile("builtins.zig"));
     try out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });
     const slots = ir.object.get("globals").?.integer;
     try out.print("var globals: [{d}]?V = @splat(null);\n", .{slots});

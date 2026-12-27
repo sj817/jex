@@ -14,6 +14,9 @@ const String = struct {
 
     fn concat(left: []const u8, right: []const u8) V {
         const bytes = std.mem.concat(allocator, u8, &.{ left, right }) catch @panic("out of memory");
+        return adopt(bytes);
+    }
+    fn adopt(bytes: []u8) V {
         var s = String{ .bytes = bytes };
         if (use_arc) {
             const count = allocator.create(usize) catch @panic("out of memory");
@@ -106,10 +109,11 @@ const Collection = struct {
     }
     fn getBorrowed(base: V, key: V) V {
         defer key.drop();
-        if (base != .collection) fail("expected an array or plain object");
-        const self = base.collection;
         var buf: [64]u8 = undefined;
         const name = property(key, &buf);
+        if (base == .str) return Builtins.stringProperty(base.str.bytes, name);
+        if (base != .collection) fail("expected a string, array or plain object");
+        const self = base.collection;
         if (self.array and std.mem.eql(u8, name, "length")) return num(@floatFromInt(self.items.len));
         // Acquire the result before a temporary parent releases its children.
         if (self.lookup(name)) |slot| return slot.read();
@@ -195,6 +199,9 @@ const V = union(enum) {
     }
     fn number(v: V) f64 {
         defer v.drop();
+        return v.numeric();
+    }
+    fn numeric(v: V) f64 {
         return switch (v) {
             .num => |x| x,
             .boolean => |b| if (b) 1 else 0,
@@ -207,6 +214,9 @@ const V = union(enum) {
     fn equal(a: V, b: V) bool {
         defer a.drop();
         defer b.drop();
+        return same(a, b);
+    }
+    fn same(a: V, b: V) bool {
         if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
         return switch (a) {
             .nil, .undef => true,

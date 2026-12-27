@@ -90,6 +90,7 @@ function main([cmd, file, ...options]: string[]) {
       .update(process.platform + process.arch)
       .update(readFileSync(src))
       .update(readFileSync(join(root, 'src/runtime.zig')))
+      .update(readFileSync(join(root, 'src/builtins.zig')))
       .digest('hex')
     const compiler = join(cache, `gen-${hash.slice(0, 16)}${suffix}`)
     const build = (input: string, output: string) =>

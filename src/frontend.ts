@@ -4,6 +4,54 @@ import { link, type Stmt, type Unit } from './modules.ts'
 type IR = [string, ...(number | boolean | string | IR)[]]
 type Slot = { pending: true } | { pending?: false; slot: number; constant: boolean }
 type Compiled = [number, number, IR[]]
+const mathConstants = new Map(
+  Object.entries({
+    E: Math.E,
+    PI: Math.PI,
+    LN2: Math.LN2,
+    LN10: Math.LN10,
+    LOG2E: Math.LOG2E,
+    LOG10E: Math.LOG10E,
+    SQRT2: Math.SQRT2,
+    SQRT1_2: Math.SQRT1_2,
+  }),
+)
+const mathCalls = new Set([
+  'abs',
+  'ceil',
+  'floor',
+  'trunc',
+  'round',
+  'sqrt',
+  'pow',
+  'min',
+  'max',
+  'sign',
+  'sin',
+  'cos',
+  'exp',
+  'log',
+  'log2',
+  'log10',
+])
+const methods = new Set([
+  'at',
+  'slice',
+  'substring',
+  'includes',
+  'startsWith',
+  'endsWith',
+  'indexOf',
+  'trim',
+  'toUpperCase',
+  'toLowerCase',
+  'charAt',
+  'charCodeAt',
+  'join',
+  'push',
+  'pop',
+  'split',
+])
 // This bridge only handles syntax and names. Source identifiers never become Zig text.
 export function lower(file: string, source?: string, { noArc = false } = {}) {
   const graph = link(file, source)
@@ -15,6 +63,9 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
     const scopes = [new Map<string, Slot>()]
     const current = () => scopes[scopes.length - 1]
     const lookup = (name: string) => scopes.findLast((s) => s.has(name))?.get(name)
+    function builtin(n: Node, name: string) {
+      return n.type === 'Identifier' && n.name === name && !lookup(name) && !names.has(name)
+    }
     function declare(n: Node, constant: boolean) {
       if (
         n.type !== 'Identifier' ||
@@ -65,6 +116,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
           const binding = names.get(n.name)
           if (binding?.kind === 'value') return ['global', binding.id]
           if (n.name === 'undefined' && !binding) return ['undefined']
+          if (!binding && (n.name === 'NaN' || n.name === 'Infinity')) return ['special', n.name]
           return fail(n, `unknown binding ${n.name}`)
         }
         case 'TSAsExpression':
@@ -112,6 +164,11 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
         }
         case 'MemberExpression': {
           const obj = n.object
+          if (builtin(obj, 'Math') && !n.computed && n.property.type === 'Identifier') {
+            const value = mathConstants.get(n.property.name)
+            if (value === undefined) fail(n, 'unsupported Math member')
+            return ['num', value]
+          }
           const b = namespace(n)
           if (b?.kind === 'value') return ['global', b.id]
           if (
@@ -143,9 +200,27 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
             c.property.name === 'log'
           )
             return ['log', ...n.arguments.map(expr)]
+          const ns = c.type === 'MemberExpression' ? namespace(c) : undefined
+          if (
+            !ns &&
+            c.type === 'MemberExpression' &&
+            !c.computed &&
+            c.property.type === 'Identifier'
+          ) {
+            const name = c.property.name
+            if (builtin(c.object, 'Math')) {
+              if (!mathCalls.has(name)) fail(n, `unsupported Math.${name}`)
+              return ['math', name, ...n.arguments.map(expr)]
+            }
+            if (builtin(c.object, 'Array') && name === 'isArray')
+              return ['isArray', ...n.arguments.map(expr)]
+            if (!methods.has(name)) fail(n, `unsupported method .${name}`)
+            if (noArc && (name === 'push' || name === 'pop')) fail(n, 'array mutation requires ARC')
+            return ['method', name, expr(c.object), ...n.arguments.map(expr)]
+          }
           const fn =
             c.type === 'MemberExpression'
-              ? namespace(c)
+              ? ns
               : c.type === 'Identifier' && !lookup(c.name)
                 ? names.get(c.name)
                 : undefined

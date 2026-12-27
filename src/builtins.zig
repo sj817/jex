@@ -1,0 +1,223 @@
+// Embedded into the generated Zig program. Calls consume their arguments.
+// Helpers borrow values and acquire an independent owner for each result.
+const Builtins = struct {
+    const eq = std.mem.eql;
+    const nan = std.math.nan(f64);
+    const inf = std.math.inf(f64);
+
+    fn arg(args: []const V, i: usize) V {
+        return if (i < args.len) args[i] else .undef;
+    }
+    fn release(args: []const V) void {
+        for (args) |v| v.drop();
+    }
+    fn size(n: usize) V {
+        return num(@floatFromInt(n));
+    }
+    fn asText(v: V, buf: *[64]u8) []const u8 {
+        if (v == .num and v.num == 0) return "0";
+        return v.text(buf);
+    }
+    fn math(comptime name: []const u8, args: []const V) V {
+        defer release(args);
+        if (comptime eq(u8, name, "min") or eq(u8, name, "max")) {
+            const min = comptime eq(u8, name, "min");
+            var best: f64 = if (min) inf else -inf;
+            for (args) |v| {
+                const x = v.numeric();
+                if (std.math.isNan(x)) return num(nan);
+                if ((if (min) x < best else x > best) or
+                    (x == 0 and best == 0 and std.math.signbit(x) == min)) best = x;
+            }
+            return num(best);
+        }
+        const x = arg(args, 0).numeric();
+        if (comptime eq(u8, name, "abs")) return num(@abs(x));
+        if (comptime eq(u8, name, "ceil")) return num(@ceil(x));
+        if (comptime eq(u8, name, "floor")) return num(@floor(x));
+        if (comptime eq(u8, name, "trunc")) return num(@trunc(x));
+        if (comptime eq(u8, name, "round")) {
+            if (x >= -0.5 and x < 0) return num(-0.0);
+            const low = @floor(x);
+            return num(if (x - low >= 0.5) low + 1 else low);
+        }
+        if (comptime eq(u8, name, "sign")) return num(if (x > 0) 1 else if (x < 0) -1 else x);
+        if (comptime eq(u8, name, "sqrt")) return num(@sqrt(x));
+        if (comptime eq(u8, name, "pow")) {
+            const y = arg(args, 1).numeric();
+            if (std.math.isNan(y) or (@abs(x) == 1 and std.math.isInf(y))) return num(nan);
+            return num(std.math.pow(f64, x, y));
+        }
+        if (comptime eq(u8, name, "sin")) return num(@sin(x));
+        if (comptime eq(u8, name, "cos")) return num(@cos(x));
+        if (comptime eq(u8, name, "exp")) return num(@exp(x));
+        if (comptime eq(u8, name, "log")) return num(@log(x));
+        if (comptime eq(u8, name, "log2")) return num(@log2(x));
+        if (comptime eq(u8, name, "log10")) return num(@log10(x));
+        fail("unknown Math function");
+    }
+
+    fn integer(v: V) f64 {
+        const n = v.numeric();
+        return if (std.math.isNan(n)) 0 else @trunc(n);
+    }
+    fn position(v: V, len: usize, fallback: usize, relative: bool) usize {
+        if (v == .undef) return fallback;
+        const limit: f64 = @floatFromInt(len);
+        var n = integer(v);
+        if (relative and n < 0) n += limit;
+        if (n <= 0) return 0;
+        if (n >= limit) return len;
+        return @intFromFloat(n);
+    }
+    fn at(v: V, len: usize) ?usize {
+        const n = integer(v);
+        const limit: f64 = @floatFromInt(len);
+        if (n < -limit or n >= limit) return null;
+        return @intFromFloat(if (n < 0) n + limit else n);
+    }
+    fn isArray(args: []const V) V {
+        defer release(args);
+        const v = arg(args, 0);
+        return boolean(v == .collection and v.collection.array);
+    }
+    fn method(comptime name: []const u8, base: V, args: []const V) V {
+        defer base.drop();
+        defer release(args);
+        if (base == .str) return string(name, base.str.bytes, args);
+        if (base == .collection and base.collection.array) return array(name, base.collection, args);
+        fail("method requires string or array");
+    }
+
+    fn array(comptime name: []const u8, a: *Collection, args: []const V) V {
+        const items = a.items;
+        const first = arg(args, 0);
+        if (comptime eq(u8, name, "at")) {
+            const i = at(first, items.len) orelse return .undef;
+            return items[i].read();
+        }
+        if (comptime eq(u8, name, "slice")) {
+            const start = position(first, items.len, 0, true);
+            const end = position(arg(args, 1), items.len, items.len, true);
+            const result = Collection.make(true, &.{});
+            result.collection.items = allocator.alloc(V, end -| start) catch @panic("out of memory");
+            for (result.collection.items, 0..) |*slot, i| slot.* = items[start + i].read();
+            return result;
+        }
+        if (comptime eq(u8, name, "indexOf") or eq(u8, name, "includes")) {
+            const includes = comptime eq(u8, name, "includes");
+            const start = position(arg(args, 1), items.len, 0, true);
+            for (items[start..], start..) |v, i| {
+                if (v.same(first) or (includes and v == .num and first == .num and std.math.isNan(v.num) and std.math.isNan(first.num)))
+                    return if (includes) boolean(true) else size(i);
+            }
+            return if (includes) boolean(false) else num(-1);
+        }
+        if (comptime eq(u8, name, "join")) {
+            var sep_buf: [64]u8 = undefined;
+            const sep = if (first == .undef) "," else asText(first, &sep_buf);
+            var buf: std.ArrayList(u8) = .empty;
+            for (items, 0..) |v, i| {
+                if (i > 0) buf.appendSlice(allocator, sep) catch @panic("out of memory");
+                if (v == .nil or v == .undef) continue;
+                var tmp: [64]u8 = undefined;
+                buf.appendSlice(allocator, asText(v, &tmp)) catch @panic("out of memory");
+            }
+            return String.adopt(buf.toOwnedSlice(allocator) catch @panic("out of memory"));
+        }
+        if (comptime eq(u8, name, "push")) {
+            for (args) |v| if (v == .collection) {
+                Collection.epoch += 1;
+                if (v.collection.reaches(a)) fail("cyclic reference");
+            };
+            a.items = allocator.realloc(items, items.len + args.len) catch @panic("out of memory");
+            for (args, items.len..) |v, i| a.items[i] = v.read();
+            return size(a.items.len);
+        }
+        if (comptime eq(u8, name, "pop")) {
+            if (items.len == 0) return .undef;
+            const last = items[items.len - 1];
+            a.items = allocator.realloc(items, items.len - 1) catch @panic("out of memory");
+            return last;
+        }
+        fail("unsupported array method");
+    }
+
+    // Text is stored as UTF-8. JavaScript offsets count UTF-16 code units.
+    fn units(bytes: []const u8) []u16 {
+        return std.unicode.utf8ToUtf16LeAlloc(allocator, bytes) catch fail("invalid UTF-8");
+    }
+    fn fromUnits(s: []const u16) V {
+        return String.adopt(std.unicode.utf16LeToUtf8Alloc(allocator, s) catch fail("isolated UTF-16 surrogate"));
+    }
+    fn stringProperty(bytes: []const u8, key: []const u8) V {
+        if (eq(u8, key, "length")) return size(std.unicode.calcUtf16LeLen(bytes) catch fail("invalid UTF-8"));
+        if (key.len == 0 or (key.len > 1 and key[0] == '0')) return .undef;
+        for (key) |c| if (c < '0' or c > '9') return .undef;
+        const i = std.fmt.parseInt(usize, key, 10) catch return .undef;
+        const s = units(bytes);
+        defer allocator.free(s);
+        return if (i < s.len) fromUnits(s[i..][0..1]) else .undef;
+    }
+    fn string(comptime name: []const u8, bytes: []const u8, args: []const V) V {
+        const first = arg(args, 0);
+        const second = arg(args, 1);
+        if (comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toUpperCase")) {
+            for (bytes) |byte| if (!std.ascii.isAscii(byte)) fail("case conversion requires ASCII");
+            const out = allocator.dupe(u8, bytes) catch @panic("out of memory");
+            for (out) |*b| b.* = if (comptime eq(u8, name, "toLowerCase")) std.ascii.toLower(b.*) else std.ascii.toUpper(b.*);
+            return String.adopt(out);
+        }
+        const s = units(bytes);
+        defer allocator.free(s);
+        if (comptime eq(u8, name, "trim")) {
+            const spaces = [_]u16{ 9, 10, 11, 12, 13, 32, 160, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff };
+            return fromUnits(std.mem.trim(u16, s, &spaces));
+        }
+        if (comptime eq(u8, name, "slice") or eq(u8, name, "substring")) {
+            const slice = comptime eq(u8, name, "slice");
+            const start = position(first, s.len, 0, slice);
+            const end = position(second, s.len, s.len, slice);
+            return fromUnits(s[if (slice) start else @min(start, end)..@max(start, end)]);
+        }
+        if (comptime eq(u8, name, "at") or eq(u8, name, "charAt") or eq(u8, name, "charCodeAt")) {
+            if (comptime !eq(u8, name, "at")) {
+                const n = integer(first);
+                if (n < 0 or n >= @as(f64, @floatFromInt(s.len))) return if (comptime eq(u8, name, "charAt")) str("") else num(nan);
+            }
+            const i = at(first, s.len) orelse return .undef;
+            if (comptime eq(u8, name, "charCodeAt")) return size(s[i]);
+            return fromUnits(s[i..][0..1]);
+        }
+        var buf: [64]u8 = undefined;
+        const needle = units(asText(first, &buf));
+        defer allocator.free(needle);
+        if (comptime eq(u8, name, "split")) {
+            const raw_limit = if (second == .undef) 4294967295.0 else integer(second);
+            const limit: usize = if (std.math.isFinite(raw_limit)) @intFromFloat(@mod(raw_limit, 4294967296.0)) else 0;
+            if (limit == 0) return Collection.make(true, &.{});
+            if (first == .undef) return Collection.make(true, &.{String.concat(bytes, "")});
+            var fields: std.ArrayList(V) = .empty;
+            if (needle.len == 0) {
+                for (0..@min(s.len, limit)) |i| fields.append(allocator, fromUnits(s[i..][0..1])) catch @panic("out of memory");
+            } else {
+                var iter = std.mem.splitSequence(u16, s, needle);
+                while (iter.next()) |field| {
+                    fields.append(allocator, fromUnits(field)) catch @panic("out of memory");
+                    if (fields.items.len == limit) break;
+                }
+            }
+            defer fields.deinit(allocator);
+            return Collection.make(true, fields.items);
+        }
+        const start = position(second, s.len, 0, false);
+        if (comptime eq(u8, name, "startsWith")) return boolean(std.mem.startsWith(u16, s[start..], needle));
+        if (comptime eq(u8, name, "endsWith")) return boolean(std.mem.endsWith(u16, s[0..position(second, s.len, s.len, false)], needle));
+        if (comptime eq(u8, name, "includes") or eq(u8, name, "indexOf")) {
+            const found = if (needle.len == 0) start else std.mem.findPos(u16, s, start, needle);
+            if (comptime eq(u8, name, "includes")) return boolean(found != null);
+            return if (found) |i| size(i) else num(-1);
+        }
+        fail("unsupported string method");
+    }
+};

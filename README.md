@@ -1,6 +1,6 @@
 # Jex — JavaScript → Executable
 
-**0.1.0-alpha.4 · Windows x64 本地预览**
+**0.1.0-alpha.5 · Windows x64 本地预览**
 
 从一个入口文件出发，把多个本地 TypeScript 或 JavaScript 模块编译成一个独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。支持的语言子集见下文。
 
@@ -79,6 +79,24 @@ npm.cmd run check
 
 尚不支持 CommonJS require、动态 import、循环模块执行、类、闭包、异步、npm 依赖及动态代码。浮点格式、求值顺序和诊断仍需更多对照用例。
 
+## 常用标准库
+
+```powershell
+node jex.ts build examples/standard.ts
+.\dist\standard.exe "tea,coffee,juice"
+```
+
+| 范围 | 已接入的成员 |
+| --- | --- |
+| 字符串 | length、数字索引、at、charAt、charCodeAt、slice、substring、trim、split、includes、indexOf、startsWith、endsWith、toUpperCase、toLowerCase |
+| 稠密数组 | Array.isArray、length、数字索引、at、slice、join、includes、indexOf、push、pop |
+| Math | abs、ceil、floor、trunc、round、sqrt、pow、min、max、sign、sin、cos、exp、log、log2、log10 |
+| 数值常量 | NaN、Infinity 和 Math 的 E、PI、LN2、LN10、LOG2E、LOG10E、SQRT2、SQRT1_2 |
+
+方法使用点号直接调用。字符串位置按 UTF-16 码元计数，支持中文和完整的代理对。生成孤立代理项时会报错。大小写转换仅支持 ASCII，split 支持字符串分隔符和数值上限，不支持正则。数学运算、索引和长度参数不支持任意字符串转数字。浮点超越函数的末位可能因平台不同而有差异。
+
+数组的 includes 能找到 NaN，indexOf 遵循严格相等规则。join 支持基本值，null 和 undefined 产生空字段。push 与 pop 需要 ARC，所有别名共享修改。暂不支持回调方法和嵌套容器的自动字符串转换。
+
 ## 数组和普通对象
 
 ```powershell
@@ -88,7 +106,7 @@ node jex.ts build examples/collections.ts --memory-stats
 
 购物车示例输出 `coffee-Ada 2 48`。支持稠密数组、length、索引、普通对象字面量、属性简写、点访问、动态键和嵌套读取。缺失的普通字段或越界索引返回 undefined。可把数组和对象传入函数、返回给调用方，或通过严格相等比较引用身份。
 
-默认模式允许用独立的 `=` 语句修改已有字段和已有索引。所有别名可见修改。产生环、增加字段或扩展数组会在运行时报告错误并以状态码 2 退出。暂不支持原型链、方法、稀疏数组、展开语法、直接打印整个容器或对象的隐式类型转换。
+默认模式允许用独立的 `=` 语句修改已有字段和已有索引。所有别名可见修改。产生环、增加字段或直接写入越界索引会在运行时报告错误并以状态码 2 退出。可用 push 追加元素。暂不支持原型链、自定义方法、稀疏数组、展开语法、直接打印整个容器或对象的隐式类型转换。
 
 `--no-arc` 允许读取和重新绑定变量，禁止属性写入。复制容器时保留原始身份编号。对局部变量的直接索引或属性访问会借用容器；跨变量、跨函数和嵌套读取仍可能产生深拷贝。共享子树多的结构可能显著放大内存开销。
 
