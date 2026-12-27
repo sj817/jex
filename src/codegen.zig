@@ -37,6 +37,17 @@ fn emit(n: Json) WriteError!void {
         try put("] = ");
         try emit(args[1]);
         try put(";\n");
+    } else if (is(op, "stepCell") or is(op, "stepLocal") or is(op, "stepGlobal")) {
+        if (is(op, "stepCell")) {
+            try put("V.stepCell(");
+            try emit(args[0]);
+        } else {
+            const local = is(op, "stepLocal");
+            try put(if (local) "V.step(&vars[" else "V.step(globalSlot(");
+            try index(args[0]);
+            try put(if (local) "]" else ")");
+        }
+        try out.print(", {}, {})", .{ args[1].bool, args[2].bool });
     } else if (is(op, "globalSet")) {
         try put("V.replace(globalSlot(");
         try index(args[0]);
@@ -78,6 +89,10 @@ fn emit(n: Json) WriteError!void {
         try put("argument(");
         try index(args[0]);
         try put(")");
+    } else if (is(op, "env")) {
+        try put("frame.env[");
+        try index(args[0]);
+        try put("].read()");
     } else if (is(op, "local")) {
         try put("vars[");
         try index(args[0]);
@@ -129,10 +144,10 @@ fn emit(n: Json) WriteError!void {
         try put(").*, ");
         try emit(args[1]);
         try put(")");
-    } else if (is(op, "get") and is(tag(args[0]), "local")) {
-        // No closures or assignment expressions can rebind this slot while
-        // the key is evaluated. Borrowing avoids copying a whole array per index.
-        try put("Collection.getBorrowed(vars[");
+    } else if (is(op, "get") and (is(tag(args[0]), "local") or is(tag(args[0]), "env"))) {
+        // A captured mutable slot holds a stable cell. Read the cell's value
+        // before evaluating keys that might invoke a closure.
+        try put(if (is(tag(args[0]), "env")) "Collection.getBorrowed(frame.env[" else "Collection.getBorrowed(vars[");
         try index(at(args[0], 1));
         try put("], ");
         try emit(args[1]);
@@ -152,18 +167,40 @@ fn emit(n: Json) WriteError!void {
             try emit(arg);
         }
         try put("})");
+    } else if (is(op, "named") or is(op, "closure")) {
+        try put("Callable.make(jex_fn_");
+        try index(args[0]);
+        try put(", ");
+        try index(args[1]);
+        try put(", ");
+        if (is(op, "named")) try index(args[0]) else try put("0");
+        try put(", &.{");
+        for (args[2..], 0..) |arg, i| {
+            if (i > 0) try put(", ");
+            try emit(arg);
+        }
+        try put("})");
+    } else if (is(op, "invoke")) {
+        try put("Callable.invoke(");
+        try emit(args[0]);
+        try put(", &.{");
+        for (args[1..], 0..) |arg, i| {
+            if (i > 0) try put(", ");
+            try emit(arg);
+        }
+        try put("})");
     } else if (is(op, "call") or is(op, "log")) {
         const call = is(op, "call");
         if (call) {
-            try put("f");
+            try put("jex_fn_");
             try index(args[0]);
-            try put("(");
+            try put("(.{.args=&.{");
         } else try put("log(&.{");
         for (args[@intFromBool(call)..], 0..) |arg, i| {
             if (i != 0) try put(", ");
             try emit(arg);
         }
-        try put(if (call) ")" else "})");
+        try put(if (call) "}})" else "})");
     } else if (is(op, "?:")) {
         try put("(if (V.truth(");
         try emit(args[0]);
@@ -201,16 +238,14 @@ fn emit(n: Json) WriteError!void {
 fn function(n: Json, id: usize) WriteError!void {
     const arity: usize = @intCast(at(n, 0).integer);
     const slots = at(n, 1).integer;
-    if (id == 0) try put("\nfn entry(") else try out.print("\nfn f{d}(", .{id});
-    for (0..arity) |i| {
-        if (i > 0) try put(", ");
-        try out.print("a{d}: V", .{i});
-    }
+    if (id == 0) try put("\nfn entry(") else try out.print("\nfn jex_fn_{d}(", .{id});
+    if (id != 0) try put("frame: Frame");
     try put(") V {\n");
     if (id == 0) try put("defer dropGlobals();\n");
+    if (id != 0) try out.print("defer frame.releaseExtra({d});\n", .{arity});
     if (slots > 0) {
         try out.print("var vars: [{d}]V = undefined;\n", .{slots});
-        for (0..arity) |i| try out.print("vars[{d}] = a{d};\ndefer vars[{d}].drop();\n", .{ i, i, i });
+        for (0..arity) |i| try out.print("vars[{d}] = Builtins.arg(frame.args,{d});\ndefer vars[{d}].drop();\n", .{ i, i, i });
     }
     const body = at(n, 2).array.items;
     for (body) |s| try emit(s);

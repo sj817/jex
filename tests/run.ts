@@ -147,6 +147,23 @@ try {
       /array mutation requires ARC/,
     )
   }
+  function rejectCall(binary: string, arg: string, reason: RegExp) {
+    const p = spawnSync(binary, [arg], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
+    assert.equal(p.status, 2, p.stderr)
+    assert.match(p.stderr, reason)
+  }
+  for (const flags of [[], ['--no-arc']]) {
+    const binary = checkCollections('tests/fixtures/callbacks.ts', flags, [[], ['long']])
+    rejectCall(binary, 'empty', /empty reduce/)
+    rejectCall(binary, 'bad', /array callback/)
+  }
+  const shared = checkCollections('tests/fixtures/capture-write.ts', [], [[]])
+  for (const arg of ['cycle', 'self']) rejectCall(shared, arg, /cyclic reference/)
+  assert.throws(
+    () =>
+      lower('shared.ts', 'function counter(){let n=0;return ()=>{n++;return n}}', { noArc: true }),
+    /shared mutable capture requires ARC/,
+  )
   const mutation = join(tmp, 'mutation.ts')
   const source = `
     function update(v: any) { v.name = "new" + 1 }
@@ -181,6 +198,8 @@ try {
     'const a =',
     'function f(){ return missing }',
     'async function f() {}',
+    'const f=async ()=>1',
+    'const f=function*(){}',
     'const a = [1,,3]',
     'const x = {__proto__: null}',
     'const x = {...{}}',
@@ -195,7 +214,7 @@ try {
   console.log(
     'PASS',
     invalid.length,
-    'invalid sources, 3 no-ARC writes and 6 invalid runtime operations rejected',
+    'invalid sources, 4 no-ARC writes and 12 invalid runtime operations rejected',
   )
 } finally {
   rmSync(tmp, { recursive: true, force: true })

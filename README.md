@@ -1,6 +1,6 @@
 # Jex — JavaScript → Executable
 
-**0.1.0-alpha.5 · Windows x64 本地预览**
+**0.1.0-alpha.6 · Windows x64 本地预览**
 
 从一个入口文件出发，把多个本地 TypeScript 或 JavaScript 模块编译成一个独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。支持的语言子集见下文。
 
@@ -74,10 +74,21 @@ npm.cmd run check
 | TS 类型标注、类型别名、接口、any | 擦除类型，不验证类型正确性 |
 | number、boolean、string、null、undefined | 基础算术、数值比较、严格相等、字符串拼接。字符串转数字等未实现操作会在运行时报错 |
 | let、const、if、三元表达式、for、while | 自增、自减和赋值只支持独立语句或循环更新，不支持 break、continue |
-| 顶层同步函数、递归、局部作用域 | 参数个数必须匹配，不支持捕获外部变量或把函数当值传递 |
+| 顶层同步函数、递归、箭头函数、匿名函数表达式 | 函数可以传参、返回、存入数组和捕获外层变量。缺少的参数为 undefined，多余参数仍会求值 |
 | console.log、process.argv[2] 及更高的常量索引 | 简单空格分隔输出，无格式化占位符。只实现这两项宿主能力 |
 
-尚不支持 CommonJS require、动态 import、循环模块执行、类、闭包、异步、npm 依赖及动态代码。浮点格式、求值顺序和诊断仍需更多对照用例。
+尚不支持 CommonJS require、动态 import、循环模块执行、类、异步、npm 依赖及动态代码。浮点格式、求值顺序和诊断仍需更多对照用例。
+
+## 闭包和回调
+
+```powershell
+node jex.ts build examples/callbacks.ts
+.\dist\callbacks.exe
+```
+
+示例用闭包保存倍率，依次调用 map、filter 和 reduce，输出 `4, 6, 8 18`。回调支持表达式体和块体，参数限普通标识符。暂不支持 this、arguments、默认参数、解构参数和生成器。
+
+默认 ARC 模式允许多个闭包共享同一局部变量，支持 `() => n++` 和 `() => ++n`。for 循环头的 let 绑定按轮捕获。闭包环境参与循环引用检查，内存统计的 JEX_COLLECTIONS 包含闭包环境和共享变量容器。使用 `--no-arc` 时可以捕获只读局部值，捕获后需要共享写入的局部变量会在编译期被拒绝。
 
 ## 常用标准库
 
@@ -89,13 +100,15 @@ node jex.ts build examples/standard.ts
 | 范围 | 已接入的成员 |
 | --- | --- |
 | 字符串 | length、数字索引、at、charAt、charCodeAt、slice、substring、trim、split、includes、indexOf、startsWith、endsWith、toUpperCase、toLowerCase |
-| 稠密数组 | Array.isArray、length、数字索引、at、slice、join、includes、indexOf、push、pop |
+| 稠密数组 | Array.isArray、length、数字索引、at、slice、join、includes、indexOf、push、pop、map、filter、reduce、forEach、some、every、find、findIndex |
 | Math | abs、ceil、floor、trunc、round、sqrt、pow、min、max、sign、sin、cos、exp、log、log2、log10 |
 | 数值常量 | NaN、Infinity 和 Math 的 E、PI、LN2、LN10、LOG2E、LOG10E、SQRT2、SQRT1_2 |
 
 方法使用点号直接调用。字符串位置按 UTF-16 码元计数，支持中文和完整的代理对。生成孤立代理项时会报错。大小写转换仅支持 ASCII，split 支持字符串分隔符和数值上限，不支持正则。数学运算、索引和长度参数不支持任意字符串转数字。浮点超越函数的末位可能因平台不同而有差异。
 
-数组的 includes 能找到 NaN，indexOf 遵循严格相等规则。join 支持基本值，null 和 undefined 产生空字段。push 与 pop 需要 ARC，所有别名共享修改。暂不支持回调方法和嵌套容器的自动字符串转换。
+数组的 includes 能找到 NaN，indexOf 遵循严格相等规则。join 支持基本值，null 和 undefined 产生空字段。push 与 pop 需要 ARC，所有别名共享修改。暂不支持嵌套容器的自动字符串转换。
+
+遍历以开始时的长度为上限，回调可读取元素、索引和原数组。reduce 的首个参数是累加器，空数组必须提供初始值。若回调缩短数组导致 map 需要产生空洞，程序会报错。
 
 ## 数组和普通对象
 

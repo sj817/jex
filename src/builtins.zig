@@ -89,7 +89,65 @@ const Builtins = struct {
         fail("method requires string or array");
     }
 
+    // Capture the initial length, never a backing slice. A callback can
+    // reallocate the array or remove the item currently being processed.
+    fn iterate(comptime name: []const u8, a: *Collection, args: []const V) V {
+        if (arg(args, 0) != .callable) fail("array callback must be a function");
+        const fn_value = args[0].callable;
+        const original = V{ .collection = a };
+        const len = a.items.len;
+        var start: usize = 0;
+        var acc: V = .undef;
+        if (comptime eq(u8, name, "reduce")) {
+            if (args.len > 1) acc = args[1].read() else {
+                if (len == 0) fail("empty reduce without initial value");
+                acc = a.items[0].read();
+                start = 1;
+            }
+        }
+        var output_items: std.ArrayList(V) = .empty;
+        defer output_items.deinit(allocator);
+        for (start..len) |i| {
+            const finding = comptime eq(u8, name, "find") or eq(u8, name, "findIndex");
+            if (i >= a.items.len and !finding) {
+                if (comptime eq(u8, name, "map")) fail("sparse map output");
+                continue;
+            }
+            const item: V = if (i < a.items.len) a.items[i].read() else .undef;
+            defer item.drop();
+            if (comptime eq(u8, name, "reduce")) {
+                const next = fn_value.callback(&.{ acc, item, size(i), original });
+                acc.replace(next);
+                continue;
+            }
+            const value = fn_value.callback(&.{ item, size(i), original });
+            if (comptime eq(u8, name, "map")) {
+                output_items.append(allocator, value) catch @panic("out of memory");
+            } else if (comptime eq(u8, name, "forEach")) {
+                value.drop();
+            } else {
+                const pass = value.truth();
+                if (comptime eq(u8, name, "filter")) {
+                    if (pass) output_items.append(allocator, item.read()) catch @panic("out of memory");
+                } else if (comptime eq(u8, name, "every")) {
+                    if (!pass) return boolean(false);
+                } else if (pass) {
+                    if (comptime eq(u8, name, "some")) return boolean(true);
+                    if (comptime eq(u8, name, "find")) return item.read();
+                    return size(i);
+                }
+            }
+        }
+        if (comptime eq(u8, name, "map") or eq(u8, name, "filter")) return Collection.make(true, output_items.items);
+        if (comptime eq(u8, name, "some")) return boolean(false);
+        if (comptime eq(u8, name, "every")) return boolean(true);
+        if (comptime eq(u8, name, "findIndex")) return num(-1);
+        return acc;
+    }
     fn array(comptime name: []const u8, a: *Collection, args: []const V) V {
+        inline for (.{ "map", "filter", "reduce", "forEach", "some", "every", "find", "findIndex" }) |method_name| {
+            if (comptime eq(u8, name, method_name)) return iterate(name, a, args);
+        }
         const items = a.items;
         const first = arg(args, 0);
         if (comptime eq(u8, name, "at")) {
@@ -126,9 +184,9 @@ const Builtins = struct {
             return String.adopt(buf.toOwnedSlice(allocator) catch @panic("out of memory"));
         }
         if (comptime eq(u8, name, "push")) {
-            for (args) |v| if (v == .collection) {
+            for (args) |v| if (v.storage()) |node| {
                 Collection.epoch += 1;
-                if (v.collection.reaches(a)) fail("cyclic reference");
+                if (node.reaches(a)) fail("cyclic reference");
             };
             a.items = allocator.realloc(items, items.len + args.len) catch @panic("out of memory");
             for (args, items.len..) |v, i| a.items[i] = v.read();

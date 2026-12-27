@@ -129,7 +129,7 @@ const Collection = struct {
         if (self.visited == epoch) return false;
         self.visited = epoch;
         for (self.items) |child| {
-            if (child == .collection and child.collection.reaches(target)) return true;
+            if (child.storage()) |node| if (node.reaches(target)) return true;
         }
         return false;
     }
@@ -141,11 +141,47 @@ const Collection = struct {
         const self = base.collection;
         var buf: [64]u8 = undefined;
         const slot = self.lookup(property(key, &buf)) orelse fail("write requires an existing property or array index");
-        if (value == .collection) {
+        if (value.storage()) |node| {
             epoch += 1;
-            if (value.collection.reaches(self)) fail("cyclic reference");
+            if (node.reaches(self)) fail("cyclic reference");
         }
         slot.replace(value);
+    }
+};
+
+// Arguments are transferred into parameter slots. Captures stay borrowed
+// until the caller drops the function value, including during recursion.
+const Frame = struct {
+    args: []const V,
+    env: []const V = &.{},
+    fn releaseExtra(self: Frame, arity: usize) void {
+        if (self.args.len > arity) Builtins.release(self.args[arity..]);
+    }
+};
+const Callable = struct {
+    code: *const fn (Frame) V,
+    arity: usize,
+    named: usize,
+    env: ?*Collection,
+
+    fn make(code: *const fn (Frame) V, arity: usize, named: usize, values: []const V) V {
+        // Even a capture-free arrow has a new identity on each evaluation.
+        const env = if (named == 0) Collection.make(true, values).collection else null;
+        return .{ .callable = .{ .code = code, .arity = arity, .named = named, .env = env } };
+    }
+    fn call(self: Callable, args: []const V) V {
+        return self.code(.{ .args = args, .env = if (self.env) |e| e.items else &.{} });
+    }
+    fn invoke(value: V, args: []const V) V {
+        defer value.drop();
+        if (value != .callable) fail("expected callable value");
+        return value.callable.call(args);
+    }
+    fn callback(self: Callable, borrowed: []const V) V {
+        var args: [4]V = undefined;
+        const len = @min(self.arity, borrowed.len);
+        for (borrowed[0..len], 0..) |v, i| args[i] = v.read();
+        return self.call(args[0..len]);
     }
 };
 
@@ -158,8 +194,22 @@ const V = union(enum) {
     boolean: bool,
     str: String,
     collection: *Collection,
+    callable: Callable,
+
+    fn storage(v: V) ?*Collection {
+        return switch (v) {
+            .collection => v.collection,
+            .callable => v.callable.env,
+            else => null,
+        };
+    }
 
     fn read(v: V) V {
+        if (v == .callable) {
+            var c = v.callable;
+            if (c.env) |env| c.env = env.read().collection;
+            return .{ .callable = c };
+        }
         if (v == .collection) return v.collection.read();
         if (v != .str) return v;
         if (use_arc) {
@@ -168,7 +218,7 @@ const V = union(enum) {
         return v;
     }
     fn drop(v: V) void {
-        if (v == .collection) return v.collection.drop();
+        if (v.storage()) |node| return node.drop();
         if (v != .str) return;
         if (use_arc) {
             const count = v.str.owner orelse return;
@@ -182,6 +232,16 @@ const V = union(enum) {
         }
         allocator.free(v.str.bytes);
     }
+    fn stepCell(cell: V, inc: bool, prefix: bool) V {
+        defer cell.drop();
+        return step(&cell.collection.items[0], inc, prefix);
+    }
+    fn step(slot: *V, inc: bool, prefix: bool) V {
+        const old = slot.numeric();
+        const next = num(if (inc) old + 1 else old - 1);
+        slot.replace(next);
+        return if (prefix) next else num(old);
+    }
     fn replace(slot: *V, next: V) void {
         slot.drop();
         slot.* = next;
@@ -194,7 +254,7 @@ const V = union(enum) {
             .num => |x| x != 0 and !std.math.isNan(x),
             .boolean => |x| x,
             .str => |s| s.bytes.len > 0,
-            .collection => true,
+            .collection, .callable => true,
         };
     }
     fn number(v: V) f64 {
@@ -209,6 +269,7 @@ const V = union(enum) {
             .undef => std.math.nan(f64),
             .str => fail("string coercion"),
             .collection => fail("collection coercion"),
+            .callable => fail("function coercion"),
         };
     }
     fn equal(a: V, b: V) bool {
@@ -224,6 +285,7 @@ const V = union(enum) {
             .boolean => |x| x == b.boolean,
             .str => |s| std.mem.eql(u8, s.bytes, b.str.bytes),
             .collection => |c| c.id == b.collection.id,
+            .callable => |c| if (c.env) |env| b.callable.env != null and env.id == b.callable.env.?.id else c.named == b.callable.named,
         };
     }
     fn text(v: V, buf: *[64]u8) []const u8 {
@@ -233,6 +295,7 @@ const V = union(enum) {
             .boolean => |b| if (b) "true" else "false",
             .str => |s| s.bytes,
             .collection => fail("print a property instead of a collection"),
+            .callable => fail("function text conversion"),
             .num => |n| blk: {
                 if (std.math.isNan(n)) return "NaN";
                 if (std.math.isInf(n)) return if (n < 0) "-Infinity" else "Infinity";
