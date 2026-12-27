@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { join, resolve } from 'node:path'
 import { lower } from '../src/frontend.ts'
 import { moduleTests } from './modules.ts'
+import { stdlibExtraTests } from './stdlib.ts'
 
 const tempRoot = resolve(import.meta.dirname, '../.jex/tmp')
 mkdirSync(tempRoot, { recursive: true })
@@ -274,6 +275,7 @@ try {
   const noArcGuard = checkCollections(noArcIterFile, ['--no-arc'], [[]])
   rejectCall(noArcGuard, 'set-add', /collection mutation requires ARC/)
   rejectCall(noArcGuard, 'iter-bind', /iterator variable requires ARC/)
+  stdlibExtraTests({ compare, checkCollections, rejectCall })
   const mutation = join(tmp, 'mutation.ts')
   const source = `
     function update(v: any) { v.name = "new" + 1 }
@@ -350,8 +352,8 @@ try {
   }
   console.log(
     'PASS',
-    invalid.length,
-    'invalid sources, 13 no-ARC writes, 50 invalid runtime operations and 4 uncaught errors verified',
+    invalid.length + 5,
+    'invalid sources, 19 no-ARC writes, 57 invalid runtime operations and 4 uncaught errors verified',
   )
 } finally {
   rmSync(tmp, { recursive: true, force: true })

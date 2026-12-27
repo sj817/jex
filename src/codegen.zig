@@ -216,6 +216,9 @@ pub fn main(init: std.process.Init) !void {
     try emitter.put(@embedFile("container.zig"));
     try emitter.put(@embedFile("class.zig"));
     try emitter.put(@embedFile("builtins.zig"));
+    try emitter.put(@embedFile("number.zig"));
+    try emitter.put(@embedFile("string-extra.zig"));
+    try emitter.put(@embedFile("array-extra.zig"));
     try emitter.put(@embedFile("collections.zig"));
     try emitter.put(@embedFile("objects.zig"));
     try emitter.put(@embedFile("json.zig"));

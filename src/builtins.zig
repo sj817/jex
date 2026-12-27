@@ -54,7 +54,7 @@ const Builtins = struct {
         if (comptime eq(u8, name, "log")) return num(@log(x));
         if (comptime eq(u8, name, "log2")) return num(@log2(x));
         if (comptime eq(u8, name, "log10")) return num(@log10(x));
-        fail("unknown Math function");
+        return NumberBuiltin.mathExtra(name, args);
     }
 
     fn integer(v: V) f64 {
@@ -95,6 +95,19 @@ const Builtins = struct {
         if (comptime eq(u8, name, "object_is")) return Objects.objectIs(args);
         if (comptime eq(u8, name, "array_from")) return Objects.arrayFrom(args);
         if (comptime eq(u8, name, "array_of")) return Objects.arrayOf(args);
+        if (comptime eq(u8, name, "string_fromCharCode")) return StringExtra.fromCharCode(args);
+        if (comptime eq(u8, name, "string_fromCodePoint")) return StringExtra.fromCodePoint(args);
+        if (comptime eq(u8, name, "global_Number")) return NumberBuiltin.numberCall(args);
+        if (comptime eq(u8, name, "global_String")) return NumberBuiltin.stringCall(args);
+        if (comptime eq(u8, name, "global_Boolean")) return NumberBuiltin.booleanCall(args);
+        if (comptime eq(u8, name, "global_isNaN")) return NumberBuiltin.globalIsNaN(args);
+        if (comptime eq(u8, name, "global_isFinite")) return NumberBuiltin.globalIsFinite(args);
+        if (comptime eq(u8, name, "global_parseInt") or eq(u8, name, "number_parseInt")) return NumberBuiltin.parseInt(args);
+        if (comptime eq(u8, name, "global_parseFloat") or eq(u8, name, "number_parseFloat")) return NumberBuiltin.parseFloat(args);
+        if (comptime eq(u8, name, "number_isNaN")) return NumberBuiltin.numberIsNaN(args);
+        if (comptime eq(u8, name, "number_isFinite")) return NumberBuiltin.numberIsFinite(args);
+        if (comptime eq(u8, name, "number_isInteger")) return NumberBuiltin.numberIsInteger(args);
+        if (comptime eq(u8, name, "number_isSafeInteger")) return NumberBuiltin.numberIsSafeInteger(args);
         fail("unknown built-in call");
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
@@ -107,10 +120,12 @@ const Builtins = struct {
         }
         defer base.drop();
         defer release(args);
-        if (base == .str) return string(name, base.str.bytes, args);
+        if (base == .str) return string(name, base, args);
+        if (base == .num) return NumberBuiltin.numberMethod(name, base.num, args);
+        if (base == .boolean and comptime eq(u8, name, "toString")) return str(if (base.boolean) "true" else "false");
         if (base == .collection) {
             return switch (base.collection.kind) {
-                .array => array(name, base.collection, args),
+                .array => array(name, base, base.collection, args),
                 .map => Collections.mapMethod(name, base, args),
                 .set => Collections.setMethod(name, base, args),
                 .iterator => Collections.iteratorMethod(name, base),
@@ -184,10 +199,11 @@ const Builtins = struct {
         if (comptime eq(u8, name, "findIndex")) return num(-1);
         return acc;
     }
-    fn array(comptime name: []const u8, a: *Collection, args: []const V) V {
+    fn array(comptime name: []const u8, base: V, a: *Collection, args: []const V) V {
         inline for (.{ "map", "filter", "reduce", "forEach", "some", "every", "find", "findIndex" }) |method_name| {
             if (comptime eq(u8, name, method_name)) return iterate(name, a, args);
         }
+        if (ArrayExtra.method(name, base, a, args)) |res| return res;
         const items = a.items;
         const first = arg(args, 0);
         if (comptime eq(u8, name, "at")) {
@@ -260,7 +276,8 @@ const Builtins = struct {
         defer allocator.free(s);
         return if (i < s.len) fromUnits(s[i..][0..1]) else .undef;
     }
-    fn string(comptime name: []const u8, bytes: []const u8, args: []const V) V {
+    fn string(comptime name: []const u8, base: V, args: []const V) V {
+        const bytes = base.str.bytes;
         const first = arg(args, 0);
         const second = arg(args, 1);
         if (comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toUpperCase")) {
@@ -271,9 +288,9 @@ const Builtins = struct {
         }
         const s = units(bytes);
         defer allocator.free(s);
+        if (StringExtra.method(name, base, s, args)) |res| return res;
         if (comptime eq(u8, name, "trim")) {
-            const spaces = [_]u16{ 9, 10, 11, 12, 13, 32, 160, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff };
-            return fromUnits(std.mem.trim(u16, s, &spaces));
+            return fromUnits(std.mem.trim(u16, s, &NumberBuiltin.spaces));
         }
         if (comptime eq(u8, name, "slice") or eq(u8, name, "substring")) {
             const slice = comptime eq(u8, name, "slice");

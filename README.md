@@ -1,6 +1,6 @@
 # Jex — JavaScript → Executable
 
-**0.1.0-alpha.10 · Windows x64 本地预览**
+**0.1.0-alpha.11 · Windows x64 本地预览**
 
 从一个入口文件出发，把多个本地 TypeScript 或 JavaScript 模块编译成一个独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。支持的语言子集见下文。
 
@@ -90,7 +90,7 @@ node jex.ts build examples/errors.ts --memory-stats
 示例在 price 函数里拒绝负数，调用者捕获异常后继续处理其余价格。四次迭代都会打印 checked，包括抛错和执行 continue 的迭代。
 
 - 支持同步 throw、try/catch、try/finally 和 try/catch/finally。catch 可以省略参数或使用解构。可以抛出普通值，包括 null 和 undefined。
-- `new Error(message)` 和 `Error(message)` 支持 name、message 和 `instanceof Error`。`JSON.parse` 非法输入会抛出可捕获的 `SyntaxError`，集合、JSON 循环引用与 `Object.*`/`Array.from` 的无效入参会抛出可捕获的 `TypeError`（均为 `instanceof Error`）。暂不支持 stack、cause 和自定义错误子类。
+- `new Error(message)` 和 `Error(message)` 支持 name、message 和 `instanceof Error`。`JSON.parse` 非法输入会抛出可捕获的 `SyntaxError`，集合、JSON 循环引用、无效比较器与 `Object.*`/`Array.from` 的无效入参会抛出可捕获的 `TypeError`，越界 `toFixed`/`toString`/`repeat`/`fromCodePoint`/`with` 会抛出可捕获的 `RangeError`（均为 `instanceof Error`）。暂不支持 stack、cause 和自定义错误子类。
 - finally 在返回、抛错或跳出当前作用域时执行。如果 finally 自身返回、抛错或跳转，则覆盖此前的操作。
 - switch 按严格相等匹配，支持 default 和贯穿执行。请用花括号包住 case 中的 let 或 const 声明。暂不支持标签跳转。
 - 未捕获的显式异常会在 stderr 输出 Uncaught，清理后以状态码 1 退出。Jex 不支持的运行时操作仍以状态码 2 退出，无法用 catch 捕获。开启内存统计后，分配与释放不平衡会以状态码 3 退出。
@@ -142,21 +142,24 @@ node jex.ts build examples/callbacks.ts
 ```powershell
 node jex.ts build examples/standard.ts
 .\dist\standard.exe "tea,coffee,juice"
+node jex.ts build examples/text-stats.ts
+.\dist\text-stats.exe
 ```
 
 | 范围 | 已接入的成员 |
 | --- | --- |
-| 字符串 | length、数字索引、at、charAt、charCodeAt、slice、substring、trim、split、includes、indexOf、startsWith、endsWith、toUpperCase、toLowerCase |
-| 稠密数组 | Array.isArray、Array.from、Array.of、length、数字索引、at、slice、join、includes、indexOf、push、pop、keys、values、entries、map、filter、reduce、forEach、some、every、find、findIndex |
+| 字符串 | `String(...)`、`String.fromCharCode`、`String.fromCodePoint`、length、数字索引、at、charAt、charCodeAt、codePointAt、slice、substring、trim、trimStart/trimEnd（及 trimLeft/trimRight）、padStart、padEnd、repeat、concat、split、includes、indexOf、lastIndexOf、startsWith、endsWith、replace、replaceAll、toUpperCase、toLowerCase、toString |
+| 稠密数组 | `Array.isArray`、`Array.from`、`Array.of`、length、数字索引、at、slice、concat、flat、flatMap、join、includes、indexOf、lastIndexOf、push、pop、shift、unshift、splice、toSpliced、reverse、toReversed、sort、toSorted、fill、with、keys、values、entries、map、filter、reduce、reduceRight、forEach、some、every、find、findIndex、findLast、findLastIndex |
+| Number 与全局转换 | `Number(...)`、`Boolean(...)`、`isNaN`、`isFinite`、`parseInt`、`parseFloat`、`Number.isNaN`、`Number.isFinite`、`Number.isInteger`、`Number.isSafeInteger`、`Number.parseInt`、`Number.parseFloat`、`Number` 数值常量（`MAX_SAFE_INTEGER`、`MIN_SAFE_INTEGER`、`MAX_VALUE`、`MIN_VALUE`、`EPSILON`、`POSITIVE_INFINITY`、`NEGATIVE_INFINITY`、`NaN`）、`toFixed`、`toString(radix?)` |
 | Map 与 Set | `new Map(entries?)`、`new Set(iterable?)`、size、set、get、add、has、delete、clear、keys、values、entries、forEach、`for...of`、`instanceof Map/Set` |
 | Object | Object.keys、Object.values、Object.entries、Object.fromEntries、Object.assign、Object.hasOwn、Object.is |
 | JSON | JSON.parse、JSON.stringify（含嵌套对象/数组、转义、Unicode、格式化缩进、`replacer`、`toJSON`、可捕获 `SyntaxError`/`TypeError` 与循环引用检测） |
-| Math | abs、ceil、floor、trunc、round、sqrt、pow、min、max、sign、sin、cos、exp、log、log2、log10 |
+| Math | abs、ceil、floor、trunc、round、sqrt、cbrt、pow、hypot、min、max、sign、sin、cos、tan、asin、acos、atan、atan2、sinh、cosh、tanh、asinh、acosh、atanh、exp、expm1、log、log1p、log2、log10、clz32、imul、fround |
 | 数值常量 | NaN、Infinity 和 Math 的 E、PI、LN2、LN10、LOG2E、LOG10E、SQRT2、SQRT1_2 |
 
-方法使用点号直接调用。字符串位置按 UTF-16 码元计数，支持中文和完整的代理对。生成孤立代理项时会报错。大小写转换仅支持 ASCII，split 支持字符串分隔符和数值上限，不支持正则。数学运算、索引和长度参数不支持任意字符串转数字。浮点超越函数的末位可能因平台不同而有差异。
+方法使用点号直接调用。字符串位置按 UTF-16 码元计数，支持中文和完整的代理对；生成孤立代理项时会报错。大小写转换仅支持 ASCII，`split` / `replace` / `replaceAll` 支持字符串搜索（`replace`/`replaceAll` 支持 `$$`/`$&`/`` $` ``/`$'` 模板与回调函数），暂不支持正则。`Number(...)`、`parseInt`、`parseFloat` 支持 ECMAScript 空白与进制规则；`toFixed` 基于精确 IEEE-754 二进制尾数舍入。浮点超越函数的末位可能因平台不同而有差异。
 
-数组的 includes 能找到 NaN，indexOf 遵循严格相等规则。join 支持基本值，null 和 undefined 产生空字段。push 与 pop 需要 ARC，所有别名共享修改。暂不支持嵌套容器的自动字符串转换。
+数组的 includes 能找到 NaN，`indexOf` / `lastIndexOf` 遵循严格相等规则。`sort` 与 `toSorted` 实现 ECMA-262 稳定排序并将 `undefined` 置于末尾。`push`、`pop`、`shift`、`unshift`、`splice`、`reverse`、`sort`、`fill` 为原地变更方法，需要 ARC 并参与循环引用检查；`toReversed`、`toSorted`、`toSpliced`、`with`、`concat`、`flat`、`flatMap` 返回新数组，两种内存模式均支持。暂不支持嵌套容器的自动字符串转换。
 
 遍历以开始时的长度为上限，回调可读取元素、索引和原数组。reduce 的首个参数是累加器，空数组必须提供初始值。若回调缩短数组导致 map 需要产生空洞，程序会报错。
 

@@ -12,14 +12,20 @@ import type {
 } from 'oxc-parser'
 import {
   arrayCalls,
+  arrayMutations,
   callbackArity,
   collectionMutations,
+  globalCalls,
   type IR,
   jsonCalls,
   mathCalls,
   mathConstants,
   methods,
+  numberCalls,
+  numberConstants,
   objectCalls,
+  stringCalls,
+  throwingMethods,
 } from './ir.ts'
 import type { ScopeEnv } from './scope.ts'
 
@@ -96,7 +102,23 @@ function lowerUnaryExpr(env: ScopeEnv, n: UnaryExpression): IR {
   if (n.operator === 'typeof') {
     const x = n.argument
     if (x.type === 'Identifier' && !env.lookup(x.name) && !env.unit.names.has(x.name)) {
-      if (['Error', 'Array', 'Map', 'Set', 'Object'].includes(x.name)) return ['str', 'function']
+      if (
+        [
+          'Error',
+          'Array',
+          'Map',
+          'Set',
+          'Object',
+          'Number',
+          'String',
+          'Boolean',
+          'isNaN',
+          'isFinite',
+          'parseInt',
+          'parseFloat',
+        ].includes(x.name)
+      )
+        return ['str', 'function']
       if (['Math', 'JSON', 'console', 'process'].includes(x.name)) return ['str', 'object']
       if (!['Infinity', 'NaN'].includes(x.name)) return ['str', 'undefined']
     }
@@ -151,6 +173,13 @@ function lowerMemberExpr(env: ScopeEnv, n: MemberExpression): IR {
     if (value === undefined) env.unit.fail(n, 'unsupported Math member')
     return ['num', value]
   }
+  if (env.builtin(obj, 'Number') && !n.computed && n.property.type === 'Identifier') {
+    const value = numberConstants.get(n.property.name)
+    if (value === undefined) env.unit.fail(n, 'unsupported Number member')
+    if (value === 'NaN' || value === 'Infinity') return ['special', value]
+    if (value === '-Infinity') return ['neg', ['special', 'Infinity']]
+    return ['num', value]
+  }
   const b = env.namespace(n)
   if (b?.kind === 'fn') return ['named', b.id, callbackArity(b.n.params)]
   if (b?.kind === 'value') return ['global', b.id]
@@ -200,15 +229,25 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
     if (name === 'from') env.state.control = env.state.exceptions = true
     return ['builtin', `array_${name}`, ...args]
   }
+  if (env.builtin(c.object, 'String')) {
+    if (!stringCalls.has(name)) env.unit.fail(n, `unsupported String.${name}`)
+    if (name === 'fromCodePoint') env.state.control = env.state.exceptions = true
+    return ['builtin', `string_${name}`, ...args]
+  }
+  if (env.builtin(c.object, 'Number')) {
+    if (!numberCalls.has(name)) env.unit.fail(n, `unsupported Number.${name}`)
+    return ['builtin', `number_${name}`, ...args]
+  }
   if (!methods.has(name) && !env.state.classMethods.has(name)) {
     if (c.optional) return ['invoke', lowerExpr(env, c), ...args]
     env.unit.fail(n, `unsupported method .${name}`)
   }
   if (env.state.noArc && !env.state.classMethods.has(name)) {
-    if (name === 'push' || name === 'pop') env.unit.fail(n, 'array mutation requires ARC')
+    if (arrayMutations.has(name)) env.unit.fail(n, 'array mutation requires ARC')
     if (collectionMutations.has(name)) env.unit.fail(n, 'collection mutation requires ARC')
     if (name === 'next') env.unit.fail(n, 'iterator mutation requires ARC')
   }
+  if (throwingMethods.has(name)) env.state.control = env.state.exceptions = true
   return ['method', name, lowerExpr(env, c.object), ...args]
 }
 
@@ -217,6 +256,9 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   if (env.builtin(c, 'Error')) return makeError(env, n.arguments, n)
   if (env.builtin(c, 'Map')) env.unit.fail(n, 'Map requires new')
   if (env.builtin(c, 'Set')) env.unit.fail(n, 'Set requires new')
+  if (c.type === 'Identifier' && env.builtin(c, c.name) && globalCalls.has(c.name)) {
+    return ['builtin', `global_${c.name}`, ...n.arguments.map((a) => lowerExpr(env, a))]
+  }
   if (c.type === 'MemberExpression' && c.object.type === 'Super') {
     if (!env.home?.derived || !env.ready || c.computed || c.property.type !== 'Identifier')
       env.unit.fail(c, 'expected super.method()')
