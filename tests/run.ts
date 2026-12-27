@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, mkdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { lower } from '../src/frontend.mjs'
+import { lower } from '../src/frontend.ts'
 
-const tmp = mkdtempSync(join(tmpdir(), 'jex test '))
+const tempRoot = resolve(import.meta.dirname, '../.jex/tmp')
+mkdirSync(tempRoot, { recursive: true })
+const tmp = mkdtempSync(join(tempRoot, 'jex test '))
 const win = process.platform === 'win32'
-const cli = resolve(import.meta.dirname, '../jex.mjs')
-function run(exe, args, opts = {}) {
+const cli = resolve(import.meta.dirname, '../jex.ts')
+function run(exe: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) {
   const p = spawnSync(exe, args, { encoding: 'utf8', windowsHide: true, timeout: 240000, ...opts })
   if (p.error) throw p.error
   assert.equal(p.status, 0, p.stderr)
@@ -17,9 +18,9 @@ function run(exe, args, opts = {}) {
 
 try {
   let cases = 0
-  function compare(file, ...inputs) {
+  function compare(file: string, ...inputs: string[][]) {
     file = resolve(file)
-    const dir = join(tmp, 'isolated ' + cases)
+    const dir = join(tmp, `isolated ${cases}`)
     mkdirSync(dir)
     const exe = join(dir, win ? 'test.exe' : 'test')
     run(process.execPath, [cli, 'build', file, '-o', exe])
@@ -33,7 +34,10 @@ try {
     }
     for (const args of inputs) {
       const expected = run(process.execPath, [file, ...args])
-      const actual = run(exe, args, { cwd: dir, env: win ? {SystemRoot: process.env.SystemRoot, PATH:''} : {PATH:''} })
+      const actual = run(exe, args, {
+        cwd: dir,
+        env: win ? { SystemRoot: process.env.SystemRoot, PATH: '' } : { PATH: '' },
+      })
       assert.equal(actual, expected)
       console.log('PASS', ++cases, JSON.stringify(actual.trim()))
     }
@@ -41,7 +45,9 @@ try {
   compare('examples/fib.ts', [])
   compare('examples/hello.js', [], ['世界'], ['Native 42'])
   const test = join(tmp, 'values.ts')
-  writeFileSync(test, `
+  writeFileSync(
+    test,
+    `
     type Mixed = number | string
     function twice(value: any): any { return value + value }
     let x: any = 3
@@ -52,12 +58,13 @@ try {
     while (i > 0) { console.log(i); i-- }
     { const x: Mixed = 42; console.log(x === 42 ? "ok" : "no") }
     console.log(x, false, 1.25, "a" + 2)
-  `)
+  `,
+  )
   compare(test, [])
   // Read counters from stderr so native stdout still has to match Node exactly.
   const memoryFile = resolve('examples/memory.ts')
   const runs = [['short'], ['long'], ['short', '世界'], ['short', '']]
-  const baseline = runs.map(args => run(process.execPath, [memoryFile, ...args]))
+  const baseline = runs.map((args) => run(process.execPath, [memoryFile, ...args]))
   for (const mode of ['arc', 'no-arc']) {
     const exe = join(tmp, mode + (win ? '.exe' : ''))
     const flags = mode === 'arc' ? [] : ['--no-arc']
@@ -66,7 +73,10 @@ try {
       const p = spawnSync(exe, args, { encoding: 'utf8', windowsHide: true, timeout: 60000 })
       assert.equal(p.status, 0, p.error?.message ?? p.stderr)
       assert.equal(p.stdout, baseline[idx])
-      const stats = /^JEX_MEMORY mode=(\S+) allocated=(\d+) freed=(\d+) live_bytes=(\d+) peak_bytes=(\d+)$/.exec(p.stderr.trim())
+      const stats =
+        /^JEX_MEMORY mode=(\S+) allocated=(\d+) freed=(\d+) live_bytes=(\d+) peak_bytes=(\d+)$/.exec(
+          p.stderr.trim(),
+        )
       assert.ok(stats, p.stderr)
       assert.equal(stats[1], mode)
       assert.equal(stats[2], stats[3])
@@ -77,7 +87,9 @@ try {
     }
   }
   const collections = join(tmp, 'collections.ts')
-  writeFileSync(collections, `
+  writeFileSync(
+    collections,
+    `
     function make(i: number) {
       const child = {name: "item" + i}
       return {rows: [child, child], empty: [], extra: {}}
@@ -94,9 +106,10 @@ try {
     const obj = make(10)
     console.log(last, obj.empty.length, obj.extra.missing, obj.rows[9], obj.rows["01"])
     console.log(make(3).rows[1].name, obj.rows === obj.rows, obj !== make(10))
-  `)
-  function checkCollections(file, flags, inputs) {
-    const exe = join(tmp, 'collections' + (win ? '.exe' : ''))
+  `,
+  )
+  function checkCollections(file: string, flags: string[], inputs: string[][]) {
+    const exe = join(tmp, `collections${win ? '.exe' : ''}`)
     run(process.execPath, [cli, 'build', file, ...flags, '--memory-stats', '-o', exe])
     for (const args of inputs) {
       const p = spawnSync(exe, args, { encoding: 'utf8', windowsHide: true, timeout: 60000 })
@@ -128,18 +141,35 @@ try {
     if (process.argv[2] === "bounds") b[10] = 42
   `
   writeFileSync(mutation, source)
-  assert.throws(() => lower('mutation.ts', source, {noArc:true}), /property writes require ARC/)
+  assert.throws(() => lower('mutation.ts', source, { noArc: true }), /property writes require ARC/)
   const exe = checkCollections(mutation, [], [[]])
-  for (const arg of ['cycle','direct','bounds']) {
-    const p = spawnSync(exe, [arg], {encoding:'utf8', windowsHide:true, timeout:10000})
+  for (const arg of ['cycle', 'direct', 'bounds']) {
+    const p = spawnSync(exe, [arg], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
     assert.equal(p.status, 2)
     assert.match(p.stderr, arg === 'bounds' ? /existing property/ : /cyclic reference/)
   }
-  const invalid = ['eval("1")','new Function("return 1")','import("fs")','const x = {get x(){return 1}}','const a = 1; a++','let x = x','const a =','function f(){ return missing }','async function f() {}','const a = [1,,3]','const x = {__proto__: null}', 'const x = {...{}}']
+  const invalid = [
+    'eval("1")',
+    'new Function("return 1")',
+    'import("fs")',
+    'const x = {get x(){return 1}}',
+    'const a = 1; a++',
+    'let x = x',
+    'const a =',
+    'function f(){ return missing }',
+    'async function f() {}',
+    'const a = [1,,3]',
+    'const x = {__proto__: null}',
+    'const x = {...{}}',
+  ]
   for (const code of invalid) {
     assert.throws(() => lower('invalid.ts', code), /invalid\.ts:\d+:\d+/)
   }
-  console.log('PASS', invalid.length, 'invalid sources, 1 no-ARC write and 3 invalid runtime writes rejected')
+  console.log(
+    'PASS',
+    invalid.length,
+    'invalid sources, 1 no-ARC write and 3 invalid runtime writes rejected',
+  )
 } finally {
-  rmSync(tmp, { recursive:true, force:true })
+  rmSync(tmp, { recursive: true, force: true })
 }

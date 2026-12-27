@@ -6,3 +6,9 @@ dist/
 *.exe
 *.pdb
 *.obj
+*.tsbuildinfo
+*.log
+*.tmp
+.env
+.env.*
+!.env.example

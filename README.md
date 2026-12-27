@@ -10,7 +10,7 @@
 
 ```powershell
 npm.cmd ci --ignore-scripts
-node jex.mjs build examples/fib.ts -o dist/fib.exe
+node jex.ts build examples/fib.ts -o dist/fib.exe
 .\dist\fib.exe
 ```
 
@@ -24,18 +24,20 @@ sum = 143
 再用运行时参数试一遍。同一个程序可以接收不同的名字。
 
 ```powershell
-node jex.mjs build examples/hello.js -o dist/hello.exe
+node jex.ts build examples/hello.js -o dist/hello.exe
 .\dist\hello.exe 世界
 .\dist\hello.exe Jex
 ```
 
 ## 开发命令
 
+所有维护脚本统一用 Node 直接运行的 TypeScript。详见[目录、语言与临时文件规范](AGENTS.md)。执行 `npm run check` 可一次完成类型检查、目录和格式检查以及运行测试。
+
 ```powershell
-node jex.mjs --version
-node jex.mjs check examples/fib.ts
-node jex.mjs emit-zig examples/fib.ts -o dist/fib.zig
-npm.cmd test
+node jex.ts --version
+node jex.ts check examples/fib.ts
+node jex.ts emit-zig examples/fib.ts -o dist/fib.zig
+npm.cmd run check
 ```
 
 `check` 只检查当前前端接受的语法和名字绑定，不做完整类型检查，也不保证通过 Zig 编译。`emit-zig` 可用来查看业务函数及运行时。构建和导出会覆盖指定输出文件，请使用独立的输出路径。
@@ -55,7 +57,7 @@ npm.cmd test
 ## 数组和普通对象
 
 ```powershell
-node jex.mjs build examples/collections.ts --memory-stats
+node jex.ts build examples/collections.ts --memory-stats
 .\dist\collections.exe Ada
 ```
 
@@ -73,8 +75,8 @@ node jex.mjs build examples/collections.ts --memory-stats
 - `--no-arc` 禁用引用计数。读取持有动态字符串的变量时复制内容，函数调用和返回转移所有权。多次读取长字符串会增加复制成本。
 
 ```powershell
-node jex.mjs build examples/memory.ts --memory-stats -o dist/arc.exe
-node jex.mjs build examples/memory.ts --no-arc --memory-stats -o dist/noarc.exe
+node jex.ts build examples/memory.ts --memory-stats -o dist/arc.exe
+node jex.ts build examples/memory.ts --no-arc --memory-stats -o dist/noarc.exe
 .\dist\arc.exe long
 .\dist\noarc.exe long
 ```

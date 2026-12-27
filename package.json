@@ -4,16 +4,25 @@
   "private": true,
   "type": "module",
   "bin": {
-    "jex": "./jex.mjs"
+    "jex": "./jex.ts"
   },
   "scripts": {
-    "test": "node tests/run.mjs",
-    "demo": "node jex.mjs build examples/fib.ts -o dist/fib.exe"
+    "test": "node tests/run.ts",
+    "demo": "node jex.ts build examples/fib.ts -o dist/fib.exe",
+    "typecheck": "tsc --noEmit",
+    "lint": "node scripts/layout.ts && biome check --error-on-warnings && zig fmt --check src",
+    "format": "biome check --write && zig fmt src",
+    "check": "npm run typecheck && npm run lint && npm test"
   },
   "engines": {
     "node": ">=22.18"
   },
   "dependencies": {
     "oxc-parser": "0.164.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@types/node": "24.19.5",
+    "typescript": "7.1.2"
   }
 }
