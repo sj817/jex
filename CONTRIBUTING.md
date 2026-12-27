@@ -12,7 +12,7 @@ Use Node 24 and Zig 0.16.0. Run `npm ci --ignore-scripts` and `npm run check` fr
 
 - Add a tiny case to `tests/run.ts`. A good first case covers shadowed variables, signed zero, unicode text or nested conditions. Test the same program with different command-line arguments.
 - Improve unsupported syntax messages in `src/frontend.ts`. Include line and column. Reject unsupported semantics explicitly.
-- Extend the Zig code generator and runtime together. A small next feature is numeric `Math.abs` with tests for negative zero, NaN and shadowing of the global Math binding.
+- Extend the Zig code generator and runtime together. For short-circuit expressions, include a side effect in the skipped branch and check that the left operand runs once.
 
 ## Review checklist
 
@@ -22,6 +22,8 @@ Use Node 24 and Zig 0.16.0. Run `npm ci --ignore-scripts` and `npm run check` fr
 4. Describe any new build dependency, its license, disk impact and whether it reaches the final executable.
 
 ## Current boundaries
+
+Use `tests/fixtures/modern.ts` for destructuring, iteration, spread, templates and short-circuit regressions. The linker and frontend share binding discovery. Reserve all names before lowering defaults, then initialize them left to right. Fixed parameters consume their argument once. Rest parameters acquire their own values before the frame releases extra arguments. A spread builder transfers its elements to the consumer and frees its temporary buffer.
 
 For a new built-in, check lexical shadowing in `src/frontend.ts` and implement the operation in `src/builtins.zig`. The generator embeds that file alongside the runtime. Method calls consume the receiver and arguments, so acquire or transfer any return value that must outlive them. Extend the Node comparison fixtures under `tests/fixtures/` and exercise both memory modes for read-only methods.
 

@@ -3,6 +3,7 @@ import { resolve, sep } from 'node:path'
 import {
   type Directive,
   type ModuleExportName,
+  type Node,
   type Function as OxcFunction,
   parseSync,
   type Statement,
@@ -11,6 +12,22 @@ import {
 import { ResolverFactory } from 'oxc-resolver'
 
 export type Stmt = Statement | Directive
+export function bindings(n: Node): Extract<Node, { type: 'Identifier' }>[] {
+  switch (n.type) {
+    case 'Identifier':
+      return [n]
+    case 'ArrayPattern':
+      return n.elements.flatMap((e) => (e ? bindings(e) : []))
+    case 'ObjectPattern':
+      return n.properties.flatMap((p) => bindings(p.type === 'RestElement' ? p.argument : p.value))
+    case 'RestElement':
+      return bindings(n.argument)
+    case 'AssignmentPattern':
+      return bindings(n.left)
+    default:
+      return []
+  }
+}
 export type Binding =
   | { kind: 'fn'; id: number; n: OxcFunction }
   | { kind: 'value'; id: number; mutable: boolean }
@@ -90,9 +107,10 @@ export function link(entry: string, source?: string) {
       }
       if (n.type === 'VariableDeclaration') {
         for (const d of n.declarations) {
-          if (d.id.type !== 'Identifier') fail(d.id)
-          const b = bind(d.id.name, { kind: 'value', id: globals++, mutable: n.kind === 'let' }, d)
-          if (publish) exports.set(d.id.name, b)
+          for (const { name } of bindings(d.id)) {
+            const b = bind(name, { kind: 'value', id: globals++, mutable: n.kind === 'let' }, d)
+            if (publish) exports.set(name, b)
+          }
         }
       } else if (publish) fail(n, 'unsupported exported declaration')
       unit.body.push(n)

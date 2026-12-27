@@ -20,10 +20,90 @@ fn index(n: Json) WriteError!void {
     try out.print("{d}", .{n.integer});
 }
 
+var serial: usize = 0;
+fn expanded(op: S, args: []const Json, id: usize) WriteError!void {
+    const object = is(op, "object");
+    const method = is(op, "method");
+    const invoke = is(op, "invoke");
+    const start: usize = if (method) 2 else if (invoke or is(op, "call") or is(op, "math")) 1 else 0;
+    try out.print("build{d}: {{ var pack{d}:Pack=.{{}}; defer pack{d}.free();\n", .{ id, id, id });
+    if (invoke or method) {
+        try out.print("const base{d}: V = ", .{id});
+        try emit(args[start - 1]);
+        try put(";\n");
+    }
+    var i = start;
+    while (i < args.len) : (i += 1) {
+        try out.print("pack{d}.", .{id});
+        if (is(tag(args[i]), "spread")) {
+            try put(if (object) "merge(" else "expand(");
+            try emit(at(args[i], 1));
+            if (object) try put(", &.{}");
+        } else {
+            try put(if (object) "field(" else "add(");
+            try emit(args[i]);
+            if (object) {
+                i += 1;
+                try put(", ");
+                try emit(args[i]);
+            }
+        }
+        try put(");\n");
+    }
+    try out.print("break :build{d} ", .{id});
+    if (object or is(op, "array")) try put(if (object) "Collection.make(false," else "Collection.make(true,") else if (invoke) try out.print("Callable.invoke(base{d},", .{id}) else if (is(op, "call")) try out.print("jex_fn_{d}(.{{.args=", .{args[0].integer}) else if (method) try out.print("Builtins.method(\"{s}\",base{d},", .{ args[0].string, id }) else if (is(op, "math")) try out.print("Builtins.math(\"{s}\",", .{args[0].string}) else if (is(op, "isArray")) try put("Builtins.isArray(") else try put("log(");
+    try out.print("pack{d}.values.items", .{id});
+    if (is(op, "call")) try put("}");
+    try put("); }");
+}
 fn emit(n: Json) WriteError!void {
     const op = tag(n);
     const args = n.array.items[1..];
-    if (is(op, "block")) {
+    serial += 1;
+    const id = serial;
+    for (args) |arg| if (arg == .array and is(tag(arg), "spread")) return expanded(op, args, id);
+    if (is(op, "lazy")) {
+        const kind = args[0].string;
+        try out.print("lazy{d}: {{ const lhs{d}: V = ", .{ id, id });
+        try emit(args[1]);
+        try put("; if (");
+        if (is(kind, "??")) try out.print("lhs{d}!=.nil and lhs{d}!=.undef", .{ id, id }) else if (is(kind, "default")) try out.print("lhs{d}!=.undef", .{id}) else try out.print("{s}lhs{d}.truthy()", .{ if (is(kind, "&&")) "!" else "", id });
+        try out.print(") break :lazy{d} lhs{d}; lhs{d}.drop(); break :lazy{d} ", .{ id, id, id, id });
+        try emit(args[2]);
+        try put("; }");
+    } else if (is(op, "guard")) {
+        const slot = args[0].integer;
+        try out.print("guard{d}: {{ vars[{d}]=", .{ id, slot });
+        try emit(args[1]);
+        try out.print("; defer vars[{d}].drop(); if(vars[{d}]==.nil or vars[{d}]==.undef) break :guard{d} V.undef; break :guard{d} ", .{ slot, slot, slot, id, id });
+        try emit(args[2]);
+        try put("; }");
+    } else if (is(op, "each")) {
+        const slot = args[0].integer;
+        try out.print("{{ var iter{d}=Iterator{{.source=", .{id});
+        try emit(args[1]);
+        try out.print("}}; defer iter{d}.source.drop(); while(iter{d}.next())|element{d}|{{ vars[{d}]=element{d}; defer vars[{d}].drop();\n", .{ id, id, id, slot, id, slot });
+        try emit(args[2]);
+        try put("} }\n");
+    } else if (is(op, "parameter")) {
+        // Each fixed argument is consumed once by its binding pattern.
+        try out.print("Builtins.arg(frame.args,{d})", .{args[0].integer});
+    } else if (is(op, "rest")) {
+        try out.print("Pack.rest(frame.args,{d})", .{args[0].integer});
+    } else if (is(op, "omit")) {
+        try put("Pack.omit(");
+        try emit(args[0]);
+        try put(",&.{");
+        for (args[1..]) |key| {
+            try emit(key);
+            try put(",");
+        }
+        try put("})");
+    } else if (is(op, "asArray") or is(op, "asObject")) {
+        try put("Pack.pattern(");
+        try emit(args[0]);
+        try put(if (is(op, "asArray")) ",true)" else ",false)");
+    } else if (is(op, "block")) {
         try put("{\n");
         for (args) |s| try emit(s);
         try put("}\n");
@@ -245,7 +325,6 @@ fn function(n: Json, id: usize) WriteError!void {
     if (id != 0) try out.print("defer frame.releaseExtra({d});\n", .{arity});
     if (slots > 0) {
         try out.print("var vars: [{d}]V = undefined;\n", .{slots});
-        for (0..arity) |i| try out.print("vars[{d}] = Builtins.arg(frame.args,{d});\ndefer vars[{d}].drop();\n", .{ i, i, i });
     }
     const body = at(n, 2).array.items;
     for (body) |s| try emit(s);

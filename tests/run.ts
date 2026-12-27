@@ -44,6 +44,7 @@ try {
     }
   }
   compare('examples/fib.ts', [])
+  compare('examples/modern.ts', [])
   compare('examples/modules/index.ts', [])
   moduleTests(tmp, (file, flags) => {
     const exe = join(tmp, `alias${win ? '.exe' : ''}`)
@@ -157,6 +158,11 @@ try {
     rejectCall(binary, 'empty', /empty reduce/)
     rejectCall(binary, 'bad', /array callback/)
   }
+  for (const flags of [[], ['--no-arc']]) {
+    const modern = checkCollections('tests/fixtures/modern.ts', flags, [[], ['long']])
+    rejectCall(modern, 'bad', /expected iterable/)
+    rejectCall(modern, 'null', /invalid destructuring source/)
+  }
   const shared = checkCollections('tests/fixtures/capture-write.ts', [], [[]])
   for (const arg of ['cycle', 'self']) rejectCall(shared, arg, /cyclic reference/)
   assert.throws(
@@ -202,7 +208,12 @@ try {
     'const f=function*(){}',
     'const a = [1,,3]',
     'const x = {__proto__: null}',
-    'const x = {...{}}',
+    'const {[x]: y}={}',
+    'const [x=x]=[]',
+    'function f(a=b,b=2){return a}',
+    'const x=1; [x]=[2]',
+    'for (var x of []) {}',
+    'const text=tag`x`',
     'Math.random()',
     'const Math = {abs: 1}; Math.abs(-1)',
     'const Array = {}; Array.isArray([])',
@@ -214,7 +225,7 @@ try {
   console.log(
     'PASS',
     invalid.length,
-    'invalid sources, 4 no-ARC writes and 12 invalid runtime operations rejected',
+    'invalid sources, 4 no-ARC writes and 16 invalid runtime operations rejected',
   )
 } finally {
   rmSync(tmp, { recursive: true, force: true })

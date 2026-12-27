@@ -1,5 +1,5 @@
 import type { MemberExpression, Node, Function as OxcFunction } from 'oxc-parser'
-import { link, type Stmt, type Unit } from './modules.ts'
+import { bindings, link, type Stmt, type Unit } from './modules.ts'
 
 type IR = [string, ...(number | boolean | string | IR)[]]
 type BindingState = { captured: boolean; written: boolean }
@@ -12,6 +12,9 @@ type Local = {
 }
 type Slot = { pending: true } | Local
 type Compiled = [number, number, IR[]]
+function callbackArity(params: OxcFunction['params']) {
+  return params.at(-1)?.type === 'RestElement' ? 4 : params.length
+}
 const mathConstants = new Map(
   Object.entries({
     E: Math.E,
@@ -87,6 +90,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
     const fail: Unit['fail'] = unit.fail
     const names = unit.names
     const moduleScope = () => top && scopes.length === 1
+    const fixed = params.length - Number(params.at(-1)?.type === 'RestElement')
     let count = 0
     const scopes = [new Map<string, Slot>()]
     const current = () => scopes[scopes.length - 1]
@@ -133,7 +137,82 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
       })
       return ref
     }
-    const parameters = params.map((p) => declare(p, false))
+    function reserve(pattern: Node) {
+      for (const { name } of bindings(pattern)) {
+        if (current().has(name)) fail(pattern, `duplicate binding ${name}`)
+        current().set(name, { pending: true })
+      }
+    }
+    function bind(n: Node, value: IR, kind: 'const' | 'let' | 'assign'): IR[] {
+      if (n.type === 'AssignmentPattern')
+        return bind(n.left, ['lazy', 'default', value, expr(n.right)], kind)
+      if (n.type === 'Identifier') {
+        if (kind === 'assign') return [storeBinding(n, value)]
+        current().delete(n.name)
+        if (moduleScope()) {
+          const b = names.get(n.name)
+          if (b?.kind !== 'value') fail(n)
+          return [['globalInit', b.id, value]]
+        }
+        const ref = declare(n, kind === 'const')
+        const decl: IR = ['init', ref.slot, value]
+        fixups.push(() => {
+          if (ref.state.captured && !ref.constant && !noArc) decl[2] = ['array', value]
+        })
+        return [decl]
+      }
+      if (n.type !== 'ArrayPattern' && n.type !== 'ObjectPattern') fail(n, 'unsupported binding')
+      const slot = count++
+      const base: IR = ['local', slot]
+      const code: IR[] = [
+        ['init', slot, [n.type === 'ArrayPattern' ? 'asArray' : 'asObject', value]],
+      ]
+      if (n.type === 'ArrayPattern') {
+        n.elements.forEach((e, i) => {
+          if (!e) return
+          if (e.type === 'RestElement')
+            code.push(...bind(e.argument, ['method', 'slice', base, ['num', i]], kind))
+          else code.push(...bind(e, ['get', base, ['num', i]], kind))
+        })
+      } else {
+        const keys: IR[] = []
+        for (const p of n.properties) {
+          if (p.type === 'RestElement') {
+            code.push(...bind(p.argument, ['omit', base, ...keys], kind))
+            continue
+          }
+          if (p.computed) fail(p, 'computed pattern key')
+          const key =
+            p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null
+          if (typeof key !== 'string' || !key.isWellFormed()) fail(p, 'expected string key')
+          keys.push(['str', key])
+          code.push(...bind(p.value, ['get', base, ['str', key]], kind))
+        }
+      }
+      code.push(['set', slot, ['undefined']])
+      return code
+    }
+    const replacements = new Map<Node, IR>()
+    function chain(root: Node): IR {
+      const steps: Node[] = []
+      let cursor = root
+      while (cursor.type === 'MemberExpression' || cursor.type === 'CallExpression') {
+        if (cursor.optional)
+          steps.unshift(cursor.type === 'MemberExpression' ? cursor.object : cursor.callee)
+        cursor = cursor.type === 'MemberExpression' ? cursor.object : cursor.callee
+      }
+      function next(i: number): IR {
+        const base = steps[i]
+        if (!base) return expr(root)
+        const value = expr(base)
+        const slot = count++
+        replacements.set(base, ['local', slot])
+        const result = next(i + 1)
+        replacements.delete(base)
+        return ['guard', slot, value, result]
+      }
+      return next(0)
+    }
     function namespace(n: MemberExpression) {
       if (n.object.type !== 'Identifier' || lookup(n.object.name)) return
       const ns = names.get(n.object.name)
@@ -151,12 +230,29 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
     }
 
     function member(n: MemberExpression): [IR, IR] {
-      if (n.optional || n.property.type === 'PrivateIdentifier') fail(n)
+      if (n.property.type === 'PrivateIdentifier') fail(n)
       return [expr(n.object), n.computed ? expr(n.property) : ['str', n.property.name]]
     }
     function expr(n: Node | null): IR {
       if (!n) throw Error('missing expression')
+      const replacement = replacements.get(n)
+      if (replacement) return replacement
       switch (n.type) {
+        case 'ChainExpression':
+          return chain(n.expression)
+        case 'LogicalExpression':
+          return ['lazy', n.operator, expr(n.left), expr(n.right)]
+        case 'SpreadElement':
+          return ['spread', expr(n.argument)]
+        case 'TemplateLiteral': {
+          let result: IR = ['str', '']
+          for (const [i, q] of n.quasis.entries()) {
+            if (!q.value.cooked?.isWellFormed()) fail(q, 'invalid template literal')
+            if (i) result = ['+', result, expr(n.expressions[i - 1])]
+            if (q.value.cooked) result = ['+', result, ['str', q.value.cooked]]
+          }
+          return result
+        }
         case 'ArrowFunctionExpression':
         case 'FunctionExpression': {
           if (n.async || n.generator || n.id || !n.body)
@@ -171,7 +267,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
             lookup,
             values,
           )
-          return ['closure', id, n.params.length, ...values]
+          return ['closure', id, callbackArity(n.params), ...values]
         }
         case 'Literal':
           if ('regex' in n || 'bigint' in n) fail(n, 'unsupported literal')
@@ -187,7 +283,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
           if (ref?.pending) fail(n, 'binding used before initialization')
           if (ref) return load(ref)
           const binding = names.get(n.name)
-          if (binding?.kind === 'fn') return ['named', binding.id, binding.n.params.length]
+          if (binding?.kind === 'fn') return ['named', binding.id, callbackArity(binding.n.params)]
           if (binding?.kind === 'value') return ['global', binding.id]
           if (n.name === 'undefined' && !binding) return ['undefined']
           if (!binding && (n.name === 'NaN' || n.name === 'Infinity')) return ['special', n.name]
@@ -209,13 +305,16 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
         case 'ConditionalExpression':
           return ['?:', expr(n.test), expr(n.consequent), expr(n.alternate)]
         case 'ArrayExpression':
-          if (n.elements.some((e) => !e || e.type === 'SpreadElement'))
-            fail(n, 'expected dense array')
+          if (n.elements.some((e) => !e)) fail(n, 'expected dense array')
           return ['array', ...n.elements.map(expr)]
         case 'ObjectExpression': {
           const keys = new Set<string>()
           const pairs: IR[] = []
           for (const p of n.properties) {
+            if (p.type === 'SpreadElement') {
+              pairs.push(expr(p))
+              continue
+            }
             if (p.type !== 'Property' || p.method || p.computed || p.kind !== 'init')
               fail(p, 'expected plain data property')
             const key =
@@ -244,7 +343,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
             return ['num', value]
           }
           const b = namespace(n)
-          if (b?.kind === 'fn') return ['named', b.id, b.n.params.length]
+          if (b?.kind === 'fn') return ['named', b.id, callbackArity(b.n.params)]
           if (b?.kind === 'value') return ['global', b.id]
           if (
             obj.type === 'MemberExpression' &&
@@ -265,6 +364,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
         }
         case 'CallExpression': {
           const c = n.callee
+          if (replacements.has(c)) return ['invoke', expr(c), ...n.arguments.map(expr)]
           if (
             c.type === 'MemberExpression' &&
             !c.computed &&
@@ -289,7 +389,10 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
             }
             if (builtin(c.object, 'Array') && name === 'isArray')
               return ['isArray', ...n.arguments.map(expr)]
-            if (!methods.has(name)) fail(n, `unsupported method .${name}`)
+            if (!methods.has(name)) {
+              if (c.optional) return ['invoke', expr(c), ...n.arguments.map(expr)]
+              fail(n, `unsupported method .${name}`)
+            }
             if (noArc && (name === 'push' || name === 'pop')) fail(n, 'array mutation requires ARC')
             return ['method', name, expr(c.object), ...n.arguments.map(expr)]
           }
@@ -311,7 +414,27 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
       }
     }
     function effect(n: Node): IR {
+      if (n.type === 'ParenthesizedExpression') return effect(n.expression)
+      if (
+        n.type === 'AssignmentExpression' &&
+        n.operator === '=' &&
+        (n.left.type === 'ArrayPattern' || n.left.type === 'ObjectPattern')
+      )
+        return ['block', ...bind(n.left, expr(n.right), 'assign')]
       return n.type === 'AssignmentExpression' ? assignment(n) : ['discard', expr(n)]
+    }
+    function storeBinding(target: Extract<Node, { type: 'Identifier' }>, value: IR): IR {
+      const ref = lookup(target.name)
+      const b = names.get(target.name)
+      if (!ref && b?.kind === 'value' && b.mutable && unit.own.has(target.name))
+        return ['globalSet', b.id, value]
+      if (!ref || ref.pending || ref.constant) fail(target, 'expected a mutable local')
+      ref.state.written = true
+      const store: IR = ['set', ref.slot, value]
+      fixups.push(() => {
+        if (ref.state.captured && !noArc) store.splice(0, 3, 'write', raw(ref), ['num', 0], value)
+      })
+      return store
     }
     function assignment(
       n: Extract<Node, { type: 'AssignmentExpression' | 'UpdateExpression' }>,
@@ -345,17 +468,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
       }
       if (!['=', '+=', '-=', '*=', '/=', '%='].includes(op)) fail(n, `unsupported assignment ${op}`)
       const rhs = expr(n.right)
-      if (ref) {
-        ref.state.written = true
-        const value: IR = op === '=' ? rhs : [op[0], load(ref), rhs]
-        const store: IR = ['set', ref.slot, value]
-        fixups.push(() => {
-          if (ref.state.captured && !noArc) store.splice(0, 3, 'write', raw(ref), ['num', 0], value)
-        })
-        return store
-      }
-      if (globalSlot === undefined) fail(target)
-      return ['globalSet', globalSlot, op === '=' ? rhs : [op[0], ['global', globalSlot], rhs]]
+      return storeBinding(target, op === '=' ? rhs : [op[0], expr(target), rhs])
     }
     function scoped(cb: () => IR[]): IR[] {
       scopes.push(new Map())
@@ -382,21 +495,30 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
         case 'VariableDeclaration':
           if (!['const', 'let'].includes(n.kind) || n.declare)
             fail(n, 'only const and let supported')
-          return n.declarations.map((d) => {
-            if (d.id.type !== 'Identifier') fail(d.id)
-            const init: IR = d.init ? expr(d.init) : ['undefined']
-            current().delete(d.id.name)
-            if (moduleScope()) {
-              const b = names.get(d.id.name)
-              if (b?.kind !== 'value') fail(d)
-              return ['globalInit', b.id, init]
-            }
-            const ref = declare(d.id, n.kind === 'const')
-            const decl: IR = ['init', ref.slot, init]
-            fixups.push(() => {
-              if (ref.state.captured && !ref.constant && !noArc) decl[2] = ['array', init]
-            })
-            return decl
+          return n.declarations.flatMap((d) =>
+            bind(d.id, d.init ? expr(d.init) : ['undefined'], n.kind === 'const' ? 'const' : 'let'),
+          )
+        case 'ForOfStatement':
+          return scoped(() => {
+            const left = n.left
+            if (
+              n.await ||
+              left.type !== 'VariableDeclaration' ||
+              (left.kind !== 'const' && left.kind !== 'let')
+            )
+              fail(n, 'expected for-of with let or const')
+            const pattern = left.declarations[0].id
+            reserve(pattern)
+            const source = expr(n.right)
+            const slot = count++
+            return [
+              [
+                'each',
+                slot,
+                source,
+                ['block', ...bind(pattern, ['local', slot], left.kind), block(n.body)],
+              ],
+            ]
           })
         case 'ExpressionStatement':
           return [effect(n.expression)]
@@ -433,19 +555,21 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
       for (const n of nodes)
         if (n.type === 'VariableDeclaration') {
           for (const d of n.declarations) {
-            if (d.id.type !== 'Identifier') fail(d.id)
-            const name = d.id.name
-            if (current().has(name)) fail(d, `duplicate binding ${name}`)
-            current().set(name, { pending: true })
+            reserve(d.id)
           }
         }
       return nodes.flatMap(statement)
     }
-    const code: IR[] = Array.isArray(body) ? sequence(body) : [['return', expr(body)]]
+    params.forEach(reserve)
+    const code: IR[] = params.flatMap((p, i) =>
+      p.type === 'RestElement'
+        ? bind(p.argument, ['rest', i], 'let')
+        : bind(p, ['parameter', i], 'let'),
+    )
+    if (Array.isArray(body)) code.push(...sequence(body))
+    else code.push(['return', expr(body)])
     for (const finish of fixups) finish()
-    for (const ref of parameters)
-      if (ref.state.captured && !noArc) code.unshift(['set', ref.slot, ['array', raw(ref)]])
-    return [params.length, count, code]
+    return [fixed, count, code]
   }
   // Keep every module initializer in dependency order. Only omit function
   // bodies unreachable from their calls. Even unused code is validated first.
