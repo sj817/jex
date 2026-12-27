@@ -28,7 +28,7 @@ fn expanded(op: S, args: []const Json, id: usize) WriteError!void {
     const start: usize = if (method) 2 else if (invoke or is(op, "call") or is(op, "math")) 1 else 0;
     try out.print("build{d}: {{ var pack{d}:Pack=.{{}}; defer pack{d}.free();\n", .{ id, id, id });
     if (invoke or method) {
-        try out.print("const base{d}: V = ", .{id});
+        try out.print("const base{d}: {s} = ", .{ id, if (invoke and is(tag(args[0]), "target")) "Class.Target" else "V" });
         try emit(args[start - 1]);
         try put(";\n");
     }
@@ -51,7 +51,11 @@ fn expanded(op: S, args: []const Json, id: usize) WriteError!void {
         try put(");\n");
     }
     try out.print("break :build{d} ", .{id});
-    if (object or is(op, "array")) try put(if (object) "Collection.make(false," else "Collection.make(true,") else if (invoke) try out.print("Callable.invoke(base{d},", .{id}) else if (is(op, "call")) try out.print("jex_fn_{d}(.{{.args=", .{args[0].integer}) else if (method) try out.print("Builtins.method(\"{s}\",base{d},", .{ args[0].string, id }) else if (is(op, "math")) try out.print("Builtins.math(\"{s}\",", .{args[0].string}) else if (is(op, "isArray")) try put("Builtins.isArray(") else try put("log(");
+    if (object or is(op, "array")) try put(if (object) "Collection.make(false," else "Collection.make(true,") else if (invoke) try out.print("{s}.invoke(base{d},", .{ if (is(tag(args[0]), "target")) "Class" else "Callable", id }) else if (is(op, "call")) try out.print("jex_fn_{d}(.{{.args=", .{args[0].integer}) else if (method) {
+        try put("Builtins.method(\"");
+        for (args[0].string) |b| try out.print("\\x{x:0>2}", .{b});
+        try out.print("\",base{d},", .{id});
+    } else if (is(op, "math")) try out.print("Builtins.math(\"{s}\",", .{args[0].string}) else if (is(op, "isArray")) try put("Builtins.isArray(") else try put("log(");
     try out.print("pack{d}.values.items", .{id});
     if (is(op, "call")) try put("}");
     try put("); }");
@@ -62,7 +66,40 @@ fn emit(n: Json) WriteError!void {
     serial += 1;
     const id = serial;
     for (args) |arg| if (arg == .array and is(tag(arg), "spread")) return expanded(op, args, id);
-    if (is(op, "lazy")) {
+    if (is(op, "class")) {
+        try out.print("Class.create({d}, ", .{args[0].integer});
+        try emit(args[1]);
+        try out.print(", {}, comptime &.{{", .{args[2].bool});
+        for (args[3..]) |m| {
+            try out.print(".{{.kind=.{s},.name=", .{at(m, 1).string});
+            try emit(at(m, 2));
+            try out.print(".str.bytes,.code=jex_fn_{d}}},", .{at(at(m, 3), 1).integer});
+        }
+        try put("})");
+    } else if (is(op, "initialize")) {
+        try out.print("Class.initialize({d});\n", .{args[0].integer});
+    } else if (is(op, "receiver")) {
+        try put("frame.receiver.read()");
+    } else if (is(op, "define")) {
+        try put("Collection.define(frame.receiver,");
+        try emit(args[0]);
+        try put(",");
+        try emit(args[1]);
+        try put(");\n");
+    } else if (is(op, "target")) {
+        try out.print("Class.Target{{.kind=.{s},.slot={d},.base=", .{ args[0].string, args[1].integer });
+        if (is(args[0].string, "base")) try put("frame.receiver") else try emit(args[2]);
+        try put(",.key=");
+        try emit(args[3]);
+        try put(".str.bytes}");
+    } else if (is(op, "instance") or is(op, "stepField")) {
+        try put(if (is(op, "instance")) "Class.instance(" else "Collection.stepField(");
+        try emit(args[0]);
+        try put(",");
+        try emit(args[1]);
+        if (is(op, "stepField")) try out.print(",{},{}", .{ args[2].bool, args[3].bool });
+        try put(")");
+    } else if (is(op, "lazy")) {
         const kind = args[0].string;
         try out.print("lazy{d}: {{ const lhs{d}: V = ", .{ id, id });
         try emit(args[1]);
@@ -261,7 +298,7 @@ fn emit(n: Json) WriteError!void {
         }
         try put("})");
     } else if (is(op, "invoke")) {
-        try put("Callable.invoke(");
+        try put(if (is(tag(args[0]), "target")) "Class.invoke(" else "Callable.invoke(");
         try emit(args[0]);
         try put(", &.{");
         for (args[1..], 0..) |arg, i| {

@@ -82,6 +82,13 @@ const Builtins = struct {
         return boolean(v == .collection and v.collection.array);
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
+        if (base == .collection and base.collection.class_id != null) {
+            if (base.collection.lookup(name)) |slot| {
+                defer base.drop();
+                return Callable.invoke(slot.read(), args);
+            }
+            return Class.call(base.collection.class_id.?, base, name, args);
+        }
         defer base.drop();
         defer release(args);
         if (base == .str) return string(name, base.str.bytes, args);

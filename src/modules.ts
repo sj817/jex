@@ -96,6 +96,13 @@ export function link(entry: string, source?: string) {
       return b
     }
     function declare(n: Stmt, publish = false) {
+      if (n.type === 'ClassDeclaration') {
+        if (!n.id) fail(n, 'expected named class')
+        const b = bind(n.id.name, { kind: 'value', id: globals++, mutable: false }, n)
+        if (publish) exports.set(n.id.name, b)
+        unit.body.push(n)
+        return
+      }
       if (n.type === 'TSTypeAliasDeclaration' || n.type === 'TSInterfaceDeclaration') return
       if (n.type === 'FunctionDeclaration') {
         if (!n.id || !n.body || n.async || n.generator)
@@ -154,7 +161,12 @@ export function link(entry: string, source?: string) {
       } else if (n.type === 'ExportDefaultDeclaration') {
         const d = n.declaration
         if (d.type === 'TSInterfaceDeclaration') continue
-        if (d.type === 'FunctionDeclaration') {
+        if (d.type === 'ClassDeclaration' && d.id) {
+          declare(d)
+          const binding = unit.names.get(d.id.name)
+          if (!binding) fail(d, 'missing class binding')
+          exports.set('default', binding)
+        } else if (d.type === 'FunctionDeclaration') {
           const b = register(d)
           if (d.id) bind(d.id.name, b, d)
           exports.set('default', b)

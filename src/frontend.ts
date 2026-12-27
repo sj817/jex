@@ -12,6 +12,13 @@ type Local = {
 }
 type Slot = { pending: true } | Local
 type Compiled = [number, number, IR[]]
+type Field = import('oxc-parser').PropertyDefinition
+type ClassScope = {
+  slot: number
+  derived: boolean
+  kind: 'ctor' | 'method' | 'fields'
+  fields?: Field[]
+}
 function callbackArity(params: OxcFunction['params']) {
   return params.at(-1)?.type === 'RestElement' ? 4 : params.length
 }
@@ -74,9 +81,17 @@ const methods = new Set([
 // This bridge only handles syntax and names. Source identifiers never become Zig text.
 export function lower(file: string, source?: string, { noArc = false } = {}) {
   const graph = link(file, source)
+  const classMethods = new Set<string>()
+  for (const module of graph.units)
+    for (const n of module.body)
+      if (n.type === 'ClassDeclaration')
+        for (const m of n.body.body)
+          if (m.type === 'MethodDefinition' && m.key.type === 'Identifier')
+            classMethods.add(m.key.name)
   const all: Compiled[] = []
   let nextId = graph.functions
   function raw(ref: Local): IR {
+    if (ref.slot === -1) return ['receiver']
     return [ref.env ? 'env' : 'local', ref.slot]
   }
   function compile(
@@ -86,6 +101,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
     top = false,
     outer?: (name: string) => Slot | undefined,
     captures: IR[] = [],
+    home?: ClassScope,
   ): Compiled {
     const fail: Unit['fail'] = unit.fail
     const names = unit.names
@@ -94,9 +110,17 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
     let count = 0
     const scopes = [new Map<string, Slot>()]
     const current = () => scopes[scopes.length - 1]
+    let ready = !(home?.kind === 'ctor' && home.derived)
+    if (home)
+      current().set('#this', {
+        slot: -1,
+        constant: true,
+        state: { captured: false, written: false },
+      })
     const captured = new Map<string, Local>()
     const fixups: (() => void)[] = []
     const lookup = (name: string): Slot | undefined => {
+      if (name === '#this' && !ready) fail(unit.body[0], 'this before super()')
       const local = scopes.findLast((s) => s.has(name))?.get(name) ?? captured.get(name)
       if (local) return local
       const parent = outer?.(name)
@@ -233,11 +257,106 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
       if (n.property.type === 'PrivateIdentifier') fail(n)
       return [expr(n.object), n.computed ? expr(n.property) : ['str', n.property.name]]
     }
+    function classDeclaration(n: import('oxc-parser').Class): IR[] {
+      if (!moduleScope() || !n.id || n.abstract || n.declare || n.decorators?.length)
+        fail(n, 'expected concrete module class')
+      const binding = names.get(n.id.name)
+      if (binding?.kind !== 'value') fail(n)
+      const slot = binding.id
+      const derived = !!n.superClass
+      if (
+        n.superClass &&
+        n.superClass.type !== 'Identifier' &&
+        n.superClass.type !== 'MemberExpression'
+      )
+        fail(n, 'expected named superclass')
+      const definition: IR = [
+        'class',
+        slot,
+        n.superClass ? expr(n.superClass) : ['undefined'],
+        derived,
+      ]
+      const fields: Field[] = []
+      const statics: Field[] = []
+      const seen = new Set<string>()
+      for (const m of n.body.body) {
+        if (
+          (m.type !== 'MethodDefinition' && m.type !== 'PropertyDefinition') ||
+          m.computed ||
+          m.key.type !== 'Identifier' ||
+          m.decorators?.length
+        )
+          fail(m, 'expected public class member with a static name')
+        const key = m.key.name
+        const label = (m.static ? 'static:' : 'instance:') + key
+        if (seen.has(label) || key === '__proto__') fail(m, 'duplicate or unsupported member')
+        seen.add(label)
+        if (m.type === 'PropertyDefinition') {
+          if (m.declare) continue
+          const dest = m.static ? statics : fields
+          dest.push(m)
+          continue
+        }
+        if (!('kind' in m)) fail(m, 'expected class method')
+        const fn = m.value
+        if (
+          (m.kind !== 'constructor' && m.kind !== 'method') ||
+          fn.async ||
+          fn.generator ||
+          !fn.body
+        )
+          fail(m, 'expected synchronous method')
+        const ctor = m.kind === 'constructor'
+        const id = ++nextId
+        all[id] = compile(unit, fn.params, fn.body.body, false, undefined, [], {
+          slot,
+          derived,
+          kind: ctor ? 'ctor' : 'method',
+        })
+        definition.push([
+          'member',
+          ctor ? 'ctor' : m.static ? 'static_method' : 'method',
+          ['str', key],
+          ['named', id, callbackArity(fn.params)],
+        ])
+      }
+      for (const list of [fields, statics]) {
+        if (!list.length) continue
+        const id = ++nextId
+        all[id] = compile(unit, [], [], false, undefined, [], {
+          slot,
+          derived,
+          kind: 'fields',
+          fields: list,
+        })
+        definition.push([
+          'member',
+          list === fields ? 'fields' : 'statics',
+          ['str', ''],
+          ['named', id, 0],
+        ])
+      }
+      return [
+        ['globalInit', slot, definition],
+        ['initialize', slot],
+      ]
+    }
     function expr(n: Node | null): IR {
       if (!n) throw Error('missing expression')
       const replacement = replacements.get(n)
       if (replacement) return replacement
       switch (n.type) {
+        case 'ThisExpression': {
+          const self = lookup('#this')
+          if (!self || self.pending) fail(n, 'this requires a class method')
+          return load(self)
+        }
+        case 'NewExpression':
+          return [
+            'invoke',
+            ['target', 'construct', 0, expr(n.callee), ['str', '']],
+            ...n.arguments.map(expr),
+          ]
         case 'ChainExpression':
           return chain(n.expression)
         case 'LogicalExpression':
@@ -264,7 +383,9 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
             n.params,
             n.body.type === 'BlockStatement' ? n.body.body : n.body,
             false,
-            lookup,
+            n.type === 'ArrowFunctionExpression'
+              ? lookup
+              : (name) => (name === '#this' ? undefined : lookup(name)),
             values,
           )
           return ['closure', id, callbackArity(n.params), ...values]
@@ -299,6 +420,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
           if (!['!', '-', '+'].includes(n.operator)) fail(n, `unsupported unary ${n.operator}`)
           return [n.operator === '-' ? 'neg' : n.operator === '+' ? 'pos' : '!', expr(n.argument)]
         case 'BinaryExpression':
+          if (n.operator === 'instanceof') return ['instance', expr(n.left), expr(n.right)]
           if (!['+', '-', '*', '/', '%', '<', '<=', '>', '>=', '===', '!=='].includes(n.operator))
             fail(n, `unsupported operator ${n.operator}`)
           return [n.operator, expr(n.left), expr(n.right)]
@@ -364,6 +486,15 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
         }
         case 'CallExpression': {
           const c = n.callee
+          if (c.type === 'MemberExpression' && c.object.type === 'Super') {
+            if (!home?.derived || !ready || c.computed || c.property.type !== 'Identifier')
+              fail(c, 'expected super.method()')
+            return [
+              'invoke',
+              ['target', 'parent_method', home.slot, ['receiver'], ['str', c.property.name]],
+              ...n.arguments.map(expr),
+            ]
+          }
           if (replacements.has(c)) return ['invoke', expr(c), ...n.arguments.map(expr)]
           if (
             c.type === 'MemberExpression' &&
@@ -389,7 +520,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
             }
             if (builtin(c.object, 'Array') && name === 'isArray')
               return ['isArray', ...n.arguments.map(expr)]
-            if (!methods.has(name)) {
+            if (!methods.has(name) && !classMethods.has(name)) {
               if (c.optional) return ['invoke', expr(c), ...n.arguments.map(expr)]
               fail(n, `unsupported method .${name}`)
             }
@@ -442,7 +573,31 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
       const target = n.type === 'UpdateExpression' ? n.argument : n.left
       if (target.type === 'MemberExpression') {
         if (namespace(target)) fail(target, 'cannot write to a module namespace')
+        const field =
+          !target.computed && target.property.type === 'Identifier'
+            ? target.property.name
+            : undefined
+        const own = target.object.type === 'ThisExpression' && field !== undefined
+        if (own && home?.kind === 'ctor' && ready && n.operator === '=')
+          return ['define', ['str', field], expr(n.right)]
         if (noArc) fail(target, 'property writes require ARC')
+        if (n.type === 'UpdateExpression' && field !== undefined)
+          return ['stepField', expr(target.object), ['str', field], n.operator === '++', n.prefix]
+        if (
+          field !== undefined &&
+          ['+=', '-=', '*=', '/=', '%='].includes(n.operator) &&
+          n.type === 'AssignmentExpression'
+        ) {
+          // Keep the original receiver even if the right operand rebinds it.
+          const slot = count++
+          const base: IR = ['local', slot]
+          const key: IR = ['str', field]
+          return [
+            'block',
+            ['init', slot, expr(target.object)],
+            ['write', base, key, [n.operator[0], ['get', base, key], expr(n.right)]],
+          ]
+        }
         if (n.operator !== '=') fail(n, 'only simple property assignment supported')
         return ['write', ...member(target), expr(n.right)]
       }
@@ -481,6 +636,8 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
     }
     function statement(n: Stmt): IR[] {
       switch (n.type) {
+        case 'ClassDeclaration':
+          return classDeclaration(n)
         case 'ExportDefaultDeclaration': {
           const d = n.declaration
           if (d.type === 'Identifier' && names.get(d.name)?.kind === 'fn') return []
@@ -523,6 +680,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
         case 'ExpressionStatement':
           return [effect(n.expression)]
         case 'ReturnStatement':
+          if (home?.kind === 'ctor' && n.argument) fail(n, 'constructor return value')
           return [['return', n.argument ? expr(n.argument) : ['undefined']]]
         case 'IfStatement': {
           const parts: IR = ['if', expr(n.test), block(n.consequent)]
@@ -566,6 +724,29 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
         ? bind(p.argument, ['rest', i], 'let')
         : bind(p, ['parameter', i], 'let'),
     )
+    for (const f of home?.fields ?? []) {
+      if (f.key.type !== 'Identifier') fail(f)
+      code.push(['define', ['str', f.key.name], f.value ? expr(f.value) : ['undefined']])
+    }
+    if (Array.isArray(body) && !ready && home) {
+      const first = body[0]
+      if (
+        first?.type !== 'ExpressionStatement' ||
+        first.expression.type !== 'CallExpression' ||
+        first.expression.callee.type !== 'Super'
+      )
+        fail(first ?? unit.body[0], 'derived constructor must start with super()')
+      code.push([
+        'discard',
+        [
+          'invoke',
+          ['target', 'base', home.slot, ['undefined'], ['str', '']],
+          ...first.expression.arguments.map(expr),
+        ],
+      ])
+      ready = true
+      body = body.slice(1)
+    }
     if (Array.isArray(body)) code.push(...sequence(body))
     else code.push(['return', expr(body)])
     for (const finish of fixups) finish()

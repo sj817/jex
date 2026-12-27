@@ -45,6 +45,7 @@ try {
   }
   compare('examples/fib.ts', [])
   compare('examples/modern.ts', [])
+  compare('examples/classes.ts', [])
   compare('examples/modules/index.ts', [])
   moduleTests(tmp, (file, flags) => {
     const exe = join(tmp, `alias${win ? '.exe' : ''}`)
@@ -165,6 +166,19 @@ try {
   }
   const shared = checkCollections('tests/fixtures/capture-write.ts', [], [[]])
   for (const arg of ['cycle', 'self']) rejectCall(shared, arg, /cyclic reference/)
+  for (const flags of [[], ['--no-arc']]) {
+    const classes = checkCollections('tests/fixtures/classes.ts', flags, [[], ['long']])
+    rejectCall(classes, 'bad', /expected class constructor/)
+    rejectCall(classes, 'missing', /unknown class method/)
+    rejectCall(classes, 'unbound', /class methods require direct calls/)
+    rejectCall(classes, 'cycle', /cyclic reference/)
+  }
+  const boxes = checkCollections('tests/fixtures/class-write.ts', [], [[]])
+  for (const arg of ['self', 'back']) rejectCall(boxes, arg, /cyclic reference/)
+  assert.throws(
+    () => lower('box.ts', 'class Box {x=1; set(){this.x=2}}', { noArc: true }),
+    /property writes require ARC/,
+  )
   assert.throws(
     () =>
       lower('shared.ts', 'function counter(){let n=0;return ()=>{n++;return n}}', { noArc: true }),
@@ -197,6 +211,15 @@ try {
   const invalid = [
     'eval("1")',
     'new Function("return 1")',
+    'class A { #secret=2 }',
+    'class A { get x(){return 2} }',
+    'class A { static {} }',
+    'class A { async f(){} }',
+    'class A { constructor(){ return {} } }',
+    'class A {} class B extends A { constructor(){ this.n=2; super() } }',
+    'class A {} class B extends A { constructor(){ super(this.x) } }',
+    'class A { [name](){return 1} }',
+    'const x=this',
     'import("fs")',
     'const x = {get x(){return 1}}',
     'const a = 1; a++',
@@ -225,7 +248,7 @@ try {
   console.log(
     'PASS',
     invalid.length,
-    'invalid sources, 4 no-ARC writes and 16 invalid runtime operations rejected',
+    'invalid sources, 5 no-ARC writes and 26 invalid runtime operations rejected',
   )
 } finally {
   rmSync(tmp, { recursive: true, force: true })
