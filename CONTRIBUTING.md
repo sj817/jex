@@ -23,6 +23,8 @@ Use Node 24 and Zig 0.16.0. Run `npm ci --ignore-scripts` and `npm run check` fr
 
 ## Current boundaries
 
+Use `tests/fixtures/control.ts` and `tests/fixtures/exceptions.ts` for control flow. Each native function tracks its pending return or loop jump. Only explicit throws propagate through the synchronous call chain. A finalizer saves the previous completion and either restores it or releases the superseded value. Check that partial argument lists, callback results and temporaries are released on every exit, including uncaught throws in both memory modes.
+
 Class declarations use module slots as stable identities. The Zig method table stores native code pointers and parent slot numbers. The caller owns the receiver while a method runs. A closure that captures this acquires its own reference or copy. Check field initialization order, overrides, static dispatch and cycles with `tests/fixtures/classes.ts` and `tests/fixtures/class-write.ts`. In no-ARC mode only initializers and direct constructor field initialization may write to the new instance.
 
 Use `tests/fixtures/modern.ts` for destructuring, iteration, spread, templates and short-circuit regressions. The linker and frontend share binding discovery. Reserve all names before lowering defaults, then initialize them left to right. Fixed parameters consume their argument once. Rest parameters acquire their own values before the frame releases extra arguments. A spread builder transfers its elements to the consumer and frees its temporary buffer.

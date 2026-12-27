@@ -21,16 +21,79 @@ fn index(n: Json) WriteError!void {
 }
 
 var serial: usize = 0;
+var control = false;
+var exceptions = false;
+var zone: usize = 0;
+
+fn beginZone() WriteError!usize {
+    const previous = zone;
+    serial += 1;
+    zone = serial;
+    try out.print("exit{d}: {{ if(flow.kind!=.normal) break :exit{d};\n", .{ zone, zone });
+    return previous;
+}
+fn endZone(previous: usize) WriteError!void {
+    try put("}\n");
+    zone = previous;
+}
+fn region(body: Json) WriteError!void {
+    const previous = try beginZone();
+    try emit(body);
+    try endZone(previous);
+}
+fn propagate() WriteError!void {
+    try out.print("if(flow.abrupt()) break :exit{d};\n", .{zone});
+}
+fn loopBody(body: Json) WriteError!void {
+    if (!control) return emit(body);
+    try region(body);
+    try put("if(flow.kind==.stop){flow.kind=.normal;break;} if(flow.kind==.next)flow.kind=.normal;\n");
+    try propagate();
+}
+fn selection(args: []const Json, id: usize) WriteError!void {
+    try out.print("{{ const selector{d}:V=", .{id});
+    try emit(args[0]);
+    try out.print("; defer selector{d}.drop();\n", .{id});
+    if (args.len == 1) return put("}\n");
+    var fallback = args.len;
+    for (args[1..], 0..) |item, i| if (is(tag(at(item, 1)), "none")) {
+        fallback = i;
+    };
+    try out.print("var case{d}:usize={d}; _=&case{d};\n", .{ id, args.len, id });
+    for (args[1..], 0..) |item, i| {
+        const condition = at(item, 1);
+        if (is(tag(condition), "none")) continue;
+        try out.print("if(case{d}=={d}){{const test{d}:V=", .{ id, args.len, id });
+        try emit(condition);
+        try out.print("; if(V.equal(selector{d}.read(),test{d}))case{d}={d};}}\n", .{ id, id, id, i });
+    }
+    if (fallback != args.len) try out.print("if(case{d}=={d})case{d}={d};\n", .{ id, args.len, id, fallback });
+    const previous = try beginZone();
+    for (args[1..], 0..) |item, i| {
+        try out.print("if(case{d}<={d})", .{ id, i });
+        try emit(at(item, 2));
+    }
+    try endZone(previous);
+    try put("if(flow.kind==.stop)flow.kind=.normal;\n");
+    try propagate();
+    try put("}\n");
+}
 fn expanded(op: S, args: []const Json, id: usize) WriteError!void {
     const object = is(op, "object");
     const method = is(op, "method");
     const invoke = is(op, "invoke");
     const start: usize = if (method) 2 else if (invoke or is(op, "call") or is(op, "math")) 1 else 0;
     try out.print("build{d}: {{ var pack{d}:Pack=.{{}}; defer pack{d}.free();\n", .{ id, id, id });
+    if (exceptions) try out.print("var sent{d}=false; defer if(!sent{d}) Builtins.release(pack{d}.values.items);\n", .{ id, id, id });
     if (invoke or method) {
         try out.print("const base{d}: {s} = ", .{ id, if (invoke and is(tag(args[0]), "target")) "Class.Target" else "V" });
         try emit(args[start - 1]);
         try put(";\n");
+        if (exceptions) {
+            const target = invoke and is(tag(args[0]), "target");
+            if (!target or !is(at(args[0], 1).string, "base"))
+                try out.print("defer if(!sent{d}) base{d}{s}.drop();\n", .{ id, id, if (target) ".base" else "" });
+        }
     }
     var i = start;
     while (i < args.len) : (i += 1) {
@@ -50,6 +113,7 @@ fn expanded(op: S, args: []const Json, id: usize) WriteError!void {
         }
         try put(");\n");
     }
+    if (exceptions) try out.print("sent{d}=true; ", .{id});
     try out.print("break :build{d} ", .{id});
     if (object or is(op, "array")) try put(if (object) "Collection.make(false," else "Collection.make(true,") else if (invoke) try out.print("{s}.invoke(base{d},", .{ if (is(tag(args[0]), "target")) "Class" else "Callable", id }) else if (is(op, "call")) try out.print("jex_fn_{d}(.{{.args=", .{args[0].integer}) else if (method) {
         try put("Builtins.method(\"");
@@ -62,11 +126,78 @@ fn expanded(op: S, args: []const Json, id: usize) WriteError!void {
 }
 fn emit(n: Json) WriteError!void {
     const op = tag(n);
+    if (exceptions and (is(op, "invoke") or is(op, "method") or is(op, "call"))) {
+        try put("(Flow.checked(");
+        try inner(n);
+        try out.print(") orelse break :exit{d})", .{zone});
+    } else try inner(n);
+}
+// A call can propagate an explicit throw. Keep direct argument passing when
+// evaluating the operands cannot leave the expression early.
+fn containsCall(items: []const Json) bool {
+    for (items) |item| {
+        if (item != .array) continue;
+        const op = tag(item);
+        if (is(op, "invoke") or is(op, "method") or is(op, "call") or containsCall(item.array.items[1..])) return true;
+    }
+    return false;
+}
+fn inner(n: Json) WriteError!void {
+    const op = tag(n);
     const args = n.array.items[1..];
     serial += 1;
     const id = serial;
+    if (exceptions and (is(op, "invoke") or is(op, "method") or is(op, "call") or is(op, "log") or is(op, "math") or is(op, "isArray") or is(op, "array") or is(op, "object")) and containsCall(args))
+        return expanded(op, args, id);
+    // Keep earlier operands owned until every operand has completed. A throw
+    // in a later operand leaves the block through its enclosing exit label.
+    if (exceptions and (is(op, "+") or is(op, "===") or is(op, "!==") or is(op, "get") or is(op, "write") or is(op, "instance")) and containsCall(args[1..])) {
+        const write = is(op, "write");
+        if (write) try put("{") else try out.print("operands{d}: {{", .{id});
+        try out.print("var sent{d}=false;\n", .{id});
+        for (args, 0..) |arg, i| {
+            try out.print("const op{d}_{d}:V=", .{ id, i });
+            try emit(arg);
+            try out.print("; defer if(!sent{d}) op{d}_{d}.drop();\n", .{ id, id, i });
+        }
+        try out.print("sent{d}=true; ", .{id});
+        if (!write) try out.print("break :operands{d} ", .{id});
+        const equality = is(op, "===") or is(op, "!==");
+        try put(if (write) "Collection.set(" else if (is(op, "get")) "Collection.get(" else if (is(op, "instance")) "Class.instance(" else if (is(op, "+")) "plus(" else if (is(op, "===")) "boolean(V.equal(" else "boolean(!V.equal(");
+        for (args, 0..) |_, i| try out.print("op{d}_{d},", .{ id, i });
+        return put(if (equality) ")); }" else "); }");
+    }
     for (args) |arg| if (arg == .array and is(tag(arg), "spread")) return expanded(op, args, id);
-    if (is(op, "class")) {
+    if (is(op, "try")) {
+        try region(args[0]);
+        if (!is(tag(args[1]), "none")) {
+            try put("if(pending!=null){\n");
+            try region(args[1]);
+            try put("}\n");
+        }
+        if (!is(tag(args[2]), "none")) {
+            try out.print("const prior{d}=flow.pause();\n", .{id});
+            try region(args[2]);
+            try out.print("flow.restore(prior{d});\n", .{id});
+        }
+        try propagate();
+    } else if (is(op, "switch")) {
+        try selection(args, id);
+    } else if (is(op, "caught")) {
+        try put("Flow.caught()");
+    } else if (is(op, "stop") or is(op, "next")) {
+        try out.print("flow.kind=.{s};\n", .{op});
+        try propagate();
+    } else if (is(op, "throw")) {
+        try put("pending=");
+        try emit(args[0]);
+        try put(";\n");
+        try propagate();
+    } else if (is(op, "typeof") or is(op, "void") or is(op, "errorObject") or is(op, "isError")) {
+        try put(if (is(op, "typeof")) "Flow.typeName(" else if (is(op, "void")) "Flow.ignore(" else if (is(op, "isError")) "Flow.isError(" else "Flow.makeError(");
+        try emit(args[0]);
+        try put(")");
+    } else if (is(op, "class")) {
         try out.print("Class.create({d}, ", .{args[0].integer});
         try emit(args[1]);
         try out.print(", {}, comptime &.{{", .{args[2].bool});
@@ -78,6 +209,7 @@ fn emit(n: Json) WriteError!void {
         try put("})");
     } else if (is(op, "initialize")) {
         try out.print("Class.initialize({d});\n", .{args[0].integer});
+        if (exceptions) try propagate();
     } else if (is(op, "receiver")) {
         try put("frame.receiver.read()");
     } else if (is(op, "define")) {
@@ -120,11 +252,11 @@ fn emit(n: Json) WriteError!void {
         try out.print("{{ var iter{d}=Iterator{{.source=", .{id});
         try emit(args[1]);
         try out.print("}}; defer iter{d}.source.drop(); while(iter{d}.next())|element{d}|{{ vars[{d}]=element{d}; defer vars[{d}].drop();\n", .{ id, id, id, slot, id, slot });
-        try emit(args[2]);
+        try loopBody(args[2]);
         try put("} }\n");
     } else if (is(op, "parameter")) {
         // Each fixed argument is consumed once by its binding pattern.
-        try out.print("Builtins.arg(frame.args,{d})", .{args[0].integer});
+        if (exceptions) try out.print("frame.take(&consumed,{d})", .{args[0].integer}) else try out.print("Builtins.arg(frame.args,{d})", .{args[0].integer});
     } else if (is(op, "rest")) {
         try out.print("Pack.rest(frame.args,{d})", .{args[0].integer});
     } else if (is(op, "omit")) {
@@ -189,12 +321,32 @@ fn emit(n: Json) WriteError!void {
         try put("V.drop(");
         try emit(args[0]);
         try put(");\n");
+    } else if (is(op, "return") and control) {
+        try put("flow.value=");
+        try emit(args[0]);
+        try put(";flow.kind=.returned;\n");
+        try propagate();
     } else if (is(op, "return")) {
         try put("return ");
         try emit(args[0]);
         try put(";\n");
-    } else if (is(op, "if") or is(op, "while")) {
-        try put(if (is(op, "if")) "if (V.truth(" else "while (V.truth(");
+    } else if (is(op, "while") or is(op, "do")) {
+        try put("while(true){\n");
+        if (is(op, "while")) {
+            try put("if(!V.truth(");
+            try emit(args[0]);
+            try put(")) break;\n");
+        }
+        try loopBody(args[1]);
+        if (args.len == 3) try emit(args[2]);
+        if (is(op, "do")) {
+            try put("if(!V.truth(");
+            try emit(args[0]);
+            try put(")) break;\n");
+        }
+        try put("}\n");
+    } else if (is(op, "if")) {
+        try put("if (V.truth(");
         try emit(args[0]);
         try put(")) ");
         try emit(args[1]);
@@ -359,13 +511,20 @@ fn function(n: Json, id: usize) WriteError!void {
     if (id != 0) try put("frame: Frame");
     try put(") V {\n");
     if (id == 0) try put("defer dropGlobals();\n");
-    if (id != 0) try out.print("defer frame.releaseExtra({d});\n", .{arity});
+    if (id != 0) {
+        if (exceptions and arity > 0) try put("var consumed:usize=0; defer frame.releaseExtra(consumed);\n") else try out.print("defer frame.releaseExtra({d});\n", .{arity});
+    }
     if (slots > 0) {
         try out.print("var vars: [{d}]V = undefined;\n", .{slots});
     }
     const body = at(n, 2).array.items;
+    if (control) try put("var flow:Flow=.{}; _=&flow;\n");
+    const previous = if (control) try beginZone() else 0;
     for (body) |s| try emit(s);
-    if (body.len == 0 or !is(tag(body[body.len - 1]), "return")) try put("return .undef;\n");
+    if (control) {
+        try endZone(previous);
+        try put("return flow.value;\n");
+    } else if (body.len == 0 or !is(tag(body[body.len - 1]), "return")) try put("return .undef;\n");
     try put("}\n");
 }
 
@@ -382,6 +541,8 @@ pub fn main(init: std.process.Init) !void {
     try put(@embedFile("builtins.zig"));
     try out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });
     const slots = ir.object.get("globals").?.integer;
+    control = ir.object.get("control").?.bool;
+    exceptions = ir.object.get("exceptions").?.bool;
     try out.print("var globals: [{d}]?V = @splat(null);\n", .{slots});
     for (ir.object.get("functions").?.array.items, 0..) |n, i| try function(n, i);
     try dir.writeFile(init.io, .{ .sub_path = args[2], .data = buffer.written() });

@@ -81,6 +81,8 @@ const methods = new Set([
 // This bridge only handles syntax and names. Source identifiers never become Zig text.
 export function lower(file: string, source?: string, { noArc = false } = {}) {
   const graph = link(file, source)
+  let control = false
+  let exceptions = false
   const classMethods = new Set<string>()
   for (const module of graph.units)
     for (const n of module.body)
@@ -352,6 +354,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
           return load(self)
         }
         case 'NewExpression':
+          if (builtin(n.callee, 'Error')) return makeError(n.arguments, n)
           return [
             'invoke',
             ['target', 'construct', 0, expr(n.callee), ['str', '']],
@@ -417,9 +420,21 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
         case 'ParenthesizedExpression':
           return expr(n.expression)
         case 'UnaryExpression':
+          if (n.operator === 'typeof') {
+            const x = n.argument
+            if (x.type === 'Identifier' && !lookup(x.name) && !names.has(x.name)) {
+              if (['Error', 'Array'].includes(x.name)) return ['str', 'function']
+              if (['Math', 'console', 'process'].includes(x.name)) return ['str', 'object']
+              if (!['Infinity', 'NaN'].includes(x.name)) return ['str', 'undefined']
+            }
+            return ['typeof', expr(x)]
+          }
+          if (n.operator === 'void') return ['void', expr(n.argument)]
           if (!['!', '-', '+'].includes(n.operator)) fail(n, `unsupported unary ${n.operator}`)
           return [n.operator === '-' ? 'neg' : n.operator === '+' ? 'pos' : '!', expr(n.argument)]
         case 'BinaryExpression':
+          if (n.operator === 'instanceof' && builtin(n.right, 'Error'))
+            return ['isError', expr(n.left)]
           if (n.operator === 'instanceof') return ['instance', expr(n.left), expr(n.right)]
           if (!['+', '-', '*', '/', '%', '<', '<=', '>', '>=', '===', '!=='].includes(n.operator))
             fail(n, `unsupported operator ${n.operator}`)
@@ -486,6 +501,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
         }
         case 'CallExpression': {
           const c = n.callee
+          if (builtin(c, 'Error')) return makeError(n.arguments, n)
           if (c.type === 'MemberExpression' && c.object.type === 'Super') {
             if (!home?.derived || !ready || c.computed || c.property.type !== 'Identifier')
               fail(c, 'expected super.method()')
@@ -543,6 +559,11 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
         default:
           fail(n)
       }
+    }
+    function makeError(args: Node[], site: Node): IR {
+      if (args.length > 1 || args[0]?.type === 'SpreadElement')
+        fail(site, 'Error accepts one message')
+      return ['errorObject', args.length ? expr(args[0]) : ['undefined']]
     }
     function effect(n: Node): IR {
       if (n.type === 'ParenthesizedExpression') return effect(n.expression)
@@ -636,6 +657,47 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
     }
     function statement(n: Stmt): IR[] {
       switch (n.type) {
+        case 'ThrowStatement':
+          control = exceptions = true
+          return [['throw', expr(n.argument)]]
+        case 'TryStatement': {
+          control = true
+          const body = block(n.block)
+          const handler = n.handler
+          const caught: IR = handler
+            ? scoped(() => {
+                const param = handler.param
+                if (param) reserve(param)
+                const init: IR[] = param
+                  ? bind(param, ['caught'], 'let')
+                  : [['discard', ['caught']]]
+                return [['block', ...init, block(handler.body)]]
+              })[0]
+            : ['none']
+          return [['try', body, caught, n.finalizer ? block(n.finalizer) : ['none']]]
+        }
+        case 'BreakStatement':
+        case 'ContinueStatement':
+          if (n.label) fail(n, 'labels are not supported')
+          control = true
+          return [[n.type === 'BreakStatement' ? 'stop' : 'next']]
+        case 'DoWhileStatement':
+          control = true
+          return [['do', expr(n.test), block(n.body)]]
+        case 'SwitchStatement': {
+          control = true
+          const branches: IR = ['switch', expr(n.discriminant)]
+          for (const c of n.cases) {
+            for (const s of c.consequent)
+              if (s.type === 'VariableDeclaration') fail(s, 'wrap case declarations in a block')
+            branches.push([
+              'case',
+              c.test ? expr(c.test) : ['none'],
+              ['block', ...sequence(c.consequent)],
+            ])
+          }
+          return [branches]
+        }
         case 'ClassDeclaration':
           return classDeclaration(n)
         case 'ExportDefaultDeclaration': {
@@ -697,13 +759,16 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
                 ? sequence([n.init])
                 : [effect(n.init)]
             const loop = block(n.body)
+            const update: IR = ['block']
             // Each for-let iteration gets a fresh binding before the update.
             for (const ref of current().values()) {
               if (!ref.pending && !ref.constant && ref.state.captured && !noArc)
-                loop.push(['set', ref.slot, ['array', load(ref)]])
+                update.push(['set', ref.slot, ['array', load(ref)]])
             }
-            if (n.update) loop.push(effect(n.update))
-            return [['block', ...init, ['while', n.test ? expr(n.test) : ['bool', true], loop]]]
+            if (n.update) update.push(effect(n.update))
+            return [
+              ['block', ...init, ['while', n.test ? expr(n.test) : ['bool', true], loop, update]],
+            ]
           })
         default:
           fail(n)
@@ -778,6 +843,8 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
   for (const fn of functions) for (const stmt of fn[2]) rewrite(stmt)
   return {
     functions,
+    control,
+    exceptions,
     globals: graph.globals,
     modules: graph.units.length,
     removed: nextId - ids.size,

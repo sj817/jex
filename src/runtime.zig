@@ -1,5 +1,6 @@
 const std = @import("std");
 fn globalSlot(i: usize) *V {
+    if (globals.len == 0) unreachable;
     if (globals[i]) |*value| return value;
     fail("module variable used before initialization");
 }
@@ -47,6 +48,7 @@ const Collection = struct {
     visited: u64 = 0,
     class_id: ?usize = null,
     is_class: bool = false,
+    is_error: bool = false,
 
     var next_id: u64 = 0;
     var epoch: u64 = 0;
@@ -77,6 +79,7 @@ const Collection = struct {
         const copy = create(self.array, self.items.len, self.id);
         copy.class_id = self.class_id;
         copy.is_class = self.is_class;
+        copy.is_error = self.is_error;
         for (self.items, 0..) |v, i| copy.items[i] = v.read();
         return .{ .collection = copy };
     }
@@ -306,10 +309,14 @@ const Class = struct {
         if (table[slot].parent) |parent| {
             if (ctor == null) {
                 run(parent, receiver, args);
+                if (pending != null) return;
                 fields(slot, receiver, .fields);
                 return;
             }
-        } else fields(slot, receiver, .fields);
+        } else {
+            fields(slot, receiver, .fields);
+            if (pending != null) return Builtins.release(args);
+        }
         if (ctor) |m| m.code(.{ .receiver = receiver, .args = args }).drop() else Builtins.release(args);
     }
     fn call(start: usize, receiver: V, name: []const u8, args: []const V) V {
@@ -333,6 +340,7 @@ const Class = struct {
             },
             .base => {
                 run(table[target.slot].parent.?, target.base, args);
+                if (pending != null) return .undef;
                 fields(target.slot, target.base, .fields);
                 return .undef;
             },
@@ -360,6 +368,10 @@ const Frame = struct {
     env: []const V = &.{},
     fn releaseExtra(self: Frame, arity: usize) void {
         if (self.args.len > arity) Builtins.release(self.args[arity..]);
+    }
+    fn take(self: Frame, cursor: *usize, i: usize) V {
+        cursor.* = i + 1;
+        return Builtins.arg(self.args, i);
     }
 };
 const Callable = struct {
@@ -520,6 +532,84 @@ const V = union(enum) {
         };
     }
 };
+// Explicit throws cross native call boundaries here. All other completions
+// belong to the current function. A finalizer temporarily owns both states.
+var pending: ?V = null;
+const Flow = struct {
+    kind: enum { normal, returned, stop, next } = .normal,
+    value: V = .undef,
+    saved: ?V = null,
+    fn abrupt(self: *const Flow) bool {
+        return pending != null or self.kind != .normal;
+    }
+    fn pause(self: *Flow) Flow {
+        var prior = self.*;
+        prior.saved = pending;
+        pending = null;
+        self.* = .{};
+        return prior;
+    }
+    fn restore(self: *Flow, prior: Flow) void {
+        if (self.abrupt()) {
+            prior.value.drop();
+            if (prior.saved) |v| v.drop();
+        } else {
+            self.* = prior;
+            pending = prior.saved;
+            self.saved = null;
+        }
+    }
+    fn caught() V {
+        const value = pending.?;
+        pending = null;
+        return value;
+    }
+    fn checked(value: V) ?V {
+        if (pending == null) return value;
+        value.drop();
+        return null;
+    }
+    fn ignore(value: V) V {
+        value.drop();
+        return .undef;
+    }
+    fn typeName(value: V) V {
+        defer value.drop();
+        return str(switch (value) {
+            .nil => "object",
+            .undef => "undefined",
+            .str => "string",
+            .boolean => "boolean",
+            .num => "number",
+            .collection => |obj| if (obj.is_class) "function" else "object",
+            .callable => "function",
+        });
+    }
+    fn isError(value: V) V {
+        defer value.drop();
+        return boolean(value == .collection and value.collection.is_error);
+    }
+    fn makeError(message: V) V {
+        const text = if (message == .undef) str("") else if (message == .str) message else plus(str(""), message);
+        const value = Collection.make(false, &.{ str("name"), str("Error"), str("message"), text });
+        value.collection.is_error = true;
+        return value;
+    }
+    fn report(value: V) void {
+        defer value.drop();
+        var buf: [64]u8 = undefined;
+        if (value == .collection and value.collection.is_error) {
+            const message = value.collection.lookup("message").?.*;
+            if (message == .str) return std.debug.print("Uncaught Error: {s}\n", .{message.str.bytes});
+        }
+        const text = switch (value) {
+            .collection => "[object]",
+            .callable => "[function]",
+            else => value.text(&buf),
+        };
+        std.debug.print("Uncaught {s}\n", .{text});
+    }
+};
 fn fail(msg: []const u8) noreturn {
     std.debug.print("Jex 0.1 unsupported: {s}\n", .{msg});
     std.process.exit(2);
@@ -567,9 +657,12 @@ pub fn main(init: std.process.Init) !void {
     var file = std.Io.File.Writer.init(.stdout(), init.io, &buf);
     output = &file.interface;
     entry().drop();
+    const failed = pending != null;
+    if (failed) Flow.report(Flow.caught());
     if (report_memory) {
         std.debug.print("JEX_MEMORY mode={s} allocated={d} freed={d} live_bytes={d} peak_bytes={d}\n", .{ if (use_arc) "arc" else "no-arc", allocated, freed, live_bytes, peak_bytes });
         if (Collection.created > 0) std.debug.print("JEX_COLLECTIONS created={d} destroyed={d} peak_live={d}\n", .{ Collection.created, Collection.destroyed, Collection.peak });
         if (allocated != freed or live_bytes != 0 or Collection.created != Collection.destroyed) std.process.exit(3);
     }
+    if (failed) std.process.exit(1);
 }

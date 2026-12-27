@@ -46,6 +46,8 @@ try {
   compare('examples/fib.ts', [])
   compare('examples/modern.ts', [])
   compare('examples/classes.ts', [])
+  compare('examples/errors.ts', [])
+  compare('tests/fixtures/control.ts', [])
   compare('examples/modules/index.ts', [])
   moduleTests(tmp, (file, flags) => {
     const exe = join(tmp, `alias${win ? '.exe' : ''}`)
@@ -184,6 +186,18 @@ try {
       lower('shared.ts', 'function counter(){let n=0;return ()=>{n++;return n}}', { noArc: true }),
     /shared mutable capture requires ARC/,
   )
+  for (const flags of [[], ['--no-arc']]) {
+    const binary = checkCollections('tests/fixtures/exceptions.ts', flags, [[], ['long']])
+    const p = spawnSync(binary, ['uncaught'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 10000,
+    })
+    assert.equal(p.status, 1, p.stderr)
+    assert.match(p.stderr, /Uncaught Error: bad9/)
+    assert.match(p.stderr, /live_bytes=0 /)
+    assert.match(p.stderr, /JEX_COLLECTIONS created=(\d+) destroyed=\1 /)
+  }
   const mutation = join(tmp, 'mutation.ts')
   const source = `
     function update(v: any) { v.name = "new" + 1 }
@@ -220,6 +234,12 @@ try {
     'class A {} class B extends A { constructor(){ super(this.x) } }',
     'class A { [name](){return 1} }',
     'const x=this',
+    'outer: while(true){break outer}',
+    'switch(1){case 1: const a=1;break}',
+    'throw new Error("bad",{})',
+    'try {}',
+    'break',
+    'continue',
     'import("fs")',
     'const x = {get x(){return 1}}',
     'const a = 1; a++',
@@ -248,7 +268,7 @@ try {
   console.log(
     'PASS',
     invalid.length,
-    'invalid sources, 5 no-ARC writes and 26 invalid runtime operations rejected',
+    'invalid sources, 5 no-ARC writes, 26 invalid runtime operations and 2 uncaught errors verified',
   )
 } finally {
   rmSync(tmp, { recursive: true, force: true })

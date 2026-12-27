@@ -125,9 +125,18 @@ const Builtins = struct {
             if (comptime eq(u8, name, "reduce")) {
                 const next = fn_value.callback(&.{ acc, item, size(i), original });
                 acc.replace(next);
+                if (pending != null) {
+                    acc.drop();
+                    return .undef;
+                }
                 continue;
             }
             const value = fn_value.callback(&.{ item, size(i), original });
+            if (pending != null) {
+                value.drop();
+                release(output_items.items);
+                return .undef;
+            }
             if (comptime eq(u8, name, "map")) {
                 output_items.append(allocator, value) catch @panic("out of memory");
             } else if (comptime eq(u8, name, "forEach")) {

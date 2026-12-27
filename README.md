@@ -1,6 +1,6 @@
 # Jex — JavaScript → Executable
 
-**0.1.0-alpha.8 · Windows x64 本地预览**
+**0.1.0-alpha.9 · Windows x64 本地预览**
 
 从一个入口文件出发，把多个本地 TypeScript 或 JavaScript 模块编译成一个独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。支持的语言子集见下文。
 
@@ -73,11 +73,27 @@ npm.cmd run check
 | --- | --- |
 | TS 类型标注、类型别名、接口、any | 擦除类型，不验证类型正确性 |
 | number、boolean、string、null、undefined | 基础算术、数值比较、严格相等、字符串拼接。字符串转数字等未实现操作会在运行时报错 |
-| let、const、if、三元表达式、for、for...of、while | 标识符支持前置和后置自增、自减。赋值限独立语句或循环更新。暂不支持 break、continue |
+| let、const、if、三元表达式、for、for...of、while、do...while、switch | 支持不带标签的 break 和 continue。标识符支持前置和后置自增、自减。赋值限独立语句或循环更新 |
+| typeof、void | 支持基本值、函数、类和对象。直接对未声明标识符使用 typeof 得到字符串 undefined。void 会求值并丢弃结果 |
 | 顶层同步函数、递归、箭头函数、匿名函数表达式 | 函数可以传参、返回、存入数组和捕获外层变量。缺少的参数为 undefined，多余参数仍会求值 |
 | console.log、process.argv[2] 及更高的常量索引 | 简单空格分隔输出，无格式化占位符。只实现这两项宿主能力 |
 
 尚不支持 CommonJS require、动态 import、循环模块执行、异步、npm 依赖及动态代码。浮点格式、求值顺序和诊断仍需更多对照用例。
+
+## 控制流与异常
+
+```powershell
+node jex.ts build examples/errors.ts --memory-stats
+.\dist\errors.exe
+```
+
+示例在 price 函数里拒绝负数，调用者捕获异常后继续处理其余价格。四次迭代都会打印 checked，包括抛错和执行 continue 的迭代。
+
+- 支持同步 throw、try/catch、try/finally 和 try/catch/finally。catch 可以省略参数或使用解构。可以抛出普通值，包括 null 和 undefined。
+- `new Error(message)` 和 `Error(message)` 支持 name、message 和 `instanceof Error`。暂不支持 stack、cause、自定义错误子类和其他内置错误类型。
+- finally 在返回、抛错或跳出当前作用域时执行。如果 finally 自身返回、抛错或跳转，则覆盖此前的操作。
+- switch 按严格相等匹配，支持 default 和贯穿执行。请用花括号包住 case 中的 let 或 const 声明。暂不支持标签跳转。
+- 未捕获的显式异常会在 stderr 输出 Uncaught，清理后以状态码 1 退出。Jex 不支持的运行时操作仍以状态码 2 退出，无法用 catch 捕获。开启内存统计后，分配与释放不平衡会以状态码 3 退出。
 
 ## 类与继承
 
