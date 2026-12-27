@@ -1,0 +1,28 @@
+# Contributing to Jex
+
+Start with a small program that Node.js can run. Report the source, Node and Zig versions, OS and architecture, command, expected stdout and actual output or diagnostic. Remove secrets and private paths from reports.
+
+## Reproduce
+
+Use Node 24 and Zig 0.16.0. Run `npm ci --ignore-scripts` and `npm test` from the repository root. Only run source and tests you trust. The test runner runs both Node programs and generated native programs.
+
+## Where to start
+
+- Add a tiny case to `tests/run.mjs`. A good first case covers shadowed variables, signed zero, unicode text or nested conditions. Test the same program with different command-line arguments.
+- Improve unsupported syntax messages in `src/frontend.mjs`. Include line and column. Reject unsupported semantics explicitly.
+- Extend the Zig code generator and runtime together. A small next feature is numeric `Math.abs` with tests for negative zero, NaN and shadowing of the global Math binding.
+
+## Review checklist
+
+1. Compare native output and exit status with Node on the same source. Include at least one failing input.
+2. Use `node jex.mjs emit-zig examples/fib.ts -o dist/fib.zig` to inspect the result. Keep user identifiers and string content separate from generated code.
+3. Run `zig fmt --check src` and `npm test`. Keep binaries, dependency folders and caches out of commits.
+4. Describe any new build dependency, its license, disk impact and whether it reaches the final executable.
+
+## Current boundaries
+
+Expressions yield one owned value. Reading a dynamic string retains it in ARC builds or copies it in no-ARC builds. Calls consume arguments and transfer their result to the caller. Slots release the previous value on replacement and the current value at scope exit. Keep these rules intact for early returns, branch conditions and discarded expressions. Run the memory tests in both modes before adding a new value type.
+
+`jex.mjs` drives the local CLI. `src/frontend.mjs` uses the prebuilt Oxc parser and lowers a checked subset to JSON. Each function has an arity, a local slot count and a statement list. The first function is the entry point. `src/codegen.zig` emits Zig functions and embeds `src/runtime.zig`. The private IR is for trusted compiler output only. Its format is not stable.
+
+The initial migration priority is to move name binding and lowering into Zig while keeping the same differential tests.

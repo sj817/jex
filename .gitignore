@@ -1,0 +1,8 @@
+node_modules/
+.jex/
+.zig-cache/
+zig-out/
+dist/
+*.exe
+*.pdb
+*.obj

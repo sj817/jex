@@ -1,0 +1,19 @@
+{
+  "name": "jex-local",
+  "version": "0.1.0-alpha.2",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "jex": "./jex.mjs"
+  },
+  "scripts": {
+    "test": "node tests/run.mjs",
+    "demo": "node jex.mjs build examples/fib.ts -o dist/fib.exe"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "oxc-parser": "0.164.0"
+  }
+}

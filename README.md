@@ -1,0 +1,73 @@
+# Jex — JavaScript → Executable
+
+**0.1.0-alpha.2 · Windows x64 本地预览**
+
+把单文件 TypeScript 或 JavaScript 的一个小子集编译成独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。
+
+## 跑第一个例子
+
+使用 Node.js 24 和 Zig 0.16.0，确保两个命令都在 PATH 中。在仓库根目录执行以下 PowerShell 命令。首次安装后无需重复运行 npm ci。
+
+```powershell
+npm.cmd ci --ignore-scripts
+node jex.mjs build examples/fib.ts -o dist/fib.exe
+.\dist\fib.exe
+```
+
+预期输出
+
+```text
+fib(10) = 55
+sum = 143
+```
+
+再用运行时参数试一遍。同一个程序可以接收不同的名字。
+
+```powershell
+node jex.mjs build examples/hello.js -o dist/hello.exe
+.\dist\hello.exe 世界
+.\dist\hello.exe Jex
+```
+
+## 开发命令
+
+```powershell
+node jex.mjs --version
+node jex.mjs check examples/fib.ts
+node jex.mjs emit-zig examples/fib.ts -o dist/fib.zig
+npm.cmd test
+```
+
+`check` 只检查当前前端接受的语法和名字绑定，不做完整类型检查，也不保证通过 Zig 编译。`emit-zig` 可用来查看业务函数及运行时。构建和导出会覆盖指定输出文件，请使用独立的输出路径。
+
+## 当前范围
+
+| 可试用 | 限制 |
+| --- | --- |
+| TS 类型标注、类型别名、接口、any | 擦除类型，不验证类型正确性 |
+| number、boolean、string、null、undefined | 基础算术、数值比较、严格相等、字符串拼接。字符串转数字等未实现操作会在运行时报错 |
+| let、const、if、三元表达式、for、while | 自增、自减和赋值只支持独立语句或循环更新，不支持 break、continue |
+| 顶层同步函数、递归、局部作用域 | 参数个数必须匹配，不支持捕获外部变量或把函数当值传递 |
+| console.log、process.argv[2] 及更高的常量索引 | 简单空格分隔输出，无格式化占位符。只实现这两项宿主能力 |
+
+尚不支持多文件导入、对象、数组、类、闭包、异步、npm 依赖及动态代码。浮点格式、求值顺序和诊断仍需更多对照用例。
+
+## 无追踪式 GC
+
+两种模式均不扫描堆。字符串字面量和命令行参数借用整个进程有效的存储。临时字符串在消费后释放，变量被覆盖或离开作用域时释放原值。当前范围限于基本值和字符串，尚未处理循环对象图。
+
+- 默认使用单线程 ARC。读取动态字符串时共享其内容，最后一个持有者放弃引用时释放。
+- `--no-arc` 禁用引用计数。读取持有动态字符串的变量时复制内容，函数调用和返回转移所有权。多次读取长字符串会增加复制成本。
+
+```powershell
+node jex.mjs build examples/memory.ts --memory-stats -o dist/arc.exe
+node jex.mjs build examples/memory.ts --no-arc --memory-stats -o dist/noarc.exe
+.\dist\arc.exe long
+.\dist\noarc.exe long
+```
+
+`long` 运行十万轮，省略时运行一千轮。`--memory-stats` 让生成的程序在正常结束前向 stderr 输出动态字符串创建数、释放数、存活字节数和峰值字节数。若数量不匹配或仍有存活字节则退出码为 3。统计只计算字符串内容，不包括引用计数、分配器开销、栈或进程常驻内存。
+
+## 参与开发
+
+从 [贡献指南](CONTRIBUTING.md) 里的小用例开始。查看 [社区组件选型](COMPONENTS.md) 和 [长期目标](ROADMAP.md) 时，请以本页列出的范围为当前版本能力。
