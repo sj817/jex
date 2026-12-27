@@ -27,6 +27,22 @@ fn emit(n: Json) WriteError!void {
         try put("{\n");
         for (args) |s| try emit(s);
         try put("}\n");
+    } else if (is(op, "global")) {
+        try put("globalSlot(");
+        try index(args[0]);
+        try put(").read()");
+    } else if (is(op, "globalInit")) {
+        try put("globals[");
+        try index(args[0]);
+        try put("] = ");
+        try emit(args[1]);
+        try put(";\n");
+    } else if (is(op, "globalSet")) {
+        try put("V.replace(globalSlot(");
+        try index(args[0]);
+        try put("), ");
+        try emit(args[1]);
+        try put(");\n");
     } else if (is(op, "init")) {
         try put("vars[");
         try index(args[0]);
@@ -82,6 +98,14 @@ fn emit(n: Json) WriteError!void {
         try put(if (args[0].bool) "boolean(true)" else "boolean(false)");
     } else if (is(op, "null") or is(op, "undefined")) {
         try put(if (is(op, "null")) "V.nil" else "V.undef");
+    } else if (is(op, "get") and is(tag(args[0]), "global") and (is(tag(args[1]), "str") or is(tag(args[1]), "num"))) {
+        // A computed key may call code that rebinds the global. Borrow only
+        // when the key is a literal, otherwise retain an owned snapshot.
+        try put("Collection.getBorrowed(globalSlot(");
+        try index(at(args[0], 1));
+        try put(").*, ");
+        try emit(args[1]);
+        try put(")");
     } else if (is(op, "get") and is(tag(args[0]), "local")) {
         // No closures or assignment expressions can rebind this slot while
         // the key is evaluated. Borrowing avoids copying a whole array per index.
@@ -160,6 +184,7 @@ fn function(n: Json, id: usize) WriteError!void {
         try out.print("a{d}: V", .{i});
     }
     try put(") V {\n");
+    if (id == 0) try put("defer dropGlobals();\n");
     if (slots > 0) {
         try out.print("var vars: [{d}]V = undefined;\n", .{slots});
         for (0..arity) |i| try out.print("vars[{d}] = a{d};\ndefer vars[{d}].drop();\n", .{ i, i, i });
@@ -181,6 +206,8 @@ pub fn main(init: std.process.Init) !void {
     out = &buffer.writer;
     try put(@embedFile("runtime.zig"));
     try out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });
-    for (ir.array.items, 0..) |n, i| try function(n, i);
+    const slots = ir.object.get("globals").?.integer;
+    try out.print("var globals: [{d}]?V = @splat(null);\n", .{slots});
+    for (ir.object.get("functions").?.array.items, 0..) |n, i| try function(n, i);
     try dir.writeFile(init.io, .{ .sub_path = args[2], .data = buffer.written() });
 }

@@ -1,8 +1,8 @@
 # Jex — JavaScript → Executable
 
-**0.1.0-alpha.3 · Windows x64 本地预览**
+**0.1.0-alpha.4 · Windows x64 本地预览**
 
-把单文件 TypeScript 或 JavaScript 的一个小子集编译成独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。
+从一个入口文件出发，把多个本地 TypeScript 或 JavaScript 模块编译成一个独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。支持的语言子集见下文。
 
 ## 跑第一个例子
 
@@ -29,6 +29,31 @@ node jex.ts build examples/hello.js -o dist/hello.exe
 .\dist\hello.exe Jex
 ```
 
+## 多文件项目
+
+```powershell
+node jex.ts check examples/modules/index.ts
+node jex.ts build examples/modules/index.ts -o dist/modules.exe
+.\dist\modules.exe
+```
+
+示例从 4 个模块生成 1 个程序，期望输出如下。
+
+```text
+shop ready
+CNY 36 38 2
+```
+
+计数器模块被多处引用，但只初始化一次。最后的 2 表示两次调用对导出变量的修改都能被入口读取。
+
+- 支持静态具名、默认、别名和副作用导入，支持具名导出、默认函数或值、重导出及 `export *`。星号重导出不含默认导出。命名空间仅支持直接访问静态成员。
+- `import type` 和 `export type` 不引入运行时依赖。普通导入中的内联 type 项会擦除，仍保留该模块的副作用。
+- 支持相对路径和 tsconfig.json 的 paths。例如在项目根目录设置 `{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}`，即可在源码里使用 `import { add } from '@/math'`。别名由构建时解析，直接用 Node 执行原始示例时请用带扩展名的相对路径。
+- 导入按真实文件路径去重，依赖先于使用者执行。循环依赖会报告路径链并拒绝构建。通过 import 读到的是实时绑定，不能从导入方给绑定重新赋值。
+- 构建会校验全部可达模块，保留顶层初始化，裁剪从初始化代码不可达的顶层函数。未调用的函数仍须符合当前语法子集。
+
+构建输出包括模块数、裁剪函数数、生成器缓存命中情况、产物字节数和耗时。运行 `node jex.ts clean` 仅删除本仓库的 Jex 生成器缓存，保留 dist、依赖和 Zig 全局缓存。如果 .jex/tmp 下存在任务目录，请先确认没有构建正在进行。
+
 ## 开发命令
 
 所有维护脚本统一用 Node 直接运行的 TypeScript。详见[目录、语言与临时文件规范](AGENTS.md)。执行 `npm run check` 可一次完成类型检查、目录和格式检查以及运行测试。
@@ -52,7 +77,7 @@ npm.cmd run check
 | 顶层同步函数、递归、局部作用域 | 参数个数必须匹配，不支持捕获外部变量或把函数当值传递 |
 | console.log、process.argv[2] 及更高的常量索引 | 简单空格分隔输出，无格式化占位符。只实现这两项宿主能力 |
 
-尚不支持多文件导入、类、闭包、异步、npm 依赖及动态代码。浮点格式、求值顺序和诊断仍需更多对照用例。
+尚不支持 CommonJS require、动态 import、循环模块执行、类、闭包、异步、npm 依赖及动态代码。浮点格式、求值顺序和诊断仍需更多对照用例。
 
 ## 数组和普通对象
 

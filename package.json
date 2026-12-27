@@ -1,6 +1,6 @@
 {
   "name": "jex-local",
-  "version": "0.1.0-alpha.3",
+  "version": "0.1.0-alpha.4",
   "private": true,
   "type": "module",
   "bin": {
@@ -18,7 +18,8 @@
     "node": ">=22.18"
   },
   "dependencies": {
-    "oxc-parser": "0.164.0"
+    "oxc-parser": "0.164.0",
+    "oxc-resolver": "11.25.1"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",

@@ -1,46 +1,16 @@
-import {
-  type Directive,
-  type MemberExpression,
-  type Node,
-  type Function as OxcFunction,
-  parseSync,
-  type Statement,
-} from 'oxc-parser'
+import type { MemberExpression, Node, Function as OxcFunction } from 'oxc-parser'
+import { link, type Stmt, type Unit } from './modules.ts'
 
 type IR = [string, ...(number | boolean | string | IR)[]]
 type Slot = { pending: true } | { pending?: false; slot: number; constant: boolean }
-type Stmt = Statement | Directive
 type Compiled = [number, number, IR[]]
 // This bridge only handles syntax and names. Source identifiers never become Zig text.
-export function lower(file: string, source: string, { noArc = false } = {}) {
-  function fail(n: { start?: number; type?: string }, msg = n.type): never {
-    const lines = source.slice(0, n?.start ?? 0).split('\n')
-    throw Error(`${file}:${lines.length}:${lines[lines.length - 1].length + 1}  ${msg}`)
-  }
-  const ast = parseSync(file, source, { showSemanticErrors: true })
-  if (ast.errors.length) {
-    const err = ast.errors[0]
-    fail({ start: err.labels?.[0]?.start }, err.message)
-  }
-  const functions = new Map<string, { id: number; n: OxcFunction }>()
-  const main: Stmt[] = []
-  for (const n of ast.program.body) {
-    if (['TSInterfaceDeclaration', 'TSTypeAliasDeclaration'].includes(n.type)) continue
-    if (n.type !== 'FunctionDeclaration') {
-      main.push(n)
-      continue
-    }
-    if (n.async || n.generator || !n.id || !n.body) fail(n, 'expected a synchronous named function')
-    if (functions.has(n.id.name)) fail(n, 'duplicate function')
-    functions.set(n.id.name, { id: functions.size + 1, n })
-  }
-
-  const globals = new Set(
-    main
-      .filter((n) => n.type === 'VariableDeclaration')
-      .flatMap((n) => n.declarations.map((d) => (d.id.type === 'Identifier' ? d.id.name : ''))),
-  )
-  function compile(params: OxcFunction['params'], body: Stmt[]): Compiled {
+export function lower(file: string, source?: string, { noArc = false } = {}) {
+  const graph = link(file, source)
+  function compile(unit: Unit, params: OxcFunction['params'], body: Stmt[], top = false): Compiled {
+    const fail: Unit['fail'] = unit.fail
+    const names = unit.names
+    const moduleScope = () => top && scopes.length === 1
     let count = 0
     const scopes = [new Map<string, Slot>()]
     const current = () => scopes[scopes.length - 1]
@@ -58,6 +28,21 @@ export function lower(file: string, source: string, { noArc = false } = {}) {
       return slot
     }
     for (const p of params) declare(p, false)
+    function namespace(n: MemberExpression) {
+      if (n.object.type !== 'Identifier' || lookup(n.object.name)) return
+      const ns = names.get(n.object.name)
+      if (ns?.kind !== 'namespace') return
+      const key =
+        !n.computed && n.property.type === 'Identifier'
+          ? n.property.name
+          : n.computed && n.property.type === 'Literal'
+            ? n.property.value
+            : null
+      if (typeof key !== 'string') fail(n, 'expected static namespace key')
+      const b = ns.exports.get(key)
+      if (!b) fail(n, `missing or ambiguous export ${key}`)
+      return b
+    }
 
     function member(n: MemberExpression): [IR, IR] {
       if (n.optional || n.property.type === 'PrivateIdentifier') fail(n)
@@ -77,8 +62,9 @@ export function lower(file: string, source: string, { noArc = false } = {}) {
           const ref = lookup(n.name)
           if (ref?.pending) fail(n, 'binding used before initialization')
           if (ref) return ['local', ref.slot]
-          if (n.name === 'undefined' && !globals.has(n.name) && !functions.has(n.name))
-            return ['undefined']
+          const binding = names.get(n.name)
+          if (binding?.kind === 'value') return ['global', binding.id]
+          if (n.name === 'undefined' && !binding) return ['undefined']
           return fail(n, `unknown binding ${n.name}`)
         }
         case 'TSAsExpression':
@@ -126,13 +112,14 @@ export function lower(file: string, source: string, { noArc = false } = {}) {
         }
         case 'MemberExpression': {
           const obj = n.object
+          const b = namespace(n)
+          if (b?.kind === 'value') return ['global', b.id]
           if (
             obj.type === 'MemberExpression' &&
             obj.object.type === 'Identifier' &&
             obj.object.name === 'process' &&
             !lookup('process') &&
-            !globals.has('process') &&
-            !functions.has('process') &&
+            !names.has('process') &&
             !obj.computed &&
             obj.property.name === 'argv' &&
             n.computed &&
@@ -152,14 +139,18 @@ export function lower(file: string, source: string, { noArc = false } = {}) {
             c.object.type === 'Identifier' &&
             c.object.name === 'console' &&
             !lookup('console') &&
-            !globals.has('console') &&
-            !functions.has('console') &&
+            !names.has('console') &&
             c.property.name === 'log'
           )
             return ['log', ...n.arguments.map(expr)]
-          if (c.type !== 'Identifier' || lookup(c.name)) fail(n, 'only direct calls supported')
-          const fn = functions.get(c.name)
-          if (!fn) fail(n, `unsupported call ${c.name}`)
+          const fn =
+            c.type === 'MemberExpression'
+              ? namespace(c)
+              : c.type === 'Identifier' && !lookup(c.name)
+                ? names.get(c.name)
+                : undefined
+          if (fn?.kind !== 'fn')
+            fail(n, `unsupported call ${c.type === 'Identifier' ? c.name : 'expression'}`)
           if (fn.n.params.length !== n.arguments.length)
             fail(n, `expected ${fn.n.params.length} arguments`)
           return ['call', fn.id, ...n.arguments.map(expr)]
@@ -173,18 +164,25 @@ export function lower(file: string, source: string, { noArc = false } = {}) {
         return ['discard', expr(n)]
       const target = n.type === 'UpdateExpression' ? n.argument : n.left
       if (target.type === 'MemberExpression') {
+        if (namespace(target)) fail(target, 'cannot write to a module namespace')
         if (noArc) fail(target, 'property writes require ARC')
         if (n.operator !== '=') fail(n, 'only simple property assignment supported')
         return ['write', ...member(target), expr(n.right)]
       }
       if (target.type !== 'Identifier') fail(target)
       const ref = lookup(target.name)
-      if (!ref || ref.pending || ref.constant) fail(target, 'expected a mutable local')
+      const b = names.get(target.name)
+      const globalSlot =
+        b?.kind === 'value' && b.mutable && unit.own.has(target.name) ? b.id : undefined
+      if (ref?.pending || ref?.constant || (!ref && globalSlot === undefined))
+        fail(target, 'expected a mutable local')
       const op = n.operator
       if (!['=', '++', '--', '+=', '-=', '*=', '/=', '%='].includes(op))
         fail(n, `unsupported assignment ${op}`)
       const rhs: IR = n.type === 'AssignmentExpression' ? expr(n.right) : ['num', 1]
-      return ['set', ref.slot, op === '=' ? rhs : [op[0], ['local', ref.slot], rhs]]
+      if (ref) return ['set', ref.slot, op === '=' ? rhs : [op[0], ['local', ref.slot], rhs]]
+      if (globalSlot === undefined) fail(target)
+      return ['globalSet', globalSlot, op === '=' ? rhs : [op[0], ['global', globalSlot], rhs]]
     }
     function scoped(cb: () => IR[]): IR[] {
       scopes.push(new Map())
@@ -197,6 +195,13 @@ export function lower(file: string, source: string, { noArc = false } = {}) {
     }
     function statement(n: Stmt): IR[] {
       switch (n.type) {
+        case 'ExportDefaultDeclaration': {
+          const d = n.declaration
+          if (d.type === 'Identifier' && names.get(d.name)?.kind === 'fn') return []
+          const b = names.get('#default')
+          if (b?.kind !== 'value') fail(n)
+          return [['globalInit', b.id, expr(d)]]
+        }
         case 'EmptyStatement':
           return []
         case 'BlockStatement':
@@ -208,6 +213,11 @@ export function lower(file: string, source: string, { noArc = false } = {}) {
             if (d.id.type !== 'Identifier') fail(d.id)
             const init: IR = d.init ? expr(d.init) : ['undefined']
             current().delete(d.id.name)
+            if (moduleScope()) {
+              const b = names.get(d.id.name)
+              if (b?.kind !== 'value') fail(d)
+              return ['globalInit', b.id, init]
+            }
             return ['init', declare(d.id, n.kind === 'const'), init]
           })
         case 'ExpressionStatement':
@@ -251,8 +261,35 @@ export function lower(file: string, source: string, { noArc = false } = {}) {
     const code = sequence(body)
     return [params.length, count, code]
   }
-  return [
-    compile([], main),
-    ...Array.from(functions.values(), ({ n }) => compile(n.params, n.body?.body ?? [])),
-  ]
+  // Keep every module initializer in dependency order. Only omit function
+  // bodies unreachable from their calls. Even unused code is validated first.
+  const all: Compiled[] = []
+  const entry: Compiled = [0, 0, []]
+  for (const unit of graph.units) {
+    const [, slots, body] = compile(unit, [], unit.body, true)
+    entry[1] = Math.max(entry[1], slots)
+    entry[2].push(['block', ...body])
+    for (const { id, n } of unit.functions) all[id] = compile(unit, n.params, n.body?.body ?? [])
+  }
+  const functions = [entry]
+  const ids = new Map<number, number>()
+  function rewrite(ir: IR) {
+    if (ir[0] === 'call' && typeof ir[1] === 'number') {
+      const old = ir[1]
+      const id = ids.get(old) ?? functions.length
+      if (!ids.has(old)) {
+        ids.set(old, id)
+        functions.push(all[old])
+      }
+      ir[1] = id
+    }
+    for (const item of ir) if (Array.isArray(item)) rewrite(item)
+  }
+  for (const fn of functions) for (const stmt of fn[2]) rewrite(stmt)
+  return {
+    functions,
+    globals: graph.globals,
+    modules: graph.units.length,
+    removed: graph.functions - ids.size,
+  }
 }

@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { lower } from '../src/frontend.ts'
+import { moduleTests } from './modules.ts'
 
 const tempRoot = resolve(import.meta.dirname, '../.jex/tmp')
 mkdirSync(tempRoot, { recursive: true })
@@ -43,6 +44,12 @@ try {
     }
   }
   compare('examples/fib.ts', [])
+  compare('examples/modules/index.ts', [])
+  moduleTests(tmp, (file, flags) => {
+    const exe = join(tmp, `alias${win ? '.exe' : ''}`)
+    run(process.execPath, [cli, 'build', file, ...flags, '--memory-stats', '-o', exe])
+    return run(exe, [])
+  })
   compare('examples/hello.js', [], ['世界'], ['Native 42'])
   const test = join(tmp, 'values.ts')
   writeFileSync(

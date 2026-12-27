@@ -1,4 +1,11 @@
 const std = @import("std");
+fn globalSlot(i: usize) *V {
+    if (globals[i]) |*value| return value;
+    fail("module variable used before initialization");
+}
+fn dropGlobals() void {
+    for (globals) |slot| if (slot) |value| value.drop();
+}
 // Literal and argv bytes outlive all calls. Only concatenation and explicit
 // copies own storage. In no-ARC builds no counter is allocated or updated.
 const String = struct {
