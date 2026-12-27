@@ -82,7 +82,7 @@ fn expanded(op: S, args: []const Json, id: usize) WriteError!void {
     const object = is(op, "object");
     const method = is(op, "method");
     const invoke = is(op, "invoke");
-    const start: usize = if (method) 2 else if (invoke or is(op, "call") or is(op, "math")) 1 else 0;
+    const start: usize = if (method) 2 else if (invoke or is(op, "call") or is(op, "math") or is(op, "builtin")) 1 else 0;
     try out.print("build{d}: {{ var pack{d}:Pack=.{{}}; defer pack{d}.free();\n", .{ id, id, id });
     if (exceptions) try out.print("var sent{d}=false; defer if(!sent{d}) Builtins.release(pack{d}.values.items);\n", .{ id, id, id });
     if (invoke or method) {
@@ -119,14 +119,17 @@ fn expanded(op: S, args: []const Json, id: usize) WriteError!void {
         try put("Builtins.method(\"");
         for (args[0].string) |b| try out.print("\\x{x:0>2}", .{b});
         try out.print("\",base{d},", .{id});
-    } else if (is(op, "math")) try out.print("Builtins.math(\"{s}\",", .{args[0].string}) else if (is(op, "isArray")) try put("Builtins.isArray(") else try put("log(");
+    } else if (is(op, "builtin")) try out.print("Builtins.call(\"{s}\",", .{args[0].string}) else if (is(op, "math")) try out.print("Builtins.math(\"{s}\",", .{args[0].string}) else if (is(op, "isArray")) try put("Builtins.isArray(") else try put("log(");
     try out.print("pack{d}.values.items", .{id});
     if (is(op, "call")) try put("}");
     try put("); }");
 }
+fn canThrow(op: S) bool {
+    return is(op, "invoke") or is(op, "method") or is(op, "call") or is(op, "builtin");
+}
 fn emit(n: Json) WriteError!void {
     const op = tag(n);
-    if (exceptions and (is(op, "invoke") or is(op, "method") or is(op, "call"))) {
+    if (exceptions and canThrow(op)) {
         try put("(Flow.checked(");
         try inner(n);
         try out.print(") orelse break :exit{d})", .{zone});
@@ -138,7 +141,7 @@ fn containsCall(items: []const Json) bool {
     for (items) |item| {
         if (item != .array) continue;
         const op = tag(item);
-        if (is(op, "invoke") or is(op, "method") or is(op, "call") or containsCall(item.array.items[1..])) return true;
+        if (canThrow(op) or containsCall(item.array.items[1..])) return true;
     }
     return false;
 }
@@ -147,7 +150,7 @@ fn inner(n: Json) WriteError!void {
     const args = n.array.items[1..];
     serial += 1;
     const id = serial;
-    if (exceptions and (is(op, "invoke") or is(op, "method") or is(op, "call") or is(op, "log") or is(op, "math") or is(op, "isArray") or is(op, "array") or is(op, "object")) and containsCall(args))
+    if (exceptions and (is(op, "invoke") or is(op, "method") or is(op, "call") or is(op, "builtin") or is(op, "log") or is(op, "math") or is(op, "isArray") or is(op, "array") or is(op, "object")) and containsCall(args))
         return expanded(op, args, id);
     // Keep earlier operands owned until every operand has completed. A throw
     // in a later operand leaves the block through its enclosing exit label.
@@ -193,9 +196,13 @@ fn inner(n: Json) WriteError!void {
         try emit(args[0]);
         try put(";\n");
         try propagate();
-    } else if (is(op, "typeof") or is(op, "void") or is(op, "errorObject") or is(op, "isError")) {
-        try put(if (is(op, "typeof")) "Flow.typeName(" else if (is(op, "void")) "Flow.ignore(" else if (is(op, "isError")) "Flow.isError(" else "Flow.makeError(");
+    } else if (is(op, "typeof") or is(op, "void") or is(op, "errorObject") or is(op, "isError") or is(op, "isObjectInstance")) {
+        try put(if (is(op, "typeof")) "Flow.typeName(" else if (is(op, "void")) "Flow.ignore(" else if (is(op, "isError")) "Flow.isError(" else if (is(op, "isObjectInstance")) "Flow.isObjectInstance(" else "Flow.makeError(");
         try emit(args[0]);
+        try put(")");
+    } else if (is(op, "isKind")) {
+        try out.print("Flow.isKind(.{s},", .{args[0].string});
+        try emit(args[1]);
         try put(")");
     } else if (is(op, "class")) {
         try out.print("Class.create({d}, ", .{args[0].integer});
@@ -249,9 +256,9 @@ fn inner(n: Json) WriteError!void {
         try put("; }");
     } else if (is(op, "each")) {
         const slot = args[0].integer;
-        try out.print("{{ var iter{d}=Iterator{{.source=", .{id});
+        try out.print("{{ var iter{d}=Iterator.init(", .{id});
         try emit(args[1]);
-        try out.print("}}; defer iter{d}.source.drop(); while(iter{d}.next())|element{d}|{{ vars[{d}]=element{d}; defer vars[{d}].drop();\n", .{ id, id, id, slot, id, slot });
+        try out.print("); defer iter{d}.deinit(); while(iter{d}.next())|element{d}|{{ vars[{d}]=element{d}; defer vars[{d}].drop();\n", .{ id, id, id, slot, id, slot });
         try loopBody(args[2]);
         try put("} }\n");
     } else if (is(op, "parameter")) {
@@ -372,13 +379,13 @@ fn inner(n: Json) WriteError!void {
         try put("\")");
     } else if (is(op, "special")) {
         try put(if (is(args[0].string, "NaN")) "num(std.math.nan(f64))" else "num(std.math.inf(f64))");
-    } else if (is(op, "math") or is(op, "method") or is(op, "isArray")) {
+    } else if (is(op, "math") or is(op, "method") or is(op, "isArray") or is(op, "builtin")) {
         const method = is(op, "method");
         const test_array = is(op, "isArray");
         if (test_array) {
             try put("Builtins.isArray(");
         } else {
-            try put(if (method) "Builtins.method(\"" else "Builtins.math(\"");
+            try put(if (method) "Builtins.method(\"" else if (is(op, "builtin")) "Builtins.call(\"" else "Builtins.math(\"");
             for (args[0].string) |b| try out.print("\\x{x:0>2}", .{b});
             try put("\", ");
             if (method) {
@@ -539,6 +546,8 @@ pub fn main(init: std.process.Init) !void {
     out = &buffer.writer;
     try put(@embedFile("runtime.zig"));
     try put(@embedFile("builtins.zig"));
+    try put(@embedFile("collections.zig"));
+    try put(@embedFile("json.zig"));
     try out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });
     const slots = ir.object.get("globals").?.integer;
     control = ir.object.get("control").?.bool;

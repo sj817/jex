@@ -1,6 +1,6 @@
 # Jex — JavaScript → Executable
 
-**0.1.0-alpha.9 · Windows x64 本地预览**
+**0.1.0-alpha.10 · Windows x64 本地预览**
 
 从一个入口文件出发，把多个本地 TypeScript 或 JavaScript 模块编译成一个独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。支持的语言子集见下文。
 
@@ -90,7 +90,7 @@ node jex.ts build examples/errors.ts --memory-stats
 示例在 price 函数里拒绝负数，调用者捕获异常后继续处理其余价格。四次迭代都会打印 checked，包括抛错和执行 continue 的迭代。
 
 - 支持同步 throw、try/catch、try/finally 和 try/catch/finally。catch 可以省略参数或使用解构。可以抛出普通值，包括 null 和 undefined。
-- `new Error(message)` 和 `Error(message)` 支持 name、message 和 `instanceof Error`。暂不支持 stack、cause、自定义错误子类和其他内置错误类型。
+- `new Error(message)` 和 `Error(message)` 支持 name、message 和 `instanceof Error`。`JSON.parse` 非法输入会抛出可捕获的 `SyntaxError`，集合、JSON 循环引用与 `Object.*`/`Array.from` 的无效入参会抛出可捕获的 `TypeError`（均为 `instanceof Error`）。暂不支持 stack、cause 和自定义错误子类。
 - finally 在返回、抛错或跳出当前作用域时执行。如果 finally 自身返回、抛错或跳转，则覆盖此前的操作。
 - switch 按严格相等匹配，支持 default 和贯穿执行。请用花括号包住 case 中的 let 或 const 声明。暂不支持标签跳转。
 - 未捕获的显式异常会在 stderr 输出 Uncaught，清理后以状态码 1 退出。Jex 不支持的运行时操作仍以状态码 2 退出，无法用 catch 捕获。开启内存统计后，分配与释放不平衡会以状态码 3 退出。
@@ -119,10 +119,10 @@ node jex.ts build examples/modern.ts
 
 示例按用户遍历成绩。Ada 有城市信息，Lin 缺少 profile，程序分别输出 `Ada · 上海 · 15` 和 `Lin · 未知 · 9`。
 
-- 数组和普通对象支持嵌套解构、重命名、默认值和剩余项。可用于声明、参数、for...of 和给已有变量赋值。对象键限静态字符串或标识符，解构赋值的目标限可写变量。
+- 数组和普通对象支持嵌套解构、重命名、默认值和剩余项，数组解构也可消费 `Set`、`Map` 与集合迭代器。可用于声明、参数、for...of 和给已有变量赋值。对象键限静态字符串或标识符，解构赋值的目标限可写变量。
 - 默认值只在缺参或值为 undefined 时执行。后面的参数默认值可以引用前面的参数。剩余参数收集为数组。
-- 数组字面量和调用参数可以展开稠密数组或字符串。普通对象可展开其他普通对象，后面的字段覆盖前面的同名字段，展开 null 和 undefined 会跳过。
-- `for (const x of xs)` 和 `for (let x of xs)` 支持数组与字符串。字符串按 Unicode 码点迭代，常规索引仍按 UTF-16 码元读取。暂不支持自定义迭代器。
+- 数组字面量和调用参数可以展开稠密数组、字符串、`Map`、`Set` 与集合迭代器。普通对象可展开其他普通对象，后面的字段覆盖前面的同名字段，展开 null 和 undefined 会跳过。
+- `for (const x of xs)` 和 `for (let x of xs)` 支持数组、字符串、`Map`、`Set` 以及 `keys()`、`values()`、`entries()` 返回的迭代器。字符串按 Unicode 码点迭代，常规索引仍按 UTF-16 码元读取。暂不支持自定义迭代器。
 - `?.` 支持属性、索引和函数值调用。遇到 null 或 undefined 时跳过同一链上剩余的访问和参数求值。`??` 仅为空值提供后备值，`&&` 和 `||` 按真值短路并返回选中的操作数。
 - 普通模板字符串支持基本值插值，不支持标签模板或对象的隐式字符串转换。
 
@@ -147,7 +147,10 @@ node jex.ts build examples/standard.ts
 | 范围 | 已接入的成员 |
 | --- | --- |
 | 字符串 | length、数字索引、at、charAt、charCodeAt、slice、substring、trim、split、includes、indexOf、startsWith、endsWith、toUpperCase、toLowerCase |
-| 稠密数组 | Array.isArray、length、数字索引、at、slice、join、includes、indexOf、push、pop、map、filter、reduce、forEach、some、every、find、findIndex |
+| 稠密数组 | Array.isArray、Array.from、Array.of、length、数字索引、at、slice、join、includes、indexOf、push、pop、keys、values、entries、map、filter、reduce、forEach、some、every、find、findIndex |
+| Map 与 Set | `new Map(entries?)`、`new Set(iterable?)`、size、set、get、add、has、delete、clear、keys、values、entries、forEach、`for...of`、`instanceof Map/Set` |
+| Object | Object.keys、Object.values、Object.entries、Object.fromEntries、Object.assign、Object.hasOwn、Object.is |
+| JSON | JSON.parse、JSON.stringify（含嵌套对象/数组、转义、Unicode、格式化缩进、`replacer`、`toJSON`、可捕获 `SyntaxError`/`TypeError` 与循环引用检测） |
 | Math | abs、ceil、floor、trunc、round、sqrt、pow、min、max、sign、sin、cos、exp、log、log2、log10 |
 | 数值常量 | NaN、Infinity 和 Math 的 E、PI、LN2、LN10、LOG2E、LOG10E、SQRT2、SQRT1_2 |
 
@@ -156,6 +159,20 @@ node jex.ts build examples/standard.ts
 数组的 includes 能找到 NaN，indexOf 遵循严格相等规则。join 支持基本值，null 和 undefined 产生空字段。push 与 pop 需要 ARC，所有别名共享修改。暂不支持嵌套容器的自动字符串转换。
 
 遍历以开始时的长度为上限，回调可读取元素、索引和原数组。reduce 的首个参数是累加器，空数组必须提供初始值。若回调缩短数组导致 map 需要产生空洞，程序会报错。
+
+## Map、Set、Object 与 JSON
+
+```powershell
+node jex.ts build examples/data.ts --memory-stats
+.\dist\data.exe
+```
+
+示例解析 JSON 数组，使用 `Map` 和 `Set` 汇总计数与去重标签，再通过 `Object.assign`、`Object.fromEntries`、`Array.from` 与 `JSON.stringify` 输出 `{"unique":2,"tags":["zig","ts"],"counts":{"Ada":2,"Lin":1}}`。
+
+- `Map` 与 `Set` 遵循 SameValueZero 键语义：对象、数组、函数和集合按键引用身份区分，`NaN` 与自身相等，`-0` 归一化为 `+0`；严格保留插入顺序，迭代期间删改增遵循实时视图规则；键、值与迭代器均参与循环引用检测。
+- `keys()`、`values()`、`entries()` 返回单次可消费迭代器，默认 ARC 模式下支持 `.next()` 与跨循环续读；`--no-arc` 模式支持 `new Map(entries)`、`new Set(iterable)`、只读查询、直接迭代（`for...of`、展开、`Array.from`、`Object.fromEntries`）与面向新建对象字面量的 `Object.assign({}, ...)`，拒绝 `set`/`add`/`delete`/`clear`、迭代器变量绑定/`.next()` 与就地 `Object.assign(existing, ...)`。
+- `Object.keys`、`Object.values`、`Object.entries` 与 `JSON.stringify` 遵循数组索引键升序在前、其余字符串键按插入顺序在后的属性遍历序。`Object.fromEntries` 支持数组、`Map` 与各类 entries 迭代器；`Object.assign` 可向普通对象和类实例新增或覆盖自有属性并检查循环引用。
+- `JSON.parse` 复用 Zig `std.json` 解析并按 JS 语义转换数字、重复键与代理对，非法 JSON 抛出可捕获的 `SyntaxError`；暂不支持 `reviver` 参数及 JSON 字符串中的孤立 UTF-16 代理项。`JSON.stringify` 支持 `space`、`replacer`（数组或函数）和 `toJSON`，遇到动态循环引用时抛出可捕获的 `TypeError`；`Array.from` 暂不支持第 3 个 `thisArg` 参数，`forEach` 暂不支持 `thisArg`。
 
 ## 数组和普通对象
 

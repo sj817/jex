@@ -47,6 +47,7 @@ try {
   compare('examples/modern.ts', [])
   compare('examples/classes.ts', [])
   compare('examples/errors.ts', [])
+  compare('examples/data.ts', [], ['[{"name":"Jex","tag":"native"}]'])
   compare('tests/fixtures/control.ts', [])
   compare('examples/modules/index.ts', [])
   moduleTests(tmp, (file, flags) => {
@@ -198,6 +199,81 @@ try {
     assert.match(p.stderr, /live_bytes=0 /)
     assert.match(p.stderr, /JEX_COLLECTIONS created=(\d+) destroyed=\1 /)
   }
+  for (const flags of [[], ['--no-arc']]) {
+    const binary = checkCollections('tests/fixtures/map-set.ts', flags, [[], ['long']])
+    rejectCall(binary, 'badcb', /collection callback/)
+    rejectCall(binary, 'thisarg', /thisArg/)
+    rejectCall(binary, 'unbound', /collection methods require direct calls/)
+    rejectCall(binary, 'surrogate', /isolated UTF-16 surrogate/)
+  }
+  const mapWrite = checkCollections('tests/fixtures/map-set-write.ts', [], [[], ['long']])
+  for (const arg of [
+    'map-val',
+    'map-key',
+    'map-deep',
+    'map-iter',
+    'map-back',
+    'set-self',
+    'set-deep',
+    'set-iter',
+    'assign-cycle',
+  ])
+    rejectCall(mapWrite, arg, /cyclic reference/)
+  rejectCall(mapWrite, 'bad-assign', /Object\.assign target/)
+  for (const flags of [[], ['--no-arc']]) {
+    const binary = checkCollections('tests/fixtures/json.ts', flags, [[], ['long']])
+    rejectCall(binary, 'reviver', /JSON\.parse reviver/)
+    rejectCall(binary, 'badinput', /JSON\.parse expects a string/)
+    const p = spawnSync(binary, ['uncaught'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 10000,
+    })
+    assert.equal(p.status, 1, p.stderr)
+    assert.match(p.stderr, /Uncaught SyntaxError:/)
+    assert.match(p.stderr, /live_bytes=0 /)
+    assert.match(p.stderr, /JEX_COLLECTIONS created=(\d+) destroyed=\1 /)
+  }
+  for (const code of [
+    'const m = new Map(); m.set("a", 1)',
+    'const m = new Map(); m.delete("a")',
+    'const m = new Map(); m.clear()',
+    'const s = new Set(); s.add(1)',
+    'const s = new Set(); s.delete(1)',
+    'const s = new Set(); s.clear()',
+  ]) {
+    assert.throws(
+      () => lower('noarc-col.ts', code, { noArc: true }),
+      /collection mutation requires ARC/,
+    )
+  }
+  assert.throws(
+    () => lower('noarc-iter.ts', 'const it = new Map().keys(); it.next()', { noArc: true }),
+    /iterator mutation requires ARC/,
+  )
+  assert.throws(
+    () => lower('noarc-assign.ts', 'const a = {x: 1}; Object.assign(a, {y: 2})', { noArc: true }),
+    /Object\.assign mutation requires ARC/,
+  )
+  const noArcIterFile = join(tmp, 'noarc-iter-read.ts')
+  writeFileSync(
+    noArcIterFile,
+    `
+    class Adder {
+      base = 2
+      add(x: number) { return this.base + x }
+    }
+    console.log(new Adder().add(3))
+    if (process.argv[2] === 'set-add') new Set().add(1)
+    if (process.argv[2] === 'iter-bind') {
+      const it = new Map([['a', 1]]).keys()
+      console.log([...it].length)
+    }
+    `,
+  )
+  const noArcGuard = checkCollections(noArcIterFile, ['--no-arc'], [[]])
+  rejectCall(noArcGuard, 'set-add', /collection mutation requires ARC/)
+  rejectCall(noArcGuard, 'iter-bind', /iterator variable requires ARC/)
   const mutation = join(tmp, 'mutation.ts')
   const source = `
     function update(v: any) { v.name = "new" + 1 }
@@ -260,6 +336,13 @@ try {
     'Math.random()',
     'const Math = {abs: 1}; Math.abs(-1)',
     'const Array = {}; Array.isArray([])',
+    'const JSON = {}; JSON.parse("1")',
+    'const Object = {}; Object.is(1, 1)',
+    'Map()',
+    'Set()',
+    'JSON.unknown()',
+    'Object.unknown()',
+    'Array.unknown()',
     'const s="x"; s.nonexistent()',
   ]
   for (const code of invalid) {
@@ -268,7 +351,7 @@ try {
   console.log(
     'PASS',
     invalid.length,
-    'invalid sources, 5 no-ARC writes, 26 invalid runtime operations and 2 uncaught errors verified',
+    'invalid sources, 13 no-ARC writes, 50 invalid runtime operations and 4 uncaught errors verified',
   )
 } finally {
   rmSync(tmp, { recursive: true, force: true })

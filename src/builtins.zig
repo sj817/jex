@@ -79,7 +79,23 @@ const Builtins = struct {
     fn isArray(args: []const V) V {
         defer release(args);
         const v = arg(args, 0);
-        return boolean(v == .collection and v.collection.array);
+        return boolean(v == .collection and v.collection.kind == .array);
+    }
+    fn call(comptime name: []const u8, args: []const V) V {
+        if (comptime eq(u8, name, "mapNew")) return Collections.mapNew(args);
+        if (comptime eq(u8, name, "setNew")) return Collections.setNew(args);
+        if (comptime eq(u8, name, "json_parse")) return JsonBuiltin.parse(args);
+        if (comptime eq(u8, name, "json_stringify")) return JsonBuiltin.stringify(args);
+        if (comptime eq(u8, name, "object_keys")) return Collections.objectEnum(.keys, args);
+        if (comptime eq(u8, name, "object_values")) return Collections.objectEnum(.values, args);
+        if (comptime eq(u8, name, "object_entries")) return Collections.objectEnum(.entries, args);
+        if (comptime eq(u8, name, "object_fromEntries")) return Collections.objectFromEntries(args);
+        if (comptime eq(u8, name, "object_assign")) return Collections.objectAssign(args);
+        if (comptime eq(u8, name, "object_hasOwn")) return Collections.objectHasOwn(args);
+        if (comptime eq(u8, name, "object_is")) return Collections.objectIs(args);
+        if (comptime eq(u8, name, "array_from")) return Collections.arrayFrom(args);
+        if (comptime eq(u8, name, "array_of")) return Collections.arrayOf(args);
+        fail("unknown built-in call");
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         if (base == .collection and base.collection.class_id != null) {
@@ -92,8 +108,16 @@ const Builtins = struct {
         defer base.drop();
         defer release(args);
         if (base == .str) return string(name, base.str.bytes, args);
-        if (base == .collection and base.collection.array) return array(name, base.collection, args);
-        fail("method requires string or array");
+        if (base == .collection) {
+            return switch (base.collection.kind) {
+                .array => array(name, base.collection, args),
+                .map => Collections.mapMethod(name, base, args),
+                .set => Collections.setMethod(name, base, args),
+                .iterator => Collections.iteratorMethod(name, base),
+                .object => fail("method requires string, array, Map, Set or class instance"),
+            };
+        }
+        fail("method requires string, array, Map, Set or class instance");
     }
 
     // Capture the initial length, never a backing slice. A callback can
@@ -208,6 +232,9 @@ const Builtins = struct {
             for (args, items.len..) |v, i| a.items[i] = v.read();
             return size(a.items.len);
         }
+        if (comptime eq(u8, name, "keys")) return Collection.makeIterator(a, .keys);
+        if (comptime eq(u8, name, "values")) return Collection.makeIterator(a, .values);
+        if (comptime eq(u8, name, "entries")) return Collection.makeIterator(a, .entries);
         if (comptime eq(u8, name, "pop")) {
             if (items.len == 0) return .undef;
             const last = items[items.len - 1];

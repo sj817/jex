@@ -85,13 +85,15 @@ function main([cmd, file, ...options]: string[]) {
   mkdirSync(tmp, { recursive: true })
   const work = mkdtempSync(join(tmp, 'build-'))
   try {
-    const src = join(root, 'src/codegen.zig')
-    const hash = createHash('sha256')
-      .update(process.platform + process.arch)
-      .update(readFileSync(src))
-      .update(readFileSync(join(root, 'src/runtime.zig')))
-      .update(readFileSync(join(root, 'src/builtins.zig')))
-      .digest('hex')
+    const srcDir = join(root, 'src')
+    const src = join(srcDir, 'codegen.zig')
+    const hasher = createHash('sha256').update(process.platform + process.arch)
+    for (const f of readdirSync(srcDir)
+      .filter((name) => name.endsWith('.zig'))
+      .sort()) {
+      hasher.update(readFileSync(join(srcDir, f)))
+    }
+    const hash = hasher.digest('hex')
     const compiler = join(cache, `gen-${hash.slice(0, 16)}${suffix}`)
     const build = (input: string, output: string) =>
       run('zig', ['build-exe', input, '-O', 'ReleaseSmall', `-femit-bin=${output}`])

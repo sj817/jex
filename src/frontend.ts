@@ -52,6 +52,10 @@ const mathCalls = new Set([
   'log2',
   'log10',
 ])
+const jsonCalls = new Set(['parse', 'stringify'])
+const objectCalls = new Set(['keys', 'values', 'entries', 'fromEntries', 'assign', 'hasOwn', 'is'])
+const arrayCalls = new Set(['isArray', 'from', 'of'])
+const collectionMutations = new Set(['set', 'add', 'delete', 'clear'])
 const methods = new Set([
   'map',
   'filter',
@@ -77,6 +81,16 @@ const methods = new Set([
   'push',
   'pop',
   'split',
+  'set',
+  'get',
+  'has',
+  'delete',
+  'clear',
+  'add',
+  'keys',
+  'values',
+  'entries',
+  'next',
 ])
 // This bridge only handles syntax and names. Source identifiers never become Zig text.
 export function lower(file: string, source?: string, { noArc = false } = {}) {
@@ -355,6 +369,14 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
         }
         case 'NewExpression':
           if (builtin(n.callee, 'Error')) return makeError(n.arguments, n)
+          if (builtin(n.callee, 'Map')) {
+            if (n.arguments.length) control = exceptions = true
+            return ['builtin', 'mapNew', ...n.arguments.map(expr)]
+          }
+          if (builtin(n.callee, 'Set')) {
+            if (n.arguments.length) control = exceptions = true
+            return ['builtin', 'setNew', ...n.arguments.map(expr)]
+          }
           return [
             'invoke',
             ['target', 'construct', 0, expr(n.callee), ['str', '']],
@@ -423,8 +445,9 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
           if (n.operator === 'typeof') {
             const x = n.argument
             if (x.type === 'Identifier' && !lookup(x.name) && !names.has(x.name)) {
-              if (['Error', 'Array'].includes(x.name)) return ['str', 'function']
-              if (['Math', 'console', 'process'].includes(x.name)) return ['str', 'object']
+              if (['Error', 'Array', 'Map', 'Set', 'Object'].includes(x.name))
+                return ['str', 'function']
+              if (['Math', 'JSON', 'console', 'process'].includes(x.name)) return ['str', 'object']
               if (!['Infinity', 'NaN'].includes(x.name)) return ['str', 'undefined']
             }
             return ['typeof', expr(x)]
@@ -433,9 +456,14 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
           if (!['!', '-', '+'].includes(n.operator)) fail(n, `unsupported unary ${n.operator}`)
           return [n.operator === '-' ? 'neg' : n.operator === '+' ? 'pos' : '!', expr(n.argument)]
         case 'BinaryExpression':
-          if (n.operator === 'instanceof' && builtin(n.right, 'Error'))
-            return ['isError', expr(n.left)]
-          if (n.operator === 'instanceof') return ['instance', expr(n.left), expr(n.right)]
+          if (n.operator === 'instanceof') {
+            if (builtin(n.right, 'Error')) return ['isError', expr(n.left)]
+            if (builtin(n.right, 'Map')) return ['isKind', 'map', expr(n.left)]
+            if (builtin(n.right, 'Set')) return ['isKind', 'set', expr(n.left)]
+            if (builtin(n.right, 'Array')) return ['isKind', 'array', expr(n.left)]
+            if (builtin(n.right, 'Object')) return ['isObjectInstance', expr(n.left)]
+            return ['instance', expr(n.left), expr(n.right)]
+          }
           if (!['+', '-', '*', '/', '%', '<', '<=', '>', '>=', '===', '!=='].includes(n.operator))
             fail(n, `unsupported operator ${n.operator}`)
           return [n.operator, expr(n.left), expr(n.right)]
@@ -454,12 +482,14 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
             }
             if (p.type !== 'Property' || p.method || p.computed || p.kind !== 'init')
               fail(p, 'expected plain data property')
-            const key =
+            const rawKey =
               p.key.type === 'Identifier'
                 ? p.key.name
                 : p.key.type === 'Literal'
                   ? p.key.value
                   : null
+            const key =
+              typeof rawKey === 'number' && Number.isFinite(rawKey) ? String(rawKey) : rawKey
             if (
               typeof key !== 'string' ||
               !key.isWellFormed() ||
@@ -502,6 +532,8 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
         case 'CallExpression': {
           const c = n.callee
           if (builtin(c, 'Error')) return makeError(n.arguments, n)
+          if (builtin(c, 'Map')) fail(n, 'Map requires new')
+          if (builtin(c, 'Set')) fail(n, 'Set requires new')
           if (c.type === 'MemberExpression' && c.object.type === 'Super') {
             if (!home?.derived || !ready || c.computed || c.property.type !== 'Identifier')
               fail(c, 'expected super.method()')
@@ -534,13 +566,37 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
               if (!mathCalls.has(name)) fail(n, `unsupported Math.${name}`)
               return ['math', name, ...n.arguments.map(expr)]
             }
-            if (builtin(c.object, 'Array') && name === 'isArray')
-              return ['isArray', ...n.arguments.map(expr)]
+            if (builtin(c.object, 'JSON')) {
+              if (!jsonCalls.has(name)) fail(n, `unsupported JSON.${name}`)
+              control = exceptions = true
+              return ['builtin', `json_${name}`, ...n.arguments.map(expr)]
+            }
+            if (builtin(c.object, 'Object')) {
+              if (!objectCalls.has(name)) fail(n, `unsupported Object.${name}`)
+              if (
+                noArc &&
+                name === 'assign' &&
+                !(n.arguments.length > 0 && n.arguments[0].type === 'ObjectExpression')
+              )
+                fail(n, 'Object.assign mutation requires ARC')
+              if (name !== 'is') control = exceptions = true
+              return ['builtin', `object_${name}`, ...n.arguments.map(expr)]
+            }
+            if (builtin(c.object, 'Array')) {
+              if (!arrayCalls.has(name)) fail(n, `unsupported Array.${name}`)
+              if (name === 'isArray') return ['isArray', ...n.arguments.map(expr)]
+              if (name === 'from') control = exceptions = true
+              return ['builtin', `array_${name}`, ...n.arguments.map(expr)]
+            }
             if (!methods.has(name) && !classMethods.has(name)) {
               if (c.optional) return ['invoke', expr(c), ...n.arguments.map(expr)]
               fail(n, `unsupported method .${name}`)
             }
-            if (noArc && (name === 'push' || name === 'pop')) fail(n, 'array mutation requires ARC')
+            if (noArc && !classMethods.has(name)) {
+              if (name === 'push' || name === 'pop') fail(n, 'array mutation requires ARC')
+              if (collectionMutations.has(name)) fail(n, 'collection mutation requires ARC')
+              if (name === 'next') fail(n, 'iterator mutation requires ARC')
+            }
             return ['method', name, expr(c.object), ...n.arguments.map(expr)]
           }
           const fn =

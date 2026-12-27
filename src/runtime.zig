@@ -38,10 +38,13 @@ var live_bytes: usize = 0;
 var peak_bytes: usize = 0;
 
 // Arrays store dense values. Objects store alternating literal keys and values.
+// Maps and Sets store insertion-ordered tables with O(1) SameValueZero lookup.
 // A no-ARC copy retains the source identity for strict equality. The frontend
-// rejects property writes in that mode, so copies can never diverge.
+// rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    array: bool,
+    const Kind = enum { array, object, map, set, iterator };
+
+    kind: Kind,
     items: []V,
     id: u64,
     refs: if (use_arc) usize else void = if (use_arc) 1 else {},
@@ -49,6 +52,8 @@ const Collection = struct {
     class_id: ?usize = null,
     is_class: bool = false,
     is_error: bool = false,
+    table: ?*MapTable = null,
+    iter: ?*IterState = null,
 
     var next_id: u64 = 0;
     var epoch: u64 = 0;
@@ -56,9 +61,13 @@ const Collection = struct {
     var destroyed: usize = 0;
     var peak: usize = 0;
 
-    fn create(array: bool, len: usize, id: u64) *Collection {
+    fn create(kind: Kind, len: usize, id: u64) *Collection {
         const self = allocator.create(Collection) catch @panic("out of memory");
-        self.* = .{ .array = array, .id = id, .items = allocator.alloc(V, len) catch @panic("out of memory") };
+        const items: []V = if (kind == .array or kind == .object)
+            allocator.alloc(V, len) catch @panic("out of memory")
+        else
+            &.{};
+        self.* = .{ .kind = kind, .id = id, .items = items };
         if (report_memory) {
             created += 1;
             peak = @max(peak, created - destroyed);
@@ -67,8 +76,26 @@ const Collection = struct {
     }
     fn make(array: bool, items: []const V) V {
         next_id += 1;
-        const self = create(array, items.len, next_id);
+        const self = create(if (array) .array else .object, items.len, next_id);
         @memcpy(self.items, items);
+        return .{ .collection = self };
+    }
+    fn makeTable(kind: Kind) V {
+        next_id += 1;
+        const self = create(kind, 0, next_id);
+        const table = allocator.create(MapTable) catch @panic("out of memory");
+        table.* = .{};
+        self.table = table;
+        return .{ .collection = self };
+    }
+    fn makeIterator(target: *Collection, mode: IterMode) V {
+        next_id += 1;
+        const self = create(.iterator, 0, next_id);
+        const owned = target.read().collection;
+        if (owned.kind == .map or owned.kind == .set) owned.table.?.iterators += 1;
+        const state = allocator.create(IterState) catch @panic("out of memory");
+        state.* = .{ .target = owned, .mode = mode };
+        self.iter = state;
         return .{ .collection = self };
     }
     fn read(self: *Collection) V {
@@ -76,7 +103,13 @@ const Collection = struct {
             self.refs += 1;
             return .{ .collection = self };
         }
-        const copy = create(self.array, self.items.len, self.id);
+        if (self.kind == .iterator) fail("iterator variable requires ARC");
+        if (self.kind == .map or self.kind == .set) {
+            const copy = create(self.kind, 0, self.id);
+            copy.table = self.table.?.clone();
+            return .{ .collection = copy };
+        }
+        const copy = create(self.kind, self.items.len, self.id);
         copy.class_id = self.class_id;
         copy.is_class = self.is_class;
         copy.is_error = self.is_error;
@@ -88,18 +121,29 @@ const Collection = struct {
             self.refs -= 1;
             if (self.refs != 0) return;
         }
-        for (self.items) |v| v.drop();
-        allocator.free(self.items);
+        switch (self.kind) {
+            .array, .object => {
+                for (self.items) |v| v.drop();
+                allocator.free(self.items);
+            },
+            .map, .set => {
+                if (self.table) |table| table.deinit();
+            },
+            .iterator => {
+                if (self.iter) |state| state.deinit();
+            },
+        }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;
     }
     fn lookup(self: *Collection, key: []const u8) ?*V {
-        if (self.array) {
+        if (self.kind == .array) {
             if (key.len == 0 or (key.len > 1 and key[0] == '0')) return null;
             for (key) |c| if (c < '0' or c > '9') return null;
             const i = std.fmt.parseInt(usize, key, 10) catch return null;
             return if (i < self.items.len) &self.items[i] else null;
         }
+        if (self.kind != .object) return null;
         var i: usize = 0;
         while (i < self.items.len) : (i += 2) {
             if (std.mem.eql(u8, self.items[i].str.bytes, key)) return &self.items[i + 1];
@@ -121,7 +165,8 @@ const Collection = struct {
         if (base == .str) return Builtins.stringProperty(base.str.bytes, name);
         if (base != .collection) fail("expected a string, array or plain object");
         const self = base.collection;
-        if (self.array and std.mem.eql(u8, name, "length")) return num(@floatFromInt(self.items.len));
+        if (self.kind == .array and std.mem.eql(u8, name, "length")) return num(@floatFromInt(self.items.len));
+        if ((self.kind == .map or self.kind == .set) and std.mem.eql(u8, name, "size")) return num(@floatFromInt(self.table.?.count));
         // Acquire the result before a temporary parent releases its children.
         if (self.lookup(name)) |slot| return slot.read();
         if (self.class_id != null) {
@@ -136,7 +181,12 @@ const Collection = struct {
         }
         const inherited = [_][]const u8{ "toString", "valueOf", "constructor", "__proto__", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "hasOwnProperty" };
         for (inherited) |s| if (std.mem.eql(u8, name, s)) fail("prototype property");
-        if (self.array and name.len > 0 and std.ascii.isAlphabetic(name[0])) fail("unsupported array property");
+        if (self.kind == .map or self.kind == .set or self.kind == .iterator) {
+            const members = [_][]const u8{ "set", "get", "has", "delete", "clear", "add", "keys", "values", "entries", "forEach", "next" };
+            for (members) |s| if (std.mem.eql(u8, name, s)) fail("collection methods require direct calls");
+            return .undef;
+        }
+        if (self.kind == .array and name.len > 0 and std.ascii.isAlphabetic(name[0])) fail("unsupported array property");
         return .undef;
     }
     // Only inspect the proposed child graph. Reject back edges before replacing
@@ -145,8 +195,24 @@ const Collection = struct {
         if (self.id == target.id) return true;
         if (self.visited == epoch) return false;
         self.visited = epoch;
-        for (self.items) |child| {
-            if (child.storage()) |node| if (node.reaches(target)) return true;
+        switch (self.kind) {
+            .array, .object => {
+                for (self.items) |child| {
+                    if (child.storage()) |node| if (node.reaches(target)) return true;
+                }
+            },
+            .map, .set => {
+                for (self.table.?.entries.items) |row| {
+                    if (!row.active) continue;
+                    if (row.key.storage()) |node| if (node.reaches(target)) return true;
+                    if (row.value.storage()) |node| if (node.reaches(target)) return true;
+                }
+            },
+            .iterator => {
+                if (self.iter) |state| {
+                    if (!state.done and state.target.reaches(target)) return true;
+                }
+            },
         }
         return false;
     }
@@ -158,7 +224,7 @@ const Collection = struct {
     fn stepField(base: V, key: V, inc: bool, prefix: bool) V {
         defer base.drop();
         defer key.drop();
-        if (base != .collection) fail("expected object");
+        if (base != .collection or base.collection.kind != .object) fail("expected object");
         const slot = base.collection.lookup(key.str.bytes) orelse fail("expected existing field");
         return V.step(slot, inc, prefix);
     }
@@ -166,7 +232,8 @@ const Collection = struct {
     // pointer across evaluation of a field initializer or a resize.
     fn define(base: V, key: V, value: V) void {
         defer key.drop();
-        if (base != .collection) fail("expected an array or plain object");
+        if (base != .collection or (base.collection.kind != .array and base.collection.kind != .object))
+            fail("expected an array or plain object");
         const self = base.collection;
         var buf: [64]u8 = undefined;
         const slot = self.lookup(property(key, &buf));
@@ -181,14 +248,58 @@ const Collection = struct {
         self.items[len] = key.read();
         self.items[len + 1] = value;
     }
+    fn assignProp(self: *Collection, key: V, value: V) void {
+        defer key.drop();
+        if (self.kind != .object) fail("Object.assign target must be a plain object or instance");
+        if (value.storage()) |node| {
+            epoch += 1;
+            if (node.reaches(self)) fail("cyclic reference");
+        }
+        if (self.lookup(key.str.bytes)) |dest| return dest.replace(value);
+        const len = self.items.len;
+        self.items = allocator.realloc(self.items, len + 2) catch @panic("out of memory");
+        self.items[len] = key.read();
+        self.items[len + 1] = value;
+    }
 };
 
-// The iterator owns its source. Re-read the array on each step because a
-// loop body may resize it. Strings advance by Unicode code point.
+// The iterator owns its source. Re-read arrays and tables on each step because
+// a loop body may mutate them. Strings advance by Unicode code point.
 const Iterator = struct {
     source: V,
     index: usize = 0,
+    registered: bool = false,
+    owned: bool = true,
 
+    fn canIterate(v: V) bool {
+        if (v == .str) return true;
+        if (v != .collection) return false;
+        return switch (v.collection.kind) {
+            .array, .map, .set, .iterator => true,
+            .object => false,
+        };
+    }
+    fn init(source: V) Iterator {
+        return initMode(source, true);
+    }
+    fn initBorrowed(source: V) Iterator {
+        return initMode(source, false);
+    }
+    fn initMode(source: V, owned: bool) Iterator {
+        var it = Iterator{ .source = source, .owned = owned };
+        if (source == .collection and (source.collection.kind == .map or source.collection.kind == .set)) {
+            source.collection.table.?.iterators += 1;
+            it.registered = true;
+        }
+        return it;
+    }
+    fn deinit(self: *Iterator) void {
+        if (self.registered) {
+            self.source.collection.table.?.iterators -= 1;
+            self.registered = false;
+        }
+        if (self.owned) self.source.drop();
+    }
     fn next(self: *Iterator) ?V {
         const v = self.source;
         if (v == .str) {
@@ -198,10 +309,28 @@ const Iterator = struct {
             self.index += std.unicode.utf8ByteSequenceLength(bytes[start]) catch fail("invalid UTF-8");
             return String.adopt(allocator.dupe(u8, bytes[start..self.index]) catch @panic("out of memory"));
         }
-        if (v != .collection or !v.collection.array) fail("expected iterable array or string");
-        if (self.index >= v.collection.items.len) return null;
-        self.index += 1;
-        return v.collection.items[self.index - 1].read();
+        if (v != .collection) fail("expected iterable value");
+        const c = v.collection;
+        switch (c.kind) {
+            .array => {
+                if (self.index >= c.items.len) return null;
+                self.index += 1;
+                return c.items[self.index - 1].read();
+            },
+            .map, .set => {
+                const table = c.table.?;
+                while (self.index < table.entries.items.len) {
+                    const row = table.entries.items[self.index];
+                    self.index += 1;
+                    if (!row.active) continue;
+                    if (c.kind == .set) return row.key.read();
+                    return Collection.make(true, &.{ row.key.read(), row.value.read() });
+                }
+                return null;
+            },
+            .iterator => return c.iter.?.step(),
+            .object => fail("expected iterable value"),
+        }
     }
 };
 
@@ -216,8 +345,8 @@ const Pack = struct {
         self.values.append(allocator, v) catch @panic("out of memory");
     }
     fn expand(self: *Pack, v: V) void {
-        defer v.drop();
-        var iter = Iterator{ .source = v };
+        var iter = Iterator.init(v);
+        defer iter.deinit();
         while (iter.next()) |item| self.add(item);
     }
     fn field(self: *Pack, key: V, value: V) void {
@@ -235,7 +364,7 @@ const Pack = struct {
     fn merge(self: *Pack, v: V, excluded: []const V) void {
         defer v.drop();
         if (v == .nil or v == .undef) return;
-        if (v != .collection or v.collection.array) fail("expected plain object spread");
+        if (v != .collection or v.collection.kind != .object) fail("expected plain object spread");
         const items = v.collection.items;
         var i: usize = 0;
         fields: while (i < items.len) : (i += 2) {
@@ -257,13 +386,18 @@ const Pack = struct {
         return Collection.make(true, pack.values.items);
     }
     fn pattern(v: V, array: bool) V {
-        if (v == .collection and v.collection.array == array) return v;
-        if (array and v == .str) {
-            var pack: Pack = .{};
-            defer pack.free();
-            pack.expand(v);
-            return Collection.make(true, pack.values.items);
+        if (array) {
+            if (v == .collection and v.collection.kind == .array) return v;
+            if (Iterator.canIterate(v)) {
+                var pack: Pack = .{};
+                defer pack.free();
+                pack.expand(v);
+                return Collection.make(true, pack.values.items);
+            }
+            fail("invalid destructuring source");
         }
+        if (v == .collection and (v.collection.kind == .object or v.collection.kind == .map or v.collection.kind == .set))
+            return v;
         fail("invalid destructuring source");
     }
 };
@@ -507,6 +641,18 @@ const V = union(enum) {
             .callable => |c| if (c.env) |env| b.callable.env != null and env.id == b.callable.env.?.id else c.named == b.callable.named,
         };
     }
+    fn sameValueZero(a: V, b: V) bool {
+        if (a == .num and b == .num and std.math.isNan(a.num) and std.math.isNan(b.num)) return true;
+        return same(a, b);
+    }
+    fn sameValue(a: V, b: V) bool {
+        if (a == .num and b == .num) {
+            if (std.math.isNan(a.num) and std.math.isNan(b.num)) return true;
+            if (a.num == 0 and b.num == 0) return std.math.signbit(a.num) == std.math.signbit(b.num);
+            return a.num == b.num;
+        }
+        return same(a, b);
+    }
     fn text(v: V, buf: *[64]u8) []const u8 {
         return switch (v) {
             .undef => "undefined",
@@ -589,18 +735,35 @@ const Flow = struct {
         defer value.drop();
         return boolean(value == .collection and value.collection.is_error);
     }
-    fn makeError(message: V) V {
+    fn isKind(comptime kind: Collection.Kind, value: V) V {
+        defer value.drop();
+        return boolean(value == .collection and value.collection.kind == kind);
+    }
+    fn isObjectInstance(value: V) V {
+        defer value.drop();
+        return boolean(value == .collection or value == .callable);
+    }
+    fn makeNamedError(name: []const u8, message: V) V {
         const text = if (message == .undef) str("") else if (message == .str) message else plus(str(""), message);
-        const value = Collection.make(false, &.{ str("name"), str("Error"), str("message"), text });
+        const value = Collection.make(false, &.{ str("name"), str(name), str("message"), text });
         value.collection.is_error = true;
         return value;
+    }
+    fn makeError(message: V) V {
+        return makeNamedError("Error", message);
+    }
+    fn throwError(name: []const u8, msg: []const u8) V {
+        pending = makeNamedError(name, str(msg));
+        return .undef;
     }
     fn report(value: V) void {
         defer value.drop();
         var buf: [64]u8 = undefined;
         if (value == .collection and value.collection.is_error) {
+            const name_v = value.collection.lookup("name").?.*;
             const message = value.collection.lookup("message").?.*;
-            if (message == .str) return std.debug.print("Uncaught Error: {s}\n", .{message.str.bytes});
+            if (name_v == .str and message == .str)
+                return std.debug.print("Uncaught {s}: {s}\n", .{ name_v.str.bytes, message.str.bytes });
         }
         const text = switch (value) {
             .collection => "[object]",
