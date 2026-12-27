@@ -26,6 +26,118 @@ var freed: usize = 0;
 var live_bytes: usize = 0;
 var peak_bytes: usize = 0;
 
+// Arrays store dense values. Objects store alternating literal keys and values.
+// A no-ARC copy retains the source identity for strict equality. The frontend
+// rejects property writes in that mode, so copies can never diverge.
+const Collection = struct {
+    array: bool,
+    items: []V,
+    id: u64,
+    refs: if (use_arc) usize else void = if (use_arc) 1 else {},
+    visited: u64 = 0,
+
+    var next_id: u64 = 0;
+    var epoch: u64 = 0;
+    var created: usize = 0;
+    var destroyed: usize = 0;
+    var peak: usize = 0;
+
+    fn create(array: bool, len: usize, id: u64) *Collection {
+        const self = allocator.create(Collection) catch @panic("out of memory");
+        self.* = .{ .array = array, .id = id, .items = allocator.alloc(V, len) catch @panic("out of memory") };
+        if (report_memory) {
+            created += 1;
+            peak = @max(peak, created - destroyed);
+        }
+        return self;
+    }
+    fn make(array: bool, items: []const V) V {
+        next_id += 1;
+        const self = create(array, items.len, next_id);
+        @memcpy(self.items, items);
+        return .{ .collection = self };
+    }
+    fn read(self: *Collection) V {
+        if (use_arc) {
+            self.refs += 1;
+            return .{ .collection = self };
+        }
+        const copy = create(self.array, self.items.len, self.id);
+        for (self.items, 0..) |v, i| copy.items[i] = v.read();
+        return .{ .collection = copy };
+    }
+    fn drop(self: *Collection) void {
+        if (use_arc) {
+            self.refs -= 1;
+            if (self.refs != 0) return;
+        }
+        for (self.items) |v| v.drop();
+        allocator.free(self.items);
+        allocator.destroy(self);
+        if (report_memory) destroyed += 1;
+    }
+    fn lookup(self: *Collection, key: []const u8) ?*V {
+        if (self.array) {
+            if (key.len == 0 or (key.len > 1 and key[0] == '0')) return null;
+            for (key) |c| if (c < '0' or c > '9') return null;
+            const i = std.fmt.parseInt(usize, key, 10) catch return null;
+            return if (i < self.items.len) &self.items[i] else null;
+        }
+        var i: usize = 0;
+        while (i < self.items.len) : (i += 2) {
+            if (std.mem.eql(u8, self.items[i].str.bytes, key)) return &self.items[i + 1];
+        }
+        return null;
+    }
+    fn property(key: V, buf: *[64]u8) []const u8 {
+        if (key == .num and key.num == 0) return "0";
+        return key.text(buf);
+    }
+    fn get(base: V, key: V) V {
+        defer base.drop();
+        return getBorrowed(base, key);
+    }
+    fn getBorrowed(base: V, key: V) V {
+        defer key.drop();
+        if (base != .collection) fail("expected an array or plain object");
+        const self = base.collection;
+        var buf: [64]u8 = undefined;
+        const name = property(key, &buf);
+        if (self.array and std.mem.eql(u8, name, "length")) return num(@floatFromInt(self.items.len));
+        // Acquire the result before a temporary parent releases its children.
+        if (self.lookup(name)) |slot| return slot.read();
+        const inherited = [_][]const u8{ "toString", "valueOf", "constructor", "__proto__", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "hasOwnProperty" };
+        for (inherited) |s| if (std.mem.eql(u8, name, s)) fail("prototype property");
+        if (self.array and name.len > 0 and std.ascii.isAlphabetic(name[0])) fail("unsupported array property");
+        return .undef;
+    }
+    // Only inspect the proposed child graph. Reject back edges before replacing
+    // the old slot. Epoch marks bound the work for shared subgraphs.
+    fn reaches(self: *Collection, target: *Collection) bool {
+        if (self == target) return true;
+        if (self.visited == epoch) return false;
+        self.visited = epoch;
+        for (self.items) |child| {
+            if (child == .collection and child.collection.reaches(target)) return true;
+        }
+        return false;
+    }
+    fn set(base: V, key: V, value: V) void {
+        if (!use_arc) @compileError("property writes require ARC");
+        defer base.drop();
+        defer key.drop();
+        if (base != .collection) fail("expected an array or plain object");
+        const self = base.collection;
+        var buf: [64]u8 = undefined;
+        const slot = self.lookup(property(key, &buf)) orelse fail("write requires an existing property or array index");
+        if (value == .collection) {
+            epoch += 1;
+            if (value.collection.reaches(self)) fail("cyclic reference");
+        }
+        slot.replace(value);
+    }
+};
+
 // Each expression yields one owned value. Calls consume their arguments
 // and return ownership to the caller. Reading a slot preserves the slot.
 const V = union(enum) {
@@ -34,8 +146,10 @@ const V = union(enum) {
     num: f64,
     boolean: bool,
     str: String,
+    collection: *Collection,
 
     fn read(v: V) V {
+        if (v == .collection) return v.collection.read();
         if (v != .str) return v;
         if (use_arc) {
             if (v.str.owner) |count| count.* += 1;
@@ -43,6 +157,7 @@ const V = union(enum) {
         return v;
     }
     fn drop(v: V) void {
+        if (v == .collection) return v.collection.drop();
         if (v != .str) return;
         if (use_arc) {
             const count = v.str.owner orelse return;
@@ -68,6 +183,7 @@ const V = union(enum) {
             .num => |x| x != 0 and !std.math.isNan(x),
             .boolean => |x| x,
             .str => |s| s.bytes.len > 0,
+            .collection => true,
         };
     }
     fn number(v: V) f64 {
@@ -78,6 +194,7 @@ const V = union(enum) {
             .nil => 0,
             .undef => std.math.nan(f64),
             .str => fail("string coercion"),
+            .collection => fail("collection coercion"),
         };
     }
     fn equal(a: V, b: V) bool {
@@ -89,6 +206,7 @@ const V = union(enum) {
             .num => |n| n == b.num,
             .boolean => |x| x == b.boolean,
             .str => |s| std.mem.eql(u8, s.bytes, b.str.bytes),
+            .collection => |c| c.id == b.collection.id,
         };
     }
     fn text(v: V, buf: *[64]u8) []const u8 {
@@ -97,6 +215,7 @@ const V = union(enum) {
             .nil => "null",
             .boolean => |b| if (b) "true" else "false",
             .str => |s| s.bytes,
+            .collection => fail("print a property instead of a collection"),
             .num => |n| blk: {
                 if (std.math.isNan(n)) return "NaN";
                 if (std.math.isInf(n)) return if (n < 0) "-Infinity" else "Infinity";
@@ -163,6 +282,7 @@ pub fn main(init: std.process.Init) !void {
     entry().drop();
     if (report_memory) {
         std.debug.print("JEX_MEMORY mode={s} allocated={d} freed={d} live_bytes={d} peak_bytes={d}\n", .{ if (use_arc) "arc" else "no-arc", allocated, freed, live_bytes, peak_bytes });
-        if (allocated != freed or live_bytes != 0) std.process.exit(3);
+        if (Collection.created > 0) std.debug.print("JEX_COLLECTIONS created={d} destroyed={d} peak_live={d}\n", .{ Collection.created, Collection.destroyed, Collection.peak });
+        if (allocated != freed or live_bytes != 0 or Collection.created != Collection.destroyed) std.process.exit(3);
     }
 }

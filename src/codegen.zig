@@ -82,6 +82,29 @@ fn emit(n: Json) WriteError!void {
         try put(if (args[0].bool) "boolean(true)" else "boolean(false)");
     } else if (is(op, "null") or is(op, "undefined")) {
         try put(if (is(op, "null")) "V.nil" else "V.undef");
+    } else if (is(op, "get") and is(tag(args[0]), "local")) {
+        // No closures or assignment expressions can rebind this slot while
+        // the key is evaluated. Borrowing avoids copying a whole array per index.
+        try put("Collection.getBorrowed(vars[");
+        try index(at(args[0], 1));
+        try put("], ");
+        try emit(args[1]);
+        try put(")");
+    } else if (is(op, "get") or is(op, "write")) {
+        const write = is(op, "write");
+        try put(if (write) "Collection.set(" else "Collection.get(");
+        for (args, 0..) |arg, i| {
+            if (i != 0) try put(", ");
+            try emit(arg);
+        }
+        try put(if (write) ");\n" else ")");
+    } else if (is(op, "array") or is(op, "object")) {
+        try put(if (is(op, "array")) "Collection.make(true, &.{" else "Collection.make(false, &.{");
+        for (args, 0..) |arg, i| {
+            if (i != 0) try put(", ");
+            try emit(arg);
+        }
+        try put("})");
     } else if (is(op, "call") or is(op, "log")) {
         const call = is(op, "call");
         if (call) {

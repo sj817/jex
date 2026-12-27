@@ -18,11 +18,11 @@ function main([cmd, file, ...options]) {
   const stats = options.includes('--memory-stats')
   const [opt, out, ...extra] = options.filter(x => x !== '--no-arc' && x !== '--memory-stats')
   if (cmd === '--version') return console.log(version)
-  if (!cmd || cmd === '--help') return console.log('jex build <file.ts|file.js> [-o output] [--no-arc] [--memory-stats]\njex check <file>\njex emit-zig <file> -o output.zig [--no-arc] [--memory-stats]')
-  if (!['check','build','emit-zig'].includes(cmd) || !file || extra.length || (cmd === 'check' && options.length) ||
+  if (!cmd || cmd === '--help') return console.log('jex build <file.ts|file.js> [-o output] [--no-arc] [--memory-stats]\njex check <file> [--no-arc]\njex emit-zig <file> -o output.zig [--no-arc] [--memory-stats]')
+  if (!['check','build','emit-zig'].includes(cmd) || !file || extra.length || (cmd === 'check' && stats) ||
       (opt !== undefined && (opt !== '-o' || !out || cmd === 'check'))) throw Error('invalid arguments, see --help')
   if (!/\.[cm]?[jt]s$/i.test(file)) throw Error('expected a JS or TS file')
-  const ir = lower(file, readFileSync(file, 'utf8'))
+  const ir = lower(file, readFileSync(file, 'utf8'), { noArc })
   if (cmd === 'check') return console.log('Jex subset check passed')
   const emit = cmd === 'emit-zig'
   const dst = resolve(out ?? join('dist', basename(file, extname(file)) + (emit ? '.zig' : suffix)))

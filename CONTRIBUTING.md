@@ -21,6 +21,8 @@ Use Node 24 and Zig 0.16.0. Run `npm ci --ignore-scripts` and `npm test` from th
 
 ## Current boundaries
 
+Collections are dense arrays or plain objects. In ARC mode each slot owns its contents and a write must reject back edges. In no-ARC mode deep copies preserve identity and all member writes are rejected. A direct read from a local borrows the parent. Always acquire the child before dropping a temporary parent. Revisit this optimization if closures or assignment expressions can rebind the parent during key evaluation.
+
 Expressions yield one owned value. Reading a dynamic string retains it in ARC builds or copies it in no-ARC builds. Calls consume arguments and transfer their result to the caller. Slots release the previous value on replacement and the current value at scope exit. Keep these rules intact for early returns, branch conditions and discarded expressions. Run the memory tests in both modes before adding a new value type.
 
 `jex.mjs` drives the local CLI. `src/frontend.mjs` uses the prebuilt Oxc parser and lowers a checked subset to JSON. Each function has an arity, a local slot count and a statement list. The first function is the entry point. `src/codegen.zig` emits Zig functions and embeds `src/runtime.zig`. The private IR is for trusted compiler output only. Its format is not stable.

@@ -76,10 +76,70 @@ try {
       console.log('PASS', ++cases, args, p.stderr.trim())
     }
   }
-  for (const code of ['eval("1")','new Function("return 1")','import("fs")','const x = {}','const a = 1; a++','let x = x','const a =','function f(){ return missing }','async function f() {}']) {
+  const collections = join(tmp, 'collections.ts')
+  writeFileSync(collections, `
+    function make(i: number) {
+      const child = {name: "item" + i}
+      return {rows: [child, child], empty: [], extra: {}}
+    }
+    const count = process.argv[2] === "long" ? 10000 : 10
+    const key = "na" + "me"
+    let last: any = undefined
+    for (let i = 0; i < count; i++) {
+      const obj = make(i)
+      const alias = obj.rows
+      if (alias[0] !== obj.rows[1]) console.log("identity mismatch")
+      last = alias[i % 2][key]
+    }
+    const obj = make(10)
+    console.log(last, obj.empty.length, obj.extra.missing, obj.rows[9], obj.rows["01"])
+    console.log(make(3).rows[1].name, obj.rows === obj.rows, obj !== make(10))
+  `)
+  function checkCollections(file, flags, inputs) {
+    const exe = join(tmp, 'collections' + (win ? '.exe' : ''))
+    run(process.execPath, [cli, 'build', file, ...flags, '--memory-stats', '-o', exe])
+    for (const args of inputs) {
+      const p = spawnSync(exe, args, { encoding: 'utf8', windowsHide: true, timeout: 60000 })
+      assert.equal(p.status, 0, p.error?.message ?? p.stderr)
+      assert.equal(p.stdout, run(process.execPath, [file, ...args]))
+      const stats = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) peak_live=(\d+)/.exec(p.stderr)
+      assert.ok(stats, p.stderr)
+      assert.equal(stats[1], stats[2])
+      assert.ok(Number(stats[3]) > 0 && Number(stats[3]) < 64, p.stderr)
+      console.log('PASS', ++cases, flags, args, stats[0])
+    }
+    return exe
+  }
+  for (const flags of [[], ['--no-arc']]) checkCollections(collections, flags, [[], ['long']])
+  const mutation = join(tmp, 'mutation.ts')
+  const source = `
+    function update(v: any) { v.name = "new" + 1 }
+    const a: any = { name: "old", link: null }
+    const b = [a, null]
+    const alias = b
+    update(alias[0])
+    alias[1] = a
+    b[0] = b[0]
+    a.link = [1, 2]
+    a.link[1] = 9
+    console.log(b[1].name, alias[0].link[1], b[1] === a)
+    if (process.argv[2] === "cycle") a.link = b
+    if (process.argv[2] === "direct") a.link = a
+    if (process.argv[2] === "bounds") b[10] = 42
+  `
+  writeFileSync(mutation, source)
+  assert.throws(() => lower('mutation.ts', source, {noArc:true}), /property writes require ARC/)
+  const exe = checkCollections(mutation, [], [[]])
+  for (const arg of ['cycle','direct','bounds']) {
+    const p = spawnSync(exe, [arg], {encoding:'utf8', windowsHide:true, timeout:10000})
+    assert.equal(p.status, 2)
+    assert.match(p.stderr, arg === 'bounds' ? /existing property/ : /cyclic reference/)
+  }
+  const invalid = ['eval("1")','new Function("return 1")','import("fs")','const x = {get x(){return 1}}','const a = 1; a++','let x = x','const a =','function f(){ return missing }','async function f() {}','const a = [1,,3]','const x = {__proto__: null}', 'const x = {...{}}']
+  for (const code of invalid) {
     assert.throws(() => lower('invalid.ts', code), /invalid\.ts:\d+:\d+/)
   }
-  console.log('PASS 9 rejected inputs')
+  console.log('PASS', invalid.length, 'invalid sources, 1 no-ARC write and 3 invalid runtime writes rejected')
 } finally {
   rmSync(tmp, { recursive:true, force:true })
 }

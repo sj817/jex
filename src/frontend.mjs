@@ -1,7 +1,7 @@
 import { parseSync } from 'oxc-parser'
 
 // This bridge only handles syntax and names. Source identifiers never become Zig text.
-export function lower(file, source) {
+export function lower(file, source, { noArc = false } = {}) {
   function fail(n, msg = n.type) {
     const lines = source.slice(0, n?.start ?? 0).split('\n')
     throw Error(file + ':' + lines.length + ':' + (lines.at(-1).length + 1) + '  ' + msg)
@@ -36,6 +36,10 @@ export function lower(file, source) {
     }
     for (const p of params) declare(p, false)
 
+    function member(n) {
+      if (n.optional || n.property.type === 'PrivateIdentifier') fail(n)
+      return [expr(n.object), n.computed ? expr(n.property) : ['str', n.property.name]]
+    }
     function expr(n) {
       switch (n.type) {
         case 'Literal':
@@ -64,6 +68,23 @@ export function lower(file, source) {
             fail(n, 'unsupported operator ' + n.operator)
           return [n.operator, expr(n.left), expr(n.right)]
         case 'ConditionalExpression': return ['?:', expr(n.test), expr(n.consequent), expr(n.alternate)]
+        case 'ArrayExpression':
+          if (n.elements.some(e => !e || e.type === 'SpreadElement')) fail(n, 'expected dense array')
+          return ['array', ...n.elements.map(expr)]
+        case 'ObjectExpression': {
+          const keys = new Set()
+          const pairs = []
+          for (const p of n.properties) {
+            if (p.type !== 'Property' || p.method || p.computed || p.kind !== 'init')
+              fail(p, 'expected plain data property')
+            const key = p.key.type === 'Identifier' ? p.key.name : p.key.value
+            if (typeof key !== 'string' || !key.isWellFormed() || key === '__proto__' || keys.has(key))
+              fail(p, 'expected unique string key without __proto__')
+            keys.add(key)
+            pairs.push(['str', key], expr(p.value))
+          }
+          return ['object', ...pairs]
+        }
         case 'MemberExpression': {
           const obj = n.object
           if (obj.type === 'MemberExpression' && obj.object.name === 'process'
@@ -71,8 +92,7 @@ export function lower(file, source) {
             && obj.property.name === 'argv' && n.computed && n.property.type === 'Literal'
             && Number.isSafeInteger(n.property.value) && n.property.value >= 2)
             return ['argv', n.property.value - 1]
-          fail(n, 'only process.argv[2] and higher literal indexes supported')
-          break
+          return ['get', ...member(n)]
         }
         case 'CallExpression': {
           const c = n.callee
@@ -91,6 +111,11 @@ export function lower(file, source) {
     function effect(n) {
       if (!['UpdateExpression', 'AssignmentExpression'].includes(n.type)) return ['discard', expr(n)]
       const target = n.argument ?? n.left
+      if (target.type === 'MemberExpression') {
+        if (noArc) fail(target, 'property writes require ARC')
+        if (n.operator !== '=') fail(n, 'only simple property assignment supported')
+        return ['write', ...member(target), expr(n.right)]
+      }
       const ref = lookup(target.name)
       if (!ref || ref.constant || ref.pending) fail(target, 'expected a mutable local')
       const op = n.operator
