@@ -45,6 +45,14 @@ function clean() {
   }
   console.log(`Jex clean: ${files} cache files, ${bytes} bytes`)
 }
+function collectZigFiles(dir: string, out: string[] = []): string[] {
+  for (const item of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, item.name)
+    if (item.isDirectory()) collectZigFiles(full, out)
+    else if (item.isFile() && item.name.endsWith('.zig')) out.push(full)
+  }
+  return out.sort()
+}
 function run(exe: string, args: string[]) {
   const p = spawnSync(exe, args, { stdio: 'inherit', windowsHide: true })
   if (p.error) throw p.error
@@ -88,10 +96,8 @@ function main([cmd, file, ...options]: string[]) {
     const srcDir = join(root, 'src')
     const src = join(srcDir, 'codegen.zig')
     const hasher = createHash('sha256').update(process.platform + process.arch)
-    for (const f of readdirSync(srcDir)
-      .filter((name) => name.endsWith('.zig'))
-      .sort()) {
-      hasher.update(readFileSync(join(srcDir, f)))
+    for (const filePath of collectZigFiles(srcDir)) {
+      hasher.update(readFileSync(filePath))
     }
     const hash = hasher.digest('hex')
     const compiler = join(cache, `gen-${hash.slice(0, 16)}${suffix}`)

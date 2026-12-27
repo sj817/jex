@@ -1,0 +1,383 @@
+import type {
+  ArrowFunctionExpression,
+  AssignmentExpression,
+  CallExpression,
+  MemberExpression,
+  NewExpression,
+  Node,
+  ObjectExpression,
+  Function as OxcFunction,
+  UnaryExpression,
+  UpdateExpression,
+} from 'oxc-parser'
+import {
+  arrayCalls,
+  callbackArity,
+  collectionMutations,
+  type IR,
+  jsonCalls,
+  mathCalls,
+  mathConstants,
+  methods,
+  objectCalls,
+} from './ir.ts'
+import type { ScopeEnv } from './scope.ts'
+
+export function lowerMember(env: ScopeEnv, n: MemberExpression): [IR, IR] {
+  if (n.property.type === 'PrivateIdentifier') env.unit.fail(n)
+  return [
+    lowerExpr(env, n.object),
+    n.computed ? lowerExpr(env, n.property) : ['str', n.property.name],
+  ]
+}
+
+function makeError(env: ScopeEnv, args: Node[], site: Node): IR {
+  if (args.length > 1 || args[0]?.type === 'SpreadElement')
+    env.unit.fail(site, 'Error accepts one message')
+  return ['errorObject', args.length ? lowerExpr(env, args[0]) : ['undefined']]
+}
+
+function lowerChain(env: ScopeEnv, root: Node): IR {
+  const steps: Node[] = []
+  let cursor = root
+  while (cursor.type === 'MemberExpression' || cursor.type === 'CallExpression') {
+    if (cursor.optional)
+      steps.unshift(cursor.type === 'MemberExpression' ? cursor.object : cursor.callee)
+    cursor = cursor.type === 'MemberExpression' ? cursor.object : cursor.callee
+  }
+  function next(i: number): IR {
+    const base = steps[i]
+    if (!base) return lowerExpr(env, root)
+    const value = lowerExpr(env, base)
+    const slot = env.allocSlot()
+    env.replacements.set(base, ['local', slot])
+    const result = next(i + 1)
+    env.replacements.delete(base)
+    return ['guard', slot, value, result]
+  }
+  return next(0)
+}
+
+function lowerFunctionExpr(env: ScopeEnv, n: ArrowFunctionExpression | OxcFunction): IR {
+  if (n.async || n.generator || n.id || !n.body)
+    env.unit.fail(n, 'expected a synchronous anonymous function')
+  const id = ++env.state.nextId
+  const captures: IR[] = []
+  env.state.all[id] = env.state.compile(
+    env.unit,
+    n.params,
+    n.body.type === 'BlockStatement' ? n.body.body : n.body,
+    {
+      outer:
+        n.type === 'ArrowFunctionExpression'
+          ? (name) => env.lookup(name)
+          : (name) => (name === '#this' ? undefined : env.lookup(name)),
+      captures,
+    },
+  )
+  return ['closure', id, callbackArity(n.params), ...captures]
+}
+
+function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
+  if (env.builtin(n.callee, 'Error')) return makeError(env, n.arguments, n)
+  const args = n.arguments.map((a) => lowerExpr(env, a))
+  if (env.builtin(n.callee, 'Map')) {
+    if (n.arguments.length) env.state.control = env.state.exceptions = true
+    return ['builtin', 'mapNew', ...args]
+  }
+  if (env.builtin(n.callee, 'Set')) {
+    if (n.arguments.length) env.state.control = env.state.exceptions = true
+    return ['builtin', 'setNew', ...args]
+  }
+  return ['invoke', ['target', 'construct', 0, lowerExpr(env, n.callee), ['str', '']], ...args]
+}
+
+function lowerUnaryExpr(env: ScopeEnv, n: UnaryExpression): IR {
+  if (n.operator === 'typeof') {
+    const x = n.argument
+    if (x.type === 'Identifier' && !env.lookup(x.name) && !env.unit.names.has(x.name)) {
+      if (['Error', 'Array', 'Map', 'Set', 'Object'].includes(x.name)) return ['str', 'function']
+      if (['Math', 'JSON', 'console', 'process'].includes(x.name)) return ['str', 'object']
+      if (!['Infinity', 'NaN'].includes(x.name)) return ['str', 'undefined']
+    }
+    return ['typeof', lowerExpr(env, x)]
+  }
+  if (n.operator === 'void') return ['void', lowerExpr(env, n.argument)]
+  if (!['!', '-', '+'].includes(n.operator)) env.unit.fail(n, `unsupported unary ${n.operator}`)
+  const op = n.operator === '-' ? 'neg' : n.operator === '+' ? 'pos' : '!'
+  return [op, lowerExpr(env, n.argument)]
+}
+
+function lowerBinaryExpr(env: ScopeEnv, n: Extract<Node, { type: 'BinaryExpression' }>): IR {
+  if (n.left.type === 'PrivateIdentifier') return env.unit.fail(n)
+  if (n.operator === 'instanceof') {
+    if (env.builtin(n.right, 'Error')) return ['isError', lowerExpr(env, n.left)]
+    if (env.builtin(n.right, 'Map')) return ['isKind', 'map', lowerExpr(env, n.left)]
+    if (env.builtin(n.right, 'Set')) return ['isKind', 'set', lowerExpr(env, n.left)]
+    if (env.builtin(n.right, 'Array')) return ['isKind', 'array', lowerExpr(env, n.left)]
+    if (env.builtin(n.right, 'Object')) return ['isObjectInstance', lowerExpr(env, n.left)]
+    return ['instance', lowerExpr(env, n.left), lowerExpr(env, n.right)]
+  }
+  if (!['+', '-', '*', '/', '%', '<', '<=', '>', '>=', '===', '!=='].includes(n.operator))
+    env.unit.fail(n, `unsupported operator ${n.operator}`)
+  return [n.operator, lowerExpr(env, n.left), lowerExpr(env, n.right)]
+}
+
+function lowerObjectExpr(env: ScopeEnv, n: ObjectExpression): IR {
+  const keys = new Set<string>()
+  const pairs: IR[] = []
+  for (const p of n.properties) {
+    if (p.type === 'SpreadElement') {
+      pairs.push(lowerExpr(env, p))
+      continue
+    }
+    if (p.type !== 'Property' || p.method || p.computed || p.kind !== 'init')
+      env.unit.fail(p, 'expected plain data property')
+    const rawKey =
+      p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null
+    const key = typeof rawKey === 'number' && Number.isFinite(rawKey) ? String(rawKey) : rawKey
+    if (typeof key !== 'string' || !key.isWellFormed() || key === '__proto__' || keys.has(key))
+      env.unit.fail(p, 'expected unique string key without __proto__')
+    keys.add(key)
+    pairs.push(['str', key], lowerExpr(env, p.value))
+  }
+  return ['object', ...pairs]
+}
+
+function lowerMemberExpr(env: ScopeEnv, n: MemberExpression): IR {
+  const obj = n.object
+  if (env.builtin(obj, 'Math') && !n.computed && n.property.type === 'Identifier') {
+    const value = mathConstants.get(n.property.name)
+    if (value === undefined) env.unit.fail(n, 'unsupported Math member')
+    return ['num', value]
+  }
+  const b = env.namespace(n)
+  if (b?.kind === 'fn') return ['named', b.id, callbackArity(b.n.params)]
+  if (b?.kind === 'value') return ['global', b.id]
+  if (
+    obj.type === 'MemberExpression' &&
+    obj.object.type === 'Identifier' &&
+    obj.object.name === 'process' &&
+    !env.lookup('process') &&
+    !env.unit.names.has('process') &&
+    !obj.computed &&
+    obj.property.name === 'argv' &&
+    n.computed &&
+    n.property.type === 'Literal' &&
+    typeof n.property.value === 'number' &&
+    Number.isSafeInteger(n.property.value) &&
+    n.property.value >= 2
+  )
+    return ['argv', n.property.value - 1]
+  return ['get', ...lowerMember(env, n)]
+}
+
+function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, name: string): IR {
+  const args = n.arguments.map((a) => lowerExpr(env, a))
+  if (env.builtin(c.object, 'Math')) {
+    if (!mathCalls.has(name)) env.unit.fail(n, `unsupported Math.${name}`)
+    return ['math', name, ...args]
+  }
+  if (env.builtin(c.object, 'JSON')) {
+    if (!jsonCalls.has(name)) env.unit.fail(n, `unsupported JSON.${name}`)
+    env.state.control = env.state.exceptions = true
+    return ['builtin', `json_${name}`, ...args]
+  }
+  if (env.builtin(c.object, 'Object')) {
+    if (!objectCalls.has(name)) env.unit.fail(n, `unsupported Object.${name}`)
+    if (
+      env.state.noArc &&
+      name === 'assign' &&
+      !(n.arguments.length > 0 && n.arguments[0].type === 'ObjectExpression')
+    )
+      env.unit.fail(n, 'Object.assign mutation requires ARC')
+    if (name !== 'is') env.state.control = env.state.exceptions = true
+    return ['builtin', `object_${name}`, ...args]
+  }
+  if (env.builtin(c.object, 'Array')) {
+    if (!arrayCalls.has(name)) env.unit.fail(n, `unsupported Array.${name}`)
+    if (name === 'isArray') return ['isArray', ...args]
+    if (name === 'from') env.state.control = env.state.exceptions = true
+    return ['builtin', `array_${name}`, ...args]
+  }
+  if (!methods.has(name) && !env.state.classMethods.has(name)) {
+    if (c.optional) return ['invoke', lowerExpr(env, c), ...args]
+    env.unit.fail(n, `unsupported method .${name}`)
+  }
+  if (env.state.noArc && !env.state.classMethods.has(name)) {
+    if (name === 'push' || name === 'pop') env.unit.fail(n, 'array mutation requires ARC')
+    if (collectionMutations.has(name)) env.unit.fail(n, 'collection mutation requires ARC')
+    if (name === 'next') env.unit.fail(n, 'iterator mutation requires ARC')
+  }
+  return ['method', name, lowerExpr(env, c.object), ...args]
+}
+
+function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
+  const c = n.callee
+  if (env.builtin(c, 'Error')) return makeError(env, n.arguments, n)
+  if (env.builtin(c, 'Map')) env.unit.fail(n, 'Map requires new')
+  if (env.builtin(c, 'Set')) env.unit.fail(n, 'Set requires new')
+  if (c.type === 'MemberExpression' && c.object.type === 'Super') {
+    if (!env.home?.derived || !env.ready || c.computed || c.property.type !== 'Identifier')
+      env.unit.fail(c, 'expected super.method()')
+    return [
+      'invoke',
+      ['target', 'parent_method', env.home.slot, ['receiver'], ['str', c.property.name]],
+      ...n.arguments.map((a) => lowerExpr(env, a)),
+    ]
+  }
+  if (env.replacements.has(c))
+    return ['invoke', lowerExpr(env, c), ...n.arguments.map((a) => lowerExpr(env, a))]
+  if (
+    c.type === 'MemberExpression' &&
+    !c.computed &&
+    c.object.type === 'Identifier' &&
+    c.object.name === 'console' &&
+    !env.lookup('console') &&
+    !env.unit.names.has('console') &&
+    c.property.name === 'log'
+  )
+    return ['log', ...n.arguments.map((a) => lowerExpr(env, a))]
+  const ns = c.type === 'MemberExpression' ? env.namespace(c) : undefined
+  if (!ns && c.type === 'MemberExpression' && !c.computed && c.property.type === 'Identifier')
+    return lowerMemberCall(env, n, c, c.property.name)
+  const fn =
+    c.type === 'MemberExpression'
+      ? ns
+      : c.type === 'Identifier' && !env.lookup(c.name)
+        ? env.unit.names.get(c.name)
+        : undefined
+  const args = n.arguments.map((a) => lowerExpr(env, a))
+  if (fn?.kind !== 'fn') {
+    if (c.type === 'Identifier' && !env.lookup(c.name) && !env.unit.names.has(c.name))
+      env.unit.fail(n, `unsupported call ${c.name}`)
+    return ['invoke', lowerExpr(env, c), ...args]
+  }
+  return ['call', fn.id, ...args]
+}
+
+export function lowerAssignment(env: ScopeEnv, n: AssignmentExpression | UpdateExpression): IR {
+  const target = n.type === 'UpdateExpression' ? n.argument : n.left
+  if (target.type === 'MemberExpression') {
+    if (env.namespace(target)) env.unit.fail(target, 'cannot write to a module namespace')
+    const field =
+      !target.computed && target.property.type === 'Identifier' ? target.property.name : undefined
+    const own = target.object.type === 'ThisExpression' && field !== undefined
+    if (own && env.home?.kind === 'ctor' && env.ready && n.operator === '=')
+      return ['define', ['str', field], lowerExpr(env, n.right)]
+    if (env.state.noArc) env.unit.fail(target, 'property writes require ARC')
+    if (n.type === 'UpdateExpression' && field !== undefined)
+      return [
+        'stepField',
+        lowerExpr(env, target.object),
+        ['str', field],
+        n.operator === '++',
+        n.prefix,
+      ]
+    if (
+      field !== undefined &&
+      ['+=', '-=', '*=', '/=', '%='].includes(n.operator) &&
+      n.type === 'AssignmentExpression'
+    ) {
+      // Keep the original receiver even if the right operand rebinds it.
+      const slot = env.allocSlot()
+      const base: IR = ['local', slot]
+      const key: IR = ['str', field]
+      return [
+        'block',
+        ['init', slot, lowerExpr(env, target.object)],
+        ['write', base, key, [n.operator[0], ['get', base, key], lowerExpr(env, n.right)]],
+      ]
+    }
+    if (n.operator !== '=') env.unit.fail(n, 'only simple property assignment supported')
+    return ['write', ...lowerMember(env, target), lowerExpr(env, n.right)]
+  }
+  if (target.type !== 'Identifier') env.unit.fail(target)
+  if (n.type === 'UpdateExpression') return env.stepVariable(target, n.operator === '++', n.prefix)
+  const op = n.operator
+  if (!['=', '+=', '-=', '*=', '/=', '%='].includes(op))
+    env.unit.fail(n, `unsupported assignment ${op}`)
+  const rhs = lowerExpr(env, n.right)
+  return env.storeBinding(target, op === '=' ? rhs : [op[0], lowerExpr(env, target), rhs])
+}
+
+export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
+  if (!n) throw Error('missing expression')
+  const replacement = env.replacements.get(n)
+  if (replacement) return replacement
+  switch (n.type) {
+    case 'ThisExpression': {
+      const self = env.lookup('#this')
+      if (!self || self.pending) env.unit.fail(n, 'this requires a class method')
+      return env.load(self)
+    }
+    case 'NewExpression':
+      return lowerNewExpr(env, n)
+    case 'ChainExpression':
+      return lowerChain(env, n.expression)
+    case 'LogicalExpression':
+      return ['lazy', n.operator, lowerExpr(env, n.left), lowerExpr(env, n.right)]
+    case 'SpreadElement':
+      return ['spread', lowerExpr(env, n.argument)]
+    case 'TemplateLiteral': {
+      let result: IR = ['str', '']
+      for (const [i, q] of n.quasis.entries()) {
+        if (!q.value.cooked?.isWellFormed()) env.unit.fail(q, 'invalid template literal')
+        if (i) result = ['+', result, lowerExpr(env, n.expressions[i - 1])]
+        if (q.value.cooked) result = ['+', result, ['str', q.value.cooked]]
+      }
+      return result
+    }
+    case 'ArrowFunctionExpression':
+    case 'FunctionExpression':
+      return lowerFunctionExpr(env, n)
+    case 'Literal':
+      if ('regex' in n || 'bigint' in n) env.unit.fail(n, 'unsupported literal')
+      if (n.value === null) return ['null']
+      if (typeof n.value === 'string' && n.value.isWellFormed()) return ['str', n.value]
+      if (typeof n.value === 'boolean') return ['bool', n.value]
+      if (typeof n.value === 'number' && Number.isFinite(n.value)) return ['num', n.value]
+      return env.unit.fail(n, 'unsupported literal')
+    case 'UpdateExpression':
+      return lowerAssignment(env, n)
+    case 'Identifier': {
+      const ref = env.lookup(n.name)
+      if (ref?.pending) env.unit.fail(n, 'binding used before initialization')
+      if (ref) return env.load(ref)
+      const binding = env.unit.names.get(n.name)
+      if (binding?.kind === 'fn') return ['named', binding.id, callbackArity(binding.n.params)]
+      if (binding?.kind === 'value') return ['global', binding.id]
+      if (n.name === 'undefined' && !binding) return ['undefined']
+      if (!binding && (n.name === 'NaN' || n.name === 'Infinity')) return ['special', n.name]
+      return env.unit.fail(n, `unknown binding ${n.name}`)
+    }
+    case 'TSAsExpression':
+    case 'TSSatisfiesExpression':
+    case 'TSNonNullExpression':
+    case 'TSTypeAssertion':
+    case 'ParenthesizedExpression':
+      return lowerExpr(env, n.expression)
+    case 'UnaryExpression':
+      return lowerUnaryExpr(env, n)
+    case 'BinaryExpression':
+      return lowerBinaryExpr(env, n)
+    case 'ConditionalExpression':
+      return [
+        '?:',
+        lowerExpr(env, n.test),
+        lowerExpr(env, n.consequent),
+        lowerExpr(env, n.alternate),
+      ]
+    case 'ArrayExpression':
+      if (n.elements.some((e) => !e)) env.unit.fail(n, 'expected dense array')
+      return ['array', ...n.elements.map((e) => lowerExpr(env, e))]
+    case 'ObjectExpression':
+      return lowerObjectExpr(env, n)
+    case 'MemberExpression':
+      return lowerMemberExpr(env, n)
+    case 'CallExpression':
+      return lowerCallExpr(env, n)
+    default:
+      return env.unit.fail(n)
+  }
+}

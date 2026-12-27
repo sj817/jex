@@ -1,0 +1,377 @@
+const std = @import("std");
+const Json = std.json.Value;
+const S = []const u8;
+const WriteError = std.Io.Writer.Error;
+
+fn at(n: Json, i: usize) Json {
+    return n.array.items[i];
+}
+fn tag(n: Json) S {
+    return at(n, 0).string;
+}
+fn is(a: S, b: S) bool {
+    return std.mem.eql(u8, a, b);
+}
+
+pub fn selection(e: anytype, args: []const Json, id: usize) WriteError!void {
+    try e.out.print("{{ const selector{d}:V=", .{id});
+    try e.emit(args[0]);
+    try e.out.print("; defer selector{d}.drop();\n", .{id});
+    if (args.len == 1) return e.put("}\n");
+    var fallback = args.len;
+    for (args[1..], 0..) |item, i| if (is(tag(at(item, 1)), "none")) {
+        fallback = i;
+    };
+    try e.out.print("var case{d}:usize={d}; _=&case{d};\n", .{ id, args.len, id });
+    for (args[1..], 0..) |item, i| {
+        const condition = at(item, 1);
+        if (is(tag(condition), "none")) continue;
+        try e.out.print("if(case{d}=={d}){{const test{d}:V=", .{ id, args.len, id });
+        try e.emit(condition);
+        try e.out.print("; if(V.equal(selector{d}.read(),test{d}))case{d}={d};}}\n", .{ id, id, id, i });
+    }
+    if (fallback != args.len) try e.out.print("if(case{d}=={d})case{d}={d};\n", .{ id, args.len, id, fallback });
+    const previous = try e.beginZone();
+    for (args[1..], 0..) |item, i| {
+        try e.out.print("if(case{d}<={d})", .{ id, i });
+        try e.emit(at(item, 2));
+    }
+    try e.endZone(previous);
+    try e.put("if(flow.kind==.stop)flow.kind=.normal;\n");
+    try e.propagate();
+    try e.put("}\n");
+}
+
+pub fn expanded(e: anytype, op: S, args: []const Json, id: usize) WriteError!void {
+    const object = is(op, "object");
+    const method = is(op, "method");
+    const invoke = is(op, "invoke");
+    const start: usize = if (method) 2 else if (invoke or is(op, "call") or is(op, "math") or is(op, "builtin")) 1 else 0;
+    try e.out.print("build{d}: {{ var pack{d}:Pack=.{{}}; defer pack{d}.free();\n", .{ id, id, id });
+    if (e.exceptions) try e.out.print("var sent{d}=false; defer if(!sent{d}) Builtins.release(pack{d}.values.items);\n", .{ id, id, id });
+    if (invoke or method) {
+        try e.out.print("const base{d}: {s} = ", .{ id, if (invoke and is(tag(args[0]), "target")) "Class.Target" else "V" });
+        try e.emit(args[start - 1]);
+        try e.put(";\n");
+        if (e.exceptions) {
+            const target = invoke and is(tag(args[0]), "target");
+            if (!target or !is(at(args[0], 1).string, "base"))
+                try e.out.print("defer if(!sent{d}) base{d}{s}.drop();\n", .{ id, id, if (target) ".base" else "" });
+        }
+    }
+    var i = start;
+    while (i < args.len) : (i += 1) {
+        try e.out.print("pack{d}.", .{id});
+        if (is(tag(args[i]), "spread")) {
+            try e.put(if (object) "merge(" else "expand(");
+            try e.emit(at(args[i], 1));
+            if (object) try e.put(", &.{}");
+        } else {
+            try e.put(if (object) "field(" else "add(");
+            try e.emit(args[i]);
+            if (object) {
+                i += 1;
+                try e.put(", ");
+                try e.emit(args[i]);
+            }
+        }
+        try e.put(");\n");
+    }
+    if (e.exceptions) try e.out.print("sent{d}=true; ", .{id});
+    try e.out.print("break :build{d} ", .{id});
+    if (object or is(op, "array")) try e.put(if (object) "Collection.make(false," else "Collection.make(true,") else if (invoke) try e.out.print("{s}.invoke(base{d},", .{ if (is(tag(args[0]), "target")) "Class" else "Callable", id }) else if (is(op, "call")) try e.out.print("jex_fn_{d}(.{{.args=", .{args[0].integer}) else if (method) {
+        try e.put("Builtins.method(\"");
+        try e.escaped(args[0].string);
+        try e.out.print("\",base{d},", .{id});
+    } else if (is(op, "builtin")) try e.out.print("Builtins.call(\"{s}\",", .{args[0].string}) else if (is(op, "math")) try e.out.print("Builtins.math(\"{s}\",", .{args[0].string}) else if (is(op, "isArray")) try e.put("Builtins.isArray(") else try e.put("log(");
+    try e.out.print("pack{d}.values.items", .{id});
+    if (is(op, "call")) try e.put("}");
+    try e.put("); }");
+}
+
+pub fn emitOwnedBinary(e: anytype, op: S, args: []const Json, id: usize) WriteError!void {
+    const write = is(op, "write");
+    if (write) try e.put("{") else try e.out.print("operands{d}: {{", .{id});
+    try e.out.print("var sent{d}=false;\n", .{id});
+    for (args, 0..) |arg, i| {
+        try e.out.print("const op{d}_{d}:V=", .{ id, i });
+        try e.emit(arg);
+        try e.out.print("; defer if(!sent{d}) op{d}_{d}.drop();\n", .{ id, id, i });
+    }
+    try e.out.print("sent{d}=true; ", .{id});
+    if (!write) try e.out.print("break :operands{d} ", .{id});
+    const equality = is(op, "===") or is(op, "!==");
+    try e.put(if (write) "Collection.set(" else if (is(op, "get")) "Collection.get(" else if (is(op, "instance")) "Class.instance(" else if (is(op, "+")) "plus(" else if (is(op, "===")) "boolean(V.equal(" else "boolean(!V.equal(");
+    for (args, 0..) |_, i| try e.out.print("op{d}_{d},", .{ id, i });
+    try e.put(if (equality) ")); }" else "); }");
+}
+
+pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!bool {
+    if (is(op, "class")) {
+        try e.out.print("Class.create({d}, ", .{args[0].integer});
+        try e.emit(args[1]);
+        try e.out.print(", {}, comptime &.{{", .{args[2].bool});
+        for (args[3..]) |m| {
+            try e.out.print(".{{.kind=.{s},.name=", .{at(m, 1).string});
+            try e.emit(at(m, 2));
+            try e.out.print(".str.bytes,.code=jex_fn_{d}}},", .{at(at(m, 3), 1).integer});
+        }
+        try e.put("})");
+    } else if (is(op, "initialize")) {
+        try e.out.print("Class.initialize({d});\n", .{args[0].integer});
+        if (e.exceptions) try e.propagate();
+    } else if (is(op, "receiver")) {
+        try e.put("frame.receiver.read()");
+    } else if (is(op, "define")) {
+        try e.put("Collection.define(frame.receiver,");
+        try e.emit(args[0]);
+        try e.put(",");
+        try e.emit(args[1]);
+        try e.put(");\n");
+    } else if (is(op, "target")) {
+        try e.out.print("Class.Target{{.kind=.{s},.slot={d},.base=", .{ args[0].string, args[1].integer });
+        if (is(args[0].string, "base")) try e.put("frame.receiver") else try e.emit(args[2]);
+        try e.put(",.key=");
+        try e.emit(args[3]);
+        try e.put(".str.bytes}");
+    } else if (is(op, "instance") or is(op, "stepField")) {
+        try e.put(if (is(op, "instance")) "Class.instance(" else "Collection.stepField(");
+        try e.emit(args[0]);
+        try e.put(",");
+        try e.emit(args[1]);
+        if (is(op, "stepField")) try e.out.print(",{},{}", .{ args[2].bool, args[3].bool });
+        try e.put(")");
+    } else if (is(op, "omit")) {
+        try e.put("Pack.omit(");
+        try e.emit(args[0]);
+        try e.put(",&.{");
+        for (args[1..]) |key| {
+            try e.emit(key);
+            try e.put(",");
+        }
+        try e.put("})");
+    } else if (is(op, "asArray") or is(op, "asObject")) {
+        try e.put("Pack.pattern(");
+        try e.emit(args[0]);
+        try e.put(if (is(op, "asArray")) ",true)" else ",false)");
+    } else if (is(op, "get") and is(tag(args[0]), "global") and (is(tag(args[1]), "str") or is(tag(args[1]), "num"))) {
+        try e.put("Collection.getBorrowed(globalSlot(");
+        try e.index(at(args[0], 1));
+        try e.put(").*, ");
+        try e.emit(args[1]);
+        try e.put(")");
+    } else if (is(op, "get") and (is(tag(args[0]), "local") or is(tag(args[0]), "env"))) {
+        try e.put(if (is(tag(args[0]), "env")) "Collection.getBorrowed(frame.env[" else "Collection.getBorrowed(vars[");
+        try e.index(at(args[0], 1));
+        try e.put("], ");
+        try e.emit(args[1]);
+        try e.put(")");
+    } else if (is(op, "get") or is(op, "write")) {
+        const write = is(op, "write");
+        try e.put(if (write) "Collection.set(" else "Collection.get(");
+        for (args, 0..) |arg, i| {
+            if (i != 0) try e.put(", ");
+            try e.emit(arg);
+        }
+        try e.put(if (write) ");\n" else ")");
+    } else if (is(op, "array") or is(op, "object")) {
+        try e.put(if (is(op, "array")) "Collection.make(true, &.{" else "Collection.make(false, &.{");
+        for (args, 0..) |arg, i| {
+            if (i != 0) try e.put(", ");
+            try e.emit(arg);
+        }
+        try e.put("})");
+    } else return false;
+    return true;
+}
+
+pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
+    if (is(op, "math") or is(op, "method") or is(op, "isArray") or is(op, "builtin")) {
+        const method = is(op, "method");
+        const test_array = is(op, "isArray");
+        if (test_array) {
+            try e.put("Builtins.isArray(");
+        } else {
+            try e.put(if (method) "Builtins.method(\"" else if (is(op, "builtin")) "Builtins.call(\"" else "Builtins.math(\"");
+            try e.escaped(args[0].string);
+            try e.put("\", ");
+            if (method) {
+                try e.emit(args[1]);
+                try e.put(", ");
+            }
+        }
+        try e.put("&.{");
+        const start: usize = if (test_array) 0 else if (method) 2 else 1;
+        for (args[start..], 0..) |arg, i| {
+            if (i != 0) try e.put(", ");
+            try e.emit(arg);
+        }
+        try e.put("})");
+    } else if (is(op, "named") or is(op, "closure")) {
+        try e.put("Callable.make(jex_fn_");
+        try e.index(args[0]);
+        try e.put(", ");
+        try e.index(args[1]);
+        try e.put(", ");
+        if (is(op, "named")) try e.index(args[0]) else try e.put("0");
+        try e.put(", &.{");
+        for (args[2..], 0..) |arg, i| {
+            if (i > 0) try e.put(", ");
+            try e.emit(arg);
+        }
+        try e.put("})");
+    } else if (is(op, "invoke")) {
+        try e.put(if (is(tag(args[0]), "target")) "Class.invoke(" else "Callable.invoke(");
+        try e.emit(args[0]);
+        try e.put(", &.{");
+        for (args[1..], 0..) |arg, i| {
+            if (i > 0) try e.put(", ");
+            try e.emit(arg);
+        }
+        try e.put("})");
+    } else if (is(op, "call") or is(op, "log")) {
+        const call = is(op, "call");
+        if (call) {
+            try e.put("jex_fn_");
+            try e.index(args[0]);
+            try e.put("(.{.args=&.{");
+        } else try e.put("log(&.{");
+        for (args[@intFromBool(call)..], 0..) |arg, i| {
+            if (i != 0) try e.put(", ");
+            try e.emit(arg);
+        }
+        try e.put(if (call) "}})" else "})");
+    } else return false;
+    return true;
+}
+
+fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
+    if (is(op, "parameter")) {
+        if (e.exceptions) try e.out.print("frame.take(&consumed,{d})", .{args[0].integer}) else try e.out.print("Builtins.arg(frame.args,{d})", .{args[0].integer});
+    } else if (is(op, "rest")) {
+        try e.out.print("Pack.rest(frame.args,{d})", .{args[0].integer});
+    } else if (is(op, "global")) {
+        try e.put("globalSlot(");
+        try e.index(args[0]);
+        try e.put(").read()");
+    } else if (is(op, "globalInit")) {
+        try e.put("globals[");
+        try e.index(args[0]);
+        try e.put("] = ");
+        try e.emit(args[1]);
+        try e.put(";\n");
+    } else if (is(op, "globalSet")) {
+        try e.put("V.replace(globalSlot(");
+        try e.index(args[0]);
+        try e.put("), ");
+        try e.emit(args[1]);
+        try e.put(");\n");
+    } else if (is(op, "stepCell") or is(op, "stepLocal") or is(op, "stepGlobal")) {
+        if (is(op, "stepCell")) {
+            try e.put("V.stepCell(");
+            try e.emit(args[0]);
+        } else {
+            const local = is(op, "stepLocal");
+            try e.put(if (local) "V.step(&vars[" else "V.step(globalSlot(");
+            try e.index(args[0]);
+            try e.put(if (local) "]" else ")");
+        }
+        try e.out.print(", {}, {})", .{ args[1].bool, args[2].bool });
+    } else if (is(op, "init")) {
+        try e.put("vars[");
+        try e.index(args[0]);
+        try e.put("] = ");
+        try e.emit(args[1]);
+        try e.put(";\ndefer vars[");
+        try e.index(args[0]);
+        try e.put("].drop();\n");
+    } else if (is(op, "set")) {
+        try e.put("V.replace(&vars[");
+        try e.index(args[0]);
+        try e.put("], ");
+        try e.emit(args[1]);
+        try e.put(");\n");
+    } else if (is(op, "argv") or is(op, "env") or is(op, "local")) {
+        try e.put(if (is(op, "argv")) "argument(" else if (is(op, "env")) "frame.env[" else "vars[");
+        try e.index(args[0]);
+        try e.put(if (is(op, "argv")) ")" else "].read()");
+    } else if (is(op, "str")) {
+        try e.put("str(\"");
+        try e.escaped(args[0].string);
+        try e.put("\")");
+    } else if (is(op, "special")) {
+        try e.put(if (is(args[0].string, "NaN")) "num(std.math.nan(f64))" else "num(std.math.inf(f64))");
+    } else if (is(op, "num")) {
+        const f = switch (args[0]) {
+            .float => |v| v,
+            .integer => |v| @as(f64, @floatFromInt(v)),
+            .number_string => |s| std.fmt.parseFloat(f64, s) catch unreachable,
+            else => unreachable,
+        };
+        try e.out.print("num(@bitCast(@as(u64, {d})))", .{@as(u64, @bitCast(f))});
+    } else if (is(op, "bool")) {
+        try e.put(if (args[0].bool) "boolean(true)" else "boolean(false)");
+    } else if (is(op, "null") or is(op, "undefined")) {
+        try e.put(if (is(op, "null")) "V.nil" else "V.undef");
+    } else return false;
+    return true;
+}
+
+pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!void {
+    if (try emitSlotAndLiteral(e, op, args)) return;
+    if (is(op, "typeof") or is(op, "void") or is(op, "errorObject") or is(op, "isError") or is(op, "isObjectInstance")) {
+        try e.put(if (is(op, "typeof")) "Flow.typeName(" else if (is(op, "void")) "Flow.ignore(" else if (is(op, "isError")) "Flow.isError(" else if (is(op, "isObjectInstance")) "Flow.isObjectInstance(" else "Flow.makeError(");
+        try e.emit(args[0]);
+        try e.put(")");
+    } else if (is(op, "isKind")) {
+        try e.out.print("Flow.isKind(.{s},", .{args[0].string});
+        try e.emit(args[1]);
+        try e.put(")");
+    } else if (is(op, "lazy")) {
+        const kind = args[0].string;
+        try e.out.print("lazy{d}: {{ const lhs{d}: V = ", .{ id, id });
+        try e.emit(args[1]);
+        try e.put("; if (");
+        if (is(kind, "??")) try e.out.print("lhs{d}!=.nil and lhs{d}!=.undef", .{ id, id }) else if (is(kind, "default")) try e.out.print("lhs{d}!=.undef", .{id}) else try e.out.print("{s}lhs{d}.truthy()", .{ if (is(kind, "&&")) "!" else "", id });
+        try e.out.print(") break :lazy{d} lhs{d}; lhs{d}.drop(); break :lazy{d} ", .{ id, id, id, id });
+        try e.emit(args[2]);
+        try e.put("; }");
+    } else if (is(op, "guard")) {
+        const slot = args[0].integer;
+        try e.out.print("guard{d}: {{ vars[{d}]=", .{ id, slot });
+        try e.emit(args[1]);
+        try e.out.print("; defer vars[{d}].drop(); if(vars[{d}]==.nil or vars[{d}]==.undef) break :guard{d} V.undef; break :guard{d} ", .{ slot, slot, slot, id, id });
+        try e.emit(args[2]);
+        try e.put("; }");
+    } else if (is(op, "?:")) {
+        try e.put("(if (V.truth(");
+        try e.emit(args[0]);
+        try e.put(")) ");
+        try e.emit(args[1]);
+        try e.put(" else ");
+        try e.emit(args[2]);
+        try e.put(")");
+    } else if (is(op, "!") or is(op, "neg") or is(op, "pos")) {
+        try e.put(if (is(op, "!")) "boolean(!V.truth(" else if (is(op, "neg")) "num(-V.number(" else "num(V.number(");
+        try e.emit(args[0]);
+        try e.put("))");
+    } else if (is(op, "+") or is(op, "===") or is(op, "!==")) {
+        try e.put(if (is(op, "+")) "plus(" else if (is(op, "===")) "boolean(V.equal(" else "boolean(!V.equal(");
+        try e.emit(args[0]);
+        try e.put(", ");
+        try e.emit(args[1]);
+        try e.put(if (is(op, "+")) ")" else "))");
+    } else {
+        const code: S = if (is(op, "<")) "<" else if (is(op, ">")) ">" else if (is(op, "<=")) "<=" else if (is(op, ">=")) ">=" else if (is(op, "-")) "-" else if (is(op, "*")) "*" else if (is(op, "/")) "/" else if (is(op, "%")) "%" else unreachable;
+        const rem = is(code, "%");
+        try e.put(if (rem) "num(@rem(V.number(" else if (code[0] == '<' or code[0] == '>') "boolean(V.number(" else "num(V.number(");
+        try e.emit(args[0]);
+        if (rem) try e.put("), V.number(") else {
+            try e.put(") ");
+            try e.put(code);
+            try e.put(" V.number(");
+        }
+        try e.emit(args[1]);
+        try e.put(if (rem) ")))" else "))");
+    }
+}

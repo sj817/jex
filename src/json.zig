@@ -145,6 +145,77 @@ const JsonBuiltin = struct {
             self.stack.append(allocator, id) catch @panic("out of memory");
             return true;
         }
+        fn writeArray(self: *Serializer, c: *Collection) bool {
+            if (!self.pushAncestor(c.id)) return false;
+            defer _ = self.stack.pop();
+            const len = c.items.len;
+            if (len == 0) {
+                self.writer.writeAll("[]") catch @panic("out of memory");
+                return true;
+            }
+            self.writer.writeByte('[') catch @panic("out of memory");
+            self.indent_depth += 1;
+            for (0..len) |i| {
+                if (i > 0) self.writer.writeByte(',') catch @panic("out of memory");
+                self.writeIndent();
+                var idx_buf: [32]u8 = undefined;
+                const idx_key = std.fmt.bufPrint(&idx_buf, "{d}", .{i}) catch unreachable;
+                const raw_elem: V = if (i < c.items.len) c.items[i] else .undef;
+                const elem = self.prepareValue(idx_key, raw_elem) orelse return false;
+                defer elem.drop();
+                if (isOmitted(elem)) {
+                    self.writer.writeAll("null") catch @panic("out of memory");
+                } else if (!self.writeValue(elem)) return false;
+            }
+            self.indent_depth -= 1;
+            self.writeIndent();
+            self.writer.writeByte(']') catch @panic("out of memory");
+            return true;
+        }
+        fn writeObjectField(self: *Serializer, c: *Collection, key: []const u8, wrote_any: *bool) bool {
+            const slot = c.lookup(key) orelse return true;
+            const prop = self.prepareValue(key, slot.*) orelse return false;
+            defer prop.drop();
+            if (isOmitted(prop)) return true;
+            if (wrote_any.*) self.writer.writeByte(',') catch @panic("out of memory");
+            wrote_any.* = true;
+            self.writeIndent();
+            std.json.Stringify.encodeJsonString(key, .{}, self.writer) catch @panic("out of memory");
+            self.writer.writeAll(if (self.gap.len > 0) ": " else ":") catch @panic("out of memory");
+            return self.writeValue(prop);
+        }
+        fn writeObject(self: *Serializer, c: *Collection) bool {
+            if (c.is_error) {
+                self.writer.writeAll("{}") catch @panic("out of memory");
+                return true;
+            }
+            if (!self.pushAncestor(c.id)) return false;
+            defer _ = self.stack.pop();
+            self.writer.writeByte('{') catch @panic("out of memory");
+            self.indent_depth += 1;
+            var wrote_any = false;
+            if (self.property_list) |allow| {
+                for (allow) |key| {
+                    if (!self.writeObjectField(c, key, &wrote_any)) return false;
+                }
+            } else {
+                const order = Objects.ownIndices(c.items);
+                defer allocator.free(order);
+                const keys = allocator.alloc(V, order.len) catch @panic("out of memory");
+                defer {
+                    Builtins.release(keys);
+                    allocator.free(keys);
+                }
+                for (order, 0..) |pos, i| keys[i] = c.items[pos].read();
+                for (keys) |key_v| {
+                    if (!self.writeObjectField(c, key_v.str.bytes, &wrote_any)) return false;
+                }
+            }
+            self.indent_depth -= 1;
+            if (wrote_any) self.writeIndent();
+            self.writer.writeByte('}') catch @panic("out of memory");
+            return true;
+        }
         fn writeValue(self: *Serializer, val: V) bool {
             switch (val) {
                 .nil => self.writer.writeAll("null") catch @panic("out of memory"),
@@ -162,82 +233,8 @@ const JsonBuiltin = struct {
                 .str => |s| std.json.Stringify.encodeJsonString(s.bytes, .{}, self.writer) catch @panic("out of memory"),
                 .collection => |c| switch (c.kind) {
                     .map, .set, .iterator => self.writer.writeAll("{}") catch @panic("out of memory"),
-                    .array => {
-                        if (!self.pushAncestor(c.id)) return false;
-                        defer _ = self.stack.pop();
-                        const len = c.items.len;
-                        if (len == 0) {
-                            self.writer.writeAll("[]") catch @panic("out of memory");
-                            return true;
-                        }
-                        self.writer.writeByte('[') catch @panic("out of memory");
-                        self.indent_depth += 1;
-                        for (0..len) |i| {
-                            if (i > 0) self.writer.writeByte(',') catch @panic("out of memory");
-                            self.writeIndent();
-                            var idx_buf: [32]u8 = undefined;
-                            const idx_key = std.fmt.bufPrint(&idx_buf, "{d}", .{i}) catch unreachable;
-                            const raw_elem: V = if (i < c.items.len) c.items[i] else .undef;
-                            const elem = self.prepareValue(idx_key, raw_elem) orelse return false;
-                            defer elem.drop();
-                            if (isOmitted(elem)) {
-                                self.writer.writeAll("null") catch @panic("out of memory");
-                            } else if (!self.writeValue(elem)) return false;
-                        }
-                        self.indent_depth -= 1;
-                        self.writeIndent();
-                        self.writer.writeByte(']') catch @panic("out of memory");
-                    },
-                    .object => {
-                        if (c.is_error) {
-                            self.writer.writeAll("{}") catch @panic("out of memory");
-                            return true;
-                        }
-                        if (!self.pushAncestor(c.id)) return false;
-                        defer _ = self.stack.pop();
-                        self.writer.writeByte('{') catch @panic("out of memory");
-                        self.indent_depth += 1;
-                        var wrote_any = false;
-                        if (self.property_list) |allow| {
-                            for (allow) |key| {
-                                const slot = c.lookup(key) orelse continue;
-                                const prop = self.prepareValue(key, slot.*) orelse return false;
-                                defer prop.drop();
-                                if (isOmitted(prop)) continue;
-                                if (wrote_any) self.writer.writeByte(',') catch @panic("out of memory");
-                                wrote_any = true;
-                                self.writeIndent();
-                                std.json.Stringify.encodeJsonString(key, .{}, self.writer) catch @panic("out of memory");
-                                self.writer.writeAll(if (self.gap.len > 0) ": " else ":") catch @panic("out of memory");
-                                if (!self.writeValue(prop)) return false;
-                            }
-                        } else {
-                            const order = Collections.ownIndices(c.items);
-                            defer allocator.free(order);
-                            const keys = allocator.alloc(V, order.len) catch @panic("out of memory");
-                            defer {
-                                Builtins.release(keys);
-                                allocator.free(keys);
-                            }
-                            for (order, 0..) |pos, i| keys[i] = c.items[pos].read();
-                            for (keys) |key_v| {
-                                const key = key_v.str.bytes;
-                                const slot = c.lookup(key) orelse continue;
-                                const prop = self.prepareValue(key, slot.*) orelse return false;
-                                defer prop.drop();
-                                if (isOmitted(prop)) continue;
-                                if (wrote_any) self.writer.writeByte(',') catch @panic("out of memory");
-                                wrote_any = true;
-                                self.writeIndent();
-                                std.json.Stringify.encodeJsonString(key, .{}, self.writer) catch @panic("out of memory");
-                                self.writer.writeAll(if (self.gap.len > 0) ": " else ":") catch @panic("out of memory");
-                                if (!self.writeValue(prop)) return false;
-                            }
-                        }
-                        self.indent_depth -= 1;
-                        if (wrote_any) self.writeIndent();
-                        self.writer.writeByte('}') catch @panic("out of memory");
-                    },
+                    .array => return self.writeArray(c),
+                    .object => return self.writeObject(c),
                 },
                 .undef, .callable => unreachable,
             }

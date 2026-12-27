@@ -1,0 +1,185 @@
+import type { MemberExpression, Node } from 'oxc-parser'
+import {
+  type ClassScope,
+  type CompilerState,
+  type IR,
+  type Local,
+  rawSlot,
+  type Slot,
+} from './ir.ts'
+import { type Binding, bindings, type Unit } from './modules.ts'
+
+export class ScopeEnv {
+  unit: Unit
+  state: CompilerState
+  top: boolean
+  outer?: (name: string) => Slot | undefined
+  captures: IR[]
+  home?: ClassScope
+  scopes: Map<string, Slot>[]
+  captured: Map<string, Local>
+  fixups: (() => void)[]
+  replacements: Map<Node, IR>
+  count: number
+  ready: boolean
+
+  constructor(
+    state: CompilerState,
+    unit: Unit,
+    top = false,
+    outer?: (name: string) => Slot | undefined,
+    captures: IR[] = [],
+    home?: ClassScope,
+  ) {
+    this.state = state
+    this.unit = unit
+    this.top = top
+    this.outer = outer
+    this.captures = captures
+    this.home = home
+    this.scopes = [new Map()]
+    this.captured = new Map()
+    this.fixups = []
+    this.replacements = new Map()
+    this.count = 0
+    this.ready = !(home?.kind === 'ctor' && home.derived)
+    if (home) {
+      this.current().set('#this', {
+        slot: -1,
+        constant: true,
+        state: { captured: false, written: false },
+      })
+    }
+  }
+
+  current(): Map<string, Slot> {
+    return this.scopes[this.scopes.length - 1]
+  }
+
+  moduleScope(): boolean {
+    return this.top && this.scopes.length === 1
+  }
+
+  allocSlot(): number {
+    return this.count++
+  }
+
+  scoped<T>(cb: () => T): T {
+    this.scopes.push(new Map())
+    const result = cb()
+    this.scopes.pop()
+    return result
+  }
+
+  lookup(name: string): Slot | undefined {
+    if (name === '#this' && !this.ready) this.unit.fail(this.unit.body[0], 'this before super()')
+    const local = this.scopes.findLast((s) => s.has(name))?.get(name) ?? this.captured.get(name)
+    if (local) return local
+    const parent = this.outer?.(name)
+    if (!parent || parent.pending) return parent
+    parent.state.captured = true
+    const ref: Local = { ...parent, env: true, slot: this.captures.length }
+    this.captures.push(rawSlot(parent))
+    this.captured.set(name, ref)
+    return ref
+  }
+
+  // All lexical references share a state record, including transitive
+  // captures. Decide which bindings need a cell after the whole scope is known.
+  load(ref: Local): IR {
+    const op = rawSlot(ref)
+    this.fixups.push(() => {
+      if (ref.state.captured && !ref.constant && !this.state.noArc) {
+        op.splice(0, 2, 'get', rawSlot(ref), ['num', 0])
+      }
+    })
+    return op
+  }
+
+  builtin(n: Node, name: string): boolean {
+    return (
+      n.type === 'Identifier' && n.name === name && !this.lookup(name) && !this.unit.names.has(name)
+    )
+  }
+
+  declare(n: Node, constant: boolean): Local {
+    if (
+      n.type !== 'Identifier' ||
+      ('optional' in n && n.optional) ||
+      ('decorators' in n && n.decorators?.length)
+    )
+      this.unit.fail(n, 'expected a plain identifier')
+    if (this.current().has(n.name)) this.unit.fail(n, `duplicate binding ${n.name}`)
+    const slot = this.allocSlot()
+    const ref: Local = { slot, constant, state: { captured: false, written: false } }
+    this.current().set(n.name, ref)
+    this.fixups.push(() => {
+      if (this.state.noArc && ref.state.captured && ref.state.written) {
+        this.unit.fail(n, 'shared mutable capture requires ARC')
+      }
+    })
+    return ref
+  }
+
+  reserve(pattern: Node) {
+    for (const { name } of bindings(pattern)) {
+      if (this.current().has(name)) this.unit.fail(pattern, `duplicate binding ${name}`)
+      this.current().set(name, { pending: true })
+    }
+  }
+
+  namespace(n: MemberExpression): Binding | undefined {
+    if (n.object.type !== 'Identifier' || this.lookup(n.object.name)) return
+    const ns = this.unit.names.get(n.object.name)
+    if (ns?.kind !== 'namespace') return
+    const key =
+      !n.computed && n.property.type === 'Identifier'
+        ? n.property.name
+        : n.computed && n.property.type === 'Literal'
+          ? n.property.value
+          : null
+    if (typeof key !== 'string') this.unit.fail(n, 'expected static namespace key')
+    const b = ns.exports.get(key)
+    if (!b) this.unit.fail(n, `missing or ambiguous export ${key}`)
+    return b
+  }
+
+  storeBinding(target: Extract<Node, { type: 'Identifier' }>, value: IR): IR {
+    const ref = this.lookup(target.name)
+    const b = this.unit.names.get(target.name)
+    if (!ref && b?.kind === 'value' && b.mutable && this.unit.own.has(target.name))
+      return ['globalSet', b.id, value]
+    if (!ref || ref.pending || ref.constant) this.unit.fail(target, 'expected a mutable local')
+    ref.state.written = true
+    const store: IR = ['set', ref.slot, value]
+    this.fixups.push(() => {
+      if (ref.state.captured && !this.state.noArc) {
+        store.splice(0, 3, 'write', rawSlot(ref), ['num', 0], value)
+      }
+    })
+    return store
+  }
+
+  stepVariable(target: Extract<Node, { type: 'Identifier' }>, inc: boolean, prefix: boolean): IR {
+    const ref = this.lookup(target.name)
+    const b = this.unit.names.get(target.name)
+    const globalSlot =
+      b?.kind === 'value' && b.mutable && this.unit.own.has(target.name) ? b.id : undefined
+    if (ref?.pending || ref?.constant || (!ref && globalSlot === undefined))
+      this.unit.fail(target, 'expected a mutable local')
+    if (!ref) {
+      if (globalSlot === undefined) this.unit.fail(target)
+      return ['stepGlobal', globalSlot, inc, prefix]
+    }
+    ref.state.written = true
+    const step: IR = ['stepLocal', ref.slot, inc, prefix]
+    this.fixups.push(() => {
+      if (ref.state.captured && !this.state.noArc) step.splice(0, 2, 'stepCell', rawSlot(ref))
+    })
+    return step
+  }
+
+  runFixups() {
+    for (const finish of this.fixups) finish()
+  }
+}

@@ -86,15 +86,15 @@ const Builtins = struct {
         if (comptime eq(u8, name, "setNew")) return Collections.setNew(args);
         if (comptime eq(u8, name, "json_parse")) return JsonBuiltin.parse(args);
         if (comptime eq(u8, name, "json_stringify")) return JsonBuiltin.stringify(args);
-        if (comptime eq(u8, name, "object_keys")) return Collections.objectEnum(.keys, args);
-        if (comptime eq(u8, name, "object_values")) return Collections.objectEnum(.values, args);
-        if (comptime eq(u8, name, "object_entries")) return Collections.objectEnum(.entries, args);
-        if (comptime eq(u8, name, "object_fromEntries")) return Collections.objectFromEntries(args);
-        if (comptime eq(u8, name, "object_assign")) return Collections.objectAssign(args);
-        if (comptime eq(u8, name, "object_hasOwn")) return Collections.objectHasOwn(args);
-        if (comptime eq(u8, name, "object_is")) return Collections.objectIs(args);
-        if (comptime eq(u8, name, "array_from")) return Collections.arrayFrom(args);
-        if (comptime eq(u8, name, "array_of")) return Collections.arrayOf(args);
+        if (comptime eq(u8, name, "object_keys")) return Objects.objectEnum(.keys, args);
+        if (comptime eq(u8, name, "object_values")) return Objects.objectEnum(.values, args);
+        if (comptime eq(u8, name, "object_entries")) return Objects.objectEnum(.entries, args);
+        if (comptime eq(u8, name, "object_fromEntries")) return Objects.objectFromEntries(args);
+        if (comptime eq(u8, name, "object_assign")) return Objects.objectAssign(args);
+        if (comptime eq(u8, name, "object_hasOwn")) return Objects.objectHasOwn(args);
+        if (comptime eq(u8, name, "object_is")) return Objects.objectIs(args);
+        if (comptime eq(u8, name, "array_from")) return Objects.arrayFrom(args);
+        if (comptime eq(u8, name, "array_of")) return Objects.arrayOf(args);
         fail("unknown built-in call");
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
