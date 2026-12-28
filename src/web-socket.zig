@@ -85,22 +85,22 @@ const WebSocketObj = struct {
         if (self.stream) |s| s.close(global_io);
         self.stream = null;
         inline for (.{ &self.host, &self.host_header, &self.path, &self.req_proto }) |p| {
-            NodeHttpClient.freeBytes(work_alloc, p.*);
+            RtHelpers.freeBytes(work_alloc, p.*);
             p.* = &.{};
         }
         self.ev_mutex.lockUncancelable(global_io);
         var leftover = self.events;
         self.events = .empty;
         self.ev_mutex.unlock(global_io);
-        for (leftover.items) |ev| NodeHttpClient.freeBytes(work_alloc, ev.data);
+        for (leftover.items) |ev| RtHelpers.freeBytes(work_alloc, ev.data);
         leftover.deinit(work_alloc);
     }
     fn deinit(self: *WebSocketObj) void {
         if (std.mem.indexOfScalar(*WebSocketObj, WebSocketRuntime.all_ws.items, self)) |i| _ = WebSocketRuntime.all_ws.swapRemove(i);
         self.stop();
         self.clearListeners();
-        NodeHttpClient.freeBytes(allocator, self.url);
-        NodeHttpClient.freeBytes(allocator, self.protocol);
+        RtHelpers.freeBytes(allocator, self.url);
+        RtHelpers.freeBytes(allocator, self.protocol);
         allocator.destroy(self);
     }
     fn pushEvent(self: *WebSocketObj, ev: Event) void {
@@ -112,7 +112,7 @@ const WebSocketObj = struct {
         self.pushEvent(.{ .kind = .close, .code = 1006, .was_clean = false });
     }
     fn failWorker(self: *WebSocketObj, msg: []const u8) void {
-        if (!self.stopping.load(.acquire)) self.pushEvent(.{ .kind = .err, .data = NodeHttpClient.dupeBytes(work_alloc, msg) });
+        if (!self.stopping.load(.acquire)) self.pushEvent(.{ .kind = .err, .data = RtHelpers.dupeBytes(work_alloc, msg) });
         self.pushCloseAbort();
     }
     fn writeRaw(self: *WebSocketObj, data: []const u8) !void {
@@ -173,7 +173,7 @@ const WebSocketObj = struct {
             if (std.ascii.eqlIgnoreCase(k, "sec-websocket-protocol")) chosen = v;
         }
         if (ok != 7 or (chosen.len > 0 and !hasToken(self.req_proto, chosen, false))) return null;
-        return NodeHttpClient.dupeBytes(work_alloc, chosen);
+        return RtHelpers.dupeBytes(work_alloc, chosen);
     }
     fn performHandshake(self: *WebSocketObj, reader: *StreamBuf) ![]u8 {
         var rand_key: [16]u8 = undefined;
@@ -201,7 +201,7 @@ const WebSocketObj = struct {
             head_buf.appendSlice(work_alloc, chunk_buf[0..n]) catch @panic("out of memory");
             if (std.mem.indexOf(u8, head_buf.items, "\r\n\r\n")) |end_idx| {
                 const chosen = self.verifyHandshake(head_buf.items[0..end_idx], &expected) orelse return error.HandshakeFailed;
-                if (end_idx + 4 < head_buf.items.len) reader.extra = NodeHttpClient.dupeBytes(work_alloc, head_buf.items[end_idx + 4 ..]);
+                if (end_idx + 4 < head_buf.items.len) reader.extra = RtHelpers.dupeBytes(work_alloc, head_buf.items[end_idx + 4 ..]);
                 return chosen;
             }
         }
@@ -229,7 +229,7 @@ const WebSocketObj = struct {
         if (masked) try reader.readExact(&mask_key);
         const len: usize = @intCast(plen);
         const payload: []u8 = if (len == 0) &.{} else work_alloc.alloc(u8, len) catch @panic("out of memory");
-        errdefer NodeHttpClient.freeBytes(work_alloc, payload);
+        errdefer RtHelpers.freeBytes(work_alloc, payload);
         if (len > 0) try reader.readExact(payload);
         if (masked) for (payload, 0..) |*b, i| {
             b.* ^= mask_key[i & 3];
@@ -239,16 +239,16 @@ const WebSocketObj = struct {
     fn handleCloseFrame(self: *WebSocketObj, payload: []const u8) void {
         if (payload.len == 1) {
             self.sendCloseLocked(&.{ 0x03, 0xEA }, true);
-            self.pushEvent(.{ .kind = .err, .data = NodeHttpClient.dupeBytes(work_alloc, "Invalid close frame") });
+            self.pushEvent(.{ .kind = .err, .data = RtHelpers.dupeBytes(work_alloc, "Invalid close frame") });
             return self.pushEvent(.{ .kind = .close, .code = 1002, .was_clean = false });
         }
         const code: u16 = if (payload.len >= 2) std.mem.readInt(u16, payload[0..2], .big) else 1005;
-        const reason: []u8 = if (payload.len > 2) NodeHttpClient.dupeBytes(work_alloc, payload[2..]) else &.{};
+        const reason: []u8 = if (payload.len > 2) RtHelpers.dupeBytes(work_alloc, payload[2..]) else &.{};
         self.sendCloseLocked(if (payload.len >= 2) payload[0..2] else &.{}, true);
         self.pushEvent(.{ .kind = .close, .code = code, .data = reason, .was_clean = true });
     }
     fn protoFail(self: *WebSocketObj, payload: []u8, msg: []const u8) void {
-        NodeHttpClient.freeBytes(work_alloc, payload);
+        RtHelpers.freeBytes(work_alloc, payload);
         self.sendCloseLocked(&.{ 0x03, 0xEA }, true);
         self.failWorker(msg);
     }
@@ -262,11 +262,11 @@ const WebSocketObj = struct {
                 return if (err != error.EndOfStream) self.failWorker(@errorName(err)) else self.pushCloseAbort();
             };
             if (rf.opcode == 0x8) {
-                defer NodeHttpClient.freeBytes(work_alloc, rf.payload);
+                defer RtHelpers.freeBytes(work_alloc, rf.payload);
                 return self.handleCloseFrame(rf.payload);
             }
             if (rf.opcode == 0x9 or rf.opcode == 0xA) {
-                defer NodeHttpClient.freeBytes(work_alloc, rf.payload);
+                defer RtHelpers.freeBytes(work_alloc, rf.payload);
                 if (rf.opcode == 0x9) {
                     self.io_mutex.lockUncancelable(global_io);
                     if (self.tls != null or self.stream != null) self.sendFrame(0xA, rf.payload) catch {};
@@ -284,7 +284,7 @@ const WebSocketObj = struct {
             }
             if (!is_cont) frag_op = rf.opcode;
             frag_buf.appendSlice(work_alloc, rf.payload) catch @panic("out of memory");
-            NodeHttpClient.freeBytes(work_alloc, rf.payload);
+            RtHelpers.freeBytes(work_alloc, rf.payload);
             if (rf.fin) {
                 const full: []u8 = if (frag_buf.items.len == 0) &.{} else frag_buf.toOwnedSlice(work_alloc) catch @panic("out of memory");
                 self.pushEvent(.{ .kind = if (frag_op == 0x1) .message_text else .message_bin, .data = full });
@@ -322,7 +322,7 @@ const WebSocketObj = struct {
             }
             reader.sr = stream.reader(global_io, &rbuf);
         }
-        defer NodeHttpClient.freeBytes(work_alloc, reader.extra);
+        defer RtHelpers.freeBytes(work_alloc, reader.extra);
         const chosen = ws.performHandshake(&reader) catch |err| return ws.failWorker(@errorName(err));
         ws.pushEvent(.{ .kind = .open, .data = chosen });
         ws.readLoop(&reader);
@@ -351,8 +351,8 @@ const WebSocketRuntime = struct {
         switch (ev.kind) {
             .open => {
                 if (ws.ready_state != 0) return;
-                NodeHttpClient.freeBytes(allocator, ws.protocol);
-                ws.protocol = NodeHttpClient.dupeBytes(allocator, ev.data);
+                RtHelpers.freeBytes(allocator, ws.protocol);
+                ws.protocol = RtHelpers.dupeBytes(allocator, ev.data);
                 ws.ready_state = 1;
                 emitObj(ws, 0, &.{ str("type"), str("open") });
             },
@@ -365,10 +365,10 @@ const WebSocketRuntime = struct {
                 };
                 emitObj(ws, 1, &.{ str("type"), str("message"), str("data"), data_v });
             },
-            .err => emitObj(ws, 2, &.{ str("type"), str("error"), str("message"), NodeHttpClient.makeStr(ev.data) }),
+            .err => emitObj(ws, 2, &.{ str("type"), str("error"), str("message"), RtHelpers.makeStr(ev.data) }),
             .close => {
                 ws.ready_state = 3;
-                emitObj(ws, 3, &.{ str("type"), str("close"), str("code"), num(@floatFromInt(ev.code)), str("reason"), NodeHttpClient.makeStr(ev.data), str("wasClean"), boolean(ev.was_clean) });
+                emitObj(ws, 3, &.{ str("type"), str("close"), str("code"), num(@floatFromInt(ev.code)), str("reason"), RtHelpers.makeStr(ev.data), str("wasClean"), boolean(ev.was_clean) });
             },
         }
     }
@@ -382,7 +382,7 @@ const WebSocketRuntime = struct {
         defer batch.deinit(WebSocketObj.work_alloc);
         const did = batch.items.len > 0 or done;
         for (batch.items) |ev| {
-            defer NodeHttpClient.freeBytes(WebSocketObj.work_alloc, ev.data);
+            defer RtHelpers.freeBytes(WebSocketObj.work_alloc, ev.data);
             if (pending == null) deliverEvent(ws, ev);
         }
         if (done) {
@@ -424,7 +424,7 @@ const WebSocketBuiltin = struct {
     const ev_names = [_][]const u8{ "open", "message", "error", "close" };
 
     fn throwDom(name: []const u8, msg: []const u8, code: f64) V {
-        pending = AbortBuiltin.makeDomError(name, msg, code);
+        pending = RtHelpers.makeDomError(name, msg, code);
         return .undef;
     }
     fn appendProto(out: *std.ArrayList(u8), p: []const u8) bool {
@@ -451,7 +451,7 @@ const WebSocketBuiltin = struct {
             defer iter.deinit();
             while (iter.next()) |it| {
                 defer it.drop();
-                const s = UrlParamsBuiltin.toWebString(it);
+                const s = RtHelpers.toWebString(it);
                 defer allocator.free(s);
                 if (!appendProto(&out, s)) return null;
             }
@@ -466,7 +466,7 @@ const WebSocketBuiltin = struct {
         if (!use_arc) fail("WebSocket requires ARC");
         defer Builtins.release(args);
         if (args.len < 1) return Flow.throwError("TypeError", "WebSocket constructor requires at least 1 argument");
-        const raw = UrlParamsBuiltin.toWebString(args[0]);
+        const raw = RtHelpers.toWebString(args[0]);
         defer allocator.free(raw);
         const u = UrlBuiltin.parseUrl(raw, null) orelse return throwDom("SyntaxError", "Invalid WebSocket URL", 12);
         defer u.deinit();
@@ -479,7 +479,7 @@ const WebSocketBuiltin = struct {
         defer allocator.free(host_hdr);
         const path_parts = [_][]const u8{ if (u.pathname.len > 0) u.pathname else "/", if (u.search.len > 0) u.search else if (u.has_empty_query) "?" else "" };
         const ws = allocator.create(WebSocketObj) catch @panic("out of memory");
-        ws.* = .{ .url = u.formatHref(), .f = .{ .is_tls = is_wss }, .host = NodeHttpClient.dupeBytes(WebSocketObj.work_alloc, raw_host), .host_header = NodeHttpClient.dupeBytes(WebSocketObj.work_alloc, host_hdr), .path = std.mem.concat(WebSocketObj.work_alloc, u8, &path_parts) catch @panic("out of memory"), .req_proto = req_proto, .port = port };
+        ws.* = .{ .url = u.formatHref(), .f = .{ .is_tls = is_wss }, .host = RtHelpers.dupeBytes(WebSocketObj.work_alloc, raw_host), .host_header = RtHelpers.dupeBytes(WebSocketObj.work_alloc, host_hdr), .path = std.mem.concat(WebSocketObj.work_alloc, u8, &path_parts) catch @panic("out of memory"), .req_proto = req_proto, .port = port };
         WebSocketRuntime.all_ws.append(allocator, ws) catch @panic("out of memory");
         const ws_v = Collection.makeWebSocket(ws);
         WebSocketRuntime.active_ws.append(allocator, ws_v.read().collection) catch @panic("out of memory");
@@ -494,9 +494,9 @@ const WebSocketBuiltin = struct {
         return if (std.mem.startsWith(u8, name, "on")) evIndex(name[2..]) else null;
     }
     fn getProperty(ws: *const WebSocketObj, name: []const u8) V {
-        if (eq(u8, name, "url")) return NodeHttpClient.makeStr(ws.url);
+        if (eq(u8, name, "url")) return RtHelpers.makeStr(ws.url);
         if (eq(u8, name, "readyState")) return num(@floatFromInt(ws.ready_state));
-        if (eq(u8, name, "protocol")) return NodeHttpClient.makeStr(ws.protocol);
+        if (eq(u8, name, "protocol")) return RtHelpers.makeStr(ws.protocol);
         if (eq(u8, name, "extensions")) return str("");
         if (eq(u8, name, "bufferedAmount")) return num(0);
         if (eq(u8, name, "binaryType")) return str(if (ws.f.binary_type_ab) "arraybuffer" else "blob");
@@ -523,7 +523,7 @@ const WebSocketBuiltin = struct {
         defer if (owned_txt) |t| allocator.free(t);
         const bin: ?[]const u8 = if (BinaryViews.extractBytes(args[0])) |b| b else if (args[0] == .collection and args[0].collection.kind == .blob) args[0].collection.blob.?.data else null;
         const payload: []const u8 = bin orelse if (args[0] == .str) args[0].str.bytes else blk: {
-            owned_txt = UrlParamsBuiltin.toWebString(args[0]);
+            owned_txt = RtHelpers.toWebString(args[0]);
             break :blk owned_txt.?;
         };
         ws.io_mutex.lockUncancelable(global_io);
@@ -540,7 +540,7 @@ const WebSocketBuiltin = struct {
             if (!std.math.isFinite(tr) or (tr != 1000.0 and (tr < 3000.0 or tr > 4999.0))) return throwDom("InvalidAccessError", "Invalid WebSocket close code", 15);
             code = @intFromFloat(tr);
         }
-        const reason_owned: ?[]u8 = if (args.len > 1 and args[1] != .undef) UrlParamsBuiltin.toWebString(args[1]) else null;
+        const reason_owned: ?[]u8 = if (args.len > 1 and args[1] != .undef) RtHelpers.toWebString(args[1]) else null;
         defer if (reason_owned) |r| allocator.free(r);
         const reason: []const u8 = reason_owned orelse "";
         if (reason.len > 123) return throwDom("SyntaxError", "WebSocket close reason must be <= 123 UTF-8 bytes", 12);
@@ -564,7 +564,7 @@ const WebSocketBuiltin = struct {
         if (args.len < 2) return Flow.throwError("TypeError", "WebSocket listener method requires at least 2 arguments");
         if (args[1] == .nil or args[1] == .undef) return .undef;
         if (args[1] != .callable) return Flow.throwError("TypeError", "WebSocket listener must be a function");
-        const ev_type = UrlParamsBuiltin.toWebString(args[0]);
+        const ev_type = RtHelpers.toWebString(args[0]);
         defer allocator.free(ev_type);
         const idx = evIndex(ev_type) orelse return .undef;
         const ws = base.collection.web_socket.?;

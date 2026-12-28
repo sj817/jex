@@ -73,7 +73,7 @@ const TimersPromises = struct {
                 reason_v = tgt.collection.abort_signal.?.reason.read();
             }
         }
-        const err_v = reason_v orelse AbortBuiltin.makeDomError("AbortError", "This operation was aborted", 20);
+        const err_v = reason_v orelse RtHelpers.makeDomError("AbortError", "This operation was aborted", 20);
         PromiseBuiltin.rejectPromise(frame.env[0].collection, err_v);
         return .undef;
     }

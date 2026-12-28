@@ -15,7 +15,7 @@ const WebCryptoSubtle = struct {
     }
     fn rejectDom(name: []const u8, msg: []const u8) V {
         const code: f64 = if (eq(u8, name, "NotSupportedError")) 9 else if (eq(u8, name, "SyntaxError")) 12 else if (eq(u8, name, "InvalidAccessError")) 15 else 0;
-        return rejectProm(AbortBuiltin.makeDomError(name, msg, code));
+        return rejectProm(RtHelpers.makeDomError(name, msg, code));
     }
     fn rejectType(msg: []const u8) V {
         return rejectProm(Flow.makeNamedError("TypeError", str(msg)));

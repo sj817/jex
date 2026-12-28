@@ -9,19 +9,19 @@ const HttpClientReq = struct {
     error_listeners: std.ArrayList(V) = .empty,
 
     fn clearListeners(self: *HttpClientReq) void {
-        NodeHttpClient.clearVLists(.{ &self.response_listeners, &self.error_listeners });
+        RtHelpers.clearVLists(.{ &self.response_listeners, &self.error_listeners });
     }
     fn deinit(self: *HttpClientReq) void {
         if (std.mem.indexOfScalar(*HttpClientReq, HttpClientRuntime.all_reqs.items, self)) |i| _ = HttpClientRuntime.all_reqs.swapRemove(i);
         self.clearListeners();
-        NodeHttpClient.freeBytes(allocator, self.method);
-        NodeHttpClient.freeBytes(allocator, self.url);
+        RtHelpers.freeBytes(allocator, self.method);
+        RtHelpers.freeBytes(allocator, self.url);
         NodeHttpClient.freePairs(allocator, &self.headers);
         self.body.deinit(allocator);
         allocator.destroy(self);
     }
     fn reaches(self: *const HttpClientReq, target: *Collection) bool {
-        return NodeHttpClient.reachesLists(.{ self.response_listeners.items, self.error_listeners.items }, target);
+        return RtHelpers.reachesLists(.{ self.response_listeners.items, self.error_listeners.items }, target);
     }
 };
 
@@ -73,7 +73,7 @@ const HttpClientRuntime = struct {
             error.UnsupportedUriScheme => "ERR_INVALID_PROTOCOL",
             else => "ECONNRESET",
         };
-        NodeHttpClient.freeBytes(work_alloc, job.err_msg);
+        RtHelpers.freeBytes(work_alloc, job.err_msg);
         job.err_msg = std.fmt.allocPrint(work_alloc, "request failed: {s} ({s})", .{ job.err_code, @errorName(err) }) catch @panic("out of memory");
     }
     fn dispatch(req_col: *Collection) void {
@@ -235,70 +235,19 @@ const NodeHttpClient = struct {
         }
     };
 
-    fn dropList(list: *std.ArrayList(V)) void {
-        for (list.items) |v| v.drop();
-        list.deinit(allocator);
-        list.* = .empty;
-    }
-    fn clearVLists(lists: anytype) void {
-        var saved: [lists.len]std.ArrayList(V) = undefined;
-        inline for (lists, 0..) |ptr, i| {
-            saved[i] = ptr.*;
-            ptr.* = .empty;
-        }
-        for (&saved) |*l| dropList(l);
-    }
-    fn reachesLists(lists: anytype, target: *Collection) bool {
-        inline for (lists) |items| for (items) |v| if (v.storage()) |n| if (n.reaches(target)) return true;
-        return false;
-    }
-    fn callListeners(cbs: []const V, borrowed: []const V) void {
-        for (cbs) |cb| {
-            if (pending != null) return;
-            var owned: [2]V = undefined;
-            for (borrowed, 0..) |v, i| owned[i] = v.read();
-            cb.callable.call(owned[0..borrowed.len]).drop();
-            if (pending == null) Microtasks.drainTick();
-        }
-    }
-    fn parsePortOrThrow(v: V) ?u16 {
-        if (v == .undef or v == .nil) return 0;
-        const n = NumberBuiltin.toNumber(v);
-        if (!std.math.isFinite(n) or n < 0 or n > 65535) {
-            _ = UrlParamsBuiltin.throwCodeError("RangeError", "ERR_SOCKET_BAD_PORT", "Invalid port");
-            return null;
-        }
-        return @intFromFloat(@trunc(n));
-    }
-    fn parseListenArgs(args: []const V) ?struct { port: u16, host: []const u8, cb: ?V } {
-        var port: u16 = 0;
-        var host: []const u8 = "127.0.0.1";
-        var cb: ?V = null;
-        const a0 = Builtins.arg(args, 0);
-        if (a0 == .callable) {
-            cb = a0;
-        } else if (a0 == .collection and a0.collection.kind == .object) {
-            if (a0.collection.lookup("port")) |ps| port = parsePortOrThrow(ps.*) orelse return null;
-            if (a0.collection.lookup("host")) |hs| if (hs.* == .str and hs.str.bytes.len > 0) {
-                host = hs.str.bytes;
-            };
-            if (Builtins.arg(args, 1) == .callable) cb = args[1];
-        } else if (args.len > 0) {
-            port = parsePortOrThrow(a0) orelse return null;
-            for (args[1..]) |av| if (av == .callable and cb == null) {
-                cb = av;
-            } else if (av == .str and av.str.bytes.len > 0 and eq(u8, host, "127.0.0.1")) {
-                host = av.str.bytes;
-            };
-        }
-        return .{ .port = port, .host = host, .cb = cb };
-    }
-    fn dupeBytes(alloc: std.mem.Allocator, s: []const u8) []u8 {
-        return if (s.len == 0) &.{} else alloc.dupe(u8, s) catch @panic("out of memory");
-    }
-    fn freeBytes(alloc: std.mem.Allocator, s: []u8) void {
-        if (s.len > 0) alloc.free(s);
-    }
+    const dropList = RtHelpers.dropList;
+    const clearVLists = RtHelpers.clearVLists;
+    const reachesLists = RtHelpers.reachesLists;
+    const callListeners = RtHelpers.callListeners;
+    const parsePortOrThrow = RtHelpers.parsePortOrThrow;
+    const parseListenArgs = RtHelpers.parseListenArgs;
+    const dupeBytes = RtHelpers.dupeBytes;
+    const freeBytes = RtHelpers.freeBytes;
+    const makeStr = RtHelpers.makeStr;
+    const appendChunk = RtHelpers.appendChunk;
+    const parseWriteArgs = RtHelpers.parseWriteArgs;
+    const adoptStr = RtHelpers.adoptStr;
+    const replaceStr = RtHelpers.replaceStr;
     fn freePairs(alloc: std.mem.Allocator, list: *std.ArrayList(HttpHeaderPair)) void {
         for (list.items) |p| {
             freeBytes(alloc, p.name);
@@ -306,18 +255,15 @@ const NodeHttpClient = struct {
         }
         list.deinit(alloc);
     }
-    fn makeStr(s: []const u8) V {
-        return if (s.len == 0) str("") else String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
-    }
     fn validateHeader(name: []const u8, value: []const u8) bool {
         var bad = name.len == 0;
         for (name) |c| bad = bad or c == ':' or c == '\r' or c == '\n' or c <= 0x20 or c >= 0x7F;
         if (bad) {
-            _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_HTTP_TOKEN", "Header name must be a valid HTTP token");
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_HTTP_TOKEN", "Header name must be a valid HTTP token");
             return false;
         }
         for (value) |c| if (c == '\r' or c == '\n') {
-            _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_CHAR", "Invalid character in header content");
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_CHAR", "Invalid character in header content");
             return false;
         };
         return true;
@@ -334,7 +280,7 @@ const NodeHttpClient = struct {
     }
     fn appendHeaderVal(list: *std.ArrayList(HttpHeaderPair), name: []const u8, val: V) bool {
         if (val == .undef or val == .collection or val == .callable) {
-            _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_HTTP_INVALID_HEADER_VALUE", "Invalid header value");
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_HTTP_INVALID_HEADER_VALUE", "Invalid header value");
             return false;
         }
         var buf: [64]u8 = undefined;
@@ -364,33 +310,6 @@ const NodeHttpClient = struct {
         defer allocator.free(order);
         for (order) |pos| if (hc.items[pos + 1] != .undef and !setHeaderInList(list, hc.items[pos].str.bytes, hc.items[pos + 1])) return false;
         return true;
-    }
-    fn appendChunk(body: *std.ArrayList(u8), chunk: V, enc_arg: V) bool {
-        if (chunk == .undef or chunk == .nil) return true;
-        if (chunk == .collection and chunk.collection.kind == .bytes) {
-            body.appendSlice(allocator, chunk.collection.bytes.?.slice()) catch @panic("out of memory");
-            return true;
-        }
-        if (chunk == .str) {
-            const enc = BufferBuiltin.parseEncoding(enc_arg) orelse {
-                _ = Flow.throwError("TypeError", "Unknown encoding");
-                return false;
-            };
-            const bytes = BufferBuiltin.encodeString(chunk.str.bytes, enc);
-            defer allocator.free(bytes);
-            body.appendSlice(allocator, bytes) catch @panic("out of memory");
-            return true;
-        }
-        _ = Flow.throwError("TypeError", "The \"chunk\" argument must be of type string or an instance of Buffer or Uint8Array");
-        return false;
-    }
-    fn parseWriteArgs(args: []const V, is_end: bool) struct { chunk: V, enc: V, cb: ?V } {
-        const a0 = Builtins.arg(args, 0);
-        if (is_end and a0 == .callable) return .{ .chunk = .undef, .enc = .undef, .cb = a0 };
-        const a1 = Builtins.arg(args, 1);
-        if (a1 == .callable) return .{ .chunk = a0, .enc = .undef, .cb = a1 };
-        const a2 = Builtins.arg(args, 2);
-        return .{ .chunk = a0, .enc = a1, .cb = if (a2 == .callable) a2 else null };
     }
     fn buildHeadersObj(pairs: []const HttpHeaderPair) V {
         const obj = Collection.make(false, &.{});
@@ -433,16 +352,9 @@ const NodeHttpClient = struct {
         for (names, 0..) |m, i| items[i] = str(m);
         return Collection.make(true, &items);
     }
-    fn adoptStr(slot: *[]u8, owned: []u8) void {
-        freeBytes(allocator, slot.*);
-        slot.* = owned;
-    }
-    fn replaceStr(slot: *[]u8, next: []const u8) void {
-        adoptStr(slot, dupeBytes(allocator, next));
-    }
     fn applyUrlToSpec(spec: *TargetSpec, u: *const UrlObject) bool {
         if (!eq(u8, u.protocol, "http:") and !eq(u8, u.protocol, "https:")) {
-            _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_PROTOCOL", "Protocol not supported");
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_PROTOCOL", "Protocol not supported");
             return false;
         }
         replaceStr(&spec.protocol, u.protocol);
@@ -492,7 +404,7 @@ const NodeHttpClient = struct {
         const a0 = Builtins.arg(args, 0);
         const a1 = Builtins.arg(args, 1);
         if (a0 == .str or (a0 == .collection and a0.collection.kind == .url)) {
-            const parsed = if (a0 == .str) (UrlBuiltin.parseUrl(a0.str.bytes, null) orelse return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_URL", "Invalid URL")) else null;
+            const parsed = if (a0 == .str) (UrlBuiltin.parseUrl(a0.str.bytes, null) orelse return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_URL", "Invalid URL")) else null;
             defer if (parsed) |p| p.deinit();
             if (!applyUrlToSpec(&spec, if (parsed) |p| p else a0.collection.url.?)) return .undef;
             if (a1 == .callable) cb = a1 else if (a1 == .collection and a1.collection.kind == .object) {
@@ -504,7 +416,7 @@ const NodeHttpClient = struct {
             if (a1 == .callable) cb = a1;
         } else return Flow.throwError("TypeError", "Invalid arguments for http.request");
         if (opts_col) |oc| if (!applyOptions(&spec, &req_headers, oc)) return .undef;
-        if (!eq(u8, spec.protocol, "http:") and !eq(u8, spec.protocol, "https:")) return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_PROTOCOL", "Protocol not supported");
+        if (!eq(u8, spec.protocol, "http:") and !eq(u8, spec.protocol, "https:")) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_PROTOCOL", "Protocol not supported");
         const hp = if (std.mem.indexOfScalar(u8, spec.hostname, ':') != null and spec.hostname[0] != '[') std.mem.concat(allocator, u8, &.{ "[", spec.hostname, "]" }) catch @panic("out of memory") else dupeBytes(allocator, spec.hostname);
         defer freeBytes(allocator, hp);
         const full_url = std.mem.concat(allocator, u8, &.{ spec.protocol, "//", hp, if (spec.port.len > 0) ":" else "", spec.port, spec.path }) catch @panic("out of memory");
@@ -528,21 +440,21 @@ const NodeHttpClient = struct {
     fn reqMethod(comptime name: []const u8, base: V, args: []const V) V {
         const req = base.collection.http_client_req.?;
         if (comptime eq(u8, name, "setHeader")) {
-            if (req.ended) return UrlParamsBuiltin.throwCodeError("Error", "ERR_HTTP_HEADERS_SENT", "Cannot set headers after they are sent to the client");
+            if (req.ended) return RtHelpers.throwCodeError("Error", "ERR_HTTP_HEADERS_SENT", "Cannot set headers after they are sent to the client");
             const k = Builtins.arg(args, 0);
-            if (k != .str) return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_HTTP_TOKEN", "Header name must be a string");
+            if (k != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_HTTP_TOKEN", "Header name must be a string");
             return if (setHeaderInList(&req.headers, k.str.bytes, Builtins.arg(args, 1))) base.read() else .undef;
         }
         if (comptime eq(u8, name, "write") or eq(u8, name, "end")) {
             const is_end = comptime eq(u8, name, "end");
-            if (req.ended) return if (is_end) base.read() else UrlParamsBuiltin.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
+            if (req.ended) return if (is_end) base.read() else RtHelpers.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
             const w = parseWriteArgs(args, is_end);
             if (!appendChunk(&req.body, w.chunk, w.enc)) return .undef;
             if (is_end) {
                 req.ended = true;
                 HttpClientRuntime.dispatch(base.collection);
             }
-            if (w.cb) |cb| HttpServerRuntime.scheduleCallback(cb, null);
+            if (w.cb) |cb| RtHelpers.scheduleCallback(cb, null);
             return if (is_end) base.read() else boolean(true);
         }
         if (comptime eq(u8, name, "on")) {

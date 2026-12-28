@@ -114,13 +114,15 @@ const NumberBuiltin = struct {
         if (args.len == 0) return str("");
         const v = args[0];
         if (v == .str) return v.read();
-        if (v == .collection and v.collection.kind == .regexp) return RegexBuiltin.formatRegex(v.collection.regex.?);
-        if (v == .collection and v.collection.kind == .url) return String.adopt(v.collection.url.?.formatHref());
-        if (v == .collection and v.collection.kind == .search_params) return String.adopt(v.collection.search_params.?.serialize());
-        if (v == .collection and v.collection.kind == .bytes) {
+        if (comptime feat.regex) if (v == .collection and v.collection.kind == .regexp) return RegexBuiltin.formatRegex(v.collection.regex.?);
+        if (comptime feat.url) {
+            if (v == .collection and v.collection.kind == .url) return String.adopt(v.collection.url.?.formatHref());
+            if (v == .collection and v.collection.kind == .search_params) return String.adopt(v.collection.search_params.?.serialize());
+        }
+        if (comptime feat.binary) if (v == .collection and v.collection.kind == .bytes) {
             const view = v.collection.bytes.?;
             return if (view.is_buffer) BufferBuiltin.decodeBytes(view.slice(), .utf8) else BufferOps.joinBytes(view.slice(), .undef);
-        }
+        };
         var buf: [64]u8 = undefined;
         return String.adopt(allocator.dupe(u8, Builtins.asText(v, &buf)) catch @panic("out of memory"));
     }

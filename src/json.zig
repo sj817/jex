@@ -92,19 +92,22 @@ const JsonBuiltin = struct {
         }
         fn prepareValue(self: *Serializer, key: []const u8, raw: V) ?V {
             var current = raw.read();
-            if (current == .collection and current.collection.kind == .date) {
+            if (comptime feat.date) if (current == .collection and current.collection.kind == .date) {
                 const next = DateBuiltin.toJson(current.collection.time_ms);
                 current.drop();
                 current = next;
-            } else if (current == .collection and current.collection.kind == .url) {
+            };
+            if (comptime feat.url) if (current == .collection and current.collection.kind == .url) {
                 const next = UrlBuiltin.toJson(current.collection.url.?);
                 current.drop();
                 current = next;
-            } else if (current == .collection and current.collection.kind == .bytes and current.collection.bytes.?.is_buffer) {
+            };
+            if (comptime feat.binary) if (current == .collection and current.collection.kind == .bytes and current.collection.bytes.?.is_buffer) {
                 const next = BufferBuiltin.toJson(current.collection.bytes.?);
                 current.drop();
                 current = next;
-            } else if (current == .collection and current.collection.kind == .object and !current.collection.is_class) {
+            };
+            if (current == .collection and current.collection.kind == .object and !current.collection.is_class) {
                 if (current.collection.lookup("toJSON")) |slot| {
                     if (slot.* == .callable) {
                         const fn_v = slot.read();
@@ -304,11 +307,11 @@ const JsonBuiltin = struct {
                 },
                 .str => |s| std.json.Stringify.encodeJsonString(s.bytes, .{}, self.writer) catch @panic("out of memory"),
                 .collection => |c| switch (c.kind) {
-                    .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => self.writer.writeAll("{}") catch @panic("out of memory"),
+                    .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => self.writer.writeAll("{}") catch @panic("out of memory"),
                     .array => return self.writeArray(c),
                     .object => return self.writeObject(c),
-                    .bytes => return self.writeBytesObject(c.bytes.?.slice()),
-                    .typed_array => return self.writeTypedArrayObject(c.typed_array.?),
+                    .bytes => return if (comptime feat.binary) self.writeBytesObject(c.bytes.?.slice()) else unreachable,
+                    .typed_array => return if (comptime feat.binary) self.writeTypedArrayObject(c.typed_array.?) else unreachable,
                 },
                 .undef, .callable => unreachable,
             }

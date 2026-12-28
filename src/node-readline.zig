@@ -33,12 +33,12 @@ const ReadlineObj = struct {
                 if (data_cb != .undef) ns.removeListener("data", data_cb);
                 if (end_cb != .undef) ns.removeListener("end", end_cb);
             },
-            .net_socket => {
+            .net_socket => if (comptime feat.net) {
                 const sock = inp.net_socket.?;
                 if (data_cb != .undef) sock.listeners[1].remove(data_cb);
                 if (end_cb != .undef) sock.listeners[2].remove(end_cb);
             },
-            .child_stream => {
+            .child_stream => if (comptime feat.child_proc) {
                 const cs = inp.child_stream.?;
                 if (data_cb != .undef) removeV(&cs.data_listeners, data_cb);
                 if (end_cb != .undef) removeV(&cs.end_listeners, end_cb);
@@ -113,8 +113,8 @@ const NodeReadline = struct {
         if (v != .collection) return false;
         return switch (v.collection.kind) {
             .node_stream => v.collection.node_stream.?.isReadable(),
-            .child_stream => v.collection.child_stream.?.kind != .stdin,
-            .net_socket => true,
+            .child_stream => if (comptime feat.child_proc) v.collection.child_stream.?.kind != .stdin else false,
+            .net_socket => feat.net,
             else => false,
         };
     }
@@ -122,8 +122,8 @@ const NodeReadline = struct {
         if (v != .collection) return false;
         return switch (v.collection.kind) {
             .node_stream => v.collection.node_stream.?.isWritable(),
-            .child_stream => v.collection.child_stream.?.kind == .stdin,
-            .net_socket => true,
+            .child_stream => if (comptime feat.child_proc) v.collection.child_stream.?.kind == .stdin else false,
+            .net_socket => feat.net,
             else => false,
         };
     }
@@ -139,13 +139,13 @@ const NodeReadline = struct {
             output_v = Builtins.arg(args, 1);
         }
         if (!isReadableInput(input_v)) {
-            _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"input\" argument must be a readable stream");
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"input\" argument must be a readable stream");
             return null;
         }
         var out_col: ?*Collection = null;
         if (output_v != .undef and output_v != .nil) {
             if (!isWritableOutput(output_v)) {
-                _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"output\" argument must be a writable stream");
+                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"output\" argument must be a writable stream");
                 return null;
             }
             out_col = output_v.collection;
@@ -258,12 +258,12 @@ const NodeReadline = struct {
         const rl = rl_col.readline.?;
         if (rl.closed) return .undef;
         switch (rl.input_col.kind) {
-            .child_stream => {
+            .child_stream => if (comptime feat.child_proc) {
                 const cs = rl.input_col.child_stream.?;
                 cs.flushBuffered();
                 if (cs.ended and !rl.closed and pending == null) finishInput(rl_col);
             },
-            .net_socket => {
+            .net_socket => if (comptime feat.net) {
                 const sock = rl.input_col.net_socket.?;
                 sock.flushBuffered();
                 if (sock.f.end_emitted and !rl.closed and pending == null) finishInput(rl_col);
@@ -288,13 +288,13 @@ const NodeReadline = struct {
                 NodeStream.listenerOp("on", .{ .collection = inp }, &.{ str("end"), rl.on_end_cb }).drop();
                 if (inp.node_stream.?.readable_ended) StreamRuntime.scheduleCb(rl.on_end_cb, null);
             },
-            .child_stream => {
+            .child_stream => if (comptime feat.child_proc) {
                 const cs = inp.child_stream.?;
                 cs.data_listeners.append(allocator, rl.on_data_cb.read()) catch @panic("out of memory");
                 if (!cs.ended) cs.end_listeners.append(allocator, rl.on_end_cb.read()) catch @panic("out of memory");
                 if (cs.buffered_chunks.items.len > 0 or cs.ended) scheduleFlush(rl_col);
             },
-            .net_socket => {
+            .net_socket => if (comptime feat.net) {
                 const sock = inp.net_socket.?;
                 sock.listeners[1].add(rl.on_data_cb, false);
                 if (!sock.f.end_emitted) sock.listeners[2].add(rl.on_end_cb, false);
@@ -316,12 +316,12 @@ const NodeReadline = struct {
     }
     fn writeToOutput(out_col: *Collection, bytes: []const u8) void {
         if (bytes.len == 0) return;
-        const text_v = NodeHttpClient.makeStr(bytes);
+        const text_v = RtHelpers.makeStr(bytes);
         defer text_v.drop();
         switch (out_col.kind) {
             .node_stream => _ = NodeStreamOps.writeChunk(out_col, text_v, .undef, null),
-            .net_socket => NodeNet.socketMethod("write", .{ .collection = out_col }, &.{text_v}).drop(),
-            .child_stream => NodeChildProcess.streamMethod("write", .{ .collection = out_col }, &.{text_v}).drop(),
+            .net_socket => if (comptime feat.net) NodeNet.socketMethod("write", .{ .collection = out_col }, &.{text_v}).drop(),
+            .child_stream => if (comptime feat.child_proc) NodeChildProcess.streamMethod("write", .{ .collection = out_col }, &.{text_v}).drop(),
             else => {},
         }
     }
@@ -341,7 +341,7 @@ const NodeReadline = struct {
     }
     fn writeOp(base: V, args: []const V) V {
         const rl = base.collection.readline.?;
-        if (rl.closed) return UrlParamsBuiltin.throwCodeError("Error", "ERR_USE_AFTER_CLOSE", "readline was closed");
+        if (rl.closed) return RtHelpers.throwCodeError("Error", "ERR_USE_AFTER_CLOSE", "readline was closed");
         const data = Builtins.arg(args, 0);
         if (data == .undef or data == .nil) return .undef;
         if (rl.paused) setPaused(base.collection, false);
@@ -350,13 +350,13 @@ const NodeReadline = struct {
         } else if (BinaryViews.extractBytes(data)) |raw| {
             feedBytes(base.collection, raw);
         } else {
-            return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"data\" argument must be of type string or an instance of Buffer or Uint8Array");
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"data\" argument must be of type string or an instance of Buffer or Uint8Array");
         }
         return .undef;
     }
     fn writeQuery(out_col: ?*Collection, query_v: V) void {
         const out = out_col orelse return;
-        const owned_q: ?[]u8 = if (query_v == .undef or query_v == .str) null else UrlParamsBuiltin.toWebString(query_v);
+        const owned_q: ?[]u8 = if (query_v == .undef or query_v == .str) null else RtHelpers.toWebString(query_v);
         defer if (owned_q) |q| allocator.free(q);
         const q_bytes: []const u8 = if (owned_q) |q| q else if (query_v == .str) query_v.str.bytes else "";
         writeToOutput(out, q_bytes);
@@ -387,8 +387,8 @@ const NodeReadline = struct {
             rl.pending_questions.append(allocator, .{ .target = p.read(), .is_promise = true }) catch @panic("out of memory");
             return p;
         }
-        const cb = if (a1 == .callable) a1 else if (a2 == .callable) a2 else return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
-        if (rl.closed) return UrlParamsBuiltin.throwCodeError("Error", "ERR_USE_AFTER_CLOSE", "readline was closed");
+        const cb = if (a1 == .callable) a1 else if (a2 == .callable) a2 else return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+        if (rl.closed) return RtHelpers.throwCodeError("Error", "ERR_USE_AFTER_CLOSE", "readline was closed");
         writeQuery(rl.output_col, query_v);
         if (pending != null) return .undef;
         if (rl.paused) setPaused(base.collection, false);
@@ -413,7 +413,7 @@ const NodeReadline = struct {
         return base.read();
     }
     fn getProperty(rl: *const ReadlineObj, name: []const u8) V {
-        if (eq(u8, name, "line")) return NodeHttpClient.makeStr(rl.buf.items);
+        if (eq(u8, name, "line")) return RtHelpers.makeStr(rl.buf.items);
         const members = [_][]const u8{ "on", "addListener", "once", "off", "removeListener", "removeAllListeners", "close", "pause", "resume", "write", "question" };
         for (members) |m| if (eq(u8, name, m)) fail("readline.Interface methods require direct calls");
         return .undef;

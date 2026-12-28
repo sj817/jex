@@ -16,6 +16,7 @@ const CollectionOps = struct {
             }
         }
         if (self.kind == .regexp) {
+            if (comptime !feat.regex) unreachable;
             if (std.mem.eql(u8, name, "toString")) fail("prototype property");
             return RegexBuiltin.getProperty(self.regex.?, name);
         }
@@ -24,11 +25,13 @@ const CollectionOps = struct {
                 fail("promise methods require direct calls");
             return .undef;
         }
-        if (self.kind == .bytes) return BufferBuiltin.getProperty(self.bytes.?, name);
-        if (self.kind == .url) return UrlBuiltin.getProperty(self.url.?, name);
-        if (self.kind == .search_params) return UrlParamsBuiltin.getProperty(self.search_params.?, name);
-        if (self.kind == .text_codec) return TextCodecBuiltin.getProperty(self.text_codec.?, name);
-        if (self.kind == .crypto_hash) return NodeCrypto.getProperty(self.crypto_hash.?, name);
+        if (comptime feat.binary) if (self.kind == .bytes) return BufferBuiltin.getProperty(self.bytes.?, name);
+        if (comptime feat.url) {
+            if (self.kind == .url) return UrlBuiltin.getProperty(self.url.?, name);
+            if (self.kind == .search_params) return UrlParamsBuiltin.getProperty(self.search_params.?, name);
+        }
+        if (comptime feat.binary) if (self.kind == .text_codec) return TextCodecBuiltin.getProperty(self.text_codec.?, name);
+        if (comptime feat.crypto) if (self.kind == .crypto_hash) return NodeCrypto.getProperty(self.crypto_hash.?, name);
         if (NodeDispatch.getExtendedProperty(self, name)) |res| return res;
         if ((self.kind == .map or self.kind == .set) and std.mem.eql(u8, name, "size")) return num(@floatFromInt(self.table.?.count));
         if (self.lookup(name)) |slot| return slot.read();
@@ -94,10 +97,10 @@ const CollectionOps = struct {
                     if (!state.done) if (state.target) |t| if (t.reaches(target)) return true;
                 }
             },
-            .date, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .crypto_key, .async_local, .test_ctx, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder => {},
+            .date, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .crypto_key, .crypto_sign, .async_local, .test_ctx, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder => {},
             .http_request, .http_response, .http_server, .http_incoming, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .console_obj, .diag_channel, .web_socket, .message_channel, .message_port, .tls_socket => if (NodeDispatch.reachesExtended(self, target)) return true,
             .promise => {
-                if (self.promise) |ps| {
+                if (comptime feat.async_rt) if (self.promise) |ps| {
                     if (ps.value.storage()) |node| if (node.reaches(target)) return true;
                     for (ps.reactions.items) |r| {
                         if (r.on_fulfilled) |f| if (f.storage()) |node| if (node.reaches(target)) return true;
@@ -105,16 +108,16 @@ const CollectionOps = struct {
                         if (r.child) |c| if (c.reaches(target)) return true;
                         if (r.async_frame) |af_c| if (af_c.reaches(target)) return true;
                     }
-                }
+                };
             },
             .async_frame => {
-                if (self.async_frame) |af| {
+                if (comptime feat.async_rt) if (self.async_frame) |af| {
                     for (af.slots) |v| if (v.storage()) |node| if (node.reaches(target)) return true;
                     for (af.env) |v| if (v.storage()) |node| if (node.reaches(target)) return true;
                     if (af.receiver.storage()) |node| if (node.reaches(target)) return true;
                     if (af.resume_val.storage()) |node| if (node.reaches(target)) return true;
                     if (af.out) |o| if (o.reaches(target)) return true;
-                }
+                };
             },
         }
         return false;
@@ -123,12 +126,12 @@ const CollectionOps = struct {
     fn stepField(base: V, key: V, inc: bool, prefix: bool) V {
         defer base.drop();
         defer key.drop();
-        if (base == .collection and base.collection.kind == .regexp and std.mem.eql(u8, key.str.bytes, "lastIndex")) {
+        if (comptime feat.regex) if (base == .collection and base.collection.kind == .regexp and std.mem.eql(u8, key.str.bytes, "lastIndex")) {
             const old = base.collection.regex.?.last_index;
             const next = if (inc) old + 1 else old - 1;
             base.collection.regex.?.last_index = next;
             return num(if (prefix) next else old);
-        }
+        };
         if (base != .collection or base.collection.kind != .object) fail("expected object");
         const slot = base.collection.lookup(key.str.bytes) orelse fail("expected existing field");
         return V.step(slot, inc, prefix);
@@ -136,52 +139,54 @@ const CollectionOps = struct {
 
     fn define(base: V, key: V, value: V) void {
         defer key.drop();
-        if (base == .collection and base.collection.kind == .regexp) {
+        if (comptime feat.regex) if (base == .collection and base.collection.kind == .regexp) {
             defer value.drop();
             var buf: [64]u8 = undefined;
             if (!std.mem.eql(u8, Collection.property(key, &buf), "lastIndex")) fail("write requires lastIndex on RegExp");
             base.collection.regex.?.last_index = NumberBuiltin.toNumber(value);
             return;
-        }
-        if (base == .collection and base.collection.kind == .bytes) {
-            defer value.drop();
-            var buf: [64]u8 = undefined;
-            if (Objects.arrayIndex(Collection.property(key, &buf))) |idx| {
-                const s = base.collection.bytes.?.slice();
-                if (idx < s.len) s[idx] = BufferBuiltin.toByte(value);
+        };
+        if (comptime feat.binary) {
+            if (base == .collection and base.collection.kind == .bytes) {
+                defer value.drop();
+                var buf: [64]u8 = undefined;
+                if (Objects.arrayIndex(Collection.property(key, &buf))) |idx| {
+                    const s = base.collection.bytes.?.slice();
+                    if (idx < s.len) s[idx] = BufferBuiltin.toByte(value);
+                }
+                return;
             }
-            return;
+            if (base == .collection and base.collection.kind == .typed_array) {
+                defer value.drop();
+                var buf: [64]u8 = undefined;
+                BinaryViews.taSetProperty(base.collection.typed_array.?, Collection.property(key, &buf), value);
+                return;
+            }
         }
-        if (base == .collection and base.collection.kind == .typed_array) {
-            defer value.drop();
-            var buf: [64]u8 = undefined;
-            BinaryViews.taSetProperty(base.collection.typed_array.?, Collection.property(key, &buf), value);
-            return;
-        }
-        if (base == .collection and base.collection.kind == .url) {
+        if (comptime feat.url) if (base == .collection and base.collection.kind == .url) {
             defer value.drop();
             var buf: [64]u8 = undefined;
             UrlBuiltin.setProperty(base.collection.url.?, Collection.property(key, &buf), value);
             return;
-        }
-        if (base == .collection and base.collection.kind == .http_server_res) {
+        };
+        if (comptime feat.http_node) if (base == .collection and base.collection.kind == .http_server_res) {
             defer value.drop();
             var buf: [64]u8 = undefined;
             NodeHttpServer.resSetProperty(base.collection.http_server_res.?, Collection.property(key, &buf), value);
             return;
-        }
-        if (base == .collection and base.collection.kind == .web_socket) {
+        };
+        if (comptime feat.ws) if (base == .collection and base.collection.kind == .web_socket) {
             defer value.drop();
             var buf: [64]u8 = undefined;
             WebSocketBuiltin.setProperty(base.collection, Collection.property(key, &buf), value);
             return;
-        }
-        if (base == .collection and base.collection.kind == .message_port) {
+        };
+        if (comptime feat.mc) if (base == .collection and base.collection.kind == .message_port) {
             defer value.drop();
             var buf: [64]u8 = undefined;
             MessageChannelBuiltin.portSetProperty(base.collection, Collection.property(key, &buf), value);
             return;
-        }
+        };
         if (base != .collection or (base.collection.kind != .array and base.collection.kind != .object))
             fail("expected an array or plain object");
         const self = base.collection;

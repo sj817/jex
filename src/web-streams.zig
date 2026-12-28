@@ -94,7 +94,7 @@ const WebStreamObj = struct {
             if (t.branch_col[0] == null and t.branch_col[1] == null) t.clearRefs();
             t.release();
         }
-        NodeHttpClient.dropList(&saved_rq);
+        RtHelpers.dropList(&saved_rq);
         for (saved_reqs.items) |p| p.drop();
         saved_reqs.deinit(allocator);
         for (saved_wq.items) |req| {
@@ -362,7 +362,7 @@ const WebStreams = struct {
         rs.r_error.replace(reason.read());
         var saved_q = rs.r_queue;
         rs.r_queue = .empty;
-        NodeHttpClient.dropList(&saved_q);
+        RtHelpers.dropList(&saved_q);
         settleReadReqs(&rs.r_read_reqs, reason);
         settleClosedSlot(&rs.r_closed_p, reason);
         rs.r_pull_fn.replace(.undef);

@@ -136,30 +136,30 @@ const WebGlobals = struct {
         return allocator.dupe(u8, s) catch @panic("out of memory");
     }
     fn invalidCharErr() V {
-        pending = AbortBuiltin.makeDomError("InvalidCharacterError", "Invalid character", 5);
+        pending = RtHelpers.makeDomError("InvalidCharacterError", "Invalid character", 5);
         return .undef;
     }
     fn toStringOwned(v: V) []u8 {
         if (v == .str) return dupe(v.str.bytes);
         if (v == .collection) {
             return switch (v.collection.kind) {
-                .url => v.collection.url.?.formatHref(),
-                .search_params => v.collection.search_params.?.serialize(),
-                .regexp => blk: {
+                .url => if (comptime feat.url) v.collection.url.?.formatHref() else dupe("[object Object]"),
+                .search_params => if (comptime feat.url) v.collection.search_params.?.serialize() else dupe("[object Object]"),
+                .regexp => if (comptime feat.regex) blk: {
                     const s = RegexBuiltin.formatRegex(v.collection.regex.?);
                     defer s.drop();
                     break :blk dupe(s.str.bytes);
-                },
+                } else dupe("[object Object]"),
                 .bytes => blk: {
                     const s = NumberBuiltin.stringCall(&.{v.read()});
                     defer s.drop();
                     break :blk dupe(s.str.bytes);
                 },
-                .date => blk: {
+                .date => if (comptime feat.date) blk: {
                     const s = DateBuiltin.formatUtc(v.collection.time_ms);
                     defer s.drop();
                     break :blk dupe(s.str.bytes);
-                },
+                } else dupe("[object Object]"),
                 else => dupe("[object Object]"),
             };
         }
@@ -225,7 +225,7 @@ const WebGlobals = struct {
 
     fn btoa(args: []const V) V {
         defer Builtins.release(args);
-        if (args.len == 0) return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"input\" argument must be specified");
+        if (args.len == 0) return RtHelpers.throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"input\" argument must be specified");
         const s = toStringOwned(args[0]);
         defer allocator.free(s);
         var raw: std.ArrayList(u8) = .empty;
@@ -254,7 +254,7 @@ const WebGlobals = struct {
     }
     fn atob(args: []const V) V {
         defer Builtins.release(args);
-        if (args.len == 0) return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"input\" argument must be specified");
+        if (args.len == 0) return RtHelpers.throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"input\" argument must be specified");
         const s = toStringOwned(args[0]);
         defer allocator.free(s);
         var clean: std.ArrayList(u8) = .empty;
@@ -286,11 +286,11 @@ const WebGlobals = struct {
         if (memo.get(c.id)) |cached| return cached.read();
         const copy: V = switch (c.kind) {
             .date => Collection.makeDate(c.time_ms),
-            .regexp => blk: {
+            .regexp => if (comptime feat.regex) blk: {
                 const re_copy = c.regex.?.clone();
                 re_copy.last_index = 0.0;
                 break :blk Collection.makeRegex(re_copy);
-            },
+            } else unreachable,
             .bytes => blk: {
                 const view = c.bytes.?.cloneCopy();
                 view.is_buffer = false;
@@ -313,7 +313,7 @@ const WebGlobals = struct {
             },
             .object => blk: {
                 if (c.is_class) {
-                    pending = AbortBuiltin.makeDomError("DataCloneError", "Class could not be cloned", 25);
+                    pending = RtHelpers.makeDomError("DataCloneError", "Class could not be cloned", 25);
                     return null;
                 }
                 var pack: Pack = .{};
@@ -352,7 +352,7 @@ const WebGlobals = struct {
                 break :blk tbl;
             },
             else => {
-                pending = AbortBuiltin.makeDomError("DataCloneError", "Value could not be cloned", 25);
+                pending = RtHelpers.makeDomError("DataCloneError", "Value could not be cloned", 25);
                 return null;
             },
         };
@@ -364,7 +364,7 @@ const WebGlobals = struct {
             .undef, .nil, .num, .boolean => v,
             .str => v.read(),
             .callable => blk: {
-                pending = AbortBuiltin.makeDomError("DataCloneError", "Function could not be cloned", 25);
+                pending = RtHelpers.makeDomError("DataCloneError", "Function could not be cloned", 25);
                 break :blk null;
             },
             .collection => |c| cloneCollection(c, memo),
@@ -388,7 +388,7 @@ const WebGlobals = struct {
         if (target == .collection and (target.collection.kind == .data_view or (target.collection.kind == .typed_array and
             (target.collection.typed_array.?.elem_kind == .float32 or target.collection.typed_array.?.elem_kind == .float64))))
         {
-            pending = AbortBuiltin.makeDomError("TypeMismatchError", "The ArrayBufferView's buffer type is not supported", 17);
+            pending = RtHelpers.makeDomError("TypeMismatchError", "The ArrayBufferView's buffer type is not supported", 17);
             return .undef;
         }
         const slice: []u8 = if (target == .collection and target.collection.kind == .bytes)
@@ -396,9 +396,9 @@ const WebGlobals = struct {
         else if (target == .collection and target.collection.kind == .typed_array)
             target.collection.typed_array.?.byteSlice()
         else
-            return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"typedArray\" argument must be an instance of integer TypedArray");
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"typedArray\" argument must be an instance of integer TypedArray");
         if (slice.len > 65536) {
-            pending = AbortBuiltin.makeDomError("QuotaExceededError", "The ArrayBufferView's byte length exceeds 65536", 22);
+            pending = RtHelpers.makeDomError("QuotaExceededError", "The ArrayBufferView's byte length exceeds 65536", 22);
             return .undef;
         }
         NodeCrypto.fillRandom(slice);

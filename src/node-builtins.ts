@@ -36,6 +36,8 @@ function makePathExports(prefix: string): Exports {
     ['parse', fnBinding(`${prefix}parse`, 1)],
     ['format', fnBinding(`${prefix}format`, 1)],
     ['relative', fnBinding(`${prefix}relative`, 2)],
+    ['toNamespacedPath', fnBinding(`${prefix}toNamespacedPath`, 1, false)],
+    ['matchesGlob', fnBinding(`${prefix}matchesGlob`, 2)],
   ])
   return exports
 }
@@ -59,6 +61,7 @@ function makePathModule(): Exports {
 function makeOsModule(): Exports {
   const root: Exports = new Map([
     ['EOL', valBinding('os_EOL')],
+    ['devNull', valBinding('os_devNull')],
     ['platform', fnBinding('os_platform', 0, false)],
     ['arch', fnBinding('os_arch', 0, false)],
     ['type', fnBinding('os_type', 0, false)],
@@ -68,6 +71,14 @@ function makeOsModule(): Exports {
     ['hostname', fnBinding('os_hostname', 0, false)],
     ['availableParallelism', fnBinding('os_availableParallelism', 0, false)],
     ['cpus', fnBinding('os_cpus', 0, false)],
+    ['totalmem', fnBinding('os_totalmem', 0, false)],
+    ['freemem', fnBinding('os_freemem', 0, false)],
+    ['uptime', fnBinding('os_uptime', 0, false)],
+    ['release', fnBinding('os_release', 0, false)],
+    ['version', fnBinding('os_version', 0, false)],
+    ['machine', fnBinding('os_machine', 0, false)],
+    ['loadavg', fnBinding('os_loadavg', 0, false)],
+    ['userInfo', fnBinding('os_userInfo', 1)],
     ['constants', valBinding('os_constants')],
   ])
   root.set('default', { kind: 'namespace', exports: root })
@@ -81,14 +92,21 @@ function makeFsPromisesExports(): Exports {
     ['appendFile', fnBinding('fsp_appendFile', 3, true, true)],
     ['access', fnBinding('fsp_access', 2, true, true)],
     ['stat', fnBinding('fsp_stat', 1, true, true)],
+    ['lstat', fnBinding('fsp_lstat', 1, true, true)],
     ['readdir', fnBinding('fsp_readdir', 2, true, true)],
     ['mkdir', fnBinding('fsp_mkdir', 2, true, true)],
+    ['mkdtemp', fnBinding('fsp_mkdtemp', 2, true, true)],
     ['unlink', fnBinding('fsp_unlink', 1, true, true)],
     ['rmdir', fnBinding('fsp_rmdir', 2, true, true)],
     ['rm', fnBinding('fsp_rm', 2, true, true)],
     ['rename', fnBinding('fsp_rename', 2, true, true)],
     ['copyFile', fnBinding('fsp_copyFile', 2, true, true)],
     ['realpath', fnBinding('fsp_realpath', 1, true, true)],
+    ['symlink', fnBinding('fsp_symlink', 3, true, true)],
+    ['readlink', fnBinding('fsp_readlink', 2, true, true)],
+    ['truncate', fnBinding('fsp_truncate', 2, true, true)],
+    ['chmod', fnBinding('fsp_chmod', 2, true, true)],
+    ['utimes', fnBinding('fsp_utimes', 3, true, true)],
     ['constants', valBinding('fs_constants')],
   ])
   root.set('default', { kind: 'namespace', exports: root })
@@ -104,14 +122,21 @@ function makeFsModule(): Exports {
     ['existsSync', fnBinding('fs_existsSync', 1, false)],
     ['accessSync', fnBinding('fs_accessSync', 2)],
     ['statSync', fnBinding('fs_statSync', 1)],
+    ['lstatSync', fnBinding('fs_lstatSync', 1)],
     ['readdirSync', fnBinding('fs_readdirSync', 2)],
     ['mkdirSync', fnBinding('fs_mkdirSync', 2)],
+    ['mkdtempSync', fnBinding('fs_mkdtempSync', 2)],
     ['unlinkSync', fnBinding('fs_unlinkSync', 1)],
     ['rmdirSync', fnBinding('fs_rmdirSync', 2)],
     ['rmSync', fnBinding('fs_rmSync', 2)],
     ['renameSync', fnBinding('fs_renameSync', 2)],
     ['copyFileSync', fnBinding('fs_copyFileSync', 2)],
     ['realpathSync', fnBinding('fs_realpathSync', 1)],
+    ['symlinkSync', fnBinding('fs_symlinkSync', 3)],
+    ['readlinkSync', fnBinding('fs_readlinkSync', 2)],
+    ['truncateSync', fnBinding('fs_truncateSync', 2)],
+    ['chmodSync', fnBinding('fs_chmodSync', 2)],
+    ['utimesSync', fnBinding('fs_utimesSync', 3)],
     [
       'createReadStream',
       fnBinding('fs_createReadStream', 2, true, true, 'node:stream requires ARC'),
@@ -160,6 +185,9 @@ function makeUrlModule(): Exports {
     ['URLSearchParams', ctorBinding('URLSearchParams')],
     ['fileURLToPath', fnBinding('url_fileURLToPath', 1)],
     ['pathToFileURL', fnBinding('url_pathToFileURL', 1)],
+    ['domainToASCII', fnBinding('url_domainToASCII', 1, false)],
+    ['domainToUnicode', fnBinding('url_domainToUnicode', 1, false)],
+    ['format', fnBinding('url_format', 2)],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -199,14 +227,28 @@ function makeCryptoModule(): Exports {
     ['createCipheriv', fnBinding('crypto_createCipheriv', 4, true, true, cipherMsg)],
     ['createDecipheriv', fnBinding('crypto_createDecipheriv', 4, true, true, cipherMsg)],
     ['generateKeyPairSync', fnBinding('crypto_generateKeyPairSync', 2)],
+    ['generateKeySync', fnBinding('crypto_generateKeySync', 2)],
+    ['createSecretKey', fnBinding('crypto_createSecretKey', 2)],
     ['createPublicKey', fnBinding('crypto_createPublicKey', 1)],
     ['createPrivateKey', fnBinding('crypto_createPrivateKey', 1)],
+    [
+      'createSign',
+      fnBinding('crypto_createSign', 1, true, true, 'crypto Sign/Verify requires ARC'),
+    ],
+    [
+      'createVerify',
+      fnBinding('crypto_createVerify', 1, true, true, 'crypto Sign/Verify requires ARC'),
+    ],
     ['sign', fnBinding('crypto_sign', 3)],
     ['verify', fnBinding('crypto_verify', 4)],
     ['diffieHellman', fnBinding('crypto_diffieHellman', 1)],
     ['constants', valBinding('crypto_constants')],
     ['hash', fnBinding('crypto_hash', 3)],
     ['randomBytes', fnBinding('crypto_randomBytes', 1)],
+    [
+      'randomFillSync',
+      fnBinding('crypto_randomFillSync', 3, true, true, 'crypto.randomFillSync requires ARC'),
+    ],
     ['randomInt', fnBinding('crypto_randomInt', 2)],
     ['randomUUID', fnBinding('crypto_randomUUID', 0, false)],
     [
@@ -219,6 +261,7 @@ function makeCryptoModule(): Exports {
     ['hkdfSync', fnBinding('crypto_hkdfSync', 5)],
     ['getHashes', fnBinding('crypto_getHashes', 0, false)],
     ['getCiphers', fnBinding('crypto_getCiphers', 0, false)],
+    ['getCurves', fnBinding('crypto_getCurves', 0, false)],
     ['subtle', { kind: 'namespace', exports: subtle }],
     ['webcrypto', { kind: 'namespace', exports: webcrypto }],
   ])

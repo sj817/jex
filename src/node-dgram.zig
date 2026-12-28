@@ -1,63 +1,4 @@
-// Native node:dgram runtime: shared NetEventList, UDP4/UDP6 sockets, recv worker, and event bridge.
-const NetEventList = struct {
-    const Item = struct { cb: V, once: bool };
-    items: std.ArrayList(Item) = .empty,
-
-    fn add(self: *NetEventList, cb: V, once_flag: bool) void {
-        self.items.append(allocator, .{ .cb = cb.read(), .once = once_flag }) catch @panic("out of memory");
-    }
-    fn remove(self: *NetEventList, cb: V) void {
-        var i = self.items.items.len;
-        while (i > 0) {
-            i -= 1;
-            if (V.same(self.items.items[i].cb, cb)) {
-                self.items.orderedRemove(i).cb.drop();
-                return;
-            }
-        }
-    }
-    fn clear(self: *NetEventList) void {
-        var saved = self.items;
-        self.items = .empty;
-        for (saved.items) |it| it.cb.drop();
-        saved.deinit(allocator);
-    }
-    fn reaches(self: *const NetEventList, target: *Collection) bool {
-        for (self.items.items) |it| if (it.cb.storage()) |n| if (n.reaches(target)) return true;
-        return false;
-    }
-    fn emit(self: *NetEventList, borrowed: []const V) void {
-        if (self.items.items.len == 0) return;
-        var snap: std.ArrayList(V) = .empty;
-        defer NodeHttpClient.dropList(&snap);
-        var i: usize = 0;
-        while (i < self.items.items.len) {
-            const it = self.items.items[i];
-            snap.append(allocator, it.cb.read()) catch @panic("out of memory");
-            if (it.once) self.items.orderedRemove(i).cb.drop() else {
-                i += 1;
-            }
-        }
-        NodeHttpClient.callListeners(snap.items, borrowed);
-    }
-    fn clearAll(lists: []NetEventList) void {
-        for (lists) |*l| l.clear();
-    }
-    fn reachesAll(lists: []const NetEventList, target: *Collection) bool {
-        for (lists) |*l| if (l.reaches(target)) return true;
-        return false;
-    }
-    fn applyMethod(comptime op: []const u8, base: V, args: []const V, names: []const []const u8, lists: []NetEventList) V {
-        const ev = Builtins.arg(args, 0);
-        const cb = Builtins.arg(args, 1);
-        if (ev != .str or cb != .callable) return Flow.throwError("TypeError", "Event listener requires event name and callback");
-        for (names, 0..) |nm, i| if (std.mem.eql(u8, ev.str.bytes, nm)) {
-            if (comptime std.mem.eql(u8, op, "on")) lists[i].add(cb, false) else if (comptime std.mem.eql(u8, op, "once")) lists[i].add(cb, true) else lists[i].remove(cb);
-        };
-        return base.read();
-    }
-};
-
+// Native node:dgram runtime: UDP4/UDP6 sockets, recv worker, and event bridge.
 const DgramPacket = struct { data: []u8, from: std.Io.net.IpAddress };
 
 const DgramSocketObj = struct {
@@ -108,7 +49,7 @@ const DgramSocketObj = struct {
         var queued = self.incoming;
         self.incoming = .empty;
         self.queue_mutex.unlock(global_io);
-        for (queued.items) |pkt| NodeHttpClient.freeBytes(work_alloc, pkt.data);
+        for (queued.items) |pkt| RtHelpers.freeBytes(work_alloc, pkt.data);
         queued.deinit(work_alloc);
     }
     fn deinit(self: *DgramSocketObj) void {
@@ -127,12 +68,12 @@ const DgramSocketObj = struct {
                 continue;
             };
             if (ds.stopping.load(.acquire)) break;
-            const copy = NodeHttpClient.dupeBytes(work_alloc, msg.data);
+            const copy = RtHelpers.dupeBytes(work_alloc, msg.data);
             ds.queue_mutex.lockUncancelable(global_io);
             if (!ds.stopping.load(.acquire)) {
                 ds.incoming.append(work_alloc, .{ .data = copy, .from = msg.from }) catch @panic("out of memory");
                 ds.has_packets.store(true, .release);
-            } else NodeHttpClient.freeBytes(work_alloc, copy);
+            } else RtHelpers.freeBytes(work_alloc, copy);
             ds.queue_mutex.unlock(global_io);
         }
     }
@@ -182,11 +123,11 @@ const DgramRuntime = struct {
             ds.queue_mutex.unlock(global_io);
             defer batch.deinit(work_alloc);
             for (batch.items) |pkt| {
-                defer NodeHttpClient.freeBytes(work_alloc, pkt.data);
+                defer RtHelpers.freeBytes(work_alloc, pkt.data);
                 if (pending != null or ds.closed) continue;
                 var ip_buf: [64]u8 = undefined;
                 const msg_v = BufferBuiltin.makeFromRaw(allocator.dupe(u8, pkt.data) catch @panic("out of memory"), true);
-                const rinfo_v = Collection.make(false, &.{ str("address"), NodeHttpClient.makeStr(formatIp(pkt.from, &ip_buf)), str("family"), str(addrFamily(pkt.from)), str("port"), num(@floatFromInt(addrPort(pkt.from))), str("size"), num(@floatFromInt(pkt.data.len)) });
+                const rinfo_v = Collection.make(false, &.{ str("address"), RtHelpers.makeStr(formatIp(pkt.from, &ip_buf)), str("family"), str(addrFamily(pkt.from)), str("port"), num(@floatFromInt(addrPort(pkt.from))), str("size"), num(@floatFromInt(pkt.data.len)) });
                 defer msg_v.drop();
                 defer rinfo_v.drop();
                 ds.listeners[1].emit(&.{ msg_v, rinfo_v });
@@ -245,7 +186,7 @@ const NodeDgram = struct {
             if (eq(u8, t_v.str.bytes, "udp4")) return .ip4;
             if (eq(u8, t_v.str.bytes, "udp6")) return .ip6;
         }
-        _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_SOCKET_BAD_TYPE", "Bad socket type specified. Valid types are: udp4, udp6");
+        _ = RtHelpers.throwCodeError("TypeError", "ERR_SOCKET_BAD_TYPE", "Bad socket type specified. Valid types are: udp4, udp6");
         return null;
     }
     fn createSocket(args: []const V) V {
@@ -267,13 +208,13 @@ const NodeDgram = struct {
         const ds = base.collection.dgram_socket.?;
         const host = host_opt orelse if (ds.family == .ip4) "0.0.0.0" else "::";
         const addr = resolveHostIp(host, port, ds.family) catch {
-            _ = UrlParamsBuiltin.throwCodeError("Error", "EADDRNOTAVAIL", "Invalid bind address");
+            _ = RtHelpers.throwCodeError("Error", "EADDRNOTAVAIL", "Invalid bind address");
             return false;
         };
         const sock = addr.bind(global_io, .{ .mode = .dgram, .protocol = .udp }) catch |err| {
             const code: []const u8 = if (err == error.AddressInUse) "EADDRINUSE" else "EADDRNOTAVAIL";
             if (ds.listeners[3].items.items.len == 0) {
-                _ = UrlParamsBuiltin.throwCodeError("Error", code, "Failed to bind UDP socket");
+                _ = RtHelpers.throwCodeError("Error", code, "Failed to bind UDP socket");
                 return false;
             }
             const ev = makeNetErr(code, "bind", "Failed to bind UDP socket");
@@ -294,20 +235,20 @@ const NodeDgram = struct {
     }
     fn handleBind(base: V, args: []const V) V {
         const ds = base.collection.dgram_socket.?;
-        if (ds.bound) return UrlParamsBuiltin.throwCodeError("Error", "ERR_SOCKET_ALREADY_BOUND", "Socket is already bound");
+        if (ds.bound) return RtHelpers.throwCodeError("Error", "ERR_SOCKET_ALREADY_BOUND", "Socket is already bound");
         var port: u16 = 0;
         var host: ?[]const u8 = null;
         var cb: ?V = null;
         const a0 = Builtins.arg(args, 0);
         const a1 = Builtins.arg(args, 1);
         if (a0 == .callable) cb = a0 else if (a0 == .collection and a0.collection.kind == .object) {
-            if (a0.collection.lookup("port")) |ps| port = NodeHttpClient.parsePortOrThrow(ps.*) orelse return .undef;
+            if (a0.collection.lookup("port")) |ps| port = RtHelpers.parsePortOrThrow(ps.*) orelse return .undef;
             if (a0.collection.lookup("address")) |as| if (as.* == .str and as.str.bytes.len > 0) {
                 host = as.str.bytes;
             };
             if (a1 == .callable) cb = a1;
         } else {
-            if (a0 != .undef and a0 != .nil) port = NodeHttpClient.parsePortOrThrow(a0) orelse return .undef;
+            if (a0 != .undef and a0 != .nil) port = RtHelpers.parsePortOrThrow(a0) orelse return .undef;
             if (a1 == .callable) cb = a1 else {
                 if (a1 == .str and a1.str.bytes.len > 0) host = a1.str.bytes;
                 if (Builtins.arg(args, 2) == .callable) cb = args[2];
@@ -332,7 +273,7 @@ const NodeDgram = struct {
     }
     fn handleSend(base: V, args: []const V) V {
         const ds = base.collection.dgram_socket.?;
-        if (ds.closed) return UrlParamsBuiltin.throwCodeError("Error", "ERR_SOCKET_DGRAM_NOT_RUNNING", "Not running");
+        if (ds.closed) return RtHelpers.throwCodeError("Error", "ERR_SOCKET_DGRAM_NOT_RUNNING", "Not running");
         const msg_v = Builtins.arg(args, 0);
         const raw: []const u8 = if (msg_v == .str) msg_v.str.bytes else BinaryViews.extractBytes(msg_v) orelse return Flow.throwError("TypeError", "First argument must be a Buffer, TypedArray, DataView, or string");
         var slice = raw;
@@ -347,8 +288,8 @@ const NodeDgram = struct {
             addr_arg = Builtins.arg(args, 4);
             cb_arg = Builtins.arg(args, 5);
         }
-        const port = NodeHttpClient.parsePortOrThrow(port_v) orelse return .undef;
-        if (port == 0) return UrlParamsBuiltin.throwCodeError("RangeError", "ERR_SOCKET_BAD_PORT", "Port should be > 0 and < 65536");
+        const port = RtHelpers.parsePortOrThrow(port_v) orelse return .undef;
+        if (port == 0) return RtHelpers.throwCodeError("RangeError", "ERR_SOCKET_BAD_PORT", "Port should be > 0 and < 65536");
         var host: []const u8 = if (ds.family == .ip4) "127.0.0.1" else "::1";
         var cb: ?V = null;
         if (addr_arg == .callable) cb = addr_arg else {
@@ -364,7 +305,7 @@ const NodeDgram = struct {
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         const ds = base.collection.dgram_socket.?;
         if (comptime eq(u8, name, "bind")) return handleBind(base, args);
-        if (comptime eq(u8, name, "address")) return if (!ds.bound or ds.closed) UrlParamsBuiltin.throwCodeError("Error", "EBADF", "getsockname EBADF") else makeAddrObj(ds.bound_addr);
+        if (comptime eq(u8, name, "address")) return if (!ds.bound or ds.closed) RtHelpers.throwCodeError("Error", "EBADF", "getsockname EBADF") else makeAddrObj(ds.bound_addr);
         if (comptime eq(u8, name, "send")) return handleSend(base, args);
         if (comptime eq(u8, name, "close")) {
             if (!ds.closed) {

@@ -99,7 +99,7 @@ const UrlBuiltin = struct {
     const eq = std.mem.eql;
     const dupe = UrlObject.dupe;
     const replace = UrlObject.replace;
-    const throwErr = UrlParamsBuiltin.throwCodeError;
+    const throwErr = RtHelpers.throwCodeError;
 
     fn hasTupleOrigin(p: []const u8) bool {
         return eq(u8, p, "http:") or eq(u8, p, "https:") or eq(u8, p, "ws:") or eq(u8, p, "wss:") or eq(u8, p, "ftp:");
@@ -349,11 +349,11 @@ const UrlBuiltin = struct {
     }
     fn parseFromArgs(args: []const V) ?*UrlObject {
         if (args.len == 0) return null;
-        const raw = UrlParamsBuiltin.toWebString(args[0]);
+        const raw = RtHelpers.toWebString(args[0]);
         defer allocator.free(raw);
         if (args.len < 2 or args[1] == .undef) return parseUrl(raw, null);
         if (args[1] == .collection and args[1].collection.kind == .url) return parseUrl(raw, args[1].collection.url.?);
-        const base_raw = UrlParamsBuiltin.toWebString(args[1]);
+        const base_raw = RtHelpers.toWebString(args[1]);
         defer allocator.free(base_raw);
         const base_u = parseUrl(base_raw, null) orelse return null;
         defer base_u.deinit();
@@ -418,7 +418,7 @@ const UrlBuiltin = struct {
         if (n > 0) if (parsePort(cleaned[0..n], u.protocol)) |pt| replace(&u.port, pt);
     }
     fn setProperty(u: *UrlObject, name: []const u8, value: V) void {
-        const raw = UrlParamsBuiltin.toWebString(value);
+        const raw = RtHelpers.toWebString(value);
         defer allocator.free(raw);
         if (eq(u8, name, "href")) {
             const parsed = parseUrl(raw, null) orelse {

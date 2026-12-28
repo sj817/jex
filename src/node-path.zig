@@ -371,4 +371,209 @@ const NodePath = struct {
         }
         return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
     }
+
+    fn toNamespacedPath(args: []const V, comptime win: bool) V {
+        defer Builtins.release(args);
+        const v = Builtins.arg(args, 0);
+        if (v != .str) return v.read();
+        const p = v.str.bytes;
+        if (!win or p.len == 0) return v.read();
+        const resolved = resolveSlice(&.{p}, true);
+        if (resolved.len >= 4 and resolved[0] == '\\' and resolved[1] == '\\' and (resolved[2] == '?' or resolved[2] == '.') and resolved[3] == '\\')
+            return String.adopt(resolved);
+        defer allocator.free(resolved);
+        if (resolved.len >= 3 and resolved[0] == '\\' and resolved[1] == '\\' and resolved[2] != '\\')
+            return String.concat("\\\\?\\UNC\\", resolved[2..]);
+        if (resolved.len >= 3 and isDrive(resolved) and resolved[2] == '\\')
+            return String.concat("\\\\?\\", resolved);
+        return String.adopt(allocator.dupe(u8, resolved) catch @panic("out of memory"));
+    }
+
+    fn normalizeSlashes(s: []const u8) []u8 {
+        const out = allocator.dupe(u8, s) catch @panic("out of memory");
+        for (out) |*c| if (c.* == '\\') {
+            c.* = '/';
+        };
+        return out;
+    }
+    fn skipCharClass(g: []const u8, start: usize, win: bool) usize {
+        var i = start + 1;
+        if (i < g.len and (g[i] == '!' or g[i] == '^')) i += 1;
+        if (i < g.len and g[i] == ']') i += 1;
+        while (i < g.len) : (i += 1) {
+            if (!win and g[i] == '\\' and i + 1 < g.len) {
+                i += 1;
+                continue;
+            }
+            if (g[i] == ']') return i + 1;
+        }
+        return start + 1;
+    }
+    fn readClassChar(pat: []const u8, pos: *usize, close: usize, win: bool) u8 {
+        if (!win and pat[pos.*] == '\\' and pos.* + 1 < close) {
+            const ch = pat[pos.* + 1];
+            pos.* += 2;
+            return ch;
+        }
+        const ch = pat[pos.*];
+        pos.* += 1;
+        return ch;
+    }
+    fn matchCharClass(c: u8, pat: []const u8, start: usize, win: bool) ?struct { matched: bool, next: usize } {
+        const end = skipCharClass(pat, start, win);
+        if (end == start + 1) return null;
+        const close = end - 1;
+        var j = start + 1;
+        const neg = j < close and (pat[j] == '!' or pat[j] == '^');
+        if (neg) j += 1;
+        var hit = false;
+        while (j < close) {
+            const lo = readClassChar(pat, &j, close, win);
+            if (j + 1 < close and pat[j] == '-') {
+                j += 1;
+                const hi = readClassChar(pat, &j, close, win);
+                if (lo <= hi and c >= lo and c <= hi) hit = true;
+            } else if (c == lo) hit = true;
+        }
+        return .{ .matched = hit != neg, .next = end };
+    }
+    fn matchSegAtom(c: u8, pat: []const u8, gi: usize, win: bool) ?usize {
+        if (pat[gi] == '?') return gi + 1;
+        if (pat[gi] == '[') {
+            if (matchCharClass(c, pat, gi, win)) |cc| return if (cc.matched) cc.next else null;
+            return if (c == '[') gi + 1 else null;
+        }
+        if (!win and pat[gi] == '\\' and gi + 1 < pat.len) return if (c == pat[gi + 1]) gi + 2 else null;
+        return if (c == pat[gi]) gi + 1 else null;
+    }
+    fn globMatchOneSeg(s: []const u8, pat: []const u8, win: bool) bool {
+        if (s.len == 0) return pat.len == 0;
+        var si: usize = 0;
+        var gi: usize = 0;
+        var star_g: ?usize = null;
+        var star_s: usize = 0;
+        while (si < s.len) {
+            if (gi < pat.len and pat[gi] == '*') {
+                star_g = gi;
+                star_s = si;
+                gi += 1;
+                continue;
+            }
+            if (gi < pat.len) if (matchSegAtom(s[si], pat, gi, win)) |ng| {
+                gi = ng;
+                si += 1;
+                continue;
+            };
+            if (star_g) |sg| {
+                star_s += 1;
+                si = star_s;
+                gi = sg + 1;
+            } else return false;
+        }
+        while (gi < pat.len and pat[gi] == '*') gi += 1;
+        return gi == pat.len;
+    }
+    fn splitSlashAll(s: []const u8) [][]const u8 {
+        var list: std.ArrayList([]const u8) = .empty;
+        var it = std.mem.splitScalar(u8, s, '/');
+        while (it.next()) |seg| list.append(allocator, seg) catch @panic("out of memory");
+        return list.toOwnedSlice(allocator) catch @panic("out of memory");
+    }
+    fn globMatchSegs(p: []const u8, g: []const u8, win: bool) bool {
+        const p_segs = splitSlashAll(p);
+        defer allocator.free(p_segs);
+        const g_segs = splitSlashAll(g);
+        defer allocator.free(g_segs);
+        var pi: usize = 0;
+        var gi: usize = 0;
+        var star_g: ?usize = null;
+        var star_p: usize = 0;
+        while (pi < p_segs.len) {
+            if (gi < g_segs.len and std.mem.eql(u8, g_segs[gi], "**")) {
+                if (gi + 1 == g_segs.len) return true;
+                star_g = gi;
+                star_p = pi;
+                gi += 1;
+            } else if (gi < g_segs.len and globMatchOneSeg(p_segs[pi], g_segs[gi], win)) {
+                pi += 1;
+                gi += 1;
+            } else if (star_g) |sg| {
+                star_p += 1;
+                pi = star_p;
+                gi = sg + 1;
+            } else return false;
+        }
+        return gi == g_segs.len;
+    }
+    fn skipGlobSpecial(g: []const u8, i: usize, limit: usize, win: bool) ?usize {
+        if (!win and g[i] == '\\' and i + 1 < limit) return i + 2;
+        if (g[i] == '[') return @min(skipCharClass(g, i, win), limit);
+        return null;
+    }
+    fn expandBraceGroup(p: []const u8, g: []const u8, open: usize, close: usize, win: bool, depth: usize) bool {
+        const prefix = g[0..open];
+        const suffix = g[close + 1 ..];
+        var seg_start = open + 1;
+        var k = open + 1;
+        var lvl: usize = 0;
+        while (k <= close) {
+            if (k < close) if (skipGlobSpecial(g, k, close, win)) |nk| {
+                k = nk;
+                continue;
+            };
+            if (k < close and g[k] == '{') lvl += 1 else if (k < close and g[k] == '}' and lvl > 0) lvl -= 1 else if (k == close or (g[k] == ',' and lvl == 0)) {
+                const cand = std.mem.concat(allocator, u8, &.{ prefix, g[seg_start..k], suffix }) catch @panic("out of memory");
+                const ok = globMatchBraces(p, cand, win, depth + 1);
+                allocator.free(cand);
+                if (ok) return true;
+                seg_start = k + 1;
+            }
+            k += 1;
+        }
+        return false;
+    }
+    fn globMatchBraces(p: []const u8, g: []const u8, win: bool, depth: usize) bool {
+        if (depth >= 16) return globMatchSegs(p, g, win);
+        var i: usize = 0;
+        while (i < g.len) {
+            if (skipGlobSpecial(g, i, g.len, win)) |ni| {
+                i = ni;
+                continue;
+            }
+            if (g[i] == '{') {
+                var j = i + 1;
+                var lvl: usize = 1;
+                var has_comma = false;
+                while (j < g.len and lvl > 0) {
+                    if (skipGlobSpecial(g, j, g.len, win)) |nj| {
+                        j = nj;
+                        continue;
+                    }
+                    if (g[j] == '{') lvl += 1 else if (g[j] == '}') {
+                        lvl -= 1;
+                        if (lvl == 0) break;
+                    } else if (g[j] == ',' and lvl == 1) has_comma = true;
+                    j += 1;
+                }
+                if (lvl == 0 and has_comma) return expandBraceGroup(p, g, i, j, win, depth);
+            }
+            i += 1;
+        }
+        return globMatchSegs(p, g, win);
+    }
+    fn matchesGlob(args: []const V, comptime win: bool) V {
+        defer Builtins.release(args);
+        const raw_p = requireStr(args, 0) orelse return .undef;
+        const pat_v = Builtins.arg(args, 1);
+        if (pat_v != .str) return throwArgType("The \"pattern\" argument must be of type string");
+        const raw_g = pat_v.str.bytes;
+        if (win) {
+            const norm_p = normalizeSlashes(raw_p);
+            defer allocator.free(norm_p);
+            const norm_g = normalizeSlashes(raw_g);
+            defer allocator.free(norm_g);
+            return boolean(globMatchBraces(norm_p, norm_g, true, 0));
+        }
+        return boolean(globMatchBraces(raw_p, raw_g, false, 0));
+    }
 };

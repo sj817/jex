@@ -50,7 +50,7 @@ const WebCompression = struct {
         if (comptime is_decompress) {
             if (combined.collection.bytes.?.len == 0) {
                 combined.drop();
-                return UrlParamsBuiltin.throwCodeError("TypeError", "Z_BUF_ERROR", "Unexpected end of compressed data");
+                return RtHelpers.throwCodeError("TypeError", "Z_BUF_ERROR", "Unexpected end of compressed data");
             }
         }
         const out_v = if (comptime is_decompress)
@@ -89,7 +89,7 @@ const WebCompression = struct {
         if (!use_arc) fail("Web Streams require ARC");
         defer Builtins.release(args);
         const container = parseFormat(Builtins.arg(args, 0)) orelse
-            return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Unsupported compression format");
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Unsupported compression format");
         const rs = WebStreamObj.create(.readable);
         rs.r_started = true;
         const rs_v = Collection.makeWebStream(rs);

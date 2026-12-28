@@ -1,4 +1,5 @@
 import type { Node, Function as OxcFunction } from 'oxc-parser'
+import { collectFeatures } from './features.ts'
 import type { Compiled, CompileOptions, CompilerState, IR } from './ir.ts'
 import { compileAsyncFunction } from './lower-async.ts'
 import { lowerExpr } from './lower-expr.ts'
@@ -123,6 +124,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
   const { functions, removed } = pruneFunctions(entry, state.all, state.nextId)
   return {
     functions,
+    features: collectFeatures(functions),
     control: state.control,
     exceptions: state.exceptions,
     globals: graph.globals,

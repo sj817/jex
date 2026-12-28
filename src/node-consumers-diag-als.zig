@@ -201,17 +201,17 @@ const DiagChannelObj = struct {
 
     fn create(name: []const u8) *DiagChannelObj {
         const ch = allocator.create(DiagChannelObj) catch @panic("out of memory");
-        ch.* = .{ .name = NodeHttpClient.dupeBytes(allocator, name) };
+        ch.* = .{ .name = RtHelpers.dupeBytes(allocator, name) };
         return ch;
     }
     fn clearSubscribers(self: *DiagChannelObj) void {
         var saved = self.subscribers;
         self.subscribers = .empty;
-        NodeHttpClient.dropList(&saved);
+        RtHelpers.dropList(&saved);
     }
     fn deinit(self: *DiagChannelObj) void {
         self.clearSubscribers();
-        NodeHttpClient.freeBytes(allocator, self.name);
+        RtHelpers.freeBytes(allocator, self.name);
         allocator.destroy(self);
     }
     fn reaches(self: *const DiagChannelObj, target: *Collection) bool {
@@ -249,14 +249,14 @@ const NodeDiagChannel = struct {
 
     fn requireName(v: V) ?[]const u8 {
         if (v != .str) {
-            _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"channel\" argument must be of type string");
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"channel\" argument must be of type string");
             return null;
         }
         return v.str.bytes;
     }
     fn requireSub(v: V) bool {
         if (v == .callable) return true;
-        _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"subscription\" argument must be of type function");
+        _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"subscription\" argument must be of type function");
         return false;
     }
     fn addSubscriber(col: *Collection, on_msg: V) V {
@@ -308,7 +308,7 @@ const NodeDiagChannel = struct {
         return removeSubscriber(col, on_msg);
     }
     fn getProperty(ch: *const DiagChannelObj, name: []const u8) V {
-        if (eq(u8, name, "name")) return NodeHttpClient.makeStr(ch.name);
+        if (eq(u8, name, "name")) return RtHelpers.makeStr(ch.name);
         if (eq(u8, name, "hasSubscribers")) return boolean(ch.subscribers.items.len > 0);
         if (eq(u8, name, "subscribe") or eq(u8, name, "unsubscribe") or eq(u8, name, "publish")) fail("Channel methods require direct calls");
         return .undef;
@@ -324,10 +324,10 @@ const NodeDiagChannel = struct {
             const ch = base.collection.diag_channel.?;
             if (ch.subscribers.items.len == 0) return .undef;
             var snap: std.ArrayList(V) = .empty;
-            defer NodeHttpClient.dropList(&snap);
+            defer RtHelpers.dropList(&snap);
             for (ch.subscribers.items) |sub| snap.append(allocator, sub.read()) catch @panic("out of memory");
             const msg = Builtins.arg(args, 0);
-            const name_v = NodeHttpClient.makeStr(ch.name);
+            const name_v = RtHelpers.makeStr(ch.name);
             defer name_v.drop();
             for (snap.items) |cb| {
                 if (pending != null) break;
@@ -463,7 +463,7 @@ const NodeAsyncHooks = struct {
         if (comptime eq(u8, name, "run") or eq(u8, name, "exit")) {
             const is_run = comptime eq(u8, name, "run");
             const cb = Builtins.arg(args, if (is_run) 1 else 0);
-            if (cb != .callable) return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+            if (cb != .callable) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
             if (is_run) als.disabled = false;
             const next = AsyncCtxSnapshot.withEntry(AsyncLocalRuntime.current, als.id, if (is_run) Builtins.arg(args, 0) else null);
             const prev = AsyncLocalRuntime.enter(next);

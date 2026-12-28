@@ -297,7 +297,7 @@ const BinaryViews = struct {
         return Collection.makeIterator(arr.collection, .values);
     }
     fn taJoin(ta: *const TypedArrayObj, sep_arg: V) V {
-        const owned: ?[]u8 = if (sep_arg == .undef) null else UrlParamsBuiltin.toWebString(sep_arg);
+        const owned: ?[]u8 = if (sep_arg == .undef) null else RtHelpers.toWebString(sep_arg);
         defer if (owned) |s| allocator.free(s);
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);

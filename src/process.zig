@@ -99,8 +99,10 @@ const ProcessBuiltin = struct {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
         if (target != .str) return Flow.throwError("TypeError", "process.chdir path must be a string");
-        std.process.setCurrentPath(global_io, target.str.bytes) catch |err|
-            return NodeFs.throwFsError(err, "chdir", target.str.bytes);
+        std.process.setCurrentPath(global_io, target.str.bytes) catch |err| {
+            if (comptime feat.fs_os) return NodeFs.throwFsError(err, "chdir", target.str.bytes);
+            return Flow.throwError("Error", "chdir failed");
+        };
         return .undef;
     }
 
@@ -116,8 +118,8 @@ const ProcessBuiltin = struct {
         defer Builtins.release(args);
         const data = Builtins.arg(args, 0);
         var tmp: [64]u8 = undefined;
-        const bytes: []const u8 = if (data == .collection and data.collection.kind == .bytes)
-            data.collection.bytes.?.slice()
+        const bytes: []const u8 = if (comptime feat.binary)
+            (if (data == .collection and data.collection.kind == .bytes) data.collection.bytes.?.slice() else Builtins.asText(data, &tmp))
         else
             Builtins.asText(data, &tmp);
         if (is_stderr) {
@@ -164,10 +166,11 @@ const ProcessBuiltin = struct {
 
     fn nextTick(args: []const V) V {
         if (!use_arc) fail("process.nextTick requires ARC");
+        if (comptime !feat.async_rt) unreachable;
         defer Builtins.release(args);
         const cb = Builtins.arg(args, 0);
         if (cb != .callable)
-            return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
         if (args.len <= 1) {
             Microtasks.enqueueNextTick(cb.read());
         } else {
@@ -198,7 +201,7 @@ const ProcessBuiltin = struct {
                 prev.collection.items[0] != .num or prev.collection.items[1] != .num or
                 !std.math.isFinite(prev.collection.items[0].num) or !std.math.isFinite(prev.collection.items[1].num))
             {
-                return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"time\" argument must be an instance of Array");
+                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"time\" argument must be an instance of Array");
             }
             const psec: i64 = @intFromFloat(@trunc(prev.collection.items[0].num));
             const pnsec: i64 = @intFromFloat(@trunc(prev.collection.items[1].num));

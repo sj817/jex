@@ -151,7 +151,7 @@ const NetSocketObj = struct {
         self.f.has_conn = false;
         self.connected = false;
         inline for (.{ &self.target_host, &self.err_msg }) |p| {
-            NodeHttpClient.freeBytes(work_alloc, p.*);
+            RtHelpers.freeBytes(work_alloc, p.*);
             p.* = &.{};
         }
         self.out_queue.clearAndFree(work_alloc);
@@ -402,13 +402,13 @@ const NodeNet = struct {
         const sock = base.collection.net_socket.?;
         const a0 = Builtins.arg(args, 0);
         const has_port = if (a0 == .collection and a0.collection.kind == .object) (if (a0.collection.lookup("port")) |ps| ps.* != .undef and ps.* != .nil else false) else (a0 != .undef and a0 != .nil and a0 != .callable);
-        if (!has_port) return UrlParamsBuiltin.throwCodeError("RangeError", "ERR_SOCKET_BAD_PORT", "Port should be >= 0 and < 65536");
-        const spec = NodeHttpClient.parseListenArgs(args) orelse return .undef;
+        if (!has_port) return RtHelpers.throwCodeError("RangeError", "ERR_SOCKET_BAD_PORT", "Port should be >= 0 and < 65536");
+        const spec = RtHelpers.parseListenArgs(args) orelse return .undef;
         if (sock.f.has_conn or sock.f.destroyed) return base.read();
         if (spec.cb) |f| sock.listeners[0].add(f, true);
         sock.f.has_conn = true;
         sock.f.connecting = true;
-        sock.target_host = NodeHttpClient.dupeBytes(NetSocketObj.work_alloc, spec.host);
+        sock.target_host = RtHelpers.dupeBytes(NetSocketObj.work_alloc, spec.host);
         sock.target_port = spec.port;
         NetRuntime.addActive(&NetRuntime.active_sockets, base.collection);
         sock.worker_thread = std.Thread.spawn(.{}, NetSocketObj.socketWorker, .{sock}) catch @panic("thread spawn failed");
@@ -430,15 +430,15 @@ const NodeNet = struct {
     }
     fn serverListen(base: V, args: []const V) V {
         const srv = base.collection.net_server.?;
-        if (srv.f.listening) return UrlParamsBuiltin.throwCodeError("Error", "ERR_SERVER_ALREADY_LISTEN", "Server is already listening");
-        const spec = NodeHttpClient.parseListenArgs(args) orelse return .undef;
-        const addr = resolveHostIp(spec.host, spec.port, null) catch return UrlParamsBuiltin.throwCodeError("Error", "EADDRNOTAVAIL", "Invalid listen host");
+        if (srv.f.listening) return RtHelpers.throwCodeError("Error", "ERR_SERVER_ALREADY_LISTEN", "Server is already listening");
+        const spec = RtHelpers.parseListenArgs(args) orelse return .undef;
+        const addr = resolveHostIp(spec.host, spec.port, null) catch return RtHelpers.throwCodeError("Error", "EADDRNOTAVAIL", "Invalid listen host");
         const net_srv = addr.listen(global_io, .{ .reuse_address = true }) catch |err| {
             const code: []const u8 = if (err == error.AddressInUse) "EADDRINUSE" else "EADDRNOTAVAIL";
-            if (srv.listeners[3].items.items.len == 0) return UrlParamsBuiltin.throwCodeError("Error", code, "Failed to listen on address");
+            if (srv.listeners[3].items.items.len == 0) return RtHelpers.throwCodeError("Error", code, "Failed to listen on address");
             const ev = makeNetErr(code, "listen", "Failed to listen on address");
             defer ev.drop();
-            for (srv.listeners[3].items.items) |it| HttpServerRuntime.scheduleCallback(it.cb, ev);
+            for (srv.listeners[3].items.items) |it| RtHelpers.scheduleCallback(it.cb, ev);
             return base.read();
         };
         srv.net_server = net_srv;
@@ -458,7 +458,7 @@ const NodeNet = struct {
             srv.f = .{ .half_open = srv.f.half_open, .closed = true };
             srv.stop(false);
             const active = std.mem.indexOfScalar(*Collection, NetRuntime.active_servers.items, base.collection) != null;
-            if (Builtins.arg(args, 0) == .callable) if (active) srv.listeners[2].add(args[0], true) else HttpServerRuntime.scheduleCallback(args[0], null);
+            if (Builtins.arg(args, 0) == .callable) if (active) srv.listeners[2].add(args[0], true) else RtHelpers.scheduleCallback(args[0], null);
             return base.read();
         }
         if (comptime eq(u8, name, "on") or eq(u8, name, "once") or eq(u8, name, "off") or eq(u8, name, "removeListener")) return NetEventList.applyMethod(name, base, args, &NetServerObj.ev_names, &srv.listeners);
@@ -467,10 +467,10 @@ const NodeNet = struct {
     fn socketGetProperty(sock: *const NetSocketObj, name: []const u8) V {
         var buf: [64]u8 = undefined;
         const ok = !sock.f.connecting;
-        if (eq(u8, name, "remoteAddress")) return if (ok and sock.remote_addr != null) NodeHttpClient.makeStr(formatIp(sock.remote_addr.?, &buf)) else .undef;
+        if (eq(u8, name, "remoteAddress")) return if (ok and sock.remote_addr != null) RtHelpers.makeStr(formatIp(sock.remote_addr.?, &buf)) else .undef;
         if (eq(u8, name, "remotePort")) return if (ok and sock.remote_addr != null) num(@floatFromInt(addrPort(sock.remote_addr.?))) else .undef;
         if (eq(u8, name, "remoteFamily")) return if (ok and sock.remote_addr != null) str(addrFamily(sock.remote_addr.?)) else .undef;
-        if (eq(u8, name, "localAddress")) return if (ok and sock.local_addr != null) NodeHttpClient.makeStr(formatIp(sock.local_addr.?, &buf)) else .undef;
+        if (eq(u8, name, "localAddress")) return if (ok and sock.local_addr != null) RtHelpers.makeStr(formatIp(sock.local_addr.?, &buf)) else .undef;
         if (eq(u8, name, "localPort")) return if (ok and sock.local_addr != null) num(@floatFromInt(addrPort(sock.local_addr.?))) else .undef;
         if (eq(u8, name, "bytesRead")) return num(@floatFromInt(sock.bytes_read));
         if (eq(u8, name, "bytesWritten")) return num(@floatFromInt(sock.bytes_written));
@@ -481,12 +481,12 @@ const NodeNet = struct {
     }
     fn socketWriteEnd(base: V, args: []const V, comptime is_end: bool) V {
         const sock = base.collection.net_socket.?;
-        if (sock.f.write_ended or sock.f.destroyed) return if (is_end) base.read() else UrlParamsBuiltin.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
-        const w = NodeHttpClient.parseWriteArgs(args, is_end);
+        if (sock.f.write_ended or sock.f.destroyed) return if (is_end) base.read() else RtHelpers.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
+        const w = RtHelpers.parseWriteArgs(args, is_end);
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(allocator);
-        if (BinaryViews.extractBytes(w.chunk)) |raw| buf.appendSlice(allocator, raw) catch @panic("out of memory") else if (!NodeHttpClient.appendChunk(&buf, w.chunk, w.enc)) return .undef;
-        if (!sock.f.has_conn) return UrlParamsBuiltin.throwCodeError("Error", "ERR_SOCKET_CLOSED", "Socket is closed");
+        if (BinaryViews.extractBytes(w.chunk)) |raw| buf.appendSlice(allocator, raw) catch @panic("out of memory") else if (!RtHelpers.appendChunk(&buf, w.chunk, w.enc)) return .undef;
+        if (!sock.f.has_conn) return RtHelpers.throwCodeError("Error", "ERR_SOCKET_CLOSED", "Socket is closed");
         sock.bytes_written += buf.items.len;
         if (is_end) {
             sock.f.write_ended = true;
@@ -505,7 +505,7 @@ const NodeNet = struct {
             if (is_end) s.shutdown(global_io, .send) catch {};
         };
         sock.io_mutex.unlock(global_io);
-        if (w.cb) |cb| HttpServerRuntime.scheduleCallback(cb, null);
+        if (w.cb) |cb| RtHelpers.scheduleCallback(cb, null);
         return if (is_end) base.read() else boolean(true);
     }
     fn socketMethod(comptime name: []const u8, base: V, args: []const V) V {

@@ -21,7 +21,7 @@ const PendingExchange = struct {
 
     fn release(self: *PendingExchange) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
-        inline for (.{ self.method, self.url, self.http_version, self.req_body, self.status_message, self.res_body }) |s| NodeHttpClient.freeBytes(work_alloc, s);
+        inline for (.{ self.method, self.url, self.http_version, self.req_body, self.status_message, self.res_body }) |s| RtHelpers.freeBytes(work_alloc, s);
         NodeHttpClient.freePairs(work_alloc, &self.req_headers);
         NodeHttpClient.freePairs(work_alloc, &self.res_headers);
         work_alloc.destroy(self);
@@ -47,25 +47,25 @@ const HttpIncoming = struct {
     end_listeners: std.ArrayList(V) = .empty,
 
     fn clearListeners(self: *HttpIncoming) void {
-        NodeHttpClient.clearVLists(.{ &self.data_listeners, &self.end_listeners });
+        RtHelpers.clearVLists(.{ &self.data_listeners, &self.end_listeners });
     }
     fn deinit(self: *HttpIncoming) void {
         self.clearListeners();
-        inline for (.{ self.method, self.url, self.http_version, self.body }) |s| NodeHttpClient.freeBytes(allocator, s);
-        if (self.status_message) |sm| NodeHttpClient.freeBytes(allocator, sm);
+        inline for (.{ self.method, self.url, self.http_version, self.body }) |s| RtHelpers.freeBytes(allocator, s);
+        if (self.status_message) |sm| RtHelpers.freeBytes(allocator, sm);
         self.headers_obj.drop();
         allocator.destroy(self);
     }
     fn reaches(self: *const HttpIncoming, target: *Collection) bool {
         if (self.headers_obj.storage()) |n| if (n.reaches(target)) return true;
-        return NodeHttpClient.reachesLists(.{ self.data_listeners.items, self.end_listeners.items }, target);
+        return RtHelpers.reachesLists(.{ self.data_listeners.items, self.end_listeners.items }, target);
     }
     fn flushStreamEvents(self: *HttpIncoming) void {
         if (self.delivered) return;
         self.delivered = true;
         var data_cbs = self.data_listeners;
         self.data_listeners = .empty;
-        defer NodeHttpClient.dropList(&data_cbs);
+        defer RtHelpers.dropList(&data_cbs);
         if (self.body.len > 0) for (data_cbs.items) |cb| {
             if (pending != null) break;
             cb.callable.call(&.{BufferBuiltin.makeFromRaw(allocator.dupe(u8, self.body) catch @panic("out of memory"), true)}).drop();
@@ -73,8 +73,8 @@ const HttpIncoming = struct {
         };
         var end_cbs = self.end_listeners;
         self.end_listeners = .empty;
-        defer NodeHttpClient.dropList(&end_cbs);
-        if (pending == null) NodeHttpClient.callListeners(end_cbs.items, &.{});
+        defer RtHelpers.dropList(&end_cbs);
+        if (pending == null) RtHelpers.callListeners(end_cbs.items, &.{});
         self.clearListeners();
     }
 };
@@ -95,7 +95,7 @@ const HttpServerRes = struct {
             self.exchange = null;
             ex.release();
         }
-        NodeHttpClient.freeBytes(allocator, self.status_message);
+        RtHelpers.freeBytes(allocator, self.status_message);
         NodeHttpClient.freePairs(allocator, &self.headers);
         self.body.deinit(allocator);
         allocator.destroy(self);
@@ -142,7 +142,7 @@ const HttpServer = struct {
     conn_slots: std.ArrayList(*ConnSlot) = .empty,
 
     fn clearListeners(self: *HttpServer) void {
-        NodeHttpClient.clearVLists(.{ &self.request_listeners, &self.listening_listeners, &self.close_listeners, &self.error_listeners });
+        RtHelpers.clearVLists(.{ &self.request_listeners, &self.listening_listeners, &self.close_listeners, &self.error_listeners });
     }
     fn stopAccept(self: *HttpServer) void {
         self.stopping.store(true, .release);
@@ -200,11 +200,11 @@ const HttpServer = struct {
         if (std.mem.indexOfScalar(*HttpServer, HttpServerRuntime.all_servers.items, self)) |i| _ = HttpServerRuntime.all_servers.swapRemove(i);
         self.forceStop();
         self.clearListeners();
-        NodeHttpClient.freeBytes(allocator, self.bound_host);
+        RtHelpers.freeBytes(allocator, self.bound_host);
         allocator.destroy(self);
     }
     fn reaches(self: *const HttpServer, target: *Collection) bool {
-        return NodeHttpClient.reachesLists(.{ self.request_listeners.items, self.listening_listeners.items, self.close_listeners.items, self.error_listeners.items }, target);
+        return RtHelpers.reachesLists(.{ self.request_listeners.items, self.listening_listeners.items, self.close_listeners.items, self.error_listeners.items }, target);
     }
     fn acceptWorker(srv: *HttpServer) void {
         while (!srv.stopping.load(.acquire)) {
@@ -298,27 +298,12 @@ const HttpServer = struct {
 
 const HttpServerRuntime = struct {
     const work_alloc = std.heap.smp_allocator;
-    const PendingCall = struct { cb: V, arg: ?V = null };
     var active_servers: std.ArrayList(*Collection) = .empty;
     var all_servers: std.ArrayList(*HttpServer) = .empty;
-    var pending_callbacks: std.ArrayList(PendingCall) = .empty;
 
-    fn scheduleCallback(cb: V, arg_v: ?V) void {
-        pending_callbacks.append(allocator, .{ .cb = cb.read(), .arg = if (arg_v) |a| a.read() else null }) catch @panic("out of memory");
-    }
+    const scheduleCallback = RtHelpers.scheduleCallback;
     fn hasActive() bool {
-        return active_servers.items.len > 0 or pending_callbacks.items.len > 0;
-    }
-    fn drainCallbacks() bool {
-        const count = pending_callbacks.items.len;
-        for (0..count) |_| {
-            if (pending_callbacks.items.len == 0 or pending != null) break;
-            const item = pending_callbacks.orderedRemove(0);
-            defer item.cb.drop();
-            if (item.arg) |a| item.cb.callable.call(&.{a}).drop() else item.cb.callable.call(&.{}).drop();
-            if (pending == null) Microtasks.drainTick();
-        }
-        return count > 0;
+        return active_servers.items.len > 0;
     }
     fn dispatchExchange(srv: *HttpServer, ex: *PendingExchange) void {
         const U = NodeHttpClient;
@@ -337,7 +322,7 @@ const HttpServerRuntime = struct {
         if (pending == null) inc.flushStreamEvents() else inc.clearListeners();
     }
     fn poll() bool {
-        var did_work = drainCallbacks();
+        var did_work = false;
         if (pending != null) return did_work;
         var snap: std.ArrayList(*Collection) = .empty;
         defer snap.deinit(allocator);
@@ -364,16 +349,9 @@ const HttpServerRuntime = struct {
                 did_work = true;
             }
         }
-        if (pending == null and pending_callbacks.items.len > 0 and drainCallbacks()) did_work = true;
         return did_work;
     }
     fn cleanup() void {
-        for (pending_callbacks.items) |item| {
-            item.cb.drop();
-            if (item.arg) |a| a.drop();
-        }
-        pending_callbacks.deinit(allocator);
-        pending_callbacks = .empty;
         var servers = active_servers;
         active_servers = .empty;
         for (servers.items) |c| {
@@ -414,21 +392,21 @@ const NodeHttpServer = struct {
     }
     fn serverListen(base: V, args: []const V) V {
         const srv = base.collection.http_server.?;
-        const spec = NodeHttpClient.parseListenArgs(args) orelse return .undef;
-        const addr = if (std.ascii.eqlIgnoreCase(spec.host, "localhost")) std.Io.net.IpAddress{ .ip4 = .loopback(spec.port) } else std.Io.net.IpAddress.parse(spec.host, spec.port) catch return UrlParamsBuiltin.throwCodeError("Error", "EADDRNOTAVAIL", "Invalid listen host");
+        const spec = RtHelpers.parseListenArgs(args) orelse return .undef;
+        const addr = if (std.ascii.eqlIgnoreCase(spec.host, "localhost")) std.Io.net.IpAddress{ .ip4 = .loopback(spec.port) } else std.Io.net.IpAddress.parse(spec.host, spec.port) catch return RtHelpers.throwCodeError("Error", "EADDRNOTAVAIL", "Invalid listen host");
         const net_srv = addr.listen(global_io, .{ .reuse_address = true }) catch |err| {
             const code: []const u8 = if (err == error.AddressInUse) "EADDRINUSE" else "EADDRNOTAVAIL";
-            if (srv.error_listeners.items.len == 0) return UrlParamsBuiltin.throwCodeError("Error", code, "Failed to listen on address");
+            if (srv.error_listeners.items.len == 0) return RtHelpers.throwCodeError("Error", code, "Failed to listen on address");
             const ev = Collection.make(false, &.{ str("name"), str("Error"), str("message"), str("Failed to listen on address"), str("code"), str(code) });
             ev.collection.is_error = true;
             defer ev.drop();
-            for (srv.error_listeners.items) |ecb| HttpServerRuntime.scheduleCallback(ecb, ev);
+            for (srv.error_listeners.items) |ecb| RtHelpers.scheduleCallback(ecb, ev);
             return base.read();
         };
         srv.net_server = net_srv;
         srv.bound_addr = net_srv.socket.address;
         srv.bound_port = srv.bound_addr.getPort();
-        NodeHttpClient.adoptStr(&srv.bound_host, switch (srv.bound_addr) {
+        RtHelpers.adoptStr(&srv.bound_host, switch (srv.bound_addr) {
             .ip4 => |ip4| std.fmt.allocPrint(allocator, "{d}.{d}.{d}.{d}", .{ ip4.bytes[0], ip4.bytes[1], ip4.bytes[2], ip4.bytes[3] }) catch @panic("out of memory"),
             .ip6 => |ip6| std.fmt.allocPrint(allocator, "{f}", .{std.Io.net.Ip6Address.Unresolved{ .bytes = ip6.bytes, .interface_name = null }}) catch @panic("out of memory"),
         });
@@ -437,9 +415,9 @@ const NodeHttpServer = struct {
         srv.closed = false;
         srv.accept_thread = std.Thread.spawn(.{}, HttpServer.acceptWorker, .{srv}) catch @panic("thread spawn failed");
         if (std.mem.indexOfScalar(*Collection, HttpServerRuntime.active_servers.items, base.collection) == null) HttpServerRuntime.active_servers.append(allocator, base.read().collection) catch @panic("out of memory");
-        if (spec.cb) |f| HttpServerRuntime.scheduleCallback(f, null);
-        for (srv.listening_listeners.items) |f| HttpServerRuntime.scheduleCallback(f, null);
-        NodeHttpClient.dropList(&srv.listening_listeners);
+        if (spec.cb) |f| RtHelpers.scheduleCallback(f, null);
+        for (srv.listening_listeners.items) |f| RtHelpers.scheduleCallback(f, null);
+        RtHelpers.dropList(&srv.listening_listeners);
         return base.read();
     }
     fn serverMethod(comptime name: []const u8, base: V, args: []const V) V {
@@ -449,10 +427,10 @@ const NodeHttpServer = struct {
             srv.listening = false;
             srv.closed = true;
             srv.stopAccept();
-            if (Builtins.arg(args, 0) == .callable) if (std.mem.indexOfScalar(*Collection, HttpServerRuntime.active_servers.items, base.collection) != null) srv.close_listeners.append(allocator, args[0].read()) catch @panic("out of memory") else HttpServerRuntime.scheduleCallback(args[0], null);
+            if (Builtins.arg(args, 0) == .callable) if (std.mem.indexOfScalar(*Collection, HttpServerRuntime.active_servers.items, base.collection) != null) srv.close_listeners.append(allocator, args[0].read()) catch @panic("out of memory") else RtHelpers.scheduleCallback(args[0], null);
             return base.read();
         }
-        if (comptime eq(u8, name, "address")) return if (!srv.listening) .nil else Collection.make(false, &.{ str("address"), NodeHttpClient.makeStr(srv.bound_host), str("family"), str(if (srv.bound_addr == .ip4) "IPv4" else "IPv6"), str("port"), num(@floatFromInt(srv.bound_port)) });
+        if (comptime eq(u8, name, "address")) return if (!srv.listening) .nil else Collection.make(false, &.{ str("address"), RtHelpers.makeStr(srv.bound_host), str("family"), str(if (srv.bound_addr == .ip4) "IPv4" else "IPv6"), str("port"), num(@floatFromInt(srv.bound_port)) });
         if (comptime eq(u8, name, "on")) {
             const ev = Builtins.arg(args, 0);
             const cb = Builtins.arg(args, 1);
@@ -463,12 +441,12 @@ const NodeHttpServer = struct {
         fail("unsupported http.Server method");
     }
     fn incomingGetProperty(inc: *const HttpIncoming, name: []const u8) V {
-        if (eq(u8, name, "method")) return if (inc.status_code != null) .nil else NodeHttpClient.makeStr(inc.method);
-        if (eq(u8, name, "url")) return if (inc.status_code != null) str("") else NodeHttpClient.makeStr(inc.url);
-        if (eq(u8, name, "httpVersion")) return NodeHttpClient.makeStr(inc.http_version);
+        if (eq(u8, name, "method")) return if (inc.status_code != null) .nil else RtHelpers.makeStr(inc.method);
+        if (eq(u8, name, "url")) return if (inc.status_code != null) str("") else RtHelpers.makeStr(inc.url);
+        if (eq(u8, name, "httpVersion")) return RtHelpers.makeStr(inc.http_version);
         if (eq(u8, name, "headers")) return inc.headers_obj.read();
         if (eq(u8, name, "statusCode")) return if (inc.status_code) |c| num(@floatFromInt(c)) else .nil;
-        if (eq(u8, name, "statusMessage")) return if (inc.status_message) |sm| NodeHttpClient.makeStr(sm) else .nil;
+        if (eq(u8, name, "statusMessage")) return if (inc.status_message) |sm| RtHelpers.makeStr(sm) else .nil;
         if (eq(u8, name, "on")) fail("http.IncomingMessage methods require direct calls");
         return .undef;
     }
@@ -486,7 +464,7 @@ const NodeHttpServer = struct {
     }
     fn resGetProperty(res: *const HttpServerRes, name: []const u8) V {
         if (eq(u8, name, "statusCode")) return num(@floatFromInt(res.status_code));
-        if (eq(u8, name, "statusMessage")) return if (res.status_message.len > 0) NodeHttpClient.makeStr(res.status_message) else str(statusPhrase(res.status_code));
+        if (eq(u8, name, "statusMessage")) return if (res.status_message.len > 0) RtHelpers.makeStr(res.status_message) else str(statusPhrase(res.status_code));
         if (eq(u8, name, "headersSent")) return boolean(res.headers_sent);
         if (eq(u8, name, "writableEnded")) return boolean(res.writable_ended);
         for ([_][]const u8{ "setHeader", "getHeader", "hasHeader", "removeHeader", "writeHead", "write", "end" }) |m| if (eq(u8, name, m)) fail("http.ServerResponse methods require direct calls");
@@ -495,8 +473,8 @@ const NodeHttpServer = struct {
     fn resSetProperty(res: *HttpServerRes, name: []const u8, value: V) void {
         if (eq(u8, name, "statusCode")) {
             const n = NumberBuiltin.toNumber(value);
-            if (!std.math.isFinite(n) or n < 100 or n > 999) _ = UrlParamsBuiltin.throwCodeError("RangeError", "ERR_HTTP_INVALID_STATUS_CODE", "Invalid status code") else res.status_code = @intFromFloat(@trunc(n));
-        } else if (eq(u8, name, "statusMessage")) NodeHttpClient.adoptStr(&res.status_message, UrlParamsBuiltin.toWebString(value));
+            if (!std.math.isFinite(n) or n < 100 or n > 999) _ = RtHelpers.throwCodeError("RangeError", "ERR_HTTP_INVALID_STATUS_CODE", "Invalid status code") else res.status_code = @intFromFloat(@trunc(n));
+        } else if (eq(u8, name, "statusMessage")) RtHelpers.adoptStr(&res.status_message, RtHelpers.toWebString(value));
     }
     fn resMethod(comptime name: []const u8, base: V, args: []const V) V {
         const res = base.collection.http_server_res.?;
@@ -507,18 +485,18 @@ const NodeHttpServer = struct {
             return boolean(false);
         }
         if (comptime eq(u8, name, "setHeader") or eq(u8, name, "removeHeader") or eq(u8, name, "writeHead")) {
-            if (res.headers_sent) return UrlParamsBuiltin.throwCodeError("Error", "ERR_HTTP_HEADERS_SENT", "Cannot modify headers after they are sent to the client");
+            if (res.headers_sent) return RtHelpers.throwCodeError("Error", "ERR_HTTP_HEADERS_SENT", "Cannot modify headers after they are sent to the client");
             if (comptime eq(u8, name, "removeHeader")) {
                 if (Builtins.arg(args, 0) == .str) U.removeHeaderInList(&res.headers, args[0].str.bytes);
                 return .undef;
             }
             if (comptime eq(u8, name, "setHeader")) {
                 const k = Builtins.arg(args, 0);
-                if (k != .str) return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_HTTP_TOKEN", "Header name must be a string");
+                if (k != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_HTTP_TOKEN", "Header name must be a string");
                 return if (U.setHeaderInList(&res.headers, k.str.bytes, Builtins.arg(args, 1))) base.read() else .undef;
             }
             const n = NumberBuiltin.toNumber(Builtins.arg(args, 0));
-            if (!std.math.isFinite(n) or n < 100 or n > 999) return UrlParamsBuiltin.throwCodeError("RangeError", "ERR_HTTP_INVALID_STATUS_CODE", "Invalid status code");
+            if (!std.math.isFinite(n) or n < 100 or n > 999) return RtHelpers.throwCodeError("RangeError", "ERR_HTTP_INVALID_STATUS_CODE", "Invalid status code");
             res.status_code = @intFromFloat(@trunc(n));
             var hdr_arg = Builtins.arg(args, 1);
             if (hdr_arg == .str) {
@@ -531,7 +509,7 @@ const NodeHttpServer = struct {
         }
         if (comptime eq(u8, name, "write") or eq(u8, name, "end")) {
             const is_end = comptime eq(u8, name, "end");
-            if (res.writable_ended) return if (is_end) base.read() else UrlParamsBuiltin.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
+            if (res.writable_ended) return if (is_end) base.read() else RtHelpers.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
             const w = U.parseWriteArgs(args, is_end);
             if (!U.appendChunk(&res.body, w.chunk, w.enc)) return .undef;
             res.headers_sent = true;
@@ -539,7 +517,7 @@ const NodeHttpServer = struct {
                 res.writable_ended = true;
                 res.finish();
             }
-            if (w.cb) |cb| HttpServerRuntime.scheduleCallback(cb, null);
+            if (w.cb) |cb| RtHelpers.scheduleCallback(cb, null);
             return if (is_end) base.read() else boolean(true);
         }
         fail("unsupported http.ServerResponse method");

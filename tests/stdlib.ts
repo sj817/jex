@@ -4,6 +4,7 @@ import {
   binaryZlibChildTests,
   constantsTlsTestTests,
   cryptoCliConsoleTests,
+  runtimePruningAndExtraApiTests,
   streamNetTests,
   webCryptoAlsWsTests,
   webStreamsReadlineTests,
@@ -81,6 +82,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   cryptoCliConsoleTests(hooks)
   webCryptoAlsWsTests(hooks)
   constantsTlsTestTests(hooks)
+  runtimePruningAndExtraApiTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {

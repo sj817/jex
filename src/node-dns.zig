@@ -28,10 +28,10 @@ fn writeTcpStream(s: std.Io.net.Stream, bytes: []const u8) !void {
 
 fn makeAddrObj(addr: std.Io.net.IpAddress) V {
     var buf: [64]u8 = undefined;
-    return Collection.make(false, &.{ str("address"), NodeHttpClient.makeStr(formatIp(addr, &buf)), str("family"), str(addrFamily(addr)), str("port"), num(@floatFromInt(addrPort(addr))) });
+    return Collection.make(false, &.{ str("address"), RtHelpers.makeStr(formatIp(addr, &buf)), str("family"), str(addrFamily(addr)), str("port"), num(@floatFromInt(addrPort(addr))) });
 }
 fn makeNetErr(code: []const u8, syscall: []const u8, msg: []const u8) V {
-    const ev = Collection.make(false, &.{ str("name"), str("Error"), str("message"), NodeHttpClient.makeStr(msg), str("code"), str(code), str("syscall"), str(syscall) });
+    const ev = Collection.make(false, &.{ str("name"), str("Error"), str("message"), RtHelpers.makeStr(msg), str("code"), str(code), str("syscall"), str(syscall) });
     ev.collection.is_error = true;
     return ev;
 }
@@ -99,8 +99,8 @@ const DnsJob = struct {
     err_msg: []u8 = &.{},
 
     fn freeWorkMemory(self: *DnsJob) void {
-        NodeHttpClient.freeBytes(work_alloc, self.hostname);
-        NodeHttpClient.freeBytes(work_alloc, self.err_msg);
+        RtHelpers.freeBytes(work_alloc, self.hostname);
+        RtHelpers.freeBytes(work_alloc, self.err_msg);
         self.addrs.deinit(work_alloc);
         work_alloc.destroy(self);
     }
@@ -110,7 +110,7 @@ const DnsJob = struct {
     }
     fn setNotFound(self: *DnsJob) void {
         self.err_code = "ENOTFOUND";
-        NodeHttpClient.freeBytes(work_alloc, self.err_msg);
+        RtHelpers.freeBytes(work_alloc, self.err_msg);
         self.err_msg = std.fmt.allocPrint(work_alloc, "{s} ENOTFOUND {s}", .{ self.syscallName(), self.hostname }) catch @panic("out of memory");
     }
     fn appendUnique(self: *DnsJob, addr: std.Io.net.IpAddress) void {
@@ -157,7 +157,7 @@ const DnsRuntime = struct {
         defer allocator.free(items);
         var buf: [64]u8 = undefined;
         for (addrs, 0..) |a, i| {
-            const ip_v = NodeHttpClient.makeStr(formatIp(a, &buf));
+            const ip_v = RtHelpers.makeStr(formatIp(a, &buf));
             items[i] = if (as_objects) Collection.make(false, &.{ str("address"), ip_v, str("family"), if (a == .ip4) num(4) else num(6) }) else ip_v;
         }
         return Collection.make(true, items);
@@ -165,7 +165,7 @@ const DnsRuntime = struct {
     fn deliverJob(job: *DnsJob) void {
         if (pending != null) return;
         if (job.err_code != null) {
-            const ev = Collection.make(false, &.{ str("name"), str("Error"), str("message"), NodeHttpClient.makeStr(job.err_msg), str("code"), str(job.err_code.?), str("syscall"), str(job.syscallName()), str("hostname"), NodeHttpClient.makeStr(job.hostname) });
+            const ev = Collection.make(false, &.{ str("name"), str("Error"), str("message"), RtHelpers.makeStr(job.err_msg), str("code"), str(job.err_code.?), str("syscall"), str(job.syscallName()), str("hostname"), RtHelpers.makeStr(job.hostname) });
             ev.collection.is_error = true;
             if (job.is_promise) PromiseBuiltin.rejectPromise(job.promise_col.?, ev) else {
                 job.cb.callable.call(&.{ev}).drop();
@@ -176,7 +176,7 @@ const DnsRuntime = struct {
         if (job.kind == .lookup and !job.all) {
             const first = job.addrs.items[0];
             var buf: [64]u8 = undefined;
-            const ip_v = NodeHttpClient.makeStr(formatIp(first, &buf));
+            const ip_v = RtHelpers.makeStr(formatIp(first, &buf));
             const fam_v = if (first == .ip4) num(4) else num(6);
             if (job.is_promise) PromiseBuiltin.resolvePromise(job.promise_col.?, Collection.make(false, &.{ str("address"), ip_v, str("family"), fam_v })) else {
                 job.cb.callable.call(&.{ .nil, ip_v, fam_v }).drop();
@@ -225,7 +225,7 @@ const NodeDns = struct {
     const eq = std.mem.eql;
 
     fn failArg(is_promise: bool, name: []const u8, code: []const u8, msg: []const u8) V {
-        if (!is_promise) return UrlParamsBuiltin.throwCodeError(name, code, msg);
+        if (!is_promise) return RtHelpers.throwCodeError(name, code, msg);
         const p = Collection.makePromise();
         const ev = Collection.make(false, &.{ str("name"), str(name), str("message"), str(msg), str("code"), str(code) });
         ev.collection.is_error = true;
@@ -245,7 +245,7 @@ const NodeDns = struct {
     fn dispatchJob(kind: DnsJob.Kind, host: []const u8, fam: ?std.Io.net.IpAddress.Family, all: bool, is_promise: bool, cb: V) V {
         const job = DnsJob.work_alloc.create(DnsJob) catch @panic("out of memory");
         const out_v: V = if (is_promise) Collection.makePromise() else .undef;
-        job.* = .{ .kind = kind, .is_promise = is_promise, .all = all, .family = fam, .promise_col = if (is_promise) out_v.read().collection else null, .cb = if (is_promise) .undef else cb.read(), .hostname = NodeHttpClient.dupeBytes(DnsJob.work_alloc, host) };
+        job.* = .{ .kind = kind, .is_promise = is_promise, .all = all, .family = fam, .promise_col = if (is_promise) out_v.read().collection else null, .cb = if (is_promise) .undef else cb.read(), .hostname = RtHelpers.dupeBytes(DnsJob.work_alloc, host) };
         job.thread = std.Thread.spawn(.{}, DnsRuntime.dnsWorker, .{job}) catch @panic("thread spawn failed");
         DnsRuntime.jobs.append(allocator, job) catch @panic("out of memory");
         return out_v;

@@ -299,34 +299,42 @@ const Flow = struct {
     }
     fn isBufferInstance(value: V) V {
         defer value.drop();
+        if (comptime !feat.binary) return boolean(false);
         return boolean(value == .collection and value.collection.kind == .bytes and value.collection.bytes.?.is_buffer);
     }
     fn isTextCodec(comptime is_encoder: bool, value: V) V {
         defer value.drop();
+        if (comptime !feat.binary) return boolean(false);
         return boolean(value == .collection and value.collection.kind == .text_codec and value.collection.text_codec.?.mode == (if (is_encoder) TextCodec.Mode.encoder else TextCodec.Mode.decoder));
     }
     fn isEvent(comptime custom_only: bool, value: V) V {
         defer value.drop();
+        if (comptime !feat.events) return boolean(false);
         return boolean(value == .collection and value.collection.kind == .web_event and (!custom_only or value.collection.web_event.?.is_custom));
     }
     fn isBlob(comptime file_only: bool, value: V) V {
         defer value.drop();
+        if (comptime !feat.binary) return boolean(false);
         return boolean(value == .collection and value.collection.kind == .blob and (!file_only or value.collection.blob.?.is_file));
     }
     fn isTypedArray(comptime kind: TypedArrayObj.ElemKind, value: V) V {
         defer value.drop();
+        if (comptime !feat.binary) return boolean(false);
         return boolean(value == .collection and value.collection.kind == .typed_array and value.collection.typed_array.?.elem_kind == kind);
     }
     fn isStream(comptime role: NodeStreamObj.Role, value: V) V {
         defer value.drop();
+        if (comptime !feat.streams) return boolean(false);
         return boolean(value == .collection and value.collection.kind == .node_stream and value.collection.node_stream.?.matchesRole(role));
     }
     fn isWebStream(comptime kind: WebStreamObj.Kind, value: V) V {
         defer value.drop();
+        if (comptime !feat.streams) return boolean(false);
         return boolean(value == .collection and value.collection.kind == .web_stream and value.collection.web_stream.?.kind == kind);
     }
     fn isCryptoKey(value: V) V {
         defer value.drop();
+        if (comptime !feat.crypto_asym) return boolean(false);
         return boolean(value == .collection and value.collection.kind == .crypto_key and value.collection.crypto_key.?.is_web_key);
     }
     fn isObjectInstance(value: V) V {
@@ -439,8 +447,10 @@ pub fn main(init: std.process.Init) !void {
     allocator = init.gpa;
     global_io = init.io;
     ProcessBuiltin.init(init.environ_map);
-    EventLoop.initClock();
-    PerfHooks.init();
+    if (comptime feat.async_rt) {
+        EventLoop.initClock();
+        PerfHooks.init();
+    }
     argv = try init.minimal.args.toSlice(init.arena.allocator());
     var buf: [4096]u8 = undefined;
     var file = std.Io.File.Writer.init(.stdout(), init.io, &buf);
@@ -448,14 +458,16 @@ pub fn main(init: std.process.Init) !void {
     {
         defer dropGlobals();
         entry().drop();
-        if (pending == null) EventLoop.run() else {
-            EventLoop.cleanup();
-            Microtasks.cleanup();
+        if (comptime feat.async_rt) {
+            if (pending == null) EventLoop.run() else {
+                EventLoop.cleanup();
+                Microtasks.cleanup();
+            }
         }
     }
     const failed = pending != null;
     if (failed) Flow.report(Flow.caught());
-    const exit_fail = failed or TestRuntime.hasFailure();
+    const exit_fail = failed or (if (comptime feat.test_rt) TestRuntime.hasFailure() else false);
     if (report_memory) {
         std.debug.print("JEX_MEMORY mode={s} allocated={d} freed={d} live_bytes={d} peak_bytes={d}\n", .{ if (use_arc) "arc" else "no-arc", allocated, freed, live_bytes, peak_bytes });
         if (Collection.created > 0) std.debug.print("JEX_COLLECTIONS created={d} destroyed={d} peak_live={d}\n", .{ Collection.created, Collection.destroyed, Collection.peak });

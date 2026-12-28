@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj, crypto_key, diag_channel, async_local, web_socket, message_channel, message_port, tls_socket, test_ctx };
+    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj, crypto_key, crypto_sign, diag_channel, async_local, web_socket, message_channel, message_port, tls_socket, test_ctx };
 
     kind: Kind,
     items: []V,
@@ -55,6 +55,7 @@ const Collection = struct {
     crypto_cipher: ?*CryptoCipherObj = null,
     console_obj: ?*ConsoleObj = null,
     crypto_key: ?*CryptoKeyObj = null,
+    crypto_sign: ?*CryptoSignObj = null,
     diag_channel: ?*DiagChannelObj = null,
     async_local: ?*AsyncLocalObj = null,
     web_socket: ?*WebSocketObj = null,
@@ -282,6 +283,9 @@ const Collection = struct {
     fn makeCryptoKey(k: *CryptoKeyObj) V {
         return makePtr(.crypto_key, "crypto_key", k);
     }
+    fn makeCryptoSign(s: *CryptoSignObj) V {
+        return makePtr(.crypto_sign, "crypto_sign", s);
+    }
     fn makeDiagChannel(ch: *DiagChannelObj) V {
         return makePtr(.diag_channel, "diag_channel", ch);
     }
@@ -329,12 +333,14 @@ const Collection = struct {
             },
             .headers => {
                 defer src.drop();
+                if (comptime !feat.http_web) unreachable;
                 const arr = c.headers.?.makePairsArray(.entries);
                 defer arr.drop();
                 return makeIterator(arr.collection, .values);
             },
             .form_data => {
                 defer src.drop();
+                if (comptime !feat.http_web) unreachable;
                 const arr = c.form_data.?.makePairsArray(.entries);
                 defer arr.drop();
                 return makeIterator(arr.collection, .values);
@@ -354,22 +360,26 @@ const Collection = struct {
         if (self.kind == .promise or self.kind == .async_frame) fail("Promise and async require ARC");
         if (self.kind == .crypto_hash) fail("stateful crypto Hash/Hmac requires ARC");
         if (self.kind == .url) {
+            if (comptime !feat.url) unreachable;
             const copy = create(.url, 0, self.id);
             copy.url = self.url.?.clone();
             return .{ .collection = copy };
         }
         if (self.kind == .search_params) {
+            if (comptime !feat.url) unreachable;
             const copy = create(.search_params, 0, self.id);
             copy.search_params = self.search_params.?.clone();
             return .{ .collection = copy };
         }
         if (self.kind == .text_codec) {
+            if (comptime !feat.binary) unreachable;
             const copy = create(.text_codec, 0, self.id);
             copy.text_codec = self.text_codec.?.clone();
             return .{ .collection = copy };
         }
         if (NodeDispatch.readExtended(self)) |copy| return copy;
         if (self.kind == .bytes) {
+            if (comptime !feat.binary) unreachable;
             const copy = create(.bytes, 0, self.id);
             copy.bytes = self.bytes.?.cloneCopy();
             return .{ .collection = copy };
@@ -380,6 +390,7 @@ const Collection = struct {
             return .{ .collection = copy };
         }
         if (self.kind == .regexp) {
+            if (comptime !feat.regex) unreachable;
             const copy = create(.regexp, 0, self.id);
             copy.regex = self.regex.?.clone();
             return .{ .collection = copy };
@@ -418,30 +429,30 @@ const Collection = struct {
             },
             .date => {},
             .regexp => {
-                if (self.regex) |re| re.deinit();
+                if (comptime feat.regex) if (self.regex) |re| re.deinit();
             },
             .promise => {
-                if (self.promise) |ps| ps.deinit();
+                if (comptime feat.async_rt) if (self.promise) |ps| ps.deinit();
             },
             .async_frame => {
-                if (self.async_frame) |af| af.deinit();
+                if (comptime feat.async_rt) if (self.async_frame) |af| af.deinit();
             },
             .bytes => {
-                if (self.bytes) |bv| bv.deinit();
+                if (comptime feat.binary) if (self.bytes) |bv| bv.deinit();
             },
             .url => {
-                if (self.url) |u| u.deinit();
+                if (comptime feat.url) if (self.url) |u| u.deinit();
             },
             .search_params => {
-                if (self.search_params) |sp| sp.deinit();
+                if (comptime feat.url) if (self.search_params) |sp| sp.deinit();
             },
             .text_codec => {
-                if (self.text_codec) |tc| tc.deinit();
+                if (comptime feat.binary) if (self.text_codec) |tc| tc.deinit();
             },
             .crypto_hash => {
-                if (self.crypto_hash) |h| h.deinit();
+                if (comptime feat.crypto) if (self.crypto_hash) |h| h.deinit();
             },
-            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx => NodeDispatch.dropExtended(self),
+            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx => NodeDispatch.dropExtended(self),
         }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;

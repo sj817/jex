@@ -68,7 +68,7 @@ const FormDataBuiltin = struct {
     fn makeEntryValue(val: V, filename_arg: V) ?V {
         if (val == .collection and val.collection.kind == .blob) {
             const src = val.collection.blob.?;
-            const fname = if (filename_arg != .undef) makeFileName(UrlParamsBuiltin.toWebString(filename_arg)) else BlobObj.dupeBytes(if (src.is_file) src.name else "blob");
+            const fname = if (filename_arg != .undef) makeFileName(RtHelpers.toWebString(filename_arg)) else BlobObj.dupeBytes(if (src.is_file) src.name else "blob");
             const lm: f64 = if (src.is_file) src.last_modified else DateBuiltin.dateNow(&.{}).num;
             const file_obj = allocator.create(BlobObj) catch @panic("out of memory");
             file_obj.* = .{ .data = BlobObj.dupeBytes(src.data), .mime = BlobObj.dupeBytes(src.mime), .is_file = true, .name = fname, .last_modified = lm };
@@ -78,7 +78,7 @@ const FormDataBuiltin = struct {
             _ = Flow.throwError("TypeError", "filename argument only allowed for Blob/File");
             return null;
         }
-        return adoptOwnedStr(UrlParamsBuiltin.toWebString(val));
+        return adoptOwnedStr(RtHelpers.toWebString(val));
     }
     fn getProperty(fd: *const FormDataObj, name: []const u8) V {
         _ = fd;
@@ -137,21 +137,21 @@ const FormDataBuiltin = struct {
             if (!use_arc) fail("FormData mutation requires ARC");
             if (args.len < 2) return Flow.throwError("TypeError", "FormData mutation requires at least 2 arguments");
             const val = makeEntryValue(args[1], Builtins.arg(args, 2)) orelse return .undef;
-            const k = UrlParamsBuiltin.toWebString(args[0]);
+            const k = RtHelpers.toWebString(args[0]);
             if (comptime eq(u8, name, "append")) fd.entries.append(allocator, .{ .name = k, .value = val }) catch @panic("out of memory") else setEntry(fd, k, val);
             return .undef;
         }
         if (comptime eq(u8, name, "delete")) {
             if (!use_arc) fail("FormData mutation requires ARC");
             if (args.len < 1) return Flow.throwError("TypeError", "FormData.delete requires 1 argument");
-            const k = UrlParamsBuiltin.toWebString(args[0]);
+            const k = RtHelpers.toWebString(args[0]);
             defer allocator.free(k);
             deleteEntry(fd, k);
             return .undef;
         }
         if (comptime eq(u8, name, "get") or eq(u8, name, "has") or eq(u8, name, "getAll")) {
             if (args.len < 1) return Flow.throwError("TypeError", "FormData lookup requires 1 argument");
-            const k = UrlParamsBuiltin.toWebString(args[0]);
+            const k = RtHelpers.toWebString(args[0]);
             defer allocator.free(k);
             if (comptime eq(u8, name, "getAll")) {
                 var out: std.ArrayList(V) = .empty;

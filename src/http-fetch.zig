@@ -66,7 +66,7 @@ const ResponseBuiltin = struct {
             r.status = @intFromFloat(@trunc(raw));
         };
         if (obj.lookup("statusText")) |slot| if (slot.* != .undef) {
-            const raw = UrlParamsBuiltin.toWebString(slot.*);
+            const raw = RtHelpers.toWebString(slot.*);
             for (raw) |c| if (c == 0 or c == '\r' or c == '\n') {
                 allocator.free(raw);
                 return HttpBody.failType("Invalid statusText");
@@ -148,7 +148,7 @@ const ResponseBuiltin = struct {
         if (eq(u8, name, "type")) return str(if (r.is_error) "error" else "default");
         if (eq(u8, name, "headers")) return r.headers_col.read();
         if (eq(u8, name, "bodyUsed")) return boolean(r.body_used);
-        if (eq(u8, name, "body")) return if (r.body.len > 0) WebStreams.fromBytes(r.body) else V.nil;
+        if (eq(u8, name, "body")) return if (r.body.len > 0) (if (comptime feat.streams) WebStreams.fromBytes(r.body) else V.nil) else V.nil;
         if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "formData") or eq(u8, name, "clone")) {
             fail("Response methods require direct calls");
         }

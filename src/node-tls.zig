@@ -188,7 +188,7 @@ const TlsSocketObj = struct {
         self.tls = null;
         self.connected = false;
         inline for (.{ &self.target_host, &self.servername, &self.ca_pem, &self.err_msg }) |p| {
-            NodeHttpClient.freeBytes(work_alloc, p.*);
+            RtHelpers.freeBytes(work_alloc, p.*);
             p.* = &.{};
         }
         self.out_queue.clearAndFree(work_alloc);
@@ -199,7 +199,7 @@ const TlsSocketObj = struct {
         if (std.mem.indexOfScalar(*TlsSocketObj, TlsRuntime.all_sockets.items, self)) |i| _ = TlsRuntime.all_sockets.swapRemove(i);
         self.stop();
         self.clearListeners();
-        NodeHttpClient.freeBytes(allocator, self.auth_err);
+        RtHelpers.freeBytes(allocator, self.auth_err);
         for (self.buffered_in.items) |c| allocator.free(c);
         self.buffered_in.deinit(allocator);
         allocator.destroy(self);
@@ -331,7 +331,7 @@ const TlsRuntime = struct {
         }
         if (!sock.reader_done.load(.acquire)) return did;
         if (sock.err_code) |code| {
-            if (sock.err_is_auth and sock.auth_err.len == 0) sock.auth_err = NodeHttpClient.dupeBytes(allocator, code);
+            if (sock.err_is_auth and sock.auth_err.len == 0) sock.auth_err = RtHelpers.dupeBytes(allocator, code);
             if (pending == null and sock.pending_err == .undef) sock.pending_err = makeNetErr(code, sock.err_syscall, sock.err_msg);
         } else {
             if (sock.eof and !sock.f.end_emitted and !sock.f.destroyed) {
@@ -381,7 +381,7 @@ const NodeTls = struct {
 
     fn appendCaItem(out: *std.ArrayList(u8), v: V) bool {
         const bytes: []const u8 = if (v == .str) v.str.bytes else BinaryViews.extractBytes(v) orelse {
-            _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.ca\" property must be a string, Buffer, TypedArray, or Array");
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.ca\" property must be a string, Buffer, TypedArray, or Array");
             return false;
         };
         if (out.items.len > 0) out.append(TlsSocketObj.work_alloc, '\n') catch @panic("out of memory");
@@ -390,7 +390,7 @@ const NodeTls = struct {
     }
     fn parseOptionsObj(spec: *ConnectSpec, obj: *Collection) bool {
         if (obj.lookup("port")) |ps| if (ps.* != .undef and ps.* != .nil) {
-            spec.port = NodeHttpClient.parsePortOrThrow(ps.*) orelse return false;
+            spec.port = RtHelpers.parsePortOrThrow(ps.*) orelse return false;
         };
         if (obj.lookup("host")) |hs| if (hs.* == .str and hs.str.bytes.len > 0) {
             spec.host = hs.str.bytes;
@@ -408,7 +408,7 @@ const NodeTls = struct {
         if (cs.* == .collection and cs.collection.kind == .array) {
             for (cs.collection.items) |it| if (!appendCaItem(&out, it)) return false;
         } else if (!appendCaItem(&out, cs.*)) return false;
-        NodeHttpClient.freeBytes(TlsSocketObj.work_alloc, spec.ca_pem);
+        RtHelpers.freeBytes(TlsSocketObj.work_alloc, spec.ca_pem);
         spec.has_ca = true;
         spec.ca_pem = if (out.items.len == 0) &.{} else out.toOwnedSlice(TlsSocketObj.work_alloc) catch @panic("out of memory");
         return true;
@@ -421,7 +421,7 @@ const NodeTls = struct {
             ok = parseOptionsObj(&spec, a0.collection);
             if (ok and Builtins.arg(args, 1) == .callable) spec.cb = args[1];
         } else if (a0 != .undef and a0 != .nil and a0 != .callable) {
-            spec.port = NodeHttpClient.parsePortOrThrow(a0) orelse return null;
+            spec.port = RtHelpers.parsePortOrThrow(a0) orelse return null;
             for (args[1..]) |av| if (av == .callable and spec.cb == null) {
                 spec.cb = av;
             } else if (av == .str and av.str.bytes.len > 0) {
@@ -432,8 +432,8 @@ const NodeTls = struct {
             };
         }
         if (ok and spec.port != null) return spec;
-        NodeHttpClient.freeBytes(TlsSocketObj.work_alloc, spec.ca_pem);
-        if (ok) _ = UrlParamsBuiltin.throwCodeError("RangeError", "ERR_SOCKET_BAD_PORT", "Port should be >= 0 and < 65536");
+        RtHelpers.freeBytes(TlsSocketObj.work_alloc, spec.ca_pem);
+        if (ok) _ = RtHelpers.throwCodeError("RangeError", "ERR_SOCKET_BAD_PORT", "Port should be >= 0 and < 65536");
         return null;
     }
     fn connect(args: []const V) V {
@@ -442,7 +442,7 @@ const NodeTls = struct {
         const spec = parseConnectArgs(args) orelse return .undef;
         const sni = spec.servername orelse if (!isIPv4Str(spec.host) and !isIPv6Str(spec.host)) spec.host else "";
         const sock = allocator.create(TlsSocketObj) catch @panic("out of memory");
-        sock.* = .{ .f = .{ .reject_unauth = spec.reject_unauth, .has_ca = spec.has_ca, .connecting = true }, .target_host = NodeHttpClient.dupeBytes(TlsSocketObj.work_alloc, spec.host), .target_port = spec.port.?, .servername = NodeHttpClient.dupeBytes(TlsSocketObj.work_alloc, sni), .ca_pem = spec.ca_pem };
+        sock.* = .{ .f = .{ .reject_unauth = spec.reject_unauth, .has_ca = spec.has_ca, .connecting = true }, .target_host = RtHelpers.dupeBytes(TlsSocketObj.work_alloc, spec.host), .target_port = spec.port.?, .servername = RtHelpers.dupeBytes(TlsSocketObj.work_alloc, sni), .ca_pem = spec.ca_pem };
         TlsRuntime.all_sockets.append(allocator, sock) catch @panic("out of memory");
         if (spec.cb) |f| sock.listeners[0].add(f, true);
         const sock_v = Collection.makeTlsSocket(sock);
@@ -455,7 +455,7 @@ const NodeTls = struct {
         TlsRuntime.ensureRootCerts();
         const items = allocator.alloc(V, TlsRuntime.cached_roots.items.len) catch @panic("out of memory");
         defer allocator.free(items);
-        for (TlsRuntime.cached_roots.items, 0..) |pem, i| items[i] = NodeHttpClient.makeStr(pem);
+        for (TlsRuntime.cached_roots.items, 0..) |pem, i| items[i] = RtHelpers.makeStr(pem);
         return Collection.make(true, items);
     }
     fn defaultMinVersion(args: []const V) V {
@@ -471,9 +471,9 @@ const NodeTls = struct {
         const ok = !sock.f.connecting;
         if (eq(u8, name, "encrypted")) return boolean(true);
         if (eq(u8, name, "authorized")) return boolean(sock.f.authorized);
-        if (eq(u8, name, "authorizationError")) return if (sock.auth_err.len > 0) NodeHttpClient.makeStr(sock.auth_err) else .nil;
+        if (eq(u8, name, "authorizationError")) return if (sock.auth_err.len > 0) RtHelpers.makeStr(sock.auth_err) else .nil;
         if (eq(u8, name, "readyState")) return str(sock.readyStateStr());
-        if (eq(u8, name, "remoteAddress")) return if (ok and sock.remote_addr != null) NodeHttpClient.makeStr(formatIp(sock.remote_addr.?, &buf)) else .undef;
+        if (eq(u8, name, "remoteAddress")) return if (ok and sock.remote_addr != null) RtHelpers.makeStr(formatIp(sock.remote_addr.?, &buf)) else .undef;
         if (eq(u8, name, "remotePort")) return if (ok and sock.remote_addr != null) num(@floatFromInt(addrPort(sock.remote_addr.?))) else .undef;
         if (eq(u8, name, "destroyed")) return boolean(sock.f.destroyed);
         if (eq(u8, name, "bytesRead")) return num(@floatFromInt(sock.bytes_read));
@@ -483,11 +483,11 @@ const NodeTls = struct {
     }
     fn socketWriteEnd(base: V, args: []const V, comptime is_end: bool) V {
         const sock = base.collection.tls_socket.?;
-        if (sock.f.write_ended or sock.f.destroyed) return if (is_end) base.read() else UrlParamsBuiltin.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
-        const w = NodeHttpClient.parseWriteArgs(args, is_end);
+        if (sock.f.write_ended or sock.f.destroyed) return if (is_end) base.read() else RtHelpers.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
+        const w = RtHelpers.parseWriteArgs(args, is_end);
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(allocator);
-        if (BinaryViews.extractBytes(w.chunk)) |raw| buf.appendSlice(allocator, raw) catch @panic("out of memory") else if (!NodeHttpClient.appendChunk(&buf, w.chunk, w.enc)) return .undef;
+        if (BinaryViews.extractBytes(w.chunk)) |raw| buf.appendSlice(allocator, raw) catch @panic("out of memory") else if (!RtHelpers.appendChunk(&buf, w.chunk, w.enc)) return .undef;
         sock.bytes_written += buf.items.len;
         if (is_end) {
             sock.f.write_ended = true;
@@ -506,7 +506,7 @@ const NodeTls = struct {
             if (is_end) ts.endWrite();
         };
         sock.io_mutex.unlock(global_io);
-        if (w.cb) |cb| HttpServerRuntime.scheduleCallback(cb, null);
+        if (w.cb) |cb| RtHelpers.scheduleCallback(cb, null);
         return if (is_end) base.read() else boolean(true);
     }
     fn socketMethod(comptime name: []const u8, base: V, args: []const V) V {

@@ -62,7 +62,7 @@ const NodeStreamObj = struct {
         self.pipe_dests = .empty;
         self.pipe_end_flags.deinit(allocator);
         self.pipe_end_flags = .empty;
-        NodeHttpClient.dropList(&saved_read);
+        RtHelpers.dropList(&saved_read);
         for (saved_write.items) |req| {
             req.chunk.drop();
             if (req.cb) |cb| cb.drop();
@@ -187,19 +187,19 @@ const NodeStream = struct {
     fn toBufferChunk(chunk: V, enc_arg: V) ?ChunkBuf {
         if (chunk == .str) {
             const enc = BufferBuiltin.parseEncoding(enc_arg) orelse {
-                _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
+                _ = RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
                 return null;
             };
             return .{ .val = BufferBuiltin.makeFromRaw(BufferBuiltin.encodeString(chunk.str.bytes, enc), true), .enc = enc };
         }
         if (BinaryViews.extractBytes(chunk)) |raw| {
             const enc: BufferEncoding = if (enc_arg == .undef or enc_arg == .nil) .utf8 else (BufferBuiltin.parseEncoding(enc_arg) orelse {
-                _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
+                _ = RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
                 return null;
             });
             return .{ .val = BufferBuiltin.makeFromRaw(allocator.dupe(u8, raw) catch @panic("out of memory"), true), .enc = enc };
         }
-        _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"chunk\" argument must be of type string or an instance of Buffer or Uint8Array");
+        _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"chunk\" argument must be of type string or an instance of Buffer or Uint8Array");
         return null;
     }
     fn applyOptions(s: *NodeStreamObj, opt: V, default_om: bool) bool {
@@ -214,7 +214,7 @@ const NodeStream = struct {
         const obj = opt.collection;
         if (obj.lookup("encoding")) |sl| if (sl.* != .undef and sl.* != .nil) {
             s.encoding = BufferBuiltin.parseEncoding(sl.*) orelse {
-                _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
+                _ = RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
                 return false;
             };
         };
@@ -242,7 +242,7 @@ const NodeStream = struct {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
         const src = Builtins.arg(args, 0);
-        if (!Iterator.canIterate(src)) return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"iterable\" argument must be an instance of Iterable");
+        if (!Iterator.canIterate(src)) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"iterable\" argument must be an instance of Iterable");
         const s = allocator.create(NodeStreamObj) catch @panic("out of memory");
         s.* = .{ .role = .readable };
         if (!applyOptions(s, Builtins.arg(args, 1), true)) {
@@ -306,7 +306,7 @@ const NodeStream = struct {
     }
     fn listenerOp(comptime name: []const u8, base: V, args: []const V) V {
         if (comptime eq(u8, name, "emit")) {
-            const ev_name = UrlParamsBuiltin.toWebString(Builtins.arg(args, 0));
+            const ev_name = RtHelpers.toWebString(Builtins.arg(args, 0));
             defer allocator.free(ev_name);
             return boolean(emitInternal(base.collection, ev_name, if (args.len > 1) args[1..] else &.{}));
         }
@@ -315,8 +315,8 @@ const NodeStream = struct {
         const is_rm = comptime eq(u8, name, "off") or eq(u8, name, "removeListener");
         if (comptime is_add or is_rm) {
             const cb = Builtins.arg(args, 1);
-            if (cb != .callable) return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
-            const ev_name = UrlParamsBuiltin.toWebString(Builtins.arg(args, 0));
+            if (cb != .callable) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
+            const ev_name = RtHelpers.toWebString(Builtins.arg(args, 0));
             defer allocator.free(ev_name);
             if (comptime is_add) {
                 s.addListener(ev_name, cb, comptime eq(u8, name, "once"));
@@ -330,13 +330,13 @@ const NodeStream = struct {
         }
         if (comptime eq(u8, name, "removeAllListeners")) {
             if (args.len == 0 or args[0] == .undef) s.removeAll(null) else {
-                const ev_name = UrlParamsBuiltin.toWebString(args[0]);
+                const ev_name = RtHelpers.toWebString(args[0]);
                 defer allocator.free(ev_name);
                 s.removeAll(ev_name);
             }
             return base.read();
         }
-        const ev_name = UrlParamsBuiltin.toWebString(Builtins.arg(args, 0));
+        const ev_name = RtHelpers.toWebString(Builtins.arg(args, 0));
         defer allocator.free(ev_name);
         const filter_cb = if (args.len > 1 and args[1] == .callable) args[1] else null;
         var count: usize = 0;
@@ -354,7 +354,7 @@ const NodeStream = struct {
             if (s.flowing and !s.paused and !s.end_emitted) scheduleDrain(col);
             return boolean(false);
         }
-        if (s.push_eof) return UrlParamsBuiltin.throwCodeError("Error", "ERR_STREAM_PUSH_AFTER_EOF", "stream.push() after EOF");
+        if (s.push_eof) return RtHelpers.throwCodeError("Error", "ERR_STREAM_PUSH_AFTER_EOF", "stream.push() after EOF");
         if (s.readable_object_mode) {
             s.read_queue.append(allocator, chunk.read()) catch @panic("out of memory");
         } else {
@@ -406,7 +406,7 @@ const NodeStream = struct {
         if (!s.readable_object_mode) {
             if (sz_arg != .undef and sz_arg != .nil) {
                 const raw = NumberBuiltin.toNumber(sz_arg);
-                if (!std.math.isFinite(raw) or raw < 0) return UrlParamsBuiltin.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "Invalid read size");
+                if (!std.math.isFinite(raw) or raw < 0) return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "Invalid read size");
                 const want: usize = @intFromFloat(@trunc(raw));
                 if (want == 0) return .nil;
                 if (readSizedBytes(s, want)) |res| return res;
@@ -426,7 +426,7 @@ const NodeStream = struct {
         if (!s.isReadable()) return Flow.throwError("TypeError", "Stream is not readable");
         const dest = Builtins.arg(args, 0);
         if (dest != .collection or dest.collection.kind != .node_stream or !dest.collection.node_stream.?.isWritable()) {
-            return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"dest\" argument must be a writable stream");
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"dest\" argument must be a writable stream");
         }
         NodeStreamOps.pipeInternal(base.collection, dest.collection, optBool(Builtins.arg(args, 1), "end", true));
         return if (pending != null) .undef else dest.read();

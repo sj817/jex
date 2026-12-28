@@ -157,9 +157,9 @@ const HeadersObject = struct {
         }
         defer for (vals[0..@min(count, 2)]) |v| v.drop();
         if (count != 2) return HttpBody.failType("Headers sequence entry must have length 2");
-        const k = UrlParamsBuiltin.toWebString(vals[0]);
+        const k = RtHelpers.toWebString(vals[0]);
         defer allocator.free(k);
-        const v = UrlParamsBuiltin.toWebString(vals[1]);
+        const v = RtHelpers.toWebString(vals[1]);
         defer allocator.free(v);
         return if (self.appendChecked(k, v)) true else HttpBody.failType("Invalid header name or value");
     }
@@ -176,7 +176,7 @@ const HeadersObject = struct {
             const order = Objects.ownIndices(c.items);
             defer allocator.free(order);
             for (order) |pos| {
-                const v = UrlParamsBuiltin.toWebString(c.items[pos + 1]);
+                const v = RtHelpers.toWebString(c.items[pos + 1]);
                 defer allocator.free(v);
                 if (!self.appendChecked(c.items[pos].str.bytes, v)) return HttpBody.failType("Invalid header name or value");
             }
@@ -220,7 +220,7 @@ const HeadersBuiltin = struct {
             _ = Flow.throwError("TypeError", "Headers method requires a name argument");
             return null;
         }
-        const k = UrlParamsBuiltin.toWebString(args[0]);
+        const k = RtHelpers.toWebString(args[0]);
         if (!HeadersObject.isValidName(k)) {
             allocator.free(k);
             _ = Flow.throwError("TypeError", "Invalid header name");
@@ -246,9 +246,9 @@ const HeadersBuiltin = struct {
         if (comptime eq(u8, name, "append") or eq(u8, name, "set")) {
             if (!use_arc) fail("Headers mutation requires ARC");
             if (args.len < 2) return Flow.throwError("TypeError", "Headers mutation requires 2 arguments");
-            const k = UrlParamsBuiltin.toWebString(args[0]);
+            const k = RtHelpers.toWebString(args[0]);
             defer allocator.free(k);
-            const v = UrlParamsBuiltin.toWebString(args[1]);
+            const v = RtHelpers.toWebString(args[1]);
             defer allocator.free(v);
             const ok = if (comptime eq(u8, name, "append")) h.appendChecked(k, v) else h.setChecked(k, v);
             return if (ok) .undef else Flow.throwError("TypeError", "Invalid header name or value");
@@ -307,7 +307,7 @@ const HttpBody = struct {
             _ = Flow.throwError("TypeError", "Invalid URL");
             return null;
         }
-        const raw = UrlParamsBuiltin.toWebString(v);
+        const raw = RtHelpers.toWebString(v);
         defer allocator.free(raw);
         const parsed = UrlBuiltin.parseUrl(raw, null) orelse {
             _ = Flow.throwError("TypeError", "Failed to parse URL");
@@ -353,7 +353,7 @@ const HttpBody = struct {
             _ = Flow.throwError("TypeError", "Unsupported body type");
             return null;
         }
-        return .{ .bytes = UrlParamsBuiltin.toWebString(v), .content_type = "text/plain;charset=UTF-8", .has_body = true };
+        return .{ .bytes = RtHelpers.toWebString(v), .content_type = "text/plain;charset=UTF-8", .has_body = true };
     }
     fn consume(comptime name: []const u8, body: []const u8, headers_col: *Collection, body_used: *bool) V {
         if (!use_arc) fail("Promise and async require ARC");
@@ -481,12 +481,12 @@ const RequestBuiltin = struct {
         if (init_v != .collection or init_v.collection.kind != .object) return HttpBody.failType("RequestInit must be an object");
         const obj = init_v.collection;
         if (obj.lookup("method")) |slot| if (slot.* != .undef) {
-            const raw = UrlParamsBuiltin.toWebString(slot.*);
+            const raw = RtHelpers.toWebString(slot.*);
             defer allocator.free(raw);
             UrlObject.replace(&r.method, normalizeMethod(raw) orelse return HttpBody.failType("Invalid HTTP method"));
         };
         if (obj.lookup("redirect")) |slot| if (slot.* != .undef) {
-            const raw = UrlParamsBuiltin.toWebString(slot.*);
+            const raw = RtHelpers.toWebString(slot.*);
             if (!eq(u8, raw, "follow") and !eq(u8, raw, "error") and !eq(u8, raw, "manual")) {
                 allocator.free(raw);
                 return HttpBody.failType("Invalid redirect mode");
@@ -533,7 +533,7 @@ const RequestBuiltin = struct {
         if (eq(u8, name, "method")) return HttpBody.dupStr(r.method);
         if (eq(u8, name, "headers")) return r.headers_col.read();
         if (eq(u8, name, "bodyUsed")) return boolean(r.body_used);
-        if (eq(u8, name, "body")) return if (r.has_body) WebStreams.fromBytes(r.body) else V.nil;
+        if (eq(u8, name, "body")) return if (r.has_body) (if (comptime feat.streams) WebStreams.fromBytes(r.body) else V.nil) else V.nil;
         if (eq(u8, name, "redirect")) return HttpBody.dupStr(r.redirect);
         if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "formData") or eq(u8, name, "clone")) {
             fail("Request methods require direct calls");

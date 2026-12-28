@@ -78,7 +78,7 @@ const NodeParseArgs = struct {
     };
 
     fn throwCode(code: []const u8, msg: []const u8) V {
-        return UrlParamsBuiltin.throwCodeError("TypeError", code, msg);
+        return RtHelpers.throwCodeError("TypeError", code, msg);
     }
     fn throwFmt(code: []const u8, comptime fmt_s: []const u8, vals: anytype) V {
         const msg = std.fmt.allocPrint(allocator, fmt_s, vals) catch @panic("out of memory");
@@ -273,12 +273,12 @@ const NodeParseArgs = struct {
     }
     fn pushOptToken(state: *ParseState, name: []const u8, raw_name: []const u8, idx: usize, val: ?[]const u8, inline_val: ?bool) void {
         if (!state.cfg.tokens) return;
-        const val_v: V = if (val) |s| NodeHttpClient.makeStr(s) else .undef;
+        const val_v: V = if (val) |s| RtHelpers.makeStr(s) else .undef;
         const inl_v: V = if (inline_val) |b| boolean(b) else .undef;
         const tok = Collection.make(false, &.{
             str("kind"),        str("option"),
-            str("name"),        NodeHttpClient.makeStr(name),
-            str("rawName"),     NodeHttpClient.makeStr(raw_name),
+            str("name"),        RtHelpers.makeStr(name),
+            str("rawName"),     RtHelpers.makeStr(raw_name),
             str("index"),       num(@floatFromInt(idx)),
             str("value"),       val_v,
             str("inlineValue"), inl_v,
@@ -290,12 +290,12 @@ const NodeParseArgs = struct {
             _ = throwFmt("ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL", "Unexpected argument '{s}'. This command does not take positional arguments", .{value});
             return false;
         }
-        state.positionals.append(allocator, NodeHttpClient.makeStr(value)) catch @panic("out of memory");
+        state.positionals.append(allocator, RtHelpers.makeStr(value)) catch @panic("out of memory");
         if (state.cfg.tokens) {
             const tok = Collection.make(false, &.{
                 str("kind"),  str("positional"),
                 str("index"), num(@floatFromInt(idx)),
-                str("value"), NodeHttpClient.makeStr(value),
+                str("value"), RtHelpers.makeStr(value),
             });
             state.tokens.append(allocator, tok) catch @panic("out of memory");
         }
@@ -317,7 +317,7 @@ const NodeParseArgs = struct {
             _ = throwFmt("ERR_PARSE_ARGS_INVALID_OPTION_VALUE", "Option '{s}' argument is ambiguous", .{raw_name});
             return false;
         }
-        setVal(state, spec.name, spec.multiple, NodeHttpClient.makeStr(next_arg));
+        setVal(state, spec.name, spec.multiple, RtHelpers.makeStr(next_arg));
         pushOptToken(state, spec.name, raw_name, idx, next_arg, false);
         consumed_next.* = true;
         return true;
@@ -363,7 +363,7 @@ const NodeParseArgs = struct {
                         _ = throwFmt("ERR_PARSE_ARGS_INVALID_OPTION_VALUE", "Option '{s}' does not take an argument", .{raw_name});
                         return false;
                     }
-                    setVal(state, spec.name, spec.multiple, NodeHttpClient.makeStr(iv));
+                    setVal(state, spec.name, spec.multiple, RtHelpers.makeStr(iv));
                     pushOptToken(state, spec.name, raw_name, idx, iv, true);
                     return true;
                 }
@@ -372,7 +372,7 @@ const NodeParseArgs = struct {
                 return true;
             }
             if (inline_str) |iv| {
-                setVal(state, spec.name, spec.multiple, NodeHttpClient.makeStr(iv));
+                setVal(state, spec.name, spec.multiple, RtHelpers.makeStr(iv));
                 pushOptToken(state, spec.name, raw_name, idx, iv, true);
                 return true;
             }
@@ -383,7 +383,7 @@ const NodeParseArgs = struct {
             return false;
         }
         if (inline_str) |iv| {
-            setVal(state, opt_name, false, NodeHttpClient.makeStr(iv));
+            setVal(state, opt_name, false, RtHelpers.makeStr(iv));
             pushOptToken(state, opt_name, raw_name, idx, iv, true);
         } else {
             setVal(state, opt_name, false, boolean(true));
@@ -422,7 +422,7 @@ const NodeParseArgs = struct {
                 continue;
             }
             if (rest.len > 0) {
-                setVal(state, spec.name, spec.multiple, NodeHttpClient.makeStr(rest));
+                setVal(state, spec.name, spec.multiple, RtHelpers.makeStr(rest));
                 pushOptToken(state, spec.name, raw_name, idx, rest, true);
                 return true;
             }
@@ -449,7 +449,7 @@ const NodeParseArgs = struct {
         var vpack: Pack = .{};
         defer vpack.free();
         for (state.vals.items) |*slot| {
-            vpack.add(NodeHttpClient.makeStr(slot.name));
+            vpack.add(RtHelpers.makeStr(slot.name));
             if (slot.is_array) {
                 vpack.add(Collection.make(true, slot.list.items));
                 slot.list.items.len = 0;

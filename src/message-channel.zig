@@ -227,7 +227,7 @@ const MessageChannelBuiltin = struct {
         if (args.len < 2) return Flow.throwError("TypeError", "MessagePort listener method requires at least 2 arguments");
         if (args[1] == .nil or args[1] == .undef) return .undef;
         if (args[1] != .callable) return Flow.throwError("TypeError", "MessagePort listener must be a function");
-        const ev_type = UrlParamsBuiltin.toWebString(args[0]);
+        const ev_type = RtHelpers.toWebString(args[0]);
         defer allocator.free(ev_type);
         const idx = evIndex(ev_type) orelse return .undef;
         if (comptime is_add) {
@@ -278,7 +278,7 @@ const MessageChannelBuiltin = struct {
             NetEventList.clearAll(&saved);
             return base.read();
         }
-        const ev_name = UrlParamsBuiltin.toWebString(args[0]);
+        const ev_name = RtHelpers.toWebString(args[0]);
         defer allocator.free(ev_name);
         if (evIndex(ev_name)) |idx| mp.ee_listeners[idx].clear();
         return base.read();

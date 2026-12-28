@@ -348,8 +348,8 @@ const DomExceptionBuiltin = struct {
         defer Builtins.release(args);
         const msg_arg = Builtins.arg(args, 0);
         const name_arg = Builtins.arg(args, 1);
-        const message = if (msg_arg == .undef) str("") else String.adopt(WebGlobals.toStringOwned(msg_arg));
-        const name = if (name_arg == .undef) str("Error") else String.adopt(WebGlobals.toStringOwned(name_arg));
+        const message = if (msg_arg == .undef) str("") else String.adopt(RtHelpers.toWebString(msg_arg));
+        const name = if (name_arg == .undef) str("Error") else String.adopt(RtHelpers.toWebString(name_arg));
         const code = codeForName(name.str.bytes);
         const val = Collection.make(false, &.{
             str("name"),    name,

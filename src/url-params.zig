@@ -134,27 +134,8 @@ const SearchParams = struct {
 
 const UrlParamsBuiltin = struct {
     const eq = std.mem.eql;
-
-    fn throwCodeError(name: []const u8, code: []const u8, msg: []const u8) V {
-        const value = Collection.make(false, &.{
-            str("name"),    str(name),
-            str("message"), str(msg),
-            str("code"),    str(code),
-        });
-        value.collection.is_error = true;
-        pending = value;
-        return .undef;
-    }
-    fn toWebString(v: V) []u8 {
-        if (v == .str) return allocator.dupe(u8, v.str.bytes) catch @panic("out of memory");
-        if (v == .collection) {
-            if (v.collection.kind == .url) return v.collection.url.?.formatHref();
-            if (v.collection.kind == .search_params) return v.collection.search_params.?.serialize();
-            fail("expected string-convertible value");
-        }
-        var buf: [64]u8 = undefined;
-        return allocator.dupe(u8, Builtins.asText(v, &buf)) catch @panic("out of memory");
-    }
+    const throwCodeError = RtHelpers.throwCodeError;
+    const toWebString = RtHelpers.toWebString;
 
     const Utf16Cursor = struct {
         bytes: []const u8,

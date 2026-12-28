@@ -167,7 +167,7 @@ export function lowerBuiltinMemberCall(
     ['Number', numberCalls, 'number_', false, false],
     ['Date', dateCalls, 'date_', false, false],
     ['Promise', promiseCalls, 'promise_', true, true],
-    ['performance', perfCalls, 'perf_', false, false],
+    ['performance', perfCalls, 'perf_', name !== 'now', false],
     ['Uint8Array', uint8Calls, 'uint8_', true, false],
     ['Buffer', bufferCalls, 'buffer_', true, false],
     ['ArrayBuffer', arrayBufferCalls, 'arraybuffer_', false, false],

@@ -72,7 +72,7 @@ const BlobBuiltin = struct {
             out.appendSlice(allocator, part.collection.blob.?.data) catch @panic("out of memory");
             return;
         }
-        const text = UrlParamsBuiltin.toWebString(part);
+        const text = RtHelpers.toWebString(part);
         defer allocator.free(text);
         if (native_endings) {
             appendNativeLineEndings(out, text);
@@ -97,14 +97,14 @@ const BlobBuiltin = struct {
         const obj = opts_arg.collection;
         if (obj.lookup("type")) |slot| {
             if (slot.* != .undef) {
-                const raw = UrlParamsBuiltin.toWebString(slot.*);
+                const raw = RtHelpers.toWebString(slot.*);
                 defer allocator.free(raw);
                 res.mime = normalizeType(raw);
             }
         }
         if (obj.lookup("endings")) |slot| {
             if (slot.* != .undef) {
-                const raw = UrlParamsBuiltin.toWebString(slot.*);
+                const raw = RtHelpers.toWebString(slot.*);
                 defer allocator.free(raw);
                 if (eq(u8, raw, "native")) {
                     res.native_endings = true;
@@ -137,7 +137,7 @@ const BlobBuiltin = struct {
         const opts = parseOptions(opts_arg, is_file) orelse return .undef;
         var ok = false;
         defer if (!ok and opts.mime.len > 0) allocator.free(opts.mime);
-        const file_name: []u8 = if (is_file) UrlParamsBuiltin.toWebString(args[1]) else &.{};
+        const file_name: []u8 = if (is_file) RtHelpers.toWebString(args[1]) else &.{};
         defer if (!ok and file_name.len > 0) allocator.free(file_name);
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(allocator);
@@ -149,7 +149,7 @@ const BlobBuiltin = struct {
                 appendPart(&buf, item, opts.native_endings);
             }
         }
-        const lm: f64 = if (!is_file) 0.0 else opts.last_modified orelse DateBuiltin.dateNow(&.{}).num;
+        const lm: f64 = if (!is_file) 0.0 else opts.last_modified orelse if (comptime feat.date) DateBuiltin.dateNow(&.{}).num else 0.0;
         const data: []u8 = if (buf.items.len == 0) &.{} else buf.toOwnedSlice(allocator) catch @panic("out of memory");
         const b = allocator.create(BlobObj) catch @panic("out of memory");
         b.* = .{
@@ -188,7 +188,7 @@ const BlobBuiltin = struct {
             const ct_arg = Builtins.arg(args, 2);
             var mime: []u8 = &.{};
             if (ct_arg != .undef) {
-                const raw = UrlParamsBuiltin.toWebString(ct_arg);
+                const raw = RtHelpers.toWebString(ct_arg);
                 defer allocator.free(raw);
                 mime = normalizeType(raw);
             }
@@ -202,37 +202,39 @@ const BlobBuiltin = struct {
             };
             return Collection.makeBlob(out);
         }
-        if (comptime eq(u8, name, "text")) {
-            if (!use_arc) fail("Promise and async require ARC");
-            const p = Collection.makePromise();
-            const body = if (b.data.len >= 3 and b.data[0] == 0xEF and b.data[1] == 0xBB and b.data[2] == 0xBF)
-                b.data[3..]
-            else
-                b.data;
-            const decoded = TextCodecBuiltin.decodeUtf8(body, false).?;
-            PromiseBuiltin.resolvePromise(p.collection, if (decoded.len == 0) str("") else String.adopt(decoded));
-            return p;
+        if (comptime feat.async_rt) {
+            if (comptime eq(u8, name, "text")) {
+                if (!use_arc) fail("Promise and async require ARC");
+                const p = Collection.makePromise();
+                const body = if (b.data.len >= 3 and b.data[0] == 0xEF and b.data[1] == 0xBB and b.data[2] == 0xBF)
+                    b.data[3..]
+                else
+                    b.data;
+                const decoded = TextCodecBuiltin.decodeUtf8(body, false).?;
+                PromiseBuiltin.resolvePromise(p.collection, if (decoded.len == 0) str("") else String.adopt(decoded));
+                return p;
+            }
+            if (comptime eq(u8, name, "bytes")) {
+                if (!use_arc) fail("Promise and async require ARC");
+                const p = Collection.makePromise();
+                const copy = allocator.dupe(u8, b.data) catch @panic("out of memory");
+                PromiseBuiltin.resolvePromise(p.collection, BufferBuiltin.makeFromRaw(copy, false));
+                return p;
+            }
+            if (comptime eq(u8, name, "arrayBuffer")) {
+                if (!use_arc) fail("Promise and async require ARC");
+                const p = Collection.makePromise();
+                const copy = allocator.dupe(u8, b.data) catch @panic("out of memory");
+                const ab = allocator.create(ArrayBufferObj) catch @panic("out of memory");
+                ab.* = .{ .storage = ByteStorage.adopt(copy) };
+                PromiseBuiltin.resolvePromise(p.collection, Collection.makeArrayBuffer(ab));
+                return p;
+            }
         }
-        if (comptime eq(u8, name, "bytes")) {
-            if (!use_arc) fail("Promise and async require ARC");
-            const p = Collection.makePromise();
-            const copy = allocator.dupe(u8, b.data) catch @panic("out of memory");
-            PromiseBuiltin.resolvePromise(p.collection, BufferBuiltin.makeFromRaw(copy, false));
-            return p;
-        }
-        if (comptime eq(u8, name, "arrayBuffer")) {
-            if (!use_arc) fail("Promise and async require ARC");
-            const p = Collection.makePromise();
-            const copy = allocator.dupe(u8, b.data) catch @panic("out of memory");
-            const ab = allocator.create(ArrayBufferObj) catch @panic("out of memory");
-            ab.* = .{ .storage = ByteStorage.adopt(copy) };
-            PromiseBuiltin.resolvePromise(p.collection, Collection.makeArrayBuffer(ab));
-            return p;
-        }
-        if (comptime eq(u8, name, "stream")) {
+        if (comptime feat.streams) if (comptime eq(u8, name, "stream")) {
             if (!use_arc) fail("Web Streams require ARC");
             return WebStreams.fromBytes(b.data);
-        }
+        };
         fail("unsupported Blob method");
     }
 };
@@ -269,7 +271,7 @@ const StringDecoderBuiltin = struct {
     fn create(args: []const V) V {
         defer Builtins.release(args);
         const enc = BufferBuiltin.parseEncoding(Builtins.arg(args, 0)) orelse
-            return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
+            return RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
         const sd = allocator.create(StringDecoderObj) catch @panic("out of memory");
         sd.* = .{ .enc = enc };
         return Collection.makeStringDecoder(sd);
@@ -360,7 +362,7 @@ const StringDecoderBuiltin = struct {
             if (!use_arc) fail("StringDecoder mutation requires ARC");
             const first = Builtins.arg(args, 0);
             if (first == .str) return first.read();
-            const bytes = extractView(first) orelse return UrlParamsBuiltin.throwCodeError(
+            const bytes = extractView(first) orelse return RtHelpers.throwCodeError(
                 "TypeError",
                 "ERR_INVALID_ARG_TYPE",
                 "The \"buf\" argument must be an instance of Buffer, TypedArray, DataView, or string",
@@ -377,7 +379,7 @@ const StringDecoderBuiltin = struct {
                 defer tail.drop();
                 return String.concat(tail.str.bytes, first.str.bytes);
             }
-            const bytes = extractView(first) orelse return UrlParamsBuiltin.throwCodeError(
+            const bytes = extractView(first) orelse return RtHelpers.throwCodeError(
                 "TypeError",
                 "ERR_INVALID_ARG_TYPE",
                 "The \"buf\" argument must be an instance of Buffer, TypedArray, DataView, or string",

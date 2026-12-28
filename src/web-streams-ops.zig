@@ -54,7 +54,7 @@ const WebStreamOps = struct {
         if (rs.r_state == .errored) return WebStreams.rejectedPromise(rs.r_error.read());
         var saved_q = rs.r_queue;
         rs.r_queue = .empty;
-        NodeHttpClient.dropList(&saved_q);
+        RtHelpers.dropList(&saved_q);
         const cancel_fn = rs.r_cancel_fn;
         rs.r_cancel_fn = .undef;
         defer cancel_fn.drop();

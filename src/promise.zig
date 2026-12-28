@@ -13,7 +13,7 @@ const Reaction = struct {
         if (self.on_rejected) |f| f.drop();
         if (self.child) |c| c.drop();
         if (self.async_frame) |af| af.drop();
-        AsyncLocalRuntime.dropSnap(self.als_ctx);
+        if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(self.als_ctx);
     }
 };
 
@@ -138,7 +138,7 @@ const Microtasks = struct {
         als_ctx: ?*AsyncCtxSnapshot = null,
         fn drop(self: QueuedJob) void {
             self.job.drop();
-            AsyncLocalRuntime.dropSnap(self.als_ctx);
+            if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(self.als_ctx);
         }
     };
     const NextTickEntry = struct {
@@ -146,7 +146,7 @@ const Microtasks = struct {
         als_ctx: ?*AsyncCtxSnapshot = null,
         fn drop(self: NextTickEntry) void {
             self.cb.drop();
-            AsyncLocalRuntime.dropSnap(self.als_ctx);
+            if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(self.als_ctx);
         }
     };
 
@@ -174,11 +174,11 @@ const Microtasks = struct {
     }
 
     fn enqueue(job: Job) void {
-        const snap = if (job == .callback) AsyncLocalRuntime.capture() else null;
+        const snap = if (comptime feat.als_diag) if (job == .callback) AsyncLocalRuntime.capture() else null else null;
         queue.append(allocator, .{ .job = job, .als_ctx = snap }) catch @panic("out of memory");
     }
     fn enqueueNextTick(cb: V) void {
-        next_ticks.append(allocator, .{ .cb = cb, .als_ctx = AsyncLocalRuntime.capture() }) catch @panic("out of memory");
+        next_ticks.append(allocator, .{ .cb = cb, .als_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.capture() else null }) catch @panic("out of memory");
     }
     fn trackUnhandled(p: *Collection) void {
         if (p.promise.?.handled) return;
@@ -198,11 +198,11 @@ const Microtasks = struct {
         }
     }
     fn runReaction(r: Reaction, value: V, is_reject: bool) void {
-        const prev_ctx = AsyncLocalRuntime.enter(r.als_ctx);
-        defer {
+        const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(r.als_ctx) else null;
+        defer if (comptime feat.als_diag) {
             AsyncLocalRuntime.restore(prev_ctx);
             AsyncLocalRuntime.dropSnap(r.als_ctx);
-        }
+        };
         if (r.async_frame) |af_col| {
             defer af_col.drop();
             const af = af_col.async_frame.?;
@@ -256,8 +256,8 @@ const Microtasks = struct {
                 next_ticks.clearRetainingCapacity();
             }
             defer item.drop();
-            const prev_ctx = AsyncLocalRuntime.enter(item.als_ctx);
-            defer AsyncLocalRuntime.restore(prev_ctx);
+            const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(item.als_ctx) else null;
+            defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
             item.cb.callable.call(&.{}).drop();
             if (pending != null) break;
         }
@@ -275,9 +275,9 @@ const Microtasks = struct {
             switch (entry_q.job) {
                 .callback => |cb| {
                     defer cb.drop();
-                    defer AsyncLocalRuntime.dropSnap(entry_q.als_ctx);
-                    const prev_ctx = AsyncLocalRuntime.enter(entry_q.als_ctx);
-                    defer AsyncLocalRuntime.restore(prev_ctx);
+                    defer if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(entry_q.als_ctx);
+                    const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(entry_q.als_ctx) else null;
+                    defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
                     cb.callable.call(&.{}).drop();
                     if (pending != null) break;
                 },
@@ -417,7 +417,7 @@ const PromiseBuiltin = struct {
     }
     fn attachReaction(p: *Collection, r_in: Reaction) void {
         var r = r_in;
-        r.als_ctx = AsyncLocalRuntime.capture();
+        if (comptime feat.als_diag) r.als_ctx = AsyncLocalRuntime.capture();
         const ps = p.promise.?;
         if (ps.status == .pending) {
             if (r.async_frame) |af_col| {

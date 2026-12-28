@@ -1,0 +1,208 @@
+const std = @import("std");
+const Json = std.json.Value;
+const WriteError = std.Io.Writer.Error;
+
+pub const Features = struct {
+    json: bool = false,
+    date: bool = false,
+    regex: bool = false,
+    async_rt: bool = false,
+    binary: bool = false,
+    fs_os: bool = false,
+    url: bool = false,
+    events: bool = false,
+    crypto: bool = false,
+    crypto_asym: bool = false,
+    zlib: bool = false,
+    child_proc: bool = false,
+    http_web: bool = false,
+    fetch: bool = false,
+    http_node: bool = false,
+    net: bool = false,
+    streams: bool = false,
+    tls: bool = false,
+    ws: bool = false,
+    mc: bool = false,
+    test_rt: bool = false,
+    als_diag: bool = false,
+    util_web: bool = false,
+    constants: bool = false,
+    mod_builtin: bool = false,
+
+    pub fn fromJson(ir: Json) Features {
+        var f = Features{};
+        const obj = if (ir.object.get("features")) |fv| fv.object else return f;
+        inline for (@typeInfo(Features).@"struct".fields) |field| {
+            if (obj.get(field.name)) |val| @field(f, field.name) = val.bool;
+        }
+        return f;
+    }
+};
+
+fn emitBool(out: *std.Io.Writer, name: []const u8, val: bool) WriteError!void {
+    try out.print("    const {s} = {};\n", .{ name, val });
+}
+
+pub fn emitRuntime(out: *std.Io.Writer, f: Features) WriteError!void {
+    try out.writeAll(@embedFile("runtime.zig"));
+    try out.writeAll("\nconst feat = struct {\n");
+    inline for (@typeInfo(Features).@"struct".fields) |field| {
+        try emitBool(out, field.name, @field(f, field.name));
+    }
+    try out.writeAll("};\n");
+    try out.writeAll(@embedFile("rt-helpers.zig"));
+    try out.writeAll(@embedFile("container.zig"));
+    try out.writeAll(@embedFile("container-ops.zig"));
+    try out.writeAll(@embedFile("iter-pack.zig"));
+    try out.writeAll(@embedFile("class.zig"));
+    try out.writeAll(@embedFile("builtins.zig"));
+    try out.writeAll(@embedFile("number.zig"));
+    try out.writeAll(@embedFile("string-extra.zig"));
+    try out.writeAll(@embedFile("array-extra.zig"));
+    try out.writeAll(@embedFile("collections.zig"));
+    try out.writeAll(@embedFile("objects.zig"));
+    try out.writeAll(@embedFile("process.zig"));
+    try emitOptionalModules(out, f);
+    try out.writeAll(@embedFile("node-dispatch-extra.zig"));
+    try out.writeAll(@embedFile("node-dispatch.zig"));
+}
+
+fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
+    if (f.json) try out.writeAll(@embedFile("json.zig")) else try out.writeAll("const JsonBuiltin = struct {};\n");
+    if (f.date) {
+        try out.writeAll(@embedFile("date-parse.zig"));
+        try out.writeAll(@embedFile("date.zig"));
+    } else try out.writeAll("const DateBuiltin = struct {};\n");
+    if (f.regex) {
+        try out.writeAll(@embedFile("regex-parse.zig"));
+        try out.writeAll(@embedFile("regex-vm.zig"));
+        try out.writeAll(@embedFile("regex.zig"));
+    } else try out.writeAll("const RegexObject = opaque {};\nconst RegexBuiltin = struct {};\nconst RegexVm = struct {};\n");
+    if (f.async_rt) {
+        try out.writeAll(@embedFile("promise.zig"));
+        try out.writeAll(@embedFile("promise-comb.zig"));
+        try out.writeAll(@embedFile("timers.zig"));
+        try out.writeAll(@embedFile("node-timers-perf.zig"));
+        try out.writeAll(@embedFile("perf-entries.zig"));
+    } else try out.writeAll(
+        "const PromiseState = opaque {};\nconst AsyncFrame = opaque {};\nconst PromiseBuiltin = struct {};\nconst PromiseComb = struct {};\n" ++
+            "const Microtasks = struct {};\nconst EventLoop = struct {};\nconst PerfHooks = struct {};\nconst PerfEntries = struct {};\nconst TimersPromises = struct {};\n",
+    );
+    if (f.binary) {
+        try out.writeAll(@embedFile("buffer.zig"));
+        try out.writeAll(@embedFile("buffer-ops.zig"));
+        try out.writeAll(@embedFile("typed-arrays.zig"));
+        try out.writeAll(@embedFile("text-codec.zig"));
+        try out.writeAll(@embedFile("blob-decoder.zig"));
+    } else try out.writeAll(
+        "const ByteView = opaque {};\nconst TextCodec = opaque {};\nconst ArrayBufferObj = opaque {};\n" ++
+            "const TypedArrayObj = struct { const ElemKind = enum { int8, uint8_clamped, int16, uint16, int32, uint32, float32, float64 }; };\n" ++
+            "const DataViewObj = opaque {};\nconst BlobObj = opaque {};\nconst StringDecoderObj = opaque {};\n" ++
+            "const BufferBuiltin = struct {};\nconst BufferOps = struct {};\nconst BinaryViews = struct {};\n" ++
+            "const TextCodecBuiltin = struct {};\nconst BlobBuiltin = struct {};\nconst StringDecoderBuiltin = struct {};\n",
+    );
+    if (f.fs_os) {
+        try out.writeAll(@embedFile("node-os.zig"));
+        try out.writeAll(@embedFile("node-path.zig"));
+        try out.writeAll(@embedFile("node-fs.zig"));
+        try out.writeAll(@embedFile("node-fs-extra.zig"));
+    } else try out.writeAll("const NodeOs = struct {};\nconst NodePath = struct {};\nconst NodeFs = struct {};\nconst NodeFsExtra = struct {};\n");
+    if (f.url) {
+        try out.writeAll(@embedFile("url-params.zig"));
+        try out.writeAll(@embedFile("url.zig"));
+        try out.writeAll(@embedFile("url-extra.zig"));
+    } else try out.writeAll("const UrlObject = opaque {};\nconst SearchParams = opaque {};\nconst UrlBuiltin = struct {};\nconst UrlParamsBuiltin = struct {};\nconst UrlExtra = struct {};\n");
+    if (f.crypto) {
+        try out.writeAll(@embedFile("node-crypto.zig"));
+        try out.writeAll(@embedFile("node-crypto-cipher.zig"));
+    } else try out.writeAll("const CryptoHasher = opaque {};\nconst CryptoCipherObj = opaque {};\nconst NodeCrypto = struct {};\nconst NodeCryptoCipher = struct {};\n");
+    if (f.crypto_asym) {
+        try out.writeAll(@embedFile("node-crypto-key.zig"));
+        try out.writeAll(@embedFile("node-crypto-ec.zig"));
+        try out.writeAll(@embedFile("web-crypto-subtle.zig"));
+        try out.writeAll(@embedFile("node-crypto-sign.zig"));
+    } else try out.writeAll("const CryptoKeyObj = opaque {};\nconst CryptoSignObj = opaque {};\nconst NodeCryptoAsym = struct {};\nconst NodeCryptoEc = struct {};\nconst WebCryptoSubtle = struct {};\nconst NodeCryptoSign = struct {};\n");
+    try emitNetStreamModules(out, f);
+}
+
+fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
+    if (f.events) {
+        try out.writeAll(@embedFile("node-events.zig"));
+        try out.writeAll(@embedFile("abort-signal.zig"));
+        try out.writeAll(@embedFile("node-events-extra.zig"));
+    } else try out.writeAll(
+        "const EventEmitterObj = opaque {};\nconst EventObj = opaque {};\nconst EventTargetObj = opaque {};\n" ++
+            "const AbortSignalObj = opaque {};\nconst AbortControllerObj = opaque {};\n" ++
+            "const NodeEvents = struct {};\nconst NodeEventsExtra = struct {};\nconst WebEventsBuiltin = struct {};\nconst AbortBuiltin = struct {};\n",
+    );
+    if (f.http_web) {
+        try out.writeAll(@embedFile("http-headers.zig"));
+        try out.writeAll(@embedFile("form-data.zig"));
+        try out.writeAll(@embedFile("http-fetch.zig"));
+    } else try out.writeAll(
+        "const HeadersObject = opaque {};\nconst RequestObject = opaque {};\nconst ResponseObject = opaque {};\nconst FormDataObj = opaque {};\n" ++
+            "const HeadersBuiltin = struct {};\nconst RequestBuiltin = struct {};\nconst ResponseBuiltin = struct {};\n" ++
+            "const FormDataBuiltin = struct {};\nconst FetchBuiltin = struct {};\nconst FetchRuntime = struct {};\n",
+    );
+    if (f.http_node) {
+        try out.writeAll(@embedFile("node-http-server.zig"));
+        try out.writeAll(@embedFile("node-http-client.zig"));
+    } else try out.writeAll(
+        "const HttpServer = opaque {};\nconst HttpIncoming = opaque {};\nconst HttpServerRes = opaque {};\nconst HttpClientReq = opaque {};\n" ++
+            "const NodeHttpServer = struct {};\nconst HttpServerRuntime = struct {};\nconst NodeHttpClient = struct {};\nconst HttpClientRuntime = struct {};\n",
+    );
+    if (f.http_node or f.mod_builtin) try out.writeAll(@embedFile("node-https-mod.zig")) else try out.writeAll("const NodeHttpsMod = struct {};\n");
+    if (f.zlib) try out.writeAll(@embedFile("node-zlib.zig")) else try out.writeAll("const NodeZlib = struct {};\n");
+    if (f.zlib and f.streams) try out.writeAll(@embedFile("web-compression.zig")) else try out.writeAll("const WebCompression = struct {};\n");
+    if (f.child_proc) {
+        try out.writeAll(@embedFile("node-child-process.zig"));
+    } else try out.writeAll("const ChildProcessObj = opaque {};\nconst ChildStreamObj = opaque {};\nconst NodeChildProcess = struct {};\nconst ChildProcessRuntime = struct {};\n");
+    if (f.net) {
+        try out.writeAll(@embedFile("node-net.zig"));
+        try out.writeAll(@embedFile("node-dgram.zig"));
+        try out.writeAll(@embedFile("node-dns.zig"));
+    } else try out.writeAll(
+        "const NetServerObj = opaque {};\nconst NetSocketObj = opaque {};\nconst DgramSocketObj = opaque {};\n" ++
+            "const NodeNet = struct {};\nconst NetRuntime = struct {};\nconst NodeDgram = struct {};\n" ++
+            "const DgramRuntime = struct {};\nconst NodeDns = struct {};\nconst DnsRuntime = struct {};\n",
+    );
+    if (f.streams) {
+        try out.writeAll(@embedFile("node-stream.zig"));
+        try out.writeAll(@embedFile("node-stream-ops.zig"));
+        try out.writeAll(@embedFile("node-stream-io.zig"));
+        try out.writeAll(@embedFile("node-readline.zig"));
+        try out.writeAll(@embedFile("web-streams.zig"));
+        try out.writeAll(@embedFile("web-streams-ops.zig"));
+    } else try out.writeAll(
+        "const NodeStreamObj = struct { const Role = enum { readable, writable, duplex, transform, passthrough }; };\n" ++
+            "const ReadlineObj = opaque {};\n" ++
+            "const WebStreamObj = struct { const Kind = enum { readable, writable, transform, compression, decompression }; };\n" ++
+            "const NodeStream = struct {};\nconst NodeStreamOps = struct {};\nconst StreamPipeline = struct {};\nconst StreamRuntime = struct {};\n" ++
+            "const NodeStreamIo = struct {};\nconst NodeReadline = struct {};\nconst ReadlineRuntime = struct {};\n" ++
+            "const WebStreams = struct {};\nconst WebStreamOps = struct {};\nconst WebStreamRuntime = struct {};\n",
+    );
+    if (f.als_diag) {
+        try out.writeAll(@embedFile("node-consumers-diag-als.zig"));
+    } else try out.writeAll(
+        "const DiagChannelObj = opaque {};\nconst AsyncLocalObj = opaque {};\nconst AsyncCtxSnapshot = opaque {};\n" ++
+            "const NodeStreamConsumers = struct {};\nconst NodeDiagChannel = struct {};\nconst DiagChannelRuntime = struct {};\n" ++
+            "const NodeAsyncHooks = struct {};\nconst AsyncLocalRuntime = struct {};\n",
+    );
+    if (f.util_web) {
+        try out.writeAll(@embedFile("node-util-assert.zig"));
+        try out.writeAll(@embedFile("node-util-parseargs.zig"));
+        try out.writeAll(@embedFile("web-globals.zig"));
+        try out.writeAll(@embedFile("node-tty-console-puny.zig"));
+        try out.writeAll(@embedFile("node-util-extra.zig"));
+    } else try out.writeAll(
+        "const ConsoleObj = opaque {};\nconst NodeUtil = struct {};\nconst NodeUtilExtra = struct {};\nconst NodeAssert = struct {};\nconst NodeParseArgs = struct {};\n" ++
+            "const NodeQuerystring = struct {};\nconst WebGlobals = struct {};\nconst NodeTty = struct {};\nconst NodeConsole = struct {};\nconst NodePunycode = struct {};\n",
+    );
+    if (f.constants) try out.writeAll(@embedFile("node-constants.zig")) else try out.writeAll("const NodeConstants = struct {};\nconst DomExceptionBuiltin = struct {};\n");
+    if (f.mc) {
+        try out.writeAll(@embedFile("message-channel.zig"));
+    } else try out.writeAll("const MessageChannelObj = opaque {};\nconst MessagePortObj = opaque {};\nconst MessageChannelBuiltin = struct {};\nconst MessageChannelRuntime = struct {};\n");
+    if (f.tls) try out.writeAll(@embedFile("node-tls.zig")) else try out.writeAll("const TlsSocketObj = opaque {};\nconst NodeTls = struct {};\nconst TlsRuntime = struct {};\n");
+    if (f.ws) try out.writeAll(@embedFile("web-socket.zig")) else try out.writeAll("const WebSocketObj = opaque {};\nconst WebSocketBuiltin = struct {};\nconst WebSocketRuntime = struct {};\n");
+    if (f.test_rt) try out.writeAll(@embedFile("node-test.zig")) else try out.writeAll("const TestCtxObj = opaque {};\nconst NodeTest = struct {};\nconst TestRuntime = struct {};\n");
+}

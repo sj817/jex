@@ -74,14 +74,14 @@ const NodeConsole = struct {
             err_v = Builtins.arg(args, 1);
         }
         if (!NodeReadline.isWritableOutput(out_v)) {
-            return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_CONSOLE_WRITABLE_STREAM", "Console expects a writable stream instance");
+            return RtHelpers.throwCodeError("TypeError", "ERR_CONSOLE_WRITABLE_STREAM", "Console expects a writable stream instance");
         }
         const err_col: *Collection = if (err_v == .undef)
             out_v.collection
         else if (NodeReadline.isWritableOutput(err_v))
             err_v.collection
         else
-            return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_CONSOLE_WRITABLE_STREAM", "Console expects a writable stream instance");
+            return RtHelpers.throwCodeError("TypeError", "ERR_CONSOLE_WRITABLE_STREAM", "Console expects a writable stream instance");
         const c = allocator.create(ConsoleObj) catch @panic("out of memory");
         c.* = .{
             .stdout_col = out_v.collection.read().collection,
@@ -290,7 +290,7 @@ const NodePunycode = struct {
         defer Builtins.release(args);
         const arr = Builtins.arg(args, 0);
         if (arr != .collection or arr.collection.kind != .array) {
-            return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"array\" argument must be an instance of Array");
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"array\" argument must be an instance of Array");
         }
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);

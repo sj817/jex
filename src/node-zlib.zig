@@ -3,13 +3,13 @@ const NodeZlib = struct {
     const flate = std.compress.flate;
 
     fn throwZlibError(code: []const u8, msg: []const u8) V {
-        return UrlParamsBuiltin.throwCodeError("Error", code, msg);
+        return RtHelpers.throwCodeError("Error", code, msg);
     }
 
     fn extractInput(v: V) ?[]const u8 {
         if (v == .str) return v.str.bytes;
         if (BinaryViews.extractBytes(v)) |bytes| return bytes;
-        _ = UrlParamsBuiltin.throwCodeError(
+        _ = RtHelpers.throwCodeError(
             "TypeError",
             "ERR_INVALID_ARG_TYPE",
             "The \"buffer\" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer",
@@ -20,18 +20,18 @@ const NodeZlib = struct {
     fn parseCompressOptions(opts_arg: V) ?flate.Compress.Options {
         if (opts_arg == .undef or opts_arg == .nil) return .default;
         if (opts_arg != .collection or opts_arg.collection.kind != .object) {
-            _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
             return null;
         }
         const slot = opts_arg.collection.lookup("level") orelse return .default;
         if (slot.* == .undef) return .default;
         if (slot.* != .num) {
-            _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.level\" property must be of type number");
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.level\" property must be of type number");
             return null;
         }
         const lv = slot.num;
         if (!std.math.isFinite(lv) or @trunc(lv) != lv or lv < -1.0 or lv > 9.0) {
-            _ = UrlParamsBuiltin.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "Invalid compression level");
+            _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "Invalid compression level");
             return null;
         }
         const idx: i32 = @intFromFloat(lv);
@@ -146,10 +146,10 @@ const NodeZlib = struct {
         const val_arg = Builtins.arg(args, 1);
         if (val_arg != .undef) {
             if (val_arg != .num)
-                return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"value\" argument must be of type number");
+                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"value\" argument must be of type number");
             const n = val_arg.num;
             if (!std.math.isFinite(n) or @trunc(n) != n or n < 0.0 or n > 4294967295.0)
-                return UrlParamsBuiltin.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"value\" is out of range");
+                return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"value\" is out of range");
             init_val = @intFromFloat(n);
         }
         var hasher = std.hash.Crc32{ .crc = init_val ^ 0xFFFFFFFF };

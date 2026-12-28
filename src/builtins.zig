@@ -84,8 +84,10 @@ const Builtins = struct {
     fn call(comptime name: []const u8, args: []const V) V {
         if (comptime eq(u8, name, "mapNew")) return Collections.mapNew(args);
         if (comptime eq(u8, name, "setNew")) return Collections.setNew(args);
-        if (comptime eq(u8, name, "json_parse")) return JsonBuiltin.parse(args);
-        if (comptime eq(u8, name, "json_stringify")) return JsonBuiltin.stringify(args);
+        if (comptime feat.json) {
+            if (comptime eq(u8, name, "json_parse")) return JsonBuiltin.parse(args);
+            if (comptime eq(u8, name, "json_stringify")) return JsonBuiltin.stringify(args);
+        }
         if (comptime eq(u8, name, "object_keys")) return Objects.objectEnum(.keys, args);
         if (comptime eq(u8, name, "object_values")) return Objects.objectEnum(.values, args);
         if (comptime eq(u8, name, "object_entries")) return Objects.objectEnum(.entries, args);
@@ -108,38 +110,46 @@ const Builtins = struct {
         if (comptime eq(u8, name, "number_isFinite")) return NumberBuiltin.numberIsFinite(args);
         if (comptime eq(u8, name, "number_isInteger")) return NumberBuiltin.numberIsInteger(args);
         if (comptime eq(u8, name, "number_isSafeInteger")) return NumberBuiltin.numberIsSafeInteger(args);
-        if (comptime eq(u8, name, "date_new")) return DateBuiltin.dateNew(args);
-        if (comptime eq(u8, name, "date_now")) return DateBuiltin.dateNow(args);
-        if (comptime eq(u8, name, "date_UTC")) return DateBuiltin.dateUtc(args);
-        if (comptime eq(u8, name, "date_parse")) return DateBuiltin.dateParse(args);
-        if (comptime eq(u8, name, "regex_new")) return RegexBuiltin.create(args, true);
-        if (comptime eq(u8, name, "regex_call")) return RegexBuiltin.create(args, false);
-        if (comptime eq(u8, name, "promise_new")) return PromiseBuiltin.newPromise(args);
-        if (comptime eq(u8, name, "promise_resolve")) return PromiseComb.resolve(args);
-        if (comptime eq(u8, name, "promise_reject")) return PromiseComb.reject(args);
-        if (comptime eq(u8, name, "promise_withResolvers")) return PromiseComb.withResolvers(args);
-        if (comptime eq(u8, name, "promise_all")) return PromiseComb.all(args);
-        if (comptime eq(u8, name, "promise_allSettled")) return PromiseComb.allSettled(args);
-        if (comptime eq(u8, name, "promise_race")) return PromiseComb.race(args);
-        if (comptime eq(u8, name, "promise_any")) return PromiseComb.any(args);
-        if (comptime eq(u8, name, "global_queueMicrotask")) return PromiseBuiltin.queueMicrotask(args);
-        if (comptime eq(u8, name, "global_setTimeout")) return EventLoop.scheduleTimer(args, false);
-        if (comptime eq(u8, name, "global_clearTimeout")) return EventLoop.clearTimer(args);
-        if (comptime eq(u8, name, "global_setInterval")) return EventLoop.scheduleTimer(args, true);
-        if (comptime eq(u8, name, "global_clearInterval")) return EventLoop.clearTimer(args);
-        if (comptime eq(u8, name, "global_setImmediate")) return EventLoop.scheduleImmediate(args);
-        if (comptime eq(u8, name, "global_clearImmediate")) return EventLoop.clearImmediate(args);
-        if (comptime eq(u8, name, "perf_now")) return EventLoop.performanceNow(args);
-        if (comptime eq(u8, name, "uint8_new")) return BufferBuiltin.uint8New(args);
-        if (comptime eq(u8, name, "uint8_from")) return BufferOps.uint8From(args);
-        if (comptime eq(u8, name, "uint8_of")) return BufferOps.uint8Of(args);
-        if (comptime eq(u8, name, "buffer_alloc")) return BufferBuiltin.bufferAlloc(args, true);
-        if (comptime eq(u8, name, "buffer_allocUnsafe")) return BufferBuiltin.bufferAlloc(args, false);
-        if (comptime eq(u8, name, "buffer_from")) return BufferBuiltin.bufferFrom(args);
-        if (comptime eq(u8, name, "buffer_concat")) return BufferOps.bufferConcat(args);
-        if (comptime eq(u8, name, "buffer_isBuffer")) return BufferOps.isBuffer(args);
-        if (comptime eq(u8, name, "buffer_byteLength")) return BufferOps.byteLength(args);
-        if (comptime eq(u8, name, "buffer_compare")) return BufferOps.bufferCompare(args);
+        if (comptime feat.date) {
+            if (comptime eq(u8, name, "date_new")) return DateBuiltin.dateNew(args);
+            if (comptime eq(u8, name, "date_now")) return DateBuiltin.dateNow(args);
+            if (comptime eq(u8, name, "date_UTC")) return DateBuiltin.dateUtc(args);
+            if (comptime eq(u8, name, "date_parse")) return DateBuiltin.dateParse(args);
+        }
+        if (comptime feat.regex) {
+            if (comptime eq(u8, name, "regex_new")) return RegexBuiltin.create(args, true);
+            if (comptime eq(u8, name, "regex_call")) return RegexBuiltin.create(args, false);
+        }
+        if (comptime feat.async_rt) {
+            if (comptime eq(u8, name, "promise_new")) return PromiseBuiltin.newPromise(args);
+            if (comptime eq(u8, name, "promise_resolve")) return PromiseComb.resolve(args);
+            if (comptime eq(u8, name, "promise_reject")) return PromiseComb.reject(args);
+            if (comptime eq(u8, name, "promise_withResolvers")) return PromiseComb.withResolvers(args);
+            if (comptime eq(u8, name, "promise_all")) return PromiseComb.all(args);
+            if (comptime eq(u8, name, "promise_allSettled")) return PromiseComb.allSettled(args);
+            if (comptime eq(u8, name, "promise_race")) return PromiseComb.race(args);
+            if (comptime eq(u8, name, "promise_any")) return PromiseComb.any(args);
+            if (comptime eq(u8, name, "global_queueMicrotask")) return PromiseBuiltin.queueMicrotask(args);
+            if (comptime eq(u8, name, "global_setTimeout")) return EventLoop.scheduleTimer(args, false);
+            if (comptime eq(u8, name, "global_clearTimeout")) return EventLoop.clearTimer(args);
+            if (comptime eq(u8, name, "global_setInterval")) return EventLoop.scheduleTimer(args, true);
+            if (comptime eq(u8, name, "global_clearInterval")) return EventLoop.clearTimer(args);
+            if (comptime eq(u8, name, "global_setImmediate")) return EventLoop.scheduleImmediate(args);
+            if (comptime eq(u8, name, "global_clearImmediate")) return EventLoop.clearImmediate(args);
+            if (comptime eq(u8, name, "perf_now")) return EventLoop.performanceNow(args);
+        }
+        if (comptime feat.binary) {
+            if (comptime eq(u8, name, "uint8_new")) return BufferBuiltin.uint8New(args);
+            if (comptime eq(u8, name, "uint8_from")) return BufferOps.uint8From(args);
+            if (comptime eq(u8, name, "uint8_of")) return BufferOps.uint8Of(args);
+            if (comptime eq(u8, name, "buffer_alloc")) return BufferBuiltin.bufferAlloc(args, true);
+            if (comptime eq(u8, name, "buffer_allocUnsafe")) return BufferBuiltin.bufferAlloc(args, false);
+            if (comptime eq(u8, name, "buffer_from")) return BufferBuiltin.bufferFrom(args);
+            if (comptime eq(u8, name, "buffer_concat")) return BufferOps.bufferConcat(args);
+            if (comptime eq(u8, name, "buffer_isBuffer")) return BufferOps.isBuffer(args);
+            if (comptime eq(u8, name, "buffer_byteLength")) return BufferOps.byteLength(args);
+            if (comptime eq(u8, name, "buffer_compare")) return BufferOps.bufferCompare(args);
+        }
         if (NodeDispatch.call(name, args)) |res| return res;
         fail("unknown built-in call");
     }
@@ -165,15 +175,15 @@ const Builtins = struct {
                 .map => Collections.mapMethod(name, base, args),
                 .set => Collections.setMethod(name, base, args),
                 .iterator => Collections.iteratorMethod(name, base),
-                .date => DateBuiltin.method(name, base, args),
-                .regexp => RegexBuiltin.method(name, base, args),
-                .promise => PromiseBuiltin.method(name, base, args),
-                .bytes => BufferOps.method(name, base, args),
-                .url => UrlBuiltin.method(name, base, args),
-                .search_params => UrlParamsBuiltin.method(name, base, args),
-                .text_codec => TextCodecBuiltin.method(name, base, args),
-                .crypto_hash => NodeCrypto.method(name, base, args),
-                .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx => NodeDispatch.extendedMethod(name, base, args),
+                .date => if (comptime feat.date) DateBuiltin.method(name, base, args) else unreachable,
+                .regexp => if (comptime feat.regex) RegexBuiltin.method(name, base, args) else unreachable,
+                .promise => if (comptime feat.async_rt) PromiseBuiltin.method(name, base, args) else unreachable,
+                .bytes => if (comptime feat.binary) BufferOps.method(name, base, args) else unreachable,
+                .url => if (comptime feat.url) UrlBuiltin.method(name, base, args) else unreachable,
+                .search_params => if (comptime feat.url) UrlParamsBuiltin.method(name, base, args) else unreachable,
+                .text_codec => if (comptime feat.binary) TextCodecBuiltin.method(name, base, args) else unreachable,
+                .crypto_hash => if (comptime feat.crypto) NodeCrypto.method(name, base, args) else unreachable,
+                .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx => NodeDispatch.extendedMethod(name, base, args),
                 .async_frame => unreachable,
                 .object => fail("method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance"),
             };
@@ -358,7 +368,7 @@ const Builtins = struct {
             const limit: usize = if (std.math.isFinite(raw_limit)) @intFromFloat(@mod(raw_limit, 4294967296.0)) else 0;
             if (limit == 0) return Collection.make(true, &.{});
             if (first == .undef) return Collection.make(true, &.{String.concat(bytes, "")});
-            if (first == .collection and first.collection.kind == .regexp)
+            if (comptime feat.regex) if (first == .collection and first.collection.kind == .regexp)
                 return RegexBuiltin.stringSplit(s, first.collection.regex.?, limit);
             var sbuf: [64]u8 = undefined;
             const sep = units(asText(first, &sbuf));

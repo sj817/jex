@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { lower } from '../src/frontend.ts'
 import { cli, type RunnerHooks, runOk, spawnAsync, win } from './runner.ts'
@@ -330,5 +331,90 @@ export function constantsTlsTestTests({ tmp, add, pass, compare, checkCollection
   ]
   for (const code of invalid) {
     assert.throws(() => lower('invalid-ct.ts', code), /invalid-ct\.ts:\d+:\d+/)
+  }
+}
+
+export function runtimePruningAndExtraApiTests({
+  tmp,
+  add,
+  pass,
+  compare,
+  checkCollections,
+}: RunnerHooks) {
+  compare('examples/native-api-extra.ts', [], ['Native'])
+  checkCollections('tests/fixtures/node-api-extra.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/node-api-extra-noarc.ts', flags, [[], ['long']])
+  }
+
+  add(async () => {
+    const fibZig = join(tmp, 'prune-fib.zig')
+    const fsZig = join(tmp, 'prune-fs.zig')
+    await runOk(process.execPath, [cli, 'emit-zig', 'examples/fib.ts', '-o', fibZig])
+    await runOk(process.execPath, [cli, 'emit-zig', 'examples/fs-tool.ts', '-o', fsZig])
+    const fibText = readFileSync(fibZig, 'utf8')
+    const fsText = readFileSync(fsZig, 'utf8')
+    assert.ok(fibText.split('\n').length < 6000, 'fib.zig should stay compact after pruning')
+    assert.match(fibText, /const feat = struct \{/)
+    assert.match(fibText, /const tls = false;/)
+    assert.match(fibText, /const fetch = false;/)
+    assert.match(fibText, /const zlib = false;/)
+    assert.doesNotMatch(fibText, /const TlsStream = struct/)
+    assert.doesNotMatch(fibText, /std\.http\.Client/)
+    assert.doesNotMatch(fibText, /std\.crypto\.tls\.Client/)
+    assert.doesNotMatch(fibText, /std\.compress\.flate/)
+    assert.match(fibText, /const FetchBuiltin = struct \{\};/)
+    assert.match(fibText, /const NodeZlib = struct \{\};/)
+    assert.match(fibText, /const WebSocketBuiltin = struct \{\};/)
+    assert.match(fsText, /const fs_os = true;/)
+    assert.match(fsText, /const NodeFs = struct \{\r?\n/)
+    assert.doesNotMatch(fsText, /const TlsStream = struct/)
+    assert.doesNotMatch(fsText, /std\.http\.Client/)
+    pass('runtime pruning emit-zig verification')
+  })
+
+  const noArcRejects: [string, RegExp][] = [
+    [
+      "import crypto from 'node:crypto'; crypto.randomFillSync(Buffer.alloc(4))",
+      /crypto\.randomFillSync requires ARC/,
+    ],
+    [
+      "import crypto from 'node:crypto'; crypto.createSign('SHA256')",
+      /crypto Sign\/Verify requires ARC/,
+    ],
+    [
+      "import crypto from 'node:crypto'; crypto.createVerify('SHA256')",
+      /crypto Sign\/Verify requires ARC/,
+    ],
+    [
+      "import util from 'node:util'; util.deprecate(() => {}, 'old')",
+      /util\.deprecate requires ARC/,
+    ],
+    [
+      "import events from 'node:events'; events.addAbortListener(AbortSignal.abort(), () => {})",
+      /events\.addAbortListener requires ARC/,
+    ],
+    ["import fsp from 'node:fs/promises'; fsp.lstat('a')", /Promise and async require ARC/],
+    ["import fsp from 'node:fs/promises'; fsp.mkdtemp('a')", /Promise and async require ARC/],
+    ["import fsp from 'node:fs/promises'; fsp.symlink('a', 'b')", /Promise and async require ARC/],
+    ["import fsp from 'node:fs/promises'; fsp.readlink('a')", /Promise and async require ARC/],
+    ["import fsp from 'node:fs/promises'; fsp.truncate('a', 0)", /Promise and async require ARC/],
+    ["import fsp from 'node:fs/promises'; fsp.chmod('a', 0)", /Promise and async require ARC/],
+    ["import fsp from 'node:fs/promises'; fsp.utimes('a', 0, 0)", /Promise and async require ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-extra.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    'performance.unknown()',
+    "import { missing } from 'node:os'",
+    "import { missing } from 'node:fs/promises'",
+    "import { missing } from 'node:url'",
+    "import { missing } from 'node:path'",
+    "import { missing } from 'node:perf_hooks'",
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-extra.ts', code), /invalid-extra\.ts:\d+:\d+/)
   }
 }

@@ -93,7 +93,16 @@ export const promiseCalls = new Set([
   'race',
   'any',
 ])
-export const perfCalls = new Set(['now'])
+export const perfCalls = new Set([
+  'now',
+  'mark',
+  'measure',
+  'getEntries',
+  'getEntriesByName',
+  'getEntriesByType',
+  'clearMarks',
+  'clearMeasures',
+])
 export const urlCalls = new Set(['canParse', 'parse'])
 export const responseCalls = new Set(['json', 'redirect', 'error'])
 export const abortSignalCalls = new Set(['abort', 'timeout', 'any'])

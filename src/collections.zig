@@ -156,14 +156,14 @@ const IterState = struct {
             self.str_v.drop();
             self.str_v = .undef;
         }
-        if (self.regex) |re| {
+        if (comptime feat.regex) if (self.regex) |re| {
             re.deinit();
             self.regex = null;
             allocator.free(self.input_u16);
             self.input_u16 = &.{};
             self.input_v.drop();
             self.input_v = .undef;
-        }
+        };
         if (self.target) |t| {
             if (t.kind == .map or t.kind == .set) {
                 t.table.?.iterators -= 1;
@@ -189,7 +189,7 @@ const IterState = struct {
             self.cursor += std.unicode.utf8ByteSequenceLength(bytes[start]) catch fail("invalid UTF-8");
             return String.adopt(allocator.dupe(u8, bytes[start..self.cursor]) catch @panic("out of memory"));
         }
-        if (self.regex) |re| {
+        if (comptime feat.regex) if (self.regex) |re| {
             if (self.cursor > self.input_u16.len) {
                 self.finish();
                 return null;
@@ -204,7 +204,7 @@ const IterState = struct {
             else
                 m.end;
             return RegexBuiltin.buildMatchArray(self.input_v, self.input_u16, m);
-        }
+        };
         const t = self.target.?;
         switch (t.kind) {
             .array => {
@@ -220,7 +220,7 @@ const IterState = struct {
                     .entries => Collection.make(true, &.{ Builtins.size(i), t.items[i].read() }),
                 };
             },
-            .bytes => {
+            .bytes => if (comptime feat.binary) {
                 const slice = t.bytes.?.slice();
                 if (self.cursor >= slice.len) {
                     self.finish();
@@ -234,8 +234,8 @@ const IterState = struct {
                     .values => val,
                     .entries => Collection.make(true, &.{ Builtins.size(i), val }),
                 };
-            },
-            .typed_array => {
+            } else unreachable,
+            .typed_array => if (comptime feat.binary) {
                 const ta = t.typed_array.?;
                 if (self.cursor >= ta.len) {
                     self.finish();
@@ -249,7 +249,7 @@ const IterState = struct {
                     .values => val,
                     .entries => Collection.make(true, &.{ Builtins.size(i), val }),
                 };
-            },
+            } else unreachable,
             .map, .set => {
                 const table = t.table.?;
                 while (self.cursor < table.entries.items.len) {
@@ -271,7 +271,7 @@ const IterState = struct {
                 self.finish();
                 return null;
             },
-            .search_params => {
+            .search_params => if (comptime feat.url) {
                 const pairs = t.search_params.?.entries.items;
                 if (self.cursor >= pairs.len) {
                     self.finish();
@@ -287,7 +287,7 @@ const IterState = struct {
                         String.adopt(allocator.dupe(u8, row.value) catch @panic("out of memory")),
                     }),
                 };
-            },
+            } else unreachable,
             else => unreachable,
         }
     }

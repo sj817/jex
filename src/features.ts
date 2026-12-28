@@ -1,0 +1,328 @@
+import type { Compiled, IR } from './ir.ts'
+
+export type RuntimeFeatures = {
+  json: boolean
+  date: boolean
+  regex: boolean
+  async_rt: boolean
+  binary: boolean
+  fs_os: boolean
+  url: boolean
+  events: boolean
+  crypto: boolean
+  crypto_asym: boolean
+  zlib: boolean
+  child_proc: boolean
+  http_web: boolean
+  fetch: boolean
+  http_node: boolean
+  net: boolean
+  streams: boolean
+  tls: boolean
+  ws: boolean
+  mc: boolean
+  test_rt: boolean
+  als_diag: boolean
+  util_web: boolean
+  constants: boolean
+  mod_builtin: boolean
+}
+
+function emptyFeatures(): RuntimeFeatures {
+  return {
+    json: false,
+    date: false,
+    regex: false,
+    async_rt: false,
+    binary: false,
+    fs_os: false,
+    url: false,
+    events: false,
+    crypto: false,
+    crypto_asym: false,
+    zlib: false,
+    child_proc: false,
+    http_web: false,
+    fetch: false,
+    http_node: false,
+    net: false,
+    streams: false,
+    tls: false,
+    ws: false,
+    mc: false,
+    test_rt: false,
+    als_diag: false,
+    util_web: false,
+    constants: false,
+    mod_builtin: false,
+  }
+}
+
+function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
+  if (op.startsWith('json_')) f.json = true
+  else if (op.startsWith('date_')) f.date = true
+  else if (op.startsWith('regex_')) f.regex = true
+  else if (
+    op.startsWith('promise_') ||
+    op.startsWith('tp_') ||
+    op.startsWith('perf_') ||
+    op === 'global_queueMicrotask' ||
+    op === 'global_setTimeout' ||
+    op === 'global_clearTimeout' ||
+    op === 'global_setInterval' ||
+    op === 'global_clearInterval' ||
+    op === 'global_setImmediate' ||
+    op === 'global_clearImmediate' ||
+    op === 'process_nextTick'
+  ) {
+    f.async_rt = true
+    if (op.startsWith('tp_')) f.events = true
+  } else if (
+    op.startsWith('uint8_') ||
+    op.startsWith('buffer_') ||
+    op.startsWith('arraybuffer_') ||
+    op.startsWith('dataview_') ||
+    op.startsWith('ta_') ||
+    op.startsWith('blob_') ||
+    op.startsWith('file_') ||
+    op.startsWith('text_encoder_') ||
+    op.startsWith('text_decoder_') ||
+    op.startsWith('string_decoder_')
+  ) {
+    f.binary = true
+    if (op === 'blob_new' || op === 'file_new') {
+      f.async_rt = true
+      f.date = true
+    }
+  } else if (
+    op.startsWith('path_') ||
+    op.startsWith('posix_') ||
+    op.startsWith('win32_') ||
+    op.startsWith('os_') ||
+    op.startsWith('fs_') ||
+    op.startsWith('fsp_') ||
+    op === 'process_chdir'
+  ) {
+    if (op === 'fs_constants' || op === 'os_constants') f.constants = true
+    else {
+      f.fs_os = true
+      if (op.startsWith('fsp_')) f.async_rt = true
+      if (op === 'fs_createReadStream' || op === 'fs_createWriteStream') f.streams = true
+    }
+  } else if (op.startsWith('url_') || op.startsWith('urlparams_')) {
+    f.url = true
+    if (op === 'url_fileURLToPath' || op === 'url_pathToFileURL') f.fs_os = true
+    if (op === 'url_domainToASCII' || op === 'url_domainToUnicode' || op === 'url_format')
+      f.util_web = true
+  } else if (
+    op.startsWith('events_') ||
+    op.startsWith('event_') ||
+    op.startsWith('custom_event_') ||
+    op.startsWith('abort_') ||
+    op.startsWith('abortsignal_')
+  ) {
+    f.events = true
+  } else return false
+  return true
+}
+
+function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
+  if (op.startsWith('subtle_')) {
+    f.crypto_asym = true
+  } else if (op.startsWith('crypto_')) {
+    if (op === 'crypto_constants') f.constants = true
+    else if (op === 'crypto_getRandomValues') {
+      f.crypto = true
+      f.util_web = true
+    } else if (
+      op === 'crypto_generateKeyPairSync' ||
+      op === 'crypto_generateKeySync' ||
+      op === 'crypto_createSecretKey' ||
+      op === 'crypto_createPublicKey' ||
+      op === 'crypto_createPrivateKey' ||
+      op === 'crypto_createSign' ||
+      op === 'crypto_createVerify' ||
+      op === 'crypto_randomFillSync' ||
+      op === 'crypto_getCurves' ||
+      op === 'crypto_sign' ||
+      op === 'crypto_verify' ||
+      op === 'crypto_diffieHellman'
+    ) {
+      f.crypto_asym = true
+    } else f.crypto = true
+  } else if (op.startsWith('zlib_') || op === 'web_cstream_new' || op === 'web_dstream_new') {
+    if (op === 'zlib_constants') f.constants = true
+    else {
+      f.zlib = true
+      if (op.startsWith('zlib_create') || op.startsWith('web_')) f.streams = true
+    }
+  } else if (op.startsWith('cp_')) {
+    f.child_proc = true
+  } else if (
+    op.startsWith('headers_') ||
+    op.startsWith('request_') ||
+    op.startsWith('response_') ||
+    op.startsWith('formdata_') ||
+    op === 'global_fetch'
+  ) {
+    f.http_web = true
+    if (op === 'global_fetch') f.fetch = true
+  } else if (op.startsWith('http_') || op.startsWith('https_')) {
+    f.http_node = true
+  } else if (op.startsWith('net_') || op.startsWith('dgram_') || op.startsWith('dns_')) {
+    f.net = true
+  } else if (
+    op.startsWith('stream_') ||
+    op.startsWith('rl_') ||
+    op === 'web_rstream_new' ||
+    op === 'web_wstream_new' ||
+    op === 'web_tstream_new'
+  ) {
+    f.streams = true
+  } else if (op.startsWith('sc_') || op.startsWith('dc_') || op === 'als_new') {
+    f.als_diag = true
+    if (op.startsWith('sc_')) {
+      f.streams = true
+      f.json = true
+    }
+  } else if (op.startsWith('tls_')) {
+    f.tls = true
+  } else if (op === 'ws_new') {
+    f.ws = true
+  } else if (op === 'mc_new' || op.startsWith('wt_')) {
+    f.mc = true
+  } else if (op.startsWith('test_')) {
+    f.test_rt = true
+  } else if (op === 'constants_all' || op === 'dom_exception_new') {
+    f.constants = true
+  } else if (op.startsWith('mod_')) {
+    f.mod_builtin = true
+  } else if (
+    op.startsWith('util_') ||
+    op.startsWith('assert_') ||
+    op.startsWith('qs_') ||
+    op.startsWith('console_') ||
+    op.startsWith('tty_') ||
+    op.startsWith('punycode_') ||
+    op === 'global_encodeURI' ||
+    op === 'global_decodeURI' ||
+    op === 'global_encodeURIComponent' ||
+    op === 'global_decodeURIComponent' ||
+    op === 'global_atob' ||
+    op === 'global_btoa' ||
+    op === 'global_structuredClone'
+  ) {
+    f.util_web = true
+    if (op === 'console_obj_new') f.streams = true
+    if (op === 'global_structuredClone') f.events = true
+    if (op.startsWith('qs_')) f.url = true
+    if (op === 'assert_match' || op === 'assert_doesNotMatch') f.regex = true
+  }
+}
+
+function markBuiltinOp(f: RuntimeFeatures, op: string): void {
+  if (!markCoreBuiltinOp(f, op)) markNodeBuiltinOp(f, op)
+}
+
+function closeFeatures(f: RuntimeFeatures): RuntimeFeatures {
+  if (f.ws) {
+    f.tls = true
+    f.url = true
+    f.events = true
+  }
+  if (f.tls) {
+    f.net = true
+    f.crypto_asym = true
+  }
+  if (f.http_node) {
+    f.url = true
+    f.async_rt = true
+    f.binary = true
+  }
+  if (f.net) {
+    f.async_rt = true
+    f.binary = true
+  }
+  if (f.fetch) f.http_web = true
+  if (f.http_web) {
+    f.binary = true
+    f.url = true
+    f.json = true
+    f.date = true
+    f.async_rt = true
+    f.events = true
+  }
+  if (f.mc) {
+    f.async_rt = true
+    f.events = true
+    f.util_web = true
+  }
+  if (f.test_rt) {
+    f.async_rt = true
+    f.util_web = true
+  }
+  if (f.als_diag) {
+    f.async_rt = true
+    f.events = true
+    f.binary = true
+  }
+  if (f.streams) {
+    f.binary = true
+    f.async_rt = true
+    f.events = true
+  }
+  if (f.child_proc) {
+    f.binary = true
+    f.async_rt = true
+  }
+  if (f.zlib) f.binary = true
+  if (f.crypto_asym) {
+    f.crypto = true
+    f.async_rt = true
+  }
+  if (f.crypto) f.binary = true
+  if (f.events) f.async_rt = true
+  if (f.util_web) {
+    f.async_rt = true
+    f.binary = true
+    f.json = true
+  }
+  if (f.url) f.binary = true
+  if (f.fs_os) f.binary = true
+  return f
+}
+
+export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
+  const f = emptyFeatures()
+  function walk(ir: IR) {
+    const op = ir[0]
+    if (op === 'builtin' && typeof ir[1] === 'string') markBuiltinOp(f, ir[1])
+    else if (op === 'method' && typeof ir[1] === 'string') {
+      const m = ir[1]
+      if (m === 'stream' && (f.binary || f.http_web)) f.streams = true
+      if (m === 'match' || m === 'matchAll' || m === 'search') f.regex = true
+    }
+    for (const item of ir) if (Array.isArray(item)) walk(item)
+  }
+  for (const fn of functions) {
+    if (fn.length === 4) f.async_rt = true
+    for (const stmt of fn[2]) walk(stmt)
+    if (fn.length === 4) {
+      for (const st of fn[3]) for (const stmt of st[2]) walk(stmt)
+    }
+  }
+  // Second pass for `.stream()` / `.body` / `.formData()` when binary or http_web is present
+  for (const fn of functions) {
+    const checkStream = (ir: IR) => {
+      if (ir[0] === 'method' && ir[1] === 'stream' && (f.binary || f.http_web)) f.streams = true
+      if (ir[0] === 'get' && f.http_web) {
+        const key = ir[2]
+        if (!Array.isArray(key) || key[0] !== 'str' || key[1] === 'body') f.streams = true
+      }
+      for (const item of ir) if (Array.isArray(item)) checkStream(item)
+    }
+    for (const stmt of fn[2]) checkStream(stmt)
+    if (fn.length === 4) for (const st of fn[3]) for (const stmt of st[2]) checkStream(stmt)
+  }
+  return closeFeatures(f)
+}

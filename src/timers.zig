@@ -14,7 +14,7 @@ const EventLoop = struct {
             self.callback.drop();
             Builtins.release(self.args);
             allocator.free(self.args);
-            AsyncLocalRuntime.dropSnap(self.als_ctx);
+            if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(self.als_ctx);
         }
     };
 
@@ -29,7 +29,7 @@ const EventLoop = struct {
             self.callback.drop();
             Builtins.release(self.args);
             allocator.free(self.args);
-            AsyncLocalRuntime.dropSnap(self.als_ctx);
+            if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(self.als_ctx);
         }
     };
 
@@ -81,7 +81,7 @@ const EventLoop = struct {
             .due_ns = monotonicNs() + delay_ns,
             .interval_ns = delay_ns,
             .repeat = repeat,
-            .als_ctx = AsyncLocalRuntime.capture(),
+            .als_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.capture() else null,
         }) catch @panic("out of memory");
         return num(@floatFromInt(id));
     }
@@ -113,7 +113,7 @@ const EventLoop = struct {
             .id = id,
             .callback = cb.read(),
             .args = extra,
-            .als_ctx = AsyncLocalRuntime.capture(),
+            .als_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.capture() else null,
         }) catch @panic("out of memory");
         return num(@floatFromInt(id));
     }
@@ -169,17 +169,17 @@ const EventLoop = struct {
             const timer = timers.items[idx];
             const cb = timer.callback.read();
             const call_args = copyArgs(timer.args);
-            const snap = if (timer.als_ctx) |c| c.retain() else null;
+            const snap = if (comptime feat.als_diag) if (timer.als_ctx) |c| c.retain() else null else null;
             defer allocator.free(call_args);
-            defer AsyncLocalRuntime.dropSnap(snap);
+            defer if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(snap);
             if (!timer.repeat) {
                 timers.orderedRemove(idx).deinit();
             } else {
                 timers.items[idx].due_ns = monotonicNs() + timer.interval_ns;
             }
             {
-                const prev_ctx = AsyncLocalRuntime.enter(snap);
-                defer AsyncLocalRuntime.restore(prev_ctx);
+                const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(snap) else null;
+                defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
                 defer cb.drop();
                 cb.callable.call(call_args).drop();
             }
@@ -201,10 +201,10 @@ const EventLoop = struct {
             const call_args = item.args;
             const snap = item.als_ctx;
             defer allocator.free(call_args);
-            defer AsyncLocalRuntime.dropSnap(snap);
+            defer if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(snap);
             {
-                const prev_ctx = AsyncLocalRuntime.enter(snap);
-                defer AsyncLocalRuntime.restore(prev_ctx);
+                const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(snap) else null;
+                defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
                 defer cb.drop();
                 cb.callable.call(call_args).drop();
             }
@@ -225,24 +225,52 @@ const EventLoop = struct {
     }
 
     fn hasNetworkWork() bool {
-        return FetchRuntime.hasActive() or HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive() or ChildProcessRuntime.hasActive() or StreamRuntime.hasActive() or NetRuntime.hasActive() or DgramRuntime.hasActive() or DnsRuntime.hasActive() or WebStreamRuntime.hasActive() or WebSocketRuntime.hasActive() or MessageChannelRuntime.hasActive() or TlsRuntime.hasActive() or TestRuntime.hasActive();
+        if (RtHelpers.hasPendingCalls()) return true;
+        if (comptime feat.fetch) if (FetchRuntime.hasActive()) return true;
+        if (comptime feat.http_node) if (HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive()) return true;
+        if (comptime feat.child_proc) if (ChildProcessRuntime.hasActive()) return true;
+        if (comptime feat.streams) if (StreamRuntime.hasActive() or WebStreamRuntime.hasActive()) return true;
+        if (comptime feat.net) if (NetRuntime.hasActive() or DgramRuntime.hasActive() or DnsRuntime.hasActive()) return true;
+        if (comptime feat.ws) if (WebSocketRuntime.hasActive()) return true;
+        if (comptime feat.mc) if (MessageChannelRuntime.hasActive()) return true;
+        if (comptime feat.tls) if (TlsRuntime.hasActive()) return true;
+        if (comptime feat.test_rt) if (TestRuntime.hasActive()) return true;
+        return false;
     }
 
     fn pollNetwork() bool {
-        var did = false;
-        if (FetchRuntime.poll()) did = true;
-        if (pending == null and HttpServerRuntime.poll()) did = true;
-        if (pending == null and HttpClientRuntime.poll()) did = true;
-        if (pending == null and ChildProcessRuntime.poll()) did = true;
-        if (pending == null and StreamRuntime.poll()) did = true;
-        if (pending == null and NetRuntime.poll()) did = true;
-        if (pending == null and DgramRuntime.poll()) did = true;
-        if (pending == null and DnsRuntime.poll()) did = true;
-        if (pending == null and WebStreamRuntime.poll()) did = true;
-        if (pending == null and WebSocketRuntime.poll()) did = true;
-        if (pending == null and MessageChannelRuntime.poll()) did = true;
-        if (pending == null and TlsRuntime.poll()) did = true;
-        if (pending == null and TestRuntime.poll()) did = true;
+        var did = RtHelpers.drainPendingCalls();
+        if (comptime feat.fetch) if (pending == null and FetchRuntime.poll()) {
+            did = true;
+        };
+        if (comptime feat.http_node) {
+            if (pending == null and HttpServerRuntime.poll()) did = true;
+            if (pending == null and HttpClientRuntime.poll()) did = true;
+        }
+        if (comptime feat.child_proc) if (pending == null and ChildProcessRuntime.poll()) {
+            did = true;
+        };
+        if (comptime feat.streams) {
+            if (pending == null and StreamRuntime.poll()) did = true;
+            if (pending == null and WebStreamRuntime.poll()) did = true;
+        }
+        if (comptime feat.net) {
+            if (pending == null and NetRuntime.poll()) did = true;
+            if (pending == null and DgramRuntime.poll()) did = true;
+            if (pending == null and DnsRuntime.poll()) did = true;
+        }
+        if (comptime feat.ws) if (pending == null and WebSocketRuntime.poll()) {
+            did = true;
+        };
+        if (comptime feat.mc) if (pending == null and MessageChannelRuntime.poll()) {
+            did = true;
+        };
+        if (comptime feat.tls) if (pending == null and TlsRuntime.poll()) {
+            did = true;
+        };
+        if (comptime feat.test_rt) if (pending == null and TestRuntime.poll()) {
+            did = true;
+        };
         return did;
     }
 
@@ -282,23 +310,33 @@ const EventLoop = struct {
     }
 
     fn cleanup() void {
-        FetchRuntime.cleanup();
-        HttpServerRuntime.cleanup();
-        HttpClientRuntime.cleanup();
-        ChildProcessRuntime.cleanup();
-        StreamRuntime.cleanup();
-        NetRuntime.cleanup();
-        DgramRuntime.cleanup();
-        DnsRuntime.cleanup();
-        ReadlineRuntime.cleanup();
-        WebStreamRuntime.cleanup();
-        WebSocketRuntime.cleanup();
-        MessageChannelRuntime.cleanup();
-        TlsRuntime.cleanup();
-        TestRuntime.cleanup();
-        DiagChannelRuntime.cleanup();
-        AsyncLocalRuntime.cleanup();
-        WebGlobals.cleanupConsoleTimers();
+        PerfEntries.cleanup();
+        RtHelpers.cleanupPendingCalls();
+        if (comptime feat.fetch) FetchRuntime.cleanup();
+        if (comptime feat.http_node) {
+            HttpServerRuntime.cleanup();
+            HttpClientRuntime.cleanup();
+        }
+        if (comptime feat.child_proc) ChildProcessRuntime.cleanup();
+        if (comptime feat.streams) {
+            StreamRuntime.cleanup();
+            ReadlineRuntime.cleanup();
+            WebStreamRuntime.cleanup();
+        }
+        if (comptime feat.net) {
+            NetRuntime.cleanup();
+            DgramRuntime.cleanup();
+            DnsRuntime.cleanup();
+        }
+        if (comptime feat.ws) WebSocketRuntime.cleanup();
+        if (comptime feat.mc) MessageChannelRuntime.cleanup();
+        if (comptime feat.tls) TlsRuntime.cleanup();
+        if (comptime feat.test_rt) TestRuntime.cleanup();
+        if (comptime feat.als_diag) {
+            DiagChannelRuntime.cleanup();
+            AsyncLocalRuntime.cleanup();
+        }
+        if (comptime feat.util_web) WebGlobals.cleanupConsoleTimers();
         for (timers.items) |t| t.deinit();
         timers.deinit(allocator);
         timers = .empty;

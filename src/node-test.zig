@@ -4,7 +4,7 @@ const TestCtxObj = struct {
     owner: ?*TestNode = null,
 
     fn deinit(self: *TestCtxObj) void {
-        NodeHttpClient.freeBytes(allocator, self.name);
+        RtHelpers.freeBytes(allocator, self.name);
         allocator.destroy(self);
     }
     fn reaches(self: *const TestCtxObj, target: *Collection) bool {
@@ -44,8 +44,8 @@ const TestNode = struct {
             self.ctx_col = null;
         }
         self.fn_val.replace(.undef);
-        for (&self.hooks) |*h| NodeHttpClient.dropList(h);
-        NodeHttpClient.dropList(&self.hook_stack);
+        for (&self.hooks) |*h| RtHelpers.dropList(h);
+        RtHelpers.dropList(&self.hook_stack);
     }
     fn deinit(self: *TestNode) void {
         self.releaseRefs();
@@ -53,13 +53,13 @@ const TestNode = struct {
         self.promise_col = null;
         for (self.children.items) |ch| ch.deinit();
         self.children.deinit(allocator);
-        inline for (.{ self.name, self.skip_msg, self.body_err }) |s| NodeHttpClient.freeBytes(allocator, s);
+        inline for (.{ self.name, self.skip_msg, self.body_err }) |s| RtHelpers.freeBytes(allocator, s);
         allocator.destroy(self);
     }
     fn markFailed(self: *TestNode, msg: []const u8) void {
         if (self.f.body_failed) return;
         self.f.body_failed = true;
-        NodeHttpClient.replaceStr(&self.body_err, msg);
+        RtHelpers.replaceStr(&self.body_err, msg);
     }
 };
 
@@ -97,7 +97,7 @@ const TestRuntime = struct {
         defer err_v.drop();
         const s = NodeUtil.inspectToString(err_v, false);
         defer s.drop();
-        return NodeHttpClient.dupeBytes(allocator, s.str.bytes);
+        return RtHelpers.dupeBytes(allocator, s.str.bytes);
     }
     fn findActiveNode(id: u64) ?*TestNode {
         var i = exec_stack.items.len;
@@ -152,7 +152,7 @@ const TestRuntime = struct {
         for (src) |h| dst.append(allocator, h.read()) catch @panic("out of memory");
     }
     fn collectEachHooks(node: *TestNode, is_after: bool) void {
-        NodeHttpClient.dropList(&node.hook_stack);
+        RtHelpers.dropList(&node.hook_stack);
         var suites: std.ArrayList(*TestNode) = .empty;
         defer suites.deinit(allocator);
         var cur = node.parent;
@@ -194,7 +194,7 @@ const TestRuntime = struct {
     }
     fn runTestBody(node: *TestNode) void {
         const tc = allocator.create(TestCtxObj) catch @panic("out of memory");
-        tc.* = .{ .name = NodeHttpClient.dupeBytes(allocator, node.name), .owner = node };
+        tc.* = .{ .name = RtHelpers.dupeBytes(allocator, node.name), .owner = node };
         const ctx_v = Collection.makeTestCtx(tc);
         node.ctx_col = ctx_v.collection;
         const fn_v = node.fn_val;
@@ -232,7 +232,7 @@ const TestRuntime = struct {
                     invokeHook(list[node.idx], node);
                     node.idx += 1;
                 } else {
-                    if (!is_suite) NodeHttpClient.dropList(&node.hook_stack);
+                    if (!is_suite) RtHelpers.dropList(&node.hook_stack);
                     enterPhase(node, if (is_suite) .run_children else .invoke_body, false);
                 }
             },
@@ -287,7 +287,7 @@ const TestRuntime = struct {
         }
         while (exec_stack.pop()) |n| if (n.parent == null) n.deinit();
         for (top_queue.items) |n| n.deinit();
-        for (&root_hooks) |*h| NodeHttpClient.dropList(h);
+        for (&root_hooks) |*h| RtHelpers.dropList(h);
         inline for (.{ &exec_stack, &top_queue, &register_stack }) |l| l.clearAndFree(allocator);
         root_hook_idx = 0;
         sf = .{ .had_failure = sf.had_failure, .summary_printed = sf.summary_printed };
@@ -329,7 +329,7 @@ const NodeTest = struct {
         const id = TestRuntime.next_id;
         TestRuntime.next_id += 1;
         const parent: ?*TestNode = explicit_parent orelse if (TestRuntime.register_stack.items.len > 0) TestRuntime.register_stack.items[TestRuntime.register_stack.items.len - 1] else null;
-        node.* = .{ .id = id, .kind = kind, .name = NodeHttpClient.dupeBytes(allocator, spec.name), .fn_val = if (spec.fn_val == .callable) spec.fn_val.read() else .undef, .skip_mode = spec.skip_mode, .skip_msg = NodeHttpClient.dupeBytes(allocator, spec.skip_msg), .promise_col = p_v.read().collection, .parent = parent, .depth = if (parent) |par| par.depth + 1 else 0 };
+        node.* = .{ .id = id, .kind = kind, .name = RtHelpers.dupeBytes(allocator, spec.name), .fn_val = if (spec.fn_val == .callable) spec.fn_val.read() else .undef, .skip_mode = spec.skip_mode, .skip_msg = RtHelpers.dupeBytes(allocator, spec.skip_msg), .promise_col = p_v.read().collection, .parent = parent, .depth = if (parent) |par| par.depth + 1 else 0 };
         if (kind == .suite and node.skip_mode == .none and node.fn_val == .callable) {
             const suite_fn = node.fn_val;
             node.fn_val = .undef;
@@ -379,7 +379,7 @@ const NodeTest = struct {
         return registerHook(args, 3);
     }
     fn ctxGetProperty(tc: *const TestCtxObj, name: []const u8) V {
-        if (eq(u8, name, "name")) return NodeHttpClient.makeStr(tc.name);
+        if (eq(u8, name, "name")) return RtHelpers.makeStr(tc.name);
         for ([_][]const u8{ "test", "skip", "todo", "diagnostic" }) |m| if (eq(u8, name, m)) fail("TestContext methods require direct calls");
         return .undef;
     }
@@ -396,15 +396,15 @@ const NodeTest = struct {
         if (comptime eq(u8, name, "skip") or eq(u8, name, "todo")) {
             if (tc.owner) |owner| {
                 const a0 = Builtins.arg(args, 0);
-                const msg: ?[]u8 = if (a0 != .undef and a0 != .nil) UrlParamsBuiltin.toWebString(a0) else null;
+                const msg: ?[]u8 = if (a0 != .undef and a0 != .nil) RtHelpers.toWebString(a0) else null;
                 defer if (msg) |m| allocator.free(m);
                 owner.skip_mode = if (comptime eq(u8, name, "skip")) .skip else .todo;
-                NodeHttpClient.replaceStr(&owner.skip_msg, msg orelse "");
+                RtHelpers.replaceStr(&owner.skip_msg, msg orelse "");
             }
             return .undef;
         }
         if (comptime eq(u8, name, "diagnostic")) {
-            const msg = UrlParamsBuiltin.toWebString(Builtins.arg(args, 0));
+            const msg = RtHelpers.toWebString(Builtins.arg(args, 0));
             defer allocator.free(msg);
             for (0..if (tc.owner) |o| o.depth else 0) |_| output.writeAll("  ") catch @panic("stdout");
             output.print("# {s}\n", .{msg}) catch @panic("stdout");

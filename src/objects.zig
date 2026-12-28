@@ -121,7 +121,7 @@ const Objects = struct {
                     }
                 }
             },
-            .bytes => {
+            .bytes => if (comptime feat.binary) {
                 const slice = c.bytes.?.slice();
                 for (slice, 0..) |b, i| {
                     const item: V = switch (mode) {
@@ -132,7 +132,7 @@ const Objects = struct {
                     out_items.append(allocator, item) catch @panic("out of memory");
                 }
             },
-            .typed_array => {
+            .typed_array => if (comptime feat.binary) {
                 const ta = c.typed_array.?;
                 for (0..ta.len) |i| {
                     const v = num(ta.getElem(i));
@@ -144,7 +144,7 @@ const Objects = struct {
                     out_items.append(allocator, item) catch @panic("out of memory");
                 }
             },
-            .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => {},
+            .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => {},
         }
         return Collection.make(true, out_items.items);
     }
@@ -203,14 +203,14 @@ const Objects = struct {
                     defer allocator.free(order);
                     for (order) |pos| dst.assignProp(sc.items[pos].read(), sc.items[pos + 1].read());
                 },
-                .bytes => {
+                .bytes => if (comptime feat.binary) {
                     for (sc.bytes.?.slice(), 0..) |b, i| dst.assignProp(indexKey(i), num(@floatFromInt(b)));
                 },
-                .typed_array => {
+                .typed_array => if (comptime feat.binary) {
                     const ta = sc.typed_array.?;
                     for (0..ta.len) |i| dst.assignProp(indexKey(i), num(ta.getElem(i)));
                 },
-                .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => {},
+                .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => {},
             }
         }
         return target.read();
@@ -235,9 +235,9 @@ const Objects = struct {
             .array => boolean(eq(u8, key, "length") or obj.collection.lookup(key) != null or (obj.collection.match_index != null and (eq(u8, key, "index") or eq(u8, key, "input") or eq(u8, key, "groups")))),
             .object => boolean(obj.collection.lookup(key) != null),
             .regexp => boolean(eq(u8, key, "lastIndex")),
-            .bytes => boolean(if (arrayIndex(key)) |idx| idx < obj.collection.bytes.?.len else false),
-            .typed_array => boolean(if (arrayIndex(key)) |idx| idx < obj.collection.typed_array.?.len else false),
-            .map, .set, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => boolean(false),
+            .bytes => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.bytes.?.len else false) else boolean(false),
+            .typed_array => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.typed_array.?.len else false) else boolean(false),
+            .map, .set, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => boolean(false),
         };
     }
     fn objectIs(args: []const V) V {

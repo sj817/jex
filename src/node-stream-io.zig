@@ -25,19 +25,19 @@ const NodeStreamIo = struct {
         if (opt == .undef or opt == .nil) return null;
         if (opt == .str) {
             return BufferBuiltin.parseEncoding(opt) orelse {
-                _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
+                _ = RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
                 ok.* = false;
                 return null;
             };
         }
         if (opt != .collection or opt.collection.kind != .object) {
-            _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type string or an instance of Object");
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type string or an instance of Object");
             ok.* = false;
             return null;
         }
         if (opt.collection.lookup("encoding")) |sl| if (sl.* != .undef and sl.* != .nil) {
             return BufferBuiltin.parseEncoding(sl.*) orelse {
-                _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
+                _ = RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
                 ok.* = false;
                 return null;
             };
@@ -49,13 +49,13 @@ const NodeStreamIo = struct {
         const sl = obj.lookup(key) orelse return true;
         if (sl.* == .undef) return true;
         if (sl.* != .num) {
-            _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The option value must be of type number");
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The option value must be of type number");
             return false;
         }
         const v = sl.num;
         if (allow_inf and std.math.isInf(v) and v > 0.0) return true;
         if (!std.math.isFinite(v) or @trunc(v) != v or v < 0.0 or v > max_safe_int) {
-            _ = UrlParamsBuiltin.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The option value is out of range");
+            _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The option value is out of range");
             return false;
         }
         out.* = @intFromFloat(v);
@@ -76,7 +76,7 @@ const NodeStreamIo = struct {
         if (start_opt) |s| res.start = s;
         if (end_opt) |e| {
             if (res.start > e) {
-                _ = UrlParamsBuiltin.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"start\" is out of range. It must be <= \"end\"");
+                _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"start\" is out of range. It must be <= \"end\"");
                 return null;
             }
             res.end_f = @floatFromInt(e);
@@ -92,7 +92,7 @@ const NodeStreamIo = struct {
         const sl = opt.collection.lookup("flags") orelse return res;
         if (sl.* == .undef) return res;
         if (sl.* != .str) {
-            _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"flags\" property must be of type string");
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"flags\" property must be of type string");
             return null;
         }
         const f = sl.str.bytes;
@@ -110,7 +110,7 @@ const NodeStreamIo = struct {
             res.exclusive = true;
             return res;
         }
-        _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Invalid file flags");
+        _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Invalid file flags");
         return null;
     }
     fn failReadStream(col: *Collection, st: *Collection, err: anyerror, op: []const u8, path: []const u8) void {
@@ -196,7 +196,7 @@ const NodeStreamIo = struct {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
         const path_v = Builtins.arg(args, 0);
-        if (path_v != .str) return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"path\" argument must be of type string");
+        if (path_v != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"path\" argument must be of type string");
         const spec = parseReadOpts(Builtins.arg(args, 1)) orelse return .undef;
         const s = allocator.create(NodeStreamObj) catch @panic("out of memory");
         s.* = .{ .role = .readable, .encoding = spec.enc };
@@ -264,7 +264,7 @@ const NodeStreamIo = struct {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
         const path_v = Builtins.arg(args, 0);
-        if (path_v != .str) return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"path\" argument must be of type string");
+        if (path_v != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"path\" argument must be of type string");
         const spec = parseWriteOpts(Builtins.arg(args, 1)) orelse return .undef;
         const s = allocator.create(NodeStreamObj) catch @panic("out of memory");
         s.* = .{ .role = .writable, .encoding = spec.enc };
@@ -359,12 +359,12 @@ const NodeStreamIo = struct {
         if (comptime is_compress) {
             if (NodeZlib.parseCompressOptions(opts_arg) == null) return .undef;
         } else if (opts_arg != .undef and opts_arg != .nil and (opts_arg != .collection or opts_arg.collection.kind != .object)) {
-            return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
         }
         var enc: ?BufferEncoding = null;
         if (opts_arg == .collection and opts_arg.collection.kind == .object) {
             if (opts_arg.collection.lookup("encoding")) |sl| if (sl.* != .undef and sl.* != .nil) {
-                enc = BufferBuiltin.parseEncoding(sl.*) orelse return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
+                enc = BufferBuiltin.parseEncoding(sl.*) orelse return RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
             };
         }
         const saved_opts: V = if (comptime is_compress) extractLevelOpt(opts_arg) else .undef;

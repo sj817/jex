@@ -50,23 +50,38 @@ const NodeDispatch = struct {
         if (comptime eq(u8, name, "process_memoryUsage")) return ProcessBuiltin.memoryUsage(args);
         if (comptime eq(u8, name, "process_stdout_write")) return ProcessBuiltin.writeStream(args, false);
         if (comptime eq(u8, name, "process_stderr_write")) return ProcessBuiltin.writeStream(args, true);
-        if (comptime eq(u8, name, "os_EOL")) {
-            Builtins.release(args);
-            return NodeOs.eol();
+        if (comptime feat.fs_os) {
+            if (comptime eq(u8, name, "os_EOL")) {
+                Builtins.release(args);
+                return NodeOs.eol();
+            }
+            if (comptime eq(u8, name, "os_devNull")) {
+                Builtins.release(args);
+                return NodeOs.devNull();
+            }
+            if (comptime eq(u8, name, "os_platform")) return NodeOs.platform(args);
+            if (comptime eq(u8, name, "os_arch")) return NodeOs.arch(args);
+            if (comptime eq(u8, name, "os_type")) return NodeOs.osType(args);
+            if (comptime eq(u8, name, "os_endianness")) return NodeOs.endianness(args);
+            if (comptime eq(u8, name, "os_tmpdir")) return NodeOs.tmpdir(args);
+            if (comptime eq(u8, name, "os_homedir")) return NodeOs.homedir(args);
+            if (comptime eq(u8, name, "os_hostname")) return NodeOs.hostname(args);
+            if (comptime eq(u8, name, "os_availableParallelism")) return NodeOs.availableParallelism(args);
+            if (comptime eq(u8, name, "os_cpus")) return NodeOs.cpus(args);
+            if (comptime eq(u8, name, "os_totalmem")) return NodeOs.totalmem(args);
+            if (comptime eq(u8, name, "os_freemem")) return NodeOs.freemem(args);
+            if (comptime eq(u8, name, "os_uptime")) return NodeOs.uptime(args);
+            if (comptime eq(u8, name, "os_release")) return NodeOs.release(args);
+            if (comptime eq(u8, name, "os_version")) return NodeOs.version(args);
+            if (comptime eq(u8, name, "os_machine")) return NodeOs.machine(args);
+            if (comptime eq(u8, name, "os_loadavg")) return NodeOs.loadavg(args);
+            if (comptime eq(u8, name, "os_userInfo")) return NodeOs.userInfo(args);
         }
-        if (comptime eq(u8, name, "os_platform")) return NodeOs.platform(args);
-        if (comptime eq(u8, name, "os_arch")) return NodeOs.arch(args);
-        if (comptime eq(u8, name, "os_type")) return NodeOs.osType(args);
-        if (comptime eq(u8, name, "os_endianness")) return NodeOs.endianness(args);
-        if (comptime eq(u8, name, "os_tmpdir")) return NodeOs.tmpdir(args);
-        if (comptime eq(u8, name, "os_homedir")) return NodeOs.homedir(args);
-        if (comptime eq(u8, name, "os_hostname")) return NodeOs.hostname(args);
-        if (comptime eq(u8, name, "os_availableParallelism")) return NodeOs.availableParallelism(args);
-        if (comptime eq(u8, name, "os_cpus")) return NodeOs.cpus(args);
         return null;
     }
 
     fn callPathMode(comptime suffix: []const u8, comptime win: bool, args: []const V) ?V {
+        if (comptime !feat.fs_os) return null;
         if (comptime eq(u8, suffix, "sep")) {
             Builtins.release(args);
             return NodePath.sepStr(win);
@@ -85,130 +100,187 @@ const NodeDispatch = struct {
         if (comptime eq(u8, suffix, "parse")) return NodePath.parse(args, win);
         if (comptime eq(u8, suffix, "format")) return NodePath.format(args, win);
         if (comptime eq(u8, suffix, "relative")) return NodePath.relative(args, win);
+        if (comptime eq(u8, suffix, "toNamespacedPath")) return NodePath.toNamespacedPath(args, win);
+        if (comptime eq(u8, suffix, "matchesGlob")) return NodePath.matchesGlob(args, win);
         return null;
     }
 
     fn callFs(comptime name: []const u8, args: []const V) ?V {
+        if (comptime !feat.fs_os) return null;
         if (comptime eq(u8, name, "fs_readFileSync")) return NodeFs.readFileSync(args);
         if (comptime eq(u8, name, "fs_writeFileSync")) return NodeFs.writeFileSync(args);
         if (comptime eq(u8, name, "fs_appendFileSync")) return NodeFs.appendFileSync(args);
         if (comptime eq(u8, name, "fs_existsSync")) return NodeFs.existsSync(args);
         if (comptime eq(u8, name, "fs_accessSync")) return NodeFs.accessSync(args);
         if (comptime eq(u8, name, "fs_statSync")) return NodeFs.statSync(args);
+        if (comptime eq(u8, name, "fs_lstatSync")) return NodeFsExtra.lstatSync(args);
         if (comptime eq(u8, name, "fs_readdirSync")) return NodeFs.readdirSync(args);
         if (comptime eq(u8, name, "fs_mkdirSync")) return NodeFs.mkdirSync(args);
+        if (comptime eq(u8, name, "fs_mkdtempSync")) return NodeFsExtra.mkdtempSync(args);
         if (comptime eq(u8, name, "fs_unlinkSync")) return NodeFs.unlinkSync(args);
         if (comptime eq(u8, name, "fs_rmdirSync")) return NodeFs.rmdirSync(args);
         if (comptime eq(u8, name, "fs_rmSync")) return NodeFs.rmSync(args);
         if (comptime eq(u8, name, "fs_renameSync")) return NodeFs.renameSync(args);
         if (comptime eq(u8, name, "fs_copyFileSync")) return NodeFs.copyFileSync(args);
         if (comptime eq(u8, name, "fs_realpathSync")) return NodeFs.realpathSync(args);
-        if (comptime eq(u8, name, "fsp_readFile")) return NodeFs.wrapAsync(NodeFs.readFileSync(args));
-        if (comptime eq(u8, name, "fsp_writeFile")) return NodeFs.wrapAsync(NodeFs.writeFileSync(args));
-        if (comptime eq(u8, name, "fsp_appendFile")) return NodeFs.wrapAsync(NodeFs.appendFileSync(args));
-        if (comptime eq(u8, name, "fsp_access")) return NodeFs.wrapAsync(NodeFs.accessSync(args));
-        if (comptime eq(u8, name, "fsp_stat")) return NodeFs.wrapAsync(NodeFs.statSync(args));
-        if (comptime eq(u8, name, "fsp_readdir")) return NodeFs.wrapAsync(NodeFs.readdirSync(args));
-        if (comptime eq(u8, name, "fsp_mkdir")) return NodeFs.wrapAsync(NodeFs.mkdirSync(args));
-        if (comptime eq(u8, name, "fsp_unlink")) return NodeFs.wrapAsync(NodeFs.unlinkSync(args));
-        if (comptime eq(u8, name, "fsp_rmdir")) return NodeFs.wrapAsync(NodeFs.rmdirSync(args));
-        if (comptime eq(u8, name, "fsp_rm")) return NodeFs.wrapAsync(NodeFs.rmSync(args));
-        if (comptime eq(u8, name, "fsp_rename")) return NodeFs.wrapAsync(NodeFs.renameSync(args));
-        if (comptime eq(u8, name, "fsp_copyFile")) return NodeFs.wrapAsync(NodeFs.copyFileSync(args));
-        if (comptime eq(u8, name, "fsp_realpath")) return NodeFs.wrapAsync(NodeFs.realpathSync(args));
+        if (comptime eq(u8, name, "fs_symlinkSync")) return NodeFsExtra.symlinkSync(args);
+        if (comptime eq(u8, name, "fs_readlinkSync")) return NodeFsExtra.readlinkSync(args);
+        if (comptime eq(u8, name, "fs_truncateSync")) return NodeFsExtra.truncateSync(args);
+        if (comptime eq(u8, name, "fs_chmodSync")) return NodeFsExtra.chmodSync(args);
+        if (comptime eq(u8, name, "fs_utimesSync")) return NodeFsExtra.utimesSync(args);
+        if (comptime feat.async_rt) {
+            if (comptime eq(u8, name, "fsp_readFile")) return NodeFs.wrapAsync(NodeFs.readFileSync(args));
+            if (comptime eq(u8, name, "fsp_writeFile")) return NodeFs.wrapAsync(NodeFs.writeFileSync(args));
+            if (comptime eq(u8, name, "fsp_appendFile")) return NodeFs.wrapAsync(NodeFs.appendFileSync(args));
+            if (comptime eq(u8, name, "fsp_access")) return NodeFs.wrapAsync(NodeFs.accessSync(args));
+            if (comptime eq(u8, name, "fsp_stat")) return NodeFs.wrapAsync(NodeFs.statSync(args));
+            if (comptime eq(u8, name, "fsp_lstat")) return NodeFs.wrapAsync(NodeFsExtra.lstatSync(args));
+            if (comptime eq(u8, name, "fsp_readdir")) return NodeFs.wrapAsync(NodeFs.readdirSync(args));
+            if (comptime eq(u8, name, "fsp_mkdir")) return NodeFs.wrapAsync(NodeFs.mkdirSync(args));
+            if (comptime eq(u8, name, "fsp_mkdtemp")) return NodeFs.wrapAsync(NodeFsExtra.mkdtempSync(args));
+            if (comptime eq(u8, name, "fsp_unlink")) return NodeFs.wrapAsync(NodeFs.unlinkSync(args));
+            if (comptime eq(u8, name, "fsp_rmdir")) return NodeFs.wrapAsync(NodeFs.rmdirSync(args));
+            if (comptime eq(u8, name, "fsp_rm")) return NodeFs.wrapAsync(NodeFs.rmSync(args));
+            if (comptime eq(u8, name, "fsp_rename")) return NodeFs.wrapAsync(NodeFs.renameSync(args));
+            if (comptime eq(u8, name, "fsp_copyFile")) return NodeFs.wrapAsync(NodeFs.copyFileSync(args));
+            if (comptime eq(u8, name, "fsp_realpath")) return NodeFs.wrapAsync(NodeFs.realpathSync(args));
+            if (comptime eq(u8, name, "fsp_symlink")) return NodeFs.wrapAsync(NodeFsExtra.symlinkSync(args));
+            if (comptime eq(u8, name, "fsp_readlink")) return NodeFs.wrapAsync(NodeFsExtra.readlinkSync(args));
+            if (comptime eq(u8, name, "fsp_truncate")) return NodeFs.wrapAsync(NodeFsExtra.truncateSync(args));
+            if (comptime eq(u8, name, "fsp_chmod")) return NodeFs.wrapAsync(NodeFsExtra.chmodSync(args));
+            if (comptime eq(u8, name, "fsp_utimes")) return NodeFs.wrapAsync(NodeFsExtra.utimesSync(args));
+        }
         return null;
     }
 
     fn callUrlCrypto(comptime name: []const u8, args: []const V) ?V {
-        if (comptime eq(u8, name, "url_new")) return UrlBuiltin.create(args);
-        if (comptime eq(u8, name, "url_canParse")) return UrlBuiltin.canParse(args);
-        if (comptime eq(u8, name, "url_parse")) return UrlBuiltin.parseStatic(args);
-        if (comptime eq(u8, name, "url_fileURLToPath")) return UrlBuiltin.fileURLToPath(args);
-        if (comptime eq(u8, name, "url_pathToFileURL")) return UrlBuiltin.pathToFileURL(args);
-        if (comptime eq(u8, name, "urlparams_new")) return UrlParamsBuiltin.create(args);
-        if (comptime eq(u8, name, "text_encoder_new")) return TextCodecBuiltin.encoderNew(args);
-        if (comptime eq(u8, name, "text_decoder_new")) return TextCodecBuiltin.decoderNew(args);
-        if (comptime eq(u8, name, "crypto_createHash")) return NodeCrypto.createHash(args);
-        if (comptime eq(u8, name, "crypto_createHmac")) return NodeCrypto.createHmac(args);
-        if (comptime eq(u8, name, "crypto_createCipheriv")) return NodeCryptoCipher.createCipheriv(args, false);
-        if (comptime eq(u8, name, "crypto_createDecipheriv")) return NodeCryptoCipher.createCipheriv(args, true);
-        if (comptime eq(u8, name, "crypto_generateKeyPairSync")) return NodeCryptoAsym.generateKeyPairSync(args);
-        if (comptime eq(u8, name, "crypto_createPublicKey")) return NodeCryptoAsym.createPublicKey(args);
-        if (comptime eq(u8, name, "crypto_createPrivateKey")) return NodeCryptoAsym.createPrivateKey(args);
-        if (comptime eq(u8, name, "crypto_sign")) return NodeCryptoAsym.signOneShot(args);
-        if (comptime eq(u8, name, "crypto_verify")) return NodeCryptoAsym.verifyOneShot(args);
-        if (comptime eq(u8, name, "crypto_hash")) return NodeCrypto.oneShotHash(args);
-        if (comptime eq(u8, name, "crypto_randomBytes")) return NodeCrypto.randomBytes(args);
-        if (comptime eq(u8, name, "crypto_randomInt")) return NodeCrypto.randomInt(args);
-        if (comptime eq(u8, name, "crypto_randomUUID")) return NodeCrypto.randomUUID(args);
-        if (comptime eq(u8, name, "crypto_timingSafeEqual")) return NodeCrypto.timingSafeEqual(args);
-        if (comptime eq(u8, name, "crypto_pbkdf2Sync")) return NodeCrypto.pbkdf2Sync(args);
-        if (comptime eq(u8, name, "crypto_scryptSync")) return NodeCryptoCipher.scryptSync(args);
-        if (comptime eq(u8, name, "crypto_hkdfSync")) return NodeCryptoCipher.hkdfSync(args);
-        if (comptime eq(u8, name, "crypto_getHashes")) return NodeCrypto.getHashes(args);
-        if (comptime eq(u8, name, "crypto_getCiphers")) return NodeCryptoCipher.getCiphers(args);
+        if (comptime feat.url) {
+            if (comptime eq(u8, name, "url_new")) return UrlBuiltin.create(args);
+            if (comptime eq(u8, name, "url_canParse")) return UrlBuiltin.canParse(args);
+            if (comptime eq(u8, name, "url_parse")) return UrlBuiltin.parseStatic(args);
+            if (comptime eq(u8, name, "url_domainToASCII")) return UrlExtra.domainToASCII(args);
+            if (comptime eq(u8, name, "url_domainToUnicode")) return UrlExtra.domainToUnicode(args);
+            if (comptime eq(u8, name, "url_format")) return UrlExtra.format(args);
+            if (comptime feat.fs_os) {
+                if (comptime eq(u8, name, "url_fileURLToPath")) return UrlBuiltin.fileURLToPath(args);
+                if (comptime eq(u8, name, "url_pathToFileURL")) return UrlBuiltin.pathToFileURL(args);
+            }
+            if (comptime eq(u8, name, "urlparams_new")) return UrlParamsBuiltin.create(args);
+        }
+        if (comptime feat.binary) {
+            if (comptime eq(u8, name, "text_encoder_new")) return TextCodecBuiltin.encoderNew(args);
+            if (comptime eq(u8, name, "text_decoder_new")) return TextCodecBuiltin.decoderNew(args);
+        }
+        if (comptime feat.crypto) {
+            if (comptime eq(u8, name, "crypto_createHash")) return NodeCrypto.createHash(args);
+            if (comptime eq(u8, name, "crypto_createHmac")) return NodeCrypto.createHmac(args);
+            if (comptime eq(u8, name, "crypto_createCipheriv")) return NodeCryptoCipher.createCipheriv(args, false);
+            if (comptime eq(u8, name, "crypto_createDecipheriv")) return NodeCryptoCipher.createCipheriv(args, true);
+            if (comptime eq(u8, name, "crypto_hash")) return NodeCrypto.oneShotHash(args);
+            if (comptime eq(u8, name, "crypto_randomBytes")) return NodeCrypto.randomBytes(args);
+            if (comptime eq(u8, name, "crypto_randomInt")) return NodeCrypto.randomInt(args);
+            if (comptime eq(u8, name, "crypto_randomUUID")) return NodeCrypto.randomUUID(args);
+            if (comptime eq(u8, name, "crypto_timingSafeEqual")) return NodeCrypto.timingSafeEqual(args);
+            if (comptime eq(u8, name, "crypto_pbkdf2Sync")) return NodeCrypto.pbkdf2Sync(args);
+            if (comptime eq(u8, name, "crypto_scryptSync")) return NodeCryptoCipher.scryptSync(args);
+            if (comptime eq(u8, name, "crypto_hkdfSync")) return NodeCryptoCipher.hkdfSync(args);
+            if (comptime eq(u8, name, "crypto_getHashes")) return NodeCrypto.getHashes(args);
+            if (comptime eq(u8, name, "crypto_getCiphers")) return NodeCryptoCipher.getCiphers(args);
+        }
+        if (comptime feat.crypto_asym) {
+            if (comptime eq(u8, name, "crypto_generateKeyPairSync")) return NodeCryptoAsym.generateKeyPairSync(args);
+            if (comptime eq(u8, name, "crypto_generateKeySync")) return NodeCryptoSign.generateKeySync(args);
+            if (comptime eq(u8, name, "crypto_createSecretKey")) return NodeCryptoSign.createSecretKey(args);
+            if (comptime eq(u8, name, "crypto_createPublicKey")) return NodeCryptoAsym.createPublicKey(args);
+            if (comptime eq(u8, name, "crypto_createPrivateKey")) return NodeCryptoAsym.createPrivateKey(args);
+            if (comptime eq(u8, name, "crypto_createSign")) return NodeCryptoSign.createSign(args);
+            if (comptime eq(u8, name, "crypto_createVerify")) return NodeCryptoSign.createVerify(args);
+            if (comptime eq(u8, name, "crypto_randomFillSync")) return NodeCryptoSign.randomFillSync(args);
+            if (comptime eq(u8, name, "crypto_getCurves")) return NodeCryptoSign.getCurves(args);
+            if (comptime eq(u8, name, "crypto_sign")) return NodeCryptoAsym.signOneShot(args);
+            if (comptime eq(u8, name, "crypto_verify")) return NodeCryptoAsym.verifyOneShot(args);
+        }
         return null;
     }
 
     fn callHttp(comptime name: []const u8, args: []const V) ?V {
-        if (comptime eq(u8, name, "headers_new")) return HeadersBuiltin.create(args);
-        if (comptime eq(u8, name, "request_new")) return RequestBuiltin.create(args);
-        if (comptime eq(u8, name, "response_new")) return ResponseBuiltin.create(args);
-        if (comptime eq(u8, name, "response_json")) return ResponseBuiltin.jsonStatic(args);
-        if (comptime eq(u8, name, "response_redirect")) return ResponseBuiltin.redirectStatic(args);
-        if (comptime eq(u8, name, "response_error")) return ResponseBuiltin.errorStatic(args);
-        if (comptime eq(u8, name, "global_fetch")) return FetchBuiltin.fetch(args);
-        if (comptime eq(u8, name, "http_STATUS_CODES")) {
-            Builtins.release(args);
-            return NodeHttpClient.statusCodes();
+        if (comptime feat.http_web) {
+            if (comptime eq(u8, name, "headers_new")) return HeadersBuiltin.create(args);
+            if (comptime eq(u8, name, "request_new")) return RequestBuiltin.create(args);
+            if (comptime eq(u8, name, "response_new")) return ResponseBuiltin.create(args);
+            if (comptime eq(u8, name, "response_json")) return ResponseBuiltin.jsonStatic(args);
+            if (comptime eq(u8, name, "response_redirect")) return ResponseBuiltin.redirectStatic(args);
+            if (comptime eq(u8, name, "response_error")) return ResponseBuiltin.errorStatic(args);
         }
-        if (comptime eq(u8, name, "http_METHODS")) {
-            Builtins.release(args);
-            return NodeHttpClient.methodsList();
+        if (comptime feat.fetch) {
+            if (comptime eq(u8, name, "global_fetch")) return FetchBuiltin.fetch(args);
         }
-        if (comptime eq(u8, name, "http_createServer")) return NodeHttpServer.createServer(args);
-        if (comptime eq(u8, name, "http_request")) return NodeHttpClient.request(args, false);
-        if (comptime eq(u8, name, "http_get")) return NodeHttpClient.request(args, true);
+        if (comptime feat.http_node) {
+            if (comptime eq(u8, name, "http_STATUS_CODES")) {
+                Builtins.release(args);
+                return NodeHttpClient.statusCodes();
+            }
+            if (comptime eq(u8, name, "http_METHODS")) {
+                Builtins.release(args);
+                return NodeHttpClient.methodsList();
+            }
+            if (comptime eq(u8, name, "http_createServer")) return NodeHttpServer.createServer(args);
+            if (comptime eq(u8, name, "http_request")) return NodeHttpClient.request(args, false);
+            if (comptime eq(u8, name, "http_get")) return NodeHttpClient.request(args, true);
+        }
         return null;
     }
 
     fn callEventsGlobals(comptime name: []const u8, args: []const V) ?V {
-        if (comptime eq(u8, name, "events_emitter_new")) return NodeEvents.emitterNew(args);
-        if (comptime eq(u8, name, "events_once")) return NodeEvents.onceStatic(args);
-        if (comptime eq(u8, name, "event_new")) return WebEventsBuiltin.eventNew(args, false);
-        if (comptime eq(u8, name, "custom_event_new")) return WebEventsBuiltin.eventNew(args, true);
-        if (comptime eq(u8, name, "event_target_new")) return WebEventsBuiltin.targetNew(args);
-        if (comptime eq(u8, name, "abort_controller_new")) return AbortBuiltin.controllerNew(args);
-        if (comptime eq(u8, name, "abortsignal_abort")) return AbortBuiltin.signalAbortStatic(args);
-        if (comptime eq(u8, name, "abortsignal_timeout")) return AbortBuiltin.signalTimeoutStatic(args);
-        if (comptime eq(u8, name, "abortsignal_any")) return AbortBuiltin.signalAnyStatic(args);
-        if (comptime eq(u8, name, "crypto_getRandomValues")) return WebGlobals.getRandomValues(args);
-        if (comptime eq(u8, name, "global_encodeURI")) return WebGlobals.encodeUri(args, false);
-        if (comptime eq(u8, name, "global_decodeURI")) return WebGlobals.decodeUri(args, false);
-        if (comptime eq(u8, name, "global_encodeURIComponent")) return WebGlobals.encodeUri(args, true);
-        if (comptime eq(u8, name, "global_decodeURIComponent")) return WebGlobals.decodeUri(args, true);
-        if (comptime eq(u8, name, "global_atob")) return WebGlobals.atob(args);
-        if (comptime eq(u8, name, "global_btoa")) return WebGlobals.btoa(args);
-        if (comptime eq(u8, name, "global_structuredClone")) return WebGlobals.structuredClone(args);
-        if (comptime eq(u8, name, "qs_parse")) return NodeQuerystring.parse(args);
-        if (comptime eq(u8, name, "qs_stringify")) return NodeQuerystring.stringify(args);
-        if (comptime eq(u8, name, "qs_escape")) return NodeQuerystring.escape(args);
-        if (comptime eq(u8, name, "qs_unescape")) return NodeQuerystring.unescape(args);
-        if (comptime eq(u8, name, "console_error") or eq(u8, name, "console_warn")) return WebGlobals.consoleLog(args, true);
-        if (comptime eq(u8, name, "console_log") or eq(u8, name, "console_info") or eq(u8, name, "console_debug")) return WebGlobals.consoleLog(args, false);
-        if (comptime eq(u8, name, "console_assert")) return WebGlobals.consoleAssert(args);
-        if (comptime eq(u8, name, "console_dir")) return WebGlobals.consoleDir(args);
-        if (comptime eq(u8, name, "console_time")) return WebGlobals.consoleTime(args);
-        if (comptime eq(u8, name, "console_timeLog")) return WebGlobals.consoleTimeLog(args);
-        if (comptime eq(u8, name, "console_timeEnd")) return WebGlobals.consoleTimeEnd(args);
+        if (comptime feat.events) {
+            if (comptime eq(u8, name, "events_emitter_new")) return NodeEvents.emitterNew(args);
+            if (comptime eq(u8, name, "events_once")) return NodeEvents.onceStatic(args);
+            if (comptime eq(u8, name, "events_getEventListeners")) return NodeEventsExtra.getEventListeners(args);
+            if (comptime eq(u8, name, "events_setMaxListeners")) return NodeEventsExtra.setMaxListeners(args);
+            if (comptime eq(u8, name, "events_addAbortListener")) return NodeEventsExtra.addAbortListener(args);
+            if (comptime eq(u8, name, "event_new")) return WebEventsBuiltin.eventNew(args, false);
+            if (comptime eq(u8, name, "custom_event_new")) return WebEventsBuiltin.eventNew(args, true);
+            if (comptime eq(u8, name, "event_target_new")) return WebEventsBuiltin.targetNew(args);
+            if (comptime eq(u8, name, "abort_controller_new")) return AbortBuiltin.controllerNew(args);
+            if (comptime eq(u8, name, "abortsignal_abort")) return AbortBuiltin.signalAbortStatic(args);
+            if (comptime eq(u8, name, "abortsignal_timeout")) return AbortBuiltin.signalTimeoutStatic(args);
+            if (comptime eq(u8, name, "abortsignal_any")) return AbortBuiltin.signalAnyStatic(args);
+        }
+        if (comptime feat.util_web) {
+            if (comptime feat.crypto) if (comptime eq(u8, name, "crypto_getRandomValues")) return WebGlobals.getRandomValues(args);
+            if (comptime eq(u8, name, "global_encodeURI")) return WebGlobals.encodeUri(args, false);
+            if (comptime eq(u8, name, "global_decodeURI")) return WebGlobals.decodeUri(args, false);
+            if (comptime eq(u8, name, "global_encodeURIComponent")) return WebGlobals.encodeUri(args, true);
+            if (comptime eq(u8, name, "global_decodeURIComponent")) return WebGlobals.decodeUri(args, true);
+            if (comptime eq(u8, name, "global_atob")) return WebGlobals.atob(args);
+            if (comptime eq(u8, name, "global_btoa")) return WebGlobals.btoa(args);
+            if (comptime eq(u8, name, "global_structuredClone")) return WebGlobals.structuredClone(args);
+            if (comptime feat.url) {
+                if (comptime eq(u8, name, "qs_parse")) return NodeQuerystring.parse(args);
+                if (comptime eq(u8, name, "qs_stringify")) return NodeQuerystring.stringify(args);
+                if (comptime eq(u8, name, "qs_escape")) return NodeQuerystring.escape(args);
+                if (comptime eq(u8, name, "qs_unescape")) return NodeQuerystring.unescape(args);
+            }
+            if (comptime eq(u8, name, "console_error") or eq(u8, name, "console_warn")) return WebGlobals.consoleLog(args, true);
+            if (comptime eq(u8, name, "console_log") or eq(u8, name, "console_info") or eq(u8, name, "console_debug")) return WebGlobals.consoleLog(args, false);
+            if (comptime eq(u8, name, "console_assert")) return WebGlobals.consoleAssert(args);
+            if (comptime eq(u8, name, "console_dir")) return WebGlobals.consoleDir(args);
+            if (comptime eq(u8, name, "console_time")) return WebGlobals.consoleTime(args);
+            if (comptime eq(u8, name, "console_timeLog")) return WebGlobals.consoleTimeLog(args);
+            if (comptime eq(u8, name, "console_timeEnd")) return WebGlobals.consoleTimeEnd(args);
+        }
         return null;
     }
 
     fn callUtilAssert(comptime name: []const u8, args: []const V) ?V {
+        if (comptime !feat.util_web) return null;
         if (comptime eq(u8, name, "util_format")) return NodeUtil.format(args);
         if (comptime eq(u8, name, "util_inspect")) return NodeUtil.inspect(args);
         if (comptime eq(u8, name, "util_isDeepStrictEqual")) return NodeUtil.isDeepStrictEqual(args);
         if (comptime eq(u8, name, "util_stripVT")) return NodeUtil.stripVT(args);
+        if (comptime eq(u8, name, "util_styleText")) return NodeUtilExtra.styleText(args);
+        if (comptime eq(u8, name, "util_deprecate")) return NodeUtilExtra.deprecate(args);
+        if (comptime eq(u8, name, "util_getSystemErrorName")) return NodeUtilExtra.getSystemErrorName(args);
         if (comptime eq(u8, name, "util_parseArgs")) return NodeParseArgs.parseArgs(args);
         if (comptime eq(u8, name, "util_promisify")) return NodeUtil.promisify(args);
         if (comptime eq(u8, name, "util_callbackify")) return NodeUtil.callbackify(args);
@@ -235,31 +307,31 @@ const NodeDispatch = struct {
 
     fn readExtended(self: *Collection) ?V {
         return switch (self.kind) {
-            .headers => blk: {
+            .headers => if (comptime feat.http_web) blk: {
                 const copy = Collection.create(.headers, 0, self.id);
                 copy.headers = self.headers.?.clone();
                 break :blk .{ .collection = copy };
-            },
-            .http_request => blk: {
+            } else unreachable,
+            .http_request => if (comptime feat.http_web) blk: {
                 const copy = Collection.create(.http_request, 0, self.id);
                 copy.http_request = self.http_request.?.clone();
                 break :blk .{ .collection = copy };
-            },
-            .http_response => blk: {
+            } else unreachable,
+            .http_response => if (comptime feat.http_web) blk: {
                 const copy = Collection.create(.http_response, 0, self.id);
                 copy.http_response = self.http_response.?.clone();
                 break :blk .{ .collection = copy };
-            },
-            .web_event => blk: {
+            } else unreachable,
+            .web_event => if (comptime feat.events) blk: {
                 const copy = Collection.create(.web_event, 0, self.id);
                 copy.web_event = self.web_event.?.clone();
                 break :blk .{ .collection = copy };
-            },
-            .abort_signal => blk: {
+            } else unreachable,
+            .abort_signal => if (comptime feat.events) blk: {
                 const copy = Collection.create(.abort_signal, 0, self.id);
                 copy.abort_signal = self.abort_signal.?.clone();
                 break :blk .{ .collection = copy };
-            },
+            } else unreachable,
             .http_server, .http_incoming, .http_server_res, .http_client_req => fail("node:http requires ARC"),
             .event_emitter, .event_target, .abort_controller => fail("events and AbortController require ARC"),
             else => NodeDispatchExtra.readExtended(self),
@@ -268,70 +340,70 @@ const NodeDispatch = struct {
 
     fn dropExtended(self: *Collection) void {
         switch (self.kind) {
-            .headers => if (self.headers) |h| h.deinit(),
-            .http_request => if (self.http_request) |r| r.deinit(),
-            .http_response => if (self.http_response) |r| r.deinit(),
-            .http_server => if (self.http_server) |s| s.deinit(),
-            .http_incoming => if (self.http_incoming) |inc| inc.deinit(),
-            .http_server_res => if (self.http_server_res) |res| res.deinit(),
-            .http_client_req => if (self.http_client_req) |req| req.deinit(),
-            .event_emitter => if (self.event_emitter) |e| e.deinit(),
-            .web_event => if (self.web_event) |ev| ev.deinit(),
-            .event_target => if (self.event_target) |t| t.deinit(),
-            .abort_signal => if (self.abort_signal) |s| s.deinit(),
-            .abort_controller => if (self.abort_controller) |c| c.deinit(),
+            .headers => if (comptime feat.http_web) if (self.headers) |h| h.deinit(),
+            .http_request => if (comptime feat.http_web) if (self.http_request) |r| r.deinit(),
+            .http_response => if (comptime feat.http_web) if (self.http_response) |r| r.deinit(),
+            .http_server => if (comptime feat.http_node) if (self.http_server) |s| s.deinit(),
+            .http_incoming => if (comptime feat.http_node) if (self.http_incoming) |inc| inc.deinit(),
+            .http_server_res => if (comptime feat.http_node) if (self.http_server_res) |res| res.deinit(),
+            .http_client_req => if (comptime feat.http_node) if (self.http_client_req) |req| req.deinit(),
+            .event_emitter => if (comptime feat.events) if (self.event_emitter) |e| e.deinit(),
+            .web_event => if (comptime feat.events) if (self.web_event) |ev| ev.deinit(),
+            .event_target => if (comptime feat.events) if (self.event_target) |t| t.deinit(),
+            .abort_signal => if (comptime feat.events) if (self.abort_signal) |s| s.deinit(),
+            .abort_controller => if (comptime feat.events) if (self.abort_controller) |c| c.deinit(),
             else => NodeDispatchExtra.dropExtended(self),
         }
     }
 
     fn getExtendedProperty(self: *Collection, name: []const u8) ?V {
         return switch (self.kind) {
-            .headers => HeadersBuiltin.getProperty(self.headers.?, name),
-            .http_request => RequestBuiltin.getProperty(self.http_request.?, name),
-            .http_response => ResponseBuiltin.getProperty(self.http_response.?, name),
-            .http_server => NodeHttpServer.serverGetProperty(self.http_server.?, name),
-            .http_incoming => NodeHttpServer.incomingGetProperty(self.http_incoming.?, name),
-            .http_server_res => NodeHttpServer.resGetProperty(self.http_server_res.?, name),
-            .http_client_req => NodeHttpClient.reqGetProperty(self.http_client_req.?, name),
-            .event_emitter => NodeEvents.emitterGetProperty(self.event_emitter.?, name),
-            .web_event => WebEventsBuiltin.eventGetProperty(self.web_event.?, name),
-            .event_target => WebEventsBuiltin.targetGetProperty(self.event_target.?, name),
-            .abort_signal => AbortBuiltin.signalGetProperty(self.abort_signal.?, name),
-            .abort_controller => AbortBuiltin.controllerGetProperty(self.abort_controller.?, name),
+            .headers => if (comptime feat.http_web) HeadersBuiltin.getProperty(self.headers.?, name) else unreachable,
+            .http_request => if (comptime feat.http_web) RequestBuiltin.getProperty(self.http_request.?, name) else unreachable,
+            .http_response => if (comptime feat.http_web) ResponseBuiltin.getProperty(self.http_response.?, name) else unreachable,
+            .http_server => if (comptime feat.http_node) NodeHttpServer.serverGetProperty(self.http_server.?, name) else unreachable,
+            .http_incoming => if (comptime feat.http_node) NodeHttpServer.incomingGetProperty(self.http_incoming.?, name) else unreachable,
+            .http_server_res => if (comptime feat.http_node) NodeHttpServer.resGetProperty(self.http_server_res.?, name) else unreachable,
+            .http_client_req => if (comptime feat.http_node) NodeHttpClient.reqGetProperty(self.http_client_req.?, name) else unreachable,
+            .event_emitter => if (comptime feat.events) NodeEvents.emitterGetProperty(self.event_emitter.?, name) else unreachable,
+            .web_event => if (comptime feat.events) WebEventsBuiltin.eventGetProperty(self.web_event.?, name) else unreachable,
+            .event_target => if (comptime feat.events) WebEventsBuiltin.targetGetProperty(self.event_target.?, name) else unreachable,
+            .abort_signal => if (comptime feat.events) AbortBuiltin.signalGetProperty(self.abort_signal.?, name) else unreachable,
+            .abort_controller => if (comptime feat.events) AbortBuiltin.controllerGetProperty(self.abort_controller.?, name) else unreachable,
             else => NodeDispatchExtra.getExtendedProperty(self, name),
         };
     }
 
     fn reachesExtended(self: *Collection, target: *Collection) bool {
         return switch (self.kind) {
-            .http_request => if (self.http_request) |r| r.reaches(target) else false,
-            .http_response => if (self.http_response) |r| r.reaches(target) else false,
-            .http_server => if (self.http_server) |s| s.reaches(target) else false,
-            .http_incoming => if (self.http_incoming) |inc| inc.reaches(target) else false,
-            .http_client_req => if (self.http_client_req) |req| req.reaches(target) else false,
-            .event_emitter => if (self.event_emitter) |e| e.reaches(target) else false,
-            .web_event => if (self.web_event) |ev| ev.reaches(target) else false,
-            .event_target => if (self.event_target) |t| t.reaches(target) else false,
-            .abort_signal => if (self.abort_signal) |s| s.reaches(target) else false,
-            .abort_controller => if (self.abort_controller) |c| c.reaches(target) else false,
+            .http_request => if (comptime feat.http_web) if (self.http_request) |r| r.reaches(target) else false else false,
+            .http_response => if (comptime feat.http_web) if (self.http_response) |r| r.reaches(target) else false else false,
+            .http_server => if (comptime feat.http_node) if (self.http_server) |s| s.reaches(target) else false else false,
+            .http_incoming => if (comptime feat.http_node) if (self.http_incoming) |inc| inc.reaches(target) else false else false,
+            .http_client_req => if (comptime feat.http_node) if (self.http_client_req) |req| req.reaches(target) else false else false,
+            .event_emitter => if (comptime feat.events) if (self.event_emitter) |e| e.reaches(target) else false else false,
+            .web_event => if (comptime feat.events) if (self.web_event) |ev| ev.reaches(target) else false else false,
+            .event_target => if (comptime feat.events) if (self.event_target) |t| t.reaches(target) else false else false,
+            .abort_signal => if (comptime feat.events) if (self.abort_signal) |s| s.reaches(target) else false else false,
+            .abort_controller => if (comptime feat.events) if (self.abort_controller) |c| c.reaches(target) else false else false,
             else => NodeDispatchExtra.reachesExtended(self, target),
         };
     }
 
     fn extendedMethod(comptime name: []const u8, base: V, args: []const V) V {
         return switch (base.collection.kind) {
-            .headers => HeadersBuiltin.method(name, base, args),
-            .http_request => RequestBuiltin.method(name, base, args),
-            .http_response => ResponseBuiltin.method(name, base, args),
-            .http_server => NodeHttpServer.serverMethod(name, base, args),
-            .http_incoming => NodeHttpServer.incomingMethod(name, base, args),
-            .http_server_res => NodeHttpServer.resMethod(name, base, args),
-            .http_client_req => NodeHttpClient.reqMethod(name, base, args),
-            .event_emitter => NodeEvents.emitterMethod(name, base, args),
-            .web_event => WebEventsBuiltin.eventMethod(name, base, args),
-            .event_target => WebEventsBuiltin.targetMethod(name, base, args),
-            .abort_signal => AbortBuiltin.signalMethod(name, base, args),
-            .abort_controller => AbortBuiltin.controllerMethod(name, base, args),
+            .headers => if (comptime feat.http_web) HeadersBuiltin.method(name, base, args) else unreachable,
+            .http_request => if (comptime feat.http_web) RequestBuiltin.method(name, base, args) else unreachable,
+            .http_response => if (comptime feat.http_web) ResponseBuiltin.method(name, base, args) else unreachable,
+            .http_server => if (comptime feat.http_node) NodeHttpServer.serverMethod(name, base, args) else unreachable,
+            .http_incoming => if (comptime feat.http_node) NodeHttpServer.incomingMethod(name, base, args) else unreachable,
+            .http_server_res => if (comptime feat.http_node) NodeHttpServer.resMethod(name, base, args) else unreachable,
+            .http_client_req => if (comptime feat.http_node) NodeHttpClient.reqMethod(name, base, args) else unreachable,
+            .event_emitter => if (comptime feat.events) NodeEvents.emitterMethod(name, base, args) else unreachable,
+            .web_event => if (comptime feat.events) WebEventsBuiltin.eventMethod(name, base, args) else unreachable,
+            .event_target => if (comptime feat.events) WebEventsBuiltin.targetMethod(name, base, args) else unreachable,
+            .abort_signal => if (comptime feat.events) AbortBuiltin.signalMethod(name, base, args) else unreachable,
+            .abort_controller => if (comptime feat.events) AbortBuiltin.controllerMethod(name, base, args) else unreachable,
             else => NodeDispatchExtra.extendedMethod(name, base, args),
         };
     }
@@ -343,12 +415,14 @@ const NodeDispatch = struct {
         if (callEventsGlobals(name, args)) |res| return res;
         if (callUtilAssert(name, args)) |res| return res;
         if (NodeDispatchExtra.call(name, args)) |res| return res;
-        if (comptime std.mem.startsWith(u8, name, "path_"))
-            return callPathMode(name[5..], NodePath.native_win, args);
-        if (comptime std.mem.startsWith(u8, name, "posix_"))
-            return callPathMode(name[6..], false, args);
-        if (comptime std.mem.startsWith(u8, name, "win32_"))
-            return callPathMode(name[6..], true, args);
+        if (comptime feat.fs_os) {
+            if (comptime std.mem.startsWith(u8, name, "path_"))
+                return callPathMode(name[5..], NodePath.native_win, args);
+            if (comptime std.mem.startsWith(u8, name, "posix_"))
+                return callPathMode(name[6..], false, args);
+            if (comptime std.mem.startsWith(u8, name, "win32_"))
+                return callPathMode(name[6..], true, args);
+        }
         return callFs(name, args);
     }
 };

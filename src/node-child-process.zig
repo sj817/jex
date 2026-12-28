@@ -21,7 +21,7 @@ const ChildStreamObj = struct {
         }
     }
     fn clearListeners(self: *ChildStreamObj) void {
-        NodeHttpClient.clearVLists(.{ &self.data_listeners, &self.end_listeners });
+        RtHelpers.clearVLists(.{ &self.data_listeners, &self.end_listeners });
     }
     fn deinit(self: *ChildStreamObj) void {
         self.closeStdin();
@@ -31,7 +31,7 @@ const ChildStreamObj = struct {
         allocator.destroy(self);
     }
     fn reaches(self: *const ChildStreamObj, target: *Collection) bool {
-        return NodeHttpClient.reachesLists(.{ self.data_listeners.items, self.end_listeners.items }, target);
+        return RtHelpers.reachesLists(.{ self.data_listeners.items, self.end_listeners.items }, target);
     }
     fn flushBuffered(self: *ChildStreamObj) void {
         if (self.buffered_chunks.items.len == 0 or self.data_listeners.items.len == 0) return;
@@ -47,7 +47,7 @@ const ChildStreamObj = struct {
             const snap = EventLoop.copyArgs(self.data_listeners.items);
             defer allocator.free(snap);
             defer Builtins.release(snap);
-            NodeHttpClient.callListeners(snap, &.{buf_v});
+            RtHelpers.callListeners(snap, &.{buf_v});
         }
     }
     fn emitChunk(self: *ChildStreamObj, bytes: []const u8) void {
@@ -113,7 +113,7 @@ const SpawnJob = struct {
             for (list.items) |chunk| work_alloc.free(chunk);
             list.deinit(work_alloc);
         }
-        NodeHttpClient.freeBytes(work_alloc, self.spawn_err_msg);
+        RtHelpers.freeBytes(work_alloc, self.spawn_err_msg);
         work_alloc.destroy(self);
     }
 };
@@ -131,7 +131,7 @@ const ChildProcessObj = struct {
     job: ?*SpawnJob = null,
 
     fn clearListeners(self: *ChildProcessObj) void {
-        NodeHttpClient.clearVLists(.{ &self.exit_listeners, &self.close_listeners, &self.error_listeners });
+        RtHelpers.clearVLists(.{ &self.exit_listeners, &self.close_listeners, &self.error_listeners });
         inline for (.{ self.stdout_col, self.stderr_col }) |col| col.child_stream.?.clearListeners();
     }
     fn deinit(self: *ChildProcessObj) void {
@@ -142,7 +142,7 @@ const ChildProcessObj = struct {
     }
     fn reaches(self: *const ChildProcessObj, target: *Collection) bool {
         if (self.stdout_col.reaches(target) or self.stderr_col.reaches(target) or self.stdin_col.reaches(target)) return true;
-        return NodeHttpClient.reachesLists(.{ self.exit_listeners.items, self.close_listeners.items, self.error_listeners.items }, target);
+        return RtHelpers.reachesLists(.{ self.exit_listeners.items, self.close_listeners.items, self.error_listeners.items }, target);
     }
 };
 
@@ -156,8 +156,8 @@ const ChildProcessRuntime = struct {
     fn fireList(list: *std.ArrayList(V), args: []const V) void {
         var cbs = list.*;
         list.* = .empty;
-        defer NodeHttpClient.dropList(&cbs);
-        if (pending == null) NodeHttpClient.callListeners(cbs.items, args);
+        defer RtHelpers.dropList(&cbs);
+        if (pending == null) RtHelpers.callListeners(cbs.items, args);
     }
     fn readPipe(file: std.Io.File, dst: ?*std.ArrayList(u8), job_opt: ?*SpawnJob, idx: u1) void {
         defer file.close(global_io);
@@ -276,7 +276,7 @@ const NodeChildProcess = struct {
         }
     };
     fn badType(msg: []const u8) bool {
-        _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", msg);
+        _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", msg);
         return false;
     }
     fn makeErr(pairs: []const V) V {
@@ -285,7 +285,7 @@ const NodeChildProcess = struct {
         return err_v;
     }
     fn makeSpawnError(code: []const u8, msg: []const u8) V {
-        return makeErr(&.{ str("name"), str("Error"), str("message"), NodeHttpClient.makeStr(msg), str("code"), str(code) });
+        return makeErr(&.{ str("name"), str("Error"), str("message"), RtHelpers.makeStr(msg), str("code"), str(code) });
     }
     fn mapSpawnErrCode(err: anyerror) []const u8 {
         return switch (err) {
@@ -536,11 +536,11 @@ const NodeChildProcess = struct {
         if (comptime eq(u8, name, "write") or eq(u8, name, "end")) {
             const is_end = comptime eq(u8, name, "end");
             if (st.kind != .stdin) return Flow.throwError("TypeError", "Stream is not writable");
-            if (st.ended) return if (is_end) base.read() else UrlParamsBuiltin.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
-            const w = NodeHttpClient.parseWriteArgs(args, is_end);
+            if (st.ended) return if (is_end) base.read() else RtHelpers.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
+            const w = RtHelpers.parseWriteArgs(args, is_end);
             var buf: std.ArrayList(u8) = .empty;
             defer buf.deinit(allocator);
-            if (!NodeHttpClient.appendChunk(&buf, w.chunk, w.enc)) return .undef;
+            if (!RtHelpers.appendChunk(&buf, w.chunk, w.enc)) return .undef;
             if (buf.items.len > 0) if (st.stdin_file) |f| f.writeStreamingAll(global_io, buf.items) catch {};
             if (is_end) st.closeStdin();
             if (w.cb) |cb| Microtasks.enqueue(.{ .callback = cb.read() });

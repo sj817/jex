@@ -102,7 +102,7 @@ const AbortSignalObj = struct {
             if (reason_opt) |r| r.drop();
             return;
         }
-        const reason_val = if (reason_opt) |r| r else AbortBuiltin.makeDomError("AbortError", "This operation was aborted", 20);
+        const reason_val = if (reason_opt) |r| r else RtHelpers.makeDomError("AbortError", "This operation was aborted", 20);
         var order: std.ArrayList(*Collection) = .empty;
         defer {
             for (order.items) |col| col.drop();
@@ -145,17 +145,7 @@ const AbortControllerObj = struct {
 
 const AbortBuiltin = struct {
     const eq = std.mem.eql;
-
-    fn makeDomError(name: []const u8, msg: []const u8, code: f64) V {
-        const value = Collection.make(false, &.{
-            str("name"),    str(name),
-            str("message"), str(msg),
-            str("code"),    num(code),
-        });
-        value.collection.is_error = true;
-        value.collection.is_dom_exception = true;
-        return value;
-    }
+    const makeDomError = RtHelpers.makeDomError;
     fn controllerNew(args: []const V) V {
         if (!use_arc) fail("AbortController requires ARC");
         defer Builtins.release(args);
@@ -268,7 +258,7 @@ const AbortBuiltin = struct {
             if (args[1] != .callable) return Flow.throwError("TypeError", "AbortSignal listener must be a function");
             const opt = Builtins.arg(args, 2);
             if (WebEventsBuiltin.isOptionSignalAborted(opt)) return .undef;
-            const ev_type = UrlParamsBuiltin.toWebString(args[0]);
+            const ev_type = RtHelpers.toWebString(args[0]);
             defer allocator.free(ev_type);
             s.addListener(base.collection, ev_type, args[1], WebEventsBuiltin.parseOnceOption(opt));
             return .undef;
@@ -276,7 +266,7 @@ const AbortBuiltin = struct {
         if (comptime eq(u8, name, "removeEventListener")) {
             if (args.len < 2) return Flow.throwError("TypeError", "AbortSignal.removeEventListener requires at least 2 arguments");
             if (args[1] != .callable) return .undef;
-            const ev_type = UrlParamsBuiltin.toWebString(args[0]);
+            const ev_type = RtHelpers.toWebString(args[0]);
             defer allocator.free(ev_type);
             s.removeListener(ev_type, args[1]);
             return .undef;

@@ -18,7 +18,7 @@ const NodeUtil = struct {
         push(out, std.fmt.bufPrint(&buf, fmt_s, vals) catch unreachable);
     }
     fn typeErr(msg: []const u8) V {
-        return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", msg);
+        return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", msg);
     }
     fn loosePrimEq(a: V, b: V) bool {
         if (std.meta.activeTag(a) == std.meta.activeTag(b)) return switch (a) {
@@ -81,19 +81,19 @@ const NodeUtil = struct {
                 break :blk true;
             },
             .date => if (strict) V.sameValue(num(ca.time_ms), num(cb.time_ms)) else (std.math.isNan(ca.time_ms) and std.math.isNan(cb.time_ms)) or ca.time_ms == cb.time_ms,
-            .regexp => eq(u8, ca.regex.?.source, cb.regex.?.source) and eq(u8, ca.regex.?.flags_str, cb.regex.?.flags_str),
+            .regexp => if (comptime feat.regex) eq(u8, ca.regex.?.source, cb.regex.?.source) and eq(u8, ca.regex.?.flags_str, cb.regex.?.flags_str) else false,
             .bytes => (!strict or ca.bytes.?.is_buffer == cb.bytes.?.is_buffer) and eq(u8, ca.bytes.?.slice(), cb.bytes.?.slice()),
             .typed_array => ca.typed_array.?.elem_kind == cb.typed_array.?.elem_kind and eq(u8, ca.typed_array.?.byteSlice(), cb.typed_array.?.byteSlice()),
             .array_buffer => eq(u8, ca.array_buffer.?.sliceBytes(), cb.array_buffer.?.sliceBytes()),
             .data_view => eq(u8, ca.data_view.?.slice(), cb.data_view.?.slice()),
             .map, .set => deepEqTable(ca.table.?, cb.table.?, ca.kind == .set, strict, seen),
-            .url => blk: {
+            .url => if (comptime feat.url) blk: {
                 const ha = ca.url.?.formatHref();
                 const hb = cb.url.?.formatHref();
                 defer allocator.free(ha);
                 defer allocator.free(hb);
                 break :blk eq(u8, ha, hb);
-            },
+            } else false,
             else => false,
         };
     }
@@ -163,14 +163,14 @@ const NodeUtil = struct {
     fn formatCollection(c: *Collection, out: *std.ArrayList(u8), depth: usize, stack: *std.ArrayList(u64)) void {
         for (stack.items) |id| if (id == c.id) return push(out, "[Circular]");
         switch (c.kind) {
-            .date => if (std.math.isFinite(c.time_ms)) pushDrop(out, DateBuiltin.formatIso(c.time_ms)) else push(out, "Invalid Date"),
-            .regexp => pushDrop(out, RegexBuiltin.formatRegex(c.regex.?)),
+            .date => if (comptime feat.date) (if (std.math.isFinite(c.time_ms)) pushDrop(out, DateBuiltin.formatIso(c.time_ms)) else push(out, "Invalid Date")) else push(out, "[Date]"),
+            .regexp => if (comptime feat.regex) pushDrop(out, RegexBuiltin.formatRegex(c.regex.?)) else push(out, "[RegExp]"),
             .bytes => formatBytes(c.bytes.?, out),
-            .url => {
+            .url => if (comptime feat.url) {
                 const href = c.url.?.formatHref();
                 defer allocator.free(href);
                 push(out, href);
-            },
+            } else push(out, "[URL]"),
             .promise => push(out, "Promise { ... }"),
             .map, .set => formatMapOrSet(c, out, depth, stack),
             .object => {
@@ -430,6 +430,7 @@ const NodeAssert = struct {
         return throwAssertion(a, b, if (strict) (if (negated) "notDeepStrictEqual" else "deepStrictEqual") else (if (negated) "notDeepEqual" else "deepEqual"), Builtins.arg(args, 2), if (negated) "Expected values not to be deeply equal" else "Expected values to be deeply equal");
     }
     fn regexMatches(re: *const RegexObject, text: []const u8) bool {
+        if (comptime !feat.regex) return false;
         const units = Builtins.units(text);
         defer allocator.free(units);
         const m = RegexVm.execAt(re, units, 0, re.flags.sticky) orelse return false;

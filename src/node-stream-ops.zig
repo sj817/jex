@@ -237,15 +237,15 @@ const NodeStreamOps = struct {
             if (s.hasListener("error")) StreamRuntime.schedule(.{ .kind = .emit_error, .target = col.read(), .arg = err.read() });
             return boolean(false);
         }
-        return UrlParamsBuiltin.throwCodeError("Error", code, msg);
+        return RtHelpers.throwCodeError("Error", code, msg);
     }
     fn writeChunk(col: *Collection, chunk: V, enc_arg: V, cb: ?V) V {
         const s = col.node_stream.?;
         if (!s.isWritable()) return Flow.throwError("TypeError", "Stream is not writable");
         if (s.destroyed) return reportWriteErr(col, cb, "ERR_STREAM_DESTROYED", "Cannot call write after a stream was destroyed");
         if (s.writable_ended) return reportWriteErr(col, cb, "ERR_STREAM_WRITE_AFTER_END", "write after end");
-        if (chunk == .nil) return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_STREAM_NULL_VALUES", "May not write null values to stream");
-        if (chunk == .undef) return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"chunk\" argument must be of type string or an instance of Buffer or Uint8Array");
+        if (chunk == .nil) return RtHelpers.throwCodeError("TypeError", "ERR_STREAM_NULL_VALUES", "May not write null values to stream");
+        if (chunk == .undef) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"chunk\" argument must be of type string or an instance of Buffer or Uint8Array");
         const owned: NodeStream.ChunkBuf = if (s.writable_object_mode)
             .{ .val = chunk.read(), .enc = .utf8 }
         else
@@ -284,7 +284,7 @@ const NodeStreamOps = struct {
     fn endOp(col: *Collection, args: []const V) V {
         const s = col.node_stream.?;
         if (!s.isWritable()) return Flow.throwError("TypeError", "Stream is not writable");
-        const w = NodeHttpClient.parseWriteArgs(args, true);
+        const w = RtHelpers.parseWriteArgs(args, true);
         if (s.destroyed) {
             if (w.cb) |cb| StreamRuntime.scheduleCb(cb, NodeStream.makeCodeError("Error", "ERR_STREAM_DESTROYED", "Cannot call end after a stream was destroyed"));
             return col.read();
@@ -309,7 +309,7 @@ const NodeStreamOps = struct {
         if (comptime eq(u8, name, "setEncoding")) {
             const s = base.collection.node_stream.?;
             const arg0 = Builtins.arg(args, 0);
-            s.encoding = if (arg0 == .nil) null else (BufferBuiltin.parseEncoding(arg0) orelse return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding"));
+            s.encoding = if (arg0 == .nil) null else (BufferBuiltin.parseEncoding(arg0) orelse return RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding"));
             return base.read();
         }
         if (comptime eq(u8, name, "push")) return NodeStream.pushInternal(base.collection, Builtins.arg(args, 0), Builtins.arg(args, 1));
@@ -325,7 +325,7 @@ const NodeStreamOps = struct {
         if (comptime eq(u8, name, "pipe")) return NodeStream.pipeOp(base, args);
         if (comptime eq(u8, name, "unpipe")) return NodeStream.unpipeOp(base, args);
         if (comptime eq(u8, name, "write")) {
-            const w = NodeHttpClient.parseWriteArgs(args, false);
+            const w = RtHelpers.parseWriteArgs(args, false);
             return writeChunk(base.collection, w.chunk, w.enc, w.cb);
         }
         if (comptime eq(u8, name, "end")) return endOp(base.collection, args);
@@ -398,7 +398,7 @@ const StreamPipeline = struct {
             PromiseBuiltin.rejectPromise(p.collection, NodeStream.makeCodeError("TypeError", code, msg));
             return p;
         }
-        return UrlParamsBuiltin.throwCodeError("TypeError", code, msg);
+        return RtHelpers.throwCodeError("TypeError", code, msg);
     }
     fn settleImmediate(is_promise: bool, cb_opt: ?V, err_opt: ?V, ret_val: V) V {
         if (is_promise) {

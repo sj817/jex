@@ -148,9 +148,9 @@ const TextCodecBuiltin = struct {
         var label: TextCodec.Label = .utf8;
         const first = Builtins.arg(args, 0);
         if (first != .undef) {
-            const raw = UrlParamsBuiltin.toWebString(first);
+            const raw = RtHelpers.toWebString(first);
             defer allocator.free(raw);
-            label = parseLabel(raw) orelse return UrlParamsBuiltin.throwCodeError(
+            label = parseLabel(raw) orelse return RtHelpers.throwCodeError(
                 "RangeError",
                 "ERR_ENCODING_NOT_SUPPORTED",
                 "The encoding is not supported",
@@ -161,7 +161,7 @@ const TextCodecBuiltin = struct {
         const opt = Builtins.arg(args, 1);
         if (opt != .undef and opt != .nil) {
             if (opt != .collection or opt.collection.kind != .object) {
-                return UrlParamsBuiltin.throwCodeError(
+                return RtHelpers.throwCodeError(
                     "TypeError",
                     "ERR_INVALID_ARG_TYPE",
                     "The \"options\" argument must be of type object",
@@ -195,13 +195,13 @@ const TextCodecBuiltin = struct {
         const src_v = Builtins.arg(args, 0);
         const dst_v = Builtins.arg(args, 1);
         if (dst_v != .collection or dst_v.collection.kind != .bytes) {
-            return UrlParamsBuiltin.throwCodeError(
+            return RtHelpers.throwCodeError(
                 "TypeError",
                 "ERR_INVALID_ARG_TYPE",
                 "The \"dest\" argument must be an instance of Uint8Array",
             );
         }
-        const owned: ?[]u8 = if (src_v == .undef) null else UrlParamsBuiltin.toWebString(src_v);
+        const owned: ?[]u8 = if (src_v == .undef) null else RtHelpers.toWebString(src_v);
         defer if (owned) |s| allocator.free(s);
         const src: []const u8 = owned orelse "";
         const dst = dst_v.collection.bytes.?.slice();
@@ -225,7 +225,7 @@ const TextCodecBuiltin = struct {
     fn decode(tc: *const TextCodec, args: []const V) V {
         const src = Builtins.arg(args, 0);
         if (src == .undef) return str("");
-        var bytes = BinaryViews.extractBytes(src) orelse return UrlParamsBuiltin.throwCodeError(
+        var bytes = BinaryViews.extractBytes(src) orelse return RtHelpers.throwCodeError(
             "TypeError",
             "ERR_INVALID_ARG_TYPE",
             "The \"input\" argument must be an instance of ArrayBuffer or ArrayBufferView",
@@ -234,7 +234,7 @@ const TextCodecBuiltin = struct {
         if (!tc.ignore_bom and bytes.len >= 3 and bytes[0] == 0xEF and bytes[1] == 0xBB and bytes[2] == 0xBF) {
             bytes = bytes[3..];
         }
-        const decoded = decodeUtf8(bytes, tc.fatal) orelse return UrlParamsBuiltin.throwCodeError(
+        const decoded = decodeUtf8(bytes, tc.fatal) orelse return RtHelpers.throwCodeError(
             "TypeError",
             "ERR_ENCODING_INVALID_ENCODED_DATA",
             "The encoded data was not valid for encoding utf-8",
@@ -250,7 +250,7 @@ const TextCodecBuiltin = struct {
                 if (src == .undef) {
                     return BufferBuiltin.makeFromRaw(allocator.alloc(u8, 0) catch @panic("out of memory"), false);
                 }
-                return BufferBuiltin.makeFromRaw(UrlParamsBuiltin.toWebString(src), false);
+                return BufferBuiltin.makeFromRaw(RtHelpers.toWebString(src), false);
             }
             if (comptime eq(u8, name, "encodeInto")) return encodeInto(args);
             fail("unsupported TextEncoder method");

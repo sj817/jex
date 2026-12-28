@@ -131,7 +131,7 @@ const NodeEvents = struct {
             const tgt = ev.collection.web_event.?.target;
             if (tgt == .collection and tgt.collection.kind == .abort_signal) reason_v = tgt.collection.abort_signal.?.reason.read();
         }
-        PromiseBuiltin.rejectPromise(frame.env[0].collection, reason_v orelse AbortBuiltin.makeDomError("AbortError", "The operation was aborted", 20));
+        PromiseBuiltin.rejectPromise(frame.env[0].collection, reason_v orelse RtHelpers.makeDomError("AbortError", "The operation was aborted", 20));
         return .undef;
     }
     fn rejectTypePromise(p: V, msg: []const u8) V {
@@ -168,7 +168,7 @@ const NodeEvents = struct {
             .invalid => return rejectTypePromise(p, "The \"options.signal\" property must be an instance of AbortSignal"),
             .ok => {},
         }
-        const ev_name = UrlParamsBuiltin.toWebString(args[1]);
+        const ev_name = RtHelpers.toWebString(args[1]);
         defer allocator.free(ev_name);
         const on_ev = Callable.make(onceResolveFn, 0, 0, &.{ p.read(), settled.read() });
         defer on_ev.drop();
@@ -197,7 +197,7 @@ const NodeEvents = struct {
         return .undef;
     }
     fn emitEvent(e: *EventEmitterObj, args: []const V) V {
-        const ev_name = UrlParamsBuiltin.toWebString(Builtins.arg(args, 0));
+        const ev_name = RtHelpers.toWebString(Builtins.arg(args, 0));
         defer allocator.free(ev_name);
         var snap: std.ArrayList(V) = .empty;
         defer snap.deinit(allocator);
@@ -246,7 +246,7 @@ const NodeEvents = struct {
         return Collection.make(true, out.items);
     }
     fn listenersList(e: *const EventEmitterObj, args: []const V) V {
-        const ev_name = UrlParamsBuiltin.toWebString(Builtins.arg(args, 0));
+        const ev_name = RtHelpers.toWebString(Builtins.arg(args, 0));
         defer allocator.free(ev_name);
         var out: std.ArrayList(V) = .empty;
         defer out.deinit(allocator);
@@ -259,8 +259,8 @@ const NodeEvents = struct {
         const is_rm = comptime eq(u8, name, "off") or eq(u8, name, "removeListener");
         if (comptime is_add or is_rm) {
             const cb = Builtins.arg(args, 1);
-            if (cb != .callable) return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
-            const ev_name = UrlParamsBuiltin.toWebString(Builtins.arg(args, 0));
+            if (cb != .callable) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
+            const ev_name = RtHelpers.toWebString(Builtins.arg(args, 0));
             defer allocator.free(ev_name);
             if (comptime is_add) {
                 e.addListener(base.collection, ev_name, cb, comptime eq(u8, name, "once") or eq(u8, name, "prependOnceListener"), comptime eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener"), 0);
@@ -271,7 +271,7 @@ const NodeEvents = struct {
             if (args.len == 0 or args[0] == .undef) {
                 e.removeAll(null);
             } else {
-                const ev_name = UrlParamsBuiltin.toWebString(args[0]);
+                const ev_name = RtHelpers.toWebString(args[0]);
                 defer allocator.free(ev_name);
                 e.removeAll(ev_name);
             }
@@ -279,7 +279,7 @@ const NodeEvents = struct {
         }
         if (comptime eq(u8, name, "emit")) return emitEvent(e, args);
         if (comptime eq(u8, name, "listenerCount")) {
-            const ev_name = UrlParamsBuiltin.toWebString(Builtins.arg(args, 0));
+            const ev_name = RtHelpers.toWebString(Builtins.arg(args, 0));
             defer allocator.free(ev_name);
             const filter_cb = if (args.len > 1 and args[1] == .callable) args[1] else null;
             var count: usize = 0;
@@ -293,7 +293,7 @@ const NodeEvents = struct {
         if (comptime eq(u8, name, "setMaxListeners")) {
             const val = Builtins.arg(args, 0);
             if (val != .num or std.math.isNan(val.num) or val.num < 0) {
-                return UrlParamsBuiltin.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"n\" is out of range. It must be a non-negative number.");
+                return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"n\" is out of range. It must be a non-negative number.");
             }
             e.max_listeners = if (std.math.isInf(val.num)) std.math.maxInt(usize) else @intFromFloat(@trunc(@min(val.num, 9007199254740991.0)));
             return base.read();
@@ -415,7 +415,7 @@ const WebEventsBuiltin = struct {
     fn eventNew(args: []const V, is_custom: bool) V {
         defer Builtins.release(args);
         if (args.len < 1) return Flow.throwError("TypeError", if (is_custom) "CustomEvent constructor requires at least 1 argument" else "Event constructor requires at least 1 argument");
-        const ev_type = UrlParamsBuiltin.toWebString(args[0]);
+        const ev_type = RtHelpers.toWebString(args[0]);
         defer allocator.free(ev_type);
         var bubbles = false;
         var cancelable = false;
@@ -522,7 +522,7 @@ const WebEventsBuiltin = struct {
             if (args[1] != .callable) return Flow.throwError("TypeError", "EventTarget listener must be a function");
             const opt = Builtins.arg(args, 2);
             if (isOptionSignalAborted(opt)) return .undef;
-            const ev_type = UrlParamsBuiltin.toWebString(args[0]);
+            const ev_type = RtHelpers.toWebString(args[0]);
             defer allocator.free(ev_type);
             t.addEntry(base.collection, ev_type, args[1], parseOnceOption(opt));
             return .undef;
@@ -530,7 +530,7 @@ const WebEventsBuiltin = struct {
         if (comptime eq(u8, name, "removeEventListener")) {
             if (args.len < 2) return Flow.throwError("TypeError", "EventTarget.removeEventListener requires at least 2 arguments");
             if (args[1] != .callable) return .undef;
-            const ev_type = UrlParamsBuiltin.toWebString(args[0]);
+            const ev_type = RtHelpers.toWebString(args[0]);
             defer allocator.free(ev_type);
             t.removeEntry(ev_type, args[1]);
             return .undef;
