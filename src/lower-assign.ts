@@ -1,5 +1,6 @@
 import type { AssignmentExpression, MemberExpression, Node, UpdateExpression } from 'oxc-parser'
 import type { IR } from './ir.ts'
+import { isProcessEnvMember } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
 
 const compoundAssignOps = new Set([
@@ -34,6 +35,13 @@ function lowerMemberAssignment(
 ): IR {
   if (env.namespace(target)) env.unit.fail(target, 'cannot write to a module namespace')
   if (target.property.type === 'PrivateIdentifier') env.unit.fail(target)
+  if (target.object.type === 'MemberExpression' && isProcessEnvMember(env, target.object)) {
+    if (env.state.noArc) env.unit.fail(target, 'process.env writes require ARC')
+    if (n.type !== 'AssignmentExpression' || n.operator !== '=')
+      env.unit.fail(n, 'process.env only supports = assignment')
+    const key: IR = target.computed ? expr(env, target.property) : ['str', target.property.name]
+    return ['discard', ['builtin', 'process_env_set', key, expr(env, n.right)]]
+  }
   const field =
     !target.computed && target.property.type === 'Identifier' ? target.property.name : undefined
   const own = target.object.type === 'ThisExpression' && field !== undefined

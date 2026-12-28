@@ -140,6 +140,7 @@ const Builtins = struct {
         if (comptime eq(u8, name, "buffer_isBuffer")) return BufferOps.isBuffer(args);
         if (comptime eq(u8, name, "buffer_byteLength")) return BufferOps.byteLength(args);
         if (comptime eq(u8, name, "buffer_compare")) return BufferOps.bufferCompare(args);
+        if (NodeDispatch.call(name, args)) |res| return res;
         fail("unknown built-in call");
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {

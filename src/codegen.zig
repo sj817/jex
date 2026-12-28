@@ -235,6 +235,11 @@ pub fn main(init: std.process.Init) !void {
     try emitter.put(@embedFile("timers.zig"));
     try emitter.put(@embedFile("buffer.zig"));
     try emitter.put(@embedFile("buffer-ops.zig"));
+    try emitter.put(@embedFile("process.zig"));
+    try emitter.put(@embedFile("node-os.zig"));
+    try emitter.put(@embedFile("node-path.zig"));
+    try emitter.put(@embedFile("node-fs.zig"));
+    try emitter.put(@embedFile("node-dispatch.zig"));
     try emitter.put(@embedFile("json.zig"));
     try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });
     const slots = ir.object.get("globals").?.integer;

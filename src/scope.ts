@@ -129,8 +129,14 @@ export class ScopeEnv {
   }
 
   namespace(n: MemberExpression): Binding | undefined {
-    if (n.object.type !== 'Identifier' || this.lookup(n.object.name)) return
-    const ns = this.unit.names.get(n.object.name)
+    const ns =
+      n.object.type === 'Identifier'
+        ? this.lookup(n.object.name)
+          ? undefined
+          : this.unit.names.get(n.object.name)
+        : n.object.type === 'MemberExpression'
+          ? this.namespace(n.object)
+          : undefined
     if (ns?.kind !== 'namespace') return
     const key =
       !n.computed && n.property.type === 'Identifier'

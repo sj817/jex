@@ -1,0 +1,112 @@
+// Built-in call dispatcher for process, node:os, node:path, node:fs and node:fs/promises.
+const NodeDispatch = struct {
+    const eq = std.mem.eql;
+
+    fn callProcessOs(comptime name: []const u8, args: []const V) ?V {
+        if (comptime eq(u8, name, "process_argv")) {
+            Builtins.release(args);
+            return ProcessBuiltin.getArgv();
+        }
+        if (comptime eq(u8, name, "process_env")) {
+            Builtins.release(args);
+            return ProcessBuiltin.getEnvObject();
+        }
+        if (comptime eq(u8, name, "process_env_get")) return ProcessBuiltin.envGet(args);
+        if (comptime eq(u8, name, "process_env_set")) return ProcessBuiltin.envSet(args);
+        if (comptime eq(u8, name, "process_platform")) {
+            Builtins.release(args);
+            return str(ProcessBuiltin.platformName());
+        }
+        if (comptime eq(u8, name, "process_arch")) {
+            Builtins.release(args);
+            return str(ProcessBuiltin.archName());
+        }
+        if (comptime eq(u8, name, "process_pid")) {
+            Builtins.release(args);
+            return ProcessBuiltin.getPid();
+        }
+        if (comptime eq(u8, name, "process_cwd")) return ProcessBuiltin.cwd(args);
+        if (comptime eq(u8, name, "process_chdir")) return ProcessBuiltin.chdir(args);
+        if (comptime eq(u8, name, "process_exit")) return ProcessBuiltin.exit(args);
+        if (comptime eq(u8, name, "process_stdout_write")) return ProcessBuiltin.writeStream(args, false);
+        if (comptime eq(u8, name, "process_stderr_write")) return ProcessBuiltin.writeStream(args, true);
+        if (comptime eq(u8, name, "os_EOL")) {
+            Builtins.release(args);
+            return NodeOs.eol();
+        }
+        if (comptime eq(u8, name, "os_platform")) return NodeOs.platform(args);
+        if (comptime eq(u8, name, "os_arch")) return NodeOs.arch(args);
+        if (comptime eq(u8, name, "os_type")) return NodeOs.osType(args);
+        if (comptime eq(u8, name, "os_endianness")) return NodeOs.endianness(args);
+        if (comptime eq(u8, name, "os_tmpdir")) return NodeOs.tmpdir(args);
+        if (comptime eq(u8, name, "os_homedir")) return NodeOs.homedir(args);
+        if (comptime eq(u8, name, "os_hostname")) return NodeOs.hostname(args);
+        if (comptime eq(u8, name, "os_availableParallelism")) return NodeOs.availableParallelism(args);
+        if (comptime eq(u8, name, "os_cpus")) return NodeOs.cpus(args);
+        return null;
+    }
+
+    fn callPathMode(comptime suffix: []const u8, comptime win: bool, args: []const V) ?V {
+        if (comptime eq(u8, suffix, "sep")) {
+            Builtins.release(args);
+            return NodePath.sepStr(win);
+        }
+        if (comptime eq(u8, suffix, "delimiter")) {
+            Builtins.release(args);
+            return NodePath.delimStr(win);
+        }
+        if (comptime eq(u8, suffix, "isAbsolute")) return NodePath.isAbsolute(args, win);
+        if (comptime eq(u8, suffix, "normalize")) return NodePath.normalize(args, win);
+        if (comptime eq(u8, suffix, "join")) return NodePath.join(args, win);
+        if (comptime eq(u8, suffix, "resolve")) return NodePath.resolve(args, win);
+        if (comptime eq(u8, suffix, "dirname")) return NodePath.dirname(args, win);
+        if (comptime eq(u8, suffix, "basename")) return NodePath.basename(args, win);
+        if (comptime eq(u8, suffix, "extname")) return NodePath.extname(args, win);
+        if (comptime eq(u8, suffix, "parse")) return NodePath.parse(args, win);
+        if (comptime eq(u8, suffix, "format")) return NodePath.format(args, win);
+        if (comptime eq(u8, suffix, "relative")) return NodePath.relative(args, win);
+        return null;
+    }
+
+    fn callFs(comptime name: []const u8, args: []const V) ?V {
+        if (comptime eq(u8, name, "fs_readFileSync")) return NodeFs.readFileSync(args);
+        if (comptime eq(u8, name, "fs_writeFileSync")) return NodeFs.writeFileSync(args);
+        if (comptime eq(u8, name, "fs_appendFileSync")) return NodeFs.appendFileSync(args);
+        if (comptime eq(u8, name, "fs_existsSync")) return NodeFs.existsSync(args);
+        if (comptime eq(u8, name, "fs_accessSync")) return NodeFs.accessSync(args);
+        if (comptime eq(u8, name, "fs_statSync")) return NodeFs.statSync(args);
+        if (comptime eq(u8, name, "fs_readdirSync")) return NodeFs.readdirSync(args);
+        if (comptime eq(u8, name, "fs_mkdirSync")) return NodeFs.mkdirSync(args);
+        if (comptime eq(u8, name, "fs_unlinkSync")) return NodeFs.unlinkSync(args);
+        if (comptime eq(u8, name, "fs_rmdirSync")) return NodeFs.rmdirSync(args);
+        if (comptime eq(u8, name, "fs_rmSync")) return NodeFs.rmSync(args);
+        if (comptime eq(u8, name, "fs_renameSync")) return NodeFs.renameSync(args);
+        if (comptime eq(u8, name, "fs_copyFileSync")) return NodeFs.copyFileSync(args);
+        if (comptime eq(u8, name, "fs_realpathSync")) return NodeFs.realpathSync(args);
+        if (comptime eq(u8, name, "fsp_readFile")) return NodeFs.wrapAsync(NodeFs.readFileSync(args));
+        if (comptime eq(u8, name, "fsp_writeFile")) return NodeFs.wrapAsync(NodeFs.writeFileSync(args));
+        if (comptime eq(u8, name, "fsp_appendFile")) return NodeFs.wrapAsync(NodeFs.appendFileSync(args));
+        if (comptime eq(u8, name, "fsp_access")) return NodeFs.wrapAsync(NodeFs.accessSync(args));
+        if (comptime eq(u8, name, "fsp_stat")) return NodeFs.wrapAsync(NodeFs.statSync(args));
+        if (comptime eq(u8, name, "fsp_readdir")) return NodeFs.wrapAsync(NodeFs.readdirSync(args));
+        if (comptime eq(u8, name, "fsp_mkdir")) return NodeFs.wrapAsync(NodeFs.mkdirSync(args));
+        if (comptime eq(u8, name, "fsp_unlink")) return NodeFs.wrapAsync(NodeFs.unlinkSync(args));
+        if (comptime eq(u8, name, "fsp_rmdir")) return NodeFs.wrapAsync(NodeFs.rmdirSync(args));
+        if (comptime eq(u8, name, "fsp_rm")) return NodeFs.wrapAsync(NodeFs.rmSync(args));
+        if (comptime eq(u8, name, "fsp_rename")) return NodeFs.wrapAsync(NodeFs.renameSync(args));
+        if (comptime eq(u8, name, "fsp_copyFile")) return NodeFs.wrapAsync(NodeFs.copyFileSync(args));
+        if (comptime eq(u8, name, "fsp_realpath")) return NodeFs.wrapAsync(NodeFs.realpathSync(args));
+        return null;
+    }
+
+    fn call(comptime name: []const u8, args: []const V) ?V {
+        if (callProcessOs(name, args)) |res| return res;
+        if (comptime std.mem.startsWith(u8, name, "path_"))
+            return callPathMode(name[5..], NodePath.native_win, args);
+        if (comptime std.mem.startsWith(u8, name, "posix_"))
+            return callPathMode(name[6..], false, args);
+        if (comptime std.mem.startsWith(u8, name, "win32_"))
+            return callPathMode(name[6..], true, args);
+        return callFs(name, args);
+    }
+};

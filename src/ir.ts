@@ -32,6 +32,7 @@ export type CompilerState = {
   control: boolean
   exceptions: boolean
   classMethods: Set<string>
+  builtinWrappers: Map<string, number>
   all: Compiled[]
   nextId: number
   compile: (
@@ -160,13 +161,6 @@ export const numberCalls = new Set([
   'isSafeInteger',
   'parseInt',
   'parseFloat',
-  'queueMicrotask',
-  'setTimeout',
-  'clearTimeout',
-  'setInterval',
-  'clearInterval',
-  'setImmediate',
-  'clearImmediate',
 ])
 export const globalCalls = new Set([
   'Number',
@@ -392,4 +386,7 @@ export const methods = new Set([
   'writeUInt16LE',
   'writeUInt32BE',
   'writeUInt32LE',
+  'isFile',
+  'isDirectory',
+  'isSymbolicLink',
 ])

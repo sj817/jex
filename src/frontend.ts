@@ -101,6 +101,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
     control: false,
     exceptions: false,
     classMethods: collectClassMethods(graph.units),
+    builtinWrappers: new Map(),
     all: [],
     nextId: graph.functions,
     compile: (unit, params, body, options) => compileFunction(state, unit, params, body, options),

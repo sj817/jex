@@ -13,13 +13,16 @@ import {
   type StringLiteral,
 } from 'oxc-parser'
 import { ResolverFactory } from 'oxc-resolver'
+import { isBuiltinSpecifier, resolveBuiltinModule } from './node-builtins.ts'
 
 export type Stmt = Statement | Directive
 export type Binding =
   | { kind: 'fn'; id: number; n: OxcFunction }
   | { kind: 'value'; id: number; mutable: boolean }
   | { kind: 'namespace'; exports: Exports }
-type Exports = Map<string, Binding | null>
+  | { kind: 'builtin_fn'; op: string; arity: number; throws?: boolean; needsArc?: boolean }
+  | { kind: 'builtin_val'; op: string }
+export type Exports = Map<string, Binding | null>
 type Site = { start?: number; type?: string }
 export type Unit = {
   fail: (site: Site, msg?: string) => never
@@ -88,6 +91,9 @@ function registerFn(state: LinkerState, unit: Unit, n: OxcFunction) {
 
 function resolveDependency(state: LinkerState, ctx: UnitBuild, site: StringLiteral): Exports {
   const spec = site.value
+  const builtin = resolveBuiltinModule(spec)
+  if (builtin) return builtin
+  if (isBuiltinSpecifier(spec)) ctx.unit.fail(site, `unsupported Node.js built-in module "${spec}"`)
   const result = state.resolver.resolveFileSync(ctx.file, spec)
   if (!result.path || result.builtin) ctx.unit.fail(site, `cannot resolve local module "${spec}"`)
   const dest = realpathSync.native(result.path)

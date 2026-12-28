@@ -34,6 +34,7 @@ import {
   uint8Calls,
 } from './ir.ts'
 import { lowerAssignment } from './lower-assign.ts'
+import { lowerProcessCall, lowerProcessMember, wrapBuiltinFn } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
 
 export function lowerMember(env: ScopeEnv, n: MemberExpression): [IR, IR] {
@@ -247,21 +248,10 @@ function lowerMemberExpr(env: ScopeEnv, n: MemberExpression): IR {
   const b = env.namespace(n)
   if (b?.kind === 'fn') return ['named', b.id, callbackArity(b.n.params)]
   if (b?.kind === 'value') return ['global', b.id]
-  if (
-    obj.type === 'MemberExpression' &&
-    obj.object.type === 'Identifier' &&
-    obj.object.name === 'process' &&
-    !env.lookup('process') &&
-    !env.unit.names.has('process') &&
-    !obj.computed &&
-    obj.property.name === 'argv' &&
-    n.computed &&
-    n.property.type === 'Literal' &&
-    typeof n.property.value === 'number' &&
-    Number.isSafeInteger(n.property.value) &&
-    n.property.value >= 2
-  )
-    return ['argv', n.property.value - 1]
+  if (b?.kind === 'builtin_fn') return wrapBuiltinFn(env, n, b)
+  if (b?.kind === 'builtin_val') return ['builtin', b.op]
+  const proc = lowerProcessMember(env, n, lowerExpr)
+  if (proc) return proc
   return ['get', ...lowerMember(env, n)]
 }
 
@@ -385,6 +375,10 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
     c.property.name === 'log'
   )
     return ['log', ...n.arguments.map((a) => lowerExpr(env, a))]
+  if (c.type === 'MemberExpression') {
+    const procCall = lowerProcessCall(env, n, c, () => n.arguments.map((a) => lowerExpr(env, a)))
+    if (procCall) return procCall
+  }
   const ns = c.type === 'MemberExpression' ? env.namespace(c) : undefined
   if (!ns && c.type === 'MemberExpression' && !c.computed && c.property.type === 'Identifier')
     return lowerMemberCall(env, n, c, c.property.name)
@@ -395,6 +389,11 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
         ? env.unit.names.get(c.name)
         : undefined
   const args = n.arguments.map((a) => lowerExpr(env, a))
+  if (fn?.kind === 'builtin_fn') {
+    if (fn.needsArc && env.state.noArc) env.unit.fail(n, 'Promise and async require ARC')
+    if (fn.throws) env.state.control = env.state.exceptions = true
+    return ['builtin', fn.op, ...args]
+  }
   if (fn?.kind !== 'fn') {
     if (c.type === 'Identifier' && !env.lookup(c.name) && !env.unit.names.has(c.name))
       env.unit.fail(n, `unsupported call ${c.name}`)
@@ -455,6 +454,8 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
       const binding = env.unit.names.get(n.name)
       if (binding?.kind === 'fn') return ['named', binding.id, callbackArity(binding.n.params)]
       if (binding?.kind === 'value') return ['global', binding.id]
+      if (binding?.kind === 'builtin_fn') return wrapBuiltinFn(env, n, binding)
+      if (binding?.kind === 'builtin_val') return ['builtin', binding.op]
       if (n.name === 'undefined' && !binding) return ['undefined']
       if (!binding && (n.name === 'NaN' || n.name === 'Infinity')) return ['special', n.name]
       return env.unit.fail(n, `unknown binding ${n.name}`)

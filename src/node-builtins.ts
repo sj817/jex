@@ -1,0 +1,220 @@
+import type { CallExpression, MemberExpression, Node } from 'oxc-parser'
+import type { IR } from './ir.ts'
+import type { Binding, Exports } from './modules.ts'
+import type { ScopeEnv } from './scope.ts'
+
+function fnBinding(op: string, arity: number, throws = true, needsArc = false): Binding {
+  return { kind: 'builtin_fn', op, arity, throws, needsArc }
+}
+
+function valBinding(op: string): Binding {
+  return { kind: 'builtin_val', op }
+}
+
+function makePathExports(prefix: string): Exports {
+  const exports: Exports = new Map([
+    ['sep', valBinding(`${prefix}sep`)],
+    ['delimiter', valBinding(`${prefix}delimiter`)],
+    ['isAbsolute', fnBinding(`${prefix}isAbsolute`, 1)],
+    ['normalize', fnBinding(`${prefix}normalize`, 1)],
+    ['join', fnBinding(`${prefix}join`, 64)],
+    ['resolve', fnBinding(`${prefix}resolve`, 64)],
+    ['dirname', fnBinding(`${prefix}dirname`, 1)],
+    ['basename', fnBinding(`${prefix}basename`, 2)],
+    ['extname', fnBinding(`${prefix}extname`, 1)],
+    ['parse', fnBinding(`${prefix}parse`, 1)],
+    ['format', fnBinding(`${prefix}format`, 1)],
+    ['relative', fnBinding(`${prefix}relative`, 2)],
+  ])
+  return exports
+}
+
+function makePathModule(): Exports {
+  const posix = makePathExports('posix_')
+  const win32 = makePathExports('win32_')
+  const root = makePathExports('path_')
+  root.set('posix', { kind: 'namespace', exports: posix })
+  root.set('win32', { kind: 'namespace', exports: win32 })
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeOsModule(): Exports {
+  const root: Exports = new Map([
+    ['EOL', valBinding('os_EOL')],
+    ['platform', fnBinding('os_platform', 0, false)],
+    ['arch', fnBinding('os_arch', 0, false)],
+    ['type', fnBinding('os_type', 0, false)],
+    ['endianness', fnBinding('os_endianness', 0, false)],
+    ['tmpdir', fnBinding('os_tmpdir', 0, false)],
+    ['homedir', fnBinding('os_homedir', 0, false)],
+    ['hostname', fnBinding('os_hostname', 0, false)],
+    ['availableParallelism', fnBinding('os_availableParallelism', 0, false)],
+    ['cpus', fnBinding('os_cpus', 0, false)],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeFsPromisesExports(): Exports {
+  const root: Exports = new Map([
+    ['readFile', fnBinding('fsp_readFile', 2, true, true)],
+    ['writeFile', fnBinding('fsp_writeFile', 3, true, true)],
+    ['appendFile', fnBinding('fsp_appendFile', 3, true, true)],
+    ['access', fnBinding('fsp_access', 2, true, true)],
+    ['stat', fnBinding('fsp_stat', 1, true, true)],
+    ['readdir', fnBinding('fsp_readdir', 2, true, true)],
+    ['mkdir', fnBinding('fsp_mkdir', 2, true, true)],
+    ['unlink', fnBinding('fsp_unlink', 1, true, true)],
+    ['rmdir', fnBinding('fsp_rmdir', 2, true, true)],
+    ['rm', fnBinding('fsp_rm', 2, true, true)],
+    ['rename', fnBinding('fsp_rename', 2, true, true)],
+    ['copyFile', fnBinding('fsp_copyFile', 2, true, true)],
+    ['realpath', fnBinding('fsp_realpath', 1, true, true)],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeFsModule(): Exports {
+  const promises = makeFsPromisesExports()
+  const root: Exports = new Map([
+    ['readFileSync', fnBinding('fs_readFileSync', 2)],
+    ['writeFileSync', fnBinding('fs_writeFileSync', 3)],
+    ['appendFileSync', fnBinding('fs_appendFileSync', 3)],
+    ['existsSync', fnBinding('fs_existsSync', 1, false)],
+    ['accessSync', fnBinding('fs_accessSync', 2)],
+    ['statSync', fnBinding('fs_statSync', 1)],
+    ['readdirSync', fnBinding('fs_readdirSync', 2)],
+    ['mkdirSync', fnBinding('fs_mkdirSync', 2)],
+    ['unlinkSync', fnBinding('fs_unlinkSync', 1)],
+    ['rmdirSync', fnBinding('fs_rmdirSync', 2)],
+    ['rmSync', fnBinding('fs_rmSync', 2)],
+    ['renameSync', fnBinding('fs_renameSync', 2)],
+    ['copyFileSync', fnBinding('fs_copyFileSync', 2)],
+    ['realpathSync', fnBinding('fs_realpathSync', 1)],
+    ['promises', { kind: 'namespace', exports: promises }],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeProcessModule(): Exports {
+  const stdout: Exports = new Map([['write', fnBinding('process_stdout_write', 1)]])
+  const stderr: Exports = new Map([['write', fnBinding('process_stderr_write', 1)]])
+  const root: Exports = new Map([
+    ['argv', valBinding('process_argv')],
+    ['env', valBinding('process_env')],
+    ['platform', valBinding('process_platform')],
+    ['arch', valBinding('process_arch')],
+    ['pid', valBinding('process_pid')],
+    ['cwd', fnBinding('process_cwd', 0)],
+    ['chdir', fnBinding('process_chdir', 1)],
+    ['exit', fnBinding('process_exit', 1, false)],
+    ['stdout', { kind: 'namespace', exports: stdout }],
+    ['stderr', { kind: 'namespace', exports: stderr }],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+export function resolveBuiltinModule(spec: string): Exports | null {
+  const name = spec.startsWith('node:') ? spec.slice(5) : spec
+  if (name === 'path') return makePathModule()
+  if (name === 'os') return makeOsModule()
+  if (name === 'fs') return makeFsModule()
+  if (name === 'fs/promises') return makeFsPromisesExports()
+  if (name === 'process') return makeProcessModule()
+  return null
+}
+
+export function isBuiltinSpecifier(spec: string): boolean {
+  return spec.startsWith('node:')
+}
+
+export function wrapBuiltinFn(
+  env: ScopeEnv,
+  site: Node,
+  b: Extract<Binding, { kind: 'builtin_fn' }>,
+): IR {
+  if (b.needsArc && env.state.noArc) env.unit.fail(site, 'Promise and async require ARC')
+  if (b.throws) env.state.control = env.state.exceptions = true
+  let id = env.state.builtinWrappers.get(b.op)
+  if (id === undefined) {
+    id = ++env.state.nextId
+    env.state.all[id] = [0, 0, [['return', ['builtin', b.op, ['spread', ['rest', 0]]]]]]
+    env.state.builtinWrappers.set(b.op, id)
+  }
+  return ['named', id, b.arity]
+}
+
+export function isProcessEnvMember(env: ScopeEnv, n: MemberExpression): boolean {
+  return (
+    !n.computed &&
+    n.property.type === 'Identifier' &&
+    n.property.name === 'env' &&
+    env.builtin(n.object, 'process')
+  )
+}
+
+export function lowerProcessMember(
+  env: ScopeEnv,
+  n: MemberExpression,
+  expr: (env: ScopeEnv, x: Node | null) => IR,
+): IR | null {
+  const obj = n.object
+  if (obj.type === 'MemberExpression' && isProcessEnvMember(env, obj)) {
+    if (n.property.type === 'PrivateIdentifier') env.unit.fail(n)
+    const key: IR = n.computed ? expr(env, n.property) : ['str', n.property.name]
+    return ['builtin', 'process_env_get', key]
+  }
+  if (
+    obj.type === 'MemberExpression' &&
+    env.builtin(obj.object, 'process') &&
+    !obj.computed &&
+    obj.property.type === 'Identifier' &&
+    obj.property.name === 'argv' &&
+    n.computed &&
+    n.property.type === 'Literal' &&
+    typeof n.property.value === 'number' &&
+    Number.isSafeInteger(n.property.value) &&
+    n.property.value >= 2
+  )
+    return ['argv', n.property.value - 1]
+  if (env.builtin(obj, 'process') && !n.computed && n.property.type === 'Identifier') {
+    const prop = n.property.name
+    if (['argv', 'env', 'platform', 'arch', 'pid'].includes(prop))
+      return ['builtin', `process_${prop}`]
+    env.unit.fail(n, `unsupported process.${prop}`)
+  }
+  return null
+}
+
+export function lowerProcessCall(
+  env: ScopeEnv,
+  n: CallExpression,
+  c: MemberExpression,
+  evalArgs: () => IR[],
+): IR | null {
+  if (c.computed || c.property.type !== 'Identifier') return null
+  const name = c.property.name
+  if (env.builtin(c.object, 'process')) {
+    if (name === 'cwd' || name === 'chdir') {
+      env.state.control = env.state.exceptions = true
+      return ['builtin', `process_${name}`, ...evalArgs()]
+    }
+    if (name === 'exit') return ['builtin', 'process_exit', ...evalArgs()]
+    env.unit.fail(n, `unsupported process.${name}`)
+  }
+  if (
+    c.object.type === 'MemberExpression' &&
+    !c.object.computed &&
+    c.object.property.type === 'Identifier' &&
+    env.builtin(c.object.object, 'process') &&
+    (c.object.property.name === 'stdout' || c.object.property.name === 'stderr')
+  ) {
+    if (name !== 'write') env.unit.fail(n, `unsupported process.${c.object.property.name}.${name}`)
+    return ['builtin', `process_${c.object.property.name}_write`, ...evalArgs()]
+  }
+  return null
+}

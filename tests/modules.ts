@@ -63,7 +63,7 @@ export async function moduleTests(
     ["import {value} from './source.ts'; value=2", /mutable local/],
     ["import './bad.ts'", /bad\.ts:2:11.*unknown binding/],
     ["import nope from './both.ts'", /missing export/],
-    ["import 'node:fs'", /cannot resolve|unsupported dependency/],
+    ["import 'node:vm'", /cannot resolve|unsupported/],
   ]
   for (const [code, pattern] of rejects) assert.throws(() => lower(root, code), pattern)
   assert.equal(lower(resolve('examples/modules/index.ts')).modules, 4)

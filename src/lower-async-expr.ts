@@ -24,6 +24,7 @@ import {
 } from './ir.ts'
 import { lowerExpr } from './lower-expr.ts'
 import { lowerBind } from './lower-stmt.ts'
+import { isProcessEnvMember, lowerProcessCall } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
 
 export type AsyncState = [number, number, IR[]]
@@ -276,6 +277,10 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
     c.property.name === 'log'
   )
     return ['log', ...lowerArgList(ctx, n.arguments)]
+  if (c.type === 'MemberExpression') {
+    const procCall = lowerProcessCall(env, n, c, () => lowerArgList(ctx, n.arguments))
+    if (procCall) return procCall
+  }
   const ns = c.type === 'MemberExpression' ? env.namespace(c) : undefined
   if (!ns && c.type === 'MemberExpression' && !c.computed && c.property.type === 'Identifier')
     return lowerAsyncMemberCall(ctx, n, c, c.property.name)
@@ -285,6 +290,7 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
       : c.type === 'Identifier' && !env.lookup(c.name)
         ? env.unit.names.get(c.name)
         : undefined
+  if (fn?.kind === 'builtin_fn') return ['builtin', fn.op, ...lowerArgList(ctx, n.arguments)]
   if (fn?.kind === 'fn') return ['call', fn.id, ...lowerArgList(ctx, n.arguments)]
   const rawCallee = lowerAsyncExpr(ctx, c)
   const callee = n.arguments.some((a) => containsAwait(a)) ? spill(ctx, rawCallee) : rawCallee
@@ -407,6 +413,15 @@ export function lowerAsyncAssign(ctx: AsyncCtx, n: AssignmentExpression): void {
   }
   if (n.left.type === 'MemberExpression') {
     if (n.left.property.type === 'PrivateIdentifier') env.unit.fail(n.left)
+    if (n.left.object.type === 'MemberExpression' && isProcessEnvMember(env, n.left.object)) {
+      if (n.operator !== '=') env.unit.fail(n, 'process.env only supports = assignment')
+      const keyRaw: IR = n.left.computed
+        ? lowerAsyncExpr(ctx, n.left.property)
+        : ['str', n.left.property.name]
+      const key = containsAwait(n.right) ? spill(ctx, keyRaw) : keyRaw
+      ctx.emit(['discard', ['builtin', 'process_env_set', key, lowerAsyncExpr(ctx, n.right)]])
+      return
+    }
     const objRaw = lowerAsyncExpr(ctx, n.left.object)
     const needObjSpill = containsAwait(n.left.property) || containsAwait(n.right)
     const obj = needObjSpill ? spill(ctx, objRaw) : objRaw

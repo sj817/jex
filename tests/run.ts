@@ -322,8 +322,8 @@ try {
   await runner.runAll()
   console.log(
     'PASS',
-    invalid.length + 22,
-    'invalid sources, 38 no-ARC writes, 71 invalid runtime operations and 10 uncaught errors verified',
+    invalid.length + 33,
+    'invalid sources, 43 no-ARC writes, 71 invalid runtime operations and 10 uncaught errors verified',
   )
 } finally {
   rmSync(tmp, { recursive: true, force: true })

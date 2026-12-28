@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { lower } from '../src/frontend.ts'
-import type { RunnerHooks } from './runner.ts'
+import { type RunnerHooks, spawnAsync } from './runner.ts'
 
 export function stdlibExtraTests(hooks: RunnerHooks) {
   const { compare, checkCollections, rejectCall } = hooks
@@ -63,6 +63,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   regexTests(hooks)
   asyncTests(hooks)
   timersBufferTests(hooks)
+  nodeBuiltinTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {
@@ -160,5 +161,48 @@ function timersBufferTests({ compare, checkCollections, rejectCall, checkUncaugh
     'const Buffer = {}; Buffer.alloc(1)',
   ]) {
     assert.throws(() => lower('invalid-buf.ts', code), /invalid-buf\.ts:\d+:\d+/)
+  }
+}
+
+function nodeBuiltinTests({ compare, checkCollections }: RunnerHooks) {
+  compare('examples/fs-tool.ts', [], ['cli'])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/node-std.ts', flags, [[], ['arg1', 'arg2'], ['long']])
+  }
+  checkCollections('tests/fixtures/node-async-fs.ts', [], [[], ['long']], async (binary) => {
+    const exited = await spawnAsync(binary, ['exit42'], { timeout: 10000 })
+    assert.equal(exited.status, 42, exited.stderr)
+    assert.equal(exited.stdout, 'exiting\n')
+  })
+  for (const code of ["process.env.X = '1'", "process.env['X'] = '1'"]) {
+    assert.throws(
+      () => lower('noarc-env.ts', code, { noArc: true }),
+      /process\.env writes require ARC/,
+    )
+  }
+  for (const code of [
+    "import { readFile } from 'node:fs/promises'; readFile('a')",
+    "import fs from 'node:fs'; fs.promises.readFile('a')",
+    "import { readFile } from 'node:fs/promises'; const fn = readFile",
+  ]) {
+    assert.throws(
+      () => lower('noarc-fsp.ts', code, { noArc: true }),
+      /Promise and async require ARC/,
+    )
+  }
+  for (const code of [
+    "import 'node:cluster'",
+    "import { missing } from 'node:path'",
+    "import { missing } from 'node:os'",
+    "import { missing } from 'node:fs'",
+    "import { missing } from 'node:fs/promises'",
+    "import { missing } from 'node:process'",
+    "import path from 'node:path'; path.unknown()",
+    'process.unknown()',
+    'process.stdout.unknown()',
+    'const x = process.unknown',
+    'const process = {}; process.cwd()',
+  ]) {
+    assert.throws(() => lower('invalid-node.ts', code), /invalid-node\.ts:\d+:\d+/)
   }
 }

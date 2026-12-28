@@ -402,6 +402,7 @@ fn argument(i: usize) V {
 pub fn main(init: std.process.Init) !void {
     allocator = init.gpa;
     global_io = init.io;
+    ProcessBuiltin.init(init.environ_map);
     EventLoop.initClock();
     argv = try init.minimal.args.toSlice(init.arena.allocator());
     var buf: [4096]u8 = undefined;
