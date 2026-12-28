@@ -225,6 +225,8 @@ export const builtinNewOps: readonly (readonly [string, string, boolean, boolean
   ['CustomEvent', 'custom_event_new', true, false],
   ['EventTarget', 'event_target_new', true, true, 'EventTarget requires ARC'],
   ['AbortController', 'abort_controller_new', true, true, 'AbortController requires ARC'],
+  ['DOMException', 'dom_exception_new', true, false],
+  ['MessageChannel', 'mc_new', true, true, 'MessageChannel requires ARC'],
   ['WebSocket', 'ws_new', true, true, 'WebSocket requires ARC'],
 ]
 export const builtinInstanceKinds: readonly (readonly [string, string])[] = [
@@ -242,9 +244,10 @@ export const builtinInstanceKinds: readonly (readonly [string, string])[] = [
   ['FormData', 'form_data'],
   ['Request', 'http_request'],
   ['Response', 'http_response'],
-  ['EventTarget', 'event_target'],
   ['AbortSignal', 'abort_signal'],
   ['AbortController', 'abort_controller'],
+  ['MessageChannel', 'message_channel'],
+  ['MessagePort', 'message_port'],
   ['WebSocket', 'web_socket'],
   ['Array', 'array'],
 ]
@@ -289,6 +292,9 @@ export const builtinFunctionNames = new Set([
   'EventTarget',
   'AbortController',
   'AbortSignal',
+  'DOMException',
+  'MessageChannel',
+  'MessagePort',
   'CryptoKey',
   'WebSocket',
   'fetch',
@@ -350,6 +356,9 @@ export const bareNewOnlyNames = [
   'EventTarget',
   'AbortController',
   'AbortSignal',
+  'DOMException',
+  'MessageChannel',
+  'MessagePort',
   'CryptoKey',
   'WebSocket',
 ] as const

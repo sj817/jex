@@ -92,6 +92,8 @@ const WebCryptoSubtle = struct {
                 const priv_k = Collection.makeCryptoKey(K.create(true, .private, .ed25519, null, 0, ext, usages & K.USE_SIGN, &pair.full64));
                 return resolveProm(Collection.make(false, &.{ str("publicKey"), pub_k, str("privateKey"), priv_k }));
             },
+            .ecdsa_p256, .ecdsa_p384 => return NodeCryptoEc.subtleGenerateKey(alg_v, true, ext, usages),
+            .x25519 => return NodeCryptoEc.subtleGenerateKey(alg_v, false, ext, usages),
             .hkdf, .pbkdf2 => return rejectDom("NotSupportedError", "generateKey is not supported for this algorithm"),
         }
     }
@@ -127,6 +129,7 @@ const WebCryptoSubtle = struct {
                 if (bytes.len != 32) return rejectDom("DataError", "Ed25519 raw public key must be 32 bytes");
                 return makeKeyProm(.public, .ed25519, null, 0, ext, usages, bytes);
             },
+            .ecdsa_p256, .ecdsa_p384, .x25519 => unreachable,
         }
     }
 
@@ -190,6 +193,7 @@ const WebCryptoSubtle = struct {
         const usages = K.parseUsages(Builtins.arg(args, 4)) orelse return rejectType("Invalid keyUsages");
         const kind = K.parseAlgoKind(alg_v) orelse return rejectDom("NotSupportedError", "Unrecognized algorithm");
         const fmt = fmt_v.str.bytes;
+        if (NodeCryptoEc.isEcOrX25519(kind)) return NodeCryptoEc.subtleImportKey(fmt, data_v, alg_v, kind != .x25519, ext, usages);
         if (eq(u8, fmt, "jwk")) return importJwk(data_v, alg_v, kind, ext, usages);
         const bytes = BinaryViews.extractBytes(data_v) orelse return rejectType("keyData must be a BufferSource");
         if (eq(u8, fmt, "raw")) return importRaw(bytes, alg_v, kind, ext, usages, .undef);
@@ -227,6 +231,7 @@ const WebCryptoSubtle = struct {
         const k = getWebKey(Builtins.arg(args, 1)) orelse return rejectType("The \"key\" argument must be a CryptoKey");
         if (!k.extractable) return rejectDom("InvalidAccessError", "key is not extractable");
         const fmt = fmt_v.str.bytes;
+        if (NodeCryptoEc.isEcOrX25519(k.algo)) return NodeCryptoEc.subtleExportKey(fmt, k);
         if (eq(u8, fmt, "jwk")) return exportJwk(k);
         if (eq(u8, fmt, "raw")) {
             if (k.key_type != .secret and !(k.algo == .ed25519 and k.key_type == .public))
@@ -254,9 +259,12 @@ const WebCryptoSubtle = struct {
     fn sign(args: []const V) V {
         if (!use_arc) fail("WebCrypto subtle requires ARC");
         defer Builtins.release(args);
-        const kind = K.parseAlgoKind(Builtins.arg(args, 0)) orelse return rejectDom("NotSupportedError", "Unrecognized sign algorithm");
+        const alg_v = Builtins.arg(args, 0);
+        const kind = K.parseAlgoKind(alg_v) orelse return rejectDom("NotSupportedError", "Unrecognized sign algorithm");
         const k = getWebKey(Builtins.arg(args, 1)) orelse return rejectType("The \"key\" argument must be a CryptoKey");
-        if (k.algo != kind or (k.usages & K.USE_SIGN) == 0) return rejectDom("InvalidAccessError", "Key does not support sign");
+        const is_ec = kind == .ecdsa_p256;
+        const alg_ok = if (is_ec) (k.algo == .ecdsa_p256 or k.algo == .ecdsa_p384) else k.algo == kind;
+        if (!alg_ok or (k.usages & K.USE_SIGN) == 0) return rejectDom("InvalidAccessError", "Key does not support sign");
         const data = BinaryViews.extractBytes(Builtins.arg(args, 2)) orelse return rejectType("data must be a BufferSource");
         if (kind == .hmac) {
             var mac: [64]u8 = undefined;
@@ -268,15 +276,19 @@ const WebCryptoSubtle = struct {
             const sig = NodeCryptoAsym.ed25519Sign(k.raw[0..64].*, data) orelse return rejectDom("OperationError", "Ed25519 signing failed");
             return resolveProm(makeArrayBuffer(allocator.dupe(u8, &sig) catch @panic("out of memory")));
         }
+        if (is_ec) return NodeCryptoEc.subtleSignEc(alg_v, k, data);
         return rejectDom("NotSupportedError", "Algorithm does not support sign");
     }
 
     fn verify(args: []const V) V {
         if (!use_arc) fail("WebCrypto subtle requires ARC");
         defer Builtins.release(args);
-        const kind = K.parseAlgoKind(Builtins.arg(args, 0)) orelse return rejectDom("NotSupportedError", "Unrecognized verify algorithm");
+        const alg_v = Builtins.arg(args, 0);
+        const kind = K.parseAlgoKind(alg_v) orelse return rejectDom("NotSupportedError", "Unrecognized verify algorithm");
         const k = getWebKey(Builtins.arg(args, 1)) orelse return rejectType("The \"key\" argument must be a CryptoKey");
-        if (k.algo != kind or (k.usages & K.USE_VERIFY) == 0) return rejectDom("InvalidAccessError", "Key does not support verify");
+        const is_ec = kind == .ecdsa_p256;
+        const alg_ok = if (is_ec) (k.algo == .ecdsa_p256 or k.algo == .ecdsa_p384) else k.algo == kind;
+        if (!alg_ok or (k.usages & K.USE_VERIFY) == 0) return rejectDom("InvalidAccessError", "Key does not support verify");
         const sig = BinaryViews.extractBytes(Builtins.arg(args, 2)) orelse return rejectType("signature must be a BufferSource");
         const data = BinaryViews.extractBytes(Builtins.arg(args, 3)) orelse return rejectType("data must be a BufferSource");
         if (kind == .hmac) {
@@ -288,6 +300,7 @@ const WebCryptoSubtle = struct {
             if (k.key_type != .public or k.raw.len != 32) return rejectDom("InvalidAccessError", "Ed25519 verify requires a public key");
             return resolveProm(boolean(NodeCryptoAsym.ed25519Verify(k.raw[0..32].*, sig, data)));
         }
+        if (is_ec) return NodeCryptoEc.subtleVerifyEc(alg_v, k, sig, data);
         return rejectDom("NotSupportedError", "Algorithm does not support verify");
     }
 
@@ -446,6 +459,7 @@ const WebCryptoSubtle = struct {
 
     fn deriveRawBytes(alg_v: V, base_key: *const K, length_bits: usize, err_out: *?V) ?[]u8 {
         const kind = K.parseAlgoKind(alg_v) orelse return failDerive(err_out, rejectDom("NotSupportedError", "Unrecognized derivation algorithm"));
+        if (kind == .x25519) return NodeCryptoEc.subtleDeriveX25519(alg_v, base_key, length_bits, err_out);
         if (kind != .hkdf and kind != .pbkdf2) return failDerive(err_out, rejectDom("NotSupportedError", "Algorithm does not support derivation"));
         if (base_key.algo != kind) return failDerive(err_out, rejectDom("InvalidAccessError", "Key algorithm does not match derivation algorithm"));
         if (length_bits % 8 != 0) return failDerive(err_out, rejectDom("OperationError", "Derived length must be a multiple of 8 bits"));
@@ -478,10 +492,13 @@ const WebCryptoSubtle = struct {
         const k = getWebKey(Builtins.arg(args, 1)) orelse return rejectType("The \"baseKey\" argument must be a CryptoKey");
         if ((k.usages & K.USE_DERIVE_BITS) == 0) return rejectDom("InvalidAccessError", "Key does not support deriveBits");
         const len_v = Builtins.arg(args, 2);
-        if (len_v != .num or !std.math.isFinite(len_v.num) or @trunc(len_v.num) != len_v.num or len_v.num < 0.0 or len_v.num > @as(f64, @floatFromInt(NodeCrypto.max_bytes * 8)))
-            return rejectDom("OperationError", "Invalid deriveBits length");
+        const bits: usize = if ((len_v == .nil or len_v == .undef) and K.parseAlgoKind(alg_v) == .x25519) 256 else blk: {
+            if (len_v != .num or !std.math.isFinite(len_v.num) or @trunc(len_v.num) != len_v.num or len_v.num < 0.0 or len_v.num > @as(f64, @floatFromInt(NodeCrypto.max_bytes * 8)))
+                return rejectDom("OperationError", "Invalid deriveBits length");
+            break :blk @intFromFloat(len_v.num);
+        };
         var err_p: ?V = null;
-        const raw = deriveRawBytes(alg_v, k, @intFromFloat(len_v.num), &err_p) orelse return err_p.?;
+        const raw = deriveRawBytes(alg_v, k, bits, &err_p) orelse return err_p.?;
         return resolveProm(makeArrayBuffer(raw));
     }
 

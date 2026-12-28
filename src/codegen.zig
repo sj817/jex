@@ -277,8 +277,13 @@ pub fn main(init: std.process.Init) !void {
     try emitter.put(@embedFile("node-util-parseargs.zig"));
     try emitter.put(@embedFile("node-tty-console-puny.zig"));
     try emitter.put(@embedFile("node-crypto-key.zig"));
+    try emitter.put(@embedFile("node-crypto-ec.zig"));
     try emitter.put(@embedFile("web-crypto-subtle.zig"));
     try emitter.put(@embedFile("node-consumers-diag-als.zig"));
+    try emitter.put(@embedFile("node-constants.zig"));
+    try emitter.put(@embedFile("message-channel.zig"));
+    try emitter.put(@embedFile("node-tls.zig"));
+    try emitter.put(@embedFile("node-test.zig"));
     try emitter.put(@embedFile("web-socket.zig"));
     try emitter.put(@embedFile("node-dispatch-extra.zig"));
     try emitter.put(@embedFile("node-dispatch.zig"));

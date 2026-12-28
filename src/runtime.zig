@@ -285,6 +285,14 @@ const Flow = struct {
         defer value.drop();
         return boolean(value == .collection and value.collection.is_error);
     }
+    fn isDomException(value: V) V {
+        defer value.drop();
+        return boolean(value == .collection and value.collection.is_dom_exception);
+    }
+    fn isEventTarget(value: V) V {
+        defer value.drop();
+        return boolean(value == .collection and (value.collection.kind == .event_target or value.collection.kind == .message_port or value.collection.kind == .abort_signal or value.collection.kind == .web_socket));
+    }
     fn isKind(comptime kind: Collection.Kind, value: V) V {
         defer value.drop();
         return boolean(value == .collection and value.collection.kind == kind);
@@ -447,10 +455,11 @@ pub fn main(init: std.process.Init) !void {
     }
     const failed = pending != null;
     if (failed) Flow.report(Flow.caught());
+    const exit_fail = failed or TestRuntime.hasFailure();
     if (report_memory) {
         std.debug.print("JEX_MEMORY mode={s} allocated={d} freed={d} live_bytes={d} peak_bytes={d}\n", .{ if (use_arc) "arc" else "no-arc", allocated, freed, live_bytes, peak_bytes });
         if (Collection.created > 0) std.debug.print("JEX_COLLECTIONS created={d} destroyed={d} peak_live={d}\n", .{ Collection.created, Collection.destroyed, Collection.peak });
         if (allocated != freed or live_bytes != 0 or Collection.created != Collection.destroyed) std.process.exit(3);
     }
-    if (failed) std.process.exit(1);
+    if (exit_fail) std.process.exit(1);
 }

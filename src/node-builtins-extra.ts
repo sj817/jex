@@ -126,6 +126,7 @@ function makeZlibModule(): Exports {
     ['createDeflateRaw', fn('zlib_createDeflateRaw', 1, true, true, 'node:stream requires ARC')],
     ['createInflateRaw', fn('zlib_createInflateRaw', 1, true, true, 'node:stream requires ARC')],
     ['createUnzip', fn('zlib_createUnzip', 1, true, true, 'node:stream requires ARC')],
+    ['constants', { kind: 'builtin_val', op: 'zlib_constants' }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -400,6 +401,138 @@ function makeAsyncHooksModule(): Exports {
   return root
 }
 
+const constantNames = [
+  'F_OK',
+  'R_OK',
+  'W_OK',
+  'X_OK',
+  'O_RDONLY',
+  'O_WRONLY',
+  'O_RDWR',
+  'O_CREAT',
+  'O_EXCL',
+  'O_TRUNC',
+  'O_APPEND',
+  'COPYFILE_EXCL',
+  'COPYFILE_FICLONE',
+  'COPYFILE_FICLONE_FORCE',
+  'S_IFMT',
+  'S_IFREG',
+  'S_IFDIR',
+  'S_IFLNK',
+  'ENOENT',
+  'EACCES',
+  'EEXIST',
+  'EINVAL',
+  'EAGAIN',
+  'EPIPE',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EADDRINUSE',
+  'ECONNRESET',
+  'EISDIR',
+  'ENOTDIR',
+  'ENOTEMPTY',
+  'EPERM',
+  'EBADF',
+  'EBUSY',
+  'EMFILE',
+  'ENOSPC',
+  'EROFS',
+  'SIGHUP',
+  'SIGINT',
+  'SIGQUIT',
+  'SIGILL',
+  'SIGABRT',
+  'SIGFPE',
+  'SIGKILL',
+  'SIGSEGV',
+  'SIGTERM',
+  'SIGBREAK',
+  'SIGWINCH',
+  'SSL_OP_NO_SSLv2',
+  'SSL_OP_NO_SSLv3',
+  'SSL_OP_NO_TLSv1',
+  'SSL_OP_NO_TLSv1_1',
+  'SSL_OP_NO_TLSv1_2',
+  'SSL_OP_NO_TLSv1_3',
+  'TLS1_VERSION',
+  'TLS1_1_VERSION',
+  'TLS1_2_VERSION',
+  'TLS1_3_VERSION',
+  'RSA_PKCS1_PADDING',
+  'RSA_NO_PADDING',
+  'RSA_PKCS1_OAEP_PADDING',
+  'RSA_PKCS1_PSS_PADDING',
+]
+
+function makeConstantsModule(): Exports {
+  const root: Exports = new Map<string, Binding | null>()
+  for (const k of constantNames) root.set(k, { kind: 'builtin_val', op: 'constants_all', prop: k })
+  root.set('default', { kind: 'builtin_val', op: 'constants_all' })
+  return root
+}
+
+function makeWorkerThreadsModule(): Exports {
+  const root: Exports = new Map<string, Binding | null>([
+    ['isMainThread', { kind: 'builtin_val', op: 'wt_isMainThread' }],
+    ['threadId', { kind: 'builtin_val', op: 'wt_threadId' }],
+    ['MessageChannel', { kind: 'builtin_ctor', name: 'MessageChannel' }],
+    ['MessagePort', { kind: 'builtin_ctor', name: 'MessagePort' }],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeTlsModule(): Exports {
+  const msg = 'node:tls requires ARC'
+  const root: Exports = new Map<string, Binding | null>([
+    ['connect', fn('tls_connect', 3, true, true, msg)],
+    ['TLSSocket', { kind: 'builtin_ctor', name: 'TLSSocket' }],
+    ['rootCertificates', { kind: 'builtin_val', op: 'tls_rootCertificates' }],
+    ['DEFAULT_MIN_VERSION', { kind: 'builtin_val', op: 'tls_defaultMinVersion' }],
+    ['DEFAULT_MAX_VERSION', { kind: 'builtin_val', op: 'tls_defaultMaxVersion' }],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeTestModule(): Exports {
+  const msg = 'node:test requires ARC'
+  const testCall = fn('test_run', 3, true, true, msg)
+  const descCall = fn('test_describe', 3, true, true, msg)
+  const testNs: Binding = {
+    kind: 'namespace',
+    call: testCall,
+    exports: new Map([
+      ['skip', fn('test_run_skip', 3, true, true, msg)],
+      ['todo', fn('test_run_todo', 3, true, true, msg)],
+    ]),
+  }
+  const descNs: Binding = {
+    kind: 'namespace',
+    call: descCall,
+    exports: new Map([
+      ['skip', fn('test_describe_skip', 3, true, true, msg)],
+      ['todo', fn('test_describe_todo', 3, true, true, msg)],
+    ]),
+  }
+  const root: Exports = new Map<string, Binding | null>([
+    ['test', testNs],
+    ['it', testNs],
+    ['describe', descNs],
+    ['suite', descNs],
+    ['skip', fn('test_run_skip', 3, true, true, msg)],
+    ['todo', fn('test_run_todo', 3, true, true, msg)],
+    ['before', fn('test_before', 1, true, true, msg)],
+    ['after', fn('test_after', 1, true, true, msg)],
+    ['beforeEach', fn('test_beforeEach', 1, true, true, msg)],
+    ['afterEach', fn('test_afterEach', 1, true, true, msg)],
+  ])
+  root.set('default', { kind: 'namespace', exports: root, call: testCall })
+  return root
+}
+
 export function resolveExtraBuiltinModule(name: string): Exports | null {
   if (name === 'events') return makeEventsModule()
   if (name === 'assert') return makeAssertModule(false)
@@ -431,5 +564,9 @@ export function resolveExtraBuiltinModule(name: string): Exports | null {
   if (name === 'punycode') return makePunycodeModule()
   if (name === 'diagnostics_channel') return makeDiagnosticsChannelModule()
   if (name === 'async_hooks') return makeAsyncHooksModule()
+  if (name === 'constants') return makeConstantsModule()
+  if (name === 'worker_threads') return makeWorkerThreadsModule()
+  if (name === 'tls') return makeTlsModule()
+  if (name === 'node:test') return makeTestModule()
   return null
 }

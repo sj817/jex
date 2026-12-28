@@ -68,6 +68,7 @@ function makeOsModule(): Exports {
     ['hostname', fnBinding('os_hostname', 0, false)],
     ['availableParallelism', fnBinding('os_availableParallelism', 0, false)],
     ['cpus', fnBinding('os_cpus', 0, false)],
+    ['constants', valBinding('os_constants')],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -88,6 +89,7 @@ function makeFsPromisesExports(): Exports {
     ['rename', fnBinding('fsp_rename', 2, true, true)],
     ['copyFile', fnBinding('fsp_copyFile', 2, true, true)],
     ['realpath', fnBinding('fsp_realpath', 1, true, true)],
+    ['constants', valBinding('fs_constants')],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -119,6 +121,7 @@ function makeFsModule(): Exports {
       fnBinding('fs_createWriteStream', 2, true, true, 'node:stream requires ARC'),
     ],
     ['promises', { kind: 'namespace', exports: promises }],
+    ['constants', valBinding('fs_constants')],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -200,6 +203,8 @@ function makeCryptoModule(): Exports {
     ['createPrivateKey', fnBinding('crypto_createPrivateKey', 1)],
     ['sign', fnBinding('crypto_sign', 3)],
     ['verify', fnBinding('crypto_verify', 4)],
+    ['diffieHellman', fnBinding('crypto_diffieHellman', 1)],
+    ['constants', valBinding('crypto_constants')],
     ['hash', fnBinding('crypto_hash', 3)],
     ['randomBytes', fnBinding('crypto_randomBytes', 1)],
     ['randomInt', fnBinding('crypto_randomInt', 2)],
@@ -235,6 +240,7 @@ function makeHttpModule(): Exports {
 }
 
 export function resolveBuiltinModule(spec: string): Exports | null {
+  if (spec === 'node:test') return resolveExtraBuiltinModule('node:test')
   const name = spec.startsWith('node:') ? spec.slice(5) : spec
   if (name === 'path') return makePathModule()
   if (name === 'path/posix') return makePathSubModule('posix_')

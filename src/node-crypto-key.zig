@@ -4,7 +4,7 @@ const CryptoKeyObj = struct {
     const eqlCI = std.ascii.eqlIgnoreCase;
 
     const KeyType = enum { secret, public, private };
-    const AlgoKind = enum { hmac, aes_gcm, aes_cbc, aes_ctr, hkdf, pbkdf2, ed25519 };
+    const AlgoKind = enum { hmac, aes_gcm, aes_cbc, aes_ctr, hkdf, pbkdf2, ed25519, ecdsa_p256, ecdsa_p384, x25519 };
 
     const USE_ENCRYPT: u16 = 1;
     const USE_DECRYPT: u16 = 2;
@@ -96,6 +96,8 @@ const CryptoKeyObj = struct {
         if (eqlCI(name, "HKDF")) return .hkdf;
         if (eqlCI(name, "PBKDF2")) return .pbkdf2;
         if (eqlCI(name, "Ed25519")) return .ed25519;
+        if (eqlCI(name, "ECDSA")) return .ecdsa_p256;
+        if (eqlCI(name, "X25519")) return .x25519;
         return null;
     }
 
@@ -325,52 +327,69 @@ const NodeCryptoAsym = struct {
         return .{ .bytes = bytes, .fmt = fmt, .key_type = ktype };
     }
 
-    fn resolvePrivateEd25519(v: V) ?[64]u8 {
+    fn resolvePrivateKey(v: V) ?NodeCryptoEc.DecodedKey {
         var key_obj: ?*const CryptoKeyObj = null;
         const inp = extractKeyInput(v, &key_obj) orelse return null;
         if (key_obj) |k| {
-            if (k.algo != .ed25519 or k.key_type != .private or k.raw.len != 64)
-                return errNull([64]u8, "TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Invalid key object type, expected Ed25519 private key");
-            return k.raw[0..64].*;
+            if (k.key_type != .private or (k.algo != .ed25519 and !NodeCryptoEc.isEcOrX25519(k.algo)))
+                return errNull(NodeCryptoEc.DecodedKey, "TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Invalid key object type, expected private key");
+            return .{ .algo = k.algo, .raw = allocator.dupe(u8, k.raw) catch @panic("out of memory") };
         }
         if (inp.key_type == .spki)
-            return errNull([64]u8, "TypeError", "ERR_INVALID_ARG_VALUE", "Private key cannot have type 'spki'");
+            return errNull(NodeCryptoEc.DecodedKey, "TypeError", "ERR_INVALID_ARG_VALUE", "Private key cannot have type 'spki'");
         const is_pem = if (inp.fmt) |f| f == .pem else looksLikePem(inp.bytes);
         var owned_der: ?[]u8 = null;
         defer if (owned_der) |d| allocator.free(d);
         const der: []const u8 = if (is_pem) blk: {
-            owned_der = decodePem(inp.bytes) orelse return errNull([64]u8, "Error", "ERR_OSSL_UNSUPPORTED", "Invalid PEM private key");
+            owned_der = decodePem(inp.bytes) orelse return errNull(NodeCryptoEc.DecodedKey, "Error", "ERR_OSSL_UNSUPPORTED", "Invalid PEM private key");
             break :blk owned_der.?;
         } else inp.bytes;
-        return decodeEd25519Pkcs8(der) orelse errNull([64]u8, "Error", "ERR_OSSL_UNSUPPORTED", "Unsupported or invalid Ed25519 private key");
+        if (decodeEd25519Pkcs8(der)) |full64| return .{ .algo = .ed25519, .raw = allocator.dupe(u8, &full64) catch @panic("out of memory") };
+        return NodeCryptoEc.decodePkcs8(der) orelse errNull(NodeCryptoEc.DecodedKey, "Error", "ERR_OSSL_UNSUPPORTED", "Unsupported or invalid private key");
     }
 
-    fn resolvePublicEd25519(v: V) ?[32]u8 {
+    fn resolvePublicKey(v: V) ?NodeCryptoEc.DecodedKey {
         var key_obj: ?*const CryptoKeyObj = null;
         const inp = extractKeyInput(v, &key_obj) orelse return null;
         if (key_obj) |k| {
-            if (k.algo != .ed25519) return errNull([32]u8, "TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Expected Ed25519 key object");
-            if (k.key_type == .public and k.raw.len == 32) return k.raw[0..32].*;
-            if (k.key_type == .private and k.raw.len == 64) return k.raw[32..64].*;
-            return errNull([32]u8, "TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Invalid Ed25519 key object");
+            if (k.algo != .ed25519 and !NodeCryptoEc.isEcOrX25519(k.algo))
+                return errNull(NodeCryptoEc.DecodedKey, "TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Expected asymmetric key object");
+            const ps = if (k.key_type == .public) k.raw else NodeCryptoEc.pubFromPrivate(k.algo, k.raw);
+            return .{ .algo = k.algo, .raw = allocator.dupe(u8, ps) catch @panic("out of memory") };
         }
         const is_pem = if (inp.fmt) |f| f == .pem else looksLikePem(inp.bytes);
         var owned_der: ?[]u8 = null;
         defer if (owned_der) |d| allocator.free(d);
         const der: []const u8 = if (is_pem) blk: {
-            owned_der = decodePem(inp.bytes) orelse return errNull([32]u8, "Error", "ERR_OSSL_UNSUPPORTED", "Invalid PEM key");
+            owned_der = decodePem(inp.bytes) orelse return errNull(NodeCryptoEc.DecodedKey, "Error", "ERR_OSSL_UNSUPPORTED", "Invalid PEM key");
             break :blk owned_der.?;
         } else inp.bytes;
-        if (inp.key_type != .pkcs8) if (decodeEd25519Spki(der)) |pub32| return pub32;
-        if (inp.key_type != .spki) if (decodeEd25519Pkcs8(der)) |full64| return full64[32..64].*;
-        return errNull([32]u8, "Error", "ERR_OSSL_UNSUPPORTED", "Unsupported or invalid Ed25519 public key");
+        if (inp.key_type != .pkcs8) {
+            if (decodeEd25519Spki(der)) |pub32| return .{ .algo = .ed25519, .raw = allocator.dupe(u8, &pub32) catch @panic("out of memory") };
+            if (NodeCryptoEc.decodeSpki(der)) |dec| return dec;
+        }
+        if (inp.key_type != .spki) {
+            if (decodeEd25519Pkcs8(der)) |full64| return .{ .algo = .ed25519, .raw = allocator.dupe(u8, full64[32..64]) catch @panic("out of memory") };
+            if (NodeCryptoEc.decodePkcs8(der)) |dec| {
+                defer allocator.free(dec.raw);
+                return .{ .algo = dec.algo, .raw = allocator.dupe(u8, NodeCryptoEc.pubFromPrivate(dec.algo, dec.raw)) catch @panic("out of memory") };
+            }
+        }
+        return errNull(NodeCryptoEc.DecodedKey, "Error", "ERR_OSSL_UNSUPPORTED", "Unsupported or invalid public key");
+    }
+
+    fn parseDsaEncoding(key_v: V) ?bool {
+        if (key_v != .collection or key_v.collection.kind != .object) return false;
+        const enc_v = CryptoKeyObj.objField(key_v, "dsaEncoding");
+        if (enc_v == .undef or (enc_v == .str and eq(u8, enc_v.str.bytes, "der"))) return false;
+        if (enc_v == .str and eq(u8, enc_v.str.bytes, "ieee-p1363")) return true;
+        return errNull(bool, "TypeError", "ERR_INVALID_ARG_VALUE", "Invalid dsaEncoding");
     }
 
     fn generateKeyPairSync(args: []const V) V {
         defer Builtins.release(args);
         const type_v = Builtins.arg(args, 0);
-        if (type_v != .str or !std.ascii.eqlIgnoreCase(type_v.str.bytes, "ed25519"))
-            return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Unsupported key type, expected 'ed25519'");
+        if (type_v != .str) return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"type\" argument must be of type string");
         var pub_fmt: ?KeyFormat = null;
         var priv_fmt: ?KeyFormat = null;
         const opts_v = Builtins.arg(args, 1);
@@ -384,45 +403,65 @@ const NodeCryptoAsym = struct {
                 if (s.* != .undef and s.* != .nil) priv_fmt = parseExportOpt(s.*, true) orelse return .undef;
             }
         }
-        const pair = ed25519Generate();
-        const pub_v = if (pub_fmt) |f| encodeEd25519Key(&pair.pub32, false, f) else Collection.makeCryptoKey(CryptoKeyObj.create(false, .public, .ed25519, null, 0, true, 0, &pair.pub32));
-        const priv_v = if (priv_fmt) |f| encodeEd25519Key(&pair.full64, true, f) else Collection.makeCryptoKey(CryptoKeyObj.create(false, .private, .ed25519, null, 0, true, 0, &pair.full64));
-        return Collection.make(false, &.{ str("publicKey"), pub_v, str("privateKey"), priv_v });
+        if (std.ascii.eqlIgnoreCase(type_v.str.bytes, "ed25519")) {
+            const pair = ed25519Generate();
+            const pub_v = if (pub_fmt) |f| encodeEd25519Key(&pair.pub32, false, f) else Collection.makeCryptoKey(CryptoKeyObj.create(false, .public, .ed25519, null, 0, true, 0, &pair.pub32));
+            const priv_v = if (priv_fmt) |f| encodeEd25519Key(&pair.full64, true, f) else Collection.makeCryptoKey(CryptoKeyObj.create(false, .private, .ed25519, null, 0, true, 0, &pair.full64));
+            return Collection.make(false, &.{ str("publicKey"), pub_v, str("privateKey"), priv_v });
+        }
+        return NodeCryptoEc.generateKeyPairNode(type_v.str.bytes, opts_v, pub_fmt, priv_fmt);
     }
 
     fn createPublicKey(args: []const V) V {
         defer Builtins.release(args);
-        const pub32 = resolvePublicEd25519(Builtins.arg(args, 0)) orelse return .undef;
-        return Collection.makeCryptoKey(CryptoKeyObj.create(false, .public, .ed25519, null, 0, true, 0, &pub32));
+        const dec = resolvePublicKey(Builtins.arg(args, 0)) orelse return .undef;
+        defer allocator.free(dec.raw);
+        return Collection.makeCryptoKey(CryptoKeyObj.create(false, .public, dec.algo, null, 0, true, 0, dec.raw));
     }
 
     fn createPrivateKey(args: []const V) V {
         defer Builtins.release(args);
-        const full64 = resolvePrivateEd25519(Builtins.arg(args, 0)) orelse return .undef;
-        return Collection.makeCryptoKey(CryptoKeyObj.create(false, .private, .ed25519, null, 0, true, 0, &full64));
+        const dec = resolvePrivateKey(Builtins.arg(args, 0)) orelse return .undef;
+        defer allocator.free(dec.raw);
+        return Collection.makeCryptoKey(CryptoKeyObj.create(false, .private, dec.algo, null, 0, true, 0, dec.raw));
     }
 
     fn signOneShot(args: []const V) V {
         defer Builtins.release(args);
         const alg_v = Builtins.arg(args, 0);
-        if (alg_v != .nil and alg_v != .undef)
-            return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Ed25519 sign requires null or undefined algorithm");
         const data = extractDataBytes(Builtins.arg(args, 1), "The \"data\" argument must be a string, Buffer, TypedArray, DataView, or ArrayBuffer") orelse return .undef;
-        const full64 = resolvePrivateEd25519(Builtins.arg(args, 2)) orelse return .undef;
-        const sig = ed25519Sign(full64, data) orelse return Flow.throwError("Error", "Ed25519 signing failed");
-        return BufferBuiltin.makeFromRaw(allocator.dupe(u8, &sig) catch @panic("out of memory"), true);
+        const key_v = Builtins.arg(args, 2);
+        const ieee = parseDsaEncoding(key_v) orelse return .undef;
+        const dec = resolvePrivateKey(key_v) orelse return .undef;
+        defer allocator.free(dec.raw);
+        if (dec.algo == .ed25519) {
+            if (alg_v != .nil and alg_v != .undef) return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Ed25519 sign requires null or undefined algorithm");
+            const sig = ed25519Sign(dec.raw[0..64].*, data) orelse return Flow.throwError("Error", "Ed25519 signing failed");
+            return BufferBuiltin.makeFromRaw(allocator.dupe(u8, &sig) catch @panic("out of memory"), true);
+        }
+        if (dec.algo != .ecdsa_p256 and dec.algo != .ecdsa_p384) return NodeCrypto.throwCodeError("TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Key does not support signing");
+        const hash_algo = (if (alg_v == .str) CryptoHasher.parseAlgo(alg_v.str.bytes) else null) orelse return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "ECDSA sign requires a digest algorithm");
+        const sig = NodeCryptoEc.signEc(dec.algo, hash_algo, dec.raw, data, ieee) orelse return Flow.throwError("Error", "ECDSA signing failed");
+        return BufferBuiltin.makeFromRaw(sig, true);
     }
 
     fn verifyOneShot(args: []const V) V {
         defer Builtins.release(args);
         const alg_v = Builtins.arg(args, 0);
-        if (alg_v != .nil and alg_v != .undef)
-            return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Ed25519 verify requires null or undefined algorithm");
         const data = extractDataBytes(Builtins.arg(args, 1), "The \"data\" argument must be a string, Buffer, TypedArray, DataView, or ArrayBuffer") orelse return .undef;
-        const pub32 = resolvePublicEd25519(Builtins.arg(args, 2)) orelse return .undef;
+        const key_v = Builtins.arg(args, 2);
+        const ieee = parseDsaEncoding(key_v) orelse return .undef;
+        const dec = resolvePublicKey(key_v) orelse return .undef;
+        defer allocator.free(dec.raw);
         const sig_bytes = BinaryViews.extractBytes(Builtins.arg(args, 3)) orelse
             return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"signature\" argument must be an instance of Buffer, TypedArray, DataView, or ArrayBuffer");
-        return boolean(ed25519Verify(pub32, sig_bytes, data));
+        if (dec.algo == .ed25519) {
+            if (alg_v != .nil and alg_v != .undef) return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Ed25519 verify requires null or undefined algorithm");
+            return boolean(ed25519Verify(dec.raw[0..32].*, sig_bytes, data));
+        }
+        if (dec.algo != .ecdsa_p256 and dec.algo != .ecdsa_p384) return NodeCrypto.throwCodeError("TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Key does not support verification");
+        const hash_algo = (if (alg_v == .str) CryptoHasher.parseAlgo(alg_v.str.bytes) else null) orelse return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "ECDSA verify requires a digest algorithm");
+        return boolean(NodeCryptoEc.verifyEc(dec.algo, hash_algo, dec.raw, sig_bytes, data, ieee));
     }
 
     fn webHashName(algo: CryptoHasher.Algo) []const u8 {
@@ -466,6 +505,7 @@ const NodeCryptoAsym = struct {
             .aes_cbc => Collection.make(false, &.{ str("name"), str("AES-CBC"), str("length"), num(@floatFromInt(k.aes_bits)) }),
             .aes_ctr => Collection.make(false, &.{ str("name"), str("AES-CTR"), str("length"), num(@floatFromInt(k.aes_bits)) }),
             .ed25519 => Collection.make(false, &.{ str("name"), str("Ed25519") }),
+            .ecdsa_p256, .ecdsa_p384, .x25519 => NodeCryptoEc.webAlgorithm(k),
             .hkdf => Collection.make(false, &.{ str("name"), str("HKDF") }),
             .pbkdf2 => Collection.make(false, &.{ str("name"), str("PBKDF2") }),
         };
@@ -479,7 +519,8 @@ const NodeCryptoAsym = struct {
         };
         if (eq(u8, name, "type")) return str(type_name);
         if (!k.is_web_key) {
-            if (eq(u8, name, "asymmetricKeyType")) return if (k.algo == .ed25519) str("ed25519") else .undef;
+            if (eq(u8, name, "asymmetricKeyType")) return if (NodeCryptoEc.nodeAsymKeyType(k.algo)) |t| str(t) else .undef;
+            if (eq(u8, name, "asymmetricKeyDetails")) return if (k.key_type != .secret) NodeCryptoEc.nodeAsymKeyDetails(k) else .undef;
             if (eq(u8, name, "symmetricKeySize")) return if (k.key_type == .secret) Builtins.size(k.raw.len) else .undef;
             if (eq(u8, name, "export")) fail("KeyObject methods require direct calls");
             return .undef;
@@ -498,6 +539,7 @@ const NodeCryptoAsym = struct {
                 return BufferBuiltin.makeFromRaw(allocator.dupe(u8, k.raw) catch @panic("out of memory"), true);
             const is_priv = k.key_type == .private;
             const fmt = parseExportOpt(Builtins.arg(args, 0), is_priv) orelse return .undef;
+            if (NodeCryptoEc.isEcOrX25519(k.algo)) return NodeCryptoEc.encodeKey(k.algo, k.raw, is_priv, fmt);
             return encodeEd25519Key(k.raw, is_priv, fmt);
         }
         fail("unsupported CryptoKey method");

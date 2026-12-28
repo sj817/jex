@@ -94,8 +94,8 @@ const CollectionOps = struct {
                     if (!state.done) if (state.target) |t| if (t.reaches(target)) return true;
                 }
             },
-            .date, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .crypto_key, .async_local, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder => {},
-            .http_request, .http_response, .http_server, .http_incoming, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .console_obj, .diag_channel, .web_socket => if (NodeDispatch.reachesExtended(self, target)) return true,
+            .date, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .crypto_key, .async_local, .test_ctx, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder => {},
+            .http_request, .http_response, .http_server, .http_incoming, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .console_obj, .diag_channel, .web_socket, .message_channel, .message_port, .tls_socket => if (NodeDispatch.reachesExtended(self, target)) return true,
             .promise => {
                 if (self.promise) |ps| {
                     if (ps.value.storage()) |node| if (node.reaches(target)) return true;
@@ -174,6 +174,12 @@ const CollectionOps = struct {
             defer value.drop();
             var buf: [64]u8 = undefined;
             WebSocketBuiltin.setProperty(base.collection, Collection.property(key, &buf), value);
+            return;
+        }
+        if (base == .collection and base.collection.kind == .message_port) {
+            defer value.drop();
+            var buf: [64]u8 = undefined;
+            MessageChannelBuiltin.portSetProperty(base.collection, Collection.property(key, &buf), value);
             return;
         }
         if (base != .collection or (base.collection.kind != .array and base.collection.kind != .object))

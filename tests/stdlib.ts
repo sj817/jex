@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { lower } from '../src/frontend.ts'
 import {
   binaryZlibChildTests,
+  constantsTlsTestTests,
   cryptoCliConsoleTests,
   streamNetTests,
   webCryptoAlsWsTests,
@@ -79,6 +80,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   webStreamsReadlineTests(hooks)
   cryptoCliConsoleTests(hooks)
   webCryptoAlsWsTests(hooks)
+  constantsTlsTestTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {

@@ -153,6 +153,7 @@ const AbortBuiltin = struct {
             str("code"),    num(code),
         });
         value.collection.is_error = true;
+        value.collection.is_dom_exception = true;
         return value;
     }
     fn controllerNew(args: []const V) V {

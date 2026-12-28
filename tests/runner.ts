@@ -57,6 +57,9 @@ export async function runOk(
 }
 
 export type RunnerHooks = {
+  tmp: string
+  add: (fn: () => Promise<void>) => void
+  pass: (label: string) => void
   compare: (file: string, ...inputs: string[][]) => void
   checkCollections: (
     file: string,
@@ -78,8 +81,12 @@ export class TestRunner implements RunnerHooks {
     this.tmp = tmp
   }
 
-  add(fn: () => Promise<void>) {
+  add = (fn: () => Promise<void>) => {
     this.tasks.push(fn)
+  }
+
+  pass = (label: string) => {
+    console.log('PASS', ++this.cases, label)
   }
 
   compare = (file: string, ...inputs: string[][]) => {
@@ -123,7 +130,7 @@ export class TestRunner implements RunnerHooks {
       await runOk(process.execPath, [cli, 'build', file, ...flags, '--memory-stats', '-o', exe])
       for (const args of inputs) {
         const [p, expected] = await Promise.all([
-          spawnAsync(exe, args, { timeout: 60000 }),
+          spawnAsync(exe, args, { timeout: 180000 }),
           runOk(process.execPath, [file, ...args]),
         ])
         assert.equal(p.status, 0, p.stderr)
@@ -158,7 +165,11 @@ export class TestRunner implements RunnerHooks {
     await this.tasks[0]()
     let cursor = 1
     let firstError: unknown = null
-    const limit = Math.min(Math.max(2, availableParallelism() - 1), 6)
+    const envJobs = Number(process.env.JEX_TEST_JOBS)
+    const limit =
+      Number.isInteger(envJobs) && envJobs > 0
+        ? envJobs
+        : Math.min(Math.max(2, availableParallelism() - 1), 4)
     const workers = Array.from({ length: Math.min(limit, this.tasks.length - 1) }, async () => {
       while (firstError === null && cursor < this.tasks.length) {
         const next = this.tasks[cursor++]

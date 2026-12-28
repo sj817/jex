@@ -106,6 +106,9 @@ export const streamNetMethods = new Set([
   'enterWith',
   'getStore',
   'disable',
+  'postMessage',
+  'getProtocol',
+  'diagnostic',
 ])
 export const throwingMethods = new Set([
   'repeat',
@@ -260,6 +263,12 @@ export const throwingMethods = new Set([
   'enterWith',
   'getStore',
   'disable',
+  'postMessage',
+  'start',
+  'getProtocol',
+  'skip',
+  'todo',
+  'diagnostic',
 ])
 
 export const methods = new Set([
@@ -503,4 +512,10 @@ export const methods = new Set([
   'enterWith',
   'getStore',
   'disable',
+  'postMessage',
+  'start',
+  'getProtocol',
+  'skip',
+  'todo',
+  'diagnostic',
 ])

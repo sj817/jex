@@ -225,7 +225,7 @@ const EventLoop = struct {
     }
 
     fn hasNetworkWork() bool {
-        return FetchRuntime.hasActive() or HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive() or ChildProcessRuntime.hasActive() or StreamRuntime.hasActive() or NetRuntime.hasActive() or DgramRuntime.hasActive() or DnsRuntime.hasActive() or WebStreamRuntime.hasActive() or WebSocketRuntime.hasActive();
+        return FetchRuntime.hasActive() or HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive() or ChildProcessRuntime.hasActive() or StreamRuntime.hasActive() or NetRuntime.hasActive() or DgramRuntime.hasActive() or DnsRuntime.hasActive() or WebStreamRuntime.hasActive() or WebSocketRuntime.hasActive() or MessageChannelRuntime.hasActive() or TlsRuntime.hasActive() or TestRuntime.hasActive();
     }
 
     fn pollNetwork() bool {
@@ -240,6 +240,9 @@ const EventLoop = struct {
         if (pending == null and DnsRuntime.poll()) did = true;
         if (pending == null and WebStreamRuntime.poll()) did = true;
         if (pending == null and WebSocketRuntime.poll()) did = true;
+        if (pending == null and MessageChannelRuntime.poll()) did = true;
+        if (pending == null and TlsRuntime.poll()) did = true;
+        if (pending == null and TestRuntime.poll()) did = true;
         return did;
     }
 
@@ -290,6 +293,9 @@ const EventLoop = struct {
         ReadlineRuntime.cleanup();
         WebStreamRuntime.cleanup();
         WebSocketRuntime.cleanup();
+        MessageChannelRuntime.cleanup();
+        TlsRuntime.cleanup();
+        TestRuntime.cleanup();
         DiagChannelRuntime.cleanup();
         AsyncLocalRuntime.cleanup();
         WebGlobals.cleanupConsoleTimers();

@@ -329,6 +329,7 @@ const WebGlobals = struct {
                 }
                 const obj = Collection.make(false, pack.values.items);
                 obj.collection.is_error = c.is_error;
+                obj.collection.is_dom_exception = c.is_dom_exception;
                 break :blk obj;
             },
             .map, .set => blk: {

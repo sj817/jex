@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj, crypto_key, diag_channel, async_local, web_socket };
+    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj, crypto_key, diag_channel, async_local, web_socket, message_channel, message_port, tls_socket, test_ctx };
 
     kind: Kind,
     items: []V,
@@ -14,6 +14,7 @@ const Collection = struct {
     class_id: ?usize = null,
     is_class: bool = false,
     is_error: bool = false,
+    is_dom_exception: bool = false,
     table: ?*MapTable = null,
     iter: ?*IterState = null,
     time_ms: f64 = std.math.nan(f64),
@@ -57,6 +58,10 @@ const Collection = struct {
     diag_channel: ?*DiagChannelObj = null,
     async_local: ?*AsyncLocalObj = null,
     web_socket: ?*WebSocketObj = null,
+    message_channel: ?*MessageChannelObj = null,
+    message_port: ?*MessagePortObj = null,
+    tls_socket: ?*TlsSocketObj = null,
+    test_ctx: ?*TestCtxObj = null,
     match_index: ?usize = null,
     match_input: ?V = null,
 
@@ -286,6 +291,18 @@ const Collection = struct {
     fn makeWebSocket(ws: *WebSocketObj) V {
         return makePtr(.web_socket, "web_socket", ws);
     }
+    fn makeMessageChannel(mc: *MessageChannelObj) V {
+        return makePtr(.message_channel, "message_channel", mc);
+    }
+    fn makeMessagePort(mp: *MessagePortObj) V {
+        return makePtr(.message_port, "message_port", mp);
+    }
+    fn makeTlsSocket(ts: *TlsSocketObj) V {
+        return makePtr(.tls_socket, "tls_socket", ts);
+    }
+    fn makeTestCtx(tc: *TestCtxObj) V {
+        return makePtr(.test_ctx, "test_ctx", tc);
+    }
     fn makeForOf(src: V) V {
         if (src == .str) {
             next_id += 1;
@@ -376,6 +393,7 @@ const Collection = struct {
         copy.class_id = self.class_id;
         copy.is_class = self.is_class;
         copy.is_error = self.is_error;
+        copy.is_dom_exception = self.is_dom_exception;
         copy.match_index = self.match_index;
         if (self.match_input) |inp| copy.match_input = inp.read();
         for (self.items, 0..) |v, i| copy.items[i] = v.read();
@@ -423,7 +441,7 @@ const Collection = struct {
             .crypto_hash => {
                 if (self.crypto_hash) |h| h.deinit();
             },
-            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .diag_channel, .async_local, .web_socket => NodeDispatch.dropExtended(self),
+            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx => NodeDispatch.dropExtended(self),
         }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;

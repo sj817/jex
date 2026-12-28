@@ -133,6 +133,30 @@ const NodeDispatchExtra = struct {
         if (comptime eq(u8, name, "dc_unsubscribe")) return NodeDiagChannel.unsubscribe(args);
         if (comptime eq(u8, name, "als_new")) return NodeAsyncHooks.createAls(args);
         if (comptime eq(u8, name, "ws_new")) return WebSocketBuiltin.create(args);
+        if (comptime eq(u8, name, "fs_constants")) return NodeConstants.fsConstants(args);
+        if (comptime eq(u8, name, "os_constants")) return NodeConstants.osConstants(args);
+        if (comptime eq(u8, name, "zlib_constants")) return NodeConstants.zlibConstants(args);
+        if (comptime eq(u8, name, "crypto_constants")) return NodeConstants.cryptoConstants(args);
+        if (comptime eq(u8, name, "constants_all")) return NodeConstants.allConstants(args);
+        if (comptime eq(u8, name, "crypto_diffieHellman")) return NodeCryptoEc.diffieHellman(args);
+        if (comptime eq(u8, name, "dom_exception_new")) return DomExceptionBuiltin.create(args);
+        if (comptime eq(u8, name, "mc_new")) return MessageChannelBuiltin.createChannel(args);
+        if (comptime eq(u8, name, "wt_isMainThread")) return MessageChannelBuiltin.wtIsMainThread(args);
+        if (comptime eq(u8, name, "wt_threadId")) return MessageChannelBuiltin.wtThreadId(args);
+        if (comptime eq(u8, name, "tls_connect")) return NodeTls.connect(args);
+        if (comptime eq(u8, name, "tls_rootCertificates")) return NodeTls.rootCertificates(args);
+        if (comptime eq(u8, name, "tls_defaultMinVersion")) return NodeTls.defaultMinVersion(args);
+        if (comptime eq(u8, name, "tls_defaultMaxVersion")) return NodeTls.defaultMaxVersion(args);
+        if (comptime eq(u8, name, "test_run")) return NodeTest.testFn(args);
+        if (comptime eq(u8, name, "test_run_skip")) return NodeTest.registerTest(args, .test_case, .skip);
+        if (comptime eq(u8, name, "test_run_todo")) return NodeTest.registerTest(args, .test_case, .todo);
+        if (comptime eq(u8, name, "test_describe")) return NodeTest.describeFn(args);
+        if (comptime eq(u8, name, "test_describe_skip")) return NodeTest.registerTest(args, .suite, .skip);
+        if (comptime eq(u8, name, "test_describe_todo")) return NodeTest.registerTest(args, .suite, .todo);
+        if (comptime eq(u8, name, "test_before")) return NodeTest.beforeFn(args);
+        if (comptime eq(u8, name, "test_after")) return NodeTest.afterFn(args);
+        if (comptime eq(u8, name, "test_beforeEach")) return NodeTest.beforeEachFn(args);
+        if (comptime eq(u8, name, "test_afterEach")) return NodeTest.afterEachFn(args);
         return null;
     }
 
@@ -187,6 +211,9 @@ const NodeDispatchExtra = struct {
             .diag_channel => fail("node:diagnostics_channel requires ARC"),
             .async_local => fail("node:async_hooks requires ARC"),
             .web_socket => fail("WebSocket requires ARC"),
+            .message_channel, .message_port => fail("MessageChannel requires ARC"),
+            .tls_socket => fail("node:tls requires ARC"),
+            .test_ctx => fail("node:test requires ARC"),
             else => null,
         };
     }
@@ -213,6 +240,10 @@ const NodeDispatchExtra = struct {
             .diag_channel => if (self.diag_channel) |ch| ch.deinit(),
             .async_local => if (self.async_local) |a| a.deinit(),
             .web_socket => if (self.web_socket) |ws| ws.deinit(),
+            .message_channel => if (self.message_channel) |mc| mc.deinit(),
+            .message_port => if (self.message_port) |mp| mp.deinit(),
+            .tls_socket => if (self.tls_socket) |ts| ts.deinit(),
+            .test_ctx => if (self.test_ctx) |tc| tc.deinit(),
             else => unreachable,
         }
     }
@@ -239,6 +270,10 @@ const NodeDispatchExtra = struct {
             .diag_channel => NodeDiagChannel.getProperty(self.diag_channel.?, name),
             .async_local => NodeAsyncHooks.getProperty(self.async_local.?, name),
             .web_socket => WebSocketBuiltin.getProperty(self.web_socket.?, name),
+            .message_channel => MessageChannelBuiltin.channelGetProperty(self.message_channel.?, name),
+            .message_port => MessageChannelBuiltin.portGetProperty(self.message_port.?, name),
+            .tls_socket => NodeTls.socketGetProperty(self.tls_socket.?, name),
+            .test_ctx => NodeTest.ctxGetProperty(self.test_ctx.?, name),
             else => null,
         };
     }
@@ -257,6 +292,9 @@ const NodeDispatchExtra = struct {
             .console_obj => if (self.console_obj) |c| c.reaches(target) else false,
             .diag_channel => if (self.diag_channel) |ch| ch.reaches(target) else false,
             .web_socket => if (self.web_socket) |ws| ws.reaches(target) else false,
+            .message_channel => if (self.message_channel) |mc| mc.reaches(target) else false,
+            .message_port => if (self.message_port) |mp| mp.reaches(target) else false,
+            .tls_socket => if (self.tls_socket) |ts| ts.reaches(target) else false,
             else => false,
         };
     }
@@ -283,6 +321,9 @@ const NodeDispatchExtra = struct {
             .diag_channel => NodeDiagChannel.method(name, base, args),
             .async_local => NodeAsyncHooks.method(name, base, args),
             .web_socket => WebSocketBuiltin.method(name, base, args),
+            .message_port => MessageChannelBuiltin.portMethod(name, base, args),
+            .tls_socket => NodeTls.socketMethod(name, base, args),
+            .test_ctx => NodeTest.ctxMethod(name, base, args),
             else => unreachable,
         };
     }

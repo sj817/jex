@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
 import { lower } from '../src/frontend.ts'
-import type { RunnerHooks } from './runner.ts'
+import { cli, type RunnerHooks, runOk, spawnAsync, win } from './runner.ts'
 
 export function binaryZlibChildTests({ compare, checkCollections, rejectCall }: RunnerHooks) {
   compare('examples/zlib-process.ts', [], ['Native'])
@@ -242,5 +243,92 @@ export function webCryptoAlsWsTests({ compare, checkCollections }: RunnerHooks) 
   ]
   for (const code of invalid) {
     assert.throws(() => lower('invalid-wc.ts', code), /invalid-wc\.ts:\d+:\d+/)
+  }
+}
+
+export function constantsTlsTestTests({ tmp, add, pass, compare, checkCollections }: RunnerHooks) {
+  compare('examples/tls-test-channel.ts', [], ['Native'])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/constants-ec-dom.ts', flags, [[], ['long']])
+  }
+  checkCollections('tests/fixtures/tls-channel-test.ts', [], [[], ['long']])
+
+  add(async () => {
+    const file = 'tests/fixtures/node-test-runner.ts'
+    const exe = join(tmp, `node-test-runner${win ? '.exe' : ''}`)
+    await runOk(process.execPath, [cli, 'build', file, '--memory-stats', '-o', exe])
+    const [nodePass, jexPass] = await Promise.all([
+      spawnAsync(process.execPath, [file, 'pass'], { timeout: 120000 }),
+      spawnAsync(exe, ['pass'], { timeout: 120000 }),
+    ])
+    assert.equal(nodePass.status, 0, nodePass.stderr)
+    assert.equal(jexPass.status, 0, jexPass.stderr)
+    const traceLine = (s: string) => s.split(/\r?\n/).find((l) => l.startsWith('TRACE:'))
+    assert.equal(traceLine(jexPass.stdout), traceLine(nodePass.stdout))
+    assert.match(jexPass.stdout, /# tests 6\b/)
+    assert.match(jexPass.stdout, /# pass 3\b/)
+    assert.match(jexPass.stdout, /# fail 0\b/)
+    assert.match(jexPass.stdout, /# skipped 2\b/)
+    assert.match(jexPass.stdout, /# todo 1\b/)
+    const passStats = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) peak_live=(\d+)/.exec(
+      jexPass.stderr,
+    )
+    assert.ok(passStats && passStats[1] === passStats[2] && Number(passStats[3]) < 64)
+    assert.match(jexPass.stderr, /live_bytes=0 /)
+    pass(`node:test pass ${passStats[0]}`)
+
+    const [nodeFail, jexFail] = await Promise.all([
+      spawnAsync(process.execPath, [file, 'fail'], { timeout: 120000 }),
+      spawnAsync(exe, ['fail'], { timeout: 120000 }),
+    ])
+    assert.equal(nodeFail.status, 1, nodeFail.stderr)
+    assert.equal(jexFail.status, 1, jexFail.stderr)
+    assert.equal(traceLine(jexFail.stdout), traceLine(nodeFail.stdout))
+    assert.match(jexFail.stdout, /AFTER_FAIL:ran/)
+    assert.match(jexFail.stdout, /not ok - expected failure/)
+    assert.match(jexFail.stdout, /# fail 1\b/)
+    const failStats = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) peak_live=(\d+)/.exec(
+      jexFail.stderr,
+    )
+    assert.ok(failStats && failStats[1] === failStats[2] && Number(failStats[3]) < 64)
+    assert.match(jexFail.stderr, /live_bytes=0 /)
+    pass(`node:test fail ${failStats[0]}`)
+  })
+
+  const noArcRejects: [string, RegExp][] = [
+    ['new MessageChannel()', /MessageChannel requires ARC/],
+    [
+      "import { MessageChannel } from 'node:worker_threads'; new MessageChannel()",
+      /MessageChannel requires ARC/,
+    ],
+    ["import tls from 'node:tls'; tls.connect(443)", /node:tls requires ARC/],
+    ["import test from 'node:test'; test('a', () => {})", /node:test requires ARC/],
+    ["import { describe } from 'node:test'; describe('a', () => {})", /node:test requires ARC/],
+    ["import { before } from 'node:test'; before(() => {})", /node:test requires ARC/],
+    ["import { after } from 'node:test'; after(() => {})", /node:test requires ARC/],
+    ["import { beforeEach } from 'node:test'; beforeEach(() => {})", /node:test requires ARC/],
+    ["import { afterEach } from 'node:test'; afterEach(() => {})", /node:test requires ARC/],
+    ['const x: any = {}; x.postMessage(1)', /stream and network methods require ARC/],
+    ['const x: any = {}; x.getProtocol()', /stream and network methods require ARC/],
+    ["const x: any = {}; x.diagnostic('a')", /stream and network methods require ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-ct.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    "DOMException('a')",
+    'MessageChannel()',
+    'MessagePort()',
+    "import 'test'",
+    "import { missing } from 'node:constants'",
+    "import { missing } from 'node:worker_threads'",
+    "import { missing } from 'node:tls'",
+    "import { missing } from 'node:test'",
+    "import { test } from 'node:test'; test.unknown()",
+    "import { describe } from 'node:test'; describe.unknown()",
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-ct.ts', code), /invalid-ct\.ts:\d+:\d+/)
   }
 }
