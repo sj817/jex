@@ -60,6 +60,9 @@ function makeUtilModule(): Exports {
     ['isNativeError', fn('util_types_isNativeError', 1, false)],
     ['isTypedArray', fn('util_types_isTypedArray', 1, false)],
     ['isArrayBufferView', fn('util_types_isArrayBufferView', 1, false)],
+    ['isArrayBuffer', fn('util_types_isArrayBuffer', 1, false)],
+    ['isAnyArrayBuffer', fn('util_types_isAnyArrayBuffer', 1, false)],
+    ['isDataView', fn('util_types_isDataView', 1, false)],
     ['isBoxedPrimitive', fn('util_types_isBoxedPrimitive', 1, false)],
     ['isBooleanObject', fn('util_types_isBooleanObject', 1, false)],
     ['isNumberObject', fn('util_types_isNumberObject', 1, false)],
@@ -95,11 +98,100 @@ function makeQuerystringModule(): Exports {
   return root
 }
 
+function makeZlibModule(): Exports {
+  const root: Exports = new Map<string, Binding | null>([
+    ['gzipSync', fn('zlib_gzipSync', 2)],
+    ['gunzipSync', fn('zlib_gunzipSync', 2)],
+    ['deflateSync', fn('zlib_deflateSync', 2)],
+    ['inflateSync', fn('zlib_inflateSync', 2)],
+    ['deflateRawSync', fn('zlib_deflateRawSync', 2)],
+    ['inflateRawSync', fn('zlib_inflateRawSync', 2)],
+    ['unzipSync', fn('zlib_unzipSync', 2)],
+    ['crc32', fn('zlib_crc32', 2)],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeBufferModule(): Exports {
+  const root: Exports = new Map<string, Binding | null>([
+    ['Buffer', { kind: 'builtin_ctor', name: 'Buffer' }],
+    ['Blob', { kind: 'builtin_ctor', name: 'Blob' }],
+    ['File', { kind: 'builtin_ctor', name: 'File' }],
+    ['atob', fn('global_atob', 1)],
+    ['btoa', fn('global_btoa', 1)],
+    ['kMaxLength', { kind: 'builtin_val', op: 'buffer_kMaxLength' }],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeStringDecoderModule(): Exports {
+  const ctor: Binding = { kind: 'builtin_ctor', name: 'StringDecoder' }
+  const root: Exports = new Map<string, Binding | null>([['StringDecoder', ctor]])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeChildProcessModule(): Exports {
+  const root: Exports = new Map<string, Binding | null>([
+    ['execFileSync', fn('cp_execFileSync', 3)],
+    ['spawnSync', fn('cp_spawnSync', 3)],
+    ['execSync', fn('cp_execSync', 2)],
+    ['spawn', fn('cp_spawn', 3, true, true, 'child_process.spawn requires ARC')],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeTimersPromisesModule(): Exports {
+  const root: Exports = new Map<string, Binding | null>([
+    ['setTimeout', fn('tp_setTimeout', 3, true, true, 'timers require ARC')],
+    ['setImmediate', fn('tp_setImmediate', 2, true, true, 'timers require ARC')],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeTimersModule(): Exports {
+  const promises = makeTimersPromisesModule()
+  const root: Exports = new Map<string, Binding | null>([
+    ['setTimeout', fn('global_setTimeout', 64, true, true, 'timers require ARC')],
+    ['clearTimeout', fn('global_clearTimeout', 1, true, true, 'timers require ARC')],
+    ['setInterval', fn('global_setInterval', 64, true, true, 'timers require ARC')],
+    ['clearInterval', fn('global_clearInterval', 1, true, true, 'timers require ARC')],
+    ['setImmediate', fn('global_setImmediate', 64, true, true, 'timers require ARC')],
+    ['clearImmediate', fn('global_clearImmediate', 1, true, true, 'timers require ARC')],
+    ['promises', { kind: 'namespace', exports: promises }],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makePerfHooksModule(): Exports {
+  const perf: Exports = new Map<string, Binding | null>([
+    ['now', fn('perf_now', 0, false)],
+    ['timeOrigin', { kind: 'builtin_val', op: 'perf_timeOrigin' }],
+  ])
+  const root: Exports = new Map<string, Binding | null>([
+    ['performance', { kind: 'namespace', exports: perf }],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
 export function resolveExtraBuiltinModule(name: string): Exports | null {
   if (name === 'events') return makeEventsModule()
   if (name === 'assert') return makeAssertModule(false)
   if (name === 'assert/strict') return makeAssertModule(true)
   if (name === 'util') return makeUtilModule()
   if (name === 'querystring') return makeQuerystringModule()
+  if (name === 'zlib') return makeZlibModule()
+  if (name === 'buffer') return makeBufferModule()
+  if (name === 'string_decoder') return makeStringDecoderModule()
+  if (name === 'child_process') return makeChildProcessModule()
+  if (name === 'timers') return makeTimersModule()
+  if (name === 'timers/promises') return makeTimersPromisesModule()
+  if (name === 'perf_hooks') return makePerfHooksModule()
   return null
 }

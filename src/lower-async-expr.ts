@@ -1,12 +1,7 @@
-import type {
-  AssignmentExpression,
-  CallExpression,
-  MemberExpression,
-  NewExpression,
-  Node,
-} from 'oxc-parser'
+import type { CallExpression, MemberExpression, NewExpression, Node } from 'oxc-parser'
 import {
   abortSignalCalls,
+  arrayBufferCalls,
   arrayCalls,
   bareNewOnlyNames,
   bufferCalls,
@@ -27,13 +22,16 @@ import {
   responseCalls,
   stringCalls,
   throwingMethods,
+  typedArraySpecs,
   uint8Calls,
   urlCalls,
 } from './ir.ts'
+import { lowerAsyncObject } from './lower-async-assign.ts'
 import { lowerExpr } from './lower-expr.ts'
-import { lowerBind } from './lower-stmt.ts'
-import { isProcessEnvMember, lowerProcessCall } from './node-builtins.ts'
+import { lowerProcessCall } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
+
+export { lowerAsyncAssign } from './lower-async-assign.ts'
 
 export type AsyncState = [number, number, IR[]]
 export type HandlerFrame = { pc: number; errSlot: number }
@@ -133,7 +131,7 @@ export function containsAwait(node: Node | null | undefined): boolean {
   return false
 }
 
-function spill(ctx: AsyncCtx, expr: IR): IR {
+export function spill(ctx: AsyncCtx, expr: IR): IR {
   const slot = ctx.allocTemp()
   ctx.emit(['set', slot, expr])
   return ['local', slot]
@@ -223,11 +221,17 @@ function lowerAsyncMemberCall(
     ['performance', perfCalls, 'perf_'],
     ['Uint8Array', uint8Calls, 'uint8_'],
     ['Buffer', bufferCalls, 'buffer_'],
+    ['ArrayBuffer', arrayBufferCalls, 'arraybuffer_'],
     ['URL', urlCalls, 'url_'],
     ['Response', responseCalls, 'response_'],
     ['AbortSignal', abortSignalCalls, 'abortsignal_'],
     ['crypto', globalCryptoCalls, 'crypto_'],
     ['console', consoleCalls, 'console_'],
+    ...typedArraySpecs.map(([ta, tag]): [string, Set<string>, string] => [
+      ta,
+      uint8Calls,
+      `ta_${tag}_`,
+    ]),
   ]
   for (const [ns, set, prefix] of builtins) {
     if (!env.builtin(c.object, ns)) continue
@@ -260,6 +264,7 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
     return ['errorObject', n.arguments.length ? lowerAsyncExpr(ctx, n.arguments[0]) : ['undefined']]
   }
   if (env.importedCtor(c, 'EventEmitter')) env.unit.fail(n, 'EventEmitter requires new')
+  if (env.importedCtor(c, 'StringDecoder')) env.unit.fail(n, 'StringDecoder requires new')
   for (const name of bareNewOnlyNames)
     if (env.builtin(c, name)) env.unit.fail(n, `${name} requires new`)
   if (env.builtin(c, 'Buffer')) env.unit.fail(n, 'use Buffer.from or Buffer.alloc')
@@ -315,6 +320,8 @@ function lowerAsyncNew(ctx: AsyncCtx, n: NewExpression): IR {
   }
   if (env.importedCtor(n.callee, 'EventEmitter'))
     return ['builtin', 'events_emitter_new', ...lowerArgList(ctx, n.arguments)]
+  if (env.importedCtor(n.callee, 'StringDecoder'))
+    return ['builtin', 'string_decoder_new', ...lowerArgList(ctx, n.arguments)]
   for (const [name, op] of builtinNewOps) {
     if (env.builtin(n.callee, name)) return ['builtin', op, ...lowerArgList(ctx, n.arguments)]
   }
@@ -370,102 +377,6 @@ function lowerAsyncChain(ctx: AsyncCtx, root: Node): IR {
   return ['local', resSlot]
 }
 
-export function lowerAsyncAssign(ctx: AsyncCtx, n: AssignmentExpression): void {
-  const { env } = ctx
-  if (n.operator === '=' && (n.left.type === 'ArrayPattern' || n.left.type === 'ObjectPattern')) {
-    const val = lowerAsyncExpr(ctx, n.right)
-    for (const stmt of lowerBind(env, n.left, val, 'assign')) ctx.emit(stmt)
-    return
-  }
-  if (n.operator === '&&=' || n.operator === '||=' || n.operator === '??=') {
-    const rhsPc = ctx.newState()
-    const joinPc = ctx.newState()
-    if (n.left.type === 'Identifier') {
-      const ref = env.lookup(n.left.name)
-      const lhs = ref && !ref.pending ? env.load(ref) : lowerExpr(env, n.left)
-      const curSlot = ctx.allocTemp()
-      ctx.emit(['set', curSlot, lhs])
-      const goRhs: IR =
-        n.operator === '&&='
-          ? ['local', curSlot]
-          : n.operator === '||='
-            ? ['!', ['local', curSlot]]
-            : [
-                'lazy',
-                '||',
-                ['===', ['local', curSlot], ['null']],
-                ['===', ['local', curSlot], ['undefined']],
-              ]
-      ctx.emit(['asyncBranch', goRhs, rhsPc, joinPc])
-      ctx.switchTo(rhsPc)
-      ctx.emit(env.storeBinding(n.left, lowerAsyncExpr(ctx, n.right)))
-      ctx.emit(['asyncGoto', joinPc])
-      ctx.switchTo(joinPc)
-      return
-    }
-    env.unit.fail(n, 'async logical member assignment is not supported')
-  }
-  if (n.left.type === 'Identifier') {
-    const rhs = lowerAsyncExpr(ctx, n.right)
-    if (n.operator === '=') {
-      ctx.emit(env.storeBinding(n.left, rhs))
-      return
-    }
-    const cur = lowerExpr(env, n.left)
-    ctx.emit(env.storeBinding(n.left, [n.operator.slice(0, -1), cur, rhs]))
-    return
-  }
-  if (n.left.type === 'MemberExpression') {
-    if (n.left.property.type === 'PrivateIdentifier') env.unit.fail(n.left)
-    if (n.left.object.type === 'MemberExpression' && isProcessEnvMember(env, n.left.object)) {
-      if (n.operator !== '=') env.unit.fail(n, 'process.env only supports = assignment')
-      const keyRaw: IR = n.left.computed
-        ? lowerAsyncExpr(ctx, n.left.property)
-        : ['str', n.left.property.name]
-      const key = containsAwait(n.right) ? spill(ctx, keyRaw) : keyRaw
-      ctx.emit(['discard', ['builtin', 'process_env_set', key, lowerAsyncExpr(ctx, n.right)]])
-      return
-    }
-    const objRaw = lowerAsyncExpr(ctx, n.left.object)
-    const needObjSpill = containsAwait(n.left.property) || containsAwait(n.right)
-    const obj = needObjSpill ? spill(ctx, objRaw) : objRaw
-    const keyRaw: IR = n.left.computed
-      ? lowerAsyncExpr(ctx, n.left.property)
-      : ['str', n.left.property.name]
-    const key = containsAwait(n.right) ? spill(ctx, keyRaw) : keyRaw
-    const rhs = lowerAsyncExpr(ctx, n.right)
-    const finalVal: IR =
-      n.operator === '=' ? rhs : [n.operator.slice(0, -1), ['get', obj, key], rhs]
-    ctx.emit(['write', obj, key, finalVal])
-    return
-  }
-  env.unit.fail(n)
-}
-
-function lowerAsyncObject(ctx: AsyncCtx, n: Extract<Node, { type: 'ObjectExpression' }>): IR {
-  const keys = new Set<string>()
-  const pairs: IR[] = []
-  for (const [i, p] of n.properties.entries()) {
-    const later = n.properties.slice(i + 1).some((x) => containsAwait(x))
-    if (p.type === 'SpreadElement') {
-      const val = lowerAsyncExpr(ctx, p.argument)
-      pairs.push(['spread', later ? spill(ctx, val) : val])
-      continue
-    }
-    if (p.type !== 'Property' || p.method || p.computed || p.kind !== 'init')
-      ctx.env.unit.fail(p, 'expected plain data property')
-    const rawKey =
-      p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null
-    const key = typeof rawKey === 'number' && Number.isFinite(rawKey) ? String(rawKey) : rawKey
-    if (typeof key !== 'string' || !key.isWellFormed() || key === '__proto__' || keys.has(key))
-      ctx.env.unit.fail(p, 'expected unique string key without __proto__')
-    keys.add(key)
-    const val = lowerAsyncExpr(ctx, p.value)
-    pairs.push(['str', key], later ? spill(ctx, val) : val)
-  }
-  return ['object', ...pairs]
-}
-
 export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
   if (!n) throw Error('missing expression')
   const rep = ctx.env.replacements.get(n)
@@ -509,7 +420,14 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
         if (ctx.env.builtin(n.right, 'TextDecoder')) return ['isTextDecoder', left]
         if (ctx.env.builtin(n.right, 'Event')) return ['isEvent', left]
         if (ctx.env.builtin(n.right, 'CustomEvent')) return ['isCustomEvent', left]
+        if (ctx.env.builtin(n.right, 'Blob')) return ['isBlob', left]
+        if (ctx.env.builtin(n.right, 'File')) return ['isFile', left]
+        for (const [taName, tag] of typedArraySpecs) {
+          if (ctx.env.builtin(n.right, taName)) return ['isTypedArray', tag, left]
+        }
         if (ctx.env.importedCtor(n.right, 'EventEmitter')) return ['isKind', 'event_emitter', left]
+        if (ctx.env.importedCtor(n.right, 'StringDecoder'))
+          return ['isKind', 'string_decoder', left]
         if (ctx.env.builtin(n.right, 'Object')) return ['isObjectInstance', left]
         return ['instance', left, lowerAsyncExpr(ctx, n.right)]
       }

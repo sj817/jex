@@ -301,6 +301,14 @@ const Flow = struct {
         defer value.drop();
         return boolean(value == .collection and value.collection.kind == .web_event and (!custom_only or value.collection.web_event.?.is_custom));
     }
+    fn isBlob(comptime file_only: bool, value: V) V {
+        defer value.drop();
+        return boolean(value == .collection and value.collection.kind == .blob and (!file_only or value.collection.blob.?.is_file));
+    }
+    fn isTypedArray(comptime kind: TypedArrayObj.ElemKind, value: V) V {
+        defer value.drop();
+        return boolean(value == .collection and value.collection.kind == .typed_array and value.collection.typed_array.?.elem_kind == kind);
+    }
     fn isObjectInstance(value: V) V {
         defer value.drop();
         return boolean(value == .collection or value == .callable);
@@ -412,6 +420,7 @@ pub fn main(init: std.process.Init) !void {
     global_io = init.io;
     ProcessBuiltin.init(init.environ_map);
     EventLoop.initClock();
+    PerfHooks.init();
     argv = try init.minimal.args.toSlice(init.arena.allocator());
     var buf: [4096]u8 = undefined;
     var file = std.Io.File.Writer.init(.stdout(), init.io, &buf);

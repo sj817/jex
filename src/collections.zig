@@ -235,6 +235,21 @@ const IterState = struct {
                     .entries => Collection.make(true, &.{ Builtins.size(i), val }),
                 };
             },
+            .typed_array => {
+                const ta = t.typed_array.?;
+                if (self.cursor >= ta.len) {
+                    self.finish();
+                    return null;
+                }
+                const i = self.cursor;
+                self.cursor += 1;
+                const val = num(ta.getElem(i));
+                return switch (self.mode) {
+                    .keys => Builtins.size(i),
+                    .values => val,
+                    .entries => Collection.make(true, &.{ Builtins.size(i), val }),
+                };
+            },
             .map, .set => {
                 const table = t.table.?;
                 while (self.cursor < table.entries.items.len) {

@@ -296,6 +296,10 @@ const WebGlobals = struct {
                 view.is_buffer = false;
                 break :blk Collection.makeBytes(view);
             },
+            .array_buffer => Collection.makeArrayBuffer(c.array_buffer.?.clone()),
+            .typed_array => Collection.makeTypedArray(c.typed_array.?.clone()),
+            .data_view => Collection.makeDataView(c.data_view.?.clone()),
+            .blob => Collection.makeBlob(c.blob.?.clone()),
             .array => blk: {
                 var pack: Pack = .{};
                 defer pack.free();
@@ -380,9 +384,18 @@ const WebGlobals = struct {
         if (!use_arc) fail("crypto.getRandomValues requires ARC");
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
-        if (target != .collection or target.collection.kind != .bytes)
-            return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"typedArray\" argument must be an instance of TypedArray");
-        const slice = target.collection.bytes.?.slice();
+        if (target == .collection and (target.collection.kind == .data_view or (target.collection.kind == .typed_array and
+            (target.collection.typed_array.?.elem_kind == .float32 or target.collection.typed_array.?.elem_kind == .float64))))
+        {
+            pending = AbortBuiltin.makeDomError("TypeMismatchError", "The ArrayBufferView's buffer type is not supported", 17);
+            return .undef;
+        }
+        const slice: []u8 = if (target == .collection and target.collection.kind == .bytes)
+            target.collection.bytes.?.slice()
+        else if (target == .collection and target.collection.kind == .typed_array)
+            target.collection.typed_array.?.byteSlice()
+        else
+            return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"typedArray\" argument must be an instance of integer TypedArray");
         if (slice.len > 65536) {
             pending = AbortBuiltin.makeDomError("QuotaExceededError", "The ArrayBufferView's byte length exceeds 65536", 22);
             return .undef;

@@ -231,7 +231,7 @@ const NodeDispatch = struct {
             },
             .http_server, .http_incoming, .http_server_res, .http_client_req => fail("node:http requires ARC"),
             .event_emitter, .event_target, .abort_controller => fail("events and AbortController require ARC"),
-            else => null,
+            else => NodeDispatchExtra.readExtended(self),
         };
     }
 
@@ -249,7 +249,7 @@ const NodeDispatch = struct {
             .event_target => if (self.event_target) |t| t.deinit(),
             .abort_signal => if (self.abort_signal) |s| s.deinit(),
             .abort_controller => if (self.abort_controller) |c| c.deinit(),
-            else => unreachable,
+            else => NodeDispatchExtra.dropExtended(self),
         }
     }
 
@@ -267,7 +267,7 @@ const NodeDispatch = struct {
             .event_target => WebEventsBuiltin.targetGetProperty(self.event_target.?, name),
             .abort_signal => AbortBuiltin.signalGetProperty(self.abort_signal.?, name),
             .abort_controller => AbortBuiltin.controllerGetProperty(self.abort_controller.?, name),
-            else => null,
+            else => NodeDispatchExtra.getExtendedProperty(self, name),
         };
     }
 
@@ -283,7 +283,7 @@ const NodeDispatch = struct {
             .event_target => if (self.event_target) |t| t.reaches(target) else false,
             .abort_signal => if (self.abort_signal) |s| s.reaches(target) else false,
             .abort_controller => if (self.abort_controller) |c| c.reaches(target) else false,
-            else => false,
+            else => NodeDispatchExtra.reachesExtended(self, target),
         };
     }
 
@@ -301,7 +301,7 @@ const NodeDispatch = struct {
             .event_target => WebEventsBuiltin.targetMethod(name, base, args),
             .abort_signal => AbortBuiltin.signalMethod(name, base, args),
             .abort_controller => AbortBuiltin.controllerMethod(name, base, args),
-            else => unreachable,
+            else => NodeDispatchExtra.extendedMethod(name, base, args),
         };
     }
 
@@ -311,6 +311,7 @@ const NodeDispatch = struct {
         if (callHttp(name, args)) |res| return res;
         if (callEventsGlobals(name, args)) |res| return res;
         if (callUtilAssert(name, args)) |res| return res;
+        if (NodeDispatchExtra.call(name, args)) |res| return res;
         if (comptime std.mem.startsWith(u8, name, "path_"))
             return callPathMode(name[5..], NodePath.native_win, args);
         if (comptime std.mem.startsWith(u8, name, "posix_"))

@@ -83,6 +83,9 @@ const NodeUtil = struct {
             .date => if (strict) V.sameValue(num(ca.time_ms), num(cb.time_ms)) else (std.math.isNan(ca.time_ms) and std.math.isNan(cb.time_ms)) or ca.time_ms == cb.time_ms,
             .regexp => eq(u8, ca.regex.?.source, cb.regex.?.source) and eq(u8, ca.regex.?.flags_str, cb.regex.?.flags_str),
             .bytes => (!strict or ca.bytes.?.is_buffer == cb.bytes.?.is_buffer) and eq(u8, ca.bytes.?.slice(), cb.bytes.?.slice()),
+            .typed_array => ca.typed_array.?.elem_kind == cb.typed_array.?.elem_kind and eq(u8, ca.typed_array.?.byteSlice(), cb.typed_array.?.byteSlice()),
+            .array_buffer => eq(u8, ca.array_buffer.?.sliceBytes(), cb.array_buffer.?.sliceBytes()),
+            .data_view => eq(u8, ca.data_view.?.slice(), cb.data_view.?.slice()),
             .map, .set => deepEqTable(ca.table.?, cb.table.?, ca.kind == .set, strict, seen),
             .url => blk: {
                 const ha = ca.url.?.formatHref();
@@ -383,7 +386,11 @@ const NodeUtil = struct {
         if (v != .collection) return boolean(false);
         const c = v.collection;
         if (comptime eq(u8, name, "isNativeError")) return boolean(c.is_error);
-        if (comptime eq(u8, name, "isUint8Array") or eq(u8, name, "isTypedArray") or eq(u8, name, "isArrayBufferView")) return boolean(c.kind == .bytes);
+        if (comptime eq(u8, name, "isUint8Array")) return boolean(c.kind == .bytes);
+        if (comptime eq(u8, name, "isTypedArray")) return boolean(c.kind == .bytes or c.kind == .typed_array);
+        if (comptime eq(u8, name, "isArrayBufferView")) return boolean(c.kind == .bytes or c.kind == .typed_array or c.kind == .data_view);
+        if (comptime eq(u8, name, "isArrayBuffer") or eq(u8, name, "isAnyArrayBuffer")) return boolean(c.kind == .array_buffer);
+        if (comptime eq(u8, name, "isDataView")) return boolean(c.kind == .data_view);
         inline for (.{ .{ "isDate", .date }, .{ "isRegExp", .regexp }, .{ "isMap", .map }, .{ "isSet", .set }, .{ "isPromise", .promise } }) |k|
             if (comptime eq(u8, name, k[0])) return boolean(c.kind == k[1]);
         return boolean(false);

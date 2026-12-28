@@ -256,6 +256,12 @@ pub fn main(init: std.process.Init) !void {
     try emitter.put(@embedFile("abort-signal.zig"));
     try emitter.put(@embedFile("node-util-assert.zig"));
     try emitter.put(@embedFile("web-globals.zig"));
+    try emitter.put(@embedFile("typed-arrays.zig"));
+    try emitter.put(@embedFile("blob-decoder.zig"));
+    try emitter.put(@embedFile("node-zlib.zig"));
+    try emitter.put(@embedFile("node-child-process.zig"));
+    try emitter.put(@embedFile("node-timers-perf.zig"));
+    try emitter.put(@embedFile("node-dispatch-extra.zig"));
     try emitter.put(@embedFile("node-dispatch.zig"));
     try emitter.put(@embedFile("json.zig"));
     try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });

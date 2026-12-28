@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller };
+    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream };
 
     kind: Kind,
     items: []V,
@@ -37,6 +37,13 @@ const Collection = struct {
     event_target: ?*EventTargetObj = null,
     abort_signal: ?*AbortSignalObj = null,
     abort_controller: ?*AbortControllerObj = null,
+    array_buffer: ?*ArrayBufferObj = null,
+    typed_array: ?*TypedArrayObj = null,
+    data_view: ?*DataViewObj = null,
+    blob: ?*BlobObj = null,
+    string_decoder: ?*StringDecoderObj = null,
+    child_process: ?*ChildProcessObj = null,
+    child_stream: ?*ChildStreamObj = null,
     match_index: ?usize = null,
     match_input: ?V = null,
 
@@ -206,6 +213,27 @@ const Collection = struct {
     fn makeAbortController(c: *AbortControllerObj) V {
         return makePtr(.abort_controller, "abort_controller", c);
     }
+    fn makeArrayBuffer(ab: *ArrayBufferObj) V {
+        return makePtr(.array_buffer, "array_buffer", ab);
+    }
+    fn makeTypedArray(ta: *TypedArrayObj) V {
+        return makePtr(.typed_array, "typed_array", ta);
+    }
+    fn makeDataView(dv: *DataViewObj) V {
+        return makePtr(.data_view, "data_view", dv);
+    }
+    fn makeBlob(b: *BlobObj) V {
+        return makePtr(.blob, "blob", b);
+    }
+    fn makeStringDecoder(sd: *StringDecoderObj) V {
+        return makePtr(.string_decoder, "string_decoder", sd);
+    }
+    fn makeChildProcess(cp: *ChildProcessObj) V {
+        return makePtr(.child_process, "child_process", cp);
+    }
+    fn makeChildStream(cs: *ChildStreamObj) V {
+        return makePtr(.child_stream, "child_stream", cs);
+    }
     fn makeForOf(src: V) V {
         if (src == .str) {
             next_id += 1;
@@ -222,7 +250,7 @@ const Collection = struct {
         const c = src.collection;
         switch (c.kind) {
             .iterator => return src,
-            .array, .set, .bytes => {
+            .array, .set, .bytes, .typed_array => {
                 defer src.drop();
                 return makeIterator(c, .values);
             },
@@ -337,7 +365,7 @@ const Collection = struct {
             .crypto_hash => {
                 if (self.crypto_hash) |h| h.deinit();
             },
-            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller => NodeDispatch.dropExtended(self),
+            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream => NodeDispatch.dropExtended(self),
         }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;

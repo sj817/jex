@@ -52,4 +52,5 @@ export function rawSlot(ref: Local): IR {
   return [ref.env ? 'env' : 'local', ref.slot]
 }
 
+export * from './ir-methods.ts'
 export * from './ir-tables.ts'

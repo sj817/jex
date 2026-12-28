@@ -94,8 +94,8 @@ const CollectionOps = struct {
                     if (!state.done) if (state.target) |t| if (t.reaches(target)) return true;
                 }
             },
-            .date, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .headers, .http_server_res => {},
-            .http_request, .http_response, .http_server, .http_incoming, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller => if (NodeDispatch.reachesExtended(self, target)) return true,
+            .date, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder => {},
+            .http_request, .http_response, .http_server, .http_incoming, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .child_process, .child_stream => if (NodeDispatch.reachesExtended(self, target)) return true,
             .promise => {
                 if (self.promise) |ps| {
                     if (ps.value.storage()) |node| if (node.reaches(target)) return true;
@@ -150,6 +150,12 @@ const CollectionOps = struct {
                 const s = base.collection.bytes.?.slice();
                 if (idx < s.len) s[idx] = BufferBuiltin.toByte(value);
             }
+            return;
+        }
+        if (base == .collection and base.collection.kind == .typed_array) {
+            defer value.drop();
+            var buf: [64]u8 = undefined;
+            BinaryViews.taSetProperty(base.collection.typed_array.?, Collection.property(key, &buf), value);
             return;
         }
         if (base == .collection and base.collection.kind == .url) {

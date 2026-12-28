@@ -332,7 +332,15 @@ const HttpBody = struct {
                     .has_body = true,
                 };
             }
-            if (v.collection.kind == .bytes) return .{ .bytes = UrlObject.dupe(v.collection.bytes.?.slice()), .content_type = null, .has_body = true };
+            if (v.collection.kind == .blob) {
+                const b = v.collection.blob.?;
+                return .{
+                    .bytes = UrlObject.dupe(b.data),
+                    .content_type = if (b.mime.len > 0) b.mime else null,
+                    .has_body = true,
+                };
+            }
+            if (BinaryViews.extractBytes(v)) |bs| return .{ .bytes = UrlObject.dupe(bs), .content_type = null, .has_body = true };
             if (v.collection.kind == .url) return .{ .bytes = v.collection.url.?.formatHref(), .content_type = "text/plain;charset=UTF-8", .has_body = true };
             _ = Flow.throwError("TypeError", "Unsupported body type");
             return null;
@@ -343,7 +351,7 @@ const HttpBody = struct {
         }
         return .{ .bytes = UrlParamsBuiltin.toWebString(v), .content_type = "text/plain;charset=UTF-8", .has_body = true };
     }
-    fn consume(comptime name: []const u8, body: []const u8, body_used: *bool) V {
+    fn consume(comptime name: []const u8, body: []const u8, headers_col: *Collection, body_used: *bool) V {
         if (!use_arc) fail("Promise and async require ARC");
         const p = Collection.makePromise();
         if (body_used.*) {
@@ -354,6 +362,20 @@ const HttpBody = struct {
         if (comptime eq(u8, name, "bytes")) {
             const copy = allocator.dupe(u8, body) catch @panic("out of memory");
             PromiseBuiltin.resolvePromise(p.collection, BufferBuiltin.makeFromRaw(copy, false));
+            return p;
+        }
+        if (comptime eq(u8, name, "arrayBuffer")) {
+            const copy = allocator.dupe(u8, body) catch @panic("out of memory");
+            PromiseBuiltin.resolvePromise(p.collection, Collection.makeArrayBuffer(ArrayBufferObj.wrap(ByteStorage.adopt(copy))));
+            return p;
+        }
+        if (comptime eq(u8, name, "blob")) {
+            const raw_ct = headers_col.headers.?.getJoined("content-type");
+            defer if (raw_ct) |ct| allocator.free(ct);
+            const mime: []u8 = if (raw_ct) |ct| BlobBuiltin.normalizeType(ct) else &.{};
+            const blob = allocator.create(BlobObj) catch @panic("out of memory");
+            blob.* = .{ .data = BlobObj.dupeBytes(body), .mime = mime };
+            PromiseBuiltin.resolvePromise(p.collection, Collection.makeBlob(blob));
             return p;
         }
         const trimmed = if (body.len >= 3 and body[0] == 0xEF and body[1] == 0xBB and body[2] == 0xBF) body[3..] else body;
@@ -497,7 +519,7 @@ const RequestBuiltin = struct {
         if (eq(u8, name, "headers")) return r.headers_col.read();
         if (eq(u8, name, "bodyUsed")) return boolean(r.body_used);
         if (eq(u8, name, "redirect")) return HttpBody.dupStr(r.redirect);
-        if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "clone")) {
+        if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "clone")) {
             fail("Request methods require direct calls");
         }
         return .undef;
@@ -505,8 +527,8 @@ const RequestBuiltin = struct {
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         _ = args;
         const r = base.collection.http_request.?;
-        if (comptime eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes")) {
-            return HttpBody.consume(name, r.body, &r.body_used);
+        if (comptime eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob")) {
+            return HttpBody.consume(name, r.body, r.headers_col, &r.body_used);
         }
         if (comptime eq(u8, name, "clone")) {
             return if (r.body_used) Flow.throwError("TypeError", "Body is unusable") else Collection.makeHttpRequest(r.clone());

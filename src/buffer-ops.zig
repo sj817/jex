@@ -11,7 +11,7 @@ const BufferOps = struct {
     fn byteLength(args: []const V) V {
         defer Builtins.release(args);
         const first = Builtins.arg(args, 0);
-        if (first == .collection and first.collection.kind == .bytes) return Builtins.size(first.collection.bytes.?.len);
+        if (BinaryViews.extractBytes(first)) |bs| return Builtins.size(bs.len);
         if (first != .str) return Flow.throwError("TypeError", "Argument must be a string or Buffer");
         const enc = BufferBuiltin.parseEncoding(Builtins.arg(args, 1)) orelse
             return Flow.throwError("TypeError", "Unknown encoding");

@@ -147,7 +147,7 @@ const ResponseBuiltin = struct {
         if (eq(u8, name, "type")) return str(if (r.is_error) "error" else "default");
         if (eq(u8, name, "headers")) return r.headers_col.read();
         if (eq(u8, name, "bodyUsed")) return boolean(r.body_used);
-        if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "clone")) {
+        if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "clone")) {
             fail("Response methods require direct calls");
         }
         return .undef;
@@ -155,8 +155,8 @@ const ResponseBuiltin = struct {
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         _ = args;
         const r = base.collection.http_response.?;
-        if (comptime eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes")) {
-            return HttpBody.consume(name, r.body, &r.body_used);
+        if (comptime eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob")) {
+            return HttpBody.consume(name, r.body, r.headers_col, &r.body_used);
         }
         if (comptime eq(u8, name, "clone")) {
             return if (r.body_used) Flow.throwError("TypeError", "Body is unusable") else Collection.makeHttpResponse(r.clone());

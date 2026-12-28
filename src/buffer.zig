@@ -238,10 +238,24 @@ const BufferBuiltin = struct {
         return Collection.makeBytes(view);
     }
 
+    fn viewFromArrayBuffer(ab: *ArrayBufferObj, args: []const V, is_buffer: bool) V {
+        const total = ab.storage.data.len;
+        const off = BinaryViews.parseOptInt(Builtins.arg(args, 1), total, "Start offset is outside the bounds of the buffer") orelse return .undef;
+        const rem = total - off;
+        const len_arg = Builtins.arg(args, 2);
+        const count = if (len_arg == .undef) rem else BinaryViews.parseNonNegInt(len_arg, rem, "Invalid typed array length") orelse return .undef;
+        const vs = BinaryViews.viewStorage(ab, off, count);
+        const view = allocator.create(ByteView) catch @panic("out of memory");
+        view.* = .{ .storage = vs.st, .offset = vs.off, .logical_offset = off, .len = count, .is_buffer = is_buffer };
+        return Collection.makeBytes(view);
+    }
+
     fn uint8New(args: []const V) V {
         defer Builtins.release(args);
         const first = Builtins.arg(args, 0);
         if (first == .undef or first == .nil) return makeFromRaw(allocator.alloc(u8, 0) catch @panic("out of memory"), false);
+        if (first == .collection and first.collection.kind == .array_buffer)
+            return viewFromArrayBuffer(first.collection.array_buffer.?, args, false);
         if (first == .collection and first.collection.kind == .bytes) {
             return makeFromRaw(allocator.dupe(u8, first.collection.bytes.?.slice()) catch @panic("out of memory"), false);
         }
@@ -294,6 +308,8 @@ const BufferBuiltin = struct {
                 return Flow.throwError("TypeError", "Unknown encoding");
             return makeFromRaw(encodeString(first.str.bytes, enc), true);
         }
+        if (first == .collection and first.collection.kind == .array_buffer)
+            return viewFromArrayBuffer(first.collection.array_buffer.?, args, true);
         if (first == .collection and first.collection.kind == .bytes) {
             return makeFromRaw(allocator.dupe(u8, first.collection.bytes.?.slice()) catch @panic("out of memory"), true);
         }
@@ -322,6 +338,8 @@ const BufferBuiltin = struct {
     fn getProperty(view: *const ByteView, name: []const u8) V {
         if (eq(u8, name, "length") or eq(u8, name, "byteLength")) return Builtins.size(view.len);
         if (eq(u8, name, "byteOffset")) return Builtins.size(view.logical_offset);
+        if (eq(u8, name, "BYTES_PER_ELEMENT")) return num(1);
+        if (eq(u8, name, "buffer")) return Collection.makeArrayBuffer(ArrayBufferObj.fromStorage(view.storage));
         if (Objects.arrayIndex(name)) |idx| {
             return if (idx < view.len) num(@floatFromInt(view.slice()[idx])) else .undef;
         }
