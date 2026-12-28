@@ -157,13 +157,20 @@ export class TestRunner implements RunnerHooks {
     // Warm the generator cache with the first task before fanning out workers.
     await this.tasks[0]()
     let cursor = 1
+    let firstError: unknown = null
     const limit = Math.min(Math.max(2, availableParallelism() - 1), 6)
     const workers = Array.from({ length: Math.min(limit, this.tasks.length - 1) }, async () => {
-      while (cursor < this.tasks.length) {
+      while (firstError === null && cursor < this.tasks.length) {
         const next = this.tasks[cursor++]
-        await next()
+        try {
+          await next()
+        } catch (err) {
+          if (firstError === null) firstError = err
+          break
+        }
       }
     })
     await Promise.all(workers)
+    if (firstError !== null) throw firstError
   }
 }

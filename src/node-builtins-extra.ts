@@ -49,8 +49,8 @@ function makeAssertModule(strictMode: boolean): Exports {
   return root
 }
 
-function makeUtilModule(): Exports {
-  const types: Exports = new Map([
+function makeUtilTypesExports(): Exports {
+  return new Map([
     ['isDate', fn('util_types_isDate', 1, false)],
     ['isRegExp', fn('util_types_isRegExp', 1, false)],
     ['isMap', fn('util_types_isMap', 1, false)],
@@ -68,6 +68,16 @@ function makeUtilModule(): Exports {
     ['isNumberObject', fn('util_types_isNumberObject', 1, false)],
     ['isStringObject', fn('util_types_isStringObject', 1, false)],
   ])
+}
+
+function makeUtilTypesModule(): Exports {
+  const root = makeUtilTypesExports()
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeUtilModule(): Exports {
+  const types = makeUtilTypesExports()
   const root: Exports = new Map<string, Binding | null>([
     ['format', fn('util_format', 64, false)],
     ['inspect', fn('util_inspect', 2, false)],
@@ -357,11 +367,45 @@ function makePunycodeModule(): Exports {
   return root
 }
 
+function makeStreamConsumersModule(): Exports {
+  const msg = 'node:stream/consumers requires ARC'
+  const root: Exports = new Map<string, Binding | null>([
+    ['text', fn('sc_text', 1, true, true, msg)],
+    ['json', fn('sc_json', 1, true, true, msg)],
+    ['buffer', fn('sc_buffer', 1, true, true, msg)],
+    ['arrayBuffer', fn('sc_arrayBuffer', 1, true, true, msg)],
+    ['blob', fn('sc_blob', 1, true, true, msg)],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeDiagnosticsChannelModule(): Exports {
+  const msg = 'node:diagnostics_channel requires ARC'
+  const root: Exports = new Map<string, Binding | null>([
+    ['channel', fn('dc_channel', 1, true, true, msg)],
+    ['hasSubscribers', fn('dc_hasSubscribers', 1, true, true, msg)],
+    ['subscribe', fn('dc_subscribe', 2, true, true, msg)],
+    ['unsubscribe', fn('dc_unsubscribe', 2, true, true, msg)],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeAsyncHooksModule(): Exports {
+  const root: Exports = new Map<string, Binding | null>([
+    ['AsyncLocalStorage', { kind: 'builtin_ctor', name: 'AsyncLocalStorage' }],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
 export function resolveExtraBuiltinModule(name: string): Exports | null {
   if (name === 'events') return makeEventsModule()
   if (name === 'assert') return makeAssertModule(false)
   if (name === 'assert/strict') return makeAssertModule(true)
   if (name === 'util') return makeUtilModule()
+  if (name === 'util/types') return makeUtilTypesModule()
   if (name === 'querystring') return makeQuerystringModule()
   if (name === 'zlib') return makeZlibModule()
   if (name === 'buffer') return makeBufferModule()
@@ -372,6 +416,7 @@ export function resolveExtraBuiltinModule(name: string): Exports | null {
   if (name === 'perf_hooks') return makePerfHooksModule()
   if (name === 'stream') return makeStreamModule()
   if (name === 'stream/promises') return makeStreamPromisesModule()
+  if (name === 'stream/consumers') return makeStreamConsumersModule()
   if (name === 'stream/web') return makeStreamWebModule()
   if (name === 'net') return makeNetModule()
   if (name === 'dgram') return makeDgramModule()
@@ -384,5 +429,7 @@ export function resolveExtraBuiltinModule(name: string): Exports | null {
   if (name === 'tty') return makeTtyModule()
   if (name === 'console') return makeConsoleModule()
   if (name === 'punycode') return makePunycodeModule()
+  if (name === 'diagnostics_channel') return makeDiagnosticsChannelModule()
+  if (name === 'async_hooks') return makeAsyncHooksModule()
   return null
 }

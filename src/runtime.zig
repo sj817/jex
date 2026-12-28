@@ -317,6 +317,10 @@ const Flow = struct {
         defer value.drop();
         return boolean(value == .collection and value.collection.kind == .web_stream and value.collection.web_stream.?.kind == kind);
     }
+    fn isCryptoKey(value: V) V {
+        defer value.drop();
+        return boolean(value == .collection and value.collection.kind == .crypto_key and value.collection.crypto_key.?.is_web_key);
+    }
     fn isObjectInstance(value: V) V {
         defer value.drop();
         return boolean(value == .collection or value == .callable);

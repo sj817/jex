@@ -4,6 +4,7 @@ import {
   binaryZlibChildTests,
   cryptoCliConsoleTests,
   streamNetTests,
+  webCryptoAlsWsTests,
   webStreamsReadlineTests,
 } from './node-stdlib.ts'
 import { type RunnerHooks, spawnAsync } from './runner.ts'
@@ -77,6 +78,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   streamNetTests(hooks)
   webStreamsReadlineTests(hooks)
   cryptoCliConsoleTests(hooks)
+  webCryptoAlsWsTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {

@@ -100,6 +100,12 @@ export const streamNetMethods = new Set([
   'time',
   'timeLog',
   'timeEnd',
+  'subscribe',
+  'unsubscribe',
+  'publish',
+  'enterWith',
+  'getStore',
+  'disable',
 ])
 export const throwingMethods = new Set([
   'repeat',
@@ -245,6 +251,15 @@ export const throwingMethods = new Set([
   'time',
   'timeLog',
   'timeEnd',
+  'export',
+  'subscribe',
+  'unsubscribe',
+  'publish',
+  'run',
+  'exit',
+  'enterWith',
+  'getStore',
+  'disable',
 ])
 
 export const methods = new Set([
@@ -479,4 +494,13 @@ export const methods = new Set([
   'time',
   'timeLog',
   'timeEnd',
+  'export',
+  'subscribe',
+  'unsubscribe',
+  'publish',
+  'run',
+  'exit',
+  'enterWith',
+  'getStore',
+  'disable',
 ])

@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj };
+    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj, crypto_key, diag_channel, async_local, web_socket };
 
     kind: Kind,
     items: []V,
@@ -53,6 +53,10 @@ const Collection = struct {
     form_data: ?*FormDataObj = null,
     crypto_cipher: ?*CryptoCipherObj = null,
     console_obj: ?*ConsoleObj = null,
+    crypto_key: ?*CryptoKeyObj = null,
+    diag_channel: ?*DiagChannelObj = null,
+    async_local: ?*AsyncLocalObj = null,
+    web_socket: ?*WebSocketObj = null,
     match_index: ?usize = null,
     match_input: ?V = null,
 
@@ -270,6 +274,18 @@ const Collection = struct {
     fn makeConsoleObj(c: *ConsoleObj) V {
         return makePtr(.console_obj, "console_obj", c);
     }
+    fn makeCryptoKey(k: *CryptoKeyObj) V {
+        return makePtr(.crypto_key, "crypto_key", k);
+    }
+    fn makeDiagChannel(ch: *DiagChannelObj) V {
+        return makePtr(.diag_channel, "diag_channel", ch);
+    }
+    fn makeAsyncLocal(a: *AsyncLocalObj) V {
+        return makePtr(.async_local, "async_local", a);
+    }
+    fn makeWebSocket(ws: *WebSocketObj) V {
+        return makePtr(.web_socket, "web_socket", ws);
+    }
     fn makeForOf(src: V) V {
         if (src == .str) {
             next_id += 1;
@@ -407,7 +423,7 @@ const Collection = struct {
             .crypto_hash => {
                 if (self.crypto_hash) |h| h.deinit();
             },
-            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj => NodeDispatch.dropExtended(self),
+            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .diag_channel, .async_local, .web_socket => NodeDispatch.dropExtended(self),
         }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;

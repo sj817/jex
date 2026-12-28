@@ -40,6 +40,12 @@ function makePathExports(prefix: string): Exports {
   return exports
 }
 
+function makePathSubModule(prefix: string): Exports {
+  const root = makePathExports(prefix)
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
 function makePathModule(): Exports {
   const posix = makePathExports('posix_')
   const win32 = makePathExports('win32_')
@@ -156,24 +162,60 @@ function makeUrlModule(): Exports {
   return root
 }
 
+function makeSubtleExports(): Exports {
+  const msg = 'WebCrypto subtle requires ARC'
+  return new Map([
+    ['digest', fnBinding('subtle_digest', 2, true, true, msg)],
+    ['generateKey', fnBinding('subtle_generateKey', 3, true, true, msg)],
+    ['importKey', fnBinding('subtle_importKey', 5, true, true, msg)],
+    ['exportKey', fnBinding('subtle_exportKey', 2, true, true, msg)],
+    ['sign', fnBinding('subtle_sign', 3, true, true, msg)],
+    ['verify', fnBinding('subtle_verify', 4, true, true, msg)],
+    ['encrypt', fnBinding('subtle_encrypt', 3, true, true, msg)],
+    ['decrypt', fnBinding('subtle_decrypt', 3, true, true, msg)],
+    ['deriveBits', fnBinding('subtle_deriveBits', 3, true, true, msg)],
+    ['deriveKey', fnBinding('subtle_deriveKey', 5, true, true, msg)],
+  ])
+}
+
 function makeCryptoModule(): Exports {
   const arcMsg = 'stateful crypto Hash/Hmac requires ARC'
   const cipherMsg = 'node:crypto Cipher requires ARC'
+  const subtle = makeSubtleExports()
+  const webcrypto: Exports = new Map([
+    ['subtle', { kind: 'namespace', exports: subtle }],
+    ['randomUUID', fnBinding('crypto_randomUUID', 0, false)],
+    [
+      'getRandomValues',
+      fnBinding('crypto_getRandomValues', 1, true, true, 'crypto.getRandomValues requires ARC'),
+    ],
+  ])
   const root: Exports = new Map([
     ['createHash', fnBinding('crypto_createHash', 1, true, true, arcMsg)],
     ['createHmac', fnBinding('crypto_createHmac', 2, true, true, arcMsg)],
     ['createCipheriv', fnBinding('crypto_createCipheriv', 4, true, true, cipherMsg)],
     ['createDecipheriv', fnBinding('crypto_createDecipheriv', 4, true, true, cipherMsg)],
+    ['generateKeyPairSync', fnBinding('crypto_generateKeyPairSync', 2)],
+    ['createPublicKey', fnBinding('crypto_createPublicKey', 1)],
+    ['createPrivateKey', fnBinding('crypto_createPrivateKey', 1)],
+    ['sign', fnBinding('crypto_sign', 3)],
+    ['verify', fnBinding('crypto_verify', 4)],
     ['hash', fnBinding('crypto_hash', 3)],
     ['randomBytes', fnBinding('crypto_randomBytes', 1)],
     ['randomInt', fnBinding('crypto_randomInt', 2)],
     ['randomUUID', fnBinding('crypto_randomUUID', 0, false)],
+    [
+      'getRandomValues',
+      fnBinding('crypto_getRandomValues', 1, true, true, 'crypto.getRandomValues requires ARC'),
+    ],
     ['timingSafeEqual', fnBinding('crypto_timingSafeEqual', 2)],
     ['pbkdf2Sync', fnBinding('crypto_pbkdf2Sync', 5)],
     ['scryptSync', fnBinding('crypto_scryptSync', 4)],
     ['hkdfSync', fnBinding('crypto_hkdfSync', 5)],
     ['getHashes', fnBinding('crypto_getHashes', 0, false)],
     ['getCiphers', fnBinding('crypto_getCiphers', 0, false)],
+    ['subtle', { kind: 'namespace', exports: subtle }],
+    ['webcrypto', { kind: 'namespace', exports: webcrypto }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -195,6 +237,8 @@ function makeHttpModule(): Exports {
 export function resolveBuiltinModule(spec: string): Exports | null {
   const name = spec.startsWith('node:') ? spec.slice(5) : spec
   if (name === 'path') return makePathModule()
+  if (name === 'path/posix') return makePathSubModule('posix_')
+  if (name === 'path/win32') return makePathSubModule('win32_')
   if (name === 'os') return makeOsModule()
   if (name === 'fs') return makeFsModule()
   if (name === 'fs/promises') return makeFsPromisesExports()

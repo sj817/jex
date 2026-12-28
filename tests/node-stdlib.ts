@@ -196,3 +196,51 @@ export function cryptoCliConsoleTests({ compare, checkCollections }: RunnerHooks
     assert.throws(() => lower('invalid-cc.ts', code), /invalid-cc\.ts:\d+:\d+/)
   }
 }
+
+export function webCryptoAlsWsTests({ compare, checkCollections }: RunnerHooks) {
+  compare('examples/webcrypto-als.ts', [], ['Native'])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/asym-paths.ts', flags, [[], ['long']])
+  }
+  checkCollections('tests/fixtures/subtle-als-ws.ts', [], [[], ['long']])
+
+  const noArcRejects: [string, RegExp][] = [
+    ["crypto.subtle.digest('SHA-256', new Uint8Array(1))", /WebCrypto subtle requires ARC/],
+    [
+      "import { webcrypto } from 'node:crypto'; webcrypto.subtle.digest('SHA-256', new Uint8Array(1))",
+      /WebCrypto subtle requires ARC/,
+    ],
+    ["import c from 'node:stream/consumers'; c.text(null)", /node:stream\/consumers requires ARC/],
+    [
+      "import dc from 'node:diagnostics_channel'; dc.channel('a')",
+      /node:diagnostics_channel requires ARC/,
+    ],
+    [
+      "import { AsyncLocalStorage } from 'node:async_hooks'; new AsyncLocalStorage()",
+      /node:async_hooks requires ARC/,
+    ],
+    ["new WebSocket('ws://127.0.0.1:8080')", /WebSocket requires ARC/],
+    ['const x: any = {}; x.subscribe(() => {})', /stream and network methods require ARC/],
+    ['const x: any = {}; x.getStore()', /stream and network methods require ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-wc.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    "WebSocket('ws://127.0.0.1:8080')",
+    'CryptoKey()',
+    'WebSocket.UNKNOWN',
+    'crypto.subtle.unknown()',
+    "import { AsyncLocalStorage } from 'node:async_hooks'; AsyncLocalStorage()",
+    "import { missing } from 'node:stream/consumers'",
+    "import { missing } from 'node:diagnostics_channel'",
+    "import { missing } from 'node:async_hooks'",
+    "import { missing } from 'node:path/posix'",
+    "import { missing } from 'node:path/win32'",
+    "import { missing } from 'node:util/types'",
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-wc.ts', code), /invalid-wc\.ts:\d+:\d+/)
+  }
+}

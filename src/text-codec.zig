@@ -225,14 +225,11 @@ const TextCodecBuiltin = struct {
     fn decode(tc: *const TextCodec, args: []const V) V {
         const src = Builtins.arg(args, 0);
         if (src == .undef) return str("");
-        if (src != .collection or src.collection.kind != .bytes) {
-            return UrlParamsBuiltin.throwCodeError(
-                "TypeError",
-                "ERR_INVALID_ARG_TYPE",
-                "The \"input\" argument must be an instance of Uint8Array",
-            );
-        }
-        var bytes = src.collection.bytes.?.slice();
+        var bytes = BinaryViews.extractBytes(src) orelse return UrlParamsBuiltin.throwCodeError(
+            "TypeError",
+            "ERR_INVALID_ARG_TYPE",
+            "The \"input\" argument must be an instance of ArrayBuffer or ArrayBufferView",
+        );
         if (tc.label == .windows1252) return String.adopt(decodeWin1252(bytes));
         if (!tc.ignore_bom and bytes.len >= 3 and bytes[0] == 0xEF and bytes[1] == 0xBB and bytes[2] == 0xBF) {
             bytes = bytes[3..];

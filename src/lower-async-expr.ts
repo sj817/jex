@@ -23,6 +23,7 @@ import {
   responseCalls,
   streamRoles,
   stringCalls,
+  subtleCalls,
   throwingMethods,
   typedArraySpecs,
   uint8Calls,
@@ -212,6 +213,16 @@ function lowerAsyncMemberCall(
   name: string,
 ): IR {
   const { env } = ctx
+  if (
+    c.object.type === 'MemberExpression' &&
+    !c.object.computed &&
+    c.object.property.type === 'Identifier' &&
+    c.object.property.name === 'subtle' &&
+    env.builtin(c.object.object, 'crypto')
+  ) {
+    if (!subtleCalls.has(name)) env.unit.fail(n, `unsupported crypto.subtle.${name}`)
+    return ['builtin', `subtle_${name}`, ...lowerArgList(ctx, n.arguments)]
+  }
   const builtins: [string, Set<string>, string][] = [
     ['Math', mathCalls, 'math'],
     ['JSON', jsonCalls, 'json_'],
@@ -433,6 +444,9 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
         if (ctx.env.importedCtor(n.right, 'Server')) return ['isKind', 'net_server', left]
         if (ctx.env.importedCtor(n.right, 'Socket')) return ['isKind', 'net_socket', left]
         if (ctx.env.importedCtor(n.right, 'Console')) return ['isKind', 'console_obj', left]
+        if (ctx.env.importedCtor(n.right, 'AsyncLocalStorage'))
+          return ['isKind', 'async_local', left]
+        if (ctx.env.builtin(n.right, 'CryptoKey')) return ['isCryptoKey', left]
         for (const [sName, role] of streamRoles) {
           if (ctx.env.importedCtor(n.right, sName)) return ['isStream', role, left]
         }

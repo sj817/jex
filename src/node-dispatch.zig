@@ -132,6 +132,11 @@ const NodeDispatch = struct {
         if (comptime eq(u8, name, "crypto_createHmac")) return NodeCrypto.createHmac(args);
         if (comptime eq(u8, name, "crypto_createCipheriv")) return NodeCryptoCipher.createCipheriv(args, false);
         if (comptime eq(u8, name, "crypto_createDecipheriv")) return NodeCryptoCipher.createCipheriv(args, true);
+        if (comptime eq(u8, name, "crypto_generateKeyPairSync")) return NodeCryptoAsym.generateKeyPairSync(args);
+        if (comptime eq(u8, name, "crypto_createPublicKey")) return NodeCryptoAsym.createPublicKey(args);
+        if (comptime eq(u8, name, "crypto_createPrivateKey")) return NodeCryptoAsym.createPrivateKey(args);
+        if (comptime eq(u8, name, "crypto_sign")) return NodeCryptoAsym.signOneShot(args);
+        if (comptime eq(u8, name, "crypto_verify")) return NodeCryptoAsym.verifyOneShot(args);
         if (comptime eq(u8, name, "crypto_hash")) return NodeCrypto.oneShotHash(args);
         if (comptime eq(u8, name, "crypto_randomBytes")) return NodeCrypto.randomBytes(args);
         if (comptime eq(u8, name, "crypto_randomInt")) return NodeCrypto.randomInt(args);

@@ -112,6 +112,27 @@ const NodeDispatchExtra = struct {
         if (comptime eq(u8, name, "punycode_toUnicode")) return NodePunycode.toUnicode(args);
         if (comptime eq(u8, name, "punycode_ucs2_decode")) return NodePunycode.ucs2Decode(args);
         if (comptime eq(u8, name, "punycode_ucs2_encode")) return NodePunycode.ucs2Encode(args);
+        if (comptime eq(u8, name, "subtle_digest")) return WebCryptoSubtle.digest(args);
+        if (comptime eq(u8, name, "subtle_generateKey")) return WebCryptoSubtle.generateKey(args);
+        if (comptime eq(u8, name, "subtle_importKey")) return WebCryptoSubtle.importKey(args);
+        if (comptime eq(u8, name, "subtle_exportKey")) return WebCryptoSubtle.exportKey(args);
+        if (comptime eq(u8, name, "subtle_sign")) return WebCryptoSubtle.sign(args);
+        if (comptime eq(u8, name, "subtle_verify")) return WebCryptoSubtle.verify(args);
+        if (comptime eq(u8, name, "subtle_encrypt")) return WebCryptoSubtle.encrypt(args);
+        if (comptime eq(u8, name, "subtle_decrypt")) return WebCryptoSubtle.decrypt(args);
+        if (comptime eq(u8, name, "subtle_deriveBits")) return WebCryptoSubtle.deriveBits(args);
+        if (comptime eq(u8, name, "subtle_deriveKey")) return WebCryptoSubtle.deriveKey(args);
+        if (comptime eq(u8, name, "sc_text")) return NodeStreamConsumers.consume(args, .text);
+        if (comptime eq(u8, name, "sc_json")) return NodeStreamConsumers.consume(args, .json);
+        if (comptime eq(u8, name, "sc_buffer")) return NodeStreamConsumers.consume(args, .buffer);
+        if (comptime eq(u8, name, "sc_arrayBuffer")) return NodeStreamConsumers.consume(args, .array_buffer);
+        if (comptime eq(u8, name, "sc_blob")) return NodeStreamConsumers.consume(args, .blob);
+        if (comptime eq(u8, name, "dc_channel")) return NodeDiagChannel.channel(args);
+        if (comptime eq(u8, name, "dc_hasSubscribers")) return NodeDiagChannel.hasSubscribers(args);
+        if (comptime eq(u8, name, "dc_subscribe")) return NodeDiagChannel.subscribe(args);
+        if (comptime eq(u8, name, "dc_unsubscribe")) return NodeDiagChannel.unsubscribe(args);
+        if (comptime eq(u8, name, "als_new")) return NodeAsyncHooks.createAls(args);
+        if (comptime eq(u8, name, "ws_new")) return WebSocketBuiltin.create(args);
         return null;
     }
 
@@ -149,6 +170,11 @@ const NodeDispatchExtra = struct {
                 copy.form_data = self.form_data.?.clone();
                 break :blk .{ .collection = copy };
             },
+            .crypto_key => blk: {
+                const copy = Collection.create(.crypto_key, 0, self.id);
+                copy.crypto_key = self.crypto_key.?.clone();
+                break :blk .{ .collection = copy };
+            },
             .string_decoder => fail("StringDecoder requires ARC"),
             .child_process, .child_stream => fail("child_process.spawn requires ARC"),
             .node_stream => fail("node:stream requires ARC"),
@@ -158,6 +184,9 @@ const NodeDispatchExtra = struct {
             .web_stream => fail("Web Streams require ARC"),
             .crypto_cipher => fail("node:crypto Cipher requires ARC"),
             .console_obj => fail("node:console requires ARC"),
+            .diag_channel => fail("node:diagnostics_channel requires ARC"),
+            .async_local => fail("node:async_hooks requires ARC"),
+            .web_socket => fail("WebSocket requires ARC"),
             else => null,
         };
     }
@@ -180,6 +209,10 @@ const NodeDispatchExtra = struct {
             .form_data => if (self.form_data) |fd| fd.deinit(),
             .crypto_cipher => if (self.crypto_cipher) |c| c.deinit(),
             .console_obj => if (self.console_obj) |c| c.deinit(),
+            .crypto_key => if (self.crypto_key) |k| k.deinit(),
+            .diag_channel => if (self.diag_channel) |ch| ch.deinit(),
+            .async_local => if (self.async_local) |a| a.deinit(),
+            .web_socket => if (self.web_socket) |ws| ws.deinit(),
             else => unreachable,
         }
     }
@@ -202,6 +235,10 @@ const NodeDispatchExtra = struct {
             .form_data => FormDataBuiltin.getProperty(self.form_data.?, name),
             .crypto_cipher => NodeCryptoCipher.getProperty(self.crypto_cipher.?, name),
             .console_obj => NodeConsole.getProperty(self.console_obj.?, name),
+            .crypto_key => NodeCryptoAsym.keyGetProperty(self.crypto_key.?, name),
+            .diag_channel => NodeDiagChannel.getProperty(self.diag_channel.?, name),
+            .async_local => NodeAsyncHooks.getProperty(self.async_local.?, name),
+            .web_socket => WebSocketBuiltin.getProperty(self.web_socket.?, name),
             else => null,
         };
     }
@@ -218,6 +255,8 @@ const NodeDispatchExtra = struct {
             .web_stream => if (self.web_stream) |ws| ws.reaches(target) else false,
             .form_data => if (self.form_data) |fd| fd.reaches(target) else false,
             .console_obj => if (self.console_obj) |c| c.reaches(target) else false,
+            .diag_channel => if (self.diag_channel) |ch| ch.reaches(target) else false,
+            .web_socket => if (self.web_socket) |ws| ws.reaches(target) else false,
             else => false,
         };
     }
@@ -240,6 +279,10 @@ const NodeDispatchExtra = struct {
             .form_data => FormDataBuiltin.method(name, base, args),
             .crypto_cipher => NodeCryptoCipher.method(name, base, args),
             .console_obj => NodeConsole.method(name, base, args),
+            .crypto_key => NodeCryptoAsym.keyMethod(name, base, args),
+            .diag_channel => NodeDiagChannel.method(name, base, args),
+            .async_local => NodeAsyncHooks.method(name, base, args),
+            .web_socket => WebSocketBuiltin.method(name, base, args),
             else => unreachable,
         };
     }

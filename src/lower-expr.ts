@@ -42,12 +42,14 @@ import {
   streamNetMethods,
   streamRoles,
   stringCalls,
+  subtleCalls,
   throwingGlobalCalls,
   throwingMethods,
   timerCalls,
   typedArraySpecs,
   uint8Calls,
   urlCalls,
+  webSocketConstants,
   webStreamKinds,
 } from './ir.ts'
 import { lowerAssignment } from './lower-assign.ts'
@@ -204,6 +206,9 @@ function lowerBinaryExpr(env: ScopeEnv, n: Extract<Node, { type: 'BinaryExpressi
     if (env.importedCtor(n.right, 'Socket')) return ['isKind', 'net_socket', lowerExpr(env, n.left)]
     if (env.importedCtor(n.right, 'Console'))
       return ['isKind', 'console_obj', lowerExpr(env, n.left)]
+    if (env.importedCtor(n.right, 'AsyncLocalStorage'))
+      return ['isKind', 'async_local', lowerExpr(env, n.left)]
+    if (env.builtin(n.right, 'CryptoKey')) return ['isCryptoKey', lowerExpr(env, n.left)]
     for (const [name, role] of streamRoles) {
       if (env.importedCtor(n.right, name)) return ['isStream', role, lowerExpr(env, n.left)]
     }
@@ -251,6 +256,11 @@ function lowerMemberExpr(env: ScopeEnv, n: MemberExpression): IR {
     if (value === 'NaN' || value === 'Infinity') return ['special', value]
     if (value === '-Infinity') return ['neg', ['special', 'Infinity']]
     return ['num', value]
+  }
+  if (env.builtin(obj, 'WebSocket') && !n.computed && n.property.type === 'Identifier') {
+    const value = webSocketConstants.get(n.property.name)
+    if (value !== undefined) return ['num', value]
+    env.unit.fail(n, `unsupported WebSocket.${n.property.name}`)
   }
   if (env.builtin(obj, 'performance') && !n.computed && n.property.type === 'Identifier') {
     if (n.property.name === 'timeOrigin') return ['builtin', 'perf_timeOrigin']
@@ -303,6 +313,18 @@ function lowerBuiltinMemberCall(
     if (env.state.noArc && name !== 'abort') env.unit.fail(n, 'AbortSignal requires ARC')
     env.state.control = env.state.exceptions = true
     return ['builtin', `abortsignal_${name}`, ...args]
+  }
+  if (
+    obj.type === 'MemberExpression' &&
+    !obj.computed &&
+    obj.property.type === 'Identifier' &&
+    obj.property.name === 'subtle' &&
+    env.builtin(obj.object, 'crypto')
+  ) {
+    if (!subtleCalls.has(name)) env.unit.fail(n, `unsupported crypto.subtle.${name}`)
+    if (env.state.noArc) env.unit.fail(n, 'WebCrypto subtle requires ARC')
+    env.state.control = env.state.exceptions = true
+    return ['builtin', `subtle_${name}`, ...args]
   }
   if (env.builtin(obj, 'crypto')) {
     if (!globalCryptoCalls.has(name)) env.unit.fail(n, `unsupported crypto.${name}`)

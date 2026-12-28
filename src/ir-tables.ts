@@ -110,6 +110,24 @@ export const consoleCalls = new Set([
   'dir',
 ])
 export const globalCryptoCalls = new Set(['randomUUID', 'getRandomValues'])
+export const subtleCalls = new Set([
+  'digest',
+  'generateKey',
+  'importKey',
+  'exportKey',
+  'sign',
+  'verify',
+  'encrypt',
+  'decrypt',
+  'deriveBits',
+  'deriveKey',
+])
+export const webSocketConstants = new Map<string, number>([
+  ['CONNECTING', 0],
+  ['OPEN', 1],
+  ['CLOSING', 2],
+  ['CLOSED', 3],
+])
 export const uint8Calls = new Set(['from', 'of'])
 export const bufferCalls = new Set([
   'alloc',
@@ -207,6 +225,7 @@ export const builtinNewOps: readonly (readonly [string, string, boolean, boolean
   ['CustomEvent', 'custom_event_new', true, false],
   ['EventTarget', 'event_target_new', true, true, 'EventTarget requires ARC'],
   ['AbortController', 'abort_controller_new', true, true, 'AbortController requires ARC'],
+  ['WebSocket', 'ws_new', true, true, 'WebSocket requires ARC'],
 ]
 export const builtinInstanceKinds: readonly (readonly [string, string])[] = [
   ['Map', 'map'],
@@ -226,6 +245,7 @@ export const builtinInstanceKinds: readonly (readonly [string, string])[] = [
   ['EventTarget', 'event_target'],
   ['AbortSignal', 'abort_signal'],
   ['AbortController', 'abort_controller'],
+  ['WebSocket', 'web_socket'],
   ['Array', 'array'],
 ]
 export const builtinFunctionNames = new Set([
@@ -269,6 +289,8 @@ export const builtinFunctionNames = new Set([
   'EventTarget',
   'AbortController',
   'AbortSignal',
+  'CryptoKey',
+  'WebSocket',
   'fetch',
   'encodeURI',
   'decodeURI',
@@ -328,6 +350,8 @@ export const bareNewOnlyNames = [
   'EventTarget',
   'AbortController',
   'AbortSignal',
+  'CryptoKey',
+  'WebSocket',
 ] as const
 
 export const importedCtorNewOps: readonly (readonly [string, string, string])[] = [
@@ -341,6 +365,7 @@ export const importedCtorNewOps: readonly (readonly [string, string, string])[] 
   ['Server', 'net_server_new', 'node:net requires ARC'],
   ['Socket', 'net_socket_new', 'node:net requires ARC'],
   ['Console', 'console_obj_new', 'node:console requires ARC'],
+  ['AsyncLocalStorage', 'als_new', 'node:async_hooks requires ARC'],
 ]
 
 export const streamRoles: readonly (readonly [string, string])[] = [

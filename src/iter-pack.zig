@@ -12,7 +12,7 @@ const Iterator = struct {
         if (v != .collection) return false;
         return switch (v.collection.kind) {
             .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers, .form_data => true,
-            .object, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream => false,
+            .object, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .diag_channel, .async_local, .web_socket, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream => false,
         };
     }
     fn init(source: V) Iterator {
@@ -97,7 +97,7 @@ const Iterator = struct {
             },
             .iterator => return c.iter.?.step(),
             .headers, .form_data => unreachable,
-            .object, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream => fail("expected iterable value"),
+            .object, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .diag_channel, .async_local, .web_socket, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream => fail("expected iterable value"),
         }
     }
 };

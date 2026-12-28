@@ -1,0 +1,479 @@
+// Native node:stream/consumers, node:diagnostics_channel, and node:async_hooks (AsyncLocalStorage).
+const NodeStreamConsumers = struct {
+    const ConsumerKind = enum { text, json, buffer, array_buffer, blob };
+
+    fn appendArr(arr: *Collection, item: V) void {
+        const len = arr.items.len;
+        arr.items = allocator.realloc(arr.items, len + 1) catch @panic("out of memory");
+        arr.items[len] = item;
+    }
+    fn pushChunkBytes(chunks_col: *Collection, chunk: V) bool {
+        const raw: []const u8 = if (chunk == .str) chunk.str.bytes else BinaryViews.extractBytes(chunk) orelse return false;
+        if (raw.len == 0) return true;
+        appendArr(chunks_col, BufferBuiltin.makeFromRaw(allocator.dupe(u8, raw) catch @panic("out of memory"), true));
+        return true;
+    }
+    fn joinChunks(chunks_col: *Collection) []u8 {
+        var total: usize = 0;
+        for (chunks_col.items) |it| total += it.collection.bytes.?.len;
+        if (total == 0) return &.{};
+        const out = allocator.alloc(u8, total) catch @panic("out of memory");
+        var pos: usize = 0;
+        for (chunks_col.items) |it| {
+            const sl = it.collection.bytes.?.slice();
+            @memcpy(out[pos..][0..sl.len], sl);
+            pos += sl.len;
+        }
+        return out;
+    }
+    fn finalizeBytes(p: *Collection, bytes: []const u8, comptime kind: ConsumerKind) void {
+        switch (kind) {
+            .text => PromiseBuiltin.resolvePromise(p, BufferBuiltin.decodeBytes(bytes, .utf8)),
+            .buffer => PromiseBuiltin.resolvePromise(p, BufferBuiltin.makeFromRaw(allocator.dupe(u8, bytes) catch @panic("out of memory"), true)),
+            .array_buffer => PromiseBuiltin.resolvePromise(p, Collection.makeArrayBuffer(ArrayBufferObj.wrap(ByteStorage.adopt(allocator.dupe(u8, bytes) catch @panic("out of memory"))))),
+            .blob => {
+                const b = allocator.create(BlobObj) catch @panic("out of memory");
+                b.* = .{ .data = BlobObj.dupeBytes(bytes), .mime = &.{}, .is_file = false, .name = &.{}, .last_modified = 0 };
+                PromiseBuiltin.resolvePromise(p, Collection.makeBlob(b));
+            },
+            .json => {
+                const parsed = JsonBuiltin.parse(&.{BufferBuiltin.decodeBytes(bytes, .utf8)});
+                if (pending != null) {
+                    parsed.drop();
+                    PromiseBuiltin.rejectPromise(p, Flow.caught());
+                    return;
+                }
+                PromiseBuiltin.resolvePromise(p, parsed);
+            },
+        }
+    }
+    fn rejectInvalidType(p: *Collection, msg: []const u8) void {
+        PromiseBuiltin.rejectPromise(p, NodeStream.makeCodeError("TypeError", "ERR_INVALID_ARG_TYPE", msg));
+    }
+
+    fn NodeCallbacks(comptime kind: ConsumerKind) type {
+        return struct {
+            fn settle(st: *Collection, err_opt: ?V) void {
+                if (st.items[0].boolean) {
+                    if (err_opt) |e| e.drop();
+                    return;
+                }
+                st.items[0] = boolean(true);
+                const p_v = st.items[1];
+                const chunks_v = st.items[2];
+                st.items[1] = .undef;
+                st.items[2] = .undef;
+                defer p_v.drop();
+                defer chunks_v.drop();
+                if (err_opt) |e| return PromiseBuiltin.rejectPromise(p_v.collection, e);
+                const joined = joinChunks(chunks_v.collection);
+                defer if (joined.len > 0) allocator.free(joined);
+                finalizeBytes(p_v.collection, joined, kind);
+            }
+            fn onData(frame: Frame) V {
+                defer frame.releaseExtra(1);
+                const chunk = Builtins.arg(frame.args, 0);
+                defer chunk.drop();
+                const st = frame.env[0].collection;
+                if (!st.items[0].boolean and !pushChunkBytes(st.items[2].collection, chunk)) {
+                    settle(st, NodeStream.makeCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Stream chunk must be a string or binary view"));
+                }
+                return .undef;
+            }
+            fn onEnd(frame: Frame) V {
+                defer Builtins.release(frame.args);
+                settle(frame.env[0].collection, null);
+                return .undef;
+            }
+            fn onErr(frame: Frame) V {
+                defer frame.releaseExtra(1);
+                settle(frame.env[0].collection, Builtins.arg(frame.args, 0));
+                return .undef;
+            }
+        };
+    }
+
+    fn consumeNode(stream_col: *Collection, p: *Collection, comptime kind: ConsumerKind) void {
+        const s = stream_col.node_stream.?;
+        if (!s.isReadable()) return rejectInvalidType(p, "The \"stream\" argument must be a readable stream");
+        if (s.errored != .undef) return PromiseBuiltin.rejectPromise(p, s.errored.read());
+        if (s.readable_ended or s.destroyed) return finalizeBytes(p, &.{}, kind);
+        const Cbs = NodeCallbacks(kind);
+        const st = Collection.make(true, &.{ boolean(false), p.read(), Collection.make(true, &.{}) });
+        defer st.drop();
+        const on_data = Callable.make(Cbs.onData, 1, 0, &.{st.read()});
+        const on_end = Callable.make(Cbs.onEnd, 0, 0, &.{st.read()});
+        const on_err = Callable.make(Cbs.onErr, 1, 0, &.{st.read()});
+        const on_close = Callable.make(Cbs.onEnd, 0, 0, &.{st.read()});
+        defer {
+            on_data.drop();
+            on_end.drop();
+            on_err.drop();
+            on_close.drop();
+        }
+        s.addListener("end", on_end, true);
+        s.addListener("error", on_err, true);
+        s.addListener("close", on_close, true);
+        s.addListener("data", on_data, false);
+        s.flowing = true;
+        s.paused = false;
+        NodeStream.scheduleDrain(stream_col);
+    }
+
+    fn WebCallbacks(comptime kind: ConsumerKind) type {
+        return struct {
+            fn finish(st: *Collection, err_opt: ?V) void {
+                if (st.items[1] == .undef) {
+                    if (err_opt) |e| e.drop();
+                    return;
+                }
+                if (st.items[0] == .collection) _ = WebStreamOps.releaseLock(st.items[0].collection.web_stream.?);
+                const p_v = st.items[1];
+                const chunks_v = st.items[2];
+                st.items[0].replace(.undef);
+                st.items[1] = .undef;
+                st.items[2] = .undef;
+                defer p_v.drop();
+                defer chunks_v.drop();
+                if (err_opt) |e| return PromiseBuiltin.rejectPromise(p_v.collection, e);
+                const joined = joinChunks(chunks_v.collection);
+                defer if (joined.len > 0) allocator.free(joined);
+                finalizeBytes(p_v.collection, joined, kind);
+            }
+            fn step(st: *Collection) void {
+                const read_p = WebStreamOps.readerRead(st.items[0].collection);
+                defer read_p.drop();
+                WebStreams.attach2(read_p.collection, onReadOk, onReadErr, &.{.{ .collection = st }});
+            }
+            fn onReadOk(frame: Frame) V {
+                defer frame.releaseExtra(1);
+                const res = Builtins.arg(frame.args, 0);
+                defer res.drop();
+                const st = frame.env[0].collection;
+                if (st.items[1] == .undef) return .undef;
+                if (res.collection.lookup("done").?.*.truthy()) {
+                    finish(st, null);
+                    return .undef;
+                }
+                if (!pushChunkBytes(st.items[2].collection, res.collection.lookup("value").?.*)) {
+                    finish(st, NodeStream.makeCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Stream chunk must be a string or binary view"));
+                    return .undef;
+                }
+                step(st);
+                return .undef;
+            }
+            fn onReadErr(frame: Frame) V {
+                defer frame.releaseExtra(1);
+                finish(frame.env[0].collection, Builtins.arg(frame.args, 0));
+                return .undef;
+            }
+        };
+    }
+
+    fn consumeWeb(stream_col: *Collection, p: *Collection, comptime kind: ConsumerKind) void {
+        if (stream_col.web_stream.?.kind != .readable) return rejectInvalidType(p, "The \"stream\" argument must be a ReadableStream");
+        const reader_v = WebStreamOps.acquireLock(stream_col, false);
+        if (pending != null) {
+            reader_v.drop();
+            return PromiseBuiltin.rejectPromise(p, Flow.caught());
+        }
+        const st = Collection.make(true, &.{ reader_v, p.read(), Collection.make(true, &.{}) });
+        defer st.drop();
+        WebCallbacks(kind).step(st.collection);
+    }
+    fn consume(args: []const V, comptime kind: ConsumerKind) V {
+        if (!use_arc) fail("node:stream/consumers requires ARC");
+        defer Builtins.release(args);
+        const p = Collection.makePromise();
+        const target = Builtins.arg(args, 0);
+        if (target == .collection and target.collection.kind == .node_stream) {
+            consumeNode(target.collection, p.collection, kind);
+        } else if (target == .collection and target.collection.kind == .web_stream) {
+            consumeWeb(target.collection, p.collection, kind);
+        } else rejectInvalidType(p.collection, "The \"stream\" argument must be a Readable or ReadableStream");
+        return p;
+    }
+};
+
+const DiagChannelObj = struct {
+    name: []u8,
+    subscribers: std.ArrayList(V) = .empty,
+
+    fn create(name: []const u8) *DiagChannelObj {
+        const ch = allocator.create(DiagChannelObj) catch @panic("out of memory");
+        ch.* = .{ .name = NodeHttpClient.dupeBytes(allocator, name) };
+        return ch;
+    }
+    fn clearSubscribers(self: *DiagChannelObj) void {
+        var saved = self.subscribers;
+        self.subscribers = .empty;
+        NodeHttpClient.dropList(&saved);
+    }
+    fn deinit(self: *DiagChannelObj) void {
+        self.clearSubscribers();
+        NodeHttpClient.freeBytes(allocator, self.name);
+        allocator.destroy(self);
+    }
+    fn reaches(self: *const DiagChannelObj, target: *Collection) bool {
+        for (self.subscribers.items) |v| if (v.storage()) |n| if (n.reaches(target)) return true;
+        return false;
+    }
+};
+
+const DiagChannelRuntime = struct {
+    var channels: std.ArrayList(*Collection) = .empty;
+
+    fn find(name: []const u8) ?*Collection {
+        for (channels.items) |col| if (std.mem.eql(u8, col.diag_channel.?.name, name)) return col;
+        return null;
+    }
+    fn getOrCreate(name: []const u8) *Collection {
+        if (find(name)) |existing| return existing;
+        const v = Collection.makeDiagChannel(DiagChannelObj.create(name));
+        channels.append(allocator, v.collection) catch @panic("out of memory");
+        return v.collection;
+    }
+    fn cleanup() void {
+        var saved = channels;
+        channels = .empty;
+        for (saved.items) |col| {
+            col.diag_channel.?.clearSubscribers();
+            col.drop();
+        }
+        saved.deinit(allocator);
+    }
+};
+
+const NodeDiagChannel = struct {
+    const eq = std.mem.eql;
+
+    fn requireName(v: V) ?[]const u8 {
+        if (v != .str) {
+            _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"channel\" argument must be of type string");
+            return null;
+        }
+        return v.str.bytes;
+    }
+    fn requireSub(v: V) bool {
+        if (v == .callable) return true;
+        _ = UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"subscription\" argument must be of type function");
+        return false;
+    }
+    fn addSubscriber(col: *Collection, on_msg: V) V {
+        if (!requireSub(on_msg)) return .undef;
+        if (on_msg.storage()) |node| {
+            Collection.epoch += 1;
+            if (node.reaches(col)) fail("cyclic reference");
+        }
+        col.diag_channel.?.subscribers.append(allocator, on_msg.read()) catch @panic("out of memory");
+        return .undef;
+    }
+    fn removeSubscriber(col: *Collection, on_msg: V) V {
+        const subs = &col.diag_channel.?.subscribers;
+        for (subs.items, 0..) |item, i| if (V.same(item, on_msg)) {
+            subs.orderedRemove(i).drop();
+            return boolean(true);
+        };
+        return boolean(false);
+    }
+    fn channel(args: []const V) V {
+        if (!use_arc) fail("node:diagnostics_channel requires ARC");
+        defer Builtins.release(args);
+        const name = requireName(Builtins.arg(args, 0)) orelse return .undef;
+        return DiagChannelRuntime.getOrCreate(name).read();
+    }
+    fn hasSubscribers(args: []const V) V {
+        if (!use_arc) fail("node:diagnostics_channel requires ARC");
+        defer Builtins.release(args);
+        const name_v = Builtins.arg(args, 0);
+        if (name_v != .str) return boolean(false);
+        const col = DiagChannelRuntime.find(name_v.str.bytes) orelse return boolean(false);
+        return boolean(col.diag_channel.?.subscribers.items.len > 0);
+    }
+    fn subscribe(args: []const V) V {
+        if (!use_arc) fail("node:diagnostics_channel requires ARC");
+        defer Builtins.release(args);
+        const name = requireName(Builtins.arg(args, 0)) orelse return .undef;
+        const on_msg = Builtins.arg(args, 1);
+        if (!requireSub(on_msg)) return .undef;
+        return addSubscriber(DiagChannelRuntime.getOrCreate(name), on_msg);
+    }
+    fn unsubscribe(args: []const V) V {
+        if (!use_arc) fail("node:diagnostics_channel requires ARC");
+        defer Builtins.release(args);
+        const name = requireName(Builtins.arg(args, 0)) orelse return .undef;
+        const on_msg = Builtins.arg(args, 1);
+        if (!requireSub(on_msg)) return .undef;
+        const col = DiagChannelRuntime.find(name) orelse return boolean(false);
+        return removeSubscriber(col, on_msg);
+    }
+    fn getProperty(ch: *const DiagChannelObj, name: []const u8) V {
+        if (eq(u8, name, "name")) return NodeHttpClient.makeStr(ch.name);
+        if (eq(u8, name, "hasSubscribers")) return boolean(ch.subscribers.items.len > 0);
+        if (eq(u8, name, "subscribe") or eq(u8, name, "unsubscribe") or eq(u8, name, "publish")) fail("Channel methods require direct calls");
+        return .undef;
+    }
+    fn method(comptime name: []const u8, base: V, args: []const V) V {
+        if (comptime eq(u8, name, "subscribe")) return addSubscriber(base.collection, Builtins.arg(args, 0));
+        if (comptime eq(u8, name, "unsubscribe")) {
+            const on_msg = Builtins.arg(args, 0);
+            if (!requireSub(on_msg)) return .undef;
+            return removeSubscriber(base.collection, on_msg);
+        }
+        if (comptime eq(u8, name, "publish")) {
+            const ch = base.collection.diag_channel.?;
+            if (ch.subscribers.items.len == 0) return .undef;
+            var snap: std.ArrayList(V) = .empty;
+            defer NodeHttpClient.dropList(&snap);
+            for (ch.subscribers.items) |sub| snap.append(allocator, sub.read()) catch @panic("out of memory");
+            const msg = Builtins.arg(args, 0);
+            const name_v = NodeHttpClient.makeStr(ch.name);
+            defer name_v.drop();
+            for (snap.items) |cb| {
+                if (pending != null) break;
+                NodeEvents.callBorrowed(cb.callable, &.{ msg, name_v }).drop();
+            }
+            return .undef;
+        }
+        fail("unsupported Channel method");
+    }
+};
+
+const AsyncCtxSnapshot = struct {
+    const Entry = struct { id: u64, val: V };
+
+    refs: usize = 1,
+    entries: []Entry,
+
+    fn retain(self: *AsyncCtxSnapshot) *AsyncCtxSnapshot {
+        self.refs += 1;
+        return self;
+    }
+    fn release(self: *AsyncCtxSnapshot) void {
+        self.refs -= 1;
+        if (self.refs != 0) return;
+        for (self.entries) |rec| rec.val.drop();
+        allocator.free(self.entries);
+        allocator.destroy(self);
+    }
+    fn find(self: *const AsyncCtxSnapshot, id: u64) ?V {
+        for (self.entries) |rec| if (rec.id == id) return rec.val;
+        return null;
+    }
+    fn allocSnap(entries: []Entry) *AsyncCtxSnapshot {
+        const snap = allocator.create(AsyncCtxSnapshot) catch @panic("out of memory");
+        snap.* = .{ .entries = entries };
+        return snap;
+    }
+    fn withEntry(base: ?*AsyncCtxSnapshot, id: u64, val: ?V) ?*AsyncCtxSnapshot {
+        const old: []const Entry = if (base) |b| b.entries else &.{};
+        var found_idx: ?usize = null;
+        for (old, 0..) |rec, i| if (rec.id == id) {
+            found_idx = i;
+            break;
+        };
+        if (val == null) {
+            if (found_idx == null) return if (base) |b| b.retain() else null;
+            if (old.len <= 1) return null;
+            const next_entries = allocator.alloc(Entry, old.len - 1) catch @panic("out of memory");
+            var pos: usize = 0;
+            for (old, 0..) |rec, i| if (i != found_idx.?) {
+                next_entries[pos] = .{ .id = rec.id, .val = rec.val.read() };
+                pos += 1;
+            };
+            return allocSnap(next_entries);
+        }
+        const next_entries = allocator.alloc(Entry, if (found_idx != null) old.len else old.len + 1) catch @panic("out of memory");
+        for (old, 0..) |rec, i| {
+            next_entries[i] = if (found_idx != null and i == found_idx.?) .{ .id = id, .val = val.?.read() } else .{ .id = rec.id, .val = rec.val.read() };
+        }
+        if (found_idx == null) next_entries[old.len] = .{ .id = id, .val = val.?.read() };
+        return allocSnap(next_entries);
+    }
+};
+
+const AsyncLocalRuntime = struct {
+    var current: ?*AsyncCtxSnapshot = null;
+    var next_id: u64 = 1;
+
+    fn capture() ?*AsyncCtxSnapshot {
+        return if (current) |c| c.retain() else null;
+    }
+    fn dropSnap(s: ?*AsyncCtxSnapshot) void {
+        if (s) |p| p.release();
+    }
+    fn enter(next: ?*AsyncCtxSnapshot) ?*AsyncCtxSnapshot {
+        const prev = current;
+        current = if (next) |n| n.retain() else null;
+        return prev;
+    }
+    fn restore(prev: ?*AsyncCtxSnapshot) void {
+        if (current) |c| c.release();
+        current = prev;
+    }
+    fn cleanup() void {
+        if (current) |c| c.release();
+        current = null;
+    }
+};
+
+const AsyncLocalObj = struct {
+    id: u64,
+    disabled: bool = false,
+
+    fn deinit(self: *AsyncLocalObj) void {
+        allocator.destroy(self);
+    }
+};
+
+const NodeAsyncHooks = struct {
+    const eq = std.mem.eql;
+
+    fn createAls(args: []const V) V {
+        if (!use_arc) fail("node:async_hooks requires ARC");
+        defer Builtins.release(args);
+        const obj = allocator.create(AsyncLocalObj) catch @panic("out of memory");
+        const id = AsyncLocalRuntime.next_id;
+        AsyncLocalRuntime.next_id += 1;
+        obj.* = .{ .id = id };
+        return Collection.makeAsyncLocal(obj);
+    }
+    fn getProperty(als: *const AsyncLocalObj, name: []const u8) V {
+        _ = als;
+        for ([_][]const u8{ "run", "exit", "enterWith", "getStore", "disable" }) |m| if (eq(u8, name, m)) fail("AsyncLocalStorage methods require direct calls");
+        return .undef;
+    }
+    fn method(comptime name: []const u8, base: V, args: []const V) V {
+        const als = base.collection.async_local.?;
+        if (comptime eq(u8, name, "getStore")) {
+            if (als.disabled) return .undef;
+            const cur = AsyncLocalRuntime.current orelse return .undef;
+            return if (cur.find(als.id)) |val| val.read() else .undef;
+        }
+        if (comptime eq(u8, name, "disable")) {
+            als.disabled = true;
+            if (AsyncLocalRuntime.current) |cur| AsyncLocalRuntime.restore(AsyncCtxSnapshot.withEntry(cur, als.id, null));
+            return .undef;
+        }
+        if (comptime eq(u8, name, "enterWith")) {
+            als.disabled = false;
+            AsyncLocalRuntime.restore(AsyncCtxSnapshot.withEntry(AsyncLocalRuntime.current, als.id, Builtins.arg(args, 0)));
+            return .undef;
+        }
+        if (comptime eq(u8, name, "run") or eq(u8, name, "exit")) {
+            const is_run = comptime eq(u8, name, "run");
+            const cb = Builtins.arg(args, if (is_run) 1 else 0);
+            if (cb != .callable) return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+            if (is_run) als.disabled = false;
+            const next = AsyncCtxSnapshot.withEntry(AsyncLocalRuntime.current, als.id, if (is_run) Builtins.arg(args, 0) else null);
+            const prev = AsyncLocalRuntime.enter(next);
+            defer {
+                AsyncLocalRuntime.restore(prev);
+                AsyncLocalRuntime.dropSnap(next);
+            }
+            const start: usize = if (is_run) 2 else 1;
+            return NodeEvents.callBorrowed(cb.callable, if (args.len > start) args[start..] else &.{});
+        }
+        fail("unsupported AsyncLocalStorage method");
+    }
+};

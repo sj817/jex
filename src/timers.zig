@@ -8,11 +8,13 @@ const EventLoop = struct {
         interval_ns: i96,
         repeat: bool,
         cancelled: bool = false,
+        als_ctx: ?*AsyncCtxSnapshot = null,
 
         fn deinit(self: TimerEntry) void {
             self.callback.drop();
             Builtins.release(self.args);
             allocator.free(self.args);
+            AsyncLocalRuntime.dropSnap(self.als_ctx);
         }
     };
 
@@ -21,11 +23,13 @@ const EventLoop = struct {
         callback: V,
         args: []V,
         cancelled: bool = false,
+        als_ctx: ?*AsyncCtxSnapshot = null,
 
         fn deinit(self: ImmediateEntry) void {
             self.callback.drop();
             Builtins.release(self.args);
             allocator.free(self.args);
+            AsyncLocalRuntime.dropSnap(self.als_ctx);
         }
     };
 
@@ -77,6 +81,7 @@ const EventLoop = struct {
             .due_ns = monotonicNs() + delay_ns,
             .interval_ns = delay_ns,
             .repeat = repeat,
+            .als_ctx = AsyncLocalRuntime.capture(),
         }) catch @panic("out of memory");
         return num(@floatFromInt(id));
     }
@@ -108,6 +113,7 @@ const EventLoop = struct {
             .id = id,
             .callback = cb.read(),
             .args = extra,
+            .als_ctx = AsyncLocalRuntime.capture(),
         }) catch @panic("out of memory");
         return num(@floatFromInt(id));
     }
@@ -163,13 +169,17 @@ const EventLoop = struct {
             const timer = timers.items[idx];
             const cb = timer.callback.read();
             const call_args = copyArgs(timer.args);
+            const snap = if (timer.als_ctx) |c| c.retain() else null;
             defer allocator.free(call_args);
+            defer AsyncLocalRuntime.dropSnap(snap);
             if (!timer.repeat) {
                 timers.orderedRemove(idx).deinit();
             } else {
                 timers.items[idx].due_ns = monotonicNs() + timer.interval_ns;
             }
             {
+                const prev_ctx = AsyncLocalRuntime.enter(snap);
+                defer AsyncLocalRuntime.restore(prev_ctx);
                 defer cb.drop();
                 cb.callable.call(call_args).drop();
             }
@@ -189,8 +199,12 @@ const EventLoop = struct {
             }
             const cb = item.callback;
             const call_args = item.args;
+            const snap = item.als_ctx;
             defer allocator.free(call_args);
+            defer AsyncLocalRuntime.dropSnap(snap);
             {
+                const prev_ctx = AsyncLocalRuntime.enter(snap);
+                defer AsyncLocalRuntime.restore(prev_ctx);
                 defer cb.drop();
                 cb.callable.call(call_args).drop();
             }
@@ -211,7 +225,7 @@ const EventLoop = struct {
     }
 
     fn hasNetworkWork() bool {
-        return FetchRuntime.hasActive() or HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive() or ChildProcessRuntime.hasActive() or StreamRuntime.hasActive() or NetRuntime.hasActive() or DgramRuntime.hasActive() or DnsRuntime.hasActive() or WebStreamRuntime.hasActive();
+        return FetchRuntime.hasActive() or HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive() or ChildProcessRuntime.hasActive() or StreamRuntime.hasActive() or NetRuntime.hasActive() or DgramRuntime.hasActive() or DnsRuntime.hasActive() or WebStreamRuntime.hasActive() or WebSocketRuntime.hasActive();
     }
 
     fn pollNetwork() bool {
@@ -225,6 +239,7 @@ const EventLoop = struct {
         if (pending == null and DgramRuntime.poll()) did = true;
         if (pending == null and DnsRuntime.poll()) did = true;
         if (pending == null and WebStreamRuntime.poll()) did = true;
+        if (pending == null and WebSocketRuntime.poll()) did = true;
         return did;
     }
 
@@ -274,6 +289,9 @@ const EventLoop = struct {
         DnsRuntime.cleanup();
         ReadlineRuntime.cleanup();
         WebStreamRuntime.cleanup();
+        WebSocketRuntime.cleanup();
+        DiagChannelRuntime.cleanup();
+        AsyncLocalRuntime.cleanup();
         WebGlobals.cleanupConsoleTimers();
         for (timers.items) |t| t.deinit();
         timers.deinit(allocator);
