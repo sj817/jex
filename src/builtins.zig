@@ -166,6 +166,7 @@ const Builtins = struct {
         if (comptime eq(u8, name, "number_isSafeInteger")) return NumberBuiltin.numberIsSafeInteger(args);
         if (comptime feat.date) {
             if (comptime eq(u8, name, "date_new")) return DateBuiltin.dateNew(args);
+            if (comptime eq(u8, name, "date_call")) return DateBuiltin.dateCall(args);
             if (comptime eq(u8, name, "date_now")) return DateBuiltin.dateNow(args);
             if (comptime eq(u8, name, "date_UTC")) return DateBuiltin.dateUtc(args);
             if (comptime eq(u8, name, "date_parse")) return DateBuiltin.dateParse(args);
@@ -241,7 +242,7 @@ const Builtins = struct {
                 .search_params => if (comptime feat.url) UrlParamsBuiltin.method(name, base, args) else unreachable,
                 .text_codec => if (comptime feat.binary) TextCodecBuiltin.method(name, base, args) else unreachable,
                 .crypto_hash => if (comptime feat.crypto) NodeCrypto.method(name, base, args) else unreachable,
-                .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .mime_params => NodeDispatch.extendedMethod(name, base, args),
+                .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params => NodeDispatch.extendedMethod(name, base, args),
                 .async_frame => unreachable,
                 .object => fail("method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance"),
             };

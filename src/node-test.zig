@@ -380,6 +380,7 @@ const NodeTest = struct {
     }
     fn ctxGetProperty(tc: *const TestCtxObj, name: []const u8) V {
         if (eq(u8, name, "name")) return RtHelpers.makeStr(tc.name);
+        if (eq(u8, name, "mock")) return NodeTestMock.makeTrackerObj();
         for ([_][]const u8{ "test", "skip", "todo", "diagnostic" }) |m| if (eq(u8, name, m)) fail("TestContext methods require direct calls");
         return .undef;
     }

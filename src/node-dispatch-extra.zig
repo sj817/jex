@@ -105,6 +105,8 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "stream_pipeline_promise")) return StreamPipeline.pipeline(args, true);
             if (comptime eq(u8, name, "stream_finished")) return StreamPipeline.finished(args, false);
             if (comptime eq(u8, name, "stream_finished_promise")) return StreamPipeline.finished(args, true);
+            if (comptime eq(u8, name, "stream_compose")) return NodeStreamExtra.compose(args);
+            if (comptime eq(u8, name, "stream_addAbortSignal")) return NodeStreamExtra.addAbortSignal(args);
             if (comptime feat.fs_os) {
                 if (comptime eq(u8, name, "fs_createReadStream")) return NodeStreamIo.fsCreateReadStream(args);
                 if (comptime eq(u8, name, "fs_createWriteStream")) return NodeStreamIo.fsCreateWriteStream(args);
@@ -120,6 +122,11 @@ const NodeDispatchExtra = struct {
             }
             if (comptime eq(u8, name, "rl_createInterface")) return NodeReadline.createInterface(args, false);
             if (comptime eq(u8, name, "rl_createInterface_promises")) return NodeReadline.createInterface(args, true);
+            if (comptime eq(u8, name, "rl_clearLine")) return NodeReadlineExtra.clearLine(args);
+            if (comptime eq(u8, name, "rl_clearScreenDown")) return NodeReadlineExtra.clearScreenDown(args);
+            if (comptime eq(u8, name, "rl_cursorTo")) return NodeReadlineExtra.cursorTo(args);
+            if (comptime eq(u8, name, "rl_moveCursor")) return NodeReadlineExtra.moveCursor(args);
+            if (comptime eq(u8, name, "rl_emitKeypressEvents")) return NodeReadlineExtra.emitKeypressEvents(args);
             if (comptime eq(u8, name, "web_rstream_new")) return WebStreams.readableNew(args);
             if (comptime eq(u8, name, "web_wstream_new")) return WebStreams.writableNew(args);
             if (comptime eq(u8, name, "web_tstream_new")) return WebStreams.transformNew(args);
@@ -131,6 +138,10 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "net_createServer") or eq(u8, name, "net_server_new")) return NodeNet.createServer(args);
             if (comptime eq(u8, name, "net_connect")) return NodeNet.connect(args);
             if (comptime eq(u8, name, "net_socket_new")) return NodeNet.socketNew(args);
+            if (comptime eq(u8, name, "net_blocklist_new")) return NetBlockListObj.create(args);
+            if (comptime eq(u8, name, "net_blocklist_isBlockList")) return NetBlockListObj.isBlockList(args);
+            if (comptime eq(u8, name, "net_sockaddr_new")) return NetSocketAddrObj.create(args);
+            if (comptime eq(u8, name, "net_sockaddr_parse")) return NetSocketAddrObj.parseStatic(args);
             if (comptime eq(u8, name, "dgram_createSocket")) return NodeDgram.createSocket(args);
             if (comptime eq(u8, name, "dns_lookup")) return NodeDns.lookup(args, false);
             if (comptime eq(u8, name, "dns_lookup_promise")) return NodeDns.lookup(args, true);
@@ -140,6 +151,10 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "dns_resolve4_promise")) return NodeDns.resolveFamily(args, .ip4, true);
             if (comptime eq(u8, name, "dns_resolve6")) return NodeDns.resolveFamily(args, .ip6, false);
             if (comptime eq(u8, name, "dns_resolve6_promise")) return NodeDns.resolveFamily(args, .ip6, true);
+            if (comptime eq(u8, name, "dns_getServers")) return NodeDnsExtra.getServers(args);
+            if (comptime eq(u8, name, "dns_setServers")) return NodeDnsExtra.setServers(args);
+            if (comptime eq(u8, name, "dns_lookupService")) return NodeDnsExtra.lookupService(args, false);
+            if (comptime eq(u8, name, "dns_lookupService_promise")) return NodeDnsExtra.lookupService(args, true);
         }
         if (comptime feat.http_web) {
             if (comptime eq(u8, name, "formdata_new")) return FormDataBuiltin.create(args);
@@ -211,6 +226,7 @@ const NodeDispatchExtra = struct {
         }
         if (comptime feat.mc) {
             if (comptime eq(u8, name, "mc_new")) return MessageChannelBuiltin.createChannel(args);
+            if (comptime eq(u8, name, "bc_new")) return BroadcastChannelBuiltin.create(args);
             if (comptime eq(u8, name, "wt_isMainThread")) return MessageChannelBuiltin.wtIsMainThread(args);
             if (comptime eq(u8, name, "wt_threadId")) return MessageChannelBuiltin.wtThreadId(args);
         }
@@ -231,6 +247,10 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "test_after")) return NodeTest.afterFn(args);
             if (comptime eq(u8, name, "test_beforeEach")) return NodeTest.beforeEachFn(args);
             if (comptime eq(u8, name, "test_afterEach")) return NodeTest.afterEachFn(args);
+            if (comptime eq(u8, name, "test_mock_fn")) return NodeTestMock.fnCall(args);
+            if (comptime eq(u8, name, "test_mock_method")) return NodeTestMock.methodCall(args);
+            if (comptime eq(u8, name, "test_mock_reset")) return NodeTestMock.reset(args);
+            if (comptime eq(u8, name, "test_mock_restoreAll")) return NodeTestMock.restoreAll(args);
         }
         return null;
     }
@@ -289,6 +309,16 @@ const NodeDispatchExtra = struct {
                 copy.mime_params = self.mime_params.?.clone();
                 break :blk .{ .collection = copy };
             } else unreachable,
+            .net_blocklist => if (comptime feat.net) blk: {
+                const copy = Collection.create(.net_blocklist, 0, self.id);
+                copy.net_blocklist = self.net_blocklist.?.clone();
+                break :blk .{ .collection = copy };
+            } else unreachable,
+            .net_sockaddr => if (comptime feat.net) blk: {
+                const copy = Collection.create(.net_sockaddr, 0, self.id);
+                copy.net_sockaddr = self.net_sockaddr.?.clone();
+                break :blk .{ .collection = copy };
+            } else unreachable,
             .weak_map, .weak_set => fail("WeakMap and WeakSet require ARC"),
             .fs_dir => fail("fs.Dir requires ARC"),
             .fs_handle => fail("FileHandle requires ARC"),
@@ -308,8 +338,9 @@ const NodeDispatchExtra = struct {
             .async_local => fail("node:async_hooks requires ARC"),
             .web_socket => fail("WebSocket requires ARC"),
             .message_channel, .message_port => fail("MessageChannel requires ARC"),
+            .broadcast_channel => fail("BroadcastChannel requires ARC"),
             .tls_socket => fail("node:tls requires ARC"),
-            .test_ctx => fail("node:test requires ARC"),
+            .test_ctx, .test_mock => fail("node:test requires ARC"),
             else => null,
         };
     }
@@ -348,6 +379,10 @@ const NodeDispatchExtra = struct {
             .fs_handle => if (comptime feat.fs_os) if (self.fs_handle) |h| h.deinit(),
             .mime_type => if (comptime feat.util_web) if (self.mime_type) |m| m.deinit(),
             .mime_params => if (comptime feat.util_web) if (self.mime_params) |p| p.deinit(),
+            .net_blocklist => if (comptime feat.net) if (self.net_blocklist) |b| b.deinit(),
+            .net_sockaddr => if (comptime feat.net) if (self.net_sockaddr) |s| s.deinit(),
+            .broadcast_channel => if (comptime feat.mc) if (self.broadcast_channel) |bc| bc.deinit(),
+            .test_mock => if (comptime feat.test_rt) if (self.test_mock) |tm| tm.deinit(),
             else => unreachable,
         }
     }
@@ -386,6 +421,10 @@ const NodeDispatchExtra = struct {
             .fs_handle => if (comptime feat.fs_os) self.fs_handle.?.getProperty(name) else unreachable,
             .mime_type => if (comptime feat.util_web) self.mime_type.?.getProperty(name) else unreachable,
             .mime_params => if (comptime feat.util_web) self.mime_params.?.getProperty(name) else unreachable,
+            .net_blocklist => if (comptime feat.net) self.net_blocklist.?.getProperty(name) else unreachable,
+            .net_sockaddr => if (comptime feat.net) self.net_sockaddr.?.getProperty(name) else unreachable,
+            .broadcast_channel => if (comptime feat.mc) BroadcastChannelBuiltin.getProperty(self.broadcast_channel.?, name) else unreachable,
+            .test_mock => if (comptime feat.test_rt) NodeTestMock.getProperty(self.test_mock.?, name) else unreachable,
             else => null,
         };
     }
@@ -408,6 +447,8 @@ const NodeDispatchExtra = struct {
             .message_port => if (comptime feat.mc) if (self.message_port) |mp| mp.reaches(target) else false else false,
             .tls_socket => if (comptime feat.tls) if (self.tls_socket) |ts| ts.reaches(target) else false else false,
             .mime_type => if (comptime feat.util_web) if (self.mime_type) |m| m.reaches(target) else false else false,
+            .broadcast_channel => if (comptime feat.mc) if (self.broadcast_channel) |bc| bc.reaches(target) else false else false,
+            .test_mock => if (comptime feat.test_rt) if (self.test_mock) |tm| tm.reaches(target) else false else false,
             else => false,
         };
     }
@@ -445,6 +486,9 @@ const NodeDispatchExtra = struct {
             .fs_handle => if (comptime feat.fs_os) FsFileHandleObj.method(name, base, args) else unreachable,
             .mime_type => if (comptime feat.util_web) MimeTypeObj.method(name, base, args) else unreachable,
             .mime_params => if (comptime feat.util_web) MimeParamsObj.method(name, base, args) else unreachable,
+            .net_blocklist => if (comptime feat.net) NetBlockListObj.method(name, base, args) else unreachable,
+            .broadcast_channel => if (comptime feat.mc) BroadcastChannelBuiltin.method(name, base, args) else unreachable,
+            .test_mock => if (comptime feat.test_rt) NodeTestMock.method(name, base, args) else unreachable,
             else => unreachable,
         };
     }

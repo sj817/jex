@@ -13,6 +13,9 @@ const CollectionOps = struct {
         var buf: [64]u8 = undefined;
         const name = Collection.property(key, &buf);
         if (base == .str) return Builtins.stringProperty(base.str.bytes, name);
+        if (comptime feat.test_rt) if (base == .callable and std.mem.eql(u8, name, "mock")) {
+            if (NodeTestMock.getMockProp(base.callable)) |mv| return mv;
+        };
         if (base != .collection) fail("expected a string, array or plain object");
         const self = base.collection;
         if (comptime feat.symbol) if (self.kind == .symbol) return SymbolRuntime.getProperty(self.symbol.?, name);
@@ -73,14 +76,15 @@ const CollectionOps = struct {
         if (self.kind == .date) {
             const date_members = [_][]const u8{
                 "getTime",         "setTime",            "toISOString",     "toUTCString",
-                "toJSON",          "getTimezoneOffset",  "getFullYear",     "getUTCFullYear",
-                "getMonth",        "getUTCMonth",        "getDate",         "getUTCDate",
-                "getDay",          "getUTCDay",          "getHours",        "getUTCHours",
-                "getMinutes",      "getUTCMinutes",      "getSeconds",      "getUTCSeconds",
-                "getMilliseconds", "getUTCMilliseconds", "setFullYear",     "setUTCFullYear",
-                "setMonth",        "setUTCMonth",        "setDate",         "setUTCDate",
-                "setHours",        "setUTCHours",        "setMinutes",      "setUTCMinutes",
-                "setSeconds",      "setUTCSeconds",      "setMilliseconds", "setUTCMilliseconds",
+                "toDateString",    "toTimeString",       "toJSON",          "getTimezoneOffset",
+                "getFullYear",     "getUTCFullYear",     "getMonth",        "getUTCMonth",
+                "getDate",         "getUTCDate",         "getDay",          "getUTCDay",
+                "getHours",        "getUTCHours",        "getMinutes",      "getUTCMinutes",
+                "getSeconds",      "getUTCSeconds",      "getMilliseconds", "getUTCMilliseconds",
+                "setFullYear",     "setUTCFullYear",     "setMonth",        "setUTCMonth",
+                "setDate",         "setUTCDate",         "setHours",        "setUTCHours",
+                "setMinutes",      "setUTCMinutes",      "setSeconds",      "setUTCSeconds",
+                "setMilliseconds", "setUTCMilliseconds",
             };
             for (date_members) |s| if (std.mem.eql(u8, name, s)) fail("date methods require direct calls");
             return .undef;
@@ -114,8 +118,8 @@ const CollectionOps = struct {
                     if (!state.done) if (state.target) |t| if (t.reaches(target)) return true;
                 }
             },
-            .date, .bigint, .symbol, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .async_local, .test_ctx, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .fs_dir, .fs_handle, .mime_params => {},
-            .http_request, .http_response, .http_server, .http_incoming, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .console_obj, .diag_channel, .web_socket, .message_channel, .message_port, .tls_socket, .mime_type => if (NodeDispatch.reachesExtended(self, target)) return true,
+            .date, .bigint, .symbol, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .net_blocklist, .net_sockaddr, .async_local, .test_ctx, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .fs_dir, .fs_handle, .mime_params => {},
+            .http_request, .http_response, .http_server, .http_incoming, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .console_obj, .diag_channel, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_mock, .mime_type => if (NodeDispatch.reachesExtended(self, target)) return true,
             .promise => {
                 if (comptime feat.async_rt) if (self.promise) |ps| {
                     if (ps.value.storage()) |node| if (node.reaches(target)) return true;
@@ -199,12 +203,20 @@ const CollectionOps = struct {
             WebSocketBuiltin.setProperty(base.collection, Collection.property(key, &buf), value);
             return;
         };
-        if (comptime feat.mc) if (base == .collection and base.collection.kind == .message_port) {
-            defer value.drop();
-            var buf: [64]u8 = undefined;
-            MessageChannelBuiltin.portSetProperty(base.collection, Collection.property(key, &buf), value);
-            return;
-        };
+        if (comptime feat.mc) {
+            if (base == .collection and base.collection.kind == .message_port) {
+                defer value.drop();
+                var buf: [64]u8 = undefined;
+                MessageChannelBuiltin.portSetProperty(base.collection, Collection.property(key, &buf), value);
+                return;
+            }
+            if (base == .collection and base.collection.kind == .broadcast_channel) {
+                defer value.drop();
+                var buf: [64]u8 = undefined;
+                BroadcastChannelBuiltin.setProperty(base.collection, Collection.property(key, &buf), value);
+                return;
+            }
+        }
         if (comptime feat.util_web) if (base == .collection and base.collection.kind == .mime_type) {
             defer value.drop();
             var buf: [64]u8 = undefined;

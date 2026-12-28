@@ -232,7 +232,7 @@ const EventLoop = struct {
         if (comptime feat.streams) if (StreamRuntime.hasActive() or WebStreamRuntime.hasActive()) return true;
         if (comptime feat.net) if (NetRuntime.hasActive() or DgramRuntime.hasActive() or DnsRuntime.hasActive()) return true;
         if (comptime feat.ws) if (WebSocketRuntime.hasActive()) return true;
-        if (comptime feat.mc) if (MessageChannelRuntime.hasActive()) return true;
+        if (comptime feat.mc) if (MessageChannelRuntime.hasActive() or BroadcastRuntime.hasActive()) return true;
         if (comptime feat.tls) if (TlsRuntime.hasActive()) return true;
         if (comptime feat.test_rt) if (TestRuntime.hasActive()) return true;
         return false;
@@ -279,7 +279,17 @@ const EventLoop = struct {
         while (pending == null) {
             purgeCancelled();
             const net_active = hasNetworkWork();
-            if (timers.items.len == 0 and immediates.items.len == 0 and !Microtasks.hasPending() and !net_active) break;
+            if (timers.items.len == 0 and immediates.items.len == 0 and !Microtasks.hasPending() and !net_active) {
+                if (comptime feat.events) {
+                    if (ProcessEvents.emitBeforeExit(ProcessExtra.exit_code orelse 0)) {
+                        if (pending != null) break;
+                        Microtasks.drainTick();
+                        purgeCancelled();
+                        if (timers.items.len > 0 or immediates.items.len > 0 or Microtasks.hasPending() or hasNetworkWork()) continue;
+                    }
+                }
+                break;
+            }
             if (Microtasks.hasPending()) {
                 Microtasks.drainTick();
                 continue;
@@ -327,11 +337,18 @@ const EventLoop = struct {
             NetRuntime.cleanup();
             DgramRuntime.cleanup();
             DnsRuntime.cleanup();
+            NodeDnsExtra.cleanup();
         }
         if (comptime feat.ws) WebSocketRuntime.cleanup();
-        if (comptime feat.mc) MessageChannelRuntime.cleanup();
+        if (comptime feat.mc) {
+            MessageChannelRuntime.cleanup();
+            BroadcastRuntime.cleanup();
+        }
         if (comptime feat.tls) TlsRuntime.cleanup();
-        if (comptime feat.test_rt) TestRuntime.cleanup();
+        if (comptime feat.test_rt) {
+            TestRuntime.cleanup();
+            NodeTestMock.cleanup();
+        }
         if (comptime feat.als_diag) {
             DiagChannelRuntime.cleanup();
             AsyncLocalRuntime.cleanup();

@@ -209,6 +209,44 @@ const DateBuiltin = struct {
         }) catch unreachable;
         return String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
     }
+    const LocalFmt = enum { full, date_only, time_only };
+
+    fn formatLocalString(ms: f64, comptime mode: LocalFmt) V {
+        if (!std.math.isFinite(ms)) return str("Invalid Date");
+        const local_ms = utcToLocal(ms);
+        const c = decompose(local_ms);
+        const days = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+        const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+        var buf: [64]u8 = undefined;
+        const sign_y: []const u8 = if (c.year < 0) "-" else "";
+        const abs_y: u64 = @abs(c.year);
+        if (mode == .date_only) {
+            const s = std.fmt.bufPrint(&buf, "{s} {s} {d:0>2} {s}{d:0>4}", .{
+                days[c.dow], months[c.month], c.day, sign_y, abs_y,
+            }) catch unreachable;
+            return String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
+        }
+        const off_min: i64 = @intFromFloat(@round((local_ms - ms) / 60_000.0));
+        const off_sign: u8 = if (off_min >= 0) '+' else '-';
+        const abs_off: u64 = @abs(off_min);
+        const oh = abs_off / 60;
+        const om = abs_off % 60;
+        const s = if (mode == .time_only)
+            std.fmt.bufPrint(&buf, "{d:0>2}:{d:0>2}:{d:0>2} GMT{c}{d:0>2}{d:0>2}", .{
+                c.hour, c.minute, c.second, off_sign, oh, om,
+            }) catch unreachable
+        else
+            std.fmt.bufPrint(&buf, "{s} {s} {d:0>2} {s}{d:0>4} {d:0>2}:{d:0>2}:{d:0>2} GMT{c}{d:0>2}{d:0>2}", .{
+                days[c.dow], months[c.month], c.day, sign_y, abs_y, c.hour, c.minute, c.second, off_sign, oh, om,
+            }) catch unreachable;
+        return String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
+    }
+
+    fn dateCall(args: []const V) V {
+        defer Builtins.release(args);
+        return formatLocalString(nowMs(), .full);
+    }
+
     fn toJson(ms: f64) V {
         if (!std.math.isFinite(ms)) return V.nil;
         return formatIso(ms);
@@ -284,6 +322,9 @@ const DateBuiltin = struct {
         }
         if (comptime eq(u8, name, "toISOString")) return formatIso(col.time_ms);
         if (comptime eq(u8, name, "toUTCString")) return formatUtc(col.time_ms);
+        if (comptime eq(u8, name, "toString")) return formatLocalString(col.time_ms, .full);
+        if (comptime eq(u8, name, "toDateString")) return formatLocalString(col.time_ms, .date_only);
+        if (comptime eq(u8, name, "toTimeString")) return formatLocalString(col.time_ms, .time_only);
         if (comptime eq(u8, name, "toJSON")) return toJson(col.time_ms);
         if (comptime eq(u8, name, "getTimezoneOffset")) {
             if (!std.math.isFinite(col.time_ms)) return num(nan);

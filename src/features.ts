@@ -157,7 +157,19 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
     op.startsWith('event_') ||
     op.startsWith('custom_event_') ||
     op.startsWith('abort_') ||
-    op.startsWith('abortsignal_')
+    op.startsWith('abortsignal_') ||
+    op === 'process_on' ||
+    op === 'process_addListener' ||
+    op === 'process_once' ||
+    op === 'process_prependListener' ||
+    op === 'process_prependOnceListener' ||
+    op === 'process_off' ||
+    op === 'process_removeListener' ||
+    op === 'process_removeAllListeners' ||
+    op === 'process_emit' ||
+    op === 'process_listenerCount' ||
+    op === 'process_listeners' ||
+    op === 'process_eventNames'
   ) {
     f.events = true
     if (op === 'events_addAbortListener') f.symbol = true
@@ -264,7 +276,7 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
     f.tls = true
   } else if (op === 'ws_new') {
     f.ws = true
-  } else if (op === 'mc_new' || op.startsWith('wt_')) {
+  } else if (op === 'mc_new' || op === 'bc_new' || op.startsWith('wt_')) {
     f.mc = true
   } else if (op.startsWith('test_')) {
     f.test_rt = true

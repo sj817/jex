@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, weak_map, weak_set, bigint, symbol, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj, crypto_key, crypto_sign, crypto_ecdh, crypto_dh, x509_cert, diag_channel, async_local, web_socket, message_channel, message_port, tls_socket, test_ctx, fs_dir, fs_handle, mime_type, mime_params };
+    const Kind = enum { array, object, map, set, weak_map, weak_set, bigint, symbol, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, net_blocklist, net_sockaddr, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj, crypto_key, crypto_sign, crypto_ecdh, crypto_dh, x509_cert, diag_channel, async_local, web_socket, message_channel, message_port, broadcast_channel, tls_socket, test_ctx, test_mock, fs_dir, fs_handle, mime_type, mime_params };
 
     kind: Kind,
     items: []V,
@@ -55,6 +55,8 @@ const Collection = struct {
     node_stream: ?*NodeStreamObj = null,
     net_server: ?*NetServerObj = null,
     net_socket: ?*NetSocketObj = null,
+    net_blocklist: ?*NetBlockListObj = null,
+    net_sockaddr: ?*NetSocketAddrObj = null,
     dgram_socket: ?*DgramSocketObj = null,
     readline: ?*ReadlineObj = null,
     web_stream: ?*WebStreamObj = null,
@@ -71,8 +73,10 @@ const Collection = struct {
     web_socket: ?*WebSocketObj = null,
     message_channel: ?*MessageChannelObj = null,
     message_port: ?*MessagePortObj = null,
+    broadcast_channel: ?*BroadcastChannelObj = null,
     tls_socket: ?*TlsSocketObj = null,
     test_ctx: ?*TestCtxObj = null,
+    test_mock: ?*TestMockObj = null,
     fs_dir: ?*FsDirObj = null,
     fs_handle: ?*FsFileHandleObj = null,
     mime_type: ?*MimeTypeObj = null,
@@ -510,7 +514,7 @@ const Collection = struct {
             .crypto_hash => {
                 if (comptime feat.crypto) if (self.crypto_hash) |h| h.deinit();
             },
-            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .mime_params => NodeDispatch.dropExtended(self),
+            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params => NodeDispatch.dropExtended(self),
         }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;

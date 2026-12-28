@@ -158,10 +158,11 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("node-events.zig"));
         try out.writeAll(@embedFile("abort-signal.zig"));
         try out.writeAll(@embedFile("node-events-extra.zig"));
+        try out.writeAll(@embedFile("process-events.zig"));
     } else try out.writeAll(
         "const EventEmitterObj = opaque {};\nconst EventObj = opaque {};\nconst EventTargetObj = opaque {};\n" ++
             "const AbortSignalObj = opaque {};\nconst AbortControllerObj = opaque {};\n" ++
-            "const NodeEvents = struct {};\nconst NodeEventsExtra = struct {};\nconst WebEventsBuiltin = struct {};\nconst AbortBuiltin = struct {};\n",
+            "const NodeEvents = struct {};\nconst NodeEventsExtra = struct {};\nconst WebEventsBuiltin = struct {};\nconst AbortBuiltin = struct {};\nconst ProcessEvents = struct {};\n",
     );
     if (f.http_web) {
         try out.writeAll(@embedFile("http-headers.zig"));
@@ -193,16 +194,20 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("node-net.zig"));
         try out.writeAll(@embedFile("node-dgram.zig"));
         try out.writeAll(@embedFile("node-dns.zig"));
+        try out.writeAll(@embedFile("node-net-extra.zig"));
+        try out.writeAll(@embedFile("node-dns-extra.zig"));
     } else try out.writeAll(
         "const NetServerObj = opaque {};\nconst NetSocketObj = opaque {};\nconst DgramSocketObj = opaque {};\n" ++
+            "const NetSocketAddrObj = opaque {};\nconst NetBlockListObj = opaque {};\n" ++
             "const NodeNet = struct {};\nconst NetRuntime = struct {};\nconst NodeDgram = struct {};\n" ++
-            "const DgramRuntime = struct {};\nconst NodeDns = struct {};\nconst DnsRuntime = struct {};\n",
+            "const DgramRuntime = struct {};\nconst NodeDns = struct {};\nconst DnsRuntime = struct {};\nconst NodeDnsExtra = struct {};\n",
     );
     if (f.streams) {
         try out.writeAll(@embedFile("node-stream.zig"));
         try out.writeAll(@embedFile("node-stream-ops.zig"));
         try out.writeAll(@embedFile("node-stream-io.zig"));
         try out.writeAll(@embedFile("node-readline.zig"));
+        try out.writeAll(@embedFile("node-stream-extra.zig"));
         try out.writeAll(@embedFile("web-streams.zig"));
         try out.writeAll(@embedFile("web-streams-ops.zig"));
     } else try out.writeAll(
@@ -211,6 +216,7 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
             "const WebStreamObj = struct { const Kind = enum { readable, writable, transform, compression, decompression }; };\n" ++
             "const NodeStream = struct {};\nconst NodeStreamOps = struct {};\nconst StreamPipeline = struct {};\nconst StreamRuntime = struct {};\n" ++
             "const NodeStreamIo = struct {};\nconst NodeReadline = struct {};\nconst ReadlineRuntime = struct {};\n" ++
+            "const NodeStreamExtra = struct {};\nconst NodeReadlineExtra = struct {};\n" ++
             "const WebStreams = struct {};\nconst WebStreamOps = struct {};\nconst WebStreamRuntime = struct {};\n",
     );
     if (f.als_diag) {
@@ -222,6 +228,7 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
     );
     if (f.util_web) {
         try out.writeAll(@embedFile("node-util-assert.zig"));
+        try out.writeAll(@embedFile("node-assert-extra.zig"));
         try out.writeAll(@embedFile("node-util-parseargs.zig"));
         try out.writeAll(@embedFile("web-globals.zig"));
         try out.writeAll(@embedFile("node-tty-console-puny.zig"));
@@ -229,14 +236,18 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("node-util-more.zig"));
     } else try out.writeAll(
         "const ConsoleObj = opaque {};\nconst MimeTypeObj = opaque {};\nconst MimeParamsObj = opaque {};\n" ++
-            "const NodeUtil = struct {};\nconst NodeUtilExtra = struct {};\nconst NodeUtilMore = struct {};\nconst NodeAssert = struct {};\nconst NodeParseArgs = struct {};\n" ++
+            "const NodeUtil = struct {};\nconst NodeUtilExtra = struct {};\nconst NodeUtilMore = struct {};\nconst NodeAssert = struct {};\nconst NodeAssertExtra = struct {};\nconst NodeParseArgs = struct {};\n" ++
             "const NodeQuerystring = struct {};\nconst WebGlobals = struct {};\nconst NodeTty = struct {};\nconst NodeConsole = struct {};\nconst NodePunycode = struct {};\n",
     );
     if (f.constants) try out.writeAll(@embedFile("node-constants.zig")) else try out.writeAll("const NodeConstants = struct {};\nconst DomExceptionBuiltin = struct {};\n");
     if (f.mc) {
         try out.writeAll(@embedFile("message-channel.zig"));
-    } else try out.writeAll("const MessageChannelObj = opaque {};\nconst MessagePortObj = opaque {};\nconst MessageChannelBuiltin = struct {};\nconst MessageChannelRuntime = struct {};\n");
+        try out.writeAll(@embedFile("broadcast-channel.zig"));
+    } else try out.writeAll("const MessageChannelObj = opaque {};\nconst MessagePortObj = opaque {};\nconst BroadcastChannelObj = opaque {};\nconst MessageChannelBuiltin = struct {};\nconst MessageChannelRuntime = struct {};\nconst BroadcastRuntime = struct {};\nconst BroadcastChannelBuiltin = struct {};\n");
     if (f.tls) try out.writeAll(@embedFile("node-tls.zig")) else try out.writeAll("const TlsSocketObj = opaque {};\nconst NodeTls = struct {};\nconst TlsRuntime = struct {};\n");
     if (f.ws) try out.writeAll(@embedFile("web-socket.zig")) else try out.writeAll("const WebSocketObj = opaque {};\nconst WebSocketBuiltin = struct {};\nconst WebSocketRuntime = struct {};\n");
-    if (f.test_rt) try out.writeAll(@embedFile("node-test.zig")) else try out.writeAll("const TestCtxObj = opaque {};\nconst NodeTest = struct {};\nconst TestRuntime = struct {};\n");
+    if (f.test_rt) {
+        try out.writeAll(@embedFile("node-test.zig"));
+        try out.writeAll(@embedFile("node-test-mock.zig"));
+    } else try out.writeAll("const TestCtxObj = opaque {};\nconst TestMockObj = opaque {};\nconst NodeTest = struct {};\nconst TestRuntime = struct {};\nconst NodeTestMock = struct {};\n");
 }

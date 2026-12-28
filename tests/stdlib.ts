@@ -9,7 +9,7 @@ import {
   webCryptoAlsWsTests,
   webStreamsReadlineTests,
 } from './node-stdlib.ts'
-import { stage3ApiTests } from './node-stdlib-extra.ts'
+import { stage3ApiTests, stage4aApiTests } from './node-stdlib-extra.ts'
 import { type RunnerHooks, spawnAsync } from './runner.ts'
 
 export function stdlibExtraTests(hooks: RunnerHooks) {
@@ -42,7 +42,6 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   for (const code of [
     'Number.unknown()',
     'String.unknown()',
-    'Date()',
     'Date.unknown()',
     'const x = Number.UNKNOWN',
     'const Number = {}; Number.isNaN(1)',
@@ -85,6 +84,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   constantsTlsTestTests(hooks)
   runtimePruningAndExtraApiTests(hooks)
   stage3ApiTests(hooks)
+  stage4aApiTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {

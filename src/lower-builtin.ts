@@ -71,6 +71,10 @@ export function lowerInstanceof(
   if (env.importedCtor(right, 'StringDecoder')) return ['isKind', 'string_decoder', expr(env, left)]
   if (env.importedCtor(right, 'Server')) return ['isKind', 'net_server', expr(env, left)]
   if (env.importedCtor(right, 'Socket')) return ['isKind', 'net_socket', expr(env, left)]
+  if (env.importedCtor(right, 'BlockList')) return ['isKind', 'net_blocklist', expr(env, left)]
+  if (env.importedCtor(right, 'SocketAddress')) return ['isKind', 'net_sockaddr', expr(env, left)]
+  if (env.importedCtor(right, 'BroadcastChannel'))
+    return ['isKind', 'broadcast_channel', expr(env, left)]
   if (env.importedCtor(right, 'TLSSocket')) return ['isKind', 'tls_socket', expr(env, left)]
   if (env.importedCtor(right, 'Console')) return ['isKind', 'console_obj', expr(env, left)]
   if (env.importedCtor(right, 'AsyncLocalStorage'))

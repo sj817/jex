@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
 import { lower } from '../src/frontend.ts'
-import type { RunnerHooks } from './runner.ts'
+import { cli, type RunnerHooks, runOk, spawnAsync, win } from './runner.ts'
 
 function stage3RejectTests() {
   const noArcRejects: [string, RegExp][] = [
@@ -98,4 +99,86 @@ export function stage3ApiTests({ compare, checkCollections }: RunnerHooks) {
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/crypto-zlib-29-noarc.ts', flags, [[]])
   }
+}
+
+function stage4aRejectTests() {
+  const noArcRejects: [string, RegExp][] = [
+    ["new BroadcastChannel('a')", /BroadcastChannel requires ARC/],
+    [
+      "import { BroadcastChannel } from 'node:worker_threads'; new BroadcastChannel('a')",
+      /BroadcastChannel requires ARC/,
+    ],
+    ["process.on('exit', () => {})", /process events require ARC/],
+    ["process.once('beforeExit', () => {})", /process events require ARC/],
+    ["import proc from 'node:process'; proc.on('exit', () => {})", /process events require ARC/],
+    ["import stream from 'node:stream'; stream.compose()", /node:stream requires ARC/],
+    [
+      "import stream from 'node:stream'; stream.addAbortSignal(null, null)",
+      /node:stream requires ARC/,
+    ],
+    [
+      "import dns from 'node:dns'; dns.lookupService('127.0.0.1', 80, () => {})",
+      /node:dns requires ARC/,
+    ],
+    [
+      "import dns from 'node:dns/promises'; dns.lookupService('127.0.0.1', 80)",
+      /node:dns requires ARC/,
+    ],
+    ["import { mock } from 'node:test'; mock.fn()", /node:test requires ARC/],
+    ["import { mock } from 'node:test'; mock.method({}, 'a')", /node:test requires ARC/],
+    [
+      "import { BlockList } from 'node:net'; const bl = new BlockList(); bl.addAddress('127.0.0.1')",
+      /stream and network methods require ARC/,
+    ],
+    [
+      "import { BlockList } from 'node:net'; const bl = new BlockList(); bl.addSubnet('10.0.0.0', 8)",
+      /stream and network methods require ARC/,
+    ],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-30.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    "BroadcastChannel('a')",
+    "import { BlockList } from 'node:net'; BlockList()",
+    "import { SocketAddress } from 'node:net'; SocketAddress()",
+    "import { BlockList } from 'node:net'; BlockList.unknown()",
+    "import { SocketAddress } from 'node:net'; SocketAddress.unknown()",
+    "import { mock } from 'node:test'; mock.unknown()",
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-30.ts', code), /invalid-30\.ts:\d+:\d+/)
+  }
+}
+
+export function stage4aApiTests({ tmp, add, pass, compare, checkCollections }: RunnerHooks) {
+  stage4aRejectTests()
+  compare('examples/web-net-stream-mock.ts')
+  checkCollections('tests/fixtures/node-api-30.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/node-api-30-noarc.ts', flags, [[]])
+  }
+  add(async () => {
+    const file = 'tests/fixtures/node-test-mock-30.ts'
+    const exe = join(tmp, `node-test-mock-30${win ? '.exe' : ''}`)
+    await runOk(process.execPath, [cli, 'build', file, '--memory-stats', '-o', exe])
+    const [nodeRes, jexRes] = await Promise.all([
+      spawnAsync(process.execPath, [file], { timeout: 120000 }),
+      spawnAsync(exe, [], { timeout: 120000 }),
+    ])
+    assert.equal(nodeRes.status, 0, nodeRes.stderr)
+    assert.equal(jexRes.status, 0, jexRes.stderr)
+    const traceLine = (s: string) => s.split(/\r?\n/).find((l) => l.startsWith('TRACE:'))
+    assert.equal(traceLine(jexRes.stdout), traceLine(nodeRes.stdout))
+    assert.match(jexRes.stdout, /# tests 2\b/)
+    assert.match(jexRes.stdout, /# pass 2\b/)
+    assert.match(jexRes.stdout, /# fail 0\b/)
+    const stats = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) peak_live=(\d+)/.exec(
+      jexRes.stderr,
+    )
+    assert.ok(stats && stats[1] === stats[2] && Number(stats[3]) < 64, jexRes.stderr)
+    assert.match(jexRes.stderr, /live_bytes=0 /)
+    pass(`node:test t.mock ${stats[0]}`)
+  })
 }

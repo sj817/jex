@@ -205,6 +205,14 @@ const UrlBuiltin = struct {
             for (raw, 0..) |c, i| out[i] = std.ascii.toLower(c);
             return out;
         }
+        if (special) {
+            var has_non_ascii = false;
+            for (raw) |c| if (c >= 0x80) {
+                has_non_ascii = true;
+                break;
+            };
+            if (has_non_ascii) return UrlExtra.hostToAscii(raw);
+        }
         for (raw) |c| {
             const bad_sp = c <= 0x20 or c >= 0x7F or std.mem.indexOfScalar(u8, "#/:<>?@[\\]^|", c) != null;
             const bad_ns = std.mem.indexOfScalar(u8, "/?#@:[]\\", c) != null;

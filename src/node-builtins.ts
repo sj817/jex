@@ -252,6 +252,23 @@ function makeProcessModule(): Exports {
     ['stdout', { kind: 'namespace', exports: stdout }],
     ['stderr', { kind: 'namespace', exports: stderr }],
   ])
+  const evMsg = 'process events require ARC'
+  const evSpecs: readonly (readonly [string, number])[] = [
+    ['on', 2],
+    ['addListener', 2],
+    ['once', 2],
+    ['prependListener', 2],
+    ['prependOnceListener', 2],
+    ['off', 2],
+    ['removeListener', 2],
+    ['removeAllListeners', 1],
+    ['emit', 64],
+    ['listenerCount', 1],
+    ['listeners', 1],
+    ['eventNames', 0],
+  ]
+  for (const [evName, arity] of evSpecs)
+    root.set(evName, fnBinding(`process_${evName}`, arity, true, true, evMsg))
   root.set('default', { kind: 'namespace', exports: root })
   return root
 }
@@ -511,6 +528,26 @@ export function lowerProcessCall(
     }
     if (name === 'exit' || name === 'uptime' || name === 'memoryUsage' || name === 'resourceUsage')
       return ['builtin', `process_${name}`, ...evalArgs()]
+    if (
+      [
+        'on',
+        'addListener',
+        'once',
+        'prependListener',
+        'prependOnceListener',
+        'off',
+        'removeListener',
+        'removeAllListeners',
+        'emit',
+        'listenerCount',
+        'listeners',
+        'eventNames',
+      ].includes(name)
+    ) {
+      if (env.state.noArc) env.unit.fail(n, 'process events require ARC')
+      env.state.control = env.state.exceptions = true
+      return ['builtin', `process_${name}`, ...evalArgs()]
+    }
     env.unit.fail(n, `unsupported process.${name}`)
   }
   if (

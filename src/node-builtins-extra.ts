@@ -39,6 +39,7 @@ function makeAssertModule(strictMode: boolean): Exports {
     ['notDeepEqual', fn(strictMode ? 'assert_notDeepStrictEqual' : 'assert_notDeepEqual', 3)],
     ['deepStrictEqual', fn('assert_deepStrictEqual', 3)],
     ['notDeepStrictEqual', fn('assert_notDeepStrictEqual', 3)],
+    ['partialDeepStrictEqual', fn('assert_partialDeepStrictEqual', 3)],
     ['throws', fn('assert_throws', 3)],
     ['doesNotThrow', fn('assert_doesNotThrow', 3)],
     ['rejects', fn('assert_rejects', 3, true, true, 'Promise and async require ARC')],

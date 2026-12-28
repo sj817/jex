@@ -311,7 +311,7 @@ const Flow = struct {
     }
     fn isEventTarget(value: V) V {
         defer value.drop();
-        return boolean(value == .collection and (value.collection.kind == .event_target or value.collection.kind == .message_port or value.collection.kind == .abort_signal or value.collection.kind == .web_socket));
+        return boolean(value == .collection and (value.collection.kind == .event_target or value.collection.kind == .message_port or value.collection.kind == .broadcast_channel or value.collection.kind == .abort_signal or value.collection.kind == .web_socket));
     }
     fn isKind(comptime kind: Collection.Kind, value: V) V {
         defer value.drop();
@@ -520,7 +520,9 @@ pub fn main(init: std.process.Init) !void {
                 Microtasks.cleanup();
             }
         }
+        if (comptime feat.events) if (pending == null) ProcessEvents.emitExit(ProcessExtra.exit_code orelse 0);
     }
+    if (comptime feat.events) ProcessEvents.cleanup();
     if (comptime feat.fs_os) FsFdTable.cleanup();
     if (comptime feat.weak) WeakRuntime.cleanup();
     if (comptime feat.symbol) SymbolRuntime.cleanup();

@@ -69,6 +69,7 @@ const NodeDispatch = struct {
         }
         if (comptime eq(u8, name, "process_stdout_write")) return ProcessBuiltin.writeStream(args, false);
         if (comptime eq(u8, name, "process_stderr_write")) return ProcessBuiltin.writeStream(args, true);
+        if (comptime feat.events) if (ProcessEvents.call(name, args)) |res| return res;
         if (comptime feat.fs_os) {
             if (comptime eq(u8, name, "os_EOL")) {
                 Builtins.release(args);
@@ -369,6 +370,7 @@ const NodeDispatch = struct {
         if (comptime eq(u8, name, "assert_notDeepEqual")) return NodeAssert.deep(args, false, true);
         if (comptime eq(u8, name, "assert_deepStrictEqual")) return NodeAssert.deep(args, true, false);
         if (comptime eq(u8, name, "assert_notDeepStrictEqual")) return NodeAssert.deep(args, true, true);
+        if (comptime eq(u8, name, "assert_partialDeepStrictEqual")) return NodeAssertExtra.partialDeepStrictEqual(args);
         if (comptime eq(u8, name, "assert_throws")) return NodeAssert.throwsCheck(args, true);
         if (comptime eq(u8, name, "assert_doesNotThrow")) return NodeAssert.throwsCheck(args, false);
         if (comptime eq(u8, name, "assert_rejects")) return NodeAssert.rejectsCheck(args, true);

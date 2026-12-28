@@ -284,6 +284,7 @@ export const builtinNewOps: readonly (readonly [string, string, boolean, boolean
   ['AbortController', 'abort_controller_new', true, true, 'AbortController requires ARC'],
   ['DOMException', 'dom_exception_new', true, false],
   ['MessageChannel', 'mc_new', true, true, 'MessageChannel requires ARC'],
+  ['BroadcastChannel', 'bc_new', true, true, 'BroadcastChannel requires ARC'],
   ['WebSocket', 'ws_new', true, true, 'WebSocket requires ARC'],
 ]
 export const builtinInstanceKinds: readonly (readonly [string, string])[] = [
@@ -307,6 +308,7 @@ export const builtinInstanceKinds: readonly (readonly [string, string])[] = [
   ['AbortController', 'abort_controller'],
   ['MessageChannel', 'message_channel'],
   ['MessagePort', 'message_port'],
+  ['BroadcastChannel', 'broadcast_channel'],
   ['WebSocket', 'web_socket'],
   ['Array', 'array'],
 ]
@@ -365,6 +367,7 @@ export const builtinFunctionNames = new Set([
   'DOMException',
   'MessageChannel',
   'MessagePort',
+  'BroadcastChannel',
   'CryptoKey',
   'WebSocket',
   'fetch',
@@ -397,7 +400,6 @@ export const bareNewOnlyNames = [
   'Set',
   'WeakMap',
   'WeakSet',
-  'Date',
   'Promise',
   'Uint8Array',
   'ArrayBuffer',
@@ -435,6 +437,7 @@ export const bareNewOnlyNames = [
   'DOMException',
   'MessageChannel',
   'MessagePort',
+  'BroadcastChannel',
   'CryptoKey',
   'WebSocket',
 ] as const
@@ -449,6 +452,9 @@ export const importedCtorNewOps: readonly (readonly [string, string, string | nu
   ['PassThrough', 'stream_passthrough_new', 'node:stream requires ARC'],
   ['Server', 'net_server_new', 'node:net requires ARC'],
   ['Socket', 'net_socket_new', 'node:net requires ARC'],
+  ['BlockList', 'net_blocklist_new', null],
+  ['SocketAddress', 'net_sockaddr_new', null],
+  ['BroadcastChannel', 'bc_new', 'BroadcastChannel requires ARC'],
   ['Console', 'console_obj_new', 'node:console requires ARC'],
   ['AsyncLocalStorage', 'als_new', 'node:async_hooks requires ARC'],
   ['MIMEType', 'util_mimetype_new', null],

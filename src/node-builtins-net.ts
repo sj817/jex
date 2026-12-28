@@ -32,6 +32,8 @@ function makeStreamModule(): Exports {
     ['PassThrough', { kind: 'builtin_ctor', name: 'PassThrough' }],
     ['pipeline', fn('stream_pipeline', 64, true, true, 'node:stream requires ARC')],
     ['finished', fn('stream_finished', 3, true, true, 'node:stream requires ARC')],
+    ['compose', fn('stream_compose', 64, true, true, 'node:stream requires ARC')],
+    ['addAbortSignal', fn('stream_addAbortSignal', 2, true, true, 'node:stream requires ARC')],
     ['promises', { kind: 'namespace', exports: promises }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
@@ -40,10 +42,18 @@ function makeStreamModule(): Exports {
 
 function makeNetModule(): Exports {
   const connectFn = fn('net_connect', 3, true, true, 'node:net requires ARC')
+  const blockListExports: Exports = new Map<string, Binding | null>([
+    ['isBlockList', fn('net_blocklist_isBlockList', 1, false)],
+  ])
+  const sockAddrExports: Exports = new Map<string, Binding | null>([
+    ['parse', fn('net_sockaddr_parse', 1)],
+  ])
   const root: Exports = new Map<string, Binding | null>([
     ['createServer', fn('net_createServer', 2, true, true, 'node:net requires ARC')],
     ['Server', { kind: 'builtin_ctor', name: 'Server' }],
     ['Socket', { kind: 'builtin_ctor', name: 'Socket' }],
+    ['BlockList', { kind: 'builtin_ctor', name: 'BlockList', exports: blockListExports }],
+    ['SocketAddress', { kind: 'builtin_ctor', name: 'SocketAddress', exports: sockAddrExports }],
     ['connect', connectFn],
     ['createConnection', connectFn],
     ['isIP', fn('net_isIP', 1, false)],
@@ -65,9 +75,12 @@ function makeDgramModule(): Exports {
 function makeDnsPromisesModule(): Exports {
   const root: Exports = new Map<string, Binding | null>([
     ['lookup', fn('dns_lookup_promise', 2, true, true, 'node:dns requires ARC')],
+    ['lookupService', fn('dns_lookupService_promise', 2, true, true, 'node:dns requires ARC')],
     ['resolve', fn('dns_resolve_promise', 2, true, true, 'node:dns requires ARC')],
     ['resolve4', fn('dns_resolve4_promise', 1, true, true, 'node:dns requires ARC')],
     ['resolve6', fn('dns_resolve6_promise', 1, true, true, 'node:dns requires ARC')],
+    ['getServers', fn('dns_getServers', 0, false)],
+    ['setServers', fn('dns_setServers', 1)],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -77,9 +90,12 @@ function makeDnsModule(): Exports {
   const promises = makeDnsPromisesModule()
   const root: Exports = new Map<string, Binding | null>([
     ['lookup', fn('dns_lookup', 3, true, true, 'node:dns requires ARC')],
+    ['lookupService', fn('dns_lookupService', 3, true, true, 'node:dns requires ARC')],
     ['resolve', fn('dns_resolve', 3, true, true, 'node:dns requires ARC')],
     ['resolve4', fn('dns_resolve4', 2, true, true, 'node:dns requires ARC')],
     ['resolve6', fn('dns_resolve6', 2, true, true, 'node:dns requires ARC')],
+    ['getServers', fn('dns_getServers', 0, false)],
+    ['setServers', fn('dns_setServers', 1)],
     ['promises', { kind: 'namespace', exports: promises }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
@@ -111,8 +127,14 @@ function makeReadlinePromisesModule(): Exports {
 
 function makeReadlineModule(): Exports {
   const promises = makeReadlinePromisesModule()
+  const msg = 'node:readline requires ARC'
   const root: Exports = new Map<string, Binding | null>([
-    ['createInterface', fn('rl_createInterface', 2, true, true, 'node:readline requires ARC')],
+    ['createInterface', fn('rl_createInterface', 2, true, true, msg)],
+    ['clearLine', fn('rl_clearLine', 3, true, true, msg)],
+    ['clearScreenDown', fn('rl_clearScreenDown', 2, true, true, msg)],
+    ['cursorTo', fn('rl_cursorTo', 4, true, true, msg)],
+    ['moveCursor', fn('rl_moveCursor', 4, true, true, msg)],
+    ['emitKeypressEvents', fn('rl_emitKeypressEvents', 2, true, true, msg)],
     ['promises', { kind: 'namespace', exports: promises }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
@@ -290,6 +312,7 @@ function makeWorkerThreadsModule(): Exports {
     ['threadId', { kind: 'builtin_val', op: 'wt_threadId' }],
     ['MessageChannel', { kind: 'builtin_ctor', name: 'MessageChannel' }],
     ['MessagePort', { kind: 'builtin_ctor', name: 'MessagePort' }],
+    ['BroadcastChannel', { kind: 'builtin_ctor', name: 'BroadcastChannel' }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -339,6 +362,18 @@ function makeTestModule(): Exports {
     ['after', fn('test_after', 1, true, true, msg)],
     ['beforeEach', fn('test_beforeEach', 1, true, true, msg)],
     ['afterEach', fn('test_afterEach', 1, true, true, msg)],
+    [
+      'mock',
+      {
+        kind: 'namespace',
+        exports: new Map<string, Binding | null>([
+          ['fn', fn('test_mock_fn', 3, true, true, msg)],
+          ['method', fn('test_mock_method', 4, true, true, msg)],
+          ['reset', fn('test_mock_reset', 0, true, true, msg)],
+          ['restoreAll', fn('test_mock_restoreAll', 0, true, true, msg)],
+        ]),
+      },
+    ],
   ])
   root.set('default', { kind: 'namespace', exports: root, call: testCall })
   return root

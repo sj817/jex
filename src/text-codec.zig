@@ -7,6 +7,9 @@ const TextCodec = struct {
     label: Label = .utf8,
     fatal: bool = false,
     ignore_bom: bool = false,
+    pending_buf: [4]u8 = @splat(0),
+    pending_len: u8 = 0,
+    bom_seen: bool = false,
 
     fn deinit(self: *TextCodec) void {
         allocator.destroy(self);
@@ -51,9 +54,16 @@ const TextCodecBuiltin = struct {
         return null;
     }
 
-    // WHATWG UTF-8 decoder with maximal subpart U+FFFD replacement or fatal error.
+    // WHATWG UTF-8 decoder with streaming incomplete-sequence buffering and maximal subpart U+FFFD replacement.
     fn decodeUtf8(bytes: []const u8, fatal: bool) ?[]u8 {
+        var tmp: [4]u8 = undefined;
+        var tmp_len: u8 = 0;
+        return decodeUtf8Stream(bytes, fatal, false, &tmp, &tmp_len);
+    }
+
+    fn decodeUtf8Stream(bytes: []const u8, fatal: bool, stream: bool, rem_buf: *[4]u8, rem_len: *u8) ?[]u8 {
         if (std.unicode.utf8ValidateSlice(bytes)) {
+            rem_len.* = 0;
             return allocator.dupe(u8, bytes) catch @panic("out of memory");
         }
         var out: std.ArrayList(u8) = .empty;
@@ -63,6 +73,7 @@ const TextCodecBuiltin = struct {
         var needed: u8 = 0;
         var lower: u8 = 0x80;
         var upper: u8 = 0xBF;
+        var seq_start: usize = 0;
         var i: usize = 0;
         while (i < bytes.len) {
             const b = bytes[i];
@@ -70,14 +81,17 @@ const TextCodecBuiltin = struct {
                 if (b <= 0x7F) {
                     out.append(allocator, b) catch @panic("out of memory");
                 } else if (b >= 0xC2 and b <= 0xDF) {
+                    seq_start = i;
                     needed = 1;
                     cp = b & 0x1F;
                 } else if (b >= 0xE0 and b <= 0xEF) {
+                    seq_start = i;
                     lower = if (b == 0xE0) 0xA0 else 0x80;
                     upper = if (b == 0xED) 0x9F else 0xBF;
                     needed = 2;
                     cp = b & 0x0F;
                 } else if (b >= 0xF0 and b <= 0xF4) {
+                    seq_start = i;
                     lower = if (b == 0xF0) 0x90 else 0x80;
                     upper = if (b == 0xF4) 0x8F else 0xBF;
                     needed = 3;
@@ -114,8 +128,17 @@ const TextCodecBuiltin = struct {
             }
         }
         if (needed != 0) {
-            if (fatal) return null;
-            out.appendSlice(allocator, "\xEF\xBF\xBD") catch @panic("out of memory");
+            if (stream) {
+                const tail = bytes[seq_start..];
+                @memcpy(rem_buf[0..tail.len], tail);
+                rem_len.* = @intCast(tail.len);
+            } else {
+                rem_len.* = 0;
+                if (fatal) return null;
+                out.appendSlice(allocator, "\xEF\xBF\xBD") catch @panic("out of memory");
+            }
+        } else {
+            rem_len.* = 0;
         }
         return out.toOwnedSlice(allocator) catch @panic("out of memory");
     }
@@ -222,23 +245,61 @@ const TextCodecBuiltin = struct {
         });
     }
 
-    fn decode(tc: *const TextCodec, args: []const V) V {
+    fn decode(tc: *TextCodec, args: []const V) V {
+        const opt = Builtins.arg(args, 1);
+        var stream = false;
+        if (opt != .undef and opt != .nil) {
+            if (opt != .collection or opt.collection.kind != .object) {
+                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            }
+            if (opt.collection.lookup("stream")) |slot| stream = slot.truthy();
+        }
+        if (stream and !use_arc) fail("TextDecoder stream mode requires ARC");
         const src = Builtins.arg(args, 0);
-        if (src == .undef) return str("");
-        var bytes = BinaryViews.extractBytes(src) orelse return RtHelpers.throwCodeError(
+        const in_bytes: []const u8 = if (src == .undef) &.{} else (BinaryViews.extractBytes(src) orelse return RtHelpers.throwCodeError(
             "TypeError",
             "ERR_INVALID_ARG_TYPE",
             "The \"input\" argument must be an instance of ArrayBuffer or ArrayBufferView",
-        );
-        if (tc.label == .windows1252) return String.adopt(decodeWin1252(bytes));
-        if (!tc.ignore_bom and bytes.len >= 3 and bytes[0] == 0xEF and bytes[1] == 0xBB and bytes[2] == 0xBF) {
-            bytes = bytes[3..];
+        ));
+        var owned_comb: ?[]u8 = null;
+        defer if (owned_comb) |b| allocator.free(b);
+        var bytes: []const u8 = in_bytes;
+        if (tc.pending_len > 0) {
+            const p_len: usize = tc.pending_len;
+            owned_comb = allocator.alloc(u8, p_len + in_bytes.len) catch @panic("out of memory");
+            @memcpy(owned_comb.?[0..p_len], tc.pending_buf[0..p_len]);
+            @memcpy(owned_comb.?[p_len..], in_bytes);
+            tc.pending_len = 0;
+            bytes = owned_comb.?;
         }
-        const decoded = decodeUtf8(bytes, tc.fatal) orelse return RtHelpers.throwCodeError(
-            "TypeError",
-            "ERR_ENCODING_INVALID_ENCODED_DATA",
-            "The encoded data was not valid for encoding utf-8",
-        );
+        if (tc.label == .windows1252) {
+            if (!stream) tc.bom_seen = false;
+            return String.adopt(decodeWin1252(bytes));
+        }
+        if (!tc.ignore_bom and !tc.bom_seen) {
+            if (stream and bytes.len > 0 and bytes.len < 3 and std.mem.startsWith(u8, "\xEF\xBB\xBF", bytes)) {
+                @memcpy(tc.pending_buf[0..bytes.len], bytes);
+                tc.pending_len = @intCast(bytes.len);
+                return str("");
+            }
+            if (bytes.len >= 3 and bytes[0] == 0xEF and bytes[1] == 0xBB and bytes[2] == 0xBF) {
+                bytes = bytes[3..];
+                tc.bom_seen = true;
+            } else if (bytes.len > 0) {
+                tc.bom_seen = true;
+            }
+        }
+        const decoded = decodeUtf8Stream(bytes, tc.fatal, stream, &tc.pending_buf, &tc.pending_len) orelse {
+            if (!stream) {
+                tc.pending_len = 0;
+                tc.bom_seen = false;
+            }
+            return RtHelpers.throwCodeError("TypeError", "ERR_ENCODING_INVALID_ENCODED_DATA", "The encoded data was not valid for encoding utf-8");
+        };
+        if (!stream) {
+            tc.pending_len = 0;
+            tc.bom_seen = false;
+        }
         return String.adopt(decoded);
     }
 

@@ -1,0 +1,180 @@
+// Extended native node:dns APIs: getServers, setServers, and lookupService.
+const NodeDnsExtra = struct {
+    const eq = std.mem.eql;
+
+    var servers: std.ArrayList([]u8) = .empty;
+    var has_custom: bool = false;
+
+    fn cleanup() void {
+        for (servers.items) |s| RtHelpers.freeBytes(allocator, s);
+        servers.deinit(allocator);
+        servers = .empty;
+        has_custom = false;
+    }
+
+    fn parsePortDigits(s: []const u8) ?u16 {
+        if (s.len == 0) return null;
+        for (s) |c| if (c < '0' or c > '9') return null;
+        return std.fmt.parseInt(u16, s, 10) catch null;
+    }
+
+    fn hasNoBadIpChars(s: []const u8) bool {
+        if (s.len == 0) return false;
+        for (s) |c| if (c == '[' or c == ']' or c == '%') return false;
+        return true;
+    }
+
+    fn normalizeServerAlloc(s: []const u8) ?[]u8 {
+        if (s.len == 0) return null;
+        var buf: [64]u8 = undefined;
+        if (s[0] == '[') {
+            const close_idx = std.mem.indexOfScalar(u8, s, ']') orelse return null;
+            const host = s[1..close_idx];
+            const rest = s[close_idx + 1 ..];
+            var port: u16 = 53;
+            if (rest.len > 0) {
+                if (rest[0] != ':') return null;
+                port = parsePortDigits(rest[1..]) orelse return null;
+            }
+            if (!hasNoBadIpChars(host)) return null;
+            const parsed = std.Io.net.IpAddress.parse(host, 0) catch return null;
+            if (parsed != .ip6) return null;
+            const norm = formatIp(parsed, &buf);
+            if (port == 53) return RtHelpers.dupeBytes(allocator, norm);
+            return std.fmt.allocPrint(allocator, "[{s}]:{d}", .{ norm, port }) catch @panic("out of memory");
+        }
+        if (hasNoBadIpChars(s)) {
+            if (std.Io.net.IpAddress.parse(s, 0)) |parsed| {
+                return RtHelpers.dupeBytes(allocator, formatIp(parsed, &buf));
+            } else |_| {}
+            if (std.mem.indexOfScalar(u8, s, ':')) |colon| {
+                if (std.mem.indexOfScalar(u8, s[colon + 1 ..], ':') != null) return null;
+                const host = s[0..colon];
+                const port = parsePortDigits(s[colon + 1 ..]) orelse return null;
+                const parsed = std.Io.net.Ip4Address.parse(host, 0) catch return null;
+                const norm = formatIp(.{ .ip4 = parsed }, &buf);
+                if (port == 53) return RtHelpers.dupeBytes(allocator, norm);
+                return std.fmt.allocPrint(allocator, "{s}:{d}", .{ norm, port }) catch @panic("out of memory");
+            }
+        }
+        return null;
+    }
+
+    fn getServers(args: []const V) V {
+        defer Builtins.release(args);
+        if (!has_custom) return Collection.make(true, &.{str("127.0.0.53")});
+        const items = allocator.alloc(V, servers.items.len) catch @panic("out of memory");
+        defer allocator.free(items);
+        for (servers.items, 0..) |s, i| items[i] = RtHelpers.makeStr(s);
+        return Collection.make(true, items);
+    }
+
+    fn setServers(args: []const V) V {
+        defer Builtins.release(args);
+        const a0 = Builtins.arg(args, 0);
+        if (a0 != .collection or a0.collection.kind != .array) {
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"servers\" argument must be an instance of Array");
+        }
+        const items = a0.collection.items;
+        var next_list: std.ArrayList([]u8) = .empty;
+        for (items) |item| {
+            if (item != .str) {
+                for (next_list.items) |s| RtHelpers.freeBytes(allocator, s);
+                next_list.deinit(allocator);
+                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"servers\" entries must be of type string");
+            }
+            const norm = normalizeServerAlloc(item.str.bytes) orelse {
+                for (next_list.items) |s| RtHelpers.freeBytes(allocator, s);
+                next_list.deinit(allocator);
+                return RtHelpers.throwCodeError("Error", "ERR_INVALID_IP_ADDRESS", "Invalid IP address");
+            };
+            next_list.append(allocator, norm) catch @panic("out of memory");
+        }
+        for (servers.items) |s| RtHelpers.freeBytes(allocator, s);
+        servers.deinit(allocator);
+        servers = next_list;
+        has_custom = true;
+        return .undef;
+    }
+
+    fn wellKnownService(port: u16) ?[]const u8 {
+        return switch (port) {
+            20 => "ftp-data",
+            21 => "ftp",
+            22 => "ssh",
+            23 => "telnet",
+            25 => "smtp",
+            53 => "domain",
+            80 => "http",
+            110 => "pop3",
+            143 => "imap",
+            443 => "https",
+            465 => "smtps",
+            587 => "submission",
+            993 => "imaps",
+            995 => "pop3s",
+            3306 => "mysql",
+            5432 => "postgresql",
+            6379 => "redis",
+            8080 => "http-alt",
+            else => null,
+        };
+    }
+
+    fn deliverPromiseFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const obj = Collection.make(false, &.{
+            str("hostname"), frame.env[1].read(),
+            str("service"),  frame.env[2].read(),
+        });
+        PromiseBuiltin.resolvePromise(frame.env[0].collection, obj);
+        return .undef;
+    }
+
+    fn deliverCallbackFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        frame.env[0].callable.call(&.{ .nil, frame.env[1].read(), frame.env[2].read() }).drop();
+        return .undef;
+    }
+
+    fn lookupService(args: []const V, is_promise: bool) V {
+        if (!use_arc) fail("node:dns requires ARC");
+        defer Builtins.release(args);
+        const addr_v = Builtins.arg(args, 0);
+        if (addr_v != .str) {
+            return NodeDns.failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"address\" argument must be of type string");
+        }
+        if (!hasNoBadIpChars(addr_v.str.bytes)) {
+            return NodeDns.failArg(is_promise, "TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'address' is invalid");
+        }
+        const parsed = std.Io.net.IpAddress.parse(addr_v.str.bytes, 0) catch {
+            return NodeDns.failArg(is_promise, "TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'address' is invalid");
+        };
+        const port_v = Builtins.arg(args, 1);
+        if (port_v != .num) {
+            return NodeDns.failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"port\" argument must be of type number");
+        }
+        if (!std.math.isFinite(port_v.num) or @trunc(port_v.num) != port_v.num or port_v.num < 0.0 or port_v.num > 65535.0) {
+            return NodeDns.failArg(is_promise, "RangeError", "ERR_SOCKET_BAD_PORT", "Port should be >= 0 and < 65536");
+        }
+        const port: u16 = @intFromFloat(port_v.num);
+        const cb_v = Builtins.arg(args, 2);
+        if (!is_promise and cb_v != .callable) {
+            return NodeDns.failArg(false, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+        }
+        var ip_buf: [64]u8 = undefined;
+        const norm_ip = formatIp(parsed, &ip_buf);
+        const host_v: V = if (eq(u8, norm_ip, "127.0.0.1") or eq(u8, norm_ip, "::1")) str("localhost") else RtHelpers.makeStr(norm_ip);
+        var pbuf: [16]u8 = undefined;
+        const svc_v: V = if (wellKnownService(port)) |name| str(name) else RtHelpers.makeStr(std.fmt.bufPrint(&pbuf, "{d}", .{port}) catch unreachable);
+        if (is_promise) {
+            const p = Collection.makePromise();
+            const thunk = Callable.make(deliverPromiseFn, 0, 0, &.{ p.read(), host_v, svc_v });
+            Microtasks.enqueue(.{ .callback = thunk });
+            return p;
+        }
+        const thunk = Callable.make(deliverCallbackFn, 0, 0, &.{ cb_v.read(), host_v, svc_v });
+        Microtasks.enqueue(.{ .callback = thunk });
+        return .undef;
+    }
+};

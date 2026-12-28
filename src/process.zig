@@ -109,7 +109,12 @@ const ProcessBuiltin = struct {
     fn exit(args: []const V) V {
         defer Builtins.release(args);
         const code_arg = Builtins.arg(args, 0);
-        const code: u8 = if (code_arg == .undef) 0 else @truncate(NumberBuiltin.toUint32(NumberBuiltin.toNumber(code_arg)));
+        const code: u8 = if (code_arg == .undef) (ProcessExtra.exit_code orelse 0) else @truncate(NumberBuiltin.toUint32(NumberBuiltin.toNumber(code_arg)));
+        if (comptime feat.events) {
+            ProcessEvents.emitExit(code);
+            ProcessEvents.cleanup();
+        }
+        if (pending != null) Flow.report(Flow.caught());
         output.flush() catch {};
         std.process.exit(code);
     }
@@ -141,7 +146,7 @@ const ProcessBuiltin = struct {
     fn getVersions() V {
         return Collection.make(false, &.{
             str("node"), str("24.0.0"),
-            str("jex"),  str("0.1.0-alpha.29"),
+            str("jex"),  str("0.1.0-alpha.30"),
         });
     }
 
