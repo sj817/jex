@@ -89,6 +89,23 @@ const Objects = struct {
                     };
                     out_items.append(allocator, item) catch @panic("out of memory");
                 }
+                if (c.match_index) |idx| {
+                    const inp: V = if (c.match_input) |iv| iv.read() else .undef;
+                    defer inp.drop();
+                    const extras = [_]struct { k: []const u8, v: V }{
+                        .{ .k = "index", .v = num(@floatFromInt(idx)) },
+                        .{ .k = "input", .v = inp },
+                        .{ .k = "groups", .v = .undef },
+                    };
+                    for (extras) |ex| {
+                        const item: V = switch (mode) {
+                            .keys => str(ex.k),
+                            .values => ex.v.read(),
+                            .entries => Collection.make(true, &.{ str(ex.k), ex.v.read() }),
+                        };
+                        out_items.append(allocator, item) catch @panic("out of memory");
+                    }
+                }
             },
             .object => {
                 if (!c.is_error) {
@@ -104,7 +121,7 @@ const Objects = struct {
                     }
                 }
             },
-            .map, .set, .iterator, .date => {},
+            .map, .set, .iterator, .date, .regexp => {},
         }
         return Collection.make(true, out_items.items);
     }
@@ -151,6 +168,11 @@ const Objects = struct {
             switch (sc.kind) {
                 .array => {
                     for (sc.items, 0..) |item, i| dst.assignProp(indexKey(i), item.read());
+                    if (sc.match_index) |idx| {
+                        dst.assignProp(str("index"), num(@floatFromInt(idx)));
+                        dst.assignProp(str("input"), if (sc.match_input) |iv| iv.read() else .undef);
+                        dst.assignProp(str("groups"), .undef);
+                    }
                 },
                 .object => {
                     if (sc.is_error or sc.id == dst.id) continue;
@@ -158,7 +180,7 @@ const Objects = struct {
                     defer allocator.free(order);
                     for (order) |pos| dst.assignProp(sc.items[pos].read(), sc.items[pos + 1].read());
                 },
-                .map, .set, .iterator, .date => {},
+                .map, .set, .iterator, .date, .regexp => {},
             }
         }
         return target.read();
@@ -180,8 +202,9 @@ const Objects = struct {
         }
         if (obj != .collection) return boolean(false);
         return switch (obj.collection.kind) {
-            .array => boolean(eq(u8, key, "length") or obj.collection.lookup(key) != null),
+            .array => boolean(eq(u8, key, "length") or obj.collection.lookup(key) != null or (obj.collection.match_index != null and (eq(u8, key, "index") or eq(u8, key, "input") or eq(u8, key, "groups")))),
             .object => boolean(obj.collection.lookup(key) != null),
+            .regexp => boolean(eq(u8, key, "lastIndex")),
             .map, .set, .iterator, .date => boolean(false),
         };
     }

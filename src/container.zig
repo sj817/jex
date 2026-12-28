@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, iterator, date };
+    const Kind = enum { array, object, map, set, iterator, date, regexp };
 
     kind: Kind,
     items: []V,
@@ -17,6 +17,9 @@ const Collection = struct {
     table: ?*MapTable = null,
     iter: ?*IterState = null,
     time_ms: f64 = std.math.nan(f64),
+    regex: ?*RegexObject = null,
+    match_index: ?usize = null,
+    match_input: ?V = null,
 
     var next_id: u64 = 0;
     var epoch: u64 = 0;
@@ -67,6 +70,25 @@ const Collection = struct {
         self.time_ms = ms;
         return .{ .collection = self };
     }
+    fn makeRegex(re: *RegexObject) V {
+        next_id += 1;
+        const self = create(.regexp, 0, next_id);
+        self.regex = re;
+        return .{ .collection = self };
+    }
+    fn makeRegexIterator(re: *RegexObject, input_v: V, start_pos: usize) V {
+        next_id += 1;
+        const self = create(.iterator, 0, next_id);
+        const state = allocator.create(IterState) catch @panic("out of memory");
+        state.* = .{
+            .regex = re,
+            .input_v = input_v.read(),
+            .input_u16 = Builtins.units(input_v.str.bytes),
+            .cursor = start_pos,
+        };
+        self.iter = state;
+        return .{ .collection = self };
+    }
     fn read(self: *Collection) V {
         if (use_arc) {
             self.refs += 1;
@@ -78,6 +100,11 @@ const Collection = struct {
             copy.time_ms = self.time_ms;
             return .{ .collection = copy };
         }
+        if (self.kind == .regexp) {
+            const copy = create(.regexp, 0, self.id);
+            copy.regex = self.regex.?.clone();
+            return .{ .collection = copy };
+        }
         if (self.kind == .map or self.kind == .set) {
             const copy = create(self.kind, 0, self.id);
             copy.table = self.table.?.clone();
@@ -87,6 +114,8 @@ const Collection = struct {
         copy.class_id = self.class_id;
         copy.is_class = self.is_class;
         copy.is_error = self.is_error;
+        copy.match_index = self.match_index;
+        if (self.match_input) |inp| copy.match_input = inp.read();
         for (self.items, 0..) |v, i| copy.items[i] = v.read();
         return .{ .collection = copy };
     }
@@ -97,6 +126,7 @@ const Collection = struct {
         }
         switch (self.kind) {
             .array, .object => {
+                if (self.match_input) |inp| inp.drop();
                 for (self.items) |v| v.drop();
                 allocator.free(self.items);
             },
@@ -107,6 +137,9 @@ const Collection = struct {
                 if (self.iter) |state| state.deinit();
             },
             .date => {},
+            .regexp => {
+                if (self.regex) |re| re.deinit();
+            },
         }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;
@@ -140,7 +173,18 @@ const Collection = struct {
         if (base == .str) return Builtins.stringProperty(base.str.bytes, name);
         if (base != .collection) fail("expected a string, array or plain object");
         const self = base.collection;
-        if (self.kind == .array and std.mem.eql(u8, name, "length")) return num(@floatFromInt(self.items.len));
+        if (self.kind == .array) {
+            if (std.mem.eql(u8, name, "length")) return num(@floatFromInt(self.items.len));
+            if (self.match_index) |idx| {
+                if (std.mem.eql(u8, name, "index")) return num(@floatFromInt(idx));
+                if (std.mem.eql(u8, name, "input")) return if (self.match_input) |inp| inp.read() else .undef;
+                if (std.mem.eql(u8, name, "groups")) return .undef;
+            }
+        }
+        if (self.kind == .regexp) {
+            if (std.mem.eql(u8, name, "toString")) fail("prototype property");
+            return RegexBuiltin.getProperty(self.regex.?, name);
+        }
         if ((self.kind == .map or self.kind == .set) and std.mem.eql(u8, name, "size")) return num(@floatFromInt(self.table.?.count));
         // Acquire the result before a temporary parent releases its children.
         if (self.lookup(name)) |slot| return slot.read();
@@ -200,10 +244,10 @@ const Collection = struct {
             },
             .iterator => {
                 if (self.iter) |state| {
-                    if (!state.done and state.target.reaches(target)) return true;
+                    if (!state.done) if (state.target) |t| if (t.reaches(target)) return true;
                 }
             },
-            .date => {},
+            .date, .regexp => {},
         }
         return false;
     }
@@ -215,6 +259,12 @@ const Collection = struct {
     fn stepField(base: V, key: V, inc: bool, prefix: bool) V {
         defer base.drop();
         defer key.drop();
+        if (base == .collection and base.collection.kind == .regexp and std.mem.eql(u8, key.str.bytes, "lastIndex")) {
+            const old = base.collection.regex.?.last_index;
+            const next = if (inc) old + 1 else old - 1;
+            base.collection.regex.?.last_index = next;
+            return num(if (prefix) next else old);
+        }
         if (base != .collection or base.collection.kind != .object) fail("expected object");
         const slot = base.collection.lookup(key.str.bytes) orelse fail("expected existing field");
         return V.step(slot, inc, prefix);
@@ -223,6 +273,13 @@ const Collection = struct {
     // pointer across evaluation of a field initializer or a resize.
     fn define(base: V, key: V, value: V) void {
         defer key.drop();
+        if (base == .collection and base.collection.kind == .regexp) {
+            defer value.drop();
+            var buf: [64]u8 = undefined;
+            if (!std.mem.eql(u8, property(key, &buf), "lastIndex")) fail("write requires lastIndex on RegExp");
+            base.collection.regex.?.last_index = NumberBuiltin.toNumber(value);
+            return;
+        }
         if (base != .collection or (base.collection.kind != .array and base.collection.kind != .object))
             fail("expected an array or plain object");
         const self = base.collection;
@@ -267,7 +324,7 @@ const Iterator = struct {
         if (v != .collection) return false;
         return switch (v.collection.kind) {
             .array, .map, .set, .iterator => true,
-            .object, .date => false,
+            .object, .date, .regexp => false,
         };
     }
     fn init(source: V) Iterator {
@@ -320,7 +377,7 @@ const Iterator = struct {
                 return null;
             },
             .iterator => return c.iter.?.step(),
-            .object, .date => fail("expected iterable value"),
+            .object, .date, .regexp => fail("expected iterable value"),
         }
     }
 };
@@ -387,7 +444,7 @@ const Pack = struct {
             }
             fail("invalid destructuring source");
         }
-        if (v == .collection and (v.collection.kind == .object or v.collection.kind == .map or v.collection.kind == .set))
+        if (v == .collection and (v.collection.kind == .object or v.collection.kind == .map or v.collection.kind == .set or v.collection.kind == .regexp or (v.collection.kind == .array and v.collection.match_index != null)))
             return v;
         fail("invalid destructuring source");
     }

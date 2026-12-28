@@ -71,10 +71,16 @@ const Callable = struct {
         return value.callable.call(args);
     }
     fn callback(self: Callable, borrowed: []const V) V {
-        var args: [4]V = undefined;
         const len = @min(self.arity, borrowed.len);
+        if (len <= 16) {
+            var args: [16]V = undefined;
+            for (borrowed[0..len], 0..) |v, i| args[i] = v.read();
+            return self.call(args[0..len]);
+        }
+        const args = allocator.alloc(V, len) catch @panic("out of memory");
+        defer allocator.free(args);
         for (borrowed[0..len], 0..) |v, i| args[i] = v.read();
-        return self.call(args[0..len]);
+        return self.call(args);
     }
 };
 

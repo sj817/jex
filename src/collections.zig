@@ -140,19 +140,33 @@ const MapTable = struct {
 };
 
 const IterState = struct {
-    target: *Collection,
-    mode: IterMode,
+    target: ?*Collection = null,
+    mode: IterMode = .values,
+    regex: ?*RegexObject = null,
+    input_v: V = .undef,
+    input_u16: []u16 = &.{},
     cursor: usize = 0,
     done: bool = false,
 
     fn finish(self: *IterState) void {
         if (self.done) return;
         self.done = true;
-        if (self.target.kind == .map or self.target.kind == .set) {
-            self.target.table.?.iterators -= 1;
-            self.target.table.?.compact();
+        if (self.regex) |re| {
+            re.deinit();
+            self.regex = null;
+            allocator.free(self.input_u16);
+            self.input_u16 = &.{};
+            self.input_v.drop();
+            self.input_v = .undef;
         }
-        self.target.drop();
+        if (self.target) |t| {
+            if (t.kind == .map or t.kind == .set) {
+                t.table.?.iterators -= 1;
+                t.table.?.compact();
+            }
+            t.drop();
+            self.target = null;
+        }
     }
     fn deinit(self: *IterState) void {
         self.finish();
@@ -160,9 +174,26 @@ const IterState = struct {
     }
     fn step(self: *IterState) ?V {
         if (self.done) return null;
-        switch (self.target.kind) {
+        if (self.regex) |re| {
+            if (self.cursor > self.input_u16.len) {
+                self.finish();
+                return null;
+            }
+            const m = RegexVm.execAt(re, self.input_u16, self.cursor, re.flags.sticky) orelse {
+                self.finish();
+                return null;
+            };
+            defer m.deinit();
+            self.cursor = if (m.end == m.start)
+                RegexBuiltin.advanceIndex(self.input_u16, m.end, re.flags.unicode)
+            else
+                m.end;
+            return RegexBuiltin.buildMatchArray(self.input_v, self.input_u16, m);
+        }
+        const t = self.target.?;
+        switch (t.kind) {
             .array => {
-                if (self.cursor >= self.target.items.len) {
+                if (self.cursor >= t.items.len) {
                     self.finish();
                     return null;
                 }
@@ -170,17 +201,17 @@ const IterState = struct {
                 self.cursor += 1;
                 return switch (self.mode) {
                     .keys => Builtins.size(i),
-                    .values => self.target.items[i].read(),
-                    .entries => Collection.make(true, &.{ Builtins.size(i), self.target.items[i].read() }),
+                    .values => t.items[i].read(),
+                    .entries => Collection.make(true, &.{ Builtins.size(i), t.items[i].read() }),
                 };
             },
             .map, .set => {
-                const table = self.target.table.?;
+                const table = t.table.?;
                 while (self.cursor < table.entries.items.len) {
                     const row = table.entries.items[self.cursor];
                     self.cursor += 1;
                     if (!row.active) continue;
-                    if (self.target.kind == .set) {
+                    if (t.kind == .set) {
                         return switch (self.mode) {
                             .keys, .values => row.key.read(),
                             .entries => Collection.make(true, &.{ row.key.read(), row.key.read() }),

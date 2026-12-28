@@ -97,6 +97,10 @@ function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
     return ['builtin', 'setNew', ...args]
   }
   if (env.builtin(n.callee, 'Date')) return ['builtin', 'date_new', ...args]
+  if (env.builtin(n.callee, 'RegExp')) {
+    env.state.control = env.state.exceptions = true
+    return ['builtin', 'regex_new', ...args]
+  }
   return ['invoke', ['target', 'construct', 0, lowerExpr(env, n.callee), ['str', '']], ...args]
 }
 
@@ -112,6 +116,7 @@ function lowerUnaryExpr(env: ScopeEnv, n: UnaryExpression): IR {
           'Set',
           'Object',
           'Date',
+          'RegExp',
           'Number',
           'String',
           'Boolean',
@@ -162,6 +167,7 @@ function lowerBinaryExpr(env: ScopeEnv, n: Extract<Node, { type: 'BinaryExpressi
     if (env.builtin(n.right, 'Map')) return ['isKind', 'map', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'Set')) return ['isKind', 'set', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'Date')) return ['isKind', 'date', lowerExpr(env, n.left)]
+    if (env.builtin(n.right, 'RegExp')) return ['isKind', 'regexp', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'Array')) return ['isKind', 'array', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'Object')) return ['isObjectInstance', lowerExpr(env, n.left)]
     return ['instance', lowerExpr(env, n.left), lowerExpr(env, n.right)]
@@ -287,6 +293,10 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   if (env.builtin(c, 'Map')) env.unit.fail(n, 'Map requires new')
   if (env.builtin(c, 'Set')) env.unit.fail(n, 'Set requires new')
   if (env.builtin(c, 'Date')) env.unit.fail(n, 'Date requires new')
+  if (env.builtin(c, 'RegExp')) {
+    env.state.control = env.state.exceptions = true
+    return ['builtin', 'regex_call', ...n.arguments.map((a) => lowerExpr(env, a))]
+  }
   if (c.type === 'Identifier' && env.builtin(c, c.name) && globalCalls.has(c.name)) {
     return ['builtin', `global_${c.name}`, ...n.arguments.map((a) => lowerExpr(env, a))]
   }
@@ -360,7 +370,13 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
     case 'FunctionExpression':
       return lowerFunctionExpr(env, n)
     case 'Literal':
-      if ('regex' in n || 'bigint' in n) env.unit.fail(n, 'unsupported literal')
+      if ('regex' in n && n.regex) {
+        if (!n.regex.pattern.isWellFormed()) env.unit.fail(n, 'invalid RegExp literal')
+        if (/[dv]/.test(n.regex.flags)) env.unit.fail(n, 'unsupported RegExp flag')
+        env.state.control = env.state.exceptions = true
+        return ['builtin', 'regex_new', ['str', n.regex.pattern], ['str', n.regex.flags]]
+      }
+      if ('bigint' in n) env.unit.fail(n, 'unsupported literal')
       if (n.value === null) return ['null']
       if (typeof n.value === 'string' && n.value.isWellFormed()) return ['str', n.value]
       if (typeof n.value === 'boolean') return ['bool', n.value]

@@ -136,8 +136,11 @@ const StringExtra = struct {
     }
 
     fn replace(base: V, s: []const u16, args: []const V, all: bool) V {
+        const search_arg = Builtins.arg(args, 0);
+        if (search_arg == .collection and search_arg.collection.kind == .regexp)
+            return RegexBuiltin.stringReplace(base, s, search_arg.collection.regex.?, Builtins.arg(args, 1), all);
         var sbuf: [64]u8 = undefined;
-        const needle = Builtins.units(Builtins.asText(Builtins.arg(args, 0), &sbuf));
+        const needle = Builtins.units(Builtins.asText(search_arg, &sbuf));
         defer allocator.free(needle);
         const rep_arg = Builtins.arg(args, 1);
         var rep_units: ?[]u16 = null;
@@ -186,6 +189,9 @@ const StringExtra = struct {
         if (comptime eq(u8, name, "codePointAt")) return codePointAt(s, args);
         if (comptime eq(u8, name, "replace")) return replace(base, s, args, false);
         if (comptime eq(u8, name, "replaceAll")) return replace(base, s, args, true);
+        if (comptime eq(u8, name, "search")) return RegexBuiltin.stringSearch(s, args);
+        if (comptime eq(u8, name, "match")) return RegexBuiltin.stringMatch(base, s, args);
+        if (comptime eq(u8, name, "matchAll")) return RegexBuiltin.stringMatchAll(base, args);
         if (comptime eq(u8, name, "toString")) return base.read();
         return null;
     }

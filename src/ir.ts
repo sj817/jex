@@ -41,7 +41,7 @@ export type CompilerState = {
 }
 
 export function callbackArity(params: OxcFunction['params']): number {
-  return params.at(-1)?.type === 'RestElement' ? 4 : params.length
+  return params.at(-1)?.type === 'RestElement' ? 64 : params.length
 }
 
 export function rawSlot(ref: Local): IR {
@@ -178,6 +178,12 @@ export const throwingMethods = new Set([
   'toSorted',
   'replace',
   'replaceAll',
+  'match',
+  'matchAll',
+  'search',
+  'startsWith',
+  'endsWith',
+  'includes',
   'flatMap',
   'reduceRight',
   'findLast',
@@ -217,6 +223,11 @@ export const methods = new Set([
   'repeat',
   'replace',
   'replaceAll',
+  'match',
+  'matchAll',
+  'search',
+  'test',
+  'exec',
   'toUpperCase',
   'toLowerCase',
   'charAt',

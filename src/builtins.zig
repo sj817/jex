@@ -112,6 +112,8 @@ const Builtins = struct {
         if (comptime eq(u8, name, "date_now")) return DateBuiltin.dateNow(args);
         if (comptime eq(u8, name, "date_UTC")) return DateBuiltin.dateUtc(args);
         if (comptime eq(u8, name, "date_parse")) return DateBuiltin.dateParse(args);
+        if (comptime eq(u8, name, "regex_new")) return RegexBuiltin.create(args, true);
+        if (comptime eq(u8, name, "regex_call")) return RegexBuiltin.create(args, false);
         fail("unknown built-in call");
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
@@ -134,10 +136,11 @@ const Builtins = struct {
                 .set => Collections.setMethod(name, base, args),
                 .iterator => Collections.iteratorMethod(name, base),
                 .date => DateBuiltin.method(name, base, args),
-                .object => fail("method requires string, array, Map, Set, Date or class instance"),
+                .regexp => RegexBuiltin.method(name, base, args),
+                .object => fail("method requires string, array, Map, Set, Date, RegExp or class instance"),
             };
         }
-        fail("method requires string, array, Map, Set, Date or class instance");
+        fail("method requires string, array, Map, Set, Date, RegExp or class instance");
     }
 
     // Capture the initial length, never a backing slice. A callback can
@@ -312,19 +315,21 @@ const Builtins = struct {
             if (comptime eq(u8, name, "charCodeAt")) return size(s[i]);
             return fromUnits(s[i..][0..1]);
         }
-        var buf: [64]u8 = undefined;
-        const needle = units(asText(first, &buf));
-        defer allocator.free(needle);
         if (comptime eq(u8, name, "split")) {
             const raw_limit = if (second == .undef) 4294967295.0 else integer(second);
             const limit: usize = if (std.math.isFinite(raw_limit)) @intFromFloat(@mod(raw_limit, 4294967296.0)) else 0;
             if (limit == 0) return Collection.make(true, &.{});
             if (first == .undef) return Collection.make(true, &.{String.concat(bytes, "")});
+            if (first == .collection and first.collection.kind == .regexp)
+                return RegexBuiltin.stringSplit(s, first.collection.regex.?, limit);
+            var sbuf: [64]u8 = undefined;
+            const sep = units(asText(first, &sbuf));
+            defer allocator.free(sep);
             var fields: std.ArrayList(V) = .empty;
-            if (needle.len == 0) {
+            if (sep.len == 0) {
                 for (0..@min(s.len, limit)) |i| fields.append(allocator, fromUnits(s[i..][0..1])) catch @panic("out of memory");
             } else {
-                var iter = std.mem.splitSequence(u16, s, needle);
+                var iter = std.mem.splitSequence(u16, s, sep);
                 while (iter.next()) |field| {
                     fields.append(allocator, fromUnits(field)) catch @panic("out of memory");
                     if (fields.items.len == limit) break;
@@ -333,6 +338,13 @@ const Builtins = struct {
             defer fields.deinit(allocator);
             return Collection.make(true, fields.items);
         }
+        if (first == .collection and first.collection.kind == .regexp) {
+            if (comptime eq(u8, name, "startsWith") or eq(u8, name, "endsWith") or eq(u8, name, "includes"))
+                return Flow.throwError("TypeError", "First argument must not be a regular expression");
+        }
+        var buf: [64]u8 = undefined;
+        const needle = units(asText(first, &buf));
+        defer allocator.free(needle);
         const start = position(second, s.len, 0, false);
         if (comptime eq(u8, name, "startsWith")) return boolean(std.mem.startsWith(u16, s[start..], needle));
         if (comptime eq(u8, name, "endsWith")) return boolean(std.mem.endsWith(u16, s[0..position(second, s.len, s.len, false)], needle));

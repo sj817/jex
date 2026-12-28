@@ -1,6 +1,6 @@
 # Jex — JavaScript → Executable
 
-**0.1.0-alpha.12 · Windows x64 本地预览**
+**0.1.0-alpha.13 · Windows x64 本地预览**
 
 从一个入口文件出发，把多个本地 TypeScript 或 JavaScript 模块编译成一个独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。支持的语言子集见下文。
 
@@ -90,7 +90,7 @@ node jex.ts build examples/errors.ts --memory-stats
 示例在 price 函数里拒绝负数，调用者捕获异常后继续处理其余价格。四次迭代都会打印 checked，包括抛错和执行 continue 的迭代。
 
 - 支持同步 throw、try/catch、try/finally 和 try/catch/finally。catch 可以省略参数或使用解构。可以抛出普通值，包括 null 和 undefined。
-- `new Error(message)` 和 `Error(message)` 支持 name、message 和 `instanceof Error`。`JSON.parse` 非法输入会抛出可捕获的 `SyntaxError`，集合、JSON 循环引用、无效比较器与 `Object.*`/`Array.from` 的无效入参会抛出可捕获的 `TypeError`，越界 `toFixed`/`toString`/`repeat`/`fromCodePoint`/`with` 及无效日期 `toISOString` 会抛出可捕获的 `RangeError`（均为 `instanceof Error`）。暂不支持 stack、cause 和自定义错误子类。
+- `new Error(message)` 和 `Error(message)` 支持 name、message 和 `instanceof Error`。`JSON.parse` 与 `RegExp` 非法模式/标志会抛出可捕获的 `SyntaxError`，集合、JSON 循环引用、无效比较器、非全局正则传入 `matchAll`/`replaceAll`、正则传入 `startsWith`/`endsWith`/`includes` 及 `Object.*`/`Array.from` 的无效入参会抛出可捕获的 `TypeError`，越界 `toFixed`/`toString`/`repeat`/`fromCodePoint`/`with` 及无效日期 `toISOString` 会抛出可捕获的 `RangeError`（均为 `instanceof Error`）。暂不支持 stack、cause 和自定义错误子类。
 - finally 在返回、抛错或跳出当前作用域时执行。如果 finally 自身返回、抛错或跳转，则覆盖此前的操作。
 - switch 按严格相等匹配，支持 default 和贯穿执行。请用花括号包住 case 中的 let 或 const 声明。暂不支持标签跳转。
 - 未捕获的显式异常会在 stderr 输出 Uncaught，清理后以状态码 1 退出。Jex 不支持的运行时操作仍以状态码 2 退出，无法用 catch 捕获。开启内存统计后，分配与释放不平衡会以状态码 3 退出。
@@ -146,21 +146,24 @@ node jex.ts build examples/text-stats.ts
 .\dist\text-stats.exe
 node jex.ts build examples/schedule.ts
 .\dist\schedule.exe
+node jex.ts build examples/regex.ts
+.\dist\regex.exe
 ```
 
 | 范围 | 已接入的成员 |
 | --- | --- |
-| 字符串 | `String(...)`、`String.fromCharCode`、`String.fromCodePoint`、length、数字索引、at、charAt、charCodeAt、codePointAt、slice、substring、trim、trimStart/trimEnd（及 trimLeft/trimRight）、padStart、padEnd、repeat、concat、split、includes、indexOf、lastIndexOf、startsWith、endsWith、replace、replaceAll、toUpperCase、toLowerCase、toString |
+| 字符串 | `String(...)`、`String.fromCharCode`、`String.fromCodePoint`、length、数字索引、at、charAt、charCodeAt、codePointAt、slice、substring、trim、trimStart/trimEnd（及 trimLeft/trimRight）、padStart、padEnd、repeat、concat、split（字符串/正则）、includes、indexOf、lastIndexOf、startsWith、endsWith、search、match、matchAll、replace/replaceAll（字符串/正则）、toUpperCase、toLowerCase、toString |
 | 稠密数组 | `Array.isArray`、`Array.from`、`Array.of`、length、数字索引、at、slice、concat、flat、flatMap、join、includes、indexOf、lastIndexOf、push、pop、shift、unshift、splice、toSpliced、reverse、toReversed、sort、toSorted、fill、with、keys、values、entries、map、filter、reduce、reduceRight、forEach、some、every、find、findIndex、findLast、findLastIndex |
 | Number 与全局转换 | `Number(...)`、`Boolean(...)`、`isNaN`、`isFinite`、`parseInt`、`parseFloat`、`Number.isNaN`、`Number.isFinite`、`Number.isInteger`、`Number.isSafeInteger`、`Number.parseInt`、`Number.parseFloat`、`Number` 数值常量（`MAX_SAFE_INTEGER`、`MIN_SAFE_INTEGER`、`MAX_VALUE`、`MIN_VALUE`、`EPSILON`、`POSITIVE_INFINITY`、`NEGATIVE_INFINITY`、`NaN`）、`toFixed`、`toString(radix?)` |
 | Date | `new Date(...)`、`Date.now`、`Date.UTC`、`Date.parse`（ISO-8601 与 RFC 2822）、`getTime`/`setTime`/`valueOf`、`toISOString`、`toUTCString`、`toJSON`、`getTimezoneOffset`、全部 UTC 与本地分量 getter/setter、`instanceof Date`、数值比较/差值运算与 `JSON.stringify` 集成 |
+| RegExp | 正则字面量 `/pat/flags`、`new RegExp(pat?, flags?)`、`RegExp(pat?, flags?)`、`test`、`exec`、`toString`、`String(re)`、`source`、`flags`、`global`、`ignoreCase`、`multiline`、`dotAll`、`unicode`、`sticky`、`lastIndex`、`instanceof RegExp`；支持 `gimsuy` 标志、捕获与非捕获组、反向引用、正负前瞻、贪婪/惰性量词与字符类 |
 | Map 与 Set | `new Map(entries?)`、`new Set(iterable?)`、size、set、get、add、has、delete、clear、keys、values、entries、forEach、`for...of`、`instanceof Map/Set` |
 | Object | Object.keys、Object.values、Object.entries、Object.fromEntries、Object.assign、Object.hasOwn、Object.is |
 | JSON | JSON.parse、JSON.stringify（含嵌套对象/数组、转义、Unicode、格式化缩进、`replacer`、`toJSON`、可捕获 `SyntaxError`/`TypeError` 与循环引用检测） |
 | Math | abs、ceil、floor、trunc、round、sqrt、cbrt、pow、hypot、min、max、sign、sin、cos、tan、asin、acos、atan、atan2、sinh、cosh、tanh、asinh、acosh、atanh、exp、expm1、log、log1p、log2、log10、clz32、imul、fround |
 | 数值常量 | NaN、Infinity 和 Math 的 E、PI、LN2、LN10、LOG2E、LOG10E、SQRT2、SQRT1_2 |
 
-方法使用点号直接调用。字符串位置按 UTF-16 码元计数，支持中文和完整的代理对；生成孤立代理项时会报错。大小写转换仅支持 ASCII，`split` / `replace` / `replaceAll` 支持字符串搜索（`replace`/`replaceAll` 支持 `$$`/`$&`/`` $` ``/`$'` 模板与回调函数），暂不支持正则。`Number(...)`、`parseInt`、`parseFloat` 支持 ECMAScript 空白与进制规则；`toFixed` 基于精确 IEEE-754 二进制尾数舍入。浮点超越函数的末位可能因平台不同而有差异。
+方法使用点号直接调用。字符串位置按 UTF-16 码元计数，支持中文和完整的代理对；生成孤立代理项时会报错。大小写转换与正则 `i` 标志大小写折叠仅支持 ASCII；`split`、`search`、`match`、`matchAll`、`replace` 与 `replaceAll` 均已支持原生 `RegExp`（`replace`/`replaceAll` 支持 `$$`/`$&`/`` $` ``/`$'`/`$1..$99` 模板与多参数/剩余参数回调函数）。`Number(...)`、`parseInt`、`parseFloat` 支持 ECMAScript 空白与进制规则；`toFixed` 基于精确 IEEE-754 二进制尾数舍入。浮点超越函数的末位可能因平台不同而有差异。
 
 数组的 includes 能找到 NaN，`indexOf` / `lastIndexOf` 遵循严格相等规则。`sort` 与 `toSorted` 实现 ECMA-262 稳定排序并将 `undefined` 置于末尾。`push`、`pop`、`shift`、`unshift`、`splice`、`reverse`、`sort`、`fill` 为原地变更方法，需要 ARC 并参与循环引用检查；`toReversed`、`toSorted`、`toSpliced`、`with`、`concat`、`flat`、`flatMap` 返回新数组，两种内存模式均支持。暂不支持嵌套容器的自动字符串转换。
 
@@ -180,6 +183,7 @@ node jex.ts build examples/data.ts --memory-stats
 - `Object.keys`、`Object.values`、`Object.entries` 与 `JSON.stringify` 遵循数组索引键升序在前、其余字符串键按插入顺序在后的属性遍历序。`Object.fromEntries` 支持数组、`Map` 与各类 entries 迭代器；`Object.assign` 可向普通对象和类实例新增或覆盖自有属性并检查循环引用。
 - `JSON.parse` 复用 Zig `std.json` 解析并按 JS 语义转换数字、重复键与代理对，非法 JSON 抛出可捕获的 `SyntaxError`；暂不支持 `reviver` 参数及 JSON 字符串中的孤立 UTF-16 代理项。`JSON.stringify` 支持 `space`、`replacer`（数组或函数）和 `toJSON`，遇到动态循环引用时抛出可捕获的 `TypeError`；`Array.from` 暂不支持第 3 个 `thisArg` 参数，`forEach` 暂不支持 `thisArg`。
 - `Date` 严格遵循 ECMA-262 `±8.64e15 ms` 时间范围裁剪与外推格里高利历；Windows 平台通过系统时区 API 还原本地时区与夏令时偏移；无效日期调用 `toISOString()` 抛出可捕获 `RangeError`，`toJSON()` 返回 `null`。`--no-arc` 模式支持 `Date` 构造、只读查询与格式化，拒绝原地 `set*` / `setUTC*` 写入；暂不支持不带 `new` 直接调用 `Date()` 或 locale 格式化方法（`toLocaleString` 等）。
+- `RegExp` 采用 Zig 原生回溯 NFA 虚拟机实现（UTF-16 码元语义，带零宽循环防护与步数预算），匹配数组同时暴露 `.index`、`.input` 与 `.groups` 并融入 `Object.keys`/`Object.hasOwn`/`JSON.stringify`。`--no-arc` 模式支持无状态 `test`/`exec` 以及 `search`、`match`、`matchAll`、`replace`、`replaceAll`、`split`，拒绝写入 `lastIndex` 以及带 `g`/`y` 标志的有状态 `exec`/`test`。暂不支持 `d`/`v` 标志、后行断言（`(?<=...)`/`(?<!...)`）、命名捕获组（`(?<name>...)`）及 Unicode 属性转义（`\p{...}`），遇到时会明确报告不支持。
 
 ## 数组和普通对象
 

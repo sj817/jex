@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { lower } from '../src/frontend.ts'
 
 export type StdlibHooks = {
@@ -60,4 +61,37 @@ export function stdlibExtraTests({ compare, checkCollections, rejectCall }: Stdl
     () => lower('noarc-logic.ts', 'const o = { a: null }; o.a ??= 1', { noArc: true }),
     /property writes require ARC/,
   )
+  regexTests({ compare, checkCollections, rejectCall })
+}
+
+function regexTests({ compare, checkCollections, rejectCall }: StdlibHooks) {
+  compare(
+    'examples/regex.ts',
+    [],
+    ['[2026-05-01] ERROR user=zoe ms=500; [2026-05-01] INFO user=max ms=10'],
+  )
+  for (const flags of [[], ['--no-arc']]) {
+    const binary = checkCollections('tests/fixtures/regex.ts', flags, [[], ['long']])
+    rejectCall(binary, 'unbound', /regexp methods require direct calls/)
+    rejectCall(binary, 'flag-d', /unsupported RegExp flag/)
+    rejectCall(binary, 'lookbehind', /lookbehind and named capture groups/)
+    if (flags.includes('--no-arc')) rejectCall(binary, 'stateful', /stateful RegExp/)
+    const uncaught = spawnSync(binary, ['uncaught'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 10000,
+    })
+    assert.equal(uncaught.status, 1, uncaught.stderr)
+    assert.match(uncaught.stderr, /Uncaught SyntaxError:/)
+    assert.match(uncaught.stderr, /live_bytes=0 /)
+    assert.match(uncaught.stderr, /JEX_COLLECTIONS created=(\d+) destroyed=\1 /)
+  }
+  checkCollections('tests/fixtures/regex-write.ts', [], [[], ['long']])
+  assert.throws(
+    () => lower('noarc-re.ts', 'const r = /a/g; r.lastIndex = 1', { noArc: true }),
+    /property writes require ARC/,
+  )
+  for (const code of ['const r = /a/d', 'const r = /a/v', 'const RegExp = {}; RegExp.unknown()']) {
+    assert.throws(() => lower('invalid-re.ts', code), /invalid-re\.ts:\d+:\d+/)
+  }
 }

@@ -114,6 +114,7 @@ const NumberBuiltin = struct {
         if (args.len == 0) return str("");
         const v = args[0];
         if (v == .str) return v.read();
+        if (v == .collection and v.collection.kind == .regexp) return RegexBuiltin.formatRegex(v.collection.regex.?);
         var buf: [64]u8 = undefined;
         return String.adopt(allocator.dupe(u8, Builtins.asText(v, &buf)) catch @panic("out of memory"));
     }
