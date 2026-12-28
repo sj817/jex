@@ -3,12 +3,22 @@ import type { IR } from './ir.ts'
 import type { Binding, Exports } from './modules.ts'
 import type { ScopeEnv } from './scope.ts'
 
-function fnBinding(op: string, arity: number, throws = true, needsArc = false): Binding {
-  return { kind: 'builtin_fn', op, arity, throws, needsArc }
+function fnBinding(
+  op: string,
+  arity: number,
+  throws = true,
+  needsArc = false,
+  arcMsg?: string,
+): Binding {
+  return { kind: 'builtin_fn', op, arity, throws, needsArc, arcMsg }
 }
 
 function valBinding(op: string): Binding {
   return { kind: 'builtin_val', op }
+}
+
+function ctorBinding(name: string): Binding {
+  return { kind: 'builtin_ctor', name }
 }
 
 function makePathExports(prefix: string): Exports {
@@ -118,6 +128,34 @@ function makeProcessModule(): Exports {
   return root
 }
 
+function makeUrlModule(): Exports {
+  const root: Exports = new Map([
+    ['URL', ctorBinding('URL')],
+    ['URLSearchParams', ctorBinding('URLSearchParams')],
+    ['fileURLToPath', fnBinding('url_fileURLToPath', 1)],
+    ['pathToFileURL', fnBinding('url_pathToFileURL', 1)],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeCryptoModule(): Exports {
+  const arcMsg = 'stateful crypto Hash/Hmac requires ARC'
+  const root: Exports = new Map([
+    ['createHash', fnBinding('crypto_createHash', 1, true, true, arcMsg)],
+    ['createHmac', fnBinding('crypto_createHmac', 2, true, true, arcMsg)],
+    ['hash', fnBinding('crypto_hash', 3)],
+    ['randomBytes', fnBinding('crypto_randomBytes', 1)],
+    ['randomInt', fnBinding('crypto_randomInt', 2)],
+    ['randomUUID', fnBinding('crypto_randomUUID', 0, false)],
+    ['timingSafeEqual', fnBinding('crypto_timingSafeEqual', 2)],
+    ['pbkdf2Sync', fnBinding('crypto_pbkdf2Sync', 5)],
+    ['getHashes', fnBinding('crypto_getHashes', 0, false)],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
 export function resolveBuiltinModule(spec: string): Exports | null {
   const name = spec.startsWith('node:') ? spec.slice(5) : spec
   if (name === 'path') return makePathModule()
@@ -125,6 +163,8 @@ export function resolveBuiltinModule(spec: string): Exports | null {
   if (name === 'fs') return makeFsModule()
   if (name === 'fs/promises') return makeFsPromisesExports()
   if (name === 'process') return makeProcessModule()
+  if (name === 'url') return makeUrlModule()
+  if (name === 'crypto') return makeCryptoModule()
   return null
 }
 
@@ -137,7 +177,8 @@ export function wrapBuiltinFn(
   site: Node,
   b: Extract<Binding, { kind: 'builtin_fn' }>,
 ): IR {
-  if (b.needsArc && env.state.noArc) env.unit.fail(site, 'Promise and async require ARC')
+  if (b.needsArc && env.state.noArc)
+    env.unit.fail(site, b.arcMsg ?? 'Promise and async require ARC')
   if (b.throws) env.state.control = env.state.exceptions = true
   let id = env.state.builtinWrappers.get(b.op)
   if (id === undefined) {

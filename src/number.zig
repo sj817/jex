@@ -115,6 +115,8 @@ const NumberBuiltin = struct {
         const v = args[0];
         if (v == .str) return v.read();
         if (v == .collection and v.collection.kind == .regexp) return RegexBuiltin.formatRegex(v.collection.regex.?);
+        if (v == .collection and v.collection.kind == .url) return String.adopt(v.collection.url.?.formatHref());
+        if (v == .collection and v.collection.kind == .search_params) return String.adopt(v.collection.search_params.?.serialize());
         if (v == .collection and v.collection.kind == .bytes) {
             const view = v.collection.bytes.?;
             return if (view.is_buffer) BufferBuiltin.decodeBytes(view.slice(), .utf8) else BufferOps.joinBytes(view.slice(), .undef);

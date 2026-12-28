@@ -11,8 +11,8 @@ const Iterator = struct {
         if (v == .str) return true;
         if (v != .collection) return false;
         return switch (v.collection.kind) {
-            .array, .map, .set, .iterator, .bytes => true,
-            .object, .date, .regexp, .promise, .async_frame => false,
+            .array, .map, .set, .iterator, .bytes, .search_params => true,
+            .object, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash => false,
         };
     }
     fn init(source: V) Iterator {
@@ -70,8 +70,17 @@ const Iterator = struct {
                 }
                 return null;
             },
+            .search_params => {
+                const pairs = c.search_params.?.entries.items;
+                if (self.index >= pairs.len) return null;
+                const row = pairs[self.index];
+                self.index += 1;
+                const k = String.adopt(allocator.dupe(u8, row.key) catch @panic("out of memory"));
+                const val = String.adopt(allocator.dupe(u8, row.value) catch @panic("out of memory"));
+                return Collection.make(true, &.{ k, val });
+            },
             .iterator => return c.iter.?.step(),
-            .object, .date, .regexp, .promise, .async_frame => fail("expected iterable value"),
+            .object, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash => fail("expected iterable value"),
         }
     }
 };
@@ -138,7 +147,7 @@ const Pack = struct {
             }
             fail("invalid destructuring source");
         }
-        if (v == .collection and (v.collection.kind == .object or v.collection.kind == .map or v.collection.kind == .set or v.collection.kind == .regexp or v.collection.kind == .bytes or (v.collection.kind == .array and v.collection.match_index != null)))
+        if (v == .collection and (v.collection.kind == .object or v.collection.kind == .map or v.collection.kind == .set or v.collection.kind == .regexp or v.collection.kind == .bytes or v.collection.kind == .url or v.collection.kind == .search_params or v.collection.kind == .text_codec or (v.collection.kind == .array and v.collection.match_index != null)))
             return v;
         fail("invalid destructuring source");
     }

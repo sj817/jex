@@ -136,6 +136,7 @@ export const promiseCalls = new Set([
   'any',
 ])
 export const perfCalls = new Set(['now'])
+export const urlCalls = new Set(['canParse', 'parse'])
 export const uint8Calls = new Set(['from', 'of'])
 export const bufferCalls = new Set([
   'alloc',
@@ -215,6 +216,70 @@ export const dateMutations = new Set([
   'setFullYear',
   'setUTCFullYear',
 ])
+export const builtinNewOps: readonly (readonly [string, string, boolean, boolean])[] = [
+  ['Map', 'mapNew', false, false],
+  ['Set', 'setNew', false, false],
+  ['Date', 'date_new', false, false],
+  ['RegExp', 'regex_new', true, false],
+  ['Promise', 'promise_new', true, true],
+  ['Uint8Array', 'uint8_new', true, false],
+  ['URL', 'url_new', true, false],
+  ['URLSearchParams', 'urlparams_new', true, false],
+  ['TextEncoder', 'text_encoder_new', false, false],
+  ['TextDecoder', 'text_decoder_new', true, false],
+]
+export const builtinInstanceKinds: readonly (readonly [string, string])[] = [
+  ['Map', 'map'],
+  ['Set', 'set'],
+  ['Date', 'date'],
+  ['RegExp', 'regexp'],
+  ['Promise', 'promise'],
+  ['Uint8Array', 'bytes'],
+  ['URL', 'url'],
+  ['URLSearchParams', 'search_params'],
+  ['Array', 'array'],
+]
+export const builtinFunctionNames = new Set([
+  'Error',
+  'Array',
+  'Map',
+  'Set',
+  'Object',
+  'Date',
+  'RegExp',
+  'Promise',
+  'Uint8Array',
+  'Buffer',
+  'URL',
+  'URLSearchParams',
+  'TextEncoder',
+  'TextDecoder',
+  'Number',
+  'String',
+  'Boolean',
+  'isNaN',
+  'isFinite',
+  'parseInt',
+  'parseFloat',
+  'queueMicrotask',
+  'setTimeout',
+  'clearTimeout',
+  'setInterval',
+  'clearInterval',
+  'setImmediate',
+  'clearImmediate',
+])
+export const bareNewOnlyNames = [
+  'Map',
+  'Set',
+  'Date',
+  'Promise',
+  'Uint8Array',
+  'URL',
+  'URLSearchParams',
+  'TextEncoder',
+  'TextDecoder',
+] as const
 export const throwingMethods = new Set([
   'repeat',
   'toFixed',
@@ -255,6 +320,17 @@ export const throwingMethods = new Set([
   'reduceRight',
   'findLast',
   'findLastIndex',
+  'append',
+  'getAll',
+  'get',
+  'has',
+  'delete',
+  'forEach',
+  'encode',
+  'encodeInto',
+  'decode',
+  'update',
+  'digest',
 ])
 
 export const methods = new Set([
@@ -389,4 +465,11 @@ export const methods = new Set([
   'isFile',
   'isDirectory',
   'isSymbolicLink',
+  'append',
+  'getAll',
+  'encode',
+  'encodeInto',
+  'decode',
+  'update',
+  'digest',
 ])

@@ -96,6 +96,10 @@ const JsonBuiltin = struct {
                 const next = DateBuiltin.toJson(current.collection.time_ms);
                 current.drop();
                 current = next;
+            } else if (current == .collection and current.collection.kind == .url) {
+                const next = UrlBuiltin.toJson(current.collection.url.?);
+                current.drop();
+                current = next;
             } else if (current == .collection and current.collection.kind == .bytes and current.collection.bytes.?.is_buffer) {
                 const next = BufferBuiltin.toJson(current.collection.bytes.?);
                 current.drop();
@@ -270,7 +274,7 @@ const JsonBuiltin = struct {
                 },
                 .str => |s| std.json.Stringify.encodeJsonString(s.bytes, .{}, self.writer) catch @panic("out of memory"),
                 .collection => |c| switch (c.kind) {
-                    .map, .set, .iterator, .date, .regexp, .promise, .async_frame => self.writer.writeAll("{}") catch @panic("out of memory"),
+                    .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash => self.writer.writeAll("{}") catch @panic("out of memory"),
                     .array => return self.writeArray(c),
                     .object => return self.writeObject(c),
                     .bytes => return self.writeBytesObject(c.bytes.?.slice()),

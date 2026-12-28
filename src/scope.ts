@@ -97,9 +97,17 @@ export class ScopeEnv {
   }
 
   builtin(n: Node, name: string): boolean {
-    return (
-      n.type === 'Identifier' && n.name === name && !this.lookup(name) && !this.unit.names.has(name)
-    )
+    if (n.type === 'Identifier') {
+      if (this.lookup(n.name)) return false
+      const b = this.unit.names.get(n.name)
+      if (b?.kind === 'builtin_ctor') return b.name === name
+      return n.name === name && !b
+    }
+    if (n.type === 'MemberExpression') {
+      const b = this.namespace(n)
+      return b?.kind === 'builtin_ctor' && b.name === name
+    }
+    return false
   }
 
   declare(n: Node, constant: boolean): Local {

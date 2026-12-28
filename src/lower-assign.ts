@@ -53,6 +53,7 @@ function lowerMemberAssignment(
     return ['stepField', expr(env, target.object), ['str', field], n.operator === '++', n.prefix]
   }
   if (n.operator === '=') {
+    if (field === 'href') env.state.control = env.state.exceptions = true
     const key: IR = target.computed ? expr(env, target.property) : ['str', field ?? '']
     return ['write', expr(env, target.object), key, expr(env, n.right)]
   }

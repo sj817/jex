@@ -11,8 +11,12 @@ import type {
 import {
   arrayCalls,
   arrayMutations,
+  bareNewOnlyNames,
   bufferCalls,
   bufferMutations,
+  builtinFunctionNames,
+  builtinInstanceKinds,
+  builtinNewOps,
   callbackArity,
   collectionMutations,
   dateCalls,
@@ -32,6 +36,7 @@ import {
   throwingMethods,
   timerCalls,
   uint8Calls,
+  urlCalls,
 } from './ir.ts'
 import { lowerAssignment } from './lower-assign.ts'
 import { lowerProcessCall, lowerProcessMember, wrapBuiltinFn } from './node-builtins.ts'
@@ -97,27 +102,12 @@ function lowerFunctionExpr(env: ScopeEnv, n: ArrowFunctionExpression | OxcFuncti
 function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
   if (env.builtin(n.callee, 'Error')) return makeError(env, n.arguments, n)
   const args = n.arguments.map((a) => lowerExpr(env, a))
-  if (env.builtin(n.callee, 'Map')) {
-    if (n.arguments.length) env.state.control = env.state.exceptions = true
-    return ['builtin', 'mapNew', ...args]
-  }
-  if (env.builtin(n.callee, 'Set')) {
-    if (n.arguments.length) env.state.control = env.state.exceptions = true
-    return ['builtin', 'setNew', ...args]
-  }
-  if (env.builtin(n.callee, 'Date')) return ['builtin', 'date_new', ...args]
-  if (env.builtin(n.callee, 'RegExp')) {
-    env.state.control = env.state.exceptions = true
-    return ['builtin', 'regex_new', ...args]
-  }
-  if (env.builtin(n.callee, 'Promise')) {
-    if (env.state.noArc) env.unit.fail(n, 'Promise and async require ARC')
-    env.state.control = env.state.exceptions = true
-    return ['builtin', 'promise_new', ...args]
-  }
-  if (env.builtin(n.callee, 'Uint8Array')) {
-    env.state.control = env.state.exceptions = true
-    return ['builtin', 'uint8_new', ...args]
+  for (const [name, op, throws, needsArc] of builtinNewOps) {
+    if (!env.builtin(n.callee, name)) continue
+    if (needsArc && env.state.noArc) env.unit.fail(n, 'Promise and async require ARC')
+    if (throws || ((name === 'Map' || name === 'Set') && n.arguments.length))
+      env.state.control = env.state.exceptions = true
+    return ['builtin', op, ...args]
   }
   if (env.builtin(n.callee, 'Buffer'))
     env.unit.fail(n, 'use Buffer.from or Buffer.alloc instead of new Buffer')
@@ -127,40 +117,18 @@ function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
 function lowerUnaryExpr(env: ScopeEnv, n: UnaryExpression): IR {
   if (n.operator === 'typeof') {
     const x = n.argument
-    if (x.type === 'Identifier' && !env.lookup(x.name) && !env.unit.names.has(x.name)) {
-      if (
-        [
-          'Error',
-          'Array',
-          'Map',
-          'Set',
-          'Object',
-          'Date',
-          'RegExp',
-          'Promise',
-          'Uint8Array',
-          'Buffer',
-          'Number',
-          'String',
-          'Boolean',
-          'isNaN',
-          'isFinite',
-          'parseInt',
-          'parseFloat',
-          'queueMicrotask',
-          'setTimeout',
-          'clearTimeout',
-          'setInterval',
-          'clearInterval',
-          'setImmediate',
-          'clearImmediate',
-        ].includes(x.name)
-      )
-        return ['str', 'function']
-      if (['Math', 'JSON', 'console', 'process', 'performance'].includes(x.name))
-        return ['str', 'object']
-      if (!['Infinity', 'NaN'].includes(x.name)) return ['str', 'undefined']
+    if (x.type === 'Identifier' && !env.lookup(x.name)) {
+      const b = env.unit.names.get(x.name)
+      if (b?.kind === 'builtin_ctor') return ['str', 'function']
+      if (!b) {
+        if (builtinFunctionNames.has(x.name)) return ['str', 'function']
+        if (['Math', 'JSON', 'console', 'process', 'performance'].includes(x.name))
+          return ['str', 'object']
+        if (!['Infinity', 'NaN'].includes(x.name)) return ['str', 'undefined']
+      }
     }
+    if (x.type === 'MemberExpression' && env.namespace(x)?.kind === 'builtin_ctor')
+      return ['str', 'function']
     return ['typeof', lowerExpr(env, x)]
   }
   if (n.operator === 'void') return ['void', lowerExpr(env, n.argument)]
@@ -195,14 +163,12 @@ function lowerBinaryExpr(env: ScopeEnv, n: Extract<Node, { type: 'BinaryExpressi
   if (n.left.type === 'PrivateIdentifier') return env.unit.fail(n)
   if (n.operator === 'instanceof') {
     if (env.builtin(n.right, 'Error')) return ['isError', lowerExpr(env, n.left)]
-    if (env.builtin(n.right, 'Map')) return ['isKind', 'map', lowerExpr(env, n.left)]
-    if (env.builtin(n.right, 'Set')) return ['isKind', 'set', lowerExpr(env, n.left)]
-    if (env.builtin(n.right, 'Date')) return ['isKind', 'date', lowerExpr(env, n.left)]
-    if (env.builtin(n.right, 'RegExp')) return ['isKind', 'regexp', lowerExpr(env, n.left)]
-    if (env.builtin(n.right, 'Promise')) return ['isKind', 'promise', lowerExpr(env, n.left)]
-    if (env.builtin(n.right, 'Uint8Array')) return ['isKind', 'bytes', lowerExpr(env, n.left)]
+    for (const [name, kind] of builtinInstanceKinds) {
+      if (env.builtin(n.right, name)) return ['isKind', kind, lowerExpr(env, n.left)]
+    }
     if (env.builtin(n.right, 'Buffer')) return ['isBuffer', lowerExpr(env, n.left)]
-    if (env.builtin(n.right, 'Array')) return ['isKind', 'array', lowerExpr(env, n.left)]
+    if (env.builtin(n.right, 'TextEncoder')) return ['isTextEncoder', lowerExpr(env, n.left)]
+    if (env.builtin(n.right, 'TextDecoder')) return ['isTextDecoder', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'Object')) return ['isObjectInstance', lowerExpr(env, n.left)]
     return ['instance', lowerExpr(env, n.left), lowerExpr(env, n.right)]
   }
@@ -316,6 +282,10 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
     env.state.control = env.state.exceptions = true
     return ['builtin', `buffer_${name}`, ...args]
   }
+  if (env.builtin(c.object, 'URL')) {
+    if (!urlCalls.has(name)) env.unit.fail(n, `unsupported URL.${name}`)
+    return ['builtin', `url_${name}`, ...args]
+  }
   if (!methods.has(name) && !env.state.classMethods.has(name)) {
     if (c.optional) return ['invoke', lowerExpr(env, c), ...args]
     env.unit.fail(n, `unsupported method .${name}`)
@@ -325,6 +295,10 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
     if (collectionMutations.has(name)) env.unit.fail(n, 'collection mutation requires ARC')
     if (dateMutations.has(name)) env.unit.fail(n, 'date mutation requires ARC')
     if (bufferMutations.has(name)) env.unit.fail(n, 'buffer mutation requires ARC')
+    if (name === 'append') env.unit.fail(n, 'URLSearchParams mutation requires ARC')
+    if (name === 'encodeInto') env.unit.fail(n, 'TextEncoder.encodeInto requires ARC')
+    if (name === 'update' || name === 'digest')
+      env.unit.fail(n, 'stateful crypto Hash/Hmac requires ARC')
     if (name === 'next') env.unit.fail(n, 'iterator mutation requires ARC')
   }
   if (throwingMethods.has(name)) env.state.control = env.state.exceptions = true
@@ -334,11 +308,8 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
 function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   const c = n.callee
   if (env.builtin(c, 'Error')) return makeError(env, n.arguments, n)
-  if (env.builtin(c, 'Map')) env.unit.fail(n, 'Map requires new')
-  if (env.builtin(c, 'Set')) env.unit.fail(n, 'Set requires new')
-  if (env.builtin(c, 'Date')) env.unit.fail(n, 'Date requires new')
-  if (env.builtin(c, 'Promise')) env.unit.fail(n, 'Promise requires new')
-  if (env.builtin(c, 'Uint8Array')) env.unit.fail(n, 'Uint8Array requires new')
+  for (const name of bareNewOnlyNames)
+    if (env.builtin(c, name)) env.unit.fail(n, `${name} requires new`)
   if (env.builtin(c, 'Buffer')) env.unit.fail(n, 'use Buffer.from or Buffer.alloc')
   if (env.builtin(c, 'RegExp')) {
     env.state.control = env.state.exceptions = true
@@ -390,7 +361,8 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
         : undefined
   const args = n.arguments.map((a) => lowerExpr(env, a))
   if (fn?.kind === 'builtin_fn') {
-    if (fn.needsArc && env.state.noArc) env.unit.fail(n, 'Promise and async require ARC')
+    if (fn.needsArc && env.state.noArc)
+      env.unit.fail(n, fn.arcMsg ?? 'Promise and async require ARC')
     if (fn.throws) env.state.control = env.state.exceptions = true
     return ['builtin', fn.op, ...args]
   }

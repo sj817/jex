@@ -68,7 +68,11 @@ const Emitter = struct {
         try self.endZone(previous);
     }
     pub fn propagate(self: *Emitter) WriteError!void {
-        try self.out.print("if(flow.abrupt()) break :exit{d};\n", .{self.zone});
+        if (self.async_mode) {
+            try self.out.print("if(pending!=null) break :exit{d};\n", .{self.zone});
+        } else {
+            try self.out.print("if(flow.abrupt()) break :exit{d};\n", .{self.zone});
+        }
     }
     fn loopBody(self: *Emitter, body: Json) WriteError!void {
         if (!self.control) return self.emit(body);
@@ -239,6 +243,10 @@ pub fn main(init: std.process.Init) !void {
     try emitter.put(@embedFile("node-os.zig"));
     try emitter.put(@embedFile("node-path.zig"));
     try emitter.put(@embedFile("node-fs.zig"));
+    try emitter.put(@embedFile("url-params.zig"));
+    try emitter.put(@embedFile("url.zig"));
+    try emitter.put(@embedFile("text-codec.zig"));
+    try emitter.put(@embedFile("node-crypto.zig"));
     try emitter.put(@embedFile("node-dispatch.zig"));
     try emitter.put(@embedFile("json.zig"));
     try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });

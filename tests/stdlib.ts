@@ -64,6 +64,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   asyncTests(hooks)
   timersBufferTests(hooks)
   nodeBuiltinTests(hooks)
+  urlCryptoTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {
@@ -204,5 +205,61 @@ function nodeBuiltinTests({ compare, checkCollections }: RunnerHooks) {
     'const process = {}; process.cwd()',
   ]) {
     assert.throws(() => lower('invalid-node.ts', code), /invalid-node\.ts:\d+:\d+/)
+  }
+}
+
+function urlCryptoTests({ compare, checkCollections, rejectCall }: RunnerHooks) {
+  compare('examples/url-crypto.ts', [], ['token'])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/url-codec.ts', flags, [[], ['long']], async (binary) => {
+      await rejectCall(binary, 'unbound-url', /URL methods require direct calls/)
+      await rejectCall(binary, 'unbound-sp', /URLSearchParams methods require direct calls/)
+      await rejectCall(binary, 'unbound-codec', /TextEncoder methods require direct calls/)
+    })
+  }
+  checkCollections('tests/fixtures/url-crypto-write.ts', [], [[], ['long']], async (binary) => {
+    await rejectCall(binary, 'unbound-crypto', /crypto methods require direct calls/)
+  })
+  const noArcRejects: [string, RegExp][] = [
+    ["const u = new URL('https://a.com'); u.pathname = '/b'", /property writes require ARC/],
+    [
+      "const sp = new URLSearchParams(); sp.append('a', '1')",
+      /URLSearchParams mutation requires ARC/,
+    ],
+    ["const sp = new URLSearchParams(); sp.set('a', '1')", /collection mutation requires ARC/],
+    ["const sp = new URLSearchParams(); sp.delete('a')", /collection mutation requires ARC/],
+    ['const sp = new URLSearchParams(); sp.sort()', /array mutation requires ARC/],
+    [
+      "new TextEncoder().encodeInto('a', new Uint8Array(2))",
+      /TextEncoder\.encodeInto requires ARC/,
+    ],
+    [
+      "import { createHash } from 'node:crypto'; createHash('sha256')",
+      /stateful crypto Hash\/Hmac requires ARC/,
+    ],
+    [
+      "import { createHmac } from 'node:crypto'; createHmac('sha256', 'k')",
+      /stateful crypto Hash\/Hmac requires ARC/,
+    ],
+    [
+      "import crypto from 'node:crypto'; const f = crypto.createHash",
+      /stateful crypto Hash\/Hmac requires ARC/,
+    ],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-url.ts', code, { noArc: true }), pattern)
+  }
+  for (const code of [
+    "URL('https://a.com')",
+    "URLSearchParams('a=1')",
+    'TextEncoder()',
+    'TextDecoder()',
+    "URL.unknown('https://a.com')",
+    "import { URL } from 'node:url'; URL('https://a.com')",
+    "import { missing } from 'node:url'",
+    "import { missing } from 'node:crypto'",
+    "const URL = {}; URL.canParse('https://a.com')",
+  ]) {
+    assert.throws(() => lower('invalid-url.ts', code), /invalid-url\.ts:\d+:\d+/)
   }
 }

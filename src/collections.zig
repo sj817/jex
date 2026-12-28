@@ -256,6 +256,23 @@ const IterState = struct {
                 self.finish();
                 return null;
             },
+            .search_params => {
+                const pairs = t.search_params.?.entries.items;
+                if (self.cursor >= pairs.len) {
+                    self.finish();
+                    return null;
+                }
+                const row = pairs[self.cursor];
+                self.cursor += 1;
+                return switch (self.mode) {
+                    .keys => String.adopt(allocator.dupe(u8, row.key) catch @panic("out of memory")),
+                    .values => String.adopt(allocator.dupe(u8, row.value) catch @panic("out of memory")),
+                    .entries => Collection.make(true, &.{
+                        String.adopt(allocator.dupe(u8, row.key) catch @panic("out of memory")),
+                        String.adopt(allocator.dupe(u8, row.value) catch @panic("out of memory")),
+                    }),
+                };
+            },
             else => unreachable,
         }
     }

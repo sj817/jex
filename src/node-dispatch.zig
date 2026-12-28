@@ -99,8 +99,30 @@ const NodeDispatch = struct {
         return null;
     }
 
+    fn callUrlCrypto(comptime name: []const u8, args: []const V) ?V {
+        if (comptime eq(u8, name, "url_new")) return UrlBuiltin.create(args);
+        if (comptime eq(u8, name, "url_canParse")) return UrlBuiltin.canParse(args);
+        if (comptime eq(u8, name, "url_parse")) return UrlBuiltin.parseStatic(args);
+        if (comptime eq(u8, name, "url_fileURLToPath")) return UrlBuiltin.fileURLToPath(args);
+        if (comptime eq(u8, name, "url_pathToFileURL")) return UrlBuiltin.pathToFileURL(args);
+        if (comptime eq(u8, name, "urlparams_new")) return UrlParamsBuiltin.create(args);
+        if (comptime eq(u8, name, "text_encoder_new")) return TextCodecBuiltin.encoderNew(args);
+        if (comptime eq(u8, name, "text_decoder_new")) return TextCodecBuiltin.decoderNew(args);
+        if (comptime eq(u8, name, "crypto_createHash")) return NodeCrypto.createHash(args);
+        if (comptime eq(u8, name, "crypto_createHmac")) return NodeCrypto.createHmac(args);
+        if (comptime eq(u8, name, "crypto_hash")) return NodeCrypto.oneShotHash(args);
+        if (comptime eq(u8, name, "crypto_randomBytes")) return NodeCrypto.randomBytes(args);
+        if (comptime eq(u8, name, "crypto_randomInt")) return NodeCrypto.randomInt(args);
+        if (comptime eq(u8, name, "crypto_randomUUID")) return NodeCrypto.randomUUID(args);
+        if (comptime eq(u8, name, "crypto_timingSafeEqual")) return NodeCrypto.timingSafeEqual(args);
+        if (comptime eq(u8, name, "crypto_pbkdf2Sync")) return NodeCrypto.pbkdf2Sync(args);
+        if (comptime eq(u8, name, "crypto_getHashes")) return NodeCrypto.getHashes(args);
+        return null;
+    }
+
     fn call(comptime name: []const u8, args: []const V) ?V {
         if (callProcessOs(name, args)) |res| return res;
+        if (callUrlCrypto(name, args)) |res| return res;
         if (comptime std.mem.startsWith(u8, name, "path_"))
             return callPathMode(name[5..], NodePath.native_win, args);
         if (comptime std.mem.startsWith(u8, name, "posix_"))

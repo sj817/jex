@@ -104,6 +104,7 @@ pub fn emitOwnedBinary(e: anytype, op: S, args: []const Json, id: usize) WriteEr
     try e.put(if (write) "Collection.set(" else if (is(op, "get")) "Collection.get(" else if (is(op, "instance")) "Class.instance(" else if (is(op, "+")) "plus(" else if (is(op, "===")) "boolean(V.equal(" else "boolean(!V.equal(");
     for (args, 0..) |_, i| try e.out.print("op{d}_{d},", .{ id, i });
     try e.put(if (equality) ")); }" else "); }");
+    if (write and e.exceptions) try e.propagate();
 }
 
 pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!bool {
@@ -175,6 +176,7 @@ pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!
             try e.emit(arg);
         }
         try e.put(if (write) ");\n" else ")");
+        if (write and e.exceptions) try e.propagate();
     } else if (is(op, "array") or is(op, "object")) {
         try e.put(if (is(op, "array")) "Collection.make(true, &.{" else "Collection.make(false, &.{");
         for (args, 0..) |arg, i| {
@@ -328,8 +330,8 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
 
 pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!void {
     if (try emitSlotAndLiteral(e, op, args)) return;
-    if (is(op, "typeof") or is(op, "void") or is(op, "errorObject") or is(op, "isError") or is(op, "isObjectInstance") or is(op, "isBuffer")) {
-        try e.put(if (is(op, "typeof")) "Flow.typeName(" else if (is(op, "void")) "Flow.ignore(" else if (is(op, "isError")) "Flow.isError(" else if (is(op, "isObjectInstance")) "Flow.isObjectInstance(" else if (is(op, "isBuffer")) "Flow.isBufferInstance(" else "Flow.makeError(");
+    if (is(op, "typeof") or is(op, "void") or is(op, "errorObject") or is(op, "isError") or is(op, "isObjectInstance") or is(op, "isBuffer") or is(op, "isTextEncoder") or is(op, "isTextDecoder")) {
+        try e.put(if (is(op, "typeof")) "Flow.typeName(" else if (is(op, "void")) "Flow.ignore(" else if (is(op, "isError")) "Flow.isError(" else if (is(op, "isObjectInstance")) "Flow.isObjectInstance(" else if (is(op, "isBuffer")) "Flow.isBufferInstance(" else if (is(op, "isTextEncoder")) "Flow.isTextCodec(true," else if (is(op, "isTextDecoder")) "Flow.isTextCodec(false," else "Flow.makeError(");
         try e.emit(args[0]);
         try e.put(")");
     } else if (is(op, "isKind")) {

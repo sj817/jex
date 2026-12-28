@@ -1,6 +1,6 @@
 # Jex — JavaScript → Executable
 
-**0.1.0-alpha.16 · Windows x64 本地预览**
+**0.1.0-alpha.17 · Windows x64 本地预览**
 
 从一个入口文件出发，把多个本地 TypeScript 或 JavaScript 模块编译成一个独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。支持的语言子集见下文。
 
@@ -154,6 +154,8 @@ node jex.ts build examples/binary-timers.ts
 .\dist\binary-timers.exe
 node jex.ts build examples/fs-tool.ts
 .\dist\fs-tool.exe
+node jex.ts build examples/url-crypto.ts
+.\dist\url-crypto.exe
 ```
 
 | 范围 | 已接入的成员 |
@@ -166,7 +168,8 @@ node jex.ts build examples/fs-tool.ts
 | Promise 与异步 | `new Promise(executor)`、`then`、`catch`、`finally`、`Promise.resolve`、`Promise.reject`、`Promise.withResolvers`、`Promise.all`、`Promise.allSettled`、`Promise.race`、`Promise.any`、`queueMicrotask`、`instanceof Promise`、`async` 函数/箭头函数/类方法与 `await` |
 | 事件循环与定时器 | `setTimeout`、`clearTimeout`、`setInterval`、`clearInterval`、`setImmediate`、`clearImmediate`、`performance.now`（每条宏任务回调后自动排空微任务队列） |
 | Uint8Array 与 Buffer | `new Uint8Array(...)`、`Uint8Array.from`、`Uint8Array.of`、`Buffer.alloc`、`Buffer.allocUnsafe`、`Buffer.from`、`Buffer.concat`、`Buffer.isBuffer`、`Buffer.byteLength`、`Buffer.compare`、`length`/`byteLength`/`byteOffset`、字节索引、utf8/ascii/latin1/hex/base64/base64url 编解码、`subarray`/`slice`/`fill`/`set`/`copy`/`write`/`equals`/`compare`/`indexOf`/`includes`/`at`/`join`/`toJSON`/`keys`/`values`/`entries` 与 BE/LE 整型读写（`readUInt8`/`readInt8`/`readUInt16BE/LE`/`readUInt32BE/LE`/`readInt32BE/LE`/`writeUInt8`/`writeUInt16BE/LE`/`writeUInt32BE/LE`） |
-| Node.js 内置模块 | 静态导入 `node:path`/`path`（含 `posix`/`win32`：`sep`、`delimiter`、`isAbsolute`、`normalize`、`join`、`resolve`、`dirname`、`basename`、`extname`、`parse`、`format`、`relative`）、`node:os`/`os`（`EOL`、`platform`、`arch`、`type`、`endianness`、`tmpdir`、`homedir`、`hostname`、`availableParallelism`、`cpus`）、`node:fs`/`fs`（`readFileSync`、`writeFileSync`、`appendFileSync`、`existsSync`、`accessSync`、`statSync`、`readdirSync`、`mkdirSync`、`unlinkSync`、`rmdirSync`、`rmSync`、`renameSync`、`copyFileSync`、`realpathSync` 及 `fs.promises`）、`node:fs/promises`/`fs/promises`（对应 Promise 异步版）与 `node:process`/`process` |
+| Node.js 内置模块 | 静态导入 `node:path`/`path`（含 `posix`/`win32`：`sep`、`delimiter`、`isAbsolute`、`normalize`、`join`、`resolve`、`dirname`、`basename`、`extname`、`parse`、`format`、`relative`）、`node:os`/`os`（`EOL`、`platform`、`arch`、`type`、`endianness`、`tmpdir`、`homedir`、`hostname`、`availableParallelism`、`cpus`）、`node:fs`/`fs`（`readFileSync`、`writeFileSync`、`appendFileSync`、`existsSync`、`accessSync`、`statSync`、`readdirSync`、`mkdirSync`、`unlinkSync`、`rmdirSync`、`rmSync`、`renameSync`、`copyFileSync`、`realpathSync` 及 `fs.promises`）、`node:fs/promises`/`fs/promises`（对应 Promise 异步版）、`node:process`/`process`、`node:url`/`url`（`URL`、`URLSearchParams`、`fileURLToPath`、`pathToFileURL`）与 `node:crypto`/`crypto`（`createHash`、`createHmac`、`hash`、`randomBytes`、`randomInt`、`randomUUID`、`timingSafeEqual`、`pbkdf2Sync`、`getHashes`） |
+| URL 与文本编解码 | 全局 `URL`（`new URL(input, base?)`、`URL.canParse`、`URL.parse`、`href`/`origin`/`protocol`/`username`/`password`/`host`/`hostname`/`port`/`pathname`/`search`/`searchParams`/`hash`、`toString`/`toJSON`）、`URLSearchParams`（`size`、`append`/`delete`/`get`/`getAll`/`has`/`set`/`sort`/`toString`/`keys`/`values`/`entries`/`forEach`/`for...of`）、`TextEncoder`（`encoding`/`encode`/`encodeInto`）与 `TextDecoder`（`utf-8`/`windows-1252`、`fatal`/`ignoreBOM`/`decode`） |
 | Map 与 Set | `new Map(entries?)`、`new Set(iterable?)`、size、set、get、add、has、delete、clear、keys、values、entries、forEach、`for...of`、`instanceof Map/Set` |
 | Object | Object.keys、Object.values、Object.entries、Object.fromEntries、Object.assign、Object.hasOwn、Object.is |
 | JSON | JSON.parse、JSON.stringify（含嵌套对象/数组、转义、Unicode、格式化缩进、`replacer`、`toJSON`、可捕获 `SyntaxError`/`TypeError` 与循环引用检测） |
@@ -198,6 +201,9 @@ node jex.ts build examples/data.ts --memory-stats
 - 定时器事件循环基于 Zig `std.Io.Clock.awake` 单调时钟与阻塞等待实现，支持 `setTimeout`、`setInterval`、`setImmediate` 及其 `clear*` 取消接口，每次宏任务回调执行后自动排空微任务队列，未捕获异常时自动清理所有剩余定时器与微任务并零泄漏退出；定时器返回数字句柄（暂不支持 Node.js Timer 对象上的 `.ref()` / `.unref()` 方法），`--no-arc` 模式支持 `performance.now()`，拒绝定时器调度。
 - `Uint8Array` 与 `Buffer` 基于引用计数共享字节存储 `ByteStorage` 实现：默认 ARC 模式下 `subarray` 与 `Buffer.prototype.slice` 零拷贝共享底层字节，`Uint8Array.prototype.slice` 返回独立拷贝；`Buffer` 的 `JSON.stringify` 输出 `{"type":"Buffer","data":[...]}`，`Uint8Array` 输出索引对象 `{"0":...}`。`--no-arc` 模式支持构造、编解码、只读查询、视图切片与迭代，拒绝索引写入及 `fill`/`set`/`copy`/`write`/`writeUInt*` 等原地变更。暂不支持 `ArrayBuffer` / `DataView` / 其他数值视图（`Int32Array`/`Float64Array` 等）、已废弃的 `new Buffer()` 以及 `utf16le` / `ucs2` 编码。
 - Node.js 内置模块支持带或不带 `node:` 前缀的静态默认导入、具名导入、命名空间导入、重导出及一等函数值传递（如 `paths.map(posix.dirname)`）；不支持的 `node:*` 模块或未知导出会在编译期明确报错。`node:fs` 同步 API 抛出带有与 Node.js 对齐的 `code`（如 `ENOENT`、`EEXIST`、`EISDIR`/`ERR_FS_EISDIR`、`ERR_INVALID_ARG_TYPE`）的可捕获错误，`statSync` 与 `readdirSync(..., { withFileTypes: true })` 返回带 `isFile()` / `isDirectory()` / `isSymbolicLink()` 的原生对象；`node:fs/promises` 与 `fs.promises` 基于原生 Promise 包装并在微任务中结算。`--no-arc` 模式支持全部同步 `node:path`、`node:os`、`node:fs` 与只读 `process` 能力，拒绝 `process.env` 写入与 `node:fs/promises` / `fs.promises`。暂不支持文件流（`createReadStream`/`createWriteStream`）、`fs.watch`、符号链接创建、文件描述符低级 API、事件发射器（`process.on`）与子进程/网络模块。
+- `URL` 与 `URLSearchParams` 按 WHATWG URL 规范在 Zig 原生实现，支持相对解析、默认端口规范化、百分号编解码、UTF-16 码元序稳定 `sort()`、`JSON.stringify` / `String(...)` 集成与 `node:url` 的 `fileURLToPath` / `pathToFileURL` 互转；默认 ARC 模式下 `url.searchParams` 与 `url.search` 双向实时同步，且 `URLSearchParams` 脱离父 `URL` 存活时通过弱回指清零避免循环引用与悬空指针；`--no-arc` 模式支持构造、只读查询、直接迭代与转换，拒绝 `URL` 属性写入及 `append`/`set`/`delete`/`sort`。暂不支持 IDNA/Punycode 国际化域名编码。
+- `TextEncoder` 与 `TextDecoder` 原生支持 UTF-8（含 BOM 剥离、`fatal` 严格校验与 WHATWG maximal-subpart `U+FFFD` 替换）及 `windows-1252`/`latin1`/`ascii` 解码；`TextEncoder.encodeInto` 仅在默认 ARC 模式可用；暂不支持流式分块解码（`{ stream: true }`）及 CJK 等其他传统编码标签。
+- `node:crypto` 直接复用 Zig `std.crypto` 与系统安全随机源 `std.Io.randomSecure`，支持 `md5`、`sha1`、`sha224`、`sha256`、`sha384`、`sha512`、`sha3-256`、`sha3-384`、`sha3-512`、`blake2b512`、`blake2s256` 哈希与 HMAC、`crypto.hash`、`pbkdf2Sync`、`timingSafeEqual`、`randomBytes`、`randomInt`、`randomUUID` 与 `getHashes`。无状态接口（`hash`、`pbkdf2Sync`、`timingSafeEqual`、`randomBytes`、`randomInt`、`randomUUID`、`getHashes`）同时支持 ARC 与 `--no-arc`；有状态流式 `createHash` / `createHmac` 需要默认 ARC 模式。暂不支持对称/非对称加解密（`createCipheriv`/`sign`/`verify`）、密钥对象（`KeyObject`）与 WebCrypto `crypto.subtle`。
 
 ## 数组和普通对象
 

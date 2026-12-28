@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes };
+    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash };
 
     kind: Kind,
     items: []V,
@@ -21,6 +21,10 @@ const Collection = struct {
     promise: ?*PromiseState = null,
     async_frame: ?*AsyncFrame = null,
     bytes: ?*ByteView = null,
+    url: ?*UrlObject = null,
+    search_params: ?*SearchParams = null,
+    text_codec: ?*TextCodec = null,
+    crypto_hash: ?*CryptoHasher = null,
     match_index: ?usize = null,
     match_input: ?V = null,
 
@@ -124,6 +128,30 @@ const Collection = struct {
         self.bytes = view;
         return .{ .collection = self };
     }
+    fn makeUrl(u: *UrlObject) V {
+        next_id += 1;
+        const self = create(.url, 0, next_id);
+        self.url = u;
+        return .{ .collection = self };
+    }
+    fn makeSearchParams(sp: *SearchParams) V {
+        next_id += 1;
+        const self = create(.search_params, 0, next_id);
+        self.search_params = sp;
+        return .{ .collection = self };
+    }
+    fn makeTextCodec(tc: *TextCodec) V {
+        next_id += 1;
+        const self = create(.text_codec, 0, next_id);
+        self.text_codec = tc;
+        return .{ .collection = self };
+    }
+    fn makeCryptoHash(h: *CryptoHasher) V {
+        next_id += 1;
+        const self = create(.crypto_hash, 0, next_id);
+        self.crypto_hash = h;
+        return .{ .collection = self };
+    }
     fn makeForOf(src: V) V {
         if (src == .str) {
             next_id += 1;
@@ -144,7 +172,7 @@ const Collection = struct {
                 defer src.drop();
                 return makeIterator(c, .values);
             },
-            .map => {
+            .map, .search_params => {
                 defer src.drop();
                 return makeIterator(c, .entries);
             },
@@ -161,6 +189,22 @@ const Collection = struct {
         }
         if (self.kind == .iterator) fail("iterator variable requires ARC");
         if (self.kind == .promise or self.kind == .async_frame) fail("Promise and async require ARC");
+        if (self.kind == .crypto_hash) fail("stateful crypto Hash/Hmac requires ARC");
+        if (self.kind == .url) {
+            const copy = create(.url, 0, self.id);
+            copy.url = self.url.?.clone();
+            return .{ .collection = copy };
+        }
+        if (self.kind == .search_params) {
+            const copy = create(.search_params, 0, self.id);
+            copy.search_params = self.search_params.?.clone();
+            return .{ .collection = copy };
+        }
+        if (self.kind == .text_codec) {
+            const copy = create(.text_codec, 0, self.id);
+            copy.text_codec = self.text_codec.?.clone();
+            return .{ .collection = copy };
+        }
         if (self.kind == .bytes) {
             const copy = create(.bytes, 0, self.id);
             copy.bytes = self.bytes.?.cloneCopy();
@@ -220,6 +264,18 @@ const Collection = struct {
             .bytes => {
                 if (self.bytes) |bv| bv.deinit();
             },
+            .url => {
+                if (self.url) |u| u.deinit();
+            },
+            .search_params => {
+                if (self.search_params) |sp| sp.deinit();
+            },
+            .text_codec => {
+                if (self.text_codec) |tc| tc.deinit();
+            },
+            .crypto_hash => {
+                if (self.crypto_hash) |h| h.deinit();
+            },
         }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;
@@ -271,6 +327,10 @@ const Collection = struct {
             return .undef;
         }
         if (self.kind == .bytes) return BufferBuiltin.getProperty(self.bytes.?, name);
+        if (self.kind == .url) return UrlBuiltin.getProperty(self.url.?, name);
+        if (self.kind == .search_params) return UrlParamsBuiltin.getProperty(self.search_params.?, name);
+        if (self.kind == .text_codec) return TextCodecBuiltin.getProperty(self.text_codec.?, name);
+        if (self.kind == .crypto_hash) return NodeCrypto.getProperty(self.crypto_hash.?, name);
         if ((self.kind == .map or self.kind == .set) and std.mem.eql(u8, name, "size")) return num(@floatFromInt(self.table.?.count));
         // Acquire the result before a temporary parent releases its children.
         if (self.lookup(name)) |slot| return slot.read();
@@ -333,7 +393,7 @@ const Collection = struct {
                     if (!state.done) if (state.target) |t| if (t.reaches(target)) return true;
                 }
             },
-            .date, .regexp, .bytes => {},
+            .date, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash => {},
             .promise => {
                 if (self.promise) |ps| {
                     if (ps.value.storage()) |node| if (node.reaches(target)) return true;
@@ -393,6 +453,12 @@ const Collection = struct {
                 const s = base.collection.bytes.?.slice();
                 if (idx < s.len) s[idx] = BufferBuiltin.toByte(value);
             }
+            return;
+        }
+        if (base == .collection and base.collection.kind == .url) {
+            defer value.drop();
+            var buf: [64]u8 = undefined;
+            UrlBuiltin.setProperty(base.collection.url.?, property(key, &buf), value);
             return;
         }
         if (base != .collection or (base.collection.kind != .array and base.collection.kind != .object))

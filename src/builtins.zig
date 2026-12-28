@@ -169,6 +169,10 @@ const Builtins = struct {
                 .regexp => RegexBuiltin.method(name, base, args),
                 .promise => PromiseBuiltin.method(name, base, args),
                 .bytes => BufferOps.method(name, base, args),
+                .url => UrlBuiltin.method(name, base, args),
+                .search_params => UrlParamsBuiltin.method(name, base, args),
+                .text_codec => TextCodecBuiltin.method(name, base, args),
+                .crypto_hash => NodeCrypto.method(name, base, args),
                 .async_frame => unreachable,
                 .object => fail("method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance"),
             };
