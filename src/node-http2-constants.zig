@@ -1,0 +1,231 @@
+// Native node:http2 constants, default settings, and header/authority codecs.
+const NodeHttp2Constants = struct {
+    fn constants(args: []const V) V {
+        defer Builtins.release(args);
+        return Collection.make(false, &.{
+            str("NGHTTP2_SESSION_SERVER"),               num(0),                 str("NGHTTP2_SESSION_CLIENT"),          num(1),               str("NGHTTP2_NO_ERROR"),                        num(0),
+            str("NGHTTP2_PROTOCOL_ERROR"),               num(1),                 str("NGHTTP2_INTERNAL_ERROR"),          num(2),               str("NGHTTP2_FLOW_CONTROL_ERROR"),              num(3),
+            str("NGHTTP2_SETTINGS_TIMEOUT"),             num(4),                 str("NGHTTP2_STREAM_CLOSED"),           num(5),               str("NGHTTP2_FRAME_SIZE_ERROR"),                num(6),
+            str("NGHTTP2_REFUSED_STREAM"),               num(7),                 str("NGHTTP2_CANCEL"),                  num(8),               str("NGHTTP2_COMPRESSION_ERROR"),               num(9),
+            str("NGHTTP2_CONNECT_ERROR"),                num(10),                str("NGHTTP2_ENHANCE_YOUR_CALM"),       num(11),              str("NGHTTP2_INADEQUATE_SECURITY"),             num(12),
+            str("NGHTTP2_HTTP_1_1_REQUIRED"),            num(13),                str("NGHTTP2_FLAG_NONE"),               num(0),               str("NGHTTP2_FLAG_END_STREAM"),                 num(1),
+            str("NGHTTP2_FLAG_ACK"),                     num(1),                 str("NGHTTP2_FLAG_END_HEADERS"),        num(4),               str("HTTP2_HEADER_STATUS"),                     str(":status"),
+            str("HTTP2_HEADER_METHOD"),                  str(":method"),         str("HTTP2_HEADER_AUTHORITY"),          str(":authority"),    str("HTTP2_HEADER_SCHEME"),                     str(":scheme"),
+            str("HTTP2_HEADER_PATH"),                    str(":path"),           str("HTTP2_HEADER_PROTOCOL"),           str(":protocol"),     str("HTTP2_HEADER_ACCEPT"),                     str("accept"),
+            str("HTTP2_HEADER_ACCEPT_ENCODING"),         str("accept-encoding"), str("HTTP2_HEADER_AUTHORIZATION"),      str("authorization"), str("HTTP2_HEADER_CACHE_CONTROL"),              str("cache-control"),
+            str("HTTP2_HEADER_CONTENT_LENGTH"),          str("content-length"),  str("HTTP2_HEADER_CONTENT_TYPE"),       str("content-type"),  str("HTTP2_HEADER_COOKIE"),                     str("cookie"),
+            str("HTTP2_HEADER_DATE"),                    str("date"),            str("HTTP2_HEADER_HOST"),               str("host"),          str("HTTP2_HEADER_LOCATION"),                   str("location"),
+            str("HTTP2_HEADER_SET_COOKIE"),              str("set-cookie"),      str("HTTP2_HEADER_USER_AGENT"),         str("user-agent"),    str("HTTP2_HEADER_VARY"),                       str("vary"),
+            str("HTTP2_METHOD_GET"),                     str("GET"),             str("HTTP2_METHOD_POST"),               str("POST"),          str("HTTP2_METHOD_PUT"),                        str("PUT"),
+            str("HTTP2_METHOD_DELETE"),                  str("DELETE"),          str("HTTP2_METHOD_PATCH"),              str("PATCH"),         str("HTTP2_METHOD_HEAD"),                       str("HEAD"),
+            str("HTTP2_METHOD_OPTIONS"),                 str("OPTIONS"),         str("HTTP_STATUS_OK"),                  num(200),             str("HTTP_STATUS_CREATED"),                     num(201),
+            str("HTTP_STATUS_NO_CONTENT"),               num(204),               str("HTTP_STATUS_MOVED_PERMANENTLY"),   num(301),             str("HTTP_STATUS_FOUND"),                       num(302),
+            str("HTTP_STATUS_NOT_MODIFIED"),             num(304),               str("HTTP_STATUS_BAD_REQUEST"),         num(400),             str("HTTP_STATUS_UNAUTHORIZED"),                num(401),
+            str("HTTP_STATUS_FORBIDDEN"),                num(403),               str("HTTP_STATUS_NOT_FOUND"),           num(404),             str("HTTP_STATUS_METHOD_NOT_ALLOWED"),          num(405),
+            str("HTTP_STATUS_INTERNAL_SERVER_ERROR"),    num(500),               str("HTTP_STATUS_BAD_GATEWAY"),         num(502),             str("HTTP_STATUS_SERVICE_UNAVAILABLE"),         num(503),
+            str("DEFAULT_SETTINGS_HEADER_TABLE_SIZE"),   num(4096),              str("DEFAULT_SETTINGS_ENABLE_PUSH"),    num(1),               str("DEFAULT_SETTINGS_MAX_CONCURRENT_STREAMS"), num(4294967295),
+            str("DEFAULT_SETTINGS_INITIAL_WINDOW_SIZE"), num(65535),             str("DEFAULT_SETTINGS_MAX_FRAME_SIZE"), num(16384),           str("DEFAULT_SETTINGS_MAX_HEADER_LIST_SIZE"),   num(65535),
+        });
+    }
+
+    fn getDefaultSettings(args: []const V) V {
+        defer Builtins.release(args);
+        return Collection.make(false, &.{
+            str("headerTableSize"),      num(4096),       str("enablePush"),            boolean(true),
+            str("initialWindowSize"),    num(65535),      str("maxFrameSize"),          num(16384),
+            str("maxConcurrentStreams"), num(4294967295), str("maxHeaderListSize"),     num(65535),
+            str("maxHeaderSize"),        num(65535),      str("enableConnectProtocol"), boolean(false),
+        });
+    }
+};
+
+const NodeHttp2Codec = struct {
+    const eq = std.mem.eql;
+    const work_alloc = std.heap.smp_allocator;
+    const HdrPair = struct { name: []u8, value: []u8 };
+    const AuthoritySpec = struct {
+        is_tls: bool,
+        host: []u8,
+        port: u16,
+        authority: []u8,
+        fn deinit(self: *AuthoritySpec) void {
+            RtHelpers.freeBytes(allocator, self.host);
+            RtHelpers.freeBytes(allocator, self.authority);
+        }
+    };
+    const ConnectOpts = struct {
+        reject_unauth: bool = true,
+        servername: ?[]const u8 = null,
+        ca_pem: []u8 = &.{},
+        fn deinit(self: *ConnectOpts) void {
+            RtHelpers.freeBytes(allocator, self.ca_pem);
+        }
+    };
+
+    fn freePairs(alloc: std.mem.Allocator, pairs: []HdrPair) void {
+        for (pairs) |p| {
+            RtHelpers.freeBytes(alloc, p.name);
+            RtHelpers.freeBytes(alloc, p.value);
+        }
+        if (pairs.len > 0) alloc.free(pairs);
+    }
+    fn dupeLower(alloc: std.mem.Allocator, s: []const u8) []u8 {
+        const out = alloc.alloc(u8, s.len) catch @panic("out of memory");
+        for (s, 0..) |c, i| out[i] = std.ascii.toLower(c);
+        return out;
+    }
+    fn isIpLiteral(host: []const u8) bool {
+        return if (std.Io.net.IpAddress.parse(host, 0)) |_| true else |_| false;
+    }
+    fn defaultEndStream(method: []const u8) bool {
+        return std.ascii.eqlIgnoreCase(method, "GET") or std.ascii.eqlIgnoreCase(method, "HEAD") or
+            std.ascii.eqlIgnoreCase(method, "DELETE") or std.ascii.eqlIgnoreCase(method, "OPTIONS");
+    }
+    fn extractBytesVal(v: V) ?[]const u8 {
+        if (v == .str) return v.str.bytes;
+        return if (comptime feat.binary) BinaryViews.extractBytes(v) else null;
+    }
+    fn throwUrlErr(code: []const u8, msg: []const u8) ?AuthoritySpec {
+        _ = RtHelpers.throwCodeError("TypeError", code, msg);
+        return null;
+    }
+    fn parseAuthority(arg: V) ?AuthoritySpec {
+        var owned_href: ?[]u8 = null;
+        defer if (owned_href) |oh| allocator.free(oh);
+        const raw: []const u8 = if (arg == .str) arg.str.bytes else blk: {
+            if (comptime feat.url) if (arg == .collection and arg.collection.kind == .url) {
+                owned_href = arg.collection.url.?.formatHref();
+                break :blk owned_href.?;
+            };
+            return throwUrlErr("ERR_INVALID_ARG_TYPE", "The \"authority\" argument must be a string or URL");
+        };
+        const is_tls = std.mem.startsWith(u8, raw, "https://");
+        if (!is_tls and !std.mem.startsWith(u8, raw, "http://")) return throwUrlErr("ERR_INVALID_URL", "Invalid HTTP/2 authority URL");
+        const prefix: usize = if (is_tls) 8 else 7;
+        var rest = raw[prefix..];
+        if (std.mem.indexOfAny(u8, rest, "/?#")) |sep| rest = rest[0..sep];
+        if (std.mem.lastIndexOfScalar(u8, rest, '@')) |at_idx| rest = rest[at_idx + 1 ..];
+        if (rest.len == 0) return throwUrlErr("ERR_INVALID_URL", "Missing host in authority URL");
+        var host_slice: []const u8 = rest;
+        var port: u16 = if (is_tls) 443 else 80;
+        if (rest[0] == '[') {
+            const ci = std.mem.indexOfScalar(u8, rest, ']') orelse return throwUrlErr("ERR_INVALID_URL", "Invalid IPv6 host");
+            host_slice = rest[1..ci];
+            if (ci + 1 < rest.len) {
+                if (rest[ci + 1] != ':') return throwUrlErr("ERR_INVALID_URL", "Invalid port in authority URL");
+                port = std.fmt.parseInt(u16, rest[ci + 2 ..], 10) catch return throwUrlErr("ERR_INVALID_URL", "Invalid port in authority URL");
+            }
+        } else if (std.mem.lastIndexOfScalar(u8, rest, ':')) |colon| {
+            host_slice = rest[0..colon];
+            port = std.fmt.parseInt(u16, rest[colon + 1 ..], 10) catch return throwUrlErr("ERR_INVALID_URL", "Invalid port in authority URL");
+        }
+        return .{ .is_tls = is_tls, .host = RtHelpers.dupeBytes(allocator, host_slice), .port = port, .authority = RtHelpers.dupeBytes(allocator, rest) };
+    }
+    fn appendCa(out: *std.ArrayList(u8), v: V) bool {
+        const raw = extractBytesVal(v) orelse {
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Invalid CA certificate option");
+            return false;
+        };
+        if (out.items.len > 0) out.append(allocator, '\n') catch @panic("out of memory");
+        out.appendSlice(allocator, raw) catch @panic("out of memory");
+        return true;
+    }
+    fn parseConnectOpts(arg: V) ?ConnectOpts {
+        var opts: ConnectOpts = .{};
+        if (arg != .collection or arg.collection.kind != .object) return opts;
+        const o = arg.collection;
+        if (o.lookup("rejectUnauthorized")) |sl| if (sl.* != .undef) {
+            opts.reject_unauth = sl.truthy();
+        };
+        if (o.lookup("servername")) |sl| if (sl.* == .str) {
+            opts.servername = sl.str.bytes;
+        };
+        if (o.lookup("ca")) |slot| if (slot.* != .undef and slot.* != .nil) {
+            var out: std.ArrayList(u8) = .empty;
+            errdefer out.deinit(allocator);
+            if (slot.* == .collection and slot.collection.kind == .array) {
+                for (slot.collection.items) |it| if (!appendCa(&out, it)) return null;
+            } else if (!appendCa(&out, slot.*)) return null;
+            opts.ca_pem = if (out.items.len == 0) &.{} else out.toOwnedSlice(allocator) catch @panic("out of memory");
+        };
+        return opts;
+    }
+    fn pushLitPair(list: *std.ArrayList(HdrPair), name: []const u8, val: []const u8) void {
+        list.append(work_alloc, .{ .name = RtHelpers.dupeBytes(work_alloc, name), .value = RtHelpers.dupeBytes(work_alloc, val) }) catch @panic("out of memory");
+    }
+    fn appendHdrPair(list: *std.ArrayList(HdrPair), name: []const u8, val_v: V) void {
+        if (val_v == .undef or val_v == .callable) return;
+        if (val_v == .collection) {
+            if (val_v.collection.kind == .array) for (val_v.collection.items) |elem| appendHdrPair(list, name, elem);
+            return;
+        }
+        var tbuf: [64]u8 = undefined;
+        list.append(work_alloc, .{ .name = dupeLower(work_alloc, name), .value = RtHelpers.dupeBytes(work_alloc, Builtins.asText(val_v, &tbuf)) }) catch @panic("out of memory");
+    }
+    fn buildH2Headers(hdr_v: V, is_req: bool, def_scheme: []const u8, def_auth: []const u8, method_out: ?*[16]u8, method_len: ?*usize) []HdrPair {
+        var pseudos: std.ArrayList(HdrPair) = .empty;
+        var regs: std.ArrayList(HdrPair) = .empty;
+        var flags: [5]bool = .{ false, false, false, false, false };
+        if (hdr_v == .collection and hdr_v.collection.kind == .object) {
+            var i: usize = 0;
+            while (i + 1 < hdr_v.collection.items.len) : (i += 2) {
+                const k_v = hdr_v.collection.items[i];
+                const val_v = hdr_v.collection.items[i + 1];
+                if (k_v != .str or val_v == .undef or k_v.str.bytes.len == 0 or k_v.str.bytes[0] == 0) continue;
+                const k = k_v.str.bytes;
+                if (k[0] == ':') {
+                    appendHdrPair(&pseudos, k, val_v);
+                    inline for (.{ ":method", ":path", ":scheme", ":authority", ":status" }, 0..) |pn, idx| if (std.ascii.eqlIgnoreCase(k, pn)) {
+                        flags[idx] = true;
+                    };
+                    if (std.ascii.eqlIgnoreCase(k, ":method") and method_out != null and method_len != null and pseudos.items.len > 0) {
+                        const mv = pseudos.items[pseudos.items.len - 1].value;
+                        const take = @min(mv.len, 16);
+                        @memcpy(method_out.?[0..take], mv[0..take]);
+                        method_len.?.* = take;
+                    }
+                } else appendHdrPair(&regs, k, val_v);
+            }
+        }
+        var out: std.ArrayList(HdrPair) = .empty;
+        if (is_req) {
+            if (!flags[0]) pushLitPair(&out, ":method", "GET");
+            if (!flags[2]) pushLitPair(&out, ":scheme", def_scheme);
+            if (!flags[3] and def_auth.len > 0) pushLitPair(&out, ":authority", def_auth);
+            if (!flags[1]) pushLitPair(&out, ":path", "/");
+        } else if (!flags[4]) pushLitPair(&out, ":status", "200");
+        out.appendSlice(work_alloc, pseudos.items) catch @panic("out of memory");
+        out.appendSlice(work_alloc, regs.items) catch @panic("out of memory");
+        pseudos.deinit(work_alloc);
+        regs.deinit(work_alloc);
+        return out.toOwnedSlice(work_alloc) catch @panic("out of memory");
+    }
+    fn overrideStatus(pairs: []HdrPair, status_v: V) void {
+        if (status_v != .num or !std.math.isFinite(status_v.num) or status_v.num < 100 or status_v.num > 999) return;
+        var sbuf: [16]u8 = undefined;
+        const status_s = std.fmt.bufPrint(&sbuf, "{d}", .{@as(u16, @intFromFloat(@trunc(status_v.num)))}) catch "200";
+        for (pairs) |*p| if (eq(u8, p.name, ":status")) {
+            RtHelpers.freeBytes(work_alloc, p.value);
+            p.value = RtHelpers.dupeBytes(work_alloc, status_s);
+        };
+    }
+    fn buildJsHeaders(pairs: []const HdrPair) V {
+        const obj = Collection.make(false, &.{});
+        for (pairs) |p| {
+            if (eq(u8, p.name, ":status")) {
+                const val = if (std.fmt.parseInt(u16, p.value, 10)) |code| num(@floatFromInt(code)) else |_| RtHelpers.makeStr(p.value);
+                obj.collection.assignProp(str(":status"), val);
+            } else if (eq(u8, p.name, "set-cookie")) {
+                if (obj.collection.lookup("set-cookie")) |slot| {
+                    const arr = slot.collection;
+                    arr.items = allocator.realloc(arr.items, arr.items.len + 1) catch @panic("out of memory");
+                    arr.items[arr.items.len - 1] = RtHelpers.makeStr(p.value);
+                } else obj.collection.assignProp(str("set-cookie"), Collection.make(true, &.{RtHelpers.makeStr(p.value)}));
+            } else if (obj.collection.lookup(p.name)) |slot| {
+                const sep: []const u8 = if (eq(u8, p.name, "cookie")) "; " else ", ";
+                slot.replace(String.adopt(std.mem.concat(allocator, u8, &.{ slot.str.bytes, sep, p.value }) catch @panic("out of memory")));
+            } else obj.collection.assignProp(RtHelpers.makeStr(p.name), RtHelpers.makeStr(p.value));
+        }
+        return obj;
+    }
+};

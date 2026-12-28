@@ -4,7 +4,7 @@ const CryptoKeyObj = struct {
     const eqlCI = std.ascii.eqlIgnoreCase;
 
     const KeyType = enum { secret, public, private };
-    const AlgoKind = enum { hmac, aes_gcm, aes_cbc, aes_ctr, hkdf, pbkdf2, ed25519, ecdsa_p256, ecdsa_p384, ecdh_p256, ecdh_p384, x25519, ml_kem_512, ml_kem_768, ml_kem_1024 };
+    const AlgoKind = enum { hmac, aes_gcm, aes_cbc, aes_ctr, hkdf, pbkdf2, ed25519, ecdsa_p256, ecdsa_p384, ecdh_p256, ecdh_p384, x25519, ml_kem_512, ml_kem_768, ml_kem_1024, rsa, rsa_pss };
 
     const USE_ENCRYPT: u16 = 1;
     const USE_DECRYPT: u16 = 2;
@@ -20,6 +20,8 @@ const CryptoKeyObj = struct {
     algo: AlgoKind,
     hash_algo: ?CryptoHasher.Algo = null,
     aes_bits: u16 = 0,
+    rsa_bits: u16 = 0,
+    rsa_exp: u64 = 65537,
     extractable: bool = true,
     usages: u16 = 0,
     raw: []u8,
@@ -49,7 +51,7 @@ const CryptoKeyObj = struct {
     }
 
     fn clone(self: *const CryptoKeyObj) *CryptoKeyObj {
-        return create(
+        const copy = create(
             self.is_web_key,
             self.key_type,
             self.algo,
@@ -59,6 +61,9 @@ const CryptoKeyObj = struct {
             self.usages,
             self.raw,
         );
+        copy.rsa_bits = self.rsa_bits;
+        copy.rsa_exp = self.rsa_exp;
+        return copy;
     }
 
     fn deinit(self: *CryptoKeyObj) void {
@@ -154,7 +159,7 @@ const NodeCryptoAsym = struct {
     const ed25519_pkcs8_prefix = [_]u8{ 0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20 };
 
     const KeyFormat = enum { pem, der };
-    const KeyInputType = enum { auto, spki, pkcs8 };
+    const KeyInputType = enum { auto, spki, pkcs8, pkcs1 };
     const KeyInput = struct { bytes: []const u8, fmt: ?KeyFormat, key_type: KeyInputType };
 
     fn encodeEd25519Spki(pub32: [32]u8) []u8 {
@@ -325,6 +330,8 @@ const NodeCryptoAsym = struct {
             .spki
         else if (type_v == .str and eq(u8, type_v.str.bytes, "pkcs8"))
             .pkcs8
+        else if (type_v == .str and eq(u8, type_v.str.bytes, "pkcs1"))
+            .pkcs1
         else
             return errNull(KeyInput, "TypeError", "ERR_INVALID_ARG_VALUE", "Invalid key encoding type");
         return .{ .bytes = bytes, .fmt = fmt, .key_type = ktype };
@@ -334,7 +341,8 @@ const NodeCryptoAsym = struct {
         var key_obj: ?*const CryptoKeyObj = null;
         const inp = extractKeyInput(v, &key_obj) orelse return null;
         if (key_obj) |k| {
-            if (k.key_type != .private or (k.algo != .ed25519 and !NodeCryptoEc.isEcOrX25519(k.algo)))
+            const is_rsa = (comptime feat.mbedtls) and (k.algo == .rsa or k.algo == .rsa_pss);
+            if (k.key_type != .private or (!is_rsa and k.algo != .ed25519 and !NodeCryptoEc.isEcOrX25519(k.algo)))
                 return errNull(NodeCryptoEc.DecodedKey, "TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Invalid key object type, expected private key");
             return .{ .algo = k.algo, .raw = allocator.dupe(u8, k.raw) catch @panic("out of memory") };
         }
@@ -343,18 +351,23 @@ const NodeCryptoAsym = struct {
         const is_pem = if (inp.fmt) |f| f == .pem else looksLikePem(inp.bytes);
         var owned_der: ?[]u8 = null;
         defer if (owned_der) |d| allocator.free(d);
-        const der: []const u8 = if (is_pem) blk: {
-            owned_der = decodePem(inp.bytes) orelse return errNull(NodeCryptoEc.DecodedKey, "Error", "ERR_OSSL_UNSUPPORTED", "Invalid PEM private key");
-            break :blk owned_der.?;
+        const maybe_der: ?[]const u8 = if (is_pem) blk: {
+            owned_der = decodePem(inp.bytes);
+            break :blk owned_der;
         } else inp.bytes;
-        if (decodeEd25519Pkcs8(der)) |full64| return .{ .algo = .ed25519, .raw = allocator.dupe(u8, &full64) catch @panic("out of memory") };
-        return NodeCryptoEc.decodePkcs8(der) orelse errNull(NodeCryptoEc.DecodedKey, "Error", "ERR_OSSL_UNSUPPORTED", "Unsupported or invalid private key");
+        if (inp.key_type != .pkcs1) if (maybe_der) |der| {
+            if (decodeEd25519Pkcs8(der)) |full64| return .{ .algo = .ed25519, .raw = allocator.dupe(u8, &full64) catch @panic("out of memory") };
+            if (NodeCryptoEc.decodePkcs8(der)) |dec| return dec;
+        };
+        if (comptime feat.mbedtls) if (NodeCryptoRsa.decodePrivate(inp.bytes, is_pem)) |dec| return dec;
+        return errNull(NodeCryptoEc.DecodedKey, "Error", "ERR_OSSL_UNSUPPORTED", if (is_pem and owned_der == null) "Invalid PEM private key" else "Unsupported or invalid private key");
     }
 
     fn resolvePublicKey(v: V) ?NodeCryptoEc.DecodedKey {
         var key_obj: ?*const CryptoKeyObj = null;
         const inp = extractKeyInput(v, &key_obj) orelse return null;
         if (key_obj) |k| {
+            if (comptime feat.mbedtls) if (k.algo == .rsa or k.algo == .rsa_pss) return NodeCryptoRsa.decodedPubFromKeyObj(k);
             if (k.algo != .ed25519 and !NodeCryptoEc.isEcOrX25519(k.algo))
                 return errNull(NodeCryptoEc.DecodedKey, "TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Expected asymmetric key object");
             const ps = if (k.key_type == .public) k.raw else NodeCryptoEc.pubFromPrivate(k.algo, k.raw);
@@ -363,22 +376,25 @@ const NodeCryptoAsym = struct {
         const is_pem = if (inp.fmt) |f| f == .pem else looksLikePem(inp.bytes);
         var owned_der: ?[]u8 = null;
         defer if (owned_der) |d| allocator.free(d);
-        const der: []const u8 = if (is_pem) blk: {
-            owned_der = decodePem(inp.bytes) orelse return errNull(NodeCryptoEc.DecodedKey, "Error", "ERR_OSSL_UNSUPPORTED", "Invalid PEM key");
-            break :blk owned_der.?;
+        const maybe_der: ?[]const u8 = if (is_pem) blk: {
+            owned_der = decodePem(inp.bytes);
+            break :blk owned_der;
         } else inp.bytes;
-        if (inp.key_type != .pkcs8) {
-            if (decodeEd25519Spki(der)) |pub32| return .{ .algo = .ed25519, .raw = allocator.dupe(u8, &pub32) catch @panic("out of memory") };
-            if (NodeCryptoEc.decodeSpki(der)) |dec| return dec;
-        }
-        if (inp.key_type != .spki) {
-            if (decodeEd25519Pkcs8(der)) |full64| return .{ .algo = .ed25519, .raw = allocator.dupe(u8, full64[32..64]) catch @panic("out of memory") };
-            if (NodeCryptoEc.decodePkcs8(der)) |dec| {
-                defer allocator.free(dec.raw);
-                return .{ .algo = dec.algo, .raw = allocator.dupe(u8, NodeCryptoEc.pubFromPrivate(dec.algo, dec.raw)) catch @panic("out of memory") };
+        if (inp.key_type != .pkcs1) if (maybe_der) |der| {
+            if (inp.key_type != .pkcs8) {
+                if (decodeEd25519Spki(der)) |pub32| return .{ .algo = .ed25519, .raw = allocator.dupe(u8, &pub32) catch @panic("out of memory") };
+                if (NodeCryptoEc.decodeSpki(der)) |dec| return dec;
             }
-        }
-        return errNull(NodeCryptoEc.DecodedKey, "Error", "ERR_OSSL_UNSUPPORTED", "Unsupported or invalid public key");
+            if (inp.key_type != .spki) {
+                if (decodeEd25519Pkcs8(der)) |full64| return .{ .algo = .ed25519, .raw = allocator.dupe(u8, full64[32..64]) catch @panic("out of memory") };
+                if (NodeCryptoEc.decodePkcs8(der)) |dec| {
+                    defer allocator.free(dec.raw);
+                    return .{ .algo = dec.algo, .raw = allocator.dupe(u8, NodeCryptoEc.pubFromPrivate(dec.algo, dec.raw)) catch @panic("out of memory") };
+                }
+            }
+        };
+        if (comptime feat.mbedtls) if (NodeCryptoRsa.decodePublic(inp.bytes, is_pem, inp.key_type)) |dec| return dec;
+        return errNull(NodeCryptoEc.DecodedKey, "Error", "ERR_OSSL_UNSUPPORTED", if (is_pem and owned_der == null) "Invalid PEM key" else "Unsupported or invalid public key");
     }
 
     fn parseDsaEncoding(key_v: V) ?bool {
@@ -393,6 +409,8 @@ const NodeCryptoAsym = struct {
         defer Builtins.release(args);
         const type_v = Builtins.arg(args, 0);
         if (type_v != .str) return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"type\" argument must be of type string");
+        if (comptime feat.mbedtls) if (std.ascii.eqlIgnoreCase(type_v.str.bytes, "rsa") or std.ascii.eqlIgnoreCase(type_v.str.bytes, "rsa-pss"))
+            return NodeCryptoRsa.generateKeyPairSync(type_v.str.bytes, Builtins.arg(args, 1));
         var pub_fmt: ?KeyFormat = null;
         var priv_fmt: ?KeyFormat = null;
         const opts_v = Builtins.arg(args, 1);
@@ -422,6 +440,7 @@ const NodeCryptoAsym = struct {
         defer Builtins.release(args);
         const dec = resolvePublicKey(Builtins.arg(args, 0)) orelse return .undef;
         defer allocator.free(dec.raw);
+        if (comptime feat.mbedtls) if (dec.algo == .rsa or dec.algo == .rsa_pss) return NodeCryptoRsa.makeKeyObject(.public, dec.algo, dec.raw);
         return Collection.makeCryptoKey(CryptoKeyObj.create(false, .public, dec.algo, null, 0, true, 0, dec.raw));
     }
 
@@ -429,6 +448,7 @@ const NodeCryptoAsym = struct {
         defer Builtins.release(args);
         const dec = resolvePrivateKey(Builtins.arg(args, 0)) orelse return .undef;
         defer allocator.free(dec.raw);
+        if (comptime feat.mbedtls) if (dec.algo == .rsa or dec.algo == .rsa_pss) return NodeCryptoRsa.makeKeyObject(.private, dec.algo, dec.raw);
         return Collection.makeCryptoKey(CryptoKeyObj.create(false, .private, dec.algo, null, 0, true, 0, dec.raw));
     }
 
@@ -445,6 +465,7 @@ const NodeCryptoAsym = struct {
             const sig = ed25519Sign(dec.raw[0..64].*, data) orelse return Flow.throwError("Error", "Ed25519 signing failed");
             return BufferBuiltin.makeFromRaw(allocator.dupe(u8, &sig) catch @panic("out of memory"), true);
         }
+        if (comptime feat.mbedtls) if (dec.algo == .rsa or dec.algo == .rsa_pss) return NodeCryptoRsa.signOneShot(alg_v, data, key_v, dec.algo, dec.raw);
         if (dec.algo != .ecdsa_p256 and dec.algo != .ecdsa_p384) return NodeCrypto.throwCodeError("TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Key does not support signing");
         const hash_algo = (if (alg_v == .str) CryptoHasher.parseAlgo(alg_v.str.bytes) else null) orelse return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "ECDSA sign requires a digest algorithm");
         const sig = NodeCryptoEc.signEc(dec.algo, hash_algo, dec.raw, data, ieee) orelse return Flow.throwError("Error", "ECDSA signing failed");
@@ -465,6 +486,7 @@ const NodeCryptoAsym = struct {
             if (alg_v != .nil and alg_v != .undef) return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Ed25519 verify requires null or undefined algorithm");
             return boolean(ed25519Verify(dec.raw[0..32].*, sig_bytes, data));
         }
+        if (comptime feat.mbedtls) if (dec.algo == .rsa or dec.algo == .rsa_pss) return NodeCryptoRsa.verifyOneShot(alg_v, data, key_v, dec.algo, dec.raw, sig_bytes);
         if (dec.algo != .ecdsa_p256 and dec.algo != .ecdsa_p384) return NodeCrypto.throwCodeError("TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Key does not support verification");
         const hash_algo = (if (alg_v == .str) CryptoHasher.parseAlgo(alg_v.str.bytes) else null) orelse return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "ECDSA verify requires a digest algorithm");
         return boolean(NodeCryptoEc.verifyEc(dec.algo, hash_algo, dec.raw, sig_bytes, data, ieee));
@@ -519,6 +541,8 @@ const NodeCryptoAsym = struct {
             .ml_kem_512 => Collection.make(false, &.{ str("name"), str("ML-KEM-512") }),
             .ml_kem_768 => Collection.make(false, &.{ str("name"), str("ML-KEM-768") }),
             .ml_kem_1024 => Collection.make(false, &.{ str("name"), str("ML-KEM-1024") }),
+            .rsa => Collection.make(false, &.{ str("name"), str("RSASSA-PKCS1-v1_5") }),
+            .rsa_pss => Collection.make(false, &.{ str("name"), str("RSA-PSS") }),
         };
     }
 
@@ -530,8 +554,11 @@ const NodeCryptoAsym = struct {
         };
         if (eq(u8, name, "type")) return str(type_name);
         if (!k.is_web_key) {
-            if (eq(u8, name, "asymmetricKeyType")) return if (NodeCryptoEc.nodeAsymKeyType(k.algo)) |t| str(t) else .undef;
-            if (eq(u8, name, "asymmetricKeyDetails")) return if (k.key_type != .secret) NodeCryptoEc.nodeAsymKeyDetails(k) else .undef;
+            if (eq(u8, name, "asymmetricKeyType")) return if (k.algo == .rsa) str("rsa") else if (k.algo == .rsa_pss) str("rsa-pss") else if (NodeCryptoEc.nodeAsymKeyType(k.algo)) |t| str(t) else .undef;
+            if (eq(u8, name, "asymmetricKeyDetails")) {
+                if (comptime feat.mbedtls) if (k.algo == .rsa or k.algo == .rsa_pss) return NodeCryptoRsa.keyDetails(k);
+                return if (k.key_type != .secret) NodeCryptoEc.nodeAsymKeyDetails(k) else .undef;
+            }
             if (eq(u8, name, "symmetricKeySize")) return if (k.key_type == .secret) Builtins.size(k.raw.len) else .undef;
             if (eq(u8, name, "export") or eq(u8, name, "equals")) fail("KeyObject methods require direct calls");
             return .undef;
@@ -554,6 +581,7 @@ const NodeCryptoAsym = struct {
             if (k.key_type == .secret)
                 return BufferBuiltin.makeFromRaw(allocator.dupe(u8, k.raw) catch @panic("out of memory"), true);
             const is_priv = k.key_type == .private;
+            if (comptime feat.mbedtls) if (k.algo == .rsa or k.algo == .rsa_pss) return NodeCryptoRsa.exportKeyObject(k, Builtins.arg(args, 0));
             const fmt = parseExportOpt(Builtins.arg(args, 0), is_priv) orelse return .undef;
             if (NodeCryptoEc.isEcOrX25519(k.algo)) return NodeCryptoEc.encodeKey(k.algo, k.raw, is_priv, fmt);
             return encodeEd25519Key(k.raw, is_priv, fmt);

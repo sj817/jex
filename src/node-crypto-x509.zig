@@ -2,12 +2,16 @@
 const X509CertObj = struct {
     const eq = std.mem.eql;
 
-    const SigOidKind = enum { unknown, ed25519, ecdsa_sha256, ecdsa_sha384 };
+    const SigOidKind = enum { unknown, ed25519, ecdsa_sha256, ecdsa_sha384, rsa_sha1, rsa_sha256, rsa_sha384, rsa_sha512 };
     const DerTlv = struct { tag: u8, full: []const u8, val: []const u8, rest: []const u8 };
 
     const oid_ed25519 = [_]u8{ 0x2b, 0x65, 0x70 };
     const oid_ecdsa_sha256 = [_]u8{ 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02 };
     const oid_ecdsa_sha384 = [_]u8{ 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03 };
+    const oid_rsa_sha1 = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x05 };
+    const oid_rsa_sha256 = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b };
+    const oid_rsa_sha384 = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c };
+    const oid_rsa_sha512 = [_]u8{ 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0d };
     const oid_basic_constraints = [_]u8{ 0x55, 0x1d, 0x13 };
     const months = [_][]const u8{
         "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -58,6 +62,10 @@ const X509CertObj = struct {
         if (eq(u8, oid.val, &oid_ed25519)) return .ed25519;
         if (eq(u8, oid.val, &oid_ecdsa_sha256)) return .ecdsa_sha256;
         if (eq(u8, oid.val, &oid_ecdsa_sha384)) return .ecdsa_sha384;
+        if (eq(u8, oid.val, &oid_rsa_sha1)) return .rsa_sha1;
+        if (eq(u8, oid.val, &oid_rsa_sha256)) return .rsa_sha256;
+        if (eq(u8, oid.val, &oid_rsa_sha384)) return .rsa_sha384;
+        if (eq(u8, oid.val, &oid_rsa_sha512)) return .rsa_sha512;
         return .unknown;
     }
 
@@ -334,6 +342,16 @@ const X509CertObj = struct {
         return NodeCryptoEc.decodeSpki(spki);
     }
 
+    fn rsaHashForSig(self: *const X509CertObj) ?CryptoHasher.Algo {
+        return switch (self.sig_oid_kind) {
+            .rsa_sha1 => .sha1,
+            .rsa_sha256 => .sha256,
+            .rsa_sha384 => .sha384,
+            .rsa_sha512 => .sha512,
+            else => null,
+        };
+    }
+
     fn verifyBytes(self: *const X509CertObj, algo: CryptoKeyObj.AlgoKind, pub_bytes: []const u8) bool {
         return switch (self.sig_oid_kind) {
             .ed25519 => algo == .ed25519 and pub_bytes.len == 32 and
@@ -342,6 +360,15 @@ const X509CertObj = struct {
                 NodeCryptoEc.verifyEc(algo, .sha256, pub_bytes, self.sig_bytes, self.tbs, false),
             .ecdsa_sha384 => (algo == .ecdsa_p256 or algo == .ecdsa_p384) and
                 NodeCryptoEc.verifyEc(algo, .sha384, pub_bytes, self.sig_bytes, self.tbs, false),
+            .rsa_sha1, .rsa_sha256, .rsa_sha384, .rsa_sha512 => blk: {
+                if (algo != .rsa and algo != .rsa_pss) break :blk false;
+                if (comptime feat.mbedtls) {
+                    const h = self.rsaHashForSig() orelse break :blk false;
+                    break :blk NodeCryptoRsa.verifyRaw(h, self.tbs, pub_bytes, false, false, -2, self.sig_bytes);
+                } else {
+                    break :blk false;
+                }
+            },
             .unknown => false,
         };
     }
@@ -358,9 +385,12 @@ const X509CertObj = struct {
         if (eq(u8, name, "fingerprint256")) return self.formatFingerprint(.sha256);
         if (eq(u8, name, "fingerprint512")) return self.formatFingerprint(.sha512);
         if (eq(u8, name, "publicKey")) {
-            const dec = decodeSpkiPublicKey(self.spki_der) orelse return .undef;
-            defer allocator.free(dec.raw);
-            return Collection.makeCryptoKey(CryptoKeyObj.create(false, .public, dec.algo, null, 0, true, 0, dec.raw));
+            if (decodeSpkiPublicKey(self.spki_der)) |dec| {
+                defer allocator.free(dec.raw);
+                return Collection.makeCryptoKey(CryptoKeyObj.create(false, .public, dec.algo, null, 0, true, 0, dec.raw));
+            }
+            if (comptime feat.mbedtls) if (NodeCryptoRsa.parsePublicDerToKeyObj(self.spki_der)) |k| return Collection.makeCryptoKey(k);
+            return .undef;
         }
         const methods = [_][]const u8{ "toString", "toJSON", "verify", "checkIssued" };
         for (methods) |m| if (eq(u8, name, m)) fail("X509Certificate methods require direct calls");
@@ -378,6 +408,10 @@ const X509CertObj = struct {
                 return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"publicKey\" argument must be an instance of KeyObject");
             }
             const k = pk_v.collection.crypto_key.?;
+            if (comptime feat.mbedtls) if (k.algo == .rsa or k.algo == .rsa_pss) {
+                const h = self.rsaHashForSig() orelse return boolean(false);
+                return boolean(NodeCryptoRsa.verifyRaw(h, self.tbs, k.raw, k.key_type == .private, false, -2, self.sig_bytes));
+            };
             const pub_bytes = if (k.key_type == .public) k.raw else NodeCryptoEc.pubFromPrivate(k.algo, k.raw);
             return boolean(self.verifyBytes(k.algo, pub_bytes));
         }
@@ -393,6 +427,7 @@ const X509CertObj = struct {
                     defer allocator.free(dec.raw);
                     return boolean(self.verifyBytes(dec.algo, dec.raw));
                 }
+                if (comptime feat.mbedtls) if (self.rsaHashForSig() != null) return boolean(self.verifyBytes(.rsa, other.spki_der));
             }
             return boolean(true);
         }

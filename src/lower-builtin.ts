@@ -111,6 +111,7 @@ export function lowerInstanceof(
     'HttpsAgent',
     'HttpServer',
     'HttpsServer',
+    'TlsServer',
     'HttpIncoming',
     'HttpServerRes',
     'HttpClientReq',

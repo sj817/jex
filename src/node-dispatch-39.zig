@@ -61,6 +61,9 @@ const NodeDispatch39 = struct {
 
     fn callNetHttpCrypto(comptime name: []const u8, args: []const V) ?V {
         if (comptime feat.http_node) {
+            if (comptime feat.tls and feat.mbedtls) {
+                if (comptime eq(u8, name, "https_createServer")) return NodeHttpsServer.createServer(args);
+            }
             if (comptime eq(u8, name, "http_agent_new")) return NodeHttpAgent.newAgent(false, args);
             if (comptime eq(u8, name, "https_agent_new")) return NodeHttpAgent.newAgent(true, args);
             if (comptime eq(u8, name, "http_globalAgent")) {
@@ -92,6 +95,22 @@ const NodeDispatch39 = struct {
             if (comptime eq(u8, name, "crypto_secureHeapUsed")) return NodeCryptoMlKem.secureHeapUsed(args);
             if (comptime eq(u8, name, "crypto_encapsulate")) return NodeCryptoMlKem.encapsulate(args);
             if (comptime eq(u8, name, "crypto_decapsulate")) return NodeCryptoMlKem.decapsulate(args);
+            if (comptime feat.mbedtls) {
+                if (comptime eq(u8, name, "crypto_publicEncrypt")) return NodeCryptoRsa.publicEncrypt(args);
+                if (comptime eq(u8, name, "crypto_privateDecrypt")) return NodeCryptoRsa.privateDecrypt(args);
+                if (comptime eq(u8, name, "crypto_privateEncrypt")) return NodeCryptoRsa.privateEncrypt(args);
+                if (comptime eq(u8, name, "crypto_publicDecrypt")) return NodeCryptoRsa.publicDecrypt(args);
+            }
+        }
+        if (comptime feat.tls and feat.mbedtls) {
+            if (comptime eq(u8, name, "tls_createServer")) return NodeTlsServer.createServer(args);
+        }
+        if (comptime feat.http2) {
+            if (comptime eq(u8, name, "http2_createServer")) return NodeHttp2.createServer(args);
+            if (comptime eq(u8, name, "http2_createSecureServer")) return NodeHttp2.createSecureServer(args);
+            if (comptime eq(u8, name, "http2_connect")) return NodeHttp2.connect(args);
+            if (comptime eq(u8, name, "http2_constants")) return NodeHttp2Constants.constants(args);
+            if (comptime eq(u8, name, "http2_getDefaultSettings")) return NodeHttp2Constants.getDefaultSettings(args);
         }
         return null;
     }

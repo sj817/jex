@@ -281,6 +281,9 @@ export const streamNetMethods = new Set([
   'recordDelta',
   'percentile',
   'enable',
+  'request',
+  'respond',
+  'goaway',
 ])
 export const throwingMethods = new Set([
   ...bufferReadMethods,

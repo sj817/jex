@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   copyFileSync,
@@ -11,10 +11,11 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { availableParallelism } from 'node:os'
+import { join, resolve } from 'node:path'
 import type { RuntimeFeatures } from './features.ts'
 
-export type NativeDepId = 'sqlite' | 'brotli'
+export type NativeDepId = 'sqlite' | 'brotli' | 'mbedtls' | 'nghttp2'
 
 type DepSpec = {
   id: NativeDepId
@@ -26,7 +27,11 @@ type DepSpec = {
   includeDirs: string[]
   sources?: string[]
   sourceDirs?: string[]
+  shim?: string
+  winLibs?: string[]
 }
+
+const repoRoot = resolve(import.meta.dirname, '..')
 
 const DEPS: Record<NativeDepId, DepSpec> = {
   sqlite: {
@@ -55,6 +60,29 @@ const DEPS: Record<NativeDepId, DepSpec> = {
     cflags: ['-O2'],
     includeDirs: ['c/include'],
     sourceDirs: ['c/common', 'c/dec', 'c/enc'],
+  },
+  mbedtls: {
+    id: 'mbedtls',
+    version: '3.6.3',
+    archive: 'mbedtls-3.6.3.tar.bz2',
+    url: 'https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.3/mbedtls-3.6.3.tar.bz2',
+    sha256: '64cd73842cdc05e101172f7b437c65e7312e476206e1dbfd644433d11bc56327',
+    cflags: ['-O2'],
+    includeDirs: ['include', 'library'],
+    sourceDirs: ['library'],
+    shim: 'src/c-shim-mbedtls.c',
+    winLibs: ['-lbcrypt', '-lws2_32'],
+  },
+  nghttp2: {
+    id: 'nghttp2',
+    version: '1.65.0',
+    archive: 'nghttp2-1.65.0.tar.gz',
+    url: 'https://github.com/nghttp2/nghttp2/releases/download/v1.65.0/nghttp2-1.65.0.tar.gz',
+    sha256: '8ca4f2a77ba7aac20aca3e3517a2c96cfcf7c6b064ab7d4a0809e7e4e9eb9914',
+    cflags: ['-O2', '-DBUILDING_NGHTTP2', '-DNGHTTP2_STATICLIB'],
+    includeDirs: ['lib/includes', 'lib'],
+    sourceDirs: ['lib'],
+    shim: 'src/c-shim-nghttp2.c',
   },
 }
 
@@ -135,9 +163,49 @@ function collectSources(rootDir: string, spec: DepSpec): string[] {
   return out.sort()
 }
 
+function runToolAsync(exe: string, args: string[]): Promise<void> {
+  return new Promise((res, rej) => {
+    const child = spawn(exe, args, { stdio: 'inherit', windowsHide: true })
+    child.on('error', rej)
+    child.on('close', (code, sig) => {
+      if (code === 0) res()
+      else rej(Error(`${exe} failed (${sig || code})`))
+    })
+  })
+}
+
+async function compileObjectsParallel(
+  sources: string[],
+  objDir: string,
+  cflags: string[],
+  includes: string[],
+): Promise<string[]> {
+  const objs = sources.map((_, idx) => join(objDir, `o${idx}.o`))
+  const workers = Math.max(2, Math.min(8, availableParallelism()))
+  let cursor = 0
+  async function worker() {
+    while (cursor < sources.length) {
+      const idx = cursor++
+      await runToolAsync('zig', ['cc', '-c', ...cflags, ...includes, sources[idx], '-o', objs[idx]])
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(workers, sources.length) }, worker))
+  return objs
+}
+
+function depTag(spec: DepSpec): string {
+  const shimHash = spec.shim
+    ? `-${createHash('sha256')
+        .update(readFileSync(join(repoRoot, spec.shim)))
+        .digest('hex')
+        .slice(0, 8)}`
+    : ''
+  return `${spec.id}-${spec.version}${shimHash}-${process.platform}-${process.arch}`
+}
+
 async function ensureSingleDep(cacheDir: string, tmpDir: string, spec: DepSpec): Promise<string> {
   const depsRoot = join(cacheDir, 'deps')
-  const tag = `${spec.id}-${spec.version}-${process.platform}-${process.arch}`
+  const tag = depTag(spec)
   const outDir = join(depsRoot, tag)
   const libPath = join(outDir, `lib${spec.id}.a`)
   if (existsSync(libPath)) return libPath
@@ -159,13 +227,9 @@ async function ensureSingleDep(cacheDir: string, tmpDir: string, spec: DepSpec):
       const srcRoot = findExtractedRoot(extractDir)
       const includes = spec.includeDirs.map((d) => `-I${join(srcRoot, d)}`)
       const sources = collectSources(srcRoot, spec)
+      if (spec.shim) sources.push(join(repoRoot, spec.shim))
       if (!sources.length) throw Error(`no C sources found for native dep ${spec.id}`)
-      const objs: string[] = []
-      for (const [idx, cFile] of sources.entries()) {
-        const objFile = join(objDir, `o${idx}.o`)
-        runTool('zig', ['cc', '-c', ...spec.cflags, ...includes, cFile, '-o', objFile])
-        objs.push(objFile)
-      }
+      const objs = await compileObjectsParallel(sources, objDir, spec.cflags, includes)
       mkdirSync(outDir, { recursive: true })
       const stagedLib = join(work, `lib${spec.id}.a`)
       runTool('zig', ['ar', 'rcs', stagedLib, ...objs])
@@ -183,10 +247,17 @@ async function ensureSingleDep(cacheDir: string, tmpDir: string, spec: DepSpec):
   }
 }
 
+export type NativeDepLink = {
+  libs: string[]
+  linkFlags: string[]
+}
+
 export function requiredNativeDeps(f: RuntimeFeatures): NativeDepId[] {
   const list: NativeDepId[] = []
   if (f.sqlite) list.push('sqlite')
   if (f.brotli) list.push('brotli')
+  if (f.mbedtls) list.push('mbedtls')
+  if (f.http2) list.push('nghttp2')
   return list
 }
 
@@ -194,10 +265,15 @@ export async function ensureNativeDeps(
   cacheDir: string,
   tmpDir: string,
   f: RuntimeFeatures,
-): Promise<string[]> {
+): Promise<NativeDepLink> {
   const libs: string[] = []
+  const flags = new Set<string>()
   for (const id of requiredNativeDeps(f)) {
-    libs.push(await ensureSingleDep(cacheDir, tmpDir, DEPS[id]))
+    const spec = DEPS[id]
+    libs.push(await ensureSingleDep(cacheDir, tmpDir, spec))
+    if (process.platform === 'win32') {
+      for (const fl of spec.winLibs ?? []) flags.add(fl)
+    }
   }
-  return libs
+  return { libs, linkFlags: [...flags] }
 }

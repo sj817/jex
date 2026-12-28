@@ -38,6 +38,8 @@ pub const Features = struct {
     intl: bool = false,
     sqlite: bool = false,
     brotli: bool = false,
+    mbedtls: bool = false,
+    http2: bool = false,
 
     pub fn fromJson(ir: Json) Features {
         var f = Features{};
@@ -113,7 +115,7 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool) WriteError
         try out.writeAll("const ProcessExtra = struct { var exit_code: ?u8 = null; };\nconst ProcessMore = struct {};\nconst ProcessExtra39 = struct { fn cleanup() void {} fn tryHandleUncaught(_: V) bool { return false; } };\n");
     }
     try emitOptionalModules(out, f);
-    if (hasNodeExtra(f) or f.proc_more or f.intl or f.sqlite or f.brotli or has_stack) {
+    if (hasNodeExtra(f) or f.proc_more or f.intl or f.sqlite or f.brotli or f.mbedtls or f.http2 or has_stack) {
         try out.writeAll(@embedFile("node-dispatch-39.zig"));
     } else {
         try out.writeAll("const NodeDispatch39 = struct { fn call(comptime _: []const u8, _: []const V) ?V { return null; } };\n");
@@ -236,6 +238,7 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
             "const NodeCryptoAsym = struct {};\nconst NodeCryptoEc = struct {};\nconst WebCryptoSubtle = struct {};\nconst NodeCryptoSign = struct {};\nconst CryptoPrime = struct {};\nconst WebCryptoExtra = struct {};\n",
     );
     if (f.crypto or f.crypto_asym) try out.writeAll(@embedFile("node-crypto-mlkem.zig")) else try out.writeAll("const NodeCryptoMlKem = struct {};\n");
+    if (f.mbedtls) try out.writeAll(@embedFile("node-crypto-rsa.zig")) else try out.writeAll("const NodeCryptoRsa = struct {};\n");
     try emitNetStreamModules(out, f);
 }
 
@@ -345,7 +348,14 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("message-channel.zig"));
         try out.writeAll(@embedFile("broadcast-channel.zig"));
     } else try out.writeAll("const MessageChannelObj = opaque {};\nconst MessagePortObj = opaque {};\nconst BroadcastChannelObj = opaque {};\nconst MessageChannelBuiltin = struct {};\nconst MessageChannelRuntime = struct {};\nconst BroadcastRuntime = struct {};\nconst BroadcastChannelBuiltin = struct {};\n");
-    if (f.tls) try out.writeAll(@embedFile("node-tls.zig")) else try out.writeAll("const TlsSocketObj = opaque {};\nconst NodeTls = struct {};\nconst TlsRuntime = struct {};\n");
+    if (f.tls) try out.writeAll(@embedFile("node-tls.zig")) else try out.writeAll("const TlsStream = opaque {};\nconst TlsSocketObj = opaque {};\nconst NodeTls = struct {};\nconst TlsRuntime = struct {};\n");
+    if (f.tls and f.mbedtls) try out.writeAll(@embedFile("node-tls-server.zig")) else try out.writeAll("const NodeTlsServer = struct { fn pump() bool { return false; } fn hasPending() bool { return false; } fn cleanup() void {} };\n");
+    if (f.http_node and f.tls and f.mbedtls) try out.writeAll(@embedFile("node-https-server.zig")) else try out.writeAll("const NodeHttpsServer = struct { fn pump() bool { return false; } fn hasPending() bool { return false; } fn cleanup() void {} };\n");
+    if (f.http2) {
+        try out.writeAll(@embedFile("node-http2-constants.zig"));
+        try out.writeAll(@embedFile("node-http2-io.zig"));
+        try out.writeAll(@embedFile("node-http2.zig"));
+    } else try out.writeAll("const NodeHttp2Constants = struct {};\nconst NodeHttp2 = struct { fn pump() bool { return false; } fn hasPending() bool { return false; } fn cleanup() void {} };\n");
     if (f.ws) try out.writeAll(@embedFile("web-socket.zig")) else try out.writeAll("const WebSocketObj = opaque {};\nconst WebSocketBuiltin = struct {};\nconst WebSocketRuntime = struct {};\n");
     if (f.test_rt) {
         try out.writeAll(@embedFile("node-test.zig"));

@@ -241,11 +241,25 @@ function makeReadlineModule(): Exports {
 function makeHttpsModule(): Exports {
   const arcMsg = 'node:https requires ARC'
   const root: Exports = new Map<string, Binding | null>([
+    ['createServer', fn('https_createServer', 2, true, true, arcMsg)],
     ['request', fn('https_request', 3, true, true, arcMsg)],
     ['get', fn('https_get', 3, true, true, arcMsg)],
     ['Agent', { kind: 'builtin_ctor', name: 'HttpsAgent' }],
     ['globalAgent', { kind: 'builtin_val', op: 'https_globalAgent' }],
     ['Server', { kind: 'builtin_ctor', name: 'HttpsServer' }],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeHttp2Module(): Exports {
+  const arcMsg = 'node:http2 requires ARC'
+  const root: Exports = new Map<string, Binding | null>([
+    ['createServer', fn('http2_createServer', 2, true, true, arcMsg)],
+    ['createSecureServer', fn('http2_createSecureServer', 2, true, true, arcMsg)],
+    ['connect', fn('http2_connect', 3, true, true, arcMsg)],
+    ['constants', { kind: 'builtin_val', op: 'http2_constants' }],
+    ['getDefaultSettings', fn('http2_getDefaultSettings', 0, false)],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -389,6 +403,8 @@ function makeWorkerThreadsModule(): Exports {
 function makeTlsModule(): Exports {
   const msg = 'node:tls requires ARC'
   const root: Exports = new Map<string, Binding | null>([
+    ['createServer', fn('tls_createServer', 2, true, true, msg)],
+    ['Server', { kind: 'builtin_ctor', name: 'TlsServer' }],
     ['connect', fn('tls_connect', 3, true, true, msg)],
     ['TLSSocket', { kind: 'builtin_ctor', name: 'TLSSocket' }],
     ['rootCertificates', { kind: 'builtin_val', op: 'tls_rootCertificates' }],
@@ -481,6 +497,7 @@ export function resolveNetBuiltinModule(name: string): Exports | null {
   if (name === 'readline') return makeReadlineModule()
   if (name === 'readline/promises') return makeReadlinePromisesModule()
   if (name === 'https') return makeHttpsModule()
+  if (name === 'http2') return makeHttp2Module()
   if (name === 'module') return makeModuleBuiltin()
   if (name === 'tty') return makeTtyModule()
   if (name === 'console') return makeConsoleModule()

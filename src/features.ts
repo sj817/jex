@@ -1,83 +1,15 @@
-import { baseObjectOps, cryptoAsymOps, procEventOps, procMoreOps } from './feature-tables.ts'
+import {
+  baseObjectOps,
+  closeFeatures,
+  cryptoAsymOps,
+  emptyFeatures,
+  procEventOps,
+  procMoreOps,
+  type RuntimeFeatures,
+} from './feature-tables.ts'
 import type { Compiled, IR } from './ir.ts'
 
-export type RuntimeFeatures = {
-  lang_ops: boolean
-  weak: boolean
-  obj_extra: boolean
-  bigint: boolean
-  symbol: boolean
-  v8: boolean
-  json: boolean
-  date: boolean
-  regex: boolean
-  async_rt: boolean
-  binary: boolean
-  fs_os: boolean
-  url: boolean
-  events: boolean
-  crypto: boolean
-  crypto_asym: boolean
-  zlib: boolean
-  child_proc: boolean
-  http_web: boolean
-  fetch: boolean
-  http_node: boolean
-  net: boolean
-  streams: boolean
-  tls: boolean
-  ws: boolean
-  mc: boolean
-  test_rt: boolean
-  als_diag: boolean
-  util_web: boolean
-  constants: boolean
-  mod_builtin: boolean
-  proc_more: boolean
-  intl: boolean
-  sqlite: boolean
-  brotli: boolean
-}
-
-function emptyFeatures(): RuntimeFeatures {
-  return {
-    lang_ops: false,
-    weak: false,
-    obj_extra: false,
-    bigint: false,
-    symbol: false,
-    v8: false,
-    json: false,
-    date: false,
-    regex: false,
-    async_rt: false,
-    binary: false,
-    fs_os: false,
-    url: false,
-    events: false,
-    crypto: false,
-    crypto_asym: false,
-    zlib: false,
-    child_proc: false,
-    http_web: false,
-    fetch: false,
-    http_node: false,
-    net: false,
-    streams: false,
-    tls: false,
-    ws: false,
-    mc: false,
-    test_rt: false,
-    als_diag: false,
-    util_web: false,
-    constants: false,
-    mod_builtin: false,
-    proc_more: false,
-    intl: false,
-    sqlite: false,
-    brotli: false,
-  }
-}
+export type { RuntimeFeatures }
 
 function markObjExtraOp(f: RuntimeFeatures, op: string): boolean {
   if (
@@ -283,8 +215,17 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
   ) {
     f.http_web = true
     if (op === 'global_fetch') f.fetch = true
+  } else if (op.startsWith('http2_')) {
+    f.http2 = true
   } else if (op.startsWith('http_') || op.startsWith('https_')) {
     f.http_node = true
+    if (op === 'https_createServer') {
+      f.tls = true
+      f.mbedtls = true
+      f.lang_ops = true
+    } else if (op === 'https_request' || op === 'https_get') {
+      f.tls = true
+    }
   } else if (op.startsWith('net_') || op.startsWith('dgram_') || op.startsWith('dns_')) {
     f.net = true
   } else if (
@@ -313,6 +254,10 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
     f.intl = true
   } else if (op.startsWith('tls_')) {
     f.tls = true
+    if (op === 'tls_createServer') {
+      f.mbedtls = true
+      f.lang_ops = true
+    }
   } else if (op === 'ws_new') {
     f.ws = true
   } else if (op === 'mc_new' || op === 'bc_new' || op.startsWith('wt_')) {
@@ -354,83 +299,6 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
 
 function markBuiltinOp(f: RuntimeFeatures, op: string): void {
   if (!markCoreBuiltinOp(f, op)) markNodeBuiltinOp(f, op)
-}
-
-function closeFeatures(f: RuntimeFeatures): RuntimeFeatures {
-  if (f.ws) {
-    f.tls = true
-    f.url = true
-    f.events = true
-  }
-  if (f.tls) {
-    f.net = true
-    f.crypto_asym = true
-  }
-  if (f.http_node) {
-    f.url = true
-    f.async_rt = true
-    f.binary = true
-  }
-  if (f.net) {
-    f.async_rt = true
-    f.binary = true
-  }
-  if (f.fetch) f.http_web = true
-  if (f.http_web) {
-    f.binary = true
-    f.url = true
-    f.json = true
-    f.date = true
-    f.async_rt = true
-    f.events = true
-  }
-  if (f.mc) {
-    f.async_rt = true
-    f.events = true
-    f.util_web = true
-  }
-  if (f.test_rt) {
-    f.async_rt = true
-    f.util_web = true
-  }
-  if (f.als_diag) {
-    f.async_rt = true
-    f.events = true
-    f.binary = true
-  }
-  if (f.streams) {
-    f.binary = true
-    f.async_rt = true
-    f.events = true
-  }
-  if (f.child_proc) {
-    f.binary = true
-    f.async_rt = true
-  }
-  if (f.brotli) f.zlib = true
-  if (f.zlib) f.binary = true
-  if (f.sqlite) {
-    f.binary = true
-    f.symbol = true
-    f.lang_ops = true
-    f.bigint = true
-  }
-  if (f.crypto_asym) {
-    f.crypto = true
-    f.async_rt = true
-  }
-  if (f.crypto) f.binary = true
-  if (f.events) f.async_rt = true
-  if (f.util_web) {
-    f.async_rt = true
-    f.binary = true
-    f.json = true
-  }
-  if (f.intl) f.symbol = true
-  if (f.v8) f.binary = true
-  if (f.url) f.binary = true
-  if (f.fs_os) f.binary = true
-  return f
 }
 
 function markMethodFeature(f: RuntimeFeatures, m: string): void {
@@ -497,6 +365,7 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
         (typeof tagName === 'string' && tagName.startsWith('Http'))
       )
         f.http_node = true
+      else if (tagName === 'TlsServer') f.tls = true
       else if (tagName === 'DatabaseSync' || tagName === 'StatementSync') f.sqlite = true
       else if (typeof tagName === 'string' && tagName.startsWith('Intl')) f.intl = true
       else f.streams = true

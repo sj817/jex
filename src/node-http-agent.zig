@@ -196,6 +196,11 @@ const NodeHttpAgent = struct {
             return t.* == .str and eq(u8, t.str.bytes, "HttpsAgent");
         }
         if (eq(u8, tag, "HttpServer")) return c.kind == .http_server;
+        if (eq(u8, tag, "HttpsServer")) {
+            if (c.kind != .object) return false;
+            const t = c.lookup("\x00tag") orelse return false;
+            return t.* == .str and eq(u8, t.str.bytes, "HttpsServer");
+        }
         if (eq(u8, tag, "HttpIncoming")) return c.kind == .http_incoming;
         if (eq(u8, tag, "HttpServerRes")) return c.kind == .http_server_res;
         if (eq(u8, tag, "HttpClientReq")) return c.kind == .http_client_req;

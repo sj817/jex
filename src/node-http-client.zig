@@ -4,6 +4,9 @@ const HttpClientReq = struct {
     url: []u8 = &.{},
     headers: std.ArrayList(HttpHeaderPair) = .empty,
     body: std.ArrayList(u8) = .empty,
+    reject_unauth: bool = true,
+    ca_pem: []u8 = &.{},
+    servername: []u8 = &.{},
     ended: bool = false,
     response_listeners: std.ArrayList(V) = .empty,
     error_listeners: std.ArrayList(V) = .empty,
@@ -16,6 +19,8 @@ const HttpClientReq = struct {
         self.clearListeners();
         RtHelpers.freeBytes(allocator, self.method);
         RtHelpers.freeBytes(allocator, self.url);
+        RtHelpers.freeBytes(allocator, self.ca_pem);
+        RtHelpers.freeBytes(allocator, self.servername);
         NodeHttpClient.freePairs(allocator, &self.headers);
         self.body.deinit(allocator);
         allocator.destroy(self);
@@ -36,6 +41,9 @@ const HttpClientRuntime = struct {
         url: []u8 = &.{},
         req_headers: std.ArrayList(HttpHeaderPair) = .empty,
         req_body: []u8 = &.{},
+        reject_unauth: bool = true,
+        ca_pem: []u8 = &.{},
+        servername: []u8 = &.{},
         ok: bool = false,
         status_code: u16 = 0,
         status_message: []u8 = &.{},
@@ -47,7 +55,7 @@ const HttpClientRuntime = struct {
 
         fn freeWorkMemory(self: *ClientJob) void {
             const U = NodeHttpClient;
-            inline for (.{ self.method, self.url, self.req_body, self.status_message, self.http_version, self.res_body, self.err_msg }) |s| U.freeBytes(work_alloc, s);
+            inline for (.{ self.method, self.url, self.req_body, self.ca_pem, self.servername, self.status_message, self.http_version, self.res_body, self.err_msg }) |s| U.freeBytes(work_alloc, s);
             U.freePairs(work_alloc, &self.req_headers);
             U.freePairs(work_alloc, &self.res_headers);
             work_alloc.destroy(self);
@@ -80,7 +88,7 @@ const HttpClientRuntime = struct {
         const req = req_col.http_client_req.?;
         const U = NodeHttpClient;
         const job = work_alloc.create(ClientJob) catch @panic("out of memory");
-        job.* = .{ .req_col = req_col.read().collection, .method = U.dupeBytes(work_alloc, req.method), .url = U.dupeBytes(work_alloc, req.url), .req_body = U.dupeBytes(work_alloc, req.body.items) };
+        job.* = .{ .req_col = req_col.read().collection, .method = U.dupeBytes(work_alloc, req.method), .url = U.dupeBytes(work_alloc, req.url), .req_body = U.dupeBytes(work_alloc, req.body.items), .reject_unauth = req.reject_unauth, .ca_pem = U.dupeBytes(work_alloc, req.ca_pem), .servername = U.dupeBytes(work_alloc, req.servername) };
         for (req.headers.items) |h| job.req_headers.append(work_alloc, .{ .name = U.dupeBytes(work_alloc, h.name), .value = U.dupeBytes(work_alloc, h.value) }) catch @panic("out of memory");
         job.thread = std.Thread.spawn(.{}, clientWorker, .{job}) catch @panic("thread spawn failed");
         jobs.append(allocator, job) catch @panic("out of memory");
@@ -115,10 +123,112 @@ const HttpClientRuntime = struct {
         const proto = std.http.Client.Protocol.fromUri(uri) orelse return error.UnsupportedUriScheme;
         return try client.connect(.{ .bytes = raw[1 .. raw.len - 1] }, uri.port orelse if (proto == .tls) @as(u16, 443) else 80, proto);
     }
+    fn decodeChunked(raw: []const u8) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(work_alloc);
+        var pos: usize = 0;
+        while (pos < raw.len) {
+            const crlf = std.mem.indexOfPos(u8, raw, pos, "\r\n") orelse break;
+            const sz_s = std.mem.trim(u8, std.mem.sliceTo(raw[pos..crlf], ';'), " \t");
+            const sz = std.fmt.parseInt(usize, sz_s, 16) catch break;
+            pos = crlf + 2;
+            if (sz == 0 or pos + sz > raw.len) break;
+            try out.appendSlice(work_alloc, raw[pos .. pos + sz]);
+            pos += sz;
+            if (pos + 2 <= raw.len and std.mem.eql(u8, raw[pos .. pos + 2], "\r\n")) pos += 2;
+        }
+        return try out.toOwnedSlice(work_alloc);
+    }
+    fn clientWorkerTls(job: *ClientJob, uri: std.Uri) void {
+        if (comptime !feat.tls) {
+            unreachable;
+        } else {
+            const U = NodeHttpClient;
+            var hbuf: [std.Io.net.HostName.max_len]u8 = undefined;
+            const raw_h = (uri.host orelse return setJobErr(job, error.UriMissingHost)).toRaw(&hbuf) catch |err| return setJobErr(job, err);
+            const host = if (raw_h.len >= 2 and raw_h[0] == '[' and raw_h[raw_h.len - 1] == ']') raw_h[1 .. raw_h.len - 1] else raw_h;
+            const port: u16 = uri.port orelse 443;
+            const ca_opt: ?[]const u8 = if (job.ca_pem.len > 0) job.ca_pem else null;
+            const is_ip = (std.Io.net.IpAddress.parse(host, 0) catch null) != null;
+            const sni: []const u8 = if (job.servername.len > 0) job.servername else if (is_ip) "" else host;
+            const tls = TlsStream.connect(host, port, sni, job.reject_unauth, ca_opt) catch |err| return setJobErr(job, err);
+            defer tls.closeAndDeinit();
+            var req_buf: std.ArrayList(u8) = .empty;
+            defer req_buf.deinit(work_alloc);
+            const path = if (uri.path.percent_encoded.len > 0) uri.path.percent_encoded else "/";
+            var num_buf: [32]u8 = undefined;
+            req_buf.appendSlice(work_alloc, job.method) catch @panic("out of memory");
+            req_buf.append(work_alloc, ' ') catch @panic("out of memory");
+            req_buf.appendSlice(work_alloc, path) catch @panic("out of memory");
+            if (uri.query) |q| {
+                req_buf.append(work_alloc, '?') catch @panic("out of memory");
+                req_buf.appendSlice(work_alloc, q.percent_encoded) catch @panic("out of memory");
+            }
+            req_buf.appendSlice(work_alloc, " HTTP/1.1\r\nHost: ") catch @panic("out of memory");
+            req_buf.appendSlice(work_alloc, raw_h) catch @panic("out of memory");
+            req_buf.append(work_alloc, ':') catch @panic("out of memory");
+            req_buf.appendSlice(work_alloc, std.fmt.bufPrint(&num_buf, "{d}", .{port}) catch unreachable) catch @panic("out of memory");
+            req_buf.appendSlice(work_alloc, "\r\nConnection: close\r\n") catch @panic("out of memory");
+            var has_cl = false;
+            for (job.req_headers.items) |h| {
+                if (std.ascii.eqlIgnoreCase(h.name, "host") or std.ascii.eqlIgnoreCase(h.name, "connection")) continue;
+                if (std.ascii.eqlIgnoreCase(h.name, "content-length")) has_cl = true;
+                req_buf.appendSlice(work_alloc, h.name) catch @panic("out of memory");
+                req_buf.appendSlice(work_alloc, ": ") catch @panic("out of memory");
+                req_buf.appendSlice(work_alloc, h.value) catch @panic("out of memory");
+                req_buf.appendSlice(work_alloc, "\r\n") catch @panic("out of memory");
+            }
+            if (job.req_body.len > 0 and !has_cl) {
+                req_buf.appendSlice(work_alloc, "Content-Length: ") catch @panic("out of memory");
+                req_buf.appendSlice(work_alloc, std.fmt.bufPrint(&num_buf, "{d}", .{job.req_body.len}) catch unreachable) catch @panic("out of memory");
+                req_buf.appendSlice(work_alloc, "\r\n") catch @panic("out of memory");
+            }
+            req_buf.appendSlice(work_alloc, "\r\n") catch @panic("out of memory");
+            req_buf.appendSlice(work_alloc, job.req_body) catch @panic("out of memory");
+            tls.writeAll(req_buf.items) catch |err| return setJobErr(job, err);
+            var raw_res: std.ArrayList(u8) = .empty;
+            defer raw_res.deinit(work_alloc);
+            var chunk: [4096]u8 = undefined;
+            while (raw_res.items.len < max_body_bytes) {
+                const n = tls.readSome(&chunk) catch |err| return setJobErr(job, err);
+                if (n == 0) break;
+                raw_res.appendSlice(work_alloc, chunk[0..n]) catch @panic("out of memory");
+            }
+            const sep = std.mem.indexOf(u8, raw_res.items, "\r\n\r\n") orelse return setJobErr(job, error.InvalidFormat);
+            const head = raw_res.items[0..sep];
+            const fl_end = std.mem.indexOf(u8, head, "\r\n") orelse head.len;
+            const fl = head[0..fl_end];
+            const sp1 = std.mem.indexOfScalar(u8, fl, ' ') orelse return setJobErr(job, error.InvalidFormat);
+            const rest = fl[sp1 + 1 ..];
+            const sp2 = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
+            job.http_version = U.dupeBytes(work_alloc, if (std.mem.endsWith(u8, fl[0..sp1], "1.0")) "1.0" else "1.1");
+            job.status_code = std.fmt.parseInt(u16, rest[0..sp2], 10) catch return setJobErr(job, error.InvalidFormat);
+            job.status_message = U.dupeBytes(work_alloc, if (sp2 < rest.len) rest[sp2 + 1 ..] else "");
+            var is_chunked = false;
+            var lines = std.mem.splitSequence(u8, if (fl_end + 2 <= head.len) head[fl_end + 2 ..] else "", "\r\n");
+            while (lines.next()) |ln| {
+                const col = std.mem.indexOfScalar(u8, ln, ':') orelse continue;
+                const k = std.mem.trim(u8, ln[0..col], " \t");
+                const v = std.mem.trim(u8, ln[col + 1 ..], " \t");
+                if (std.ascii.eqlIgnoreCase(k, "transfer-encoding") and std.mem.indexOf(u8, v, "chunked") != null) is_chunked = true;
+                job.res_headers.append(work_alloc, .{ .name = U.dupeBytes(work_alloc, k), .value = U.dupeBytes(work_alloc, v) }) catch @panic("out of memory");
+            }
+            const body_raw = raw_res.items[sep + 4 ..];
+            if (!std.ascii.eqlIgnoreCase(job.method, "HEAD") and body_raw.len > 0) {
+                job.res_body = if (is_chunked) (decodeChunked(body_raw) catch U.dupeBytes(work_alloc, body_raw)) else U.dupeBytes(work_alloc, body_raw);
+            }
+            job.ok = true;
+        }
+    }
     fn clientWorker(job: *ClientJob) void {
         defer job.done.store(true, .release);
         const U = NodeHttpClient;
         const uri = std.Uri.parse(job.url) catch |err| return setJobErr(job, err);
+        if (comptime feat.tls) {
+            if (std.ascii.eqlIgnoreCase(uri.scheme, "https") and (!job.reject_unauth or job.ca_pem.len > 0)) {
+                return clientWorkerTls(job, uri);
+            }
+        }
         const method = std.meta.stringToEnum(std.http.Method, job.method) orelse {
             job.err_code = "ERR_INVALID_ARG_VALUE";
             job.err_msg = U.dupeBytes(work_alloc, "Unsupported HTTP method");
@@ -230,8 +340,11 @@ const NodeHttpClient = struct {
         port: []u8,
         path: []u8,
         method: []u8,
+        reject_unauth: bool = true,
+        ca_pem: []u8 = &.{},
+        servername: []u8 = &.{},
         fn deinit(self: *TargetSpec) void {
-            inline for (.{ self.protocol, self.hostname, self.port, self.path, self.method }) |s| freeBytes(allocator, s);
+            inline for (.{ self.protocol, self.hostname, self.port, self.path, self.method, self.ca_pem, self.servername }) |s| freeBytes(allocator, s);
         }
     };
 
@@ -386,6 +499,15 @@ const NodeHttpClient = struct {
             adoptStr(&spec.method, up);
         };
         if (opts.lookup("headers")) |s| if (s.* == .collection and s.collection.kind == .object and !applyHeaderObject(headers, s.collection)) return false;
+        if (opts.lookup("rejectUnauthorized")) |s| if (s.* == .boolean) {
+            spec.reject_unauth = s.boolean;
+        };
+        if (opts.lookup("servername")) |s| if (s.* == .str and s.str.bytes.len > 0) replaceStr(&spec.servername, s.str.bytes);
+        if (opts.lookup("ca")) |s| {
+            if (s.* == .str and s.str.bytes.len > 0) replaceStr(&spec.ca_pem, s.str.bytes) else if (BinaryViews.extractBytes(s.*)) |b| {
+                if (b.len > 0) replaceStr(&spec.ca_pem, b);
+            }
+        }
         return true;
     }
     fn request(args: []const V, auto_end: bool) V {
@@ -421,7 +543,7 @@ const NodeHttpClient = struct {
         defer freeBytes(allocator, hp);
         const full_url = std.mem.concat(allocator, u8, &.{ spec.protocol, "//", hp, if (spec.port.len > 0) ":" else "", spec.port, spec.path }) catch @panic("out of memory");
         const req = allocator.create(HttpClientReq) catch @panic("out of memory");
-        req.* = .{ .method = dupeBytes(allocator, spec.method), .url = full_url, .headers = req_headers };
+        req.* = .{ .method = dupeBytes(allocator, spec.method), .url = full_url, .headers = req_headers, .reject_unauth = spec.reject_unauth, .ca_pem = dupeBytes(allocator, spec.ca_pem), .servername = dupeBytes(allocator, spec.servername) };
         adopted = true;
         HttpClientRuntime.all_reqs.append(allocator, req) catch @panic("out of memory");
         if (cb) |f| req.response_listeners.append(allocator, f.read()) catch @panic("out of memory");

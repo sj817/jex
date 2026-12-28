@@ -103,8 +103,21 @@ async function main([cmd, file, ...options]: string[]) {
     }
     const hash = hasher.digest('hex')
     const compiler = join(cache, `gen-${hash.slice(0, 16)}${suffix}`)
-    const build = (input: string, output: string, extraLibs: string[] = []) => {
-      const args = ['build-exe', input, '-O', 'ReleaseSmall', `-femit-bin=${output}`, ...extraLibs]
+    const build = (
+      input: string,
+      output: string,
+      extraLibs: string[] = [],
+      linkFlags: string[] = [],
+    ) => {
+      const args = [
+        'build-exe',
+        input,
+        '-O',
+        'ReleaseSmall',
+        `-femit-bin=${output}`,
+        ...extraLibs,
+        ...linkFlags,
+      ]
       if (extraLibs.length) args.push('-lc')
       run('zig', args)
     }
@@ -125,9 +138,9 @@ async function main([cmd, file, ...options]: string[]) {
     mkdirSync(dirname(dst), { recursive: true })
     if (emit) copyFileSync(zig, dst)
     else {
-      const extraLibs = await ensureNativeDeps(cache, tmp, ir.features)
+      const depLink = await ensureNativeDeps(cache, tmp, ir.features)
       const native = join(work, `app${suffix}`)
-      build(zig, native, extraLibs)
+      build(zig, native, depLink.libs, depLink.linkFlags)
       copyFileSync(native, dst)
     }
     console.log(`Jex ${version} → ${dst}`)

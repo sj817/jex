@@ -181,3 +181,37 @@ export function stage13SqliteBrotliTests({ compare, checkCollections }: RunnerHo
     checkCollections('tests/fixtures/sqlite-brotli-noarc-41.ts', flags, [[], ['long']])
   }
 }
+
+function stage14RejectTests() {
+  const noArcRejects: [string, RegExp][] = [
+    ['import tls from "node:tls"; tls.createServer({})', /node:tls requires ARC/],
+    ['import https from "node:https"; https.createServer({})', /node:https requires ARC/],
+    ['import http2 from "node:http2"; http2.createServer()', /node:http2 requires ARC/],
+    ['import http2 from "node:http2"; http2.createSecureServer({})', /node:http2 requires ARC/],
+    [
+      'import http2 from "node:http2"; http2.connect("http://127.0.0.1")',
+      /node:http2 requires ARC/,
+    ],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-42.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    'import tls from "node:tls"; tls.Server({})',
+    'import https from "node:https"; https.Server({})',
+    'import { missing } from "node:http2"',
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-42.ts', code), /invalid-42\.ts:\d+:\d+/)
+  }
+}
+
+export function stage14RsaTlsHttp2Tests({ compare, checkCollections }: RunnerHooks) {
+  stage14RejectTests()
+  compare('examples/rsa-tls-http2-42.ts')
+  checkCollections('tests/fixtures/rsa-tls-http2-42.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/rsa-noarc-42.ts', flags, [[], ['long']])
+  }
+}

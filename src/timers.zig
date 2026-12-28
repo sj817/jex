@@ -227,13 +227,20 @@ const EventLoop = struct {
     fn hasNetworkWork() bool {
         if (RtHelpers.hasPendingCalls()) return true;
         if (comptime feat.fetch) if (FetchRuntime.hasActive()) return true;
-        if (comptime feat.http_node) if (HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive()) return true;
+        if (comptime feat.http_node) {
+            if (HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive()) return true;
+            if (comptime feat.tls and feat.mbedtls) if (NodeHttpsServer.hasPending()) return true;
+        }
         if (comptime feat.child_proc) if (ChildProcessRuntime.hasActive()) return true;
         if (comptime feat.streams) if (StreamRuntime.hasActive() or WebStreamRuntime.hasActive()) return true;
         if (comptime feat.net) if (NetRuntime.hasActive() or DgramRuntime.hasActive() or DnsRuntime.hasActive() or DnsRecordRuntime.hasActive()) return true;
         if (comptime feat.ws) if (WebSocketRuntime.hasActive()) return true;
         if (comptime feat.mc) if (MessageChannelRuntime.hasActive() or BroadcastRuntime.hasActive()) return true;
-        if (comptime feat.tls) if (TlsRuntime.hasActive()) return true;
+        if (comptime feat.tls) {
+            if (TlsRuntime.hasActive()) return true;
+            if (comptime feat.mbedtls) if (NodeTlsServer.hasPending()) return true;
+        }
+        if (comptime feat.http2) if (NodeHttp2.hasPending()) return true;
         if (comptime feat.test_rt) if (TestRuntime.hasActive()) return true;
         return false;
     }
@@ -246,6 +253,9 @@ const EventLoop = struct {
         if (comptime feat.http_node) {
             if (pending == null and HttpServerRuntime.poll()) did = true;
             if (pending == null and HttpClientRuntime.poll()) did = true;
+            if (comptime feat.tls and feat.mbedtls) if (pending == null and NodeHttpsServer.pump()) {
+                did = true;
+            };
         }
         if (comptime feat.child_proc) if (pending == null and ChildProcessRuntime.poll()) {
             did = true;
@@ -266,7 +276,13 @@ const EventLoop = struct {
         if (comptime feat.mc) if (pending == null and MessageChannelRuntime.poll()) {
             did = true;
         };
-        if (comptime feat.tls) if (pending == null and TlsRuntime.poll()) {
+        if (comptime feat.tls) {
+            if (pending == null and TlsRuntime.poll()) did = true;
+            if (comptime feat.mbedtls) if (pending == null and NodeTlsServer.pump()) {
+                did = true;
+            };
+        }
+        if (comptime feat.http2) if (pending == null and NodeHttp2.pump()) {
             did = true;
         };
         if (comptime feat.test_rt) if (pending == null and TestRuntime.poll()) {
@@ -327,6 +343,7 @@ const EventLoop = struct {
         if (comptime feat.http_node) {
             HttpServerRuntime.cleanup();
             HttpClientRuntime.cleanup();
+            if (comptime feat.tls and feat.mbedtls) NodeHttpsServer.cleanup();
         }
         if (comptime feat.child_proc) ChildProcessRuntime.cleanup();
         if (comptime feat.streams) {
@@ -346,7 +363,11 @@ const EventLoop = struct {
             MessageChannelRuntime.cleanup();
             BroadcastRuntime.cleanup();
         }
-        if (comptime feat.tls) TlsRuntime.cleanup();
+        if (comptime feat.tls) {
+            TlsRuntime.cleanup();
+            if (comptime feat.mbedtls) NodeTlsServer.cleanup();
+        }
+        if (comptime feat.http2) NodeHttp2.cleanup();
         if (comptime feat.test_rt) {
             TestRuntime.cleanup();
             NodeTestMock.cleanup();

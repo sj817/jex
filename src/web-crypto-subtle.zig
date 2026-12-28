@@ -100,7 +100,7 @@ const WebCryptoSubtle = struct {
                 return WebCryptoExtra.ecdhGenerateKey(nc_v.str.bytes, ext, usages);
             },
             .x25519 => return NodeCryptoEc.subtleGenerateKey(alg_v, false, ext, usages),
-            .hkdf, .pbkdf2, .ml_kem_512, .ml_kem_768, .ml_kem_1024 => return rejectDom("NotSupportedError", "generateKey is not supported for this algorithm"),
+            .hkdf, .pbkdf2, .ml_kem_512, .ml_kem_768, .ml_kem_1024, .rsa, .rsa_pss => return rejectDom("NotSupportedError", "generateKey is not supported for this algorithm"),
         }
     }
 
@@ -135,7 +135,7 @@ const WebCryptoSubtle = struct {
                 if (bytes.len != 32) return rejectDom("DataError", "Ed25519 raw public key must be 32 bytes");
                 return makeKeyProm(.public, .ed25519, null, 0, ext, usages, bytes);
             },
-            .ecdsa_p256, .ecdsa_p384, .ecdh_p256, .ecdh_p384, .x25519, .ml_kem_512, .ml_kem_768, .ml_kem_1024 => unreachable,
+            .ecdsa_p256, .ecdsa_p384, .ecdh_p256, .ecdh_p384, .x25519, .ml_kem_512, .ml_kem_768, .ml_kem_1024, .rsa, .rsa_pss => unreachable,
         }
     }
 

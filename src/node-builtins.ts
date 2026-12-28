@@ -426,6 +426,10 @@ function makeCryptoModule(): Exports {
     ],
     ['sign', fnBinding('crypto_sign', 3)],
     ['verify', fnBinding('crypto_verify', 4)],
+    ['publicEncrypt', fnBinding('crypto_publicEncrypt', 2)],
+    ['privateDecrypt', fnBinding('crypto_privateDecrypt', 2)],
+    ['privateEncrypt', fnBinding('crypto_privateEncrypt', 2)],
+    ['publicDecrypt', fnBinding('crypto_publicDecrypt', 2)],
     ['diffieHellman', fnBinding('crypto_diffieHellman', 1)],
     ['createECDH', fnBinding('crypto_createECDH', 1, true, true, 'crypto ECDH requires ARC')],
     [

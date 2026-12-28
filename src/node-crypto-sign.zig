@@ -27,9 +27,12 @@ const NodeCryptoSign = struct {
         } else if (raw.len >= 6 and std.ascii.eqlIgnoreCase(raw[0..6], "ecdsa-")) {
             trimmed = raw[6..];
         }
+        if (trimmed.len > 17 and std.ascii.eqlIgnoreCase(trimmed[trimmed.len - 17 ..], "withrsaencryption")) {
+            trimmed = trimmed[0 .. trimmed.len - 17];
+        }
         const algo = CryptoHasher.parseAlgo(trimmed) orelse return null;
         return switch (algo) {
-            .sha1, .sha256, .sha384, .sha512 => algo,
+            .sha1, .sha224, .sha256, .sha384, .sha512 => algo,
             else => null,
         };
     }
@@ -234,8 +237,21 @@ const NodeCryptoSign = struct {
         const ieee = NodeCryptoAsym.parseDsaEncoding(key_v) orelse return .undef;
         const dec = NodeCryptoAsym.resolvePrivateKey(key_v) orelse return .undef;
         defer allocator.free(dec.raw);
+        if (comptime feat.mbedtls) {
+            if (dec.algo == .rsa or dec.algo == .rsa_pss) {
+                const rsa_sig = NodeCryptoRsa.signBytes(s.hash_algo, s.data.items, key_v, dec.algo, dec.raw) orelse return .undef;
+                s.finalized = true;
+                return switch (out_enc) {
+                    .buffer => BufferBuiltin.makeFromRaw(rsa_sig, true),
+                    .text => |enc| blk: {
+                        defer allocator.free(rsa_sig);
+                        break :blk BufferBuiltin.decodeBytes(rsa_sig, enc);
+                    },
+                };
+            }
+        }
         if (dec.algo != .ecdsa_p256 and dec.algo != .ecdsa_p384) {
-            return NodeCrypto.throwCodeError("TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Sign requires an ECDSA private key");
+            return NodeCrypto.throwCodeError("TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Sign requires an ECDSA or RSA private key");
         }
         s.finalized = true;
         const sig = NodeCryptoEc.signEc(dec.algo, s.hash_algo, dec.raw, s.data.items, ieee) orelse
@@ -256,8 +272,9 @@ const NodeCryptoSign = struct {
         const ieee = NodeCryptoAsym.parseDsaEncoding(key_v) orelse return .undef;
         const dec = NodeCryptoAsym.resolvePublicKey(key_v) orelse return .undef;
         defer allocator.free(dec.raw);
-        if (dec.algo != .ecdsa_p256 and dec.algo != .ecdsa_p384) {
-            return NodeCrypto.throwCodeError("TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Verify requires an ECDSA public key");
+        const is_rsa = (comptime feat.mbedtls) and (dec.algo == .rsa or dec.algo == .rsa_pss);
+        if (!is_rsa and dec.algo != .ecdsa_p256 and dec.algo != .ecdsa_p384) {
+            return NodeCrypto.throwCodeError("TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Verify requires an ECDSA or RSA public key");
         }
         const sig_v = Builtins.arg(args, 1);
         var owned_sig: ?[]u8 = null;
@@ -278,6 +295,13 @@ const NodeCryptoSign = struct {
                 "The \"signature\" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer",
             );
         };
+        if (comptime feat.mbedtls) {
+            if (dec.algo == .rsa or dec.algo == .rsa_pss) {
+                const ok = NodeCryptoRsa.verifyBytes(s.hash_algo, s.data.items, key_v, dec.algo, dec.raw, sig_bytes) orelse return .undef;
+                s.finalized = true;
+                return boolean(ok);
+            }
+        }
         s.finalized = true;
         return boolean(NodeCryptoEc.verifyEc(dec.algo, s.hash_algo, dec.raw, sig_bytes, s.data.items, ieee));
     }

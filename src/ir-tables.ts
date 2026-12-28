@@ -558,6 +558,8 @@ export const importedCtorNewOps: readonly (readonly [string, string, string | nu
   ['DnsPromisesResolver', 'dns_promises_resolver_new', 'node:dns requires ARC'],
   ['HttpAgent', 'http_agent_new', null],
   ['HttpsAgent', 'https_agent_new', null],
+  ['TlsServer', 'tls_createServer', 'node:tls requires ARC'],
+  ['HttpsServer', 'https_createServer', 'node:https requires ARC'],
   ['DatabaseSync', 'sqlite_database_new', null],
 ]
 
