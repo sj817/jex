@@ -389,6 +389,16 @@ export const throwingMethods = new Set([
   'select',
   'segment',
   'containing',
+  'prepare',
+  'iterate',
+  'columns',
+  'open',
+  'location',
+  'setReadOnly',
+  'setReadBigInts',
+  'setAllowBareNamedParameters',
+  'setAllowUnknownNamedParameters',
+  'setReturnArrays',
 ])
 
 const nonThrowingMethods = [

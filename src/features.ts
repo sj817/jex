@@ -35,6 +35,8 @@ export type RuntimeFeatures = {
   mod_builtin: boolean
   proc_more: boolean
   intl: boolean
+  sqlite: boolean
+  brotli: boolean
 }
 
 function emptyFeatures(): RuntimeFeatures {
@@ -72,6 +74,8 @@ function emptyFeatures(): RuntimeFeatures {
     mod_builtin: false,
     proc_more: false,
     intl: false,
+    sqlite: false,
+    brotli: false,
   }
 }
 
@@ -258,9 +262,16 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
     if (op === 'zlib_constants') f.constants = true
     else {
       f.zlib = true
+      if (op.includes('brotli') || op.includes('Brotli')) f.brotli = true
       if (op.startsWith('zlib_create') || op.startsWith('web_')) f.streams = true
       else if (!op.endsWith('Sync') && op !== 'zlib_crc32') f.async_rt = true
     }
+  } else if (op.startsWith('sqlite_')) {
+    f.sqlite = true
+    f.binary = true
+    f.symbol = true
+    f.lang_ops = true
+    f.bigint = true
   } else if (op.startsWith('cp_')) {
     f.child_proc = true
   } else if (
@@ -396,7 +407,14 @@ function closeFeatures(f: RuntimeFeatures): RuntimeFeatures {
     f.binary = true
     f.async_rt = true
   }
+  if (f.brotli) f.zlib = true
   if (f.zlib) f.binary = true
+  if (f.sqlite) {
+    f.binary = true
+    f.symbol = true
+    f.lang_ops = true
+    f.bigint = true
+  }
   if (f.crypto_asym) {
     f.crypto = true
     f.async_rt = true
@@ -479,6 +497,7 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
         (typeof tagName === 'string' && tagName.startsWith('Http'))
       )
         f.http_node = true
+      else if (tagName === 'DatabaseSync' || tagName === 'StatementSync') f.sqlite = true
       else if (typeof tagName === 'string' && tagName.startsWith('Intl')) f.intl = true
       else f.streams = true
     } else if (op === 'tryDispose') {

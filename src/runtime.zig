@@ -574,6 +574,8 @@ pub fn main(init: std.process.Init) !void {
     if (comptime feat.async_rt) PerfHist.cleanup();
     if (comptime feat.http_node) NodeHttpAgent.cleanup();
     if (comptime feat.net or feat.mc) NodeNetWt39.cleanup();
+    if (comptime feat.sqlite) NodeSqlite.cleanup();
+    if (comptime feat.brotli) NodeZlibBrotli.cleanup();
     if (comptime feat.events) ProcessEvents.cleanup();
     if (comptime feat.binary) ObjectUrlRegistry.cleanup();
     if (comptime feat.fs_os) {

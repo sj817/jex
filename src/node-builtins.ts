@@ -513,7 +513,7 @@ function makeHttpModule(): Exports {
 }
 
 export function resolveBuiltinModule(spec: string): Exports | null {
-  if (spec === 'node:test') return resolveExtraBuiltinModule('node:test')
+  if (spec === 'node:test' || spec === 'node:sqlite') return resolveExtraBuiltinModule(spec)
   const name = spec.startsWith('node:') ? spec.slice(5) : spec
   if (name === 'path') return makePathModule()
   if (name === 'path/posix') return makePathSubModule('posix_')

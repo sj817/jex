@@ -36,6 +36,8 @@ pub const Features = struct {
     mod_builtin: bool = false,
     proc_more: bool = false,
     intl: bool = false,
+    sqlite: bool = false,
+    brotli: bool = false,
 
     pub fn fromJson(ir: Json) Features {
         var f = Features{};
@@ -111,7 +113,7 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool) WriteError
         try out.writeAll("const ProcessExtra = struct { var exit_code: ?u8 = null; };\nconst ProcessMore = struct {};\nconst ProcessExtra39 = struct { fn cleanup() void {} fn tryHandleUncaught(_: V) bool { return false; } };\n");
     }
     try emitOptionalModules(out, f);
-    if (hasNodeExtra(f) or f.proc_more or f.intl or has_stack) {
+    if (hasNodeExtra(f) or f.proc_more or f.intl or f.sqlite or f.brotli or has_stack) {
         try out.writeAll(@embedFile("node-dispatch-39.zig"));
     } else {
         try out.writeAll("const NodeDispatch39 = struct { fn call(comptime _: []const u8, _: []const V) ?V { return null; } };\n");
@@ -270,6 +272,12 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("node-zlib.zig"));
         try out.writeAll(@embedFile("node-zlib-extra.zig"));
     } else try out.writeAll("const NodeZlib = struct {};\nconst NodeZlibExtra = struct {};\n");
+    if (f.brotli) {
+        try out.writeAll(@embedFile("node-zlib-brotli.zig"));
+    } else try out.writeAll("const NodeZlibBrotli = struct { fn cleanup() void {} };\n");
+    if (f.sqlite) {
+        try out.writeAll(@embedFile("node-sqlite.zig"));
+    } else try out.writeAll("const NodeSqlite = struct { fn cleanup() void {} };\n");
     if (f.zlib and f.streams) try out.writeAll(@embedFile("web-compression.zig")) else try out.writeAll("const WebCompression = struct {};\n");
     if (f.child_proc) {
         try out.writeAll(@embedFile("node-child-process.zig"));

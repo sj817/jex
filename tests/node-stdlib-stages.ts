@@ -144,3 +144,40 @@ export function stage12SysIntlDnsTests({ compare, checkCollections }: RunnerHook
     checkCollections('tests/fixtures/sys-intl-noarc-40.ts', flags, [[], ['long']])
   }
 }
+
+function stage13RejectTests() {
+  const noArcRejects: [string, RegExp][] = [
+    [
+      'import zlib from "node:zlib"; zlib.brotliCompress("a", () => {})',
+      /callback zlib APIs require ARC/,
+    ],
+    [
+      'import zlib from "node:zlib"; zlib.brotliDecompress(Buffer.alloc(0), () => {})',
+      /callback zlib APIs require ARC/,
+    ],
+    ['import zlib from "node:zlib"; zlib.createBrotliCompress()', /node:stream requires ARC/],
+    ['import zlib from "node:zlib"; zlib.createBrotliDecompress()', /node:stream requires ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-41.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    'import "sqlite"',
+    'import { DatabaseSync } from "node:sqlite"; DatabaseSync(":memory:")',
+    'import { StatementSync } from "node:sqlite"; new StatementSync()',
+    'import { missing } from "node:sqlite"',
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-41.ts', code), /invalid-41\.ts:\d+:\d+/)
+  }
+}
+
+export function stage13SqliteBrotliTests({ compare, checkCollections }: RunnerHooks) {
+  stage13RejectTests()
+  compare('examples/sqlite-brotli-41.ts')
+  checkCollections('tests/fixtures/sqlite-brotli-41.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/sqlite-brotli-noarc-41.ts', flags, [[], ['long']])
+  }
+}

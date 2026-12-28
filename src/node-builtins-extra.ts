@@ -193,6 +193,8 @@ function makeZlibModule(): Exports {
     ['unzipSync', fn('zlib_unzipSync', 2)],
     ['zstdCompressSync', fn('zlib_zstdCompressSync', 2)],
     ['zstdDecompressSync', fn('zlib_zstdDecompressSync', 2)],
+    ['brotliCompressSync', fn('zlib_brotliCompressSync', 2)],
+    ['brotliDecompressSync', fn('zlib_brotliDecompressSync', 2)],
     ['gzip', fn('zlib_gzip', 3, true, true, cbMsg)],
     ['gunzip', fn('zlib_gunzip', 3, true, true, cbMsg)],
     ['deflate', fn('zlib_deflate', 3, true, true, cbMsg)],
@@ -202,6 +204,8 @@ function makeZlibModule(): Exports {
     ['unzip', fn('zlib_unzip', 3, true, true, cbMsg)],
     ['zstdCompress', fn('zlib_zstdCompress', 3, true, true, cbMsg)],
     ['zstdDecompress', fn('zlib_zstdDecompress', 3, true, true, cbMsg)],
+    ['brotliCompress', fn('zlib_brotliCompress', 3, true, true, cbMsg)],
+    ['brotliDecompress', fn('zlib_brotliDecompress', 3, true, true, cbMsg)],
     ['crc32', fn('zlib_crc32', 2)],
     ['createGzip', fn('zlib_createGzip', 1, true, true, 'node:stream requires ARC')],
     ['createGunzip', fn('zlib_createGunzip', 1, true, true, 'node:stream requires ARC')],
@@ -217,6 +221,14 @@ function makeZlibModule(): Exports {
     [
       'createZstdDecompress',
       fn('zlib_createZstdDecompress', 1, true, true, 'node:stream requires ARC'),
+    ],
+    [
+      'createBrotliCompress',
+      fn('zlib_createBrotliCompress', 1, true, true, 'node:stream requires ARC'),
+    ],
+    [
+      'createBrotliDecompress',
+      fn('zlib_createBrotliDecompress', 1, true, true, 'node:stream requires ARC'),
     ],
     ['constants', { kind: 'builtin_val', op: 'zlib_constants' }],
   ])

@@ -459,6 +459,16 @@ function makeV8Module(): Exports {
   return root
 }
 
+function makeSqliteModule(): Exports {
+  const root: Exports = new Map<string, Binding | null>([
+    ['DatabaseSync', { kind: 'builtin_ctor', name: 'DatabaseSync' }],
+    ['StatementSync', { kind: 'builtin_ctor', name: 'StatementSync' }],
+    ['constants', { kind: 'builtin_val', op: 'sqlite_constants' }],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
 export function resolveNetBuiltinModule(name: string): Exports | null {
   if (name === 'stream') return makeStreamModule()
   if (name === 'stream/promises') return makeStreamPromisesModule()
@@ -482,5 +492,6 @@ export function resolveNetBuiltinModule(name: string): Exports | null {
   if (name === 'tls') return makeTlsModule()
   if (name === 'v8') return makeV8Module()
   if (name === 'node:test') return makeTestModule()
+  if (name === 'node:sqlite') return makeSqliteModule()
   return null
 }

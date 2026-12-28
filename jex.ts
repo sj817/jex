@@ -17,6 +17,7 @@ import {
 } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { lower } from './src/frontend.ts'
+import { ensureNativeDeps } from './src/native-deps.ts'
 
 const root = import.meta.dirname
 const suffix = process.platform === 'win32' ? '.exe' : ''
@@ -59,7 +60,7 @@ function run(exe: string, args: string[]) {
   if (p.error) throw p.error
   if (p.status !== 0) throw Error(`${basename(exe)} failed (${p.signal || p.status})`)
 }
-function main([cmd, file, ...options]: string[]) {
+async function main([cmd, file, ...options]: string[]) {
   const start = performance.now()
   if (cmd === 'clean' && file === undefined) return clean()
   const noArc = options.includes('--no-arc')
@@ -102,8 +103,11 @@ function main([cmd, file, ...options]: string[]) {
     }
     const hash = hasher.digest('hex')
     const compiler = join(cache, `gen-${hash.slice(0, 16)}${suffix}`)
-    const build = (input: string, output: string) =>
-      run('zig', ['build-exe', input, '-O', 'ReleaseSmall', `-femit-bin=${output}`])
+    const build = (input: string, output: string, extraLibs: string[] = []) => {
+      const args = ['build-exe', input, '-O', 'ReleaseSmall', `-femit-bin=${output}`, ...extraLibs]
+      if (extraLibs.length) args.push('-lc')
+      run('zig', args)
+    }
     const hit = existsSync(compiler)
     if (!hit) {
       const staged = join(work, `gen${suffix}`)
@@ -121,8 +125,9 @@ function main([cmd, file, ...options]: string[]) {
     mkdirSync(dirname(dst), { recursive: true })
     if (emit) copyFileSync(zig, dst)
     else {
+      const extraLibs = await ensureNativeDeps(cache, tmp, ir.features)
       const native = join(work, `app${suffix}`)
-      build(zig, native)
+      build(zig, native, extraLibs)
       copyFileSync(native, dst)
     }
     console.log(`Jex ${version} → ${dst}`)
@@ -134,7 +139,7 @@ function main([cmd, file, ...options]: string[]) {
   }
 }
 try {
-  main(process.argv.slice(2))
+  await main(process.argv.slice(2))
 } catch (error) {
   console.error('jex:', error instanceof Error ? error.message : String(error))
   process.exitCode = 1

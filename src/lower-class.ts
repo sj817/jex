@@ -47,10 +47,20 @@ function walkNodeForMethods(node: unknown, classMethods: Set<string>, objectMeth
   }
 }
 
+function hasSqliteBinding(names: Unit['names']): boolean {
+  for (const b of names.values()) {
+    if (b.kind === 'builtin_ctor' && (b.name === 'DatabaseSync' || b.name === 'StatementSync'))
+      return true
+    if (b.kind === 'namespace' && b.exports.has('DatabaseSync')) return true
+  }
+  return false
+}
+
 export function collectDeclaredMethods(units: Unit[]) {
   const classMethods = new Set<string>()
   const objectMethods = new Set<string>()
   for (const module of units) {
+    if (hasSqliteBinding(module.names)) objectMethods.add('all')
     for (const stmt of module.body) walkNodeForMethods(stmt, classMethods, objectMethods)
     for (const fn of module.functions) walkNodeForMethods(fn.n, classMethods, objectMethods)
   }

@@ -114,6 +114,8 @@ export function lowerInstanceof(
     'HttpIncoming',
     'HttpServerRes',
     'HttpClientReq',
+    'DatabaseSync',
+    'StatementSync',
   ]) {
     if (env.importedCtor(right, tag)) return ['isTagged', tag, expr(env, left)]
   }
@@ -509,7 +511,7 @@ export function checkNoArcMethod(env: ScopeEnv, n: CallExpression, name: string)
     env.unit.fail(n, 'Promise and async require ARC')
   if (name === 'kill') env.unit.fail(n, 'child_process.spawn requires ARC')
   if (streamNetMethods.has(name)) env.unit.fail(n, 'stream and network methods require ARC')
-  if (['listen', 'close', 'on', 'setHeader', 'removeHeader', 'writeHead', 'end'].includes(name))
+  if (['listen', 'on', 'setHeader', 'removeHeader', 'writeHead', 'end'].includes(name))
     env.unit.fail(n, 'node:http requires ARC')
   if (name === 'next') env.unit.fail(n, 'iterator mutation requires ARC')
   if (name === 'transfer' || name === 'transferToFixedLength' || name === 'resize')

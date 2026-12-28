@@ -134,6 +134,22 @@ const NodeDispatch39 = struct {
             if (comptime eq(u8, name, "intl_PluralRules_new")) return IntlBuiltin.newPluralRules(args);
             if (comptime eq(u8, name, "intl_Segmenter_new")) return IntlBuiltin.newSegmenter(args);
         }
+        if (comptime feat.sqlite) {
+            if (comptime eq(u8, name, "sqlite_database_new")) return NodeSqlite.newDatabaseSync(args);
+            if (comptime eq(u8, name, "sqlite_constants")) return NodeSqlite.constants(args);
+        }
+        if (comptime feat.brotli) {
+            if (comptime eq(u8, name, "zlib_brotliCompressSync")) return NodeZlibBrotli.compressSync(args);
+            if (comptime eq(u8, name, "zlib_brotliDecompressSync")) return NodeZlibBrotli.decompressSync(args);
+            if (comptime feat.async_rt) {
+                if (comptime eq(u8, name, "zlib_brotliCompress")) return NodeZlibBrotli.compressAsync(args);
+                if (comptime eq(u8, name, "zlib_brotliDecompress")) return NodeZlibBrotli.decompressAsync(args);
+            }
+            if (comptime feat.streams) {
+                if (comptime eq(u8, name, "zlib_createBrotliCompress")) return NodeZlibBrotli.createCompress(args);
+                if (comptime eq(u8, name, "zlib_createBrotliDecompress")) return NodeZlibBrotli.createDecompress(args);
+            }
+        }
         return callNetHttpCrypto(name, args);
     }
 };
