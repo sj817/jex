@@ -139,6 +139,7 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
     f.async_rt = true
     if (op.startsWith('tp_')) f.events = true
     if (op === 'tp_setInterval' || op === 'array_fromAsync') f.symbol = true
+    if (op === 'perf_createHistogram' || op === 'perf_monitorEventLoopDelay') f.lang_ops = true
   } else if (
     op.startsWith('uint8_') ||
     op.startsWith('buffer_') ||
@@ -294,6 +295,7 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
     }
   } else if (procMoreOps.has(op)) {
     f.proc_more = true
+    if (op === 'process_loadEnvFile') f.fs_os = true
   } else if (op.startsWith('tls_')) {
     f.tls = true
   } else if (op === 'ws_new') {
@@ -457,6 +459,13 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
       else if (tagName === 'URLPattern') f.url = true
       else if (tagName === 'PerformanceObserver') f.async_rt = true
       else if (tagName === 'DnsResolver') f.net = true
+      else if (tagName === 'FsStats' || tagName === 'FsDirent') f.fs_os = true
+      else if (
+        tagName === 'HttpAgent' ||
+        tagName === 'HttpsAgent' ||
+        (typeof tagName === 'string' && tagName.startsWith('Http'))
+      )
+        f.http_node = true
       else f.streams = true
     } else if (op === 'tryDispose') {
       f.obj_extra = true

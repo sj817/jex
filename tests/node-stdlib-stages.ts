@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { lower } from '../src/frontend.ts'
-import type { RunnerHooks } from './runner.ts'
+import { cli, type RunnerHooks, runOk, spawnAsync, win } from './runner.ts'
 
 function stage10RejectTests() {
   const noArcRejects: [string, RegExp][] = [
@@ -38,4 +40,75 @@ export function stage10Tier1Part1Tests({ compare, checkCollections }: RunnerHook
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/tier1-part1-noarc-38.ts', flags, [[], ['long']])
   }
+}
+
+function stage11RejectTests() {
+  const noArcRejects: [string, RegExp][] = [
+    ['import fs from "node:fs"; fs.fchmod(3, 0o644, () => {})', /callback fs APIs require ARC/],
+    ['import fs from "node:fs"; fs.readv(3, [], () => {})', /callback fs APIs require ARC/],
+    ['import fs from "node:fs"; fs.exists("a", () => {})', /callback fs APIs require ARC/],
+    ['import fsp from "node:fs/promises"; fsp.chown("a", 0, 0)', /Promise and async require ARC/],
+    [
+      'process.setUncaughtExceptionCaptureCallback(() => {})',
+      /process uncaught capture requires ARC/,
+    ],
+    ['import util from "node:util"; util.debounce(() => {}, 10)', /util\.debounce requires ARC/],
+    ['import util from "node:util"; util.throttle(() => {}, 1, 10)', /util\.throttle requires ARC/],
+    ['import perf from "node:perf_hooks"; perf.createHistogram()', /perf_hooks requires ARC/],
+    [
+      'import wt from "node:worker_threads"; wt.setEnvironmentData("a", 1)',
+      /worker_threads\.setEnvironmentData requires ARC/,
+    ],
+    [
+      'import wt from "node:worker_threads"; wt.receiveMessageOnPort(null)',
+      /worker_threads\.receiveMessageOnPort requires ARC/,
+    ],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-39.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    'import http from "node:http"; http.Agent()',
+    'import https from "node:https"; https.Agent()',
+    'const name = "node:path"; process.getBuiltinModule(name)',
+    'import perf from "node:perf_hooks"; perf.unknown()',
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-39.ts', code), /invalid-39\.ts:\d+:\d+/)
+  }
+}
+
+export function stage11Tier1Part2Tests({ tmp, add, pass, compare, checkCollections }: RunnerHooks) {
+  stage11RejectTests()
+  compare('examples/tier1-part2-39.ts')
+  checkCollections('tests/fixtures/tier1-part2-39.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/tier1-part2-noarc-39.ts', flags, [[], ['long']])
+  }
+  add(async () => {
+    const file = join(tmp, 'uncaught-capture-39.ts')
+    writeFileSync(
+      file,
+      `
+      process.setUncaughtExceptionCaptureCallback((err: any) => {
+        console.log('captured:', err.name, err.message, process.hasUncaughtExceptionCaptureCallback())
+      })
+      throw new Error('boom-39')
+      `,
+    )
+    const exe = join(tmp, `uncaught-capture-39${win ? '.exe' : ''}`)
+    await runOk(process.execPath, [cli, 'build', file, '--memory-stats', '-o', exe])
+    const [nodeRes, jexRes] = await Promise.all([
+      spawnAsync(process.execPath, [file], { timeout: 30000 }),
+      spawnAsync(exe, [], { timeout: 30000 }),
+    ])
+    assert.equal(nodeRes.status, 0, nodeRes.stderr)
+    assert.equal(jexRes.status, 0, jexRes.stderr)
+    assert.equal(jexRes.stdout, nodeRes.stdout)
+    assert.equal(jexRes.stdout.trim(), 'captured: Error boom-39 true')
+    assert.match(jexRes.stderr, /live_bytes=0 /)
+    assert.match(jexRes.stderr, /JEX_COLLECTIONS created=(\d+) destroyed=\1 /)
+    pass('process.setUncaughtExceptionCaptureCallback')
+  })
 }

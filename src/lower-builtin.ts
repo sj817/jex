@@ -100,6 +100,22 @@ export function lowerInstanceof(
     return ['isErrorNamed', 'AssertionError', expr(env, left)]
   if (env.importedCtor(right, 'DnsResolver') || env.importedCtor(right, 'DnsPromisesResolver'))
     return ['isTagged', 'DnsResolver', expr(env, left)]
+  if (env.importedCtor(right, 'FsDir')) return ['isKind', 'fs_dir', expr(env, left)]
+  if (env.importedCtor(right, 'FsReadStream')) return ['isStream', 'readable', expr(env, left)]
+  if (env.importedCtor(right, 'FsWriteStream')) return ['isStream', 'writable', expr(env, left)]
+  for (const tag of [
+    'FsStats',
+    'FsDirent',
+    'HttpAgent',
+    'HttpsAgent',
+    'HttpServer',
+    'HttpsServer',
+    'HttpIncoming',
+    'HttpServerRes',
+    'HttpClientReq',
+  ]) {
+    if (env.importedCtor(right, tag)) return ['isTagged', tag, expr(env, left)]
+  }
   if (env.builtin(right, 'CryptoKey')) return ['isCryptoKey', expr(env, left)]
   for (const [name, role] of streamRoles) {
     if (env.importedCtor(right, name)) return ['isStream', role, expr(env, left)]

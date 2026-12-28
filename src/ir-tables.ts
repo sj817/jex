@@ -548,6 +548,8 @@ export const importedCtorNewOps: readonly (readonly [string, string, string | nu
   ['AssertionError', 'assert_error_new', null],
   ['DnsResolver', 'dns_resolver_new', 'node:dns requires ARC'],
   ['DnsPromisesResolver', 'dns_promises_resolver_new', 'node:dns requires ARC'],
+  ['HttpAgent', 'http_agent_new', null],
+  ['HttpsAgent', 'https_agent_new', null],
 ]
 
 export const streamRoles: readonly (readonly [string, string])[] = [

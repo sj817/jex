@@ -151,6 +151,7 @@ const NodeFs = struct {
         const ctime_ms: f64 = @floatFromInt(st.ctime.toMilliseconds());
         const atime_ms: f64 = if (st.atime) |at| @floatFromInt(at.toMilliseconds()) else mtime_ms;
         return Collection.make(false, &.{
+            str("\x00tag"),        str("FsStats"),
             str("size"),           num(@floatFromInt(st.size)),
             str("mtimeMs"),        num(mtime_ms),
             str("atimeMs"),        num(atime_ms),
@@ -181,6 +182,7 @@ const NodeFs = struct {
             } else {
                 const m = makeKindMethods(item.kind);
                 pack.add(Collection.make(false, &.{
+                    str("\x00tag"),        str("FsDirent"),
                     str("name"),           name_v,
                     str("isFile"),         m.is_file,
                     str("isDirectory"),    m.is_dir,

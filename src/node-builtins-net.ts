@@ -80,6 +80,16 @@ function makeNetModule(): Exports {
     ['isIP', fn('net_isIP', 1, false)],
     ['isIPv4', fn('net_isIPv4', 1, false)],
     ['isIPv6', fn('net_isIPv6', 1, false)],
+    ['getDefaultAutoSelectFamily', fn('net_getDefaultAutoSelectFamily', 0, false)],
+    ['setDefaultAutoSelectFamily', fn('net_setDefaultAutoSelectFamily', 1)],
+    [
+      'getDefaultAutoSelectFamilyAttemptTimeout',
+      fn('net_getDefaultAutoSelectFamilyAttemptTimeout', 0, false),
+    ],
+    [
+      'setDefaultAutoSelectFamilyAttemptTimeout',
+      fn('net_setDefaultAutoSelectFamilyAttemptTimeout', 1),
+    ],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -213,6 +223,9 @@ function makeHttpsModule(): Exports {
   const root: Exports = new Map<string, Binding | null>([
     ['request', fn('https_request', 3, true, true, arcMsg)],
     ['get', fn('https_get', 3, true, true, arcMsg)],
+    ['Agent', { kind: 'builtin_ctor', name: 'HttpsAgent' }],
+    ['globalAgent', { kind: 'builtin_val', op: 'https_globalAgent' }],
+    ['Server', { kind: 'builtin_ctor', name: 'HttpsServer' }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -330,6 +343,24 @@ function makeWorkerThreadsModule(): Exports {
     ['MessageChannel', { kind: 'builtin_ctor', name: 'MessageChannel' }],
     ['MessagePort', { kind: 'builtin_ctor', name: 'MessagePort' }],
     ['BroadcastChannel', { kind: 'builtin_ctor', name: 'BroadcastChannel' }],
+    ['getEnvironmentData', fn('wt_getEnvironmentData', 1, false)],
+    [
+      'setEnvironmentData',
+      fn('wt_setEnvironmentData', 2, true, true, 'worker_threads.setEnvironmentData requires ARC'),
+    ],
+    [
+      'receiveMessageOnPort',
+      fn(
+        'wt_receiveMessageOnPort',
+        1,
+        true,
+        true,
+        'worker_threads.receiveMessageOnPort requires ARC',
+      ),
+    ],
+    ['markAsUncloneable', fn('wt_markAsUncloneable', 1, false)],
+    ['markAsUntransferable', fn('wt_markAsUntransferable', 1, false)],
+    ['isMarkedAsUntransferable', fn('wt_isMarkedAsUntransferable', 1, false)],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root

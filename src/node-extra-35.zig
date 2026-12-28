@@ -405,14 +405,14 @@ const PerfObserverOps = struct {
                 while (it.next()) |item| {
                     defer item.drop();
                     const s = RtHelpers.toWebString(item);
-                    if (eq(u8, s, "mark") or eq(u8, s, "measure")) pack.add(String.adopt(s)) else allocator.free(s);
+                    if (eq(u8, s, "mark") or eq(u8, s, "measure") or eq(u8, s, "function")) pack.add(String.adopt(s)) else allocator.free(s);
                 }
                 if (pending != null) return .undef;
                 st.items[1].replace(Collection.make(true, pack.values.items));
             } else {
                 const ts = RtHelpers.toWebString(typ_sl.?.*);
                 defer allocator.free(ts);
-                if ((eq(u8, ts, "mark") or eq(u8, ts, "measure")) and !hasType(st.items[1].collection, ts)) appendV(st.items[1].collection, RtHelpers.makeStr(ts));
+                if ((eq(u8, ts, "mark") or eq(u8, ts, "measure") or eq(u8, ts, "function")) and !hasType(st.items[1].collection, ts)) appendV(st.items[1].collection, RtHelpers.makeStr(ts));
                 if (opts.collection.lookup("buffered")) |bs| {
                     if (bs.truthy()) {
                         const existing = PerfEntries.getEntriesSorted(null, ts);
@@ -469,6 +469,6 @@ const PerfObserverOps = struct {
     }
     fn supportedEntryTypes(args: []const V) V {
         defer Builtins.release(args);
-        return Collection.make(true, &.{ str("mark"), str("measure") });
+        return Collection.make(true, &.{ str("mark"), str("measure"), str("function") });
     }
 };

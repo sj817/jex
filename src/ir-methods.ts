@@ -265,6 +265,13 @@ export const streamNetMethods = new Set([
   'setServers',
   'resolve4',
   'resolve6',
+  'datasync',
+  'chmod',
+  'chown',
+  'record',
+  'recordDelta',
+  'percentile',
+  'enable',
 ])
 export const throwingMethods = new Set([
   ...bufferReadMethods,
@@ -438,6 +445,7 @@ const nonThrowingMethods = [
   'isFile',
   'isDirectory',
   'isSymbolicLink',
+  'getName',
 ]
 
 export const methods = new Set([...throwingMethods, ...nonThrowingMethods])

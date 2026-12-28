@@ -124,6 +124,13 @@ function makeUtilModule(): Exports {
   const root: Exports = new Map<string, Binding | null>([
     ['format', fn('util_format', 64, false)],
     ['inspect', fn('util_inspect', 2, false)],
+    ['isArray', fn('util_isArray', 1, false)],
+    ['inherits', fn('util_inherits', 2)],
+    ['convertProcessSignalToExitCode', fn('util_convertProcessSignalToExitCode', 1)],
+    ['diff', fn('util_diff', 2)],
+    ['markPromiseAsHandled', fn('util_markPromiseAsHandled', 1)],
+    ['debounce', fn('util_debounce', 3, true, true, 'util.debounce requires ARC')],
+    ['throttle', fn('util_throttle', 4, true, true, 'util.throttle requires ARC')],
     ['isDeepStrictEqual', fn('util_isDeepStrictEqual', 2, false)],
     ['stripVTControlCharacters', fn('util_stripVT', 1)],
     ['styleText', fn('util_styleText', 3)],
@@ -305,6 +312,13 @@ function makePerfHooksModule(): Exports {
     [
       'PerformanceObserver',
       { kind: 'builtin_ctor', name: 'PerformanceObserver', exports: perfObsExports },
+    ],
+    ['eventLoopUtilization', fn('perf_eventLoopUtilization', 2, false)],
+    ['timerify', fn('perf_timerify', 2, true, true, 'perf_hooks.timerify requires ARC')],
+    ['createHistogram', fn('perf_createHistogram', 1, true, true, 'perf_hooks requires ARC')],
+    [
+      'monitorEventLoopDelay',
+      fn('perf_monitorEventLoopDelay', 1, true, true, 'perf_hooks requires ARC'),
     ],
   ])
   root.set('default', { kind: 'namespace', exports: root })

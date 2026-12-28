@@ -79,6 +79,7 @@ const NodeFsExtra = struct {
         const ctime_ms: f64 = @floatFromInt(st.ctime.toMilliseconds());
         const atime_ms: f64 = if (st.atime) |at| @floatFromInt(at.toMilliseconds()) else mtime_ms;
         return Collection.make(false, &.{
+            str("\x00tag"),        str("FsStats"),
             str("size"),           num(@floatFromInt(st.size)),
             str("mtimeMs"),        num(mtime_ms),
             str("atimeMs"),        num(atime_ms),

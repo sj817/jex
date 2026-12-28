@@ -283,6 +283,12 @@ const WebGlobals = struct {
     }
 
     fn cloneCollection(c: *Collection, memo: *std.AutoHashMapUnmanaged(u64, V)) ?V {
+        if (comptime feat.mc) {
+            if (NodeNetWt39.isMarkedAsUncloneable(.{ .collection = c })) {
+                pending = RtHelpers.makeDomError("DataCloneError", "Value could not be cloned", 25);
+                return null;
+            }
+        }
         if (memo.get(c.id)) |cached| return cached.read();
         const copy: V = switch (c.kind) {
             .bigint => if (comptime feat.bigint) BigIntBuiltin.make(c.bigint.?.clone()) else unreachable,

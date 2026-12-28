@@ -17,6 +17,14 @@ export const procMoreOps = new Set([
   'process_emitWarning',
   'process_env_delete',
   'process_env_has',
+  'process_loadEnvFile',
+  'process_kill',
+  'process_umask',
+  'process_abort',
+  'process_getActiveResourcesInfo',
+  'process_setUncaughtExceptionCaptureCallback',
+  'process_hasUncaughtExceptionCaptureCallback',
+  'process_allowedNodeEnvironmentFlags',
 ])
 
 export const procEventOps = new Set([
@@ -59,6 +67,8 @@ export const cryptoAsymOps = new Set([
   'crypto_checkPrime',
   'crypto_keyObject_from',
   'crypto_x509_new',
+  'crypto_encapsulate',
+  'crypto_decapsulate',
 ])
 
 export const baseObjectOps = new Set([

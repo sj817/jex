@@ -79,6 +79,9 @@ const NodeCryptoEc = struct {
             .ed25519 => "ed25519",
             .ecdsa_p256, .ecdsa_p384, .ecdh_p256, .ecdh_p384 => "ec",
             .x25519 => "x25519",
+            .ml_kem_512 => "ml-kem-512",
+            .ml_kem_768 => "ml-kem-768",
+            .ml_kem_1024 => "ml-kem-1024",
             else => null,
         };
     }

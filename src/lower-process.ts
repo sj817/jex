@@ -1,6 +1,24 @@
 import type { CallExpression, MemberExpression, Node } from 'oxc-parser'
 import type { IR } from './ir.ts'
+import type { Exports } from './modules.ts'
+import { resolveBuiltinModule, wrapBuiltinFn } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
+
+function materializeModule(env: ScopeEnv, site: Node, exports: Exports): IR {
+  const entries: IR[] = []
+  for (const [k, b] of exports) {
+    if (!b || k === 'default') continue
+    if (b.kind === 'builtin_fn') {
+      if (b.needsArc && env.state.noArc) continue
+      env.state.objectMethods.add(k)
+      entries.push(['str', k], wrapBuiltinFn(env, site, b))
+    } else if (b.kind === 'builtin_val') {
+      const valIr: IR = b.prop ? ['get', ['builtin', b.op], ['str', b.prop]] : ['builtin', b.op]
+      entries.push(['str', k], valIr)
+    }
+  }
+  return ['object', ...entries]
+}
 
 export function isProcessEnvMember(env: ScopeEnv, n: MemberExpression): boolean {
   return (
@@ -67,6 +85,7 @@ export function lowerProcessMember(
         'features',
         'execPath',
         'title',
+        'allowedNodeEnvironmentFlags',
       ].includes(prop)
     )
       return ['builtin', `process_${prop}`]
@@ -104,23 +123,42 @@ export function lowerProcessCall(
       env.state.control = env.state.exceptions = true
       return ['builtin', 'process_nextTick', ...evalArgs()]
     }
+    if (name === 'getBuiltinModule') {
+      const arg0 = n.arguments[0]
+      if (arg0?.type !== 'Literal' || typeof arg0.value !== 'string')
+        env.unit.fail(n, 'process.getBuiltinModule requires a static module specifier string')
+      const mod = resolveBuiltinModule(arg0.value)
+      if (!mod) return ['undefined']
+      return materializeModule(env, n, mod)
+    }
+    if (name === 'setUncaughtExceptionCaptureCallback') {
+      if (env.state.noArc) env.unit.fail(n, 'process uncaught capture requires ARC')
+      env.state.control = env.state.exceptions = true
+      return ['builtin', 'process_setUncaughtExceptionCaptureCallback', ...evalArgs()]
+    }
     if (
       name === 'cwd' ||
       name === 'chdir' ||
       name === 'hrtime' ||
       name === 'cpuUsage' ||
-      name === 'emitWarning'
+      name === 'emitWarning' ||
+      name === 'loadEnvFile' ||
+      name === 'kill' ||
+      name === 'umask'
     ) {
       env.state.control = env.state.exceptions = true
       return ['builtin', `process_${name}`, ...evalArgs()]
     }
     if (
       name === 'exit' ||
+      name === 'abort' ||
       name === 'uptime' ||
       name === 'memoryUsage' ||
       name === 'resourceUsage' ||
       name === 'availableMemory' ||
-      name === 'constrainedMemory'
+      name === 'constrainedMemory' ||
+      name === 'getActiveResourcesInfo' ||
+      name === 'hasUncaughtExceptionCaptureCallback'
     )
       return ['builtin', `process_${name}`, ...evalArgs()]
     if (procEvents.has(name)) {

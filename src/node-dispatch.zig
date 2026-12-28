@@ -536,6 +536,7 @@ const NodeDispatch = struct {
         if (callEventsGlobals(name, args)) |res| return res;
         if (callUtilAssert(name, args)) |res| return res;
         if (NodeDispatchExtra.call(name, args)) |res| return res;
+        if (NodeDispatch39.call(name, args)) |res| return res;
         if (comptime feat.fs_os) {
             if (comptime std.mem.startsWith(u8, name, "path_"))
                 return callPathMode(name[5..], NodePath.native_win, args);

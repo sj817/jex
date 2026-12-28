@@ -357,6 +357,7 @@ const Flow = struct {
     }
     fn isTagged(comptime tag_name: []const u8, value: V) V {
         defer value.drop();
+        if (comptime feat.http_node) if (NodeHttpAgent.isHttpClassInstance(tag_name, value)) return boolean(true);
         if (value == .collection and value.collection.kind == .object) {
             if (value.collection.lookup("\x00tag")) |t| {
                 if (t.* == .str and std.mem.eql(u8, t.str.bytes, tag_name)) return boolean(true);
@@ -559,8 +560,19 @@ pub fn main(init: std.process.Init) !void {
                 Microtasks.cleanup();
             }
         }
+        if (comptime feat.proc_more) if (pending != null) {
+            const err = Flow.caught();
+            if (ProcessExtra39.tryHandleUncaught(err)) {
+                err.drop();
+                if (comptime feat.async_rt) if (pending == null) EventLoop.run();
+            } else if (pending == null) pending = err else err.drop();
+        };
         if (comptime feat.events) if (pending == null) ProcessEvents.emitExit(ProcessExtra.exit_code orelse 0);
     }
+    if (comptime feat.proc_more) ProcessExtra39.cleanup();
+    if (comptime feat.async_rt) PerfHist.cleanup();
+    if (comptime feat.http_node) NodeHttpAgent.cleanup();
+    if (comptime feat.net or feat.mc) NodeNetWt39.cleanup();
     if (comptime feat.events) ProcessEvents.cleanup();
     if (comptime feat.binary) ObjectUrlRegistry.cleanup();
     if (comptime feat.fs_os) {

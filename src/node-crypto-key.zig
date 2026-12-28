@@ -4,7 +4,7 @@ const CryptoKeyObj = struct {
     const eqlCI = std.ascii.eqlIgnoreCase;
 
     const KeyType = enum { secret, public, private };
-    const AlgoKind = enum { hmac, aes_gcm, aes_cbc, aes_ctr, hkdf, pbkdf2, ed25519, ecdsa_p256, ecdsa_p384, ecdh_p256, ecdh_p384, x25519 };
+    const AlgoKind = enum { hmac, aes_gcm, aes_cbc, aes_ctr, hkdf, pbkdf2, ed25519, ecdsa_p256, ecdsa_p384, ecdh_p256, ecdh_p384, x25519, ml_kem_512, ml_kem_768, ml_kem_1024 };
 
     const USE_ENCRYPT: u16 = 1;
     const USE_DECRYPT: u16 = 2;
@@ -412,6 +412,9 @@ const NodeCryptoAsym = struct {
             const priv_v = if (priv_fmt) |f| encodeEd25519Key(&pair.full64, true, f) else Collection.makeCryptoKey(CryptoKeyObj.create(false, .private, .ed25519, null, 0, true, 0, &pair.full64));
             return Collection.make(false, &.{ str("publicKey"), pub_v, str("privateKey"), priv_v });
         }
+        if (NodeCryptoMlKem.parseVariant(type_v.str.bytes)) |v| {
+            return NodeCryptoMlKem.generateKeyPairNode(v);
+        }
         return NodeCryptoEc.generateKeyPairNode(type_v.str.bytes, opts_v, pub_fmt, priv_fmt);
     }
 
@@ -513,6 +516,9 @@ const NodeCryptoAsym = struct {
             .ecdsa_p256, .ecdsa_p384, .ecdh_p256, .ecdh_p384, .x25519 => NodeCryptoEc.webAlgorithm(k),
             .hkdf => Collection.make(false, &.{ str("name"), str("HKDF") }),
             .pbkdf2 => Collection.make(false, &.{ str("name"), str("PBKDF2") }),
+            .ml_kem_512 => Collection.make(false, &.{ str("name"), str("ML-KEM-512") }),
+            .ml_kem_768 => Collection.make(false, &.{ str("name"), str("ML-KEM-768") }),
+            .ml_kem_1024 => Collection.make(false, &.{ str("name"), str("ML-KEM-1024") }),
         };
     }
 

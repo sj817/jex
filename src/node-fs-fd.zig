@@ -249,7 +249,7 @@ const FsFdTable = struct {
         const mtime_ms: f64 = @floatFromInt(st.mtime.toMilliseconds());
         const ctime_ms: f64 = @floatFromInt(st.ctime.toMilliseconds());
         const atime_ms: f64 = if (st.atime) |at| @floatFromInt(at.toMilliseconds()) else mtime_ms;
-        return Collection.make(false, &.{ str("size"), num(@floatFromInt(st.size)), str("mtimeMs"), num(mtime_ms), str("atimeMs"), num(atime_ms), str("ctimeMs"), num(ctime_ms), str("isFile"), m.is_file, str("isDirectory"), m.is_dir, str("isSymbolicLink"), m.is_link });
+        return Collection.make(false, &.{ str("\x00tag"), str("FsStats"), str("size"), num(@floatFromInt(st.size)), str("mtimeMs"), num(mtime_ms), str("atimeMs"), num(atime_ms), str("ctimeMs"), num(ctime_ms), str("isFile"), m.is_file, str("isDirectory"), m.is_dir, str("isSymbolicLink"), m.is_link });
     }
     fn fsyncFd(fd: i32) V {
         const ent = getEntry(fd, "fsync", false, false) orelse return .undef;
@@ -361,7 +361,7 @@ const FsDirObj = struct {
         const idx = self.cursor;
         self.cursor += 1;
         const m = NodeFs.makeKindMethods(self.kinds.items[idx]);
-        return Collection.make(false, &.{ str("name"), RtHelpers.makeStr(self.names.items[idx]), str("parentPath"), RtHelpers.makeStr(self.path), str("path"), RtHelpers.makeStr(self.path), str("isFile"), m.is_file, str("isDirectory"), m.is_dir, str("isSymbolicLink"), m.is_link });
+        return Collection.make(false, &.{ str("\x00tag"), str("FsDirent"), str("name"), RtHelpers.makeStr(self.names.items[idx]), str("parentPath"), RtHelpers.makeStr(self.path), str("path"), RtHelpers.makeStr(self.path), str("isFile"), m.is_file, str("isDirectory"), m.is_dir, str("isSymbolicLink"), m.is_link });
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         _ = args;
@@ -490,7 +490,9 @@ const FsFileHandleObj = struct {
         if (comptime eq(u8, name, "writeFile")) return NodeFs.wrapAsync(writeFileHandle(self, args));
         if (comptime eq(u8, name, "stat")) return NodeFs.wrapAsync(if (self.closed) FsFdTable.throwEbadf("fstat") else FsFdTable.fstatFd(self.fd));
         if (comptime eq(u8, name, "truncate")) return NodeFs.wrapAsync(if (self.closed) FsFdTable.throwEbadf("ftruncate") else FsFdTable.ftruncateFd(self.fd, Builtins.arg(args, 0)));
-        if (comptime eq(u8, name, "sync")) return NodeFs.wrapAsync(if (self.closed) FsFdTable.throwEbadf("fsync") else FsFdTable.fsyncFd(self.fd));
+        if (comptime eq(u8, name, "sync") or eq(u8, name, "datasync")) return NodeFs.wrapAsync(if (self.closed) FsFdTable.throwEbadf("fsync") else FsFdTable.fsyncFd(self.fd));
+        if (comptime eq(u8, name, "chmod")) return NodeFs.wrapAsync(if (self.closed) FsFdTable.throwEbadf("fchmod") else NodeFs39.fchmodSync(&.{ num(@floatFromInt(self.fd)), Builtins.arg(args, 0).read() }));
+        if (comptime eq(u8, name, "chown")) return NodeFs.wrapAsync(if (self.closed) FsFdTable.throwEbadf("fchown") else NodeFs39.fchownSync(&.{ num(@floatFromInt(self.fd)), Builtins.arg(args, 0).read(), Builtins.arg(args, 1).read() }));
         if (comptime eq(u8, name, "close")) {
             if (!self.closed) {
                 _ = FsFdTable.closeFd(self.fd);

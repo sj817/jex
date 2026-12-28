@@ -100,10 +100,16 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features) WriteError!void {
     if (f.proc_more) {
         try out.writeAll(@embedFile("process-extra.zig"));
         try out.writeAll(@embedFile("process-more.zig"));
+        try out.writeAll(@embedFile("process-extra39.zig"));
     } else {
-        try out.writeAll("const ProcessExtra = struct { var exit_code: ?u8 = null; };\nconst ProcessMore = struct {};\n");
+        try out.writeAll("const ProcessExtra = struct { var exit_code: ?u8 = null; };\nconst ProcessMore = struct {};\nconst ProcessExtra39 = struct { fn cleanup() void {} fn tryHandleUncaught(_: V) bool { return false; } };\n");
     }
     try emitOptionalModules(out, f);
+    if (hasNodeExtra(f) or f.proc_more) {
+        try out.writeAll(@embedFile("node-dispatch-39.zig"));
+    } else {
+        try out.writeAll("const NodeDispatch39 = struct { fn call(comptime _: []const u8, _: []const V) ?V { return null; } };\n");
+    }
     if (hasNodeExtra(f)) {
         try out.writeAll(@embedFile("node-dispatch-extra.zig"));
     } else {
@@ -153,9 +159,10 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("timers.zig"));
         try out.writeAll(@embedFile("node-timers-perf.zig"));
         try out.writeAll(@embedFile("perf-entries.zig"));
+        try out.writeAll(@embedFile("perf-hist.zig"));
     } else try out.writeAll(
         "const PromiseState = opaque {};\nconst AsyncFrame = opaque {};\nconst PromiseBuiltin = struct {};\nconst GeneratorOps = struct {};\nconst AsyncIterOps = struct {};\nconst PromiseComb = struct {};\n" ++
-            "const Microtasks = struct {};\nconst EventLoop = struct {};\nconst PerfHooks = struct {};\nconst PerfEntries = struct {};\nconst TimersPromises = struct {};\n",
+            "const Microtasks = struct {};\nconst EventLoop = struct {};\nconst PerfHooks = struct {};\nconst PerfEntries = struct {};\nconst PerfHist = struct { fn cleanup() void {} };\nconst TimersPromises = struct {};\n",
     );
     if (f.binary) {
         try out.writeAll(@embedFile("buffer.zig"));
@@ -183,6 +190,7 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("node-fs-fd.zig"));
         try out.writeAll(@embedFile("node-fs-high.zig"));
         try out.writeAll(@embedFile("node-fs-extra37.zig"));
+        try out.writeAll(@embedFile("node-fs-extra39.zig"));
         if (f.async_rt) {
             try out.writeAll(@embedFile("node-fs-cb.zig"));
             try out.writeAll(@embedFile("node-fs-watch.zig"));
@@ -190,7 +198,7 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
     } else try out.writeAll(
         "const NodeOs = struct {};\nconst NodeOsExtra = struct {};\nconst NodePath = struct {};\n" ++
             "const NodeFs = struct {};\nconst NodeFsExtra = struct {};\nconst FsFdTable = struct {};\n" ++
-            "const FsDirObj = opaque {};\nconst FsFileHandleObj = opaque {};\nconst NodeFsHigh = struct {};\nconst NodeFs37 = struct { fn cleanup() void {} };\nconst NodeFsCb = struct {};\nconst NodeFsWatch = struct {};\n",
+            "const FsDirObj = opaque {};\nconst FsFileHandleObj = opaque {};\nconst NodeFsHigh = struct {};\nconst NodeFs37 = struct { fn cleanup() void {} };\nconst NodeFs39 = struct {};\nconst NodeFsCb = struct {};\nconst NodeFsWatch = struct {};\n",
     );
     if (f.url) {
         try out.writeAll(@embedFile("url-params.zig"));
@@ -215,6 +223,7 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
         "const CryptoKeyObj = opaque {};\nconst CryptoSignObj = opaque {};\nconst CryptoEcdhObj = opaque {};\nconst CryptoDhObj = opaque {};\nconst X509CertObj = opaque {};\n" ++
             "const NodeCryptoAsym = struct {};\nconst NodeCryptoEc = struct {};\nconst WebCryptoSubtle = struct {};\nconst NodeCryptoSign = struct {};\nconst CryptoPrime = struct {};\nconst WebCryptoExtra = struct {};\n",
     );
+    if (f.crypto or f.crypto_asym) try out.writeAll(@embedFile("node-crypto-mlkem.zig")) else try out.writeAll("const NodeCryptoMlKem = struct {};\n");
     try emitNetStreamModules(out, f);
 }
 
@@ -241,9 +250,10 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
     if (f.http_node) {
         try out.writeAll(@embedFile("node-http-server.zig"));
         try out.writeAll(@embedFile("node-http-client.zig"));
+        try out.writeAll(@embedFile("node-http-agent.zig"));
     } else try out.writeAll(
         "const HttpServer = opaque {};\nconst HttpIncoming = opaque {};\nconst HttpServerRes = opaque {};\nconst HttpClientReq = opaque {};\n" ++
-            "const NodeHttpServer = struct {};\nconst HttpServerRuntime = struct {};\nconst NodeHttpClient = struct {};\nconst HttpClientRuntime = struct {};\n",
+            "const NodeHttpServer = struct {};\nconst HttpServerRuntime = struct {};\nconst NodeHttpClient = struct {};\nconst HttpClientRuntime = struct {};\nconst NodeHttpAgent = struct { fn isHttpClassInstance(_: []const u8, _: V) bool { return false; } fn cleanup() void {} };\n",
     );
     if (f.http_node or f.mod_builtin) try out.writeAll(@embedFile("node-https-mod.zig")) else try out.writeAll("const NodeHttpsMod = struct {};\n");
     if (f.zlib) {
@@ -267,6 +277,7 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
             "const NodeNet = struct {};\nconst NetRuntime = struct {};\nconst NodeDgram = struct {};\n" ++
             "const DgramRuntime = struct {};\nconst NodeDns = struct {};\nconst DnsRuntime = struct {};\nconst NodeDnsExtra = struct {};\n",
     );
+    if (f.net or f.mc) try out.writeAll(@embedFile("node-net-wt-39.zig")) else try out.writeAll("const NodeNetWt39 = struct { fn isMarkedAsUncloneable(_: V) bool { return false; } fn cleanup() void {} };\n");
     if (f.streams) {
         try out.writeAll(@embedFile("node-stream.zig"));
         try out.writeAll(@embedFile("node-stream-ops.zig"));
@@ -303,9 +314,10 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("node-tty-console-puny.zig"));
         try out.writeAll(@embedFile("node-util-extra.zig"));
         try out.writeAll(@embedFile("node-util-more.zig"));
+        try out.writeAll(@embedFile("node-util-39.zig"));
     } else try out.writeAll(
         "const ConsoleObj = opaque {};\nconst MimeTypeObj = opaque {};\nconst MimeParamsObj = opaque {};\n" ++
-            "const NodeUtil = struct {};\nconst NodeUtilExtra = struct {};\nconst NodeUtilTypesExtra = struct {};\nconst NodeUtilMore = struct {};\nconst NodeAssert = struct {};\nconst NodeAssertExtra = struct {};\nconst NodeParseArgs = struct {};\n" ++
+            "const NodeUtil = struct {};\nconst NodeUtilExtra = struct {};\nconst NodeUtilTypesExtra = struct {};\nconst NodeUtilMore = struct {};\nconst NodeUtil39 = struct {};\nconst NodeAssert = struct {};\nconst NodeAssertExtra = struct {};\nconst NodeParseArgs = struct {};\n" ++
             "const NodeQuerystring = struct {};\nconst WebGlobals = struct {};\nconst ConsoleExtra = struct { const group_depth: usize = 0; fn cleanup() void {} };\nconst NodeTty = struct {};\nconst NodeConsole = struct {};\nconst NodePunycode = struct {};\n",
     );
     if (f.constants) try out.writeAll(@embedFile("node-constants.zig")) else try out.writeAll("const NodeConstants = struct {};\nconst DomExceptionBuiltin = struct {};\n");
