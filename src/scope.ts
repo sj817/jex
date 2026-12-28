@@ -19,11 +19,15 @@ export class ScopeEnv {
   captures: IR[]
   home?: ClassScope
   privates?: PrivateScope
+  classSelfs: Map<string, number>
   noReturn: boolean
   scopes: Map<string, Slot>[]
   captured: Map<string, Local>
   fixups: (() => void)[]
   replacements: Map<Node, IR>
+  labels: { name: string; id: number; isLoop: boolean }[]
+  pendingLoopLabels: number[]
+  nextLabelId: number
   count: number
   ready: boolean
 
@@ -37,6 +41,7 @@ export class ScopeEnv {
     privates?: PrivateScope,
     hasThis = false,
     noReturn = false,
+    classSelfs?: Map<string, number>,
   ) {
     this.state = state
     this.unit = unit
@@ -45,11 +50,15 @@ export class ScopeEnv {
     this.captures = captures
     this.home = home
     this.privates = privates ?? home?.privates
+    this.classSelfs = classSelfs ?? new Map()
     this.noReturn = noReturn
     this.scopes = [new Map()]
     this.captured = new Map()
     this.fixups = []
     this.replacements = new Map()
+    this.labels = []
+    this.pendingLoopLabels = []
+    this.nextLabelId = 1
     this.count = 0
     this.ready = !(home?.kind === 'ctor' && home.derived)
     if (home || hasThis) {
@@ -81,6 +90,10 @@ export class ScopeEnv {
 
   allocSlot(): number {
     return this.count++
+  }
+
+  takeLoopLabels(): number[] {
+    return this.pendingLoopLabels.splice(0)
   }
 
   scoped<T>(cb: () => T): T {

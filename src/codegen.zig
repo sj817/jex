@@ -16,7 +16,7 @@ fn is(a: S, b: S) bool {
     return std.mem.eql(u8, a, b);
 }
 fn canThrow(op: S) bool {
-    return is(op, "invoke") or is(op, "method") or is(op, "call") or is(op, "builtin") or is(op, "in") or is(op, "delete") or is(op, "hasPriv") or is(op, "getPriv") or is(op, "stepPriv") or is(op, "callPriv");
+    return is(op, "invoke") or is(op, "method") or is(op, "call") or is(op, "builtin") or is(op, "in") or is(op, "delete") or is(op, "hasPriv") or is(op, "getPriv") or is(op, "stepPriv") or is(op, "callPriv") or is(op, "classExpr") or is(op, "classExprError");
 }
 fn isPackable(op: S) bool {
     return is(op, "invoke") or is(op, "method") or is(op, "call") or is(op, "builtin") or is(op, "callPriv") or is(op, "log") or is(op, "math") or is(op, "isArray") or is(op, "array") or is(op, "object");
@@ -50,6 +50,7 @@ fn containsCall(items: []const Json) bool {
 
 const Emitter = struct {
     out: *std.Io.Writer,
+    funcs: []const Json = &.{},
     serial: usize = 0,
     control: bool = false,
     exceptions: bool = false,
@@ -58,6 +59,17 @@ const Emitter = struct {
     has_accessors: bool = false,
     async_mode: bool = false,
     zone: usize = 0,
+
+    pub fn fnKindTag(self: *const Emitter, id: usize) S {
+        if (id >= self.funcs.len) return "normal";
+        const items = self.funcs[id].array.items;
+        if (items.len < 4) return "normal";
+        if (items.len >= 5) {
+            if (is(items[4].string, "gen")) return "gen_fn";
+            if (is(items[4].string, "async_gen")) return "async_gen_fn";
+        }
+        return "async_fn";
+    }
 
     fn canThrowOp(self: *const Emitter, op: S) bool {
         if (canThrow(op)) return true;
@@ -107,10 +119,14 @@ const Emitter = struct {
             try self.out.print("if(flow.abrupt()) break :exit{d};\n", .{self.zone});
         }
     }
-    fn loopBody(self: *Emitter, body: Json) WriteError!void {
+    fn loopBody(self: *Emitter, body: Json, labels: []const Json) WriteError!void {
         if (!self.control) return self.emit(body);
         try self.region(body);
-        try self.put("if(flow.kind==.stop){flow.kind=.normal;break;} if(flow.kind==.next)flow.kind=.normal;\n");
+        try self.put("if(flow.kind==.stop){if(flow.label==0");
+        for (labels) |lb| try self.out.print(" or flow.label=={d}", .{lb.integer});
+        try self.put("){flow.kind=.normal;flow.label=0;}break;} if(flow.kind==.next){if(flow.label==0");
+        for (labels) |lb| try self.out.print(" or flow.label=={d}", .{lb.integer});
+        try self.put("){flow.kind=.normal;flow.label=0;}else break;}\n");
         try self.propagate();
     }
     pub fn emit(self: *Emitter, n: Json) WriteError!void {
@@ -151,12 +167,22 @@ const Emitter = struct {
                 try self.out.print("flow.restore(prior{d});\n", .{id});
             }
             try self.propagate();
+        } else if (is(op, "tryDispose")) {
+            try self.region(args[1]);
+            try self.out.print("const prior{d}=flow.pause();\n{{ const dv{d}:V=", .{ id, id });
+            try self.emit(args[0]);
+            try self.out.print("; defer dv{d}.drop(); Es2025Extra.disposeSync(dv{d}); }}\nif(pending!=null and prior{d}.saved!=null){{ const de{d}=Flow.caught(); pending=Es2025Extra.combineSuppressed(de{d},prior{d}.saved.?); var p{d}=prior{d}; p{d}.saved=null; flow.restore(p{d}); }} else {{ flow.restore(prior{d}); }}\n", .{ id, id, id, id, id, id, id, id, id, id, id });
+            try self.propagate();
+        } else if (is(op, "labeled")) {
+            try self.region(args[1]);
+            try self.out.print("if(flow.kind==.stop and flow.label=={d}){{flow.kind=.normal;flow.label=0;}}\n", .{args[0].integer});
+            try self.propagate();
         } else if (is(op, "switch")) {
             try ops.selection(self, args, id);
         } else if (is(op, "caught")) {
             try self.put("Flow.caught()");
         } else if (is(op, "stop") or is(op, "next")) {
-            try self.out.print("flow.kind=.{s};\n", .{op});
+            try self.out.print("flow.kind=.{s}; flow.label={d};\n", .{ op, if (args.len > 0) args[0].integer else 0 });
             try self.propagate();
         } else if (is(op, "throw")) {
             try self.put("pending=");
@@ -164,13 +190,15 @@ const Emitter = struct {
             try self.put(";\n");
             try self.propagate();
         } else if (is(op, "each")) {
+            const has_lbl = args.len >= 4 and args[args.len - 1] == .array and is(tag(args[args.len - 1]), "loopLabels");
+            const labels: []const Json = if (has_lbl) args[args.len - 1].array.items[1..] else &.{};
             const slot = args[0].integer;
             try self.out.print("{{ var iter{d}=Iterator.init(", .{id});
             try self.emit(args[1]);
             try self.out.print("); defer iter{d}.deinit(); while(iter{d}.next())|element{d}|{{ vars[{d}]=element{d}; defer vars[{d}].drop();\n", .{ id, id, id, slot, id, slot });
-            try self.loopBody(args[2]);
+            try self.loopBody(args[2], labels);
             try self.put("} }\n");
-            if (self.exceptions) try self.propagate();
+            if (self.control) try self.propagate();
         } else if (is(op, "block")) {
             try self.put("{\n");
             for (args) |s| try self.emit(s);
@@ -189,20 +217,24 @@ const Emitter = struct {
             try self.emit(args[0]);
             try self.put(";\n");
         } else if (is(op, "while") or is(op, "do")) {
+            const has_lbl = args.len >= 3 and args[args.len - 1] == .array and is(tag(args[args.len - 1]), "loopLabels");
+            const labels: []const Json = if (has_lbl) args[args.len - 1].array.items[1..] else &.{};
+            const core_len = if (has_lbl) args.len - 1 else args.len;
             try self.put("while(true){\n");
             if (is(op, "while")) {
                 try self.put("if(!V.truth(");
                 try self.emit(args[0]);
                 try self.put(")) break;\n");
             }
-            try self.loopBody(args[1]);
-            if (args.len == 3) try self.emit(args[2]);
+            try self.loopBody(args[1], labels);
+            if (core_len == 3) try self.emit(args[2]);
             if (is(op, "do")) {
                 try self.put("if(!V.truth(");
                 try self.emit(args[0]);
                 try self.put(")) break;\n");
             }
             try self.put("}\n");
+            if (self.control) try self.propagate();
         } else if (is(op, "if")) {
             try self.put("if (V.truth(");
             try self.emit(args[0]);
@@ -250,8 +282,10 @@ pub fn main(init: std.process.Init) !void {
     const ir = try std.json.parseFromSliceLeaky(Json, a, bytes, .{});
     var buffer = std.Io.Writer.Allocating.init(a);
     const features = rt_gen.Features.fromJson(ir);
+    const funcs = ir.object.get("functions").?.array.items;
     var emitter = Emitter{
         .out = &buffer.writer,
+        .funcs = funcs,
         .control = ir.object.get("control").?.bool,
         .exceptions = ir.object.get("exceptions").?.bool,
         .has_bigint = features.bigint,

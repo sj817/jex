@@ -1,4 +1,4 @@
-// Static Promise combinators: resolve, reject, withResolvers, all, allSettled, race, any.
+// Static Promise combinators: resolve, reject, withResolvers, try, all, allSettled, race, any.
 const PromiseComb = struct {
     fn resolve(args: []const V) V {
         if (!use_arc) fail("Promise and async require ARC");
@@ -18,6 +18,25 @@ const PromiseComb = struct {
         const p = Collection.makePromise();
         const pair = PromiseBuiltin.makeResolvers(p.collection);
         return Collection.make(false, &.{ str("promise"), p, str("resolve"), pair.resolve, str("reject"), pair.reject });
+    }
+    fn tryCall(args: []const V) V {
+        if (!use_arc) fail("Promise and async require ARC");
+        const p = Collection.makePromise();
+        if (args.len == 0 or args[0] != .callable) {
+            Builtins.release(args);
+            PromiseBuiltin.rejectPromise(p.collection, Flow.makeNamedError("TypeError", str("Promise.try requires a function")));
+            return p;
+        }
+        const fn_v = args[0];
+        defer fn_v.drop();
+        const res = fn_v.callable.call(args[1..]);
+        if (pending != null) {
+            res.drop();
+            PromiseBuiltin.rejectPromise(p.collection, Flow.caught());
+            return p;
+        }
+        PromiseBuiltin.resolvePromise(p.collection, res);
+        return p;
     }
 
     fn makeAggregateError(errors_arr: V) V {

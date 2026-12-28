@@ -305,6 +305,7 @@ const NodeDispatch = struct {
         if (comptime feat.events) {
             if (comptime eq(u8, name, "events_emitter_new")) return NodeEvents.emitterNew(args);
             if (comptime eq(u8, name, "events_once")) return NodeEvents.onceStatic(args);
+            if (comptime eq(u8, name, "events_on")) return NodeEventsExtra.onAsync(args);
             if (comptime eq(u8, name, "events_getEventListeners")) return NodeEventsExtra.getEventListeners(args);
             if (comptime eq(u8, name, "events_setMaxListeners")) return NodeEventsExtra.setMaxListeners(args);
             if (comptime eq(u8, name, "events_addAbortListener")) return NodeEventsExtra.addAbortListener(args);
@@ -338,6 +339,11 @@ const NodeDispatch = struct {
             if (comptime eq(u8, name, "console_time")) return WebGlobals.consoleTime(args);
             if (comptime eq(u8, name, "console_timeLog")) return WebGlobals.consoleTimeLog(args);
             if (comptime eq(u8, name, "console_timeEnd")) return WebGlobals.consoleTimeEnd(args);
+            if (comptime eq(u8, name, "console_count")) return ConsoleExtra.globalCount(args);
+            if (comptime eq(u8, name, "console_countReset")) return ConsoleExtra.globalCountReset(args);
+            if (comptime eq(u8, name, "console_group") or eq(u8, name, "console_groupCollapsed")) return ConsoleExtra.globalGroup(args);
+            if (comptime eq(u8, name, "console_groupEnd")) return ConsoleExtra.globalGroupEnd(args);
+            if (comptime eq(u8, name, "console_table")) return ConsoleExtra.globalTable(args);
         }
         return null;
     }

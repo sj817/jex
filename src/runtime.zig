@@ -52,15 +52,21 @@ const Frame = struct {
     }
 };
 const Callable = struct {
+    const FnKind = enum(u8) { normal, async_fn, gen_fn, async_gen_fn };
     code: *const fn (Frame) V,
     arity: usize,
     named: usize,
     env: ?*Collection,
+    fn_kind: FnKind = .normal,
 
     fn make(code: *const fn (Frame) V, arity: usize, named: usize, values: []const V) V {
         // Even a capture-free arrow has a new identity on each evaluation.
         const env = if (named == 0) Collection.make(true, values).collection else null;
         return .{ .callable = .{ .code = code, .arity = arity, .named = named, .env = env } };
+    }
+    fn makeKind(code: *const fn (Frame) V, arity: usize, named: usize, values: []const V, kind: FnKind) V {
+        const env = if (named == 0) Collection.make(true, values).collection else null;
+        return .{ .callable = .{ .code = code, .arity = arity, .named = named, .env = env, .fn_kind = kind } };
     }
     fn call(self: Callable, args: []const V) V {
         return self.code(.{ .args = args, .env = if (self.env) |e| e.items else &.{} });
@@ -252,6 +258,7 @@ const V = union(enum) {
 var pending: ?V = null;
 const Flow = struct {
     kind: enum { normal, returned, stop, next } = .normal,
+    label: usize = 0,
     value: V = .undef,
     saved: ?V = null,
     fn abrupt(self: *const Flow) bool {
@@ -479,6 +486,10 @@ fn plus(a: V, b: V) V {
 }
 fn log(values: []const V) V {
     var buf: [64]u8 = undefined;
+    if (comptime feat.util_web) {
+        var d: usize = 0;
+        while (d < ConsoleExtra.group_depth) : (d += 1) output.writeAll("  ") catch @panic("stdout");
+    }
     for (values, 0..) |v, i| {
         defer v.drop();
         if (i > 0) output.writeByte(' ') catch @panic("stdout");
@@ -532,6 +543,7 @@ pub fn main(init: std.process.Init) !void {
     if (comptime feat.fs_os) FsFdTable.cleanup();
     if (comptime feat.weak) WeakRuntime.cleanup();
     if (comptime feat.symbol) SymbolRuntime.cleanup();
+    if (comptime feat.util_web) ConsoleExtra.cleanup();
     const failed = pending != null;
     if (failed) Flow.report(Flow.caught());
     const exit_fail = failed or (if (comptime feat.test_rt) TestRuntime.hasFailure() else false);

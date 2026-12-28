@@ -277,7 +277,6 @@ try {
     'class A {} class B extends A { constructor(){ super(this.x) } }',
     'class A { [name](){return 1} }',
     'const x=this',
-    'outer: while(true){break outer}',
     'switch(1){case 1: const a=1;break}',
     'WeakMap()',
     'WeakSet()',
@@ -318,8 +317,8 @@ try {
   await runner.runAll()
   console.log(
     'PASS',
-    invalid.length + 157,
-    'invalid sources, 197 no-ARC writes, 91 invalid runtime operations and 10 uncaught errors verified',
+    invalid.length + 165,
+    'invalid sources, 203 no-ARC writes, 91 invalid runtime operations and 10 uncaught errors verified',
   )
 } finally {
   rmSync(tmp, { recursive: true, force: true })

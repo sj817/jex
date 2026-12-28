@@ -10,7 +10,7 @@ import type {
 import type { Compiled, CompileOptions, CompilerState, GenKind, IR } from './ir.ts'
 import { AsyncCtx, type FinFrame, lowerAsyncAssign, lowerAsyncExpr } from './lower-async-expr.ts'
 import { lowerClassDeclaration } from './lower-class.ts'
-import { lowerForAwaitOf } from './lower-gen.ts'
+import { lowerAsyncLabeled, lowerAsyncUsing, lowerForAwaitOf } from './lower-gen.ts'
 import { lowerBind } from './lower-stmt.ts'
 import type { Stmt, Unit } from './modules.ts'
 import { ScopeEnv } from './scope.ts'
@@ -201,11 +201,16 @@ function lowerAsyncSwitch(ctx: AsyncCtx, n: SwitchStatement) {
 }
 
 function lowerAsyncForOf(ctx: AsyncCtx, n: ForOfStatement) {
-  if (n.await) return lowerForAwaitOf(ctx, n, lowerAsyncBlock, clearScopeSlots)
+  if (n.await)
+    return lowerForAwaitOf(ctx, n, lowerAsyncBlock, clearScopeSlots, emitReturn, emitJump)
+  const labels = ctx.pendingLabels.splice(0)
   ctx.env.scoped(() => {
     const left = n.left
-    if (left.type !== 'VariableDeclaration' || (left.kind !== 'const' && left.kind !== 'let'))
-      ctx.env.unit.fail(n, 'expected for-of with let or const')
+    if (
+      left.type !== 'VariableDeclaration' ||
+      !['const', 'let', 'using', 'await using'].includes(left.kind)
+    )
+      ctx.env.unit.fail(n, 'expected for-of with let, const or using')
     const pattern = left.declarations[0].id
     ctx.env.reserve(pattern)
     const mark = ctx.temps.length
@@ -221,10 +226,31 @@ function lowerAsyncForOf(ctx: AsyncCtx, n: ForOfStatement) {
     ctx.switchTo(headPc)
     ctx.emit(['asyncIterNext', iterSlot, elemSlot, bodyPc, afterPc])
     ctx.switchTo(bodyPc)
-    ctx.loops.push({ breakPc: afterPc, continuePc: headPc, depth: ctx.fins.length, iterSlot })
-    for (const s of lowerBind(ctx.env, pattern, ['local', elemSlot], left.kind)) ctx.emit(s)
-    ctx.emit(['asyncClear', elemSlot])
-    lowerAsyncBlock(ctx, n.body)
+    ctx.loops.push({
+      breakPc: afterPc,
+      continuePc: headPc,
+      depth: ctx.fins.length,
+      iterSlot,
+      labels,
+    })
+    if (left.kind === 'using' || left.kind === 'await using') {
+      lowerAsyncUsing(
+        ctx,
+        left,
+        0,
+        [n.body],
+        (c, nodes) => lowerAsyncBlock(c, nodes[0]),
+        emitReturn,
+        emitJump,
+        ['local', elemSlot],
+      )
+      ctx.emit(['asyncClear', elemSlot])
+    } else {
+      const bindKind = left.kind === 'const' ? 'const' : 'let'
+      for (const s of lowerBind(ctx.env, pattern, ['local', elemSlot], bindKind)) ctx.emit(s)
+      ctx.emit(['asyncClear', elemSlot])
+      lowerAsyncBlock(ctx, n.body)
+    }
     clearScopeSlots(ctx)
     if (!ctx.isTerminated()) ctx.emit(['asyncGoto', headPc])
     ctx.loops.pop()
@@ -234,6 +260,7 @@ function lowerAsyncForOf(ctx: AsyncCtx, n: ForOfStatement) {
 }
 
 function lowerAsyncForIn(ctx: AsyncCtx, n: ForInStatement) {
+  const labels = ctx.pendingLabels.splice(0)
   ctx.env.scoped(() => {
     const left = n.left
     if (left.type !== 'VariableDeclaration' || (left.kind !== 'const' && left.kind !== 'let'))
@@ -253,7 +280,13 @@ function lowerAsyncForIn(ctx: AsyncCtx, n: ForInStatement) {
     ctx.switchTo(headPc)
     ctx.emit(['asyncIterNext', iterSlot, elemSlot, bodyPc, afterPc])
     ctx.switchTo(bodyPc)
-    ctx.loops.push({ breakPc: afterPc, continuePc: headPc, depth: ctx.fins.length, iterSlot })
+    ctx.loops.push({
+      breakPc: afterPc,
+      continuePc: headPc,
+      depth: ctx.fins.length,
+      iterSlot,
+      labels,
+    })
     for (const s of lowerBind(ctx.env, pattern, ['local', elemSlot], left.kind)) ctx.emit(s)
     ctx.emit(['asyncClear', elemSlot])
     lowerAsyncBlock(ctx, n.body)
@@ -266,6 +299,7 @@ function lowerAsyncForIn(ctx: AsyncCtx, n: ForInStatement) {
 }
 
 function lowerAsyncFor(ctx: AsyncCtx, n: ForStatement) {
+  const labels = ctx.pendingLabels.splice(0)
   ctx.env.scoped(() => {
     if (n.init) {
       if (n.init.type === 'VariableDeclaration') lowerAsyncSequence(ctx, [n.init])
@@ -284,7 +318,7 @@ function lowerAsyncFor(ctx: AsyncCtx, n: ForStatement) {
     } else ctx.emit(['asyncGoto', bodyPc])
 
     ctx.switchTo(bodyPc)
-    ctx.loops.push({ breakPc: afterPc, continuePc: updatePc, depth: ctx.fins.length })
+    ctx.loops.push({ breakPc: afterPc, continuePc: updatePc, depth: ctx.fins.length, labels })
     lowerAsyncBlock(ctx, n.body)
     if (!ctx.isTerminated()) ctx.emit(['asyncGoto', updatePc])
     ctx.loops.pop()
@@ -330,6 +364,7 @@ function lowerAsyncWhile(
   ctx: AsyncCtx,
   n: Extract<Stmt, { type: 'WhileStatement' | 'DoWhileStatement' }>,
 ) {
+  const labels = ctx.pendingLabels.splice(0)
   const isDo = n.type === 'DoWhileStatement'
   const testPc = ctx.newState()
   const bodyPc = ctx.newState()
@@ -341,7 +376,7 @@ function lowerAsyncWhile(
     ctx.emitBranch(lowerAsyncExpr(ctx, n.test), bodyPc, afterPc, mark)
   }
   ctx.switchTo(bodyPc)
-  ctx.loops.push({ breakPc: afterPc, continuePc: testPc, depth: ctx.fins.length })
+  ctx.loops.push({ breakPc: afterPc, continuePc: testPc, depth: ctx.fins.length, labels })
   lowerAsyncBlock(ctx, n.body)
   if (!ctx.isTerminated()) ctx.emit(['asyncGoto', testPc])
   ctx.loops.pop()
@@ -438,15 +473,32 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
       return lowerAsyncSwitch(ctx, n)
     case 'TryStatement':
       return lowerAsyncTry(ctx, n)
+    case 'LabeledStatement':
+      return lowerAsyncLabeled(ctx, n, lowerAsyncStmt, lowerAsyncBlock)
     case 'BreakStatement':
     case 'ContinueStatement': {
-      if (n.label) ctx.env.unit.fail(n, 'labels are not supported')
       const isBreak = n.type === 'BreakStatement'
-      const loop = isBreak ? ctx.loops.at(-1) : ctx.loops.findLast((l) => l.continuePc !== null)
-      if (!loop) ctx.env.unit.fail(n, isBreak ? 'break outside loop' : 'continue outside loop')
+      const lbl = n.label?.name
+      const idx = lbl
+        ? ctx.loops.findLastIndex((l) => l.labels?.includes(lbl))
+        : isBreak
+          ? ctx.loops.length - 1
+          : ctx.loops.findLastIndex((l) => l.continuePc !== null)
+      if (idx < 0)
+        ctx.env.unit.fail(
+          n,
+          lbl ? `unknown label ${lbl}` : isBreak ? 'break outside loop' : 'continue outside loop',
+        )
+      const loop = ctx.loops[idx]
       const targetPc = isBreak ? loop.breakPc : loop.continuePc
-      if (targetPc === null) ctx.env.unit.fail(n, 'continue outside loop')
-      const clear = isBreak && loop.iterSlot !== undefined ? [loop.iterSlot] : []
+      if (targetPc === null)
+        ctx.env.unit.fail(n, lbl ? 'continue target must be a loop' : 'continue outside loop')
+      const clear: number[] = []
+      const from = isBreak ? idx : idx + 1
+      for (let j = from; j < ctx.loops.length; j++) {
+        const sl = ctx.loops[j].iterSlot
+        if (sl !== undefined) clear.push(sl)
+      }
       emitJump(ctx, targetPc, loop.depth, clear)
       return
     }
@@ -455,12 +507,23 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
   }
 }
 
+function lowerAsyncSeqItems(ctx: AsyncCtx, nodes: Stmt[]) {
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i]
+    if (n.type === 'VariableDeclaration' && (n.kind === 'using' || n.kind === 'await using')) {
+      lowerAsyncUsing(ctx, n, 0, nodes.slice(i + 1), lowerAsyncSeqItems, emitReturn, emitJump)
+      return
+    }
+    lowerAsyncStmt(ctx, n)
+  }
+}
+
 function lowerAsyncSequence(ctx: AsyncCtx, nodes: Stmt[]) {
   for (const n of nodes)
     if (n.type === 'VariableDeclaration') {
       for (const d of n.declarations) ctx.env.reserve(d.id)
     }
-  for (const n of nodes) lowerAsyncStmt(ctx, n)
+  lowerAsyncSeqItems(ctx, nodes)
 }
 
 export function compileAsyncFunction(
@@ -482,6 +545,7 @@ export function compileAsyncFunction(
     options.privates,
     options.hasThis,
     options.noReturn,
+    options.classSelfs,
   )
   for (const p of params) env.reserve(p)
   const initStmts: IR[] = params.flatMap((p, i) =>

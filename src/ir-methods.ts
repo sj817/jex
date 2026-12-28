@@ -161,6 +161,12 @@ export const streamNetMethods = new Set([
   'time',
   'timeLog',
   'timeEnd',
+  'count',
+  'countReset',
+  'group',
+  'groupCollapsed',
+  'groupEnd',
+  'table',
   'subscribe',
   'unsubscribe',
   'publish',
@@ -285,6 +291,8 @@ export const throwingMethods = new Set([
   'isSubsetOf',
   'isSupersetOf',
   'isDisjointFrom',
+  'transfer',
+  'transferToFixedLength',
 ])
 
 const nonThrowingMethods = [

@@ -253,3 +253,43 @@ export function stage4b2GenTlaTests({ compare, checkCollections }: RunnerHooks) 
   checkCollections('tests/fixtures/generators-for-await-32.ts', [], [[], ['long']])
   checkCollections('tests/fixtures/tla-32/index.ts', [], [[]])
 }
+
+function stage5RejectTests() {
+  const noArcRejects: [string, RegExp][] = [
+    ['Promise.try(() => 1)', /Promise and async require ARC/],
+    ['const ab = new ArrayBuffer(4); ab.transfer()', /ArrayBuffer\.transfer requires ARC/],
+    ['Object.defineProperties({}, { a: { value: 1 } })', /Object\.defineProperties requires ARC/],
+    ['import { setInterval } from "node:timers/promises"; setInterval(1)', /timers require ARC/],
+    [
+      'import { EventEmitter, on } from "node:events"; on(new EventEmitter(), "x")',
+      /EventEmitter requires ARC/,
+    ],
+    ['{ await using x = null }', /Promise and async require ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-33.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    'break missing',
+    'continue missing',
+    'outer: { continue outer }',
+    'outer: outer: while (false) {}',
+    'function f() { await using x = null }',
+    'function* g() { await using x = null }',
+    'Error.unknown()',
+    'async function f() { outer: { continue outer } }',
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-33.ts', code), /invalid-33\.ts:\d+:\d+/)
+  }
+}
+
+export function stage5Es2025Tests({ compare, checkCollections }: RunnerHooks) {
+  stage5RejectTests()
+  compare('examples/es2025-control-33.ts')
+  checkCollections('tests/fixtures/es2025-control-33.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/es2025-noarc-33.ts', flags, [[], ['long']])
+  }
+}

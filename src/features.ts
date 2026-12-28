@@ -74,6 +74,8 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
   if (op === 'weakmap_new' || op === 'weakset_new') f.weak = true
   else if (
     op.startsWith('error_new_') ||
+    op === 'error_isError' ||
+    op.startsWith('dispose_') ||
     op === 'map_groupBy' ||
     op === 'regex_escape' ||
     (op.startsWith('object_') &&
@@ -87,9 +89,11 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
         'object_is',
         'object_getOwnPropertySymbols',
       ].includes(op))
-  )
+  ) {
     f.obj_extra = true
-  else if (op === 'global_BigInt' || op.startsWith('bigint_') || op === 'process_hrtime_bigint')
+    if (op.startsWith('dispose_')) f.symbol = true
+    if (op === 'dispose_async') f.async_rt = true
+  } else if (op === 'global_BigInt' || op.startsWith('bigint_') || op === 'process_hrtime_bigint')
     f.bigint = true
   else if (
     op === 'global_Symbol' ||
@@ -116,6 +120,7 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
   ) {
     f.async_rt = true
     if (op.startsWith('tp_')) f.events = true
+    if (op === 'tp_setInterval') f.symbol = true
   } else if (
     op.startsWith('uint8_') ||
     op.startsWith('buffer_') ||
@@ -174,7 +179,7 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
     op === 'process_eventNames'
   ) {
     f.events = true
-    if (op === 'events_addAbortListener') f.symbol = true
+    if (op === 'events_addAbortListener' || op === 'events_on') f.symbol = true
   } else return false
   return true
 }
@@ -388,7 +393,10 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
     const op = ir[0]
     if (op === 'bigint') f.bigint = true
     else if (op === 'isErrorNamed') f.obj_extra = true
-    else if (op === 'classError') {
+    else if (op === 'tryDispose') {
+      f.obj_extra = true
+      f.symbol = true
+    } else if (op === 'classError' || op === 'classExprError') {
       f.obj_extra = true
       f.lang_ops = true
     } else if (

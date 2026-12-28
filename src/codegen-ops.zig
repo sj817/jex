@@ -37,7 +37,7 @@ pub fn selection(e: anytype, args: []const Json, id: usize) WriteError!void {
         try e.emit(at(item, 2));
     }
     try e.endZone(previous);
-    try e.put("if(flow.kind==.stop)flow.kind=.normal;\n");
+    try e.put("if(flow.kind==.stop and flow.label==0)flow.kind=.normal;\n");
     try e.propagate();
     try e.put("}\n");
 }
@@ -167,6 +167,14 @@ pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!
         try e.emit(args[1]);
         try e.out.print(", {}, comptime &.{{", .{args[2].bool});
         try emitClassMembers(e, args[3..]);
+    } else if (is(op, "classExprError")) {
+        try e.out.print("Class.createExprBuiltinError({d}, {}, \"{s}\", comptime &.{{", .{ args[0].integer, args[1].bool, at(args[2], 1).string });
+        try emitClassMembers(e, args[3..]);
+    } else if (is(op, "classExpr")) {
+        try e.out.print("Class.createExpr({d}, {}, ", .{ args[0].integer, args[1].bool });
+        try e.emit(args[2]);
+        try e.out.print(", {}, comptime &.{{", .{args[3].bool});
+        try emitClassMembers(e, args[4..]);
     } else if (is(op, "initialize")) {
         try e.out.print("Class.initialize({d});\n", .{args[0].integer});
         if (e.exceptions) try e.propagate();
@@ -261,7 +269,9 @@ pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
         }
         try e.put("})");
     } else if (is(op, "named") or is(op, "closure")) {
-        try e.put("Callable.make(jex_fn_");
+        const fk = e.fnKindTag(@intCast(args[0].integer));
+        const custom = !is(fk, "normal");
+        try e.put(if (custom) "Callable.makeKind(jex_fn_" else "Callable.make(jex_fn_");
         try e.index(args[0]);
         try e.put(", ");
         try e.index(args[1]);
@@ -272,7 +282,7 @@ pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
             if (i > 0) try e.put(", ");
             try e.emit(arg);
         }
-        try e.put("})");
+        if (custom) try e.out.print("}}, .{s})", .{fk}) else try e.put("})");
     } else if (is(op, "invoke")) {
         try e.put(if (is(tag(args[0]), "target")) "Class.invoke(" else "Callable.invoke(");
         try e.emit(args[0]);

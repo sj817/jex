@@ -75,6 +75,7 @@ const NodeDispatchExtra = struct {
         }
         if (comptime feat.async_rt and feat.events) {
             if (comptime eq(u8, name, "tp_setTimeout")) return TimersPromises.setTimeoutPromise(args);
+            if (comptime eq(u8, name, "tp_setInterval")) return TimersPromises.setIntervalPromise(args);
             if (comptime eq(u8, name, "tp_setImmediate")) return TimersPromises.setImmediatePromise(args);
         }
         if (comptime feat.async_rt) {

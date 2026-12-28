@@ -29,6 +29,7 @@ import {
   lowerBuiltinStaticMember,
   lowerInstanceof,
 } from './lower-builtin.ts'
+import { lowerClassExpression } from './lower-class.ts'
 import { lowerProcessCall, lowerProcessMember, wrapBuiltinFn } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
 
@@ -92,6 +93,7 @@ function lowerFunctionExpr(
           : (name) => (name === '#this' ? undefined : env.lookup(name)),
       captures,
       privates: env.privates,
+      classSelfs: env.classSelfs,
       hasThis,
       isAsync: n.async,
       isGenerator: n.generator,
@@ -421,6 +423,8 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
     case 'ArrowFunctionExpression':
     case 'FunctionExpression':
       return lowerFunctionExpr(env, n)
+    case 'ClassExpression':
+      return lowerClassExpression(env, n)
     case 'Literal':
       if ('regex' in n && n.regex) {
         if (!n.regex.pattern.isWellFormed()) env.unit.fail(n, 'invalid RegExp literal')
@@ -444,6 +448,8 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
       const ref = env.lookup(n.name)
       if (ref?.pending) env.unit.fail(n, 'binding used before initialization')
       if (ref) return env.load(ref)
+      const selfSlot = env.classSelfs.get(n.name)
+      if (selfSlot !== undefined) return ['global', selfSlot]
       const binding = env.unit.names.get(n.name)
       if (binding?.kind === 'fn') return ['named', binding.id, callbackArity(binding.n.params)]
       if (binding?.kind === 'value') return ['global', binding.id]

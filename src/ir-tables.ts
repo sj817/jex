@@ -84,8 +84,10 @@ export const objectCalls = new Set([
   'is',
   'create',
   'defineProperty',
+  'defineProperties',
   'getOwnPropertyNames',
   'getOwnPropertyDescriptor',
+  'getOwnPropertyDescriptors',
   'getOwnPropertySymbols',
   'freeze',
   'isFrozen',
@@ -118,6 +120,7 @@ export const errorSubclasses = [
   'URIError',
   'EvalError',
   'AggregateError',
+  'SuppressedError',
 ] as const
 export const arrayCalls = new Set(['isArray', 'from', 'of'])
 export const stringCalls = new Set(['fromCharCode', 'fromCodePoint'])
@@ -125,6 +128,7 @@ export const dateCalls = new Set(['now', 'parse', 'UTC'])
 export const promiseCalls = new Set([
   'resolve',
   'reject',
+  'try',
   'withResolvers',
   'all',
   'allSettled',
@@ -155,6 +159,12 @@ export const consoleCalls = new Set([
   'timeLog',
   'timeEnd',
   'dir',
+  'count',
+  'countReset',
+  'group',
+  'groupCollapsed',
+  'groupEnd',
+  'table',
 ])
 export const globalCryptoCalls = new Set(['randomUUID', 'getRandomValues'])
 export const subtleCalls = new Set([
@@ -321,6 +331,7 @@ export const builtinFunctionNames = new Set([
   'URIError',
   'EvalError',
   'AggregateError',
+  'SuppressedError',
   'Array',
   'Map',
   'Set',

@@ -22,7 +22,7 @@ function walkNodeForMethods(node: unknown, classMethods: Set<string>, objectMeth
     return
   }
   const n = node as Node
-  if (n.type === 'ClassDeclaration') {
+  if (n.type === 'ClassDeclaration' || n.type === 'ClassExpression') {
     for (const m of n.body.body) {
       if (m.type === 'MethodDefinition' && !m.computed && m.key.type === 'Identifier') {
         if (m.kind === 'method') classMethods.add(m.key.name)
@@ -112,6 +112,7 @@ function lowerMethodMember(
   slot: number,
   derived: boolean,
   privates: PrivateScope | undefined,
+  classSelfs: Map<string, number>,
   seen: Set<string>,
 ): IR {
   const isPriv = m.key.type === 'PrivateIdentifier'
@@ -151,6 +152,7 @@ function lowerMethodMember(
   env.state.all[id] = env.state.compile(env.unit, fn.params, fn.body.body, {
     home: { slot, derived, kind: ctor ? 'ctor' : 'method', privates },
     privates,
+    classSelfs,
     isAsync: fn.async,
     isGenerator: fn.generator,
   })
@@ -162,25 +164,14 @@ function lowerMethodMember(
   ]
 }
 
-export function lowerClassDeclaration(env: ScopeEnv, n: Class): IR[] {
-  if (!env.moduleScope() || !n.id || n.abstract || n.declare || n.decorators?.length)
-    env.unit.fail(n, 'expected concrete module class')
-  const binding = env.unit.names.get(n.id.name)
-  if (binding?.kind !== 'value') env.unit.fail(n)
-  const slot = binding.id
-  const errBase = findBuiltinErrorBase(env, n.superClass)
-  const derived = !!n.superClass
-  if (
-    n.superClass &&
-    !errBase &&
-    n.superClass.type !== 'Identifier' &&
-    n.superClass.type !== 'MemberExpression'
-  )
-    env.unit.fail(n, 'expected named superclass')
-  if (errBase) env.state.control = env.state.exceptions = true
-  const definition: IR = errBase
-    ? ['classError', slot, ['str', errBase]]
-    : ['class', slot, n.superClass ? lowerExpr(env, n.superClass) : ['undefined'], derived]
+function lowerClassBody(
+  env: ScopeEnv,
+  n: Class,
+  slot: number,
+  derived: boolean,
+  definition: IR,
+  classSelfs: Map<string, number>,
+): void {
   const privates = registerPrivateMembers(env, n, slot)
   const fields: Field[] = []
   const staticItems: (Field | StaticBlock)[] = []
@@ -216,13 +207,14 @@ export function lowerClassDeclaration(env: ScopeEnv, n: Class): IR[] {
       continue
     }
     if (m.type === 'MethodDefinition')
-      definition.push(lowerMethodMember(env, m, slot, derived, privates, seen))
+      definition.push(lowerMethodMember(env, m, slot, derived, privates, classSelfs, seen))
   }
   if (fields.length) {
     const id = ++env.state.nextId
     env.state.all[id] = env.state.compile(env.unit, [], [], {
       home: { slot, derived, kind: 'fields', fields, privates },
       privates,
+      classSelfs,
     })
     definition.push(['member', 'fields', ['str', ''], ['named', id, 0]])
   }
@@ -231,12 +223,48 @@ export function lowerClassDeclaration(env: ScopeEnv, n: Class): IR[] {
     env.state.all[id] = env.state.compile(env.unit, [], [], {
       home: { slot, derived, kind: 'static_block', staticItems, privates },
       privates,
+      classSelfs,
       noReturn: true,
     })
     definition.push(['member', 'statics', ['str', ''], ['named', id, 0]])
   }
+}
+
+export function lowerClassDeclaration(env: ScopeEnv, n: Class): IR[] {
+  if (!env.moduleScope() || !n.id || n.abstract || n.declare || n.decorators?.length)
+    env.unit.fail(n, 'expected concrete module class')
+  const binding = env.unit.names.get(n.id.name)
+  if (binding?.kind !== 'value') env.unit.fail(n)
+  const slot = binding.id
+  const errBase = findBuiltinErrorBase(env, n.superClass)
+  const derived = !!n.superClass
+  if (errBase) env.state.control = env.state.exceptions = true
+  const definition: IR = errBase
+    ? ['classError', slot, ['str', errBase]]
+    : ['class', slot, n.superClass ? lowerExpr(env, n.superClass) : ['undefined'], derived]
+  lowerClassBody(env, n, slot, derived, definition, env.classSelfs)
   return [
     ['globalInit', slot, definition],
     ['initialize', slot],
   ]
+}
+
+export function lowerClassExpression(env: ScopeEnv, n: Class, superOverride?: IR): IR {
+  if (n.abstract || n.declare || n.decorators?.length)
+    env.unit.fail(n, 'expected concrete class expression')
+  const slot = env.state.globals++
+  const errBase = findBuiltinErrorBase(env, n.superClass)
+  const derived = !!n.superClass
+  if (errBase) env.state.control = env.state.exceptions = true
+  const named = !!n.id
+  const childSelfs = new Map(env.classSelfs)
+  if (n.id) childSelfs.set(n.id.name, slot)
+  const superIr: IR = errBase
+    ? ['undefined']
+    : (superOverride ?? (n.superClass ? lowerExpr(env, n.superClass) : ['undefined']))
+  const definition: IR = errBase
+    ? ['classExprError', slot, named, ['str', errBase]]
+    : ['classExpr', slot, named, superIr, derived]
+  lowerClassBody(env, n, slot, derived, definition, childSelfs)
+  return definition
 }

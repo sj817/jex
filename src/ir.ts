@@ -43,6 +43,7 @@ export type CompileOptions = {
   captures?: IR[]
   home?: ClassScope
   privates?: PrivateScope
+  classSelfs?: Map<string, number>
   hasThis?: boolean
   noReturn?: boolean
   isAsync?: boolean
@@ -53,6 +54,7 @@ export type CompilerState = {
   control: boolean
   exceptions: boolean
   hasAccessors: boolean
+  globals: number
   classMethods: Set<string>
   objectMethods: Set<string>
   builtinWrappers: Map<string, number>

@@ -420,10 +420,13 @@ const WebGlobals = struct {
             output.flush() catch @panic("stdout");
         }
     }
+    fn writeConsoleLine(bytes: []const u8, is_err: bool) void {
+        ConsoleExtra.writeIndented(is_err, ConsoleExtra.group_depth, bytes);
+    }
     fn consoleLog(args: []const V, is_err: bool) V {
         const txt = NodeUtil.format(args);
         defer txt.drop();
-        writeLine(txt.str.bytes, is_err);
+        writeConsoleLine(txt.str.bytes, is_err);
         return .undef;
     }
     fn consoleAssert(args: []const V) V {
@@ -433,7 +436,7 @@ const WebGlobals = struct {
         }
         if (args.len <= 1) {
             Builtins.release(args);
-            writeLine("Assertion failed", true);
+            writeConsoleLine("Assertion failed", true);
             return .undef;
         }
         args[0].drop();
@@ -441,14 +444,14 @@ const WebGlobals = struct {
         defer rest.drop();
         const line = String.concat("Assertion failed: ", rest.str.bytes);
         defer line.drop();
-        writeLine(line.str.bytes, true);
+        writeConsoleLine(line.str.bytes, true);
         return .undef;
     }
     fn consoleDir(args: []const V) V {
         defer Builtins.release(args);
         const txt = NodeUtil.inspect(&.{Builtins.arg(args, 0).read()});
         defer txt.drop();
-        writeLine(txt.str.bytes, false);
+        writeConsoleLine(txt.str.bytes, false);
         return .undef;
     }
 
@@ -461,7 +464,7 @@ const WebGlobals = struct {
         out.appendSlice(allocator, "Timer '") catch @panic("out of memory");
         out.appendSlice(allocator, label) catch @panic("out of memory");
         out.appendSlice(allocator, suffix) catch @panic("out of memory");
-        writeLine(out.items, true);
+        writeConsoleLine(out.items, true);
     }
     fn formatElapsed(label: []const u8, start_ns: i96, out: *std.ArrayList(u8)) void {
         const elapsed_ms = @as(f64, @floatFromInt(EventLoop.monotonicNs() - start_ns)) / 1_000_000.0;
@@ -498,7 +501,7 @@ const WebGlobals = struct {
             out.append(allocator, ' ') catch @panic("out of memory");
             out.appendSlice(allocator, extra.str.bytes) catch @panic("out of memory");
         } else Builtins.release(args);
-        writeLine(out.items, false);
+        writeConsoleLine(out.items, false);
         return .undef;
     }
     fn consoleTimeEnd(args: []const V) V {
@@ -514,10 +517,11 @@ const WebGlobals = struct {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
         formatElapsed(label, slot.start_ns, &out);
-        writeLine(out.items, false);
+        writeConsoleLine(out.items, false);
         return .undef;
     }
     fn cleanupConsoleTimers() void {
         ConsoleTimers.cleanup();
+        ConsoleExtra.cleanup();
     }
 };

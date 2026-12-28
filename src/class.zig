@@ -28,6 +28,24 @@ const Class = struct {
         value.collection.class_id = slot;
         return value;
     }
+    fn createExpr(slot: usize, named: bool, parent: V, derived: bool, methods: []const Method) V {
+        const cls = create(slot, parent, derived, methods);
+        if (named) {
+            if (globals[slot]) |old| old.drop();
+            globals[slot] = cls.read();
+        }
+        fields(slot, cls, .statics);
+        return cls;
+    }
+    fn createExprBuiltinError(slot: usize, named: bool, err_name: []const u8, methods: []const Method) V {
+        const cls = createBuiltinError(slot, err_name, methods);
+        if (named) {
+            if (globals[slot]) |old| old.drop();
+            globals[slot] = cls.read();
+        }
+        fields(slot, cls, .statics);
+        return cls;
+    }
     fn hasClass(start: ?usize, target_slot: usize) bool {
         var cursor = start;
         while (cursor) |id| : (cursor = table[id].parent) {

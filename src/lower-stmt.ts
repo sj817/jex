@@ -2,9 +2,11 @@ import type {
   ForInStatement,
   ForOfStatement,
   ForStatement,
+  LabeledStatement,
   Node,
   SwitchStatement,
   TryStatement,
+  VariableDeclaration,
 } from 'oxc-parser'
 import type { IR } from './ir.ts'
 import { lowerAssignment } from './lower-assign.ts'
@@ -80,7 +82,42 @@ function lowerEffect(env: ScopeEnv, n: Node): IR {
     : ['discard', lowerExpr(env, n)]
 }
 
+function isLoopNode(n: Stmt): boolean {
+  let cur: Stmt = n
+  while (cur.type === 'LabeledStatement') cur = cur.body
+  return (
+    cur.type === 'WhileStatement' ||
+    cur.type === 'DoWhileStatement' ||
+    cur.type === 'ForStatement' ||
+    cur.type === 'ForOfStatement' ||
+    cur.type === 'ForInStatement'
+  )
+}
+
+function withLabels(ir: IR, ids: number[]): IR {
+  return ids.length ? [...ir, ['loopLabels', ...ids]] : ir
+}
+
+function lowerLabeled(env: ScopeEnv, n: LabeledStatement): IR[] {
+  const name = n.label.name
+  if (env.labels.some((l) => l.name === name)) env.unit.fail(n, `duplicate label ${name}`)
+  const id = env.nextLabelId++
+  const isLoop = isLoopNode(n.body)
+  env.state.control = true
+  env.labels.push({ name, id, isLoop })
+  if (isLoop) {
+    env.pendingLoopLabels.push(id)
+    const out = lowerStatement(env, n.body)
+    env.labels.pop()
+    return out
+  }
+  const body = lowerBlock(env, n.body)
+  env.labels.pop()
+  return [['labeled', id, body]]
+}
+
 function lowerForIn(env: ScopeEnv, n: ForInStatement): IR[] {
+  const labelIds = env.takeLoopLabels()
   return env.scoped(() => {
     const left = n.left
     if (left.type !== 'VariableDeclaration' || (left.kind !== 'const' && left.kind !== 'let'))
@@ -90,12 +127,19 @@ function lowerForIn(env: ScopeEnv, n: ForInStatement): IR[] {
     const source: IR = ['builtin', 'forin_keys', lowerExpr(env, n.right)]
     const slot = env.allocSlot()
     return [
-      [
-        'each',
-        slot,
-        source,
-        ['block', ...lowerBind(env, pattern, ['local', slot], left.kind), lowerBlock(env, n.body)],
-      ],
+      withLabels(
+        [
+          'each',
+          slot,
+          source,
+          [
+            'block',
+            ...lowerBind(env, pattern, ['local', slot], left.kind),
+            lowerBlock(env, n.body),
+          ],
+        ],
+        labelIds,
+      ),
     ]
   })
 }
@@ -133,30 +177,62 @@ function lowerSwitch(env: ScopeEnv, n: SwitchStatement): IR[] {
 }
 
 function lowerForOf(env: ScopeEnv, n: ForOfStatement): IR[] {
+  const labelIds = env.takeLoopLabels()
   return env.scoped(() => {
     const left = n.left
     if (
       n.await ||
       left.type !== 'VariableDeclaration' ||
-      (left.kind !== 'const' && left.kind !== 'let')
+      (left.kind !== 'const' && left.kind !== 'let' && left.kind !== 'using')
     )
-      env.unit.fail(n, 'expected for-of with let or const')
+      env.unit.fail(n, 'expected for-of with let, const or using')
     const pattern = left.declarations[0].id
     env.reserve(pattern)
     const source = lowerExpr(env, n.right)
     const slot = env.allocSlot()
+    if (left.kind === 'using') {
+      if (pattern.type !== 'Identifier') env.unit.fail(pattern, 'using requires an identifier')
+      env.state.control = env.state.exceptions = true
+      const initIr = lowerBind(
+        env,
+        pattern,
+        ['builtin', 'dispose_check', ['local', slot], ['bool', false]],
+        'const',
+      )
+      const ref = env.lookup(pattern.name)
+      const valIr: IR = ref && !ref.pending ? env.load(ref) : ['local', slot]
+      return [
+        withLabels(
+          [
+            'each',
+            slot,
+            source,
+            ['block', ...initIr, ['tryDispose', valIr, lowerBlock(env, n.body)]],
+          ],
+          labelIds,
+        ),
+      ]
+    }
     return [
-      [
-        'each',
-        slot,
-        source,
-        ['block', ...lowerBind(env, pattern, ['local', slot], left.kind), lowerBlock(env, n.body)],
-      ],
+      withLabels(
+        [
+          'each',
+          slot,
+          source,
+          [
+            'block',
+            ...lowerBind(env, pattern, ['local', slot], left.kind),
+            lowerBlock(env, n.body),
+          ],
+        ],
+        labelIds,
+      ),
     ]
   })
 }
 
 function lowerFor(env: ScopeEnv, n: ForStatement): IR[] {
+  const labelIds = env.takeLoopLabels()
   return env.scoped(() => {
     const init = !n.init
       ? []
@@ -172,7 +248,14 @@ function lowerFor(env: ScopeEnv, n: ForStatement): IR[] {
     }
     if (n.update) update.push(lowerEffect(env, n.update))
     return [
-      ['block', ...init, ['while', n.test ? lowerExpr(env, n.test) : ['bool', true], loop, update]],
+      [
+        'block',
+        ...init,
+        withLabels(
+          ['while', n.test ? lowerExpr(env, n.test) : ['bool', true], loop, update],
+          labelIds,
+        ),
+      ],
     ]
   })
 }
@@ -188,14 +271,25 @@ export function lowerStatement(env: ScopeEnv, n: Stmt): IR[] {
       return [['throw', lowerExpr(env, n.argument)]]
     case 'TryStatement':
       return lowerTry(env, n)
+    case 'LabeledStatement':
+      return lowerLabeled(env, n)
     case 'BreakStatement':
-    case 'ContinueStatement':
-      if (n.label) env.unit.fail(n, 'labels are not supported')
+    case 'ContinueStatement': {
       env.state.control = true
-      return [[n.type === 'BreakStatement' ? 'stop' : 'next']]
-    case 'DoWhileStatement':
+      const isBreak = n.type === 'BreakStatement'
+      if (n.label) {
+        const target = env.labels.findLast((l) => l.name === n.label?.name)
+        if (!target) env.unit.fail(n, `unknown label ${n.label.name}`)
+        if (!isBreak && !target.isLoop) env.unit.fail(n, 'continue target must be a loop')
+        return [[isBreak ? 'stop' : 'next', target.id]]
+      }
+      return [[isBreak ? 'stop' : 'next']]
+    }
+    case 'DoWhileStatement': {
+      const labelIds = env.takeLoopLabels()
       env.state.control = true
-      return [['do', lowerExpr(env, n.test), lowerBlock(env, n.body)]]
+      return [withLabels(['do', lowerExpr(env, n.test), lowerBlock(env, n.body)], labelIds)]
+    }
     case 'SwitchStatement':
       return lowerSwitch(env, n)
     case 'ClassDeclaration':
@@ -237,8 +331,10 @@ export function lowerStatement(env: ScopeEnv, n: Stmt): IR[] {
       if (n.alternate) parts.push(lowerBlock(env, n.alternate))
       return [parts]
     }
-    case 'WhileStatement':
-      return [['while', lowerExpr(env, n.test), lowerBlock(env, n.body)]]
+    case 'WhileStatement': {
+      const labelIds = env.takeLoopLabels()
+      return [withLabels(['while', lowerExpr(env, n.test), lowerBlock(env, n.body)], labelIds)]
+    }
     case 'ForStatement':
       return lowerFor(env, n)
     default:
@@ -246,10 +342,44 @@ export function lowerStatement(env: ScopeEnv, n: Stmt): IR[] {
   }
 }
 
+function lowerSyncUsing(env: ScopeEnv, decl: VariableDeclaration, idx: number, rest: Stmt[]): IR[] {
+  if (decl.kind === 'await using') env.unit.fail(decl, 'await using requires an async function')
+  if (idx >= decl.declarations.length) return lowerSeqItems(env, rest)
+  const d = decl.declarations[idx]
+  if (d.id.type !== 'Identifier' || !d.init)
+    env.unit.fail(d, 'using requires an identifier with initializer')
+  env.state.control = env.state.exceptions = true
+  const checked: IR = ['builtin', 'dispose_check', lowerExpr(env, d.init), ['bool', false]]
+  const initStmts = lowerBind(env, d.id, checked, 'const')
+  const valRef = env.lookup(d.id.name)
+  const b = env.unit.names.get(d.id.name)
+  const valIr: IR =
+    valRef && !valRef.pending
+      ? env.load(valRef)
+      : b?.kind === 'value'
+        ? ['global', b.id]
+        : env.unit.fail(d)
+  const tail = lowerSyncUsing(env, decl, idx + 1, rest)
+  return [...initStmts, ['tryDispose', valIr, ['block', ...tail]]]
+}
+
+function lowerSeqItems(env: ScopeEnv, nodes: Stmt[]): IR[] {
+  const out: IR[] = []
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i]
+    if (n.type === 'VariableDeclaration' && (n.kind === 'using' || n.kind === 'await using')) {
+      out.push(...lowerSyncUsing(env, n, 0, nodes.slice(i + 1)))
+      break
+    }
+    out.push(...lowerStatement(env, n))
+  }
+  return out
+}
+
 export function lowerSequence(env: ScopeEnv, nodes: Stmt[]): IR[] {
   for (const n of nodes)
     if (n.type === 'VariableDeclaration') {
       for (const d of n.declarations) env.reserve(d.id)
     }
-  return nodes.flatMap((n) => lowerStatement(env, n))
+  return lowerSeqItems(env, nodes)
 }

@@ -361,6 +361,7 @@ const LangOps = struct {
         defer Builtins.release(args);
         receiver.collection.is_error = true;
         const is_agg = eq(u8, err_name, "AggregateError");
+        const is_sup = eq(u8, err_name, "SuppressedError");
         if (is_agg) {
             const errors_src = Builtins.arg(args, 0);
             if (!Iterator.canIterate(errors_src)) {
@@ -373,12 +374,15 @@ const LangOps = struct {
             defer iter.deinit();
             while (iter.next()) |item| pack.add(item);
             defineOwn(receiver, str("errors"), Collection.make(true, pack.values.items));
+        } else if (is_sup) {
+            defineOwn(receiver, str("error"), Builtins.arg(args, 0).read());
+            defineOwn(receiver, str("suppressed"), Builtins.arg(args, 1).read());
         }
-        const msg_v = Builtins.arg(args, if (is_agg) 1 else 0);
-        const opt_v = Builtins.arg(args, if (is_agg) 2 else 1);
+        const msg_v = Builtins.arg(args, if (is_sup) 2 else if (is_agg) 1 else 0);
+        const opt_v = Builtins.arg(args, if (is_sup) 3 else if (is_agg) 2 else 1);
         const text = if (msg_v == .undef) str("") else if (msg_v == .str) msg_v.read() else plus(str(""), msg_v.read());
         defineOwn(receiver, str("message"), text);
-        if (opt_v == .collection and opt_v.collection.kind == .object) {
+        if (!is_sup and opt_v == .collection and opt_v.collection.kind == .object) {
             if (opt_v.collection.lookup("cause")) |cslot| defineOwn(receiver, str("cause"), cslot.read());
         }
     }

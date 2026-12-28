@@ -402,6 +402,7 @@ const NodeUtil = struct {
     fn typeCheck(comptime name: []const u8, args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
+        if (NodeUtilTypesExtra.checkValue(name, v)) |hit| return boolean(hit);
         if (v != .collection) return boolean(false);
         const c = v.collection;
         if (comptime eq(u8, name, "isNativeError")) return boolean(c.is_error);

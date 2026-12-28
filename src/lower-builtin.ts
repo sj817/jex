@@ -140,6 +140,10 @@ export function lowerBuiltinMemberCall(
     if (!mathCalls.has(name)) env.unit.fail(n, `unsupported Math.${name}`)
     return ['math', name, ...args]
   }
+  if (env.builtin(obj, 'Error')) {
+    if (name !== 'isError') env.unit.fail(n, `unsupported Error.${name}`)
+    return ['builtin', 'error_isError', ...args]
+  }
   if (env.builtin(obj, 'Object')) {
     if (!objectCalls.has(name)) env.unit.fail(n, `unsupported Object.${name}`)
     if (
@@ -148,8 +152,8 @@ export function lowerBuiltinMemberCall(
       !(n.arguments.length > 0 && n.arguments[0].type === 'ObjectExpression')
     )
       env.unit.fail(n, 'Object.assign mutation requires ARC')
-    if (env.state.noArc && name === 'defineProperty')
-      env.unit.fail(n, 'Object.defineProperty requires ARC')
+    if (env.state.noArc && (name === 'defineProperty' || name === 'defineProperties'))
+      env.unit.fail(n, `Object.${name} requires ARC`)
     if (
       name !== 'is' &&
       name !== 'isFrozen' &&
@@ -267,4 +271,6 @@ export function checkNoArcMethod(env: ScopeEnv, n: CallExpression, name: string)
   if (['listen', 'close', 'on', 'setHeader', 'removeHeader', 'writeHead', 'end'].includes(name))
     env.unit.fail(n, 'node:http requires ARC')
   if (name === 'next') env.unit.fail(n, 'iterator mutation requires ARC')
+  if (name === 'transfer' || name === 'transferToFixedLength')
+    env.unit.fail(n, 'ArrayBuffer.transfer requires ARC')
 }

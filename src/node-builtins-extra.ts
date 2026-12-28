@@ -14,6 +14,7 @@ function fn(
 function makeEventsModule(): Exports {
   const root: Exports = new Map([
     ['once', fn('events_once', 2, true, true, 'EventEmitter requires ARC')],
+    ['on', fn('events_on', 3, true, true, 'EventEmitter requires ARC')],
     ['getEventListeners', fn('events_getEventListeners', 2)],
     ['setMaxListeners', fn('events_setMaxListeners', 64)],
     [
@@ -79,6 +80,29 @@ function makeUtilTypesExports(): Exports {
     ['isBigUint64Array', fn('util_types_isBigUint64Array', 1, false)],
     ['isBigIntObject', fn('util_types_isBigIntObject', 1, false)],
     ['isSymbolObject', fn('util_types_isSymbolObject', 1, false)],
+    ['isWeakMap', fn('util_types_isWeakMap', 1, false)],
+    ['isWeakSet', fn('util_types_isWeakSet', 1, false)],
+    ['isAsyncFunction', fn('util_types_isAsyncFunction', 1, false)],
+    ['isGeneratorFunction', fn('util_types_isGeneratorFunction', 1, false)],
+    ['isGeneratorObject', fn('util_types_isGeneratorObject', 1, false)],
+    ['isMapIterator', fn('util_types_isMapIterator', 1, false)],
+    ['isSetIterator', fn('util_types_isSetIterator', 1, false)],
+    ['isInt8Array', fn('util_types_isInt8Array', 1, false)],
+    ['isUint8ClampedArray', fn('util_types_isUint8ClampedArray', 1, false)],
+    ['isInt16Array', fn('util_types_isInt16Array', 1, false)],
+    ['isUint16Array', fn('util_types_isUint16Array', 1, false)],
+    ['isInt32Array', fn('util_types_isInt32Array', 1, false)],
+    ['isUint32Array', fn('util_types_isUint32Array', 1, false)],
+    ['isFloat32Array', fn('util_types_isFloat32Array', 1, false)],
+    ['isFloat64Array', fn('util_types_isFloat64Array', 1, false)],
+    ['isKeyObject', fn('util_types_isKeyObject', 1, false)],
+    ['isCryptoKey', fn('util_types_isCryptoKey', 1, false)],
+    ['isArgumentsObject', fn('util_types_isArgumentsObject', 1, false)],
+    ['isExternal', fn('util_types_isExternal', 1, false)],
+    ['isModuleNamespaceObject', fn('util_types_isModuleNamespaceObject', 1, false)],
+    ['isProxy', fn('util_types_isProxy', 1, false)],
+    ['isSharedArrayBuffer', fn('util_types_isSharedArrayBuffer', 1, false)],
+    ['isFloat16Array', fn('util_types_isFloat16Array', 1, false)],
   ])
 }
 
@@ -204,6 +228,7 @@ function makeChildProcessModule(): Exports {
 function makeTimersPromisesModule(): Exports {
   const root: Exports = new Map<string, Binding | null>([
     ['setTimeout', fn('tp_setTimeout', 3, true, true, 'timers require ARC')],
+    ['setInterval', fn('tp_setInterval', 3, true, true, 'timers require ARC')],
     ['setImmediate', fn('tp_setImmediate', 2, true, true, 'timers require ARC')],
   ])
   root.set('default', { kind: 'namespace', exports: root })

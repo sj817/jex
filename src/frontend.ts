@@ -39,6 +39,7 @@ function compileFunction(
     options.privates,
     options.hasThis,
     options.noReturn,
+    options.classSelfs,
   )
   for (const p of params) env.reserve(p)
   const code: IR[] = params.flatMap((p, i) =>
@@ -130,6 +131,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
     control: false,
     exceptions: false,
     hasAccessors: false,
+    globals: graph.globals,
     classMethods: declared.classMethods,
     objectMethods: declared.objectMethods,
     builtinWrappers: new Map(),
@@ -174,7 +176,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
     control: state.control || needsEx,
     exceptions: needsEx,
     hasAccessors: state.hasAccessors,
-    globals: graph.globals,
+    globals: state.globals,
     modules: graph.units.length,
     removed,
   }

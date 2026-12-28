@@ -14,6 +14,7 @@ import {
   stage4aApiTests,
   stage4b1LangTests,
   stage4b2GenTlaTests,
+  stage5Es2025Tests,
 } from './node-stdlib-extra.ts'
 import { type RunnerHooks, spawnAsync } from './runner.ts'
 
@@ -92,6 +93,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   stage4aApiTests(hooks)
   stage4b1LangTests(hooks)
   stage4b2GenTlaTests(hooks)
+  stage5Es2025Tests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {

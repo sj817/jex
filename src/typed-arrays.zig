@@ -1,6 +1,7 @@
 // Native ArrayBuffer, TypedArray (Int8..Float64), and DataView runtime views.
 const ArrayBufferObj = struct {
     storage: *ByteStorage,
+    detached: bool = false,
 
     fn wrap(st: *ByteStorage) *ArrayBufferObj {
         const ab = allocator.create(ArrayBufferObj) catch @panic("out of memory");
@@ -18,10 +19,12 @@ const ArrayBufferObj = struct {
         allocator.destroy(self);
     }
     fn clone(self: *const ArrayBufferObj) *ArrayBufferObj {
-        return wrap(ByteStorage.adopt(allocator.dupe(u8, self.storage.data) catch @panic("out of memory")));
+        const ab = wrap(ByteStorage.adopt(allocator.dupe(u8, self.storage.data) catch @panic("out of memory")));
+        ab.detached = self.detached;
+        return ab;
     }
     fn sliceBytes(self: *const ArrayBufferObj) []u8 {
-        return self.storage.data;
+        return if (self.detached) &.{} else self.storage.data;
     }
 };
 
@@ -178,18 +181,25 @@ const BinaryViews = struct {
         return boolean(v == .collection and (v.collection.kind == .bytes or v.collection.kind == .typed_array or v.collection.kind == .data_view));
     }
     fn abGetProperty(ab: *const ArrayBufferObj, name: []const u8) V {
-        if (eq(u8, name, "byteLength")) return Builtins.size(ab.storage.data.len);
-        if (eq(u8, name, "slice")) fail("ArrayBuffer methods require direct calls");
+        if (eq(u8, name, "byteLength")) return Builtins.size(if (ab.detached) 0 else ab.storage.data.len);
+        if (eq(u8, name, "maxByteLength")) return Builtins.size(if (ab.detached) 0 else ab.storage.data.len);
+        if (eq(u8, name, "detached")) return boolean(ab.detached);
+        if (eq(u8, name, "resizable")) return boolean(false);
+        if (eq(u8, name, "slice") or eq(u8, name, "transfer") or eq(u8, name, "transferToFixedLength")) fail("ArrayBuffer methods require direct calls");
         return .undef;
     }
     fn abMethod(comptime name: []const u8, base: V, args: []const V) V {
         if (comptime eq(u8, name, "slice")) {
-            const bytes = base.collection.array_buffer.?.sliceBytes();
+            const ab = base.collection.array_buffer.?;
+            if (ab.detached) return Flow.throwError("TypeError", "Cannot slice a detached ArrayBuffer");
+            const bytes = ab.sliceBytes();
             const start = Builtins.position(Builtins.arg(args, 0), bytes.len, 0, true);
             const end = Builtins.position(Builtins.arg(args, 1), bytes.len, bytes.len, true);
             const copy = allocator.dupe(u8, bytes[@min(start, end)..end]) catch @panic("out of memory");
             return Collection.makeArrayBuffer(ArrayBufferObj.wrap(ByteStorage.adopt(copy)));
         }
+        if (comptime eq(u8, name, "transfer")) return ArrayBufferTransfer.transfer(base, args, false);
+        if (comptime eq(u8, name, "transferToFixedLength")) return ArrayBufferTransfer.transfer(base, args, true);
         fail("unsupported ArrayBuffer method");
     }
     fn viewStorage(ab: *ArrayBufferObj, byte_off: usize, byte_len: usize) struct { st: *ByteStorage, off: usize } {

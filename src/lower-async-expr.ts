@@ -9,6 +9,7 @@ import {
   builtinNewOps,
   consoleCalls,
   dateCalls,
+  errorSubclasses,
   type GenKind,
   globalCalls,
   globalCryptoCalls,
@@ -32,6 +33,7 @@ import {
   webStreamKinds,
 } from './ir.ts'
 import { lowerAsyncObject } from './lower-async-assign.ts'
+import { lowerClassExpression } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
 import { lowerYieldExpr, nodeHasSuspend } from './lower-gen.ts'
 import { lowerProcessCall } from './node-builtins.ts'
@@ -53,6 +55,7 @@ export type LoopFrame = {
   continuePc: number | null
   depth: number
   iterSlot?: number
+  labels?: string[]
 }
 
 export class AsyncCtx {
@@ -65,6 +68,8 @@ export class AsyncCtx {
   fins: FinFrame[] = []
   loops: LoopFrame[] = []
   temps: number[] = []
+  pendingLabels: string[] = []
+  activeLabels: { name: string; isLoop: boolean }[] = []
 
   constructor(env: ScopeEnv, genKind: GenKind = 'async', onReturn: (value: IR) => void = () => {}) {
     this.env = env
@@ -214,6 +219,10 @@ function lowerAsyncMemberCall(
     if (!subtleCalls.has(name)) env.unit.fail(n, `unsupported crypto.subtle.${name}`)
     return ['builtin', `subtle_${name}`, ...lowerArgList(ctx, n.arguments)]
   }
+  if (env.builtin(c.object, 'Error')) {
+    if (name !== 'isError') env.unit.fail(n, `unsupported Error.${name}`)
+    return ['builtin', 'error_isError', ...lowerArgList(ctx, n.arguments)]
+  }
   const builtins: [string, Set<string>, string][] = [
     ['Math', mathCalls, 'math'],
     ['JSON', jsonCalls, 'json_'],
@@ -264,10 +273,9 @@ function lowerAsyncMemberCall(
 function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
   const { env } = ctx
   const c = n.callee
-  if (env.builtin(c, 'Error')) {
-    if (n.arguments.length > 1 || n.arguments[0]?.type === 'SpreadElement')
-      env.unit.fail(n, 'Error accepts one message')
-    return ['errorObject', n.arguments.length ? lowerAsyncExpr(ctx, n.arguments[0]) : ['undefined']]
+  for (const errName of errorSubclasses) {
+    if (env.builtin(c, errName))
+      return ['builtin', `error_new_${errName}`, ...lowerArgList(ctx, n.arguments)]
   }
   for (const [name] of importedCtorNewOps)
     if (env.importedCtor(c, name)) env.unit.fail(n, `${name} requires new`)
@@ -332,10 +340,9 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
 
 function lowerAsyncNew(ctx: AsyncCtx, n: NewExpression): IR {
   const { env } = ctx
-  if (env.builtin(n.callee, 'Error')) {
-    if (n.arguments.length > 1 || n.arguments[0]?.type === 'SpreadElement')
-      env.unit.fail(n, 'Error accepts one message')
-    return ['errorObject', n.arguments.length ? lowerAsyncExpr(ctx, n.arguments[0]) : ['undefined']]
+  for (const errName of errorSubclasses) {
+    if (env.builtin(n.callee, errName))
+      return ['builtin', `error_new_${errName}`, ...lowerArgList(ctx, n.arguments)]
   }
   for (const [name, op] of importedCtorNewOps) {
     if (env.importedCtor(n.callee, name)) return ['builtin', op, ...lowerArgList(ctx, n.arguments)]
@@ -406,6 +413,10 @@ function lowerAsyncBinary(ctx: AsyncCtx, n: Extract<Node, { type: 'BinaryExpress
   if (n.operator === 'in') return ['in', left, lowerAsyncExpr(ctx, n.right)]
   if (n.operator === 'instanceof') {
     if (ctx.env.builtin(n.right, 'Error')) return ['isError', left]
+    for (const errName of errorSubclasses) {
+      if (errName !== 'Error' && ctx.env.builtin(n.right, errName))
+        return ['isErrorNamed', errName, left]
+    }
     for (const [name, kind] of builtinInstanceKinds) {
       if (ctx.env.builtin(n.right, name)) return ['isKind', kind, left]
     }
@@ -519,6 +530,15 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
     }
     case 'ObjectExpression':
       return lowerAsyncObject(ctx, n)
+    case 'ClassExpression': {
+      const isErrBase =
+        n.superClass && errorSubclasses.some((en) => ctx.env.builtin(n.superClass as Node, en))
+      return lowerClassExpression(
+        ctx.env,
+        n,
+        n.superClass && !isErrBase ? lowerAsyncExpr(ctx, n.superClass) : undefined,
+      )
+    }
     case 'TemplateLiteral': {
       const exprs = lowerArgList(ctx, n.expressions)
       let result: IR = ['str', '']

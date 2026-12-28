@@ -208,3 +208,60 @@ const NodeUtilExtra = struct {
         return String.adopt(std.fmt.allocPrint(allocator, "Unknown system error {d}", .{err_i}) catch @panic("out of memory"));
     }
 };
+
+const NodeUtilTypesExtra = struct {
+    const eq = std.mem.eql;
+
+    fn isTyped(v: V, comptime kind: TypedArrayObj.ElemKind) bool {
+        if (comptime !feat.binary) return false;
+        return v == .collection and v.collection.kind == .typed_array and v.collection.typed_array.?.elem_kind == kind;
+    }
+
+    fn checkValue(comptime name: []const u8, v: V) ?bool {
+        if (comptime eq(u8, name, "isWeakMap")) return if (comptime feat.weak) v == .collection and v.collection.kind == .weak_map else false;
+        if (comptime eq(u8, name, "isWeakSet")) return if (comptime feat.weak) v == .collection and v.collection.kind == .weak_set else false;
+        if (comptime eq(u8, name, "isAsyncFunction")) return v == .callable and (v.callable.fn_kind == .async_fn or v.callable.fn_kind == .async_gen_fn);
+        if (comptime eq(u8, name, "isGeneratorFunction")) return v == .callable and (v.callable.fn_kind == .gen_fn or v.callable.fn_kind == .async_gen_fn);
+        if (comptime eq(u8, name, "isGeneratorObject")) {
+            return if (comptime feat.async_rt) v == .collection and v.collection.kind == .async_frame and
+                (v.collection.async_frame.?.gen_mode == .sync_gen or v.collection.async_frame.?.gen_mode == .async_gen) else false;
+        }
+        if (comptime eq(u8, name, "isMapIterator")) {
+            return v == .collection and v.collection.kind == .iterator and
+                if (v.collection.iter.?.target) |t| t.kind == .map else false;
+        }
+        if (comptime eq(u8, name, "isSetIterator")) {
+            return v == .collection and v.collection.kind == .iterator and
+                if (v.collection.iter.?.target) |t| t.kind == .set else false;
+        }
+        inline for (.{
+            .{ "isInt8Array", TypedArrayObj.ElemKind.int8 },
+            .{ "isUint8ClampedArray", TypedArrayObj.ElemKind.uint8_clamped },
+            .{ "isInt16Array", TypedArrayObj.ElemKind.int16 },
+            .{ "isUint16Array", TypedArrayObj.ElemKind.uint16 },
+            .{ "isInt32Array", TypedArrayObj.ElemKind.int32 },
+            .{ "isUint32Array", TypedArrayObj.ElemKind.uint32 },
+            .{ "isFloat32Array", TypedArrayObj.ElemKind.float32 },
+            .{ "isFloat64Array", TypedArrayObj.ElemKind.float64 },
+        }) |spec| {
+            if (comptime eq(u8, name, spec[0])) return isTyped(v, spec[1]);
+        }
+        if (comptime eq(u8, name, "isKeyObject")) {
+            return if (comptime feat.crypto_asym) v == .collection and v.collection.kind == .crypto_key and !v.collection.crypto_key.?.is_web_key else false;
+        }
+        if (comptime eq(u8, name, "isCryptoKey")) {
+            return if (comptime feat.crypto_asym) v == .collection and v.collection.kind == .crypto_key and v.collection.crypto_key.?.is_web_key else false;
+        }
+        if (comptime eq(u8, name, "isArgumentsObject") or eq(u8, name, "isExternal") or eq(u8, name, "isModuleNamespaceObject") or
+            eq(u8, name, "isProxy") or eq(u8, name, "isSharedArrayBuffer") or eq(u8, name, "isFloat16Array"))
+        {
+            return false;
+        }
+        return null;
+    }
+
+    fn check(comptime name: []const u8, args: []const V) V {
+        defer Builtins.release(args);
+        return boolean(checkValue(name, Builtins.arg(args, 0)) orelse false);
+    }
+};

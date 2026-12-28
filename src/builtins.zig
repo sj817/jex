@@ -87,10 +87,36 @@ const Builtins = struct {
                 if (comptime eq(u8, name, "error_new_" ++ en)) return ErrorExtra.makeSpecificError(en, args);
             }
             if (comptime eq(u8, name, "error_new_AggregateError")) return ErrorExtra.makeAggregateError(args);
+            if (comptime eq(u8, name, "error_new_SuppressedError")) return Es2025Extra.makeSuppressedError(args);
+            if (comptime eq(u8, name, "error_isError")) return Es2025Extra.isError(args);
             if (comptime eq(u8, name, "object_create")) return ObjectExtra.create(args);
             if (comptime eq(u8, name, "object_defineProperty")) return ObjectExtra.defineProperty(args);
+            if (comptime eq(u8, name, "object_defineProperties")) return Es2025Extra.defineProperties(args);
             if (comptime eq(u8, name, "object_getOwnPropertyNames")) return ObjectExtra.getOwnPropertyNames(args);
             if (comptime eq(u8, name, "object_getOwnPropertyDescriptor")) return ObjectExtra.getOwnPropertyDescriptor(args);
+            if (comptime eq(u8, name, "object_getOwnPropertyDescriptors")) return Es2025Extra.getOwnPropertyDescriptors(args);
+            if (comptime eq(u8, name, "dispose_check")) {
+                const is_a = arg(args, 1).truthy();
+                const val = arg(args, 0).read();
+                release(args);
+                return Es2025Extra.checkDisposable(val, is_a);
+            }
+            if (comptime eq(u8, name, "dispose_sync")) {
+                Es2025Extra.disposeSync(arg(args, 0));
+                release(args);
+                return .undef;
+            }
+            if (comptime eq(u8, name, "dispose_async")) {
+                const p = Es2025Extra.disposeAsync(arg(args, 0));
+                release(args);
+                return p;
+            }
+            if (comptime eq(u8, name, "dispose_suppressed")) {
+                const e1 = arg(args, 0).read();
+                const e2 = arg(args, 1).read();
+                release(args);
+                return Es2025Extra.combineSuppressed(e1, e2);
+            }
             if (comptime eq(u8, name, "object_freeze")) return ObjectExtra.freeze(args);
             if (comptime eq(u8, name, "object_isFrozen")) return ObjectExtra.isFrozen(args);
             if (comptime eq(u8, name, "object_seal")) return ObjectExtra.seal(args);
@@ -179,6 +205,7 @@ const Builtins = struct {
             if (comptime eq(u8, name, "promise_new")) return PromiseBuiltin.newPromise(args);
             if (comptime eq(u8, name, "promise_resolve")) return PromiseComb.resolve(args);
             if (comptime eq(u8, name, "promise_reject")) return PromiseComb.reject(args);
+            if (comptime eq(u8, name, "promise_try")) return PromiseComb.tryCall(args);
             if (comptime eq(u8, name, "promise_withResolvers")) return PromiseComb.withResolvers(args);
             if (comptime eq(u8, name, "promise_all")) return PromiseComb.all(args);
             if (comptime eq(u8, name, "promise_allSettled")) return PromiseComb.allSettled(args);
