@@ -46,6 +46,7 @@ const RegInst = union(enum) {
         cap_count: usize,
     },
     lookahead: struct { positive: bool, body: usize, next: usize },
+    lookbehind: struct { positive: bool, body: usize, next: usize },
     match,
 };
 
@@ -57,6 +58,8 @@ const RegexObject = struct {
     classes: []CharClass,
     capture_count: usize,
     rep_slots: usize,
+    group_names: []?[]u8,
+    has_named_groups: bool,
     last_index: f64 = 0.0,
 
     fn deinit(self: *RegexObject) void {
@@ -65,6 +68,7 @@ const RegexObject = struct {
         allocator.free(self.code);
         for (self.classes) |cls| allocator.free(cls.ranges);
         allocator.free(self.classes);
+        RegexExt.freeGroupNames(self.group_names);
         allocator.destroy(self);
     }
     fn clone(self: *const RegexObject) *RegexObject {
@@ -82,6 +86,8 @@ const RegexObject = struct {
             .classes = classes,
             .capture_count = self.capture_count,
             .rep_slots = self.rep_slots,
+            .group_names = RegexExt.cloneGroupNames(self.group_names),
+            .has_named_groups = self.has_named_groups,
             .last_index = self.last_index,
         };
         return copy;
@@ -93,6 +99,9 @@ const RegexParser = struct {
     pos: usize = 0,
     flags: RegexFlags,
     total_caps: usize,
+    group_names: []?[]u8,
+    has_named_groups: bool,
+    backward: bool = false,
     next_cap: usize = 1,
     rep_slots: usize = 0,
     code: std.ArrayList(RegInst) = .empty,
@@ -104,6 +113,7 @@ const RegexParser = struct {
         self.code.deinit(allocator);
         for (self.classes.items) |cls| allocator.free(cls.ranges);
         self.classes.deinit(allocator);
+        RegexExt.freeGroupNames(self.group_names);
     }
     fn emit(self: *RegexParser, inst: RegInst) usize {
         const idx = self.code.items.len;
@@ -125,77 +135,6 @@ const RegexParser = struct {
         }
         self.pos += count;
         return val;
-    }
-    fn parseFlags(raw: []const u8) ?struct { flags: RegexFlags, str: []u8 } {
-        var f: RegexFlags = .{};
-        for (raw) |c| {
-            const slot: *bool = switch (c) {
-                'g' => &f.global,
-                'i' => &f.ignore_case,
-                'm' => &f.multiline,
-                's' => &f.dot_all,
-                'u' => &f.unicode,
-                'y' => &f.sticky,
-                'd', 'v' => fail("unsupported RegExp flag"),
-                else => return null,
-            };
-            if (slot.*) return null;
-            slot.* = true;
-        }
-        const pairs = .{ .{ f.global, 'g' }, .{ f.ignore_case, 'i' }, .{ f.multiline, 'm' }, .{ f.dot_all, 's' }, .{ f.unicode, 'u' }, .{ f.sticky, 'y' } };
-        var buf: [6]u8 = undefined;
-        var len: usize = 0;
-        inline for (pairs) |pair| {
-            if (pair[0]) {
-                buf[len] = pair[1];
-                len += 1;
-            }
-        }
-        return .{ .flags = f, .str = allocator.dupe(u8, buf[0..len]) catch @panic("out of memory") };
-    }
-    fn escapeSource(raw: []const u8) []u8 {
-        if (raw.len == 0) return allocator.dupe(u8, "(?:)") catch @panic("out of memory");
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(allocator);
-        var in_class = false;
-        var i: usize = 0;
-        while (i < raw.len) : (i += 1) {
-            const c = raw[i];
-            if (c == '\\' and i + 1 < raw.len) {
-                out.append(allocator, '\\') catch @panic("out of memory");
-                i += 1;
-                const next = raw[i];
-                if (next == '\n') out.append(allocator, 'n') catch @panic("out of memory") else if (next == '\r') out.append(allocator, 'r') catch @panic("out of memory") else out.append(allocator, next) catch @panic("out of memory");
-                continue;
-            }
-            if (c == '[' and !in_class) in_class = true else if (c == ']' and in_class) in_class = false;
-            if (c == '/' and !in_class) {
-                out.appendSlice(allocator, "\\/") catch @panic("out of memory");
-            } else if (c == '\n') {
-                out.appendSlice(allocator, "\\n") catch @panic("out of memory");
-            } else if (c == '\r') {
-                out.appendSlice(allocator, "\\r") catch @panic("out of memory");
-            } else {
-                out.append(allocator, c) catch @panic("out of memory");
-            }
-        }
-        return out.toOwnedSlice(allocator) catch @panic("out of memory");
-    }
-    fn countCaptures(pat: []const u16) usize {
-        var count: usize = 0;
-        var in_class = false;
-        var i: usize = 0;
-        while (i < pat.len) : (i += 1) {
-            if (pat[i] == '\\') {
-                i += 1;
-                continue;
-            }
-            if (pat[i] == '[' and !in_class) in_class = true else if (pat[i] == ']' and in_class) in_class = false else if (!in_class and pat[i] == '(') {
-                if (i + 1 < pat.len and pat[i + 1] == '?') continue;
-                count += 1;
-            }
-        }
-        return count;
     }
 
     fn parseClassAtom(self: *RegexParser, cls: *CharClass) ParseErr!?u16 {
@@ -305,11 +244,24 @@ const RegexParser = struct {
                     } else {
                         const hi: u16 = @intCast(((cp - 0x10000) >> 10) + 0xD800);
                         const lo: u16 = @intCast(((cp - 0x10000) & 0x3FF) + 0xDC00);
-                        _ = self.emit(.{ .char = hi });
-                        _ = self.emit(.{ .char = lo });
+                        if (self.backward) {
+                            _ = self.emit(.{ .char = lo });
+                            _ = self.emit(.{ .char = hi });
+                        } else {
+                            _ = self.emit(.{ .char = hi });
+                            _ = self.emit(.{ .char = lo });
+                        }
                     }
                 } else {
                     _ = self.emit(.{ .char = self.parseHex(4) orelse 'u' });
+                }
+            },
+            'k' => {
+                if (self.has_named_groups or self.flags.unicode) {
+                    const gid = try RegexExt.parseBackrefName(self.pat, &self.pos, self.group_names);
+                    _ = self.emit(.{ .backref = gid });
+                } else {
+                    _ = self.emit(.{ .char = 'k' });
                 }
             },
             'p', 'P' => if (self.flags.unicode) fail("unicode property escapes are not supported") else {
@@ -376,6 +328,20 @@ const RegexParser = struct {
         return .{ .min = min_val, .max = max_val };
     }
 
+    fn parseCaptureBody(self: *RegexParser) ParseErr!void {
+        const cap_id = self.next_cap;
+        self.next_cap += 1;
+        if (self.backward) {
+            _ = self.emit(.{ .save_end = cap_id });
+            try self.parseAlternation();
+            _ = self.emit(.{ .save_start = cap_id });
+        } else {
+            _ = self.emit(.{ .save_start = cap_id });
+            try self.parseAlternation();
+            _ = self.emit(.{ .save_end = cap_id });
+        }
+    }
+
     fn parseGroup(self: *RegexParser) ParseErr!bool {
         self.pos += 1;
         var quantifiable = true;
@@ -388,18 +354,32 @@ const RegexParser = struct {
                 quantifiable = false;
                 const la_pc = self.emit(.{ .lookahead = .{ .positive = kind == '=', .body = 0, .next = 0 } });
                 const body_pc = self.code.items.len;
+                const prev_back = self.backward;
+                self.backward = false;
+                defer self.backward = prev_back;
                 try self.parseAlternation();
                 _ = self.emit(.match);
                 self.code.items[la_pc] = .{ .lookahead = .{ .positive = kind == '=', .body = body_pc, .next = self.code.items.len } };
             } else if (kind == '<') {
-                fail("lookbehind and named capture groups are not supported");
+                if (self.pos < self.pat.len and (self.pat[self.pos] == '=' or self.pat[self.pos] == '!')) {
+                    const positive = self.pat[self.pos] == '=';
+                    self.pos += 1;
+                    quantifiable = false;
+                    const lb_pc = self.emit(.{ .lookbehind = .{ .positive = positive, .body = 0, .next = 0 } });
+                    const body_pc = self.code.items.len;
+                    const prev_back = self.backward;
+                    self.backward = true;
+                    defer self.backward = prev_back;
+                    try self.parseAlternation();
+                    _ = self.emit(.match);
+                    self.code.items[lb_pc] = .{ .lookbehind = .{ .positive = positive, .body = body_pc, .next = self.code.items.len } };
+                } else {
+                    try RegexExt.skipGroupName(self.pat, &self.pos);
+                    try self.parseCaptureBody();
+                }
             } else return error.InvalidPattern;
         } else {
-            const cap_id = self.next_cap;
-            self.next_cap += 1;
-            _ = self.emit(.{ .save_start = cap_id });
-            try self.parseAlternation();
-            _ = self.emit(.{ .save_end = cap_id });
+            try self.parseCaptureBody();
         }
         if (self.pos >= self.pat.len or self.pat[self.pos] != ')') return error.InvalidPattern;
         self.pos += 1;
@@ -482,23 +462,37 @@ const RegexParser = struct {
     }
 
     fn shiftPc(inst: RegInst, delta: usize) RegInst {
-        return switch (inst) {
-            .split => |s| .{ .split = .{ .a = s.a + delta, .b = s.b + delta } },
-            .jmp => |t| .{ .jmp = t + delta },
-            .rep_step => |r| blk: {
-                var copy = r;
-                copy.body += delta;
-                copy.after += delta;
-                break :blk .{ .rep_step = copy };
-            },
-            .lookahead => |la| .{ .lookahead = .{ .positive = la.positive, .body = la.body + delta, .next = la.next + delta } },
-            else => inst,
-        };
+        return RegexExt.shiftPcSigned(inst, @intCast(delta));
     }
 
     fn parseSequence(self: *RegexParser) ParseErr!void {
+        if (!self.backward) {
+            while (self.pos < self.pat.len and self.pat[self.pos] != '|' and self.pat[self.pos] != ')') {
+                try self.parseTerm();
+            }
+            return;
+        }
+        const seq_start = self.code.items.len;
+        var spans: std.ArrayList(struct { start: usize, end: usize }) = .empty;
+        defer spans.deinit(allocator);
         while (self.pos < self.pat.len and self.pat[self.pos] != '|' and self.pat[self.pos] != ')') {
+            const t_start = self.code.items.len;
             try self.parseTerm();
+            spans.append(allocator, .{ .start = t_start, .end = self.code.items.len }) catch @panic("out of memory");
+        }
+        if (spans.items.len <= 1) return;
+        const orig = allocator.dupe(RegInst, self.code.items[seq_start..]) catch @panic("out of memory");
+        defer allocator.free(orig);
+        self.code.items.len = seq_start;
+        var k = spans.items.len;
+        while (k > 0) {
+            k -= 1;
+            const sp = spans.items[k];
+            const new_start = self.code.items.len;
+            const delta: isize = @as(isize, @intCast(new_start)) - @as(isize, @intCast(sp.start));
+            for (orig[sp.start - seq_start .. sp.end - seq_start]) |inst| {
+                _ = self.emit(RegexExt.shiftPcSigned(inst, delta));
+            }
         }
     }
 
@@ -507,26 +501,7 @@ const RegexParser = struct {
         defer branch_jmps.deinit(allocator);
         while (true) {
             const split_pc = self.code.items.len;
-            const has_more_check = blk: {
-                const start_pos = self.pos;
-                var depth: usize = 0;
-                var in_cls = false;
-                var i = start_pos;
-                while (i < self.pat.len) : (i += 1) {
-                    if (self.pat[i] == '\\') {
-                        i += 1;
-                        continue;
-                    }
-                    if (self.pat[i] == '[' and !in_cls) in_cls = true else if (self.pat[i] == ']' and in_cls) in_cls = false else if (!in_cls) {
-                        if (self.pat[i] == '(') depth += 1 else if (self.pat[i] == ')') {
-                            if (depth == 0) break;
-                            depth -= 1;
-                        } else if (self.pat[i] == '|' and depth == 0) break :blk true;
-                    }
-                }
-                break :blk false;
-            };
-            if (!has_more_check) {
+            if (!RegexExt.hasNextBranch(self.pat, self.pos)) {
                 try self.parseSequence();
                 break;
             }
@@ -543,13 +518,19 @@ const RegexParser = struct {
     }
 
     fn compile(pattern_utf8: []const u8, flags_utf8: []const u8) ?*RegexObject {
-        const parsed_flags = parseFlags(flags_utf8) orelse return null;
+        const parsed_flags = RegexExt.parseFlags(flags_utf8) orelse return null;
         const pat_u16 = Builtins.units(pattern_utf8);
         defer allocator.free(pat_u16);
+        const scanned = RegexExt.scanGroups(pat_u16) catch {
+            allocator.free(parsed_flags.str);
+            return null;
+        };
         var p = RegexParser{
             .pat = pat_u16,
             .flags = parsed_flags.flags,
-            .total_caps = countCaptures(pat_u16),
+            .total_caps = scanned.names.len,
+            .group_names = scanned.names,
+            .has_named_groups = scanned.has_named,
         };
         p.parseAlternation() catch {
             allocator.free(parsed_flags.str);
@@ -564,13 +545,15 @@ const RegexParser = struct {
         _ = p.emit(.match);
         const obj = allocator.create(RegexObject) catch @panic("out of memory");
         obj.* = .{
-            .source = escapeSource(pattern_utf8),
+            .source = RegexExt.escapeSource(pattern_utf8),
             .flags_str = parsed_flags.str,
             .flags = parsed_flags.flags,
             .code = p.code.toOwnedSlice(allocator) catch @panic("out of memory"),
             .classes = p.classes.toOwnedSlice(allocator) catch @panic("out of memory"),
             .capture_count = p.next_cap - 1,
             .rep_slots = p.rep_slots,
+            .group_names = p.group_names,
+            .has_named_groups = p.has_named_groups,
         };
         return obj;
     }

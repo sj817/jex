@@ -90,6 +90,8 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "perf_getEntriesByType")) return PerfEntries.getEntriesByType(args);
             if (comptime eq(u8, name, "perf_clearMarks")) return PerfEntries.clearMarks(args);
             if (comptime eq(u8, name, "perf_clearMeasures")) return PerfEntries.clearMeasures(args);
+            if (comptime eq(u8, name, "perf_observer_new")) return PerfObserverOps.create(args);
+            if (comptime eq(u8, name, "perf_observer_supported")) return PerfObserverOps.supportedEntryTypes(args);
         }
         return null;
     }
@@ -102,6 +104,10 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "stream_transform_new")) return NodeStream.create(.transform, args);
             if (comptime eq(u8, name, "stream_passthrough_new")) return NodeStream.create(.passthrough, args);
             if (comptime eq(u8, name, "stream_readable_from")) return NodeStream.readableFrom(args);
+            if (comptime eq(u8, name, "stream_readable_toWeb")) return StreamWebInterop.readableToWeb(args);
+            if (comptime eq(u8, name, "stream_readable_fromWeb")) return StreamWebInterop.readableFromWeb(args);
+            if (comptime eq(u8, name, "stream_writable_toWeb")) return StreamWebInterop.writableToWeb(args);
+            if (comptime eq(u8, name, "stream_writable_fromWeb")) return StreamWebInterop.writableFromWeb(args);
             if (comptime eq(u8, name, "stream_pipeline")) return StreamPipeline.pipeline(args, false);
             if (comptime eq(u8, name, "stream_pipeline_promise")) return StreamPipeline.pipeline(args, true);
             if (comptime eq(u8, name, "stream_finished")) return StreamPipeline.finished(args, false);
@@ -218,6 +224,7 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "dc_hasSubscribers")) return NodeDiagChannel.hasSubscribers(args);
             if (comptime eq(u8, name, "dc_subscribe")) return NodeDiagChannel.subscribe(args);
             if (comptime eq(u8, name, "dc_unsubscribe")) return NodeDiagChannel.unsubscribe(args);
+            if (comptime eq(u8, name, "dc_tracingChannel")) return TracingChannelOps.create(args);
             if (comptime eq(u8, name, "als_new")) return NodeAsyncHooks.createAls(args);
         }
         if (comptime feat.ws) if (comptime eq(u8, name, "ws_new")) return WebSocketBuiltin.create(args);

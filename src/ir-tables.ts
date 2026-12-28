@@ -329,6 +329,8 @@ export const builtinNewOps: readonly (readonly [string, string, boolean, boolean
   ['TextDecoderStream', 'web_tdec_stream_new', true, true, 'Web Streams require ARC'],
   ['MessageEvent', 'message_event_new', true, false],
   ['CloseEvent', 'close_event_new', true, false],
+  ['URLPattern', 'url_pattern_new', true, false],
+  ['PerformanceObserver', 'perf_observer_new', true, true, 'PerformanceObserver requires ARC'],
 ]
 export const builtinInstanceKinds: readonly (readonly [string, string])[] = [
   ['Map', 'map'],
@@ -423,6 +425,8 @@ export const builtinFunctionNames = new Set([
   'TextDecoderStream',
   'MessageEvent',
   'CloseEvent',
+  'URLPattern',
+  'PerformanceObserver',
   'fetch',
   'encodeURI',
   'decodeURI',
@@ -503,6 +507,8 @@ export const bareNewOnlyNames = [
   'TextDecoderStream',
   'MessageEvent',
   'CloseEvent',
+  'URLPattern',
+  'PerformanceObserver',
 ] as const
 
 export const importedCtorNewOps: readonly (readonly [string, string, string | null])[] = [

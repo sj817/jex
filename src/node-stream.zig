@@ -243,6 +243,7 @@ const NodeStream = struct {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
         const src = Builtins.arg(args, 0);
+        if (StreamWebInterop.isAsyncIterable(src)) return StreamWebInterop.readableFromAsyncOpts(src, Builtins.arg(args, 1), true);
         if (!Iterator.canIterate(src)) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"iterable\" argument must be an instance of Iterable");
         const s = allocator.create(NodeStreamObj) catch @panic("out of memory");
         s.* = .{ .role = .readable };

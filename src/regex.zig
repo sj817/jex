@@ -25,6 +25,17 @@ const RegexBuiltin = struct {
         return Collection.makeRegex(obj);
     }
 
+    fn buildGroupsObject(re: *const RegexObject, input_u16: []const u16, m: RegexVm.Match) V {
+        var pack: Pack = .{};
+        defer pack.free();
+        for (re.group_names, 0..) |gn, i| {
+            const name = gn orelse continue;
+            pack.add(RtHelpers.makeStr(name));
+            pack.add(if (m.groups[i]) |sp| Builtins.fromUnits(input_u16[sp.start..sp.end]) else .undef);
+        }
+        return Collection.make(false, pack.values.items);
+    }
+
     fn buildMatchArray(input_v: V, input_u16: []const u16, m: RegexVm.Match) V {
         var pack: Pack = .{};
         defer pack.free();
@@ -35,6 +46,7 @@ const RegexBuiltin = struct {
         const arr = Collection.make(true, pack.values.items);
         arr.collection.match_index = m.start;
         arr.collection.match_input = input_v.read();
+        arr.collection.match_groups = if (m.re.has_named_groups) buildGroupsObject(m.re, input_u16, m) else null;
         return arr;
     }
 
@@ -42,6 +54,12 @@ const RegexBuiltin = struct {
         if (unicode and pos + 1 < input.len and input[pos] >= 0xD800 and input[pos] <= 0xDBFF and input[pos + 1] >= 0xDC00 and input[pos + 1] <= 0xDFFF)
             return pos + 2;
         return pos + 1;
+    }
+
+    fn retreatIndex(input: []const u16, pos: usize, unicode: bool) usize {
+        if (unicode and pos >= 2 and input[pos - 2] >= 0xD800 and input[pos - 2] <= 0xDBFF and input[pos - 1] >= 0xDC00 and input[pos - 1] <= 0xDFFF)
+            return pos - 2;
+        return pos - 1;
     }
 
     fn execRegex(re: *RegexObject, input_v: V, input_u16: []const u16) ?RegexVm.Match {
@@ -193,6 +211,15 @@ const RegexBuiltin = struct {
             } else if (next == '\'') {
                 out.appendSlice(allocator, s[m.end..]) catch @panic("out of memory");
                 i += 1;
+            } else if (next == '<' and m.re.has_named_groups) {
+                if (std.mem.indexOfScalarPos(u16, rep, i + 2, '>')) |gt| {
+                    if (RegexExt.findNamedGroupU16(m.re.group_names, rep[i + 2 .. gt])) |gid| {
+                        if (m.groups[gid]) |sp| out.appendSlice(allocator, s[sp.start..sp.end]) catch @panic("out of memory");
+                    }
+                    i = gt;
+                } else {
+                    out.append(allocator, '$') catch @panic("out of memory");
+                }
             } else if (next >= '0' and next <= '9' and m.groups.len > 0) {
                 var idx: usize = next - '0';
                 var consumed: usize = 1;
@@ -231,6 +258,9 @@ const RegexBuiltin = struct {
         }
         cb_args.append(allocator, Builtins.size(m.start)) catch @panic("out of memory");
         cb_args.append(allocator, base.read()) catch @panic("out of memory");
+        if (m.re.has_named_groups) {
+            cb_args.append(allocator, buildGroupsObject(m.re, s, m)) catch @panic("out of memory");
+        }
         const res = rep_arg.callable.callback(cb_args.items);
         defer res.drop();
         if (pending != null) return false;

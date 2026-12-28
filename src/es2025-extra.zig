@@ -180,7 +180,7 @@ const Es2025Extra = struct {
                     pack.add(str("input"));
                     pack.add(makeDesc(if (c.match_input) |iv| iv.read() else .undef, wr, true, cfg));
                     pack.add(str("groups"));
-                    pack.add(makeDesc(.undef, wr, true, cfg));
+                    pack.add(makeDesc(if (c.match_groups) |gv| gv.read() else .undef, wr, true, cfg));
                 }
             },
             .regexp => if (comptime feat.regex) {

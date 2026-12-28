@@ -35,7 +35,7 @@ const CollectionOps = struct {
             if (self.match_index) |idx| {
                 if (std.mem.eql(u8, name, "index")) return num(@floatFromInt(idx));
                 if (std.mem.eql(u8, name, "input")) return if (self.match_input) |inp| inp.read() else .undef;
-                if (std.mem.eql(u8, name, "groups")) return .undef;
+                if (std.mem.eql(u8, name, "groups")) return if (self.match_groups) |grp| grp.read() else .undef;
             }
         }
         if (self.kind == .regexp) {
@@ -117,6 +117,7 @@ const CollectionOps = struct {
         self.visited = Collection.epoch;
         switch (self.kind) {
             .array, .object => {
+                if (self.match_groups) |grp| if (grp.storage()) |node| if (node.reaches(target)) return true;
                 for (self.items) |child| {
                     if (child.storage()) |node| if (node.reaches(target)) return true;
                 }

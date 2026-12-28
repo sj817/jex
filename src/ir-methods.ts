@@ -211,6 +211,15 @@ export const streamNetMethods = new Set([
   'move',
   'dispose',
   'disposeAsync',
+  'observe',
+  'disconnect',
+  'takeRecords',
+  'traceSync',
+  'tracePromise',
+  'hasSubscribers',
+  'getEntries',
+  'getEntriesByName',
+  'getEntriesByType',
 ])
 export const throwingMethods = new Set([
   ...bufferReadMethods,

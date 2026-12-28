@@ -7,6 +7,7 @@ const PerfEntries = struct {
     var entries: std.ArrayList(Entry) = .empty;
 
     fn cleanup() void {
+        PerfObserverOps.cleanup();
         for (entries.items) |rec| {
             rec.detail.drop();
             allocator.free(rec.name);
@@ -75,7 +76,9 @@ const PerfEntries = struct {
         }
         const rec = Entry{ .name = RtHelpers.toWebString(args[0]), .is_measure = false, .start_time = start_time, .duration = 0.0, .detail = detail_v };
         entries.append(allocator, rec) catch @panic("out of memory");
-        return makeEntryObj(rec);
+        const entry_v = makeEntryObj(rec);
+        PerfObserverOps.notify(entry_v);
+        return entry_v;
     }
     fn parseMeasureOptions(obj: *Collection) ?MeasureSpec {
         const s_slot = obj.lookup("start");
@@ -126,7 +129,9 @@ const PerfEntries = struct {
         };
         const rec = Entry{ .name = RtHelpers.toWebString(args[0]), .is_measure = true, .start_time = spec.start, .duration = spec.duration, .detail = spec.detail };
         entries.append(allocator, rec) catch @panic("out of memory");
-        return makeEntryObj(rec);
+        const entry_v = makeEntryObj(rec);
+        PerfObserverOps.notify(entry_v);
+        return entry_v;
     }
     fn getEntriesSorted(name_filter: ?[]const u8, type_filter: ?[]const u8) V {
         var idxs: std.ArrayList(usize) = .empty;

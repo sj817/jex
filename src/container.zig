@@ -83,6 +83,7 @@ const Collection = struct {
     mime_params: ?*MimeParamsObj = null,
     match_index: ?usize = null,
     match_input: ?V = null,
+    match_groups: ?V = null,
 
     var next_id: u64 = 0;
     var epoch: u64 = 0;
@@ -463,6 +464,7 @@ const Collection = struct {
         copy.is_extensible = self.is_extensible;
         copy.match_index = self.match_index;
         if (self.match_input) |inp| copy.match_input = inp.read();
+        if (self.match_groups) |grp| copy.match_groups = grp.read();
         for (self.items, 0..) |v, i| copy.items[i] = v.read();
         return .{ .collection = copy };
     }
@@ -475,6 +477,7 @@ const Collection = struct {
         switch (self.kind) {
             .array, .object => {
                 if (self.match_input) |inp| inp.drop();
+                if (self.match_groups) |grp| grp.drop();
                 for (self.items) |v| v.drop();
                 allocator.free(self.items);
             },

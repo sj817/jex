@@ -174,7 +174,9 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
     if (op === 'fs_constants' || op === 'os_constants') f.constants = true
     else {
       f.fs_os = true
-      if (op.startsWith('fsp_') || op.startsWith('fs_cb_')) f.async_rt = true
+      if (op.startsWith('fsp_') || op.startsWith('fs_cb_') || op === 'fs_watch') f.async_rt = true
+      if (op === 'fs_watch' || op === 'fsp_watch') f.events = true
+      if (op === 'fsp_watch') f.symbol = true
       if (op === 'fs_createReadStream' || op === 'fs_createWriteStream') f.streams = true
     }
   } else if (op.startsWith('url_') || op.startsWith('urlparams_')) {
@@ -304,6 +306,7 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
     f.streams = true
   } else if (op.startsWith('sc_') || op.startsWith('dc_') || op === 'als_new') {
     f.als_diag = true
+    if (op === 'dc_tracingChannel') f.lang_ops = true
     if (op.startsWith('sc_')) {
       f.streams = true
       f.json = true
@@ -337,7 +340,13 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
   ) {
     f.util_web = true
     if (op === 'console_obj_new') f.streams = true
-    if (op === 'global_structuredClone') f.events = true
+    if (
+      op === 'global_structuredClone' ||
+      op === 'util_aborted' ||
+      op === 'util_transferableAbortSignal' ||
+      op === 'util_transferableAbortController'
+    )
+      f.events = true
     if (op.startsWith('qs_')) f.url = true
     if (op === 'assert_match' || op === 'assert_doesNotMatch') f.regex = true
   }
@@ -426,6 +435,8 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
       const tagName = ir[1]
       if (tagName === 'DisposableStack' || tagName === 'AsyncDisposableStack') f.obj_extra = true
       else if (tagName === 'MessageEvent' || tagName === 'CloseEvent') f.events = true
+      else if (tagName === 'URLPattern') f.url = true
+      else if (tagName === 'PerformanceObserver') f.async_rt = true
       else f.streams = true
     } else if (op === 'tryDispose') {
       f.obj_extra = true

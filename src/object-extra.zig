@@ -243,7 +243,7 @@ const ObjectExtra = struct {
                 if (c.match_index) |idx| {
                     if (eq(u8, key, "index")) break :blk makeDescriptor(Builtins.size(idx), wr, true, cfg);
                     if (eq(u8, key, "input")) break :blk makeDescriptor(if (c.match_input) |iv| iv.read() else .undef, wr, true, cfg);
-                    if (eq(u8, key, "groups")) break :blk makeDescriptor(.undef, wr, true, cfg);
+                    if (eq(u8, key, "groups")) break :blk makeDescriptor(if (c.match_groups) |gv| gv.read() else .undef, wr, true, cfg);
                 }
                 break :blk .undef;
             },

@@ -116,6 +116,7 @@ function makeFsPromisesExports(): Exports {
     ['glob', fnBinding('fsp_glob', 2, true, true)],
     ['link', fnBinding('fsp_link', 2, true, true)],
     ['statfs', fnBinding('fsp_statfs', 2, true, true)],
+    ['watch', fnBinding('fsp_watch', 2, true, true, 'fs.promises.watch requires ARC')],
     ['constants', valBinding('fs_constants')],
   ])
   root.set('default', { kind: 'namespace', exports: root })
@@ -167,6 +168,7 @@ function makeFsModule(): Exports {
       'createWriteStream',
       fnBinding('fs_createWriteStream', 2, true, true, 'node:stream requires ARC'),
     ],
+    ['watch', fnBinding('fs_watch', 3, true, true, 'fs.watch requires ARC')],
     ['promises', { kind: 'namespace', exports: promises }],
     ['constants', valBinding('fs_constants')],
   ])
@@ -277,6 +279,7 @@ function makeUrlModule(): Exports {
   const root: Exports = new Map([
     ['URL', ctorBinding('URL')],
     ['URLSearchParams', ctorBinding('URLSearchParams')],
+    ['URLPattern', ctorBinding('URLPattern')],
     ['fileURLToPath', fnBinding('url_fileURLToPath', 1)],
     ['pathToFileURL', fnBinding('url_pathToFileURL', 1)],
     ['domainToASCII', fnBinding('url_domainToASCII', 1, false)],
@@ -395,6 +398,9 @@ function makeHttpModule(): Exports {
   const root: Exports = new Map([
     ['STATUS_CODES', valBinding('http_STATUS_CODES')],
     ['METHODS', valBinding('http_METHODS')],
+    ['maxHeaderSize', valBinding('http_maxHeaderSize')],
+    ['validateHeaderName', fnBinding('http_validateHeaderName', 1)],
+    ['validateHeaderValue', fnBinding('http_validateHeaderValue', 2)],
     ['createServer', fnBinding('http_createServer', 2, true, true, arcMsg)],
     ['request', fnBinding('http_request', 3, true, true, arcMsg)],
     ['get', fnBinding('http_get', 3, true, true, arcMsg)],

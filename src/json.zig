@@ -45,23 +45,149 @@ const JsonBuiltin = struct {
         };
     }
 
+    fn removeObjectKey(c: *Collection, key_bytes: []const u8) void {
+        if (c.is_frozen or c.is_sealed) return;
+        var i: usize = 0;
+        while (i < c.items.len) : (i += 2) {
+            if (c.items[i] == .str and std.mem.eql(u8, c.items[i].str.bytes, key_bytes)) {
+                c.items[i].drop();
+                c.items[i + 1].drop();
+                const tail = c.items.len - (i + 2);
+                if (tail > 0) std.mem.copyForwards(V, c.items[i .. i + tail], c.items[i + 2 ..]);
+                c.items = allocator.realloc(c.items, c.items.len - 2) catch @panic("out of memory");
+                return;
+            }
+        }
+    }
+
+    fn setObjectKey(c: *Collection, key_v: V, val_v: V) void {
+        if (c.is_frozen) {
+            val_v.drop();
+            return;
+        }
+        if (use_arc) if (val_v.storage()) |node| {
+            Collection.epoch += 1;
+            if (node.reaches(c)) fail("cyclic reference");
+        };
+        if (c.lookup(key_v.str.bytes)) |slot| {
+            slot.replace(val_v);
+            return;
+        }
+        if (!c.is_extensible) {
+            val_v.drop();
+            return;
+        }
+        const len = c.items.len;
+        c.items = allocator.realloc(c.items, len + 2) catch @panic("out of memory");
+        c.items[len] = key_v.read();
+        c.items[len + 1] = val_v;
+    }
+
+    fn setArrayElem(c: *Collection, idx: usize, val_v: V) void {
+        if (idx < c.items.len) {
+            if (c.is_frozen) {
+                val_v.drop();
+                return;
+            }
+            if (use_arc) if (val_v.storage()) |node| {
+                Collection.epoch += 1;
+                if (node.reaches(c)) fail("cyclic reference");
+            };
+            c.items[idx].replace(val_v);
+            return;
+        }
+        if (val_v == .undef or c.is_frozen or !c.is_extensible) {
+            val_v.drop();
+            return;
+        }
+        if (use_arc) if (val_v.storage()) |node| {
+            Collection.epoch += 1;
+            if (node.reaches(c)) fail("cyclic reference");
+        };
+        const old_len = c.items.len;
+        c.items = allocator.realloc(c.items, idx + 1) catch @panic("out of memory");
+        @memset(c.items[old_len..idx], .undef);
+        c.items[idx] = val_v;
+    }
+
+    fn reviveWalk(reviver: Callable, holder: V, key: V, depth: usize) V {
+        if (depth > max_depth + 2) return Flow.throwError("RangeError", "Maximum JSON depth exceeded");
+        const val = Collection.getBorrowed(holder, key.read());
+        if (pending != null) {
+            val.drop();
+            return .undef;
+        }
+        if (val == .collection and val.collection.kind == .array) {
+            const c = val.collection;
+            const len = c.items.len;
+            for (0..len) |i| {
+                const idx_key = Objects.indexKey(i);
+                defer idx_key.drop();
+                const new_el = reviveWalk(reviver, val, idx_key, depth + 1);
+                if (pending != null) {
+                    new_el.drop();
+                    val.drop();
+                    return .undef;
+                }
+                if (new_el == .undef) {
+                    if (i < c.items.len and !c.is_frozen and !c.is_sealed) c.items[i].replace(.undef);
+                } else {
+                    setArrayElem(c, i, new_el);
+                }
+            }
+        } else if (val == .collection and val.collection.kind == .object and !val.collection.is_class) {
+            const c = val.collection;
+            const keys = Objects.ownVisibleKeys(c, c.is_error);
+            defer {
+                Builtins.release(keys);
+                allocator.free(keys);
+            }
+            for (keys) |k| {
+                const new_v = reviveWalk(reviver, val, k, depth + 1);
+                if (pending != null) {
+                    new_v.drop();
+                    val.drop();
+                    return .undef;
+                }
+                if (new_v == .undef) {
+                    removeObjectKey(c, k.str.bytes);
+                } else {
+                    setObjectKey(c, k, new_v);
+                }
+            }
+        }
+        return reviver.callWithReceiver(holder, &.{ key.read(), val });
+    }
+
     fn parse(args: []const V) V {
         defer Builtins.release(args);
-        if (args.len > 1 and args[1] != .undef) fail("JSON.parse reviver is not supported");
         const input = Builtins.arg(args, 0);
         if (input == .undef) return Flow.throwError("SyntaxError", "Unexpected end of JSON input");
         if (input == .collection or input == .callable) fail("JSON.parse expects a string");
         var buf: [64]u8 = undefined;
         const text = Builtins.asText(input, &buf);
-        const parsed = std.json.parseFromSlice(std.json.Value, allocator, text, .{
-            .duplicate_field_behavior = .use_last,
-            .parse_numbers = false,
-        }) catch |err| switch (err) {
-            error.OutOfMemory => @panic("out of memory"),
-            else => return Flow.throwError("SyntaxError", "Invalid JSON"),
+        const parsed_val = blk: {
+            const parsed = std.json.parseFromSlice(std.json.Value, allocator, text, .{
+                .duplicate_field_behavior = .use_last,
+                .parse_numbers = false,
+            }) catch |err| switch (err) {
+                error.OutOfMemory => @panic("out of memory"),
+                else => return Flow.throwError("SyntaxError", "Invalid JSON"),
+            };
+            defer parsed.deinit();
+            break :blk fromStdJson(parsed.value, 0) orelse return .undef;
         };
-        defer parsed.deinit();
-        return fromStdJson(parsed.value, 0) orelse .undef;
+        if (args.len >= 2 and args[1] == .callable) {
+            const root = Collection.make(false, &.{ str(""), parsed_val });
+            defer root.drop();
+            const out = reviveWalk(args[1].callable, root, str(""), 0);
+            if (pending != null) {
+                out.drop();
+                return .undef;
+            }
+            return out;
+        }
+        return parsed_val;
     }
 
     const Serializer = struct {

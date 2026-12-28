@@ -146,10 +146,12 @@ const Objects = struct {
                 if (c.match_index) |idx| {
                     const inp: V = if (c.match_input) |iv| iv.read() else .undef;
                     defer inp.drop();
+                    const grp: V = if (c.match_groups) |gv| gv.read() else .undef;
+                    defer grp.drop();
                     const extras = [_]struct { k: []const u8, v: V }{
                         .{ .k = "index", .v = num(@floatFromInt(idx)) },
                         .{ .k = "input", .v = inp },
-                        .{ .k = "groups", .v = .undef },
+                        .{ .k = "groups", .v = grp },
                     };
                     for (extras) |ex| {
                         const item: V = switch (mode) {
@@ -266,7 +268,7 @@ const Objects = struct {
                         if (pending != null) return .undef;
                         dst.assignProp(str("input"), if (sc.match_input) |iv| iv.read() else .undef);
                         if (pending != null) return .undef;
-                        dst.assignProp(str("groups"), .undef);
+                        dst.assignProp(str("groups"), if (sc.match_groups) |gv| gv.read() else .undef);
                         if (pending != null) return .undef;
                     }
                 },

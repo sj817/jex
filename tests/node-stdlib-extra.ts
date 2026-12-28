@@ -332,3 +332,40 @@ export function stage6IterReflectWebTests({ compare, checkCollections }: RunnerH
     checkCollections('tests/fixtures/iter-reflect-noarc-34.ts', flags, [[], ['long']])
   }
 }
+
+function stage7RejectTests() {
+  const noArcRejects: [string, RegExp][] = [
+    ['new PerformanceObserver(() => {})', /PerformanceObserver requires ARC/],
+    ['import { watch } from "node:fs"; watch(".")', /fs\.watch requires ARC/],
+    ['import { watch } from "node:fs/promises"; watch(".")', /fs\.promises\.watch requires ARC/],
+    [
+      'import { Readable } from "node:stream"; Readable.toWeb(Readable.from([]))',
+      /node:stream requires ARC/,
+    ],
+    [
+      'import { aborted } from "node:util"; aborted(AbortSignal.abort(), {})',
+      /util\.aborted requires ARC/,
+    ],
+    [
+      'import { tracingChannel } from "node:diagnostics_channel"; tracingChannel("x")',
+      /node:diagnostics_channel requires ARC/,
+    ],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-35.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = ['URLPattern("https://a.test")', 'PerformanceObserver(() => {})']
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-35.ts', code), /invalid-35\.ts:\d+:\d+/)
+  }
+}
+
+export function stage7DeepNodeTests({ compare, checkCollections }: RunnerHooks) {
+  stage7RejectTests()
+  compare('examples/node-deep-35.ts')
+  checkCollections('tests/fixtures/node-deep-35.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/node-deep-noarc-35.ts', flags, [[], ['long']])
+  }
+}

@@ -23,10 +23,16 @@ function makeStreamModule(): Exports {
   const promises = makeStreamPromisesModule()
   const readableExports: Exports = new Map<string, Binding | null>([
     ['from', fn('stream_readable_from', 2, true, true, 'node:stream requires ARC')],
+    ['toWeb', fn('stream_readable_toWeb', 2, true, true, 'node:stream requires ARC')],
+    ['fromWeb', fn('stream_readable_fromWeb', 2, true, true, 'node:stream requires ARC')],
+  ])
+  const writableExports: Exports = new Map<string, Binding | null>([
+    ['toWeb', fn('stream_writable_toWeb', 1, true, true, 'node:stream requires ARC')],
+    ['fromWeb', fn('stream_writable_fromWeb', 2, true, true, 'node:stream requires ARC')],
   ])
   const root: Exports = new Map<string, Binding | null>([
     ['Readable', { kind: 'builtin_ctor', name: 'Readable', exports: readableExports }],
-    ['Writable', { kind: 'builtin_ctor', name: 'Writable' }],
+    ['Writable', { kind: 'builtin_ctor', name: 'Writable', exports: writableExports }],
     ['Duplex', { kind: 'builtin_ctor', name: 'Duplex' }],
     ['Transform', { kind: 'builtin_ctor', name: 'Transform' }],
     ['PassThrough', { kind: 'builtin_ctor', name: 'PassThrough' }],
@@ -183,6 +189,12 @@ function makeConsoleModule(): Exports {
     ['time', fn('console_time', 1, false)],
     ['timeLog', fn('console_timeLog', 64, false)],
     ['timeEnd', fn('console_timeEnd', 1, false)],
+    ['count', fn('console_count', 1, false)],
+    ['countReset', fn('console_countReset', 1, false)],
+    ['group', fn('console_group', 64, false)],
+    ['groupCollapsed', fn('console_groupCollapsed', 64, false)],
+    ['groupEnd', fn('console_groupEnd', 0, false)],
+    ['table', fn('console_table', 2, false)],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -225,6 +237,7 @@ function makeDiagnosticsChannelModule(): Exports {
     ['hasSubscribers', fn('dc_hasSubscribers', 1, true, true, msg)],
     ['subscribe', fn('dc_subscribe', 2, true, true, msg)],
     ['unsubscribe', fn('dc_unsubscribe', 2, true, true, msg)],
+    ['tracingChannel', fn('dc_tracingChannel', 1, true, true, msg)],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root

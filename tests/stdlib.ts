@@ -16,6 +16,7 @@ import {
   stage4b2GenTlaTests,
   stage5Es2025Tests,
   stage6IterReflectWebTests,
+  stage7DeepNodeTests,
 } from './node-stdlib-extra.ts'
 import { type RunnerHooks, spawnAsync } from './runner.ts'
 
@@ -96,6 +97,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   stage4b2GenTlaTests(hooks)
   stage5Es2025Tests(hooks)
   stage6IterReflectWebTests(hooks)
+  stage7DeepNodeTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {
@@ -108,7 +110,6 @@ function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: Ru
     checkCollections('tests/fixtures/regex.ts', flags, [[], ['long']], async (binary) => {
       await rejectCall(binary, 'unbound', /regexp methods require direct calls/)
       await rejectCall(binary, 'flag-d', /unsupported RegExp flag/)
-      await rejectCall(binary, 'lookbehind', /lookbehind and named capture groups/)
       if (flags.includes('--no-arc')) await rejectCall(binary, 'stateful', /stateful RegExp/)
       await checkUncaught(binary, 'uncaught', /Uncaught SyntaxError:/)
     })

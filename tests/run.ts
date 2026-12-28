@@ -196,7 +196,6 @@ try {
   })
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/json.ts', flags, [[], ['long']], async (binary) => {
-      await rejectCall(binary, 'reviver', /JSON\.parse reviver/)
       await rejectCall(binary, 'badinput', /JSON\.parse expects a string/)
       await checkUncaught(binary, 'uncaught', /Uncaught SyntaxError:/)
     })
@@ -317,8 +316,8 @@ try {
   await runner.runAll()
   console.log(
     'PASS',
-    invalid.length + 173,
-    'invalid sources, 211 no-ARC writes, 91 invalid runtime operations and 10 uncaught errors verified',
+    invalid.length + 175,
+    'invalid sources, 217 no-ARC writes, 87 invalid runtime operations and 10 uncaught errors verified',
   )
 } finally {
   rmSync(tmp, { recursive: true, force: true })

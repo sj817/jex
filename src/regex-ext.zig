@@ -1,0 +1,215 @@
+// Helper utilities for RegExp flag/source handling, named capture groups, and PC relocation.
+const RegexExt = struct {
+    fn parseFlags(raw: []const u8) ?struct { flags: RegexFlags, str: []u8 } {
+        var f: RegexFlags = .{};
+        for (raw) |c| {
+            const slot: *bool = switch (c) {
+                'g' => &f.global,
+                'i' => &f.ignore_case,
+                'm' => &f.multiline,
+                's' => &f.dot_all,
+                'u' => &f.unicode,
+                'y' => &f.sticky,
+                'd', 'v' => fail("unsupported RegExp flag"),
+                else => return null,
+            };
+            if (slot.*) return null;
+            slot.* = true;
+        }
+        const pairs = .{ .{ f.global, 'g' }, .{ f.ignore_case, 'i' }, .{ f.multiline, 'm' }, .{ f.dot_all, 's' }, .{ f.unicode, 'u' }, .{ f.sticky, 'y' } };
+        var buf: [6]u8 = undefined;
+        var len: usize = 0;
+        inline for (pairs) |pair| {
+            if (pair[0]) {
+                buf[len] = pair[1];
+                len += 1;
+            }
+        }
+        return .{ .flags = f, .str = allocator.dupe(u8, buf[0..len]) catch @panic("out of memory") };
+    }
+
+    fn escapeSource(raw: []const u8) []u8 {
+        if (raw.len == 0) return allocator.dupe(u8, "(?:)") catch @panic("out of memory");
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+        var in_class = false;
+        var i: usize = 0;
+        while (i < raw.len) : (i += 1) {
+            const c = raw[i];
+            if (c == '\\' and i + 1 < raw.len) {
+                out.append(allocator, '\\') catch @panic("out of memory");
+                i += 1;
+                const next = raw[i];
+                if (next == '\n') out.append(allocator, 'n') catch @panic("out of memory") else if (next == '\r') out.append(allocator, 'r') catch @panic("out of memory") else out.append(allocator, next) catch @panic("out of memory");
+                continue;
+            }
+            if (c == '[' and !in_class) in_class = true else if (c == ']' and in_class) in_class = false;
+            if (c == '/' and !in_class) {
+                out.appendSlice(allocator, "\\/") catch @panic("out of memory");
+            } else if (c == '\n') {
+                out.appendSlice(allocator, "\\n") catch @panic("out of memory");
+            } else if (c == '\r') {
+                out.appendSlice(allocator, "\\r") catch @panic("out of memory");
+            } else {
+                out.append(allocator, c) catch @panic("out of memory");
+            }
+        }
+        return out.toOwnedSlice(allocator) catch @panic("out of memory");
+    }
+
+    fn isGroupStart(u: u16) bool {
+        return (u >= 'a' and u <= 'z') or (u >= 'A' and u <= 'Z') or u == '_' or u == '$';
+    }
+
+    fn isGroupPart(u: u16) bool {
+        return isGroupStart(u) or (u >= '0' and u <= '9');
+    }
+
+    fn parseGroupName(pat: []const u16, start: usize) RegexParser.ParseErr!struct { name: []u8, end_gt: usize } {
+        if (start >= pat.len or !isGroupStart(pat[start])) return error.InvalidPattern;
+        var p = start + 1;
+        while (p < pat.len and isGroupPart(pat[p])) : (p += 1) {}
+        if (p >= pat.len or pat[p] != '>') return error.InvalidPattern;
+        const name = allocator.alloc(u8, p - start) catch @panic("out of memory");
+        for (pat[start..p], 0..) |ch, idx| name[idx] = @intCast(ch);
+        return .{ .name = name, .end_gt = p };
+    }
+
+    fn skipGroupName(pat: []const u16, pos: *usize) RegexParser.ParseErr!void {
+        if (pos.* >= pat.len or !isGroupStart(pat[pos.*])) return error.InvalidPattern;
+        pos.* += 1;
+        while (pos.* < pat.len and isGroupPart(pat[pos.*])) : (pos.* += 1) {}
+        if (pos.* >= pat.len or pat[pos.*] != '>') return error.InvalidPattern;
+        pos.* += 1;
+    }
+
+    fn freeGroupNames(names: []?[]u8) void {
+        for (names) |gn| if (gn) |s| allocator.free(s);
+        allocator.free(names);
+    }
+
+    fn cloneGroupNames(names: []const ?[]u8) []?[]u8 {
+        const out = allocator.alloc(?[]u8, names.len) catch @panic("out of memory");
+        for (names, 0..) |gn, i| {
+            out[i] = if (gn) |s| allocator.dupe(u8, s) catch @panic("out of memory") else null;
+        }
+        return out;
+    }
+
+    fn scanGroups(pat: []const u16) RegexParser.ParseErr!struct { names: []?[]u8, has_named: bool } {
+        var names: std.ArrayList(?[]u8) = .empty;
+        errdefer {
+            for (names.items) |gn| if (gn) |s| allocator.free(s);
+            names.deinit(allocator);
+        }
+        var has_named = false;
+        var in_class = false;
+        var i: usize = 0;
+        while (i < pat.len) : (i += 1) {
+            if (pat[i] == '\\') {
+                i += 1;
+                if (i >= pat.len) break;
+                continue;
+            }
+            if (pat[i] == '[' and !in_class) {
+                in_class = true;
+            } else if (pat[i] == ']' and in_class) {
+                in_class = false;
+            } else if (!in_class and pat[i] == '(') {
+                if (i + 1 < pat.len and pat[i + 1] == '?') {
+                    if (i + 2 < pat.len and pat[i + 2] == '<') {
+                        if (i + 3 < pat.len and (pat[i + 3] == '=' or pat[i + 3] == '!')) continue;
+                        const parsed = try parseGroupName(pat, i + 3);
+                        for (names.items) |prev| {
+                            if (prev) |p| if (std.mem.eql(u8, p, parsed.name)) {
+                                allocator.free(parsed.name);
+                                return error.InvalidPattern;
+                            };
+                        }
+                        names.append(allocator, parsed.name) catch @panic("out of memory");
+                        has_named = true;
+                        i = parsed.end_gt;
+                    }
+                    continue;
+                }
+                names.append(allocator, null) catch @panic("out of memory");
+            }
+        }
+        return .{ .names = names.toOwnedSlice(allocator) catch @panic("out of memory"), .has_named = has_named };
+    }
+
+    fn findNamedGroupU16(group_names: []const ?[]u8, name_u16: []const u16) ?usize {
+        for (group_names, 0..) |gn_opt, idx| {
+            const gn = gn_opt orelse continue;
+            if (gn.len != name_u16.len) continue;
+            var all_eq = true;
+            for (gn, name_u16) |b, u| {
+                if (u != b) {
+                    all_eq = false;
+                    break;
+                }
+            }
+            if (all_eq) return idx;
+        }
+        return null;
+    }
+
+    fn parseBackrefName(pat: []const u16, pos: *usize, group_names: []const ?[]u8) RegexParser.ParseErr!usize {
+        if (pos.* >= pat.len or pat[pos.*] != '<') return error.InvalidPattern;
+        const start = pos.* + 1;
+        if (start >= pat.len or !isGroupStart(pat[start])) return error.InvalidPattern;
+        var p = start + 1;
+        while (p < pat.len and isGroupPart(pat[p])) : (p += 1) {}
+        if (p >= pat.len or pat[p] != '>') return error.InvalidPattern;
+        const idx = findNamedGroupU16(group_names, pat[start..p]) orelse return error.InvalidPattern;
+        pos.* = p + 1;
+        return idx + 1;
+    }
+
+    fn hasNextBranch(pat: []const u16, start_pos: usize) bool {
+        var depth: usize = 0;
+        var in_cls = false;
+        var i = start_pos;
+        while (i < pat.len) : (i += 1) {
+            if (pat[i] == '\\') {
+                i += 1;
+                continue;
+            }
+            if (pat[i] == '[' and !in_cls) in_cls = true else if (pat[i] == ']' and in_cls) in_cls = false else if (!in_cls) {
+                if (pat[i] == '(') depth += 1 else if (pat[i] == ')') {
+                    if (depth == 0) break;
+                    depth -= 1;
+                } else if (pat[i] == '|' and depth == 0) return true;
+            }
+        }
+        return false;
+    }
+
+    fn shiftIdx(pc: usize, delta: isize) usize {
+        return @intCast(@as(isize, @intCast(pc)) + delta);
+    }
+
+    fn shiftPcSigned(inst: RegInst, delta: isize) RegInst {
+        return switch (inst) {
+            .split => |s| .{ .split = .{ .a = shiftIdx(s.a, delta), .b = shiftIdx(s.b, delta) } },
+            .jmp => |t| .{ .jmp = shiftIdx(t, delta) },
+            .rep_step => |r| blk: {
+                var copy = r;
+                copy.body = shiftIdx(r.body, delta);
+                copy.after = shiftIdx(r.after, delta);
+                break :blk .{ .rep_step = copy };
+            },
+            .lookahead => |la| .{ .lookahead = .{
+                .positive = la.positive,
+                .body = shiftIdx(la.body, delta),
+                .next = shiftIdx(la.next, delta),
+            } },
+            .lookbehind => |lb| .{ .lookbehind = .{
+                .positive = lb.positive,
+                .body = shiftIdx(lb.body, delta),
+                .next = shiftIdx(lb.next, delta),
+            } },
+            else => inst,
+        };
+    }
+};

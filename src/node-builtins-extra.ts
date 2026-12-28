@@ -132,6 +132,15 @@ function makeUtilModule(): Exports {
     ['parseArgs', fn('util_parseArgs', 1)],
     ['promisify', fn('util_promisify', 1, true, true, 'util.promisify requires ARC')],
     ['callbackify', fn('util_callbackify', 1, true, true, 'util.callbackify requires ARC')],
+    ['aborted', fn('util_aborted', 2, true, true, 'util.aborted requires ARC')],
+    [
+      'transferableAbortSignal',
+      fn('util_transferableAbortSignal', 1, true, true, 'AbortSignal requires ARC'),
+    ],
+    [
+      'transferableAbortController',
+      fn('util_transferableAbortController', 0, true, true, 'AbortController requires ARC'),
+    ],
     ['types', { kind: 'namespace', exports: types }],
     ['TextEncoder', { kind: 'builtin_ctor', name: 'TextEncoder' }],
     ['TextDecoder', { kind: 'builtin_ctor', name: 'TextDecoder' }],
@@ -262,8 +271,15 @@ function makePerfHooksModule(): Exports {
     ['clearMarks', fn('perf_clearMarks', 1, false)],
     ['clearMeasures', fn('perf_clearMeasures', 1, false)],
   ])
+  const perfObsExports: Exports = new Map<string, Binding | null>([
+    ['supportedEntryTypes', { kind: 'builtin_val', op: 'perf_observer_supported' }],
+  ])
   const root: Exports = new Map<string, Binding | null>([
     ['performance', { kind: 'namespace', exports: perf }],
+    [
+      'PerformanceObserver',
+      { kind: 'builtin_ctor', name: 'PerformanceObserver', exports: perfObsExports },
+    ],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root

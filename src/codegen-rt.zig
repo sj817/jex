@@ -134,9 +134,10 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
     } else try out.writeAll("const DateBuiltin = struct {};\n");
     if (f.regex) {
         try out.writeAll(@embedFile("regex-parse.zig"));
+        try out.writeAll(@embedFile("regex-ext.zig"));
         try out.writeAll(@embedFile("regex-vm.zig"));
         try out.writeAll(@embedFile("regex.zig"));
-    } else try out.writeAll("const RegexObject = opaque {};\nconst RegexBuiltin = struct {};\nconst RegexVm = struct {};\n");
+    } else try out.writeAll("const RegexObject = opaque {};\nconst RegexExt = struct {};\nconst RegexBuiltin = struct {};\nconst RegexVm = struct {};\n");
     if (f.async_rt) {
         try out.writeAll(@embedFile("promise.zig"));
         try out.writeAll(@embedFile("generator.zig"));
@@ -173,17 +174,21 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("node-fs-extra.zig"));
         try out.writeAll(@embedFile("node-fs-fd.zig"));
         try out.writeAll(@embedFile("node-fs-high.zig"));
-        if (f.async_rt) try out.writeAll(@embedFile("node-fs-cb.zig")) else try out.writeAll("const NodeFsCb = struct {};\n");
+        if (f.async_rt) {
+            try out.writeAll(@embedFile("node-fs-cb.zig"));
+            try out.writeAll(@embedFile("node-fs-watch.zig"));
+        } else try out.writeAll("const NodeFsCb = struct {};\nconst NodeFsWatch = struct {};\n");
     } else try out.writeAll(
         "const NodeOs = struct {};\nconst NodeOsExtra = struct {};\nconst NodePath = struct {};\n" ++
             "const NodeFs = struct {};\nconst NodeFsExtra = struct {};\nconst FsFdTable = struct {};\n" ++
-            "const FsDirObj = opaque {};\nconst FsFileHandleObj = opaque {};\nconst NodeFsHigh = struct {};\nconst NodeFsCb = struct {};\n",
+            "const FsDirObj = opaque {};\nconst FsFileHandleObj = opaque {};\nconst NodeFsHigh = struct {};\nconst NodeFsCb = struct {};\nconst NodeFsWatch = struct {};\n",
     );
     if (f.url) {
         try out.writeAll(@embedFile("url-params.zig"));
         try out.writeAll(@embedFile("url.zig"));
         try out.writeAll(@embedFile("url-extra.zig"));
-    } else try out.writeAll("const UrlObject = opaque {};\nconst SearchParams = opaque {};\nconst UrlBuiltin = struct {};\nconst UrlParamsBuiltin = struct {};\nconst UrlExtra = struct {};\n");
+        try out.writeAll(@embedFile("url-pattern.zig"));
+    } else try out.writeAll("const UrlObject = opaque {};\nconst SearchParams = opaque {};\nconst UrlBuiltin = struct {};\nconst UrlParamsBuiltin = struct {};\nconst UrlExtra = struct {};\nconst UrlPatternOps = struct {};\n");
     if (f.crypto) {
         try out.writeAll(@embedFile("node-crypto.zig"));
         try out.writeAll(@embedFile("node-crypto-cipher.zig"));
@@ -261,6 +266,7 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("node-stream-extra.zig"));
         try out.writeAll(@embedFile("web-streams.zig"));
         try out.writeAll(@embedFile("web-streams-ops.zig"));
+        try out.writeAll(@embedFile("stream-web-interop.zig"));
     } else try out.writeAll(
         "const NodeStreamObj = struct { const Role = enum { readable, writable, duplex, transform, passthrough }; };\n" ++
             "const ReadlineObj = opaque {};\n" ++
@@ -268,9 +274,10 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
             "const NodeStream = struct {};\nconst NodeStreamOps = struct {};\nconst StreamPipeline = struct {};\nconst StreamRuntime = struct {};\n" ++
             "const NodeStreamIo = struct {};\nconst NodeReadline = struct {};\nconst ReadlineRuntime = struct {};\n" ++
             "const NodeStreamExtra = struct {};\nconst NodeReadlineExtra = struct {};\n" ++
-            "const WebStreams = struct {};\nconst WebStreamOps = struct {};\nconst WebStreamRuntime = struct {};\n",
+            "const WebStreams = struct {};\nconst WebStreamOps = struct {};\nconst WebStreamRuntime = struct {};\nconst StreamWebInterop = struct {};\n",
     );
     if (f.streams or f.events) try out.writeAll(@embedFile("web-extras.zig")) else try out.writeAll("const WebExtras = struct {};\n");
+    if (f.http_node or f.util_web or f.als_diag or f.async_rt) try out.writeAll(@embedFile("node-extra-35.zig")) else try out.writeAll("const HttpValidation = struct {};\nconst UtilAborted = struct {};\nconst TracingChannelOps = struct {};\nconst PerfObserverOps = struct { fn notify(_: V) void {} fn cleanup() void {} };\n");
     if (f.als_diag) {
         try out.writeAll(@embedFile("node-consumers-diag-als.zig"));
     } else try out.writeAll(

@@ -143,6 +143,8 @@ const NodeDispatch = struct {
         if (comptime eq(u8, name, "fs_linkSync")) return NodeFsHigh.linkSync(args);
         if (comptime eq(u8, name, "fs_statfsSync")) return NodeFsHigh.statfsSync(args);
         if (comptime feat.async_rt) {
+            if (comptime eq(u8, name, "fs_watch")) return NodeFsWatch.watchSync(args);
+            if (comptime eq(u8, name, "fsp_watch")) return NodeFsWatch.watchPromise(args);
             if (comptime eq(u8, name, "fsp_open")) return FsFileHandleObj.fspOpen(args);
             if (comptime eq(u8, name, "fsp_opendir")) return FsDirObj.fspOpendir(args);
             if (comptime eq(u8, name, "fsp_cp")) return NodeFs.wrapAsync(NodeFsHigh.cpSync(args));
@@ -208,6 +210,7 @@ const NodeDispatch = struct {
             if (comptime eq(u8, name, "url_new")) return UrlBuiltin.create(args);
             if (comptime eq(u8, name, "url_canParse")) return UrlBuiltin.canParse(args);
             if (comptime eq(u8, name, "url_parse")) return UrlBuiltin.parseStatic(args);
+            if (comptime eq(u8, name, "url_pattern_new")) return UrlPatternOps.create(args);
             if (comptime eq(u8, name, "url_domainToASCII")) return UrlExtra.domainToASCII(args);
             if (comptime eq(u8, name, "url_domainToUnicode")) return UrlExtra.domainToUnicode(args);
             if (comptime eq(u8, name, "url_format")) return UrlExtra.format(args);
@@ -294,6 +297,9 @@ const NodeDispatch = struct {
                 Builtins.release(args);
                 return NodeHttpClient.methodsList();
             }
+            if (comptime eq(u8, name, "http_maxHeaderSize")) return HttpValidation.maxHeaderSize(args);
+            if (comptime eq(u8, name, "http_validateHeaderName")) return HttpValidation.validateHeaderName(args);
+            if (comptime eq(u8, name, "http_validateHeaderValue")) return HttpValidation.validateHeaderValue(args);
             if (comptime eq(u8, name, "http_createServer")) return NodeHttpServer.createServer(args);
             if (comptime eq(u8, name, "http_request")) return NodeHttpClient.request(args, false);
             if (comptime eq(u8, name, "http_get")) return NodeHttpClient.request(args, true);
@@ -368,6 +374,9 @@ const NodeDispatch = struct {
         if (comptime eq(u8, name, "util_parseArgs")) return NodeParseArgs.parseArgs(args);
         if (comptime eq(u8, name, "util_promisify")) return NodeUtil.promisify(args);
         if (comptime eq(u8, name, "util_callbackify")) return NodeUtil.callbackify(args);
+        if (comptime eq(u8, name, "util_aborted")) return UtilAborted.aborted(args);
+        if (comptime eq(u8, name, "util_transferableAbortSignal")) return UtilAborted.transferableAbortSignal(args);
+        if (comptime eq(u8, name, "util_transferableAbortController")) return UtilAborted.transferableAbortController(args);
         if (comptime std.mem.startsWith(u8, name, "util_types_")) return NodeUtil.typeCheck(name[11..], args);
         if (comptime eq(u8, name, "assert_ok")) return NodeAssert.ok(args);
         if (comptime eq(u8, name, "assert_equal")) return NodeAssert.equal(args, false, false);

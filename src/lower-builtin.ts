@@ -104,6 +104,8 @@ export function lowerInstanceof(
     'TextDecoderStream',
     'MessageEvent',
     'CloseEvent',
+    'URLPattern',
+    'PerformanceObserver',
   ]) {
     if (env.builtin(right, tag)) return ['isTagged', tag, expr(env, left)]
   }
@@ -135,6 +137,10 @@ export function lowerBuiltinStaticMember(env: ScopeEnv, n: MemberExpression): IR
   if (env.builtin(obj, 'performance')) {
     if (prop === 'timeOrigin') return ['builtin', 'perf_timeOrigin']
     env.unit.fail(n, `unsupported performance.${prop}`)
+  }
+  if (env.builtin(obj, 'PerformanceObserver')) {
+    if (prop === 'supportedEntryTypes') return ['builtin', 'perf_observer_supported']
+    env.unit.fail(n, `unsupported PerformanceObserver.${prop}`)
   }
   if (env.builtin(obj, 'Symbol')) {
     if (symbolWellKnown.has(prop)) return ['builtin', `symbol_wk_${prop}`]

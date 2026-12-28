@@ -2,6 +2,7 @@
 const RegexVm = struct {
     const Span = struct { start: usize, end: usize };
     const Match = struct {
+        re: *const RegexObject,
         start: usize,
         end: usize,
         groups: []?Span,
@@ -18,6 +19,7 @@ const RegexVm = struct {
     marks: []usize,
     steps: usize = 0,
     end_pos: usize = 0,
+    backward: bool = false,
 
     const max_steps: usize = 500_000;
 
@@ -106,23 +108,81 @@ const RegexVm = struct {
         return false;
     }
 
-    fn runLookahead(self: *RegexVm, la: anytype, pos: usize) bool {
+    fn stepChar(self: *const RegexVm, ch: u16, pos: *usize) bool {
+        if (self.backward) {
+            if (pos.* == 0) return false;
+            if (foldChar(self.input[pos.* - 1], self.re.flags.ignore_case) != foldChar(ch, self.re.flags.ignore_case)) return false;
+            pos.* -= 1;
+            return true;
+        }
+        if (pos.* >= self.input.len) return false;
+        if (foldChar(self.input[pos.*], self.re.flags.ignore_case) != foldChar(ch, self.re.flags.ignore_case)) return false;
+        pos.* += 1;
+        return true;
+    }
+
+    fn stepUnit(self: *const RegexVm, inst: RegInst, pos: *usize) bool {
+        const idx = if (self.backward) blk: {
+            if (pos.* == 0) return false;
+            break :blk RegexBuiltin.retreatIndex(self.input, pos.*, self.re.flags.unicode);
+        } else blk: {
+            if (pos.* >= self.input.len) return false;
+            break :blk pos.*;
+        };
+        const u = self.input[idx];
+        const ok = switch (inst) {
+            .any => self.re.flags.dot_all or !isLineTerminator(u),
+            .shorthand => |sh| matchShorthand(sh, u),
+            .class => |cls_idx| self.matchClass(cls_idx, u),
+            else => unreachable,
+        };
+        if (!ok) return false;
+        pos.* = if (self.backward) idx else RegexBuiltin.advanceIndex(self.input, idx, self.re.flags.unicode);
+        return true;
+    }
+
+    fn stepBackref(self: *const RegexVm, gid: usize, pos: *usize) bool {
+        const gs = self.starts[gid - 1];
+        const ge = self.ends[gid - 1];
+        if (gs == null or ge == null) return true;
+        const slice = self.input[gs.?..ge.?];
+        if (self.backward) {
+            if (pos.* < slice.len) return false;
+            const start_cmp = pos.* - slice.len;
+            for (slice, 0..) |ch, k| {
+                if (foldChar(self.input[start_cmp + k], self.re.flags.ignore_case) != foldChar(ch, self.re.flags.ignore_case)) return false;
+            }
+            pos.* = start_cmp;
+            return true;
+        }
+        if (pos.* + slice.len > self.input.len) return false;
+        for (slice, 0..) |ch, k| {
+            if (foldChar(self.input[pos.* + k], self.re.flags.ignore_case) != foldChar(ch, self.re.flags.ignore_case)) return false;
+        }
+        pos.* += slice.len;
+        return true;
+    }
+
+    fn runAssertion(self: *RegexVm, positive: bool, body: usize, next: usize, pos: usize, is_behind: bool) bool {
         const cap_n = self.starts.len;
         const saved_s = allocator.dupe(?usize, self.starts) catch @panic("out of memory");
         const saved_e = allocator.dupe(?usize, self.ends) catch @panic("out of memory");
         defer allocator.free(saved_s);
         defer allocator.free(saved_e);
-        const matched = self.run(la.body, pos);
-        if (matched != la.positive) {
+        const prev_dir = self.backward;
+        self.backward = is_behind;
+        const matched = self.run(body, pos);
+        self.backward = prev_dir;
+        if (self.steps > max_steps or matched != positive) {
             @memcpy(self.starts[0..cap_n], saved_s);
             @memcpy(self.ends[0..cap_n], saved_e);
             return false;
         }
-        if (!la.positive) {
+        if (!positive) {
             @memcpy(self.starts[0..cap_n], saved_s);
             @memcpy(self.ends[0..cap_n], saved_e);
         }
-        if (self.run(la.next, pos)) return true;
+        if (self.run(next, pos)) return true;
         @memcpy(self.starts[0..cap_n], saved_s);
         @memcpy(self.ends[0..cap_n], saved_e);
         return false;
@@ -140,25 +200,11 @@ const RegexVm = struct {
                     return true;
                 },
                 .char => |ch| {
-                    if (pos >= self.input.len) return false;
-                    if (foldChar(self.input[pos], self.re.flags.ignore_case) != foldChar(ch, self.re.flags.ignore_case)) return false;
-                    pos += 1;
+                    if (!self.stepChar(ch, &pos)) return false;
                     pc += 1;
                 },
-                .any => {
-                    if (pos >= self.input.len) return false;
-                    if (!self.re.flags.dot_all and isLineTerminator(self.input[pos])) return false;
-                    pos = RegexBuiltin.advanceIndex(self.input, pos, self.re.flags.unicode);
-                    pc += 1;
-                },
-                .shorthand => |sh| {
-                    if (pos >= self.input.len or !matchShorthand(sh, self.input[pos])) return false;
-                    pos = RegexBuiltin.advanceIndex(self.input, pos, self.re.flags.unicode);
-                    pc += 1;
-                },
-                .class => |idx| {
-                    if (pos >= self.input.len or !self.matchClass(idx, self.input[pos])) return false;
-                    pos = RegexBuiltin.advanceIndex(self.input, pos, self.re.flags.unicode);
+                .any, .shorthand, .class => {
+                    if (!self.stepUnit(self.re.code[pc], &pos)) return false;
                     pc += 1;
                 },
                 .anchor_start => {
@@ -176,16 +222,7 @@ const RegexVm = struct {
                     pc += 1;
                 },
                 .backref => |gid| {
-                    const gs = self.starts[gid - 1];
-                    const ge = self.ends[gid - 1];
-                    if (gs != null and ge != null) {
-                        const slice = self.input[gs.?..ge.?];
-                        if (pos + slice.len > self.input.len) return false;
-                        for (slice, 0..) |ch, k| {
-                            if (foldChar(self.input[pos + k], self.re.flags.ignore_case) != foldChar(ch, self.re.flags.ignore_case)) return false;
-                        }
-                        pos += slice.len;
-                    }
+                    if (!self.stepBackref(gid, &pos)) return false;
                     pc += 1;
                 },
                 .save_start => |gid| {
@@ -218,7 +255,8 @@ const RegexVm = struct {
                     return false;
                 },
                 .rep_step => |r| return self.runRepeat(r, pos),
-                .lookahead => |la| return self.runLookahead(la, pos),
+                .lookahead => |la| return self.runAssertion(la.positive, la.body, la.next, pos, false),
+                .lookbehind => |lb| return self.runAssertion(lb.positive, lb.body, lb.next, pos, true),
             }
         }
     }
@@ -253,7 +291,7 @@ const RegexVm = struct {
                 for (0..re.capture_count) |i| {
                     groups[i] = if (starts[i] != null and ends[i] != null) .{ .start = starts[i].?, .end = ends[i].? } else null;
                 }
-                return .{ .start = pos, .end = vm.end_pos, .groups = groups };
+                return .{ .re = re, .start = pos, .end = vm.end_pos, .groups = groups };
             }
             if (anchored) return null;
             if (pos == input.len) break;
