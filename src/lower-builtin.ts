@@ -77,6 +77,7 @@ export function lowerInstanceof(
     return ['isKind', 'async_local', expr(env, left)]
   if (env.importedCtor(right, 'MIMEType')) return ['isKind', 'mime_type', expr(env, left)]
   if (env.importedCtor(right, 'MIMEParams')) return ['isKind', 'mime_params', expr(env, left)]
+  if (env.importedCtor(right, 'X509Certificate')) return ['isKind', 'x509_cert', expr(env, left)]
   if (env.builtin(right, 'CryptoKey')) return ['isCryptoKey', expr(env, left)]
   for (const [name, role] of streamRoles) {
     if (env.importedCtor(right, name)) return ['isStream', role, expr(env, left)]

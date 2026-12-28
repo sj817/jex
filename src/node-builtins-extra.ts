@@ -131,6 +131,7 @@ function makeQuerystringModule(): Exports {
 }
 
 function makeZlibModule(): Exports {
+  const cbMsg = 'callback zlib APIs require ARC'
   const root: Exports = new Map<string, Binding | null>([
     ['gzipSync', fn('zlib_gzipSync', 2)],
     ['gunzipSync', fn('zlib_gunzipSync', 2)],
@@ -139,6 +140,17 @@ function makeZlibModule(): Exports {
     ['deflateRawSync', fn('zlib_deflateRawSync', 2)],
     ['inflateRawSync', fn('zlib_inflateRawSync', 2)],
     ['unzipSync', fn('zlib_unzipSync', 2)],
+    ['zstdCompressSync', fn('zlib_zstdCompressSync', 2)],
+    ['zstdDecompressSync', fn('zlib_zstdDecompressSync', 2)],
+    ['gzip', fn('zlib_gzip', 3, true, true, cbMsg)],
+    ['gunzip', fn('zlib_gunzip', 3, true, true, cbMsg)],
+    ['deflate', fn('zlib_deflate', 3, true, true, cbMsg)],
+    ['inflate', fn('zlib_inflate', 3, true, true, cbMsg)],
+    ['deflateRaw', fn('zlib_deflateRaw', 3, true, true, cbMsg)],
+    ['inflateRaw', fn('zlib_inflateRaw', 3, true, true, cbMsg)],
+    ['unzip', fn('zlib_unzip', 3, true, true, cbMsg)],
+    ['zstdCompress', fn('zlib_zstdCompress', 3, true, true, cbMsg)],
+    ['zstdDecompress', fn('zlib_zstdDecompress', 3, true, true, cbMsg)],
     ['crc32', fn('zlib_crc32', 2)],
     ['createGzip', fn('zlib_createGzip', 1, true, true, 'node:stream requires ARC')],
     ['createGunzip', fn('zlib_createGunzip', 1, true, true, 'node:stream requires ARC')],
@@ -181,6 +193,8 @@ function makeChildProcessModule(): Exports {
     ['spawnSync', fn('cp_spawnSync', 3)],
     ['execSync', fn('cp_execSync', 2)],
     ['spawn', fn('cp_spawn', 3, true, true, 'child_process.spawn requires ARC')],
+    ['exec', fn('cp_exec', 3, true, true, 'child_process.exec requires ARC')],
+    ['execFile', fn('cp_execFile', 4, true, true, 'child_process.execFile requires ARC')],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root

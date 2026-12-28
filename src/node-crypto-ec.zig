@@ -54,13 +54,22 @@ const NodeCryptoEc = struct {
     fn parseWebCurve(s: []const u8) ?K.AlgoKind {
         return if (eq(u8, s, "P-256")) .ecdsa_p256 else if (eq(u8, s, "P-384")) .ecdsa_p384 else null;
     }
+    fn isP256(algo: K.AlgoKind) bool {
+        return algo == .ecdsa_p256 or algo == .ecdh_p256;
+    }
+    fn isP384(algo: K.AlgoKind) bool {
+        return algo == .ecdsa_p384 or algo == .ecdh_p384;
+    }
+    fn isEcdh(algo: K.AlgoKind) bool {
+        return algo == .ecdh_p256 or algo == .ecdh_p384;
+    }
     fn isEcOrX25519(algo: K.AlgoKind) bool {
-        return algo == .ecdsa_p256 or algo == .ecdsa_p384 or algo == .x25519;
+        return isP256(algo) or isP384(algo) or algo == .x25519;
     }
     fn pubFromPrivate(algo: K.AlgoKind, raw: []const u8) []const u8 {
         return switch (algo) {
-            .ecdsa_p256 => raw[32..97],
-            .ecdsa_p384 => raw[48..145],
+            .ecdsa_p256, .ecdh_p256 => raw[32..97],
+            .ecdsa_p384, .ecdh_p384 => raw[48..145],
             .x25519, .ed25519 => raw[32..64],
             else => &.{},
         };
@@ -68,15 +77,15 @@ const NodeCryptoEc = struct {
     fn nodeAsymKeyType(algo: K.AlgoKind) ?[]const u8 {
         return switch (algo) {
             .ed25519 => "ed25519",
-            .ecdsa_p256, .ecdsa_p384 => "ec",
+            .ecdsa_p256, .ecdsa_p384, .ecdh_p256, .ecdh_p384 => "ec",
             .x25519 => "x25519",
             else => null,
         };
     }
     fn nodeAsymKeyDetails(k: *const K) V {
         return switch (k.algo) {
-            .ecdsa_p256 => Collection.make(false, &.{ str("namedCurve"), str("prime256v1") }),
-            .ecdsa_p384 => Collection.make(false, &.{ str("namedCurve"), str("secp384r1") }),
+            .ecdsa_p256, .ecdh_p256 => Collection.make(false, &.{ str("namedCurve"), str("prime256v1") }),
+            .ecdsa_p384, .ecdh_p384 => Collection.make(false, &.{ str("namedCurve"), str("secp384r1") }),
             else => Collection.make(false, &.{}),
         };
     }
@@ -84,14 +93,16 @@ const NodeCryptoEc = struct {
         return switch (k.algo) {
             .ecdsa_p256 => Collection.make(false, &.{ str("name"), str("ECDSA"), str("namedCurve"), str("P-256") }),
             .ecdsa_p384 => Collection.make(false, &.{ str("name"), str("ECDSA"), str("namedCurve"), str("P-384") }),
+            .ecdh_p256 => Collection.make(false, &.{ str("name"), str("ECDH"), str("namedCurve"), str("P-256") }),
+            .ecdh_p384 => Collection.make(false, &.{ str("name"), str("ECDH"), str("namedCurve"), str("P-384") }),
             .x25519 => Collection.make(false, &.{ str("name"), str("X25519") }),
             else => Collection.make(false, &.{}),
         };
     }
 
     fn encodeSpki(algo: K.AlgoKind, raw: []const u8) []u8 {
-        const prefix: []const u8 = if (algo == .ecdsa_p256) &p256_spki_prefix else if (algo == .ecdsa_p384) &p384_spki_prefix else &x25519_spki_prefix;
-        const pub_len: usize = if (algo == .ecdsa_p256) 65 else if (algo == .ecdsa_p384) 97 else 32;
+        const prefix: []const u8 = if (isP256(algo)) &p256_spki_prefix else if (isP384(algo)) &p384_spki_prefix else &x25519_spki_prefix;
+        const pub_len: usize = if (isP256(algo)) 65 else if (isP384(algo)) 97 else 32;
         const pub_bytes = if (raw.len == pub_len) raw else pubFromPrivate(algo, raw);
         const out = allocator.alloc(u8, prefix.len + pub_len) catch @panic("out of memory");
         @memcpy(out[0..prefix.len], prefix);
@@ -105,10 +116,10 @@ const NodeCryptoEc = struct {
             @memcpy(out[16..48], raw[0..32]);
             return out;
         }
-        const prefix: []const u8 = if (algo == .ecdsa_p256) &p256_pkcs8_prefix else &p384_pkcs8_prefix;
-        const mid: []const u8 = if (algo == .ecdsa_p256) &p256_pkcs8_mid else &p384_pkcs8_mid;
-        const s_len: usize = if (algo == .ecdsa_p256) 32 else 48;
-        const p_len: usize = if (algo == .ecdsa_p256) 65 else 97;
+        const prefix: []const u8 = if (isP256(algo)) &p256_pkcs8_prefix else &p384_pkcs8_prefix;
+        const mid: []const u8 = if (isP256(algo)) &p256_pkcs8_mid else &p384_pkcs8_mid;
+        const s_len: usize = if (isP256(algo)) 32 else 48;
+        const p_len: usize = if (isP256(algo)) 65 else 97;
         const out = allocator.alloc(u8, prefix.len + s_len + mid.len + p_len) catch @panic("out of memory");
         @memcpy(out[0..prefix.len], prefix);
         @memcpy(out[prefix.len..][0..s_len], raw[0..s_len]);
@@ -124,7 +135,7 @@ const NodeCryptoEc = struct {
     }
 
     fn normalizeSec1(algo: K.AlgoKind, bytes: []const u8) ?[]u8 {
-        if (algo == .ecdsa_p256) {
+        if (isP256(algo)) {
             const pk = EcdsaP256.PublicKey.fromSec1(bytes) catch return null;
             pk.p.rejectIdentity() catch return null;
             const s = pk.toUncompressedSec1();
@@ -374,12 +385,14 @@ const NodeCryptoEc = struct {
     }
     fn importJwkEc(jwk: V, algo: K.AlgoKind, ext: bool, usages: u16) V {
         if (checkJwkMeta(jwk, ext, usages)) |err_p| return err_p;
+        const p256 = isP256(algo);
+        const ecdh = isEcdh(algo);
         const kty = K.objField(jwk, "kty");
         const crv = K.objField(jwk, "crv");
-        if (kty != .str or !eq(u8, kty.str.bytes, "EC") or crv != .str or !eq(u8, crv.str.bytes, if (algo == .ecdsa_p256) "P-256" else "P-384"))
+        if (kty != .str or !eq(u8, kty.str.bytes, "EC") or crv != .str or !eq(u8, crv.str.bytes, if (p256) "P-256" else "P-384"))
             return Sub.rejectDom("DataError", "Invalid EC JWK");
         const j_alg = K.objField(jwk, "alg");
-        if (j_alg != .undef and (j_alg != .str or !eq(u8, j_alg.str.bytes, if (algo == .ecdsa_p256) "ES256" else "ES384")))
+        if (!ecdh and j_alg != .undef and (j_alg != .str or !eq(u8, j_alg.str.bytes, if (p256) "ES256" else "ES384")))
             return Sub.rejectDom("DataError", "JWK alg mismatch");
         const x_v = K.objField(jwk, "x");
         const y_v = K.objField(jwk, "y");
@@ -388,7 +401,7 @@ const NodeCryptoEc = struct {
         defer allocator.free(x_b);
         const y_b = K.decodeB64Url(y_v.str.bytes) orelse return Sub.rejectDom("DataError", "Invalid JWK y encoding");
         defer allocator.free(y_b);
-        const c_len: usize = if (algo == .ecdsa_p256) 32 else 48;
+        const c_len: usize = if (p256) 32 else 48;
         if (x_b.len != c_len or y_b.len != c_len) return Sub.rejectDom("DataError", "Invalid EC JWK coordinate length");
         var sec1_buf: [97]u8 = undefined;
         const sec1 = sec1_buf[0 .. 1 + 2 * c_len];
@@ -399,11 +412,12 @@ const NodeCryptoEc = struct {
         defer allocator.free(norm);
         const d_v = K.objField(jwk, "d");
         if (d_v != .undef) {
-            if (usages == 0 or (usages & ~K.USE_SIGN) != 0) return Sub.rejectDom("SyntaxError", "Invalid key usages for ECDSA private key");
+            const bad_priv = if (ecdh) (usages == 0 or (usages & ~(K.USE_DERIVE_KEY | K.USE_DERIVE_BITS)) != 0) else (usages == 0 or (usages & ~K.USE_SIGN) != 0);
+            if (bad_priv) return Sub.rejectDom("SyntaxError", "Invalid key usages for EC private key");
             if (d_v != .str) return Sub.rejectDom("DataError", "Invalid JWK d parameter");
             const d_b = K.decodeB64Url(d_v.str.bytes) orelse return Sub.rejectDom("DataError", "Invalid JWK d encoding");
             defer allocator.free(d_b);
-            const ok = if (algo == .ecdsa_p256) (if (deriveEcPublic(EcdsaP256, P256, d_b)) |c| eq(u8, &c, sec1) else false) else (if (deriveEcPublic(EcdsaP384, P384, d_b)) |c| eq(u8, &c, sec1) else false);
+            const ok = if (p256) (if (deriveEcPublic(EcdsaP256, P256, d_b)) |c| eq(u8, &c, sec1) else false) else (if (deriveEcPublic(EcdsaP384, P384, d_b)) |c| eq(u8, &c, sec1) else false);
             if (!ok) return Sub.rejectDom("DataError", "JWK EC private key does not match public key");
             var full_buf: [145]u8 = undefined;
             const full = full_buf[0 .. c_len + sec1.len];
@@ -411,7 +425,8 @@ const NodeCryptoEc = struct {
             @memcpy(full[c_len..], sec1);
             return Sub.makeKeyProm(.private, algo, null, 0, ext, usages, full);
         }
-        if ((usages & ~K.USE_VERIFY) != 0) return Sub.rejectDom("SyntaxError", "Invalid key usages for ECDSA public key");
+        const bad_pub = if (ecdh) usages != 0 else (usages & ~K.USE_VERIFY) != 0;
+        if (bad_pub) return Sub.rejectDom("SyntaxError", "Invalid key usages for EC public key");
         return Sub.makeKeyProm(.public, algo, null, 0, ext, usages, sec1);
     }
     fn importJwkX25519(jwk: V, ext: bool, usages: u16) V {
@@ -444,18 +459,21 @@ const NodeCryptoEc = struct {
         if (usages != 0) return Sub.rejectDom("SyntaxError", "Invalid key usages for X25519 public key");
         return Sub.makeKeyProm(.public, .x25519, null, 0, ext, 0, x_b);
     }
-    fn subtleImportKey(fmt: []const u8, data_v: V, alg_v: V, is_ecdsa: bool, ext: bool, usages: u16) V {
-        const algo: K.AlgoKind = if (!is_ecdsa) .x25519 else blk: {
+    fn subtleImportKey(fmt: []const u8, data_v: V, alg_v: V, kind: K.AlgoKind, ext: bool, usages: u16) V {
+        const is_ec = kind != .x25519;
+        const ecdh = isEcdh(kind);
+        const algo: K.AlgoKind = if (!is_ec) .x25519 else blk: {
             const nc_v = K.objField(alg_v, "namedCurve");
-            break :blk (if (nc_v == .str) parseWebCurve(nc_v.str.bytes) else null) orelse return Sub.rejectDom("NotSupportedError", "Unsupported ECDSA namedCurve");
+            const base = (if (nc_v == .str) parseWebCurve(nc_v.str.bytes) else null) orelse return Sub.rejectDom("NotSupportedError", "Unsupported EC namedCurve");
+            break :blk if (ecdh) (if (base == .ecdsa_p256) K.AlgoKind.ecdh_p256 else K.AlgoKind.ecdh_p384) else base;
         };
-        if (eq(u8, fmt, "jwk")) return if (is_ecdsa) importJwkEc(data_v, algo, ext, usages) else importJwkX25519(data_v, ext, usages);
+        if (eq(u8, fmt, "jwk")) return if (is_ec) importJwkEc(data_v, algo, ext, usages) else importJwkX25519(data_v, ext, usages);
         const bytes = BinaryViews.extractBytes(data_v) orelse return Sub.rejectType("keyData must be a BufferSource");
-        const pub_ok = if (is_ecdsa) (usages & ~K.USE_VERIFY) == 0 else usages == 0;
-        const priv_ok = if (is_ecdsa) (usages != 0 and (usages & ~K.USE_SIGN) == 0) else (usages != 0 and (usages & ~(K.USE_DERIVE_KEY | K.USE_DERIVE_BITS)) == 0);
+        const pub_ok = if (is_ec and !ecdh) (usages & ~K.USE_VERIFY) == 0 else usages == 0;
+        const priv_ok = if (is_ec and !ecdh) (usages != 0 and (usages & ~K.USE_SIGN) == 0) else (usages != 0 and (usages & ~(K.USE_DERIVE_KEY | K.USE_DERIVE_BITS)) == 0);
         if (eq(u8, fmt, "raw")) {
             if (!pub_ok) return Sub.rejectDom("SyntaxError", "Invalid key usages for raw public key");
-            if (!is_ecdsa) {
+            if (!is_ec) {
                 if (bytes.len != 32) return Sub.rejectDom("DataError", "X25519 raw public key must be 32 bytes");
                 return Sub.makeKeyProm(.public, .x25519, null, 0, ext, 0, bytes);
             }
@@ -467,14 +485,14 @@ const NodeCryptoEc = struct {
             if (!pub_ok) return Sub.rejectDom("SyntaxError", "Invalid key usages for spki");
             const dec = decodeSpki(bytes) orelse return Sub.rejectDom("DataError", "Invalid spki key");
             defer allocator.free(dec.raw);
-            if (dec.algo != algo) return Sub.rejectDom("DataError", "Key algorithm mismatch");
+            if (isP256(dec.algo) != isP256(algo) or isP384(dec.algo) != isP384(algo) or (dec.algo == .x25519) != (algo == .x25519)) return Sub.rejectDom("DataError", "Key algorithm mismatch");
             return Sub.makeKeyProm(.public, algo, null, 0, ext, usages, dec.raw);
         }
         if (eq(u8, fmt, "pkcs8")) {
             if (!priv_ok) return Sub.rejectDom("SyntaxError", "Invalid key usages for pkcs8");
             const dec = decodePkcs8(bytes) orelse return Sub.rejectDom("DataError", "Invalid pkcs8 key");
             defer allocator.free(dec.raw);
-            if (dec.algo != algo) return Sub.rejectDom("DataError", "Key algorithm mismatch");
+            if (isP256(dec.algo) != isP256(algo) or isP384(dec.algo) != isP384(algo) or (dec.algo == .x25519) != (algo == .x25519)) return Sub.rejectDom("DataError", "Key algorithm mismatch");
             return Sub.makeKeyProm(.private, algo, null, 0, ext, usages, dec.raw);
         }
         return Sub.rejectDom("NotSupportedError", "Unsupported key format");
@@ -497,8 +515,8 @@ const NodeCryptoEc = struct {
             if (k.key_type == .public) return Sub.resolveProm(Collection.make(false, &.{ str("kty"), str("OKP"), str("crv"), str("X25519"), str("x"), BufferBuiltin.decodeBytes(k.raw[0..32], .base64url), str("ext"), boolean(k.extractable), str("key_ops"), Asym.makeUsagesArray(k.usages) }));
             return Sub.resolveProm(Collection.make(false, &.{ str("kty"), str("OKP"), str("crv"), str("X25519"), str("x"), BufferBuiltin.decodeBytes(k.raw[32..64], .base64url), str("d"), BufferBuiltin.decodeBytes(k.raw[0..32], .base64url), str("ext"), boolean(k.extractable), str("key_ops"), Asym.makeUsagesArray(k.usages) }));
         }
-        const crv = if (k.algo == .ecdsa_p256) "P-256" else "P-384";
-        const c_len: usize = if (k.algo == .ecdsa_p256) 32 else 48;
+        const crv = if (isP256(k.algo)) "P-256" else "P-384";
+        const c_len: usize = if (isP256(k.algo)) 32 else 48;
         const pub_s = if (k.key_type == .public) k.raw else pubFromPrivate(k.algo, k.raw);
         const x_v = BufferBuiltin.decodeBytes(pub_s[1 .. 1 + c_len], .base64url);
         const y_v = BufferBuiltin.decodeBytes(pub_s[1 + c_len .. 1 + 2 * c_len], .base64url);

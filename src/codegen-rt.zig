@@ -122,10 +122,11 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("node-fs-extra.zig"));
         try out.writeAll(@embedFile("node-fs-fd.zig"));
         try out.writeAll(@embedFile("node-fs-high.zig"));
+        if (f.async_rt) try out.writeAll(@embedFile("node-fs-cb.zig")) else try out.writeAll("const NodeFsCb = struct {};\n");
     } else try out.writeAll(
         "const NodeOs = struct {};\nconst NodeOsExtra = struct {};\nconst NodePath = struct {};\n" ++
             "const NodeFs = struct {};\nconst NodeFsExtra = struct {};\nconst FsFdTable = struct {};\n" ++
-            "const FsDirObj = opaque {};\nconst FsFileHandleObj = opaque {};\nconst NodeFsHigh = struct {};\n",
+            "const FsDirObj = opaque {};\nconst FsFileHandleObj = opaque {};\nconst NodeFsHigh = struct {};\nconst NodeFsCb = struct {};\n",
     );
     if (f.url) {
         try out.writeAll(@embedFile("url-params.zig"));
@@ -135,13 +136,20 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
     if (f.crypto) {
         try out.writeAll(@embedFile("node-crypto.zig"));
         try out.writeAll(@embedFile("node-crypto-cipher.zig"));
-    } else try out.writeAll("const CryptoHasher = opaque {};\nconst CryptoCipherObj = opaque {};\nconst NodeCrypto = struct {};\nconst NodeCryptoCipher = struct {};\n");
+        try out.writeAll(@embedFile("node-crypto-async.zig"));
+    } else try out.writeAll("const CryptoHasher = opaque {};\nconst CryptoCipherObj = opaque {};\nconst NodeCrypto = struct {};\nconst NodeCryptoCipher = struct {};\nconst Aes192 = struct {};\nconst NodeCryptoAsync = struct {};\n");
     if (f.crypto_asym) {
         try out.writeAll(@embedFile("node-crypto-key.zig"));
         try out.writeAll(@embedFile("node-crypto-ec.zig"));
         try out.writeAll(@embedFile("web-crypto-subtle.zig"));
         try out.writeAll(@embedFile("node-crypto-sign.zig"));
-    } else try out.writeAll("const CryptoKeyObj = opaque {};\nconst CryptoSignObj = opaque {};\nconst NodeCryptoAsym = struct {};\nconst NodeCryptoEc = struct {};\nconst WebCryptoSubtle = struct {};\nconst NodeCryptoSign = struct {};\n");
+        try out.writeAll(@embedFile("node-crypto-dh.zig"));
+        try out.writeAll(@embedFile("node-crypto-x509.zig"));
+        try out.writeAll(@embedFile("web-crypto-extra.zig"));
+    } else try out.writeAll(
+        "const CryptoKeyObj = opaque {};\nconst CryptoSignObj = opaque {};\nconst CryptoEcdhObj = opaque {};\nconst CryptoDhObj = opaque {};\nconst X509CertObj = opaque {};\n" ++
+            "const NodeCryptoAsym = struct {};\nconst NodeCryptoEc = struct {};\nconst WebCryptoSubtle = struct {};\nconst NodeCryptoSign = struct {};\nconst CryptoPrime = struct {};\nconst WebCryptoExtra = struct {};\n",
+    );
     try emitNetStreamModules(out, f);
 }
 
@@ -172,11 +180,15 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
             "const NodeHttpServer = struct {};\nconst HttpServerRuntime = struct {};\nconst NodeHttpClient = struct {};\nconst HttpClientRuntime = struct {};\n",
     );
     if (f.http_node or f.mod_builtin) try out.writeAll(@embedFile("node-https-mod.zig")) else try out.writeAll("const NodeHttpsMod = struct {};\n");
-    if (f.zlib) try out.writeAll(@embedFile("node-zlib.zig")) else try out.writeAll("const NodeZlib = struct {};\n");
+    if (f.zlib) {
+        try out.writeAll(@embedFile("node-zlib.zig"));
+        try out.writeAll(@embedFile("node-zlib-extra.zig"));
+    } else try out.writeAll("const NodeZlib = struct {};\nconst NodeZlibExtra = struct {};\n");
     if (f.zlib and f.streams) try out.writeAll(@embedFile("web-compression.zig")) else try out.writeAll("const WebCompression = struct {};\n");
     if (f.child_proc) {
         try out.writeAll(@embedFile("node-child-process.zig"));
-    } else try out.writeAll("const ChildProcessObj = opaque {};\nconst ChildStreamObj = opaque {};\nconst NodeChildProcess = struct {};\nconst ChildProcessRuntime = struct {};\n");
+        try out.writeAll(@embedFile("node-cp-async.zig"));
+    } else try out.writeAll("const ChildProcessObj = opaque {};\nconst ChildStreamObj = opaque {};\nconst NodeChildProcess = struct {};\nconst ChildProcessRuntime = struct {};\nconst NodeCpAsync = struct {};\n");
     if (f.net) {
         try out.writeAll(@embedFile("node-net.zig"));
         try out.writeAll(@embedFile("node-dgram.zig"));

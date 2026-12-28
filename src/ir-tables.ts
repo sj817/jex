@@ -168,6 +168,8 @@ export const subtleCalls = new Set([
   'decrypt',
   'deriveBits',
   'deriveKey',
+  'wrapKey',
+  'unwrapKey',
 ])
 export const webSocketConstants = new Map<string, number>([
   ['CONNECTING', 0],
@@ -450,6 +452,7 @@ export const importedCtorNewOps: readonly (readonly [string, string, string | nu
   ['Console', 'console_obj_new', 'node:console requires ARC'],
   ['AsyncLocalStorage', 'als_new', 'node:async_hooks requires ARC'],
   ['MIMEType', 'util_mimetype_new', null],
+  ['X509Certificate', 'crypto_x509_new', null],
 ]
 
 export const streamRoles: readonly (readonly [string, string])[] = [

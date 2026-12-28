@@ -154,6 +154,7 @@ const NodeDispatch = struct {
 
     fn callFs(comptime name: []const u8, args: []const V) ?V {
         if (comptime !feat.fs_os) return null;
+        if (comptime feat.async_rt) if (NodeFsCb.call(name, args)) |res| return res;
         if (callFsExtended(name, args)) |res| return res;
         if (comptime eq(u8, name, "fs_readFileSync")) return NodeFs.readFileSync(args);
         if (comptime eq(u8, name, "fs_writeFileSync")) return NodeFs.writeFileSync(args);
@@ -225,7 +226,7 @@ const NodeDispatch = struct {
             if (comptime eq(u8, name, "crypto_createCipheriv")) return NodeCryptoCipher.createCipheriv(args, false);
             if (comptime eq(u8, name, "crypto_createDecipheriv")) return NodeCryptoCipher.createCipheriv(args, true);
             if (comptime eq(u8, name, "crypto_hash")) return NodeCrypto.oneShotHash(args);
-            if (comptime eq(u8, name, "crypto_randomBytes")) return NodeCrypto.randomBytes(args);
+            if (comptime eq(u8, name, "crypto_randomBytes")) return if (comptime feat.async_rt) NodeCryptoAsync.randomBytesMaybeAsync(args) else NodeCrypto.randomBytes(args);
             if (comptime eq(u8, name, "crypto_randomInt")) return NodeCrypto.randomInt(args);
             if (comptime eq(u8, name, "crypto_randomUUID")) return NodeCrypto.randomUUID(args);
             if (comptime eq(u8, name, "crypto_timingSafeEqual")) return NodeCrypto.timingSafeEqual(args);
@@ -234,6 +235,12 @@ const NodeDispatch = struct {
             if (comptime eq(u8, name, "crypto_hkdfSync")) return NodeCryptoCipher.hkdfSync(args);
             if (comptime eq(u8, name, "crypto_getHashes")) return NodeCrypto.getHashes(args);
             if (comptime eq(u8, name, "crypto_getCiphers")) return NodeCryptoCipher.getCiphers(args);
+            if (comptime feat.async_rt) {
+                if (comptime eq(u8, name, "crypto_pbkdf2")) return NodeCryptoAsync.pbkdf2(args);
+                if (comptime eq(u8, name, "crypto_scrypt")) return NodeCryptoAsync.scrypt(args);
+                if (comptime eq(u8, name, "crypto_hkdf")) return NodeCryptoAsync.hkdf(args);
+                if (comptime eq(u8, name, "crypto_randomFill")) return NodeCryptoAsync.randomFill(args);
+            }
         }
         if (comptime feat.crypto_asym) {
             if (comptime eq(u8, name, "crypto_generateKeyPairSync")) return NodeCryptoAsym.generateKeyPairSync(args);
@@ -247,6 +254,20 @@ const NodeDispatch = struct {
             if (comptime eq(u8, name, "crypto_getCurves")) return NodeCryptoSign.getCurves(args);
             if (comptime eq(u8, name, "crypto_sign")) return NodeCryptoAsym.signOneShot(args);
             if (comptime eq(u8, name, "crypto_verify")) return NodeCryptoAsym.verifyOneShot(args);
+            if (comptime eq(u8, name, "crypto_createECDH")) return CryptoEcdhObj.create(args);
+            if (comptime eq(u8, name, "crypto_ecdh_convertKey")) return CryptoEcdhObj.convertKey(args);
+            if (comptime eq(u8, name, "crypto_createDiffieHellman")) return CryptoDhObj.createDiffieHellman(args);
+            if (comptime eq(u8, name, "crypto_getDiffieHellman")) return CryptoDhObj.getDiffieHellman(args);
+            if (comptime eq(u8, name, "crypto_generatePrimeSync")) return CryptoPrime.generatePrimeSync(args);
+            if (comptime eq(u8, name, "crypto_checkPrimeSync")) return CryptoPrime.checkPrimeSync(args);
+            if (comptime eq(u8, name, "crypto_keyObject_from")) return CryptoPrime.keyObjectFrom(args);
+            if (comptime eq(u8, name, "crypto_x509_new")) return X509CertObj.create(args);
+            if (comptime feat.async_rt) {
+                if (comptime eq(u8, name, "crypto_generateKey")) return NodeCryptoAsync.generateKey(args);
+                if (comptime eq(u8, name, "crypto_generateKeyPair")) return NodeCryptoAsync.generateKeyPair(args);
+                if (comptime eq(u8, name, "crypto_generatePrime")) return NodeCryptoAsync.generatePrime(args);
+                if (comptime eq(u8, name, "crypto_checkPrime")) return NodeCryptoAsync.checkPrime(args);
+            }
         }
         return null;
     }

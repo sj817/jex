@@ -6,10 +6,11 @@ const CryptoCipherObj = struct {
     const Poly1305 = std.crypto.onetimeauth.Poly1305;
     const ChaCha = std.crypto.stream.chacha.ChaCha20IETF;
 
-    const Algo = enum { aes_128_cbc, aes_128_ctr, aes_128_ecb, aes_128_gcm, aes_256_cbc, aes_256_ctr, aes_256_ecb, aes_256_gcm, chacha20_poly1305 };
+    const Algo = enum { aes_128_cbc, aes_128_ctr, aes_128_ecb, aes_128_gcm, aes_192_cbc, aes_192_ctr, aes_192_ecb, aes_192_gcm, aes_256_cbc, aes_256_ctr, aes_256_ecb, aes_256_gcm, chacha20_poly1305 };
     const Mode = enum { cbc, ctr, ecb, gcm, chacha };
     const algo_names = [_][]const u8{
         "aes-128-cbc",       "aes-128-ctr", "aes-128-ecb", "aes-128-gcm",
+        "aes-192-cbc",       "aes-192-ctr", "aes-192-ecb", "aes-192-gcm",
         "aes-256-cbc",       "aes-256-ctr", "aes-256-ecb", "aes-256-gcm",
         "chacha20-poly1305",
     };
@@ -17,6 +18,8 @@ const CryptoCipherObj = struct {
     const KeyState = union(enum) {
         aes128_enc: std.crypto.core.aes.AesEncryptCtx(Aes128),
         aes128_dec: std.crypto.core.aes.AesDecryptCtx(Aes128),
+        aes192_enc: Aes192.EncCtx,
+        aes192_dec: Aes192.DecCtx,
         aes256_enc: std.crypto.core.aes.AesEncryptCtx(Aes256),
         aes256_dec: std.crypto.core.aes.AesDecryptCtx(Aes256),
         chacha: struct { key: [32]u8, nonce: [12]u8, counter: u32 },
@@ -56,16 +59,17 @@ const CryptoCipherObj = struct {
     }
     fn algoMode(algo: Algo) Mode {
         return switch (algo) {
-            .aes_128_cbc, .aes_256_cbc => .cbc,
-            .aes_128_ctr, .aes_256_ctr => .ctr,
-            .aes_128_ecb, .aes_256_ecb => .ecb,
-            .aes_128_gcm, .aes_256_gcm => .gcm,
+            .aes_128_cbc, .aes_192_cbc, .aes_256_cbc => .cbc,
+            .aes_128_ctr, .aes_192_ctr, .aes_256_ctr => .ctr,
+            .aes_128_ecb, .aes_192_ecb, .aes_256_ecb => .ecb,
+            .aes_128_gcm, .aes_192_gcm, .aes_256_gcm => .gcm,
             .chacha20_poly1305 => .chacha,
         };
     }
     fn algoKeyLen(algo: Algo) usize {
         return switch (algo) {
             .aes_128_cbc, .aes_128_ctr, .aes_128_ecb, .aes_128_gcm => 16,
+            .aes_192_cbc, .aes_192_ctr, .aes_192_ecb, .aes_192_gcm => 24,
             else => 32,
         };
     }
@@ -85,8 +89,10 @@ const CryptoCipherObj = struct {
     fn aesBlock(self: *const CryptoCipherObj, dst: *[16]u8, src: *const [16]u8) void {
         switch (self.key_state) {
             .aes128_enc => |ctx| ctx.encrypt(dst, src),
+            .aes192_enc => |ctx| ctx.encrypt(dst, src),
             .aes256_enc => |ctx| ctx.encrypt(dst, src),
             .aes128_dec => |ctx| ctx.decrypt(dst, src),
+            .aes192_dec => |ctx| ctx.decrypt(dst, src),
             .aes256_dec => |ctx| ctx.decrypt(dst, src),
             .chacha => unreachable,
         }
@@ -96,8 +102,10 @@ const CryptoCipherObj = struct {
         const ks: KeyState = switch (algo) {
             .chacha20_poly1305 => .{ .chacha = .{ .key = key[0..32].*, .nonce = iv_bytes[0..12].*, .counter = 1 } },
             .aes_128_cbc, .aes_128_ecb => if (is_decipher) .{ .aes128_dec = Aes128.initDec(key[0..16].*) } else .{ .aes128_enc = Aes128.initEnc(key[0..16].*) },
+            .aes_192_cbc, .aes_192_ecb => if (is_decipher) .{ .aes192_dec = Aes192.DecCtx.init(key[0..24].*) } else .{ .aes192_enc = Aes192.EncCtx.init(key[0..24].*) },
             .aes_256_cbc, .aes_256_ecb => if (is_decipher) .{ .aes256_dec = Aes256.initDec(key[0..32].*) } else .{ .aes256_enc = Aes256.initEnc(key[0..32].*) },
             .aes_128_ctr, .aes_128_gcm => .{ .aes128_enc = Aes128.initEnc(key[0..16].*) },
+            .aes_192_ctr, .aes_192_gcm => .{ .aes192_enc = Aes192.EncCtx.init(key[0..24].*) },
             .aes_256_ctr, .aes_256_gcm => .{ .aes256_enc = Aes256.initEnc(key[0..32].*) },
         };
         const obj = allocator.create(CryptoCipherObj) catch @panic("out of memory");

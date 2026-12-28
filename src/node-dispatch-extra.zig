@@ -49,7 +49,10 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "zlib_deflateRawSync")) return NodeZlib.compressSync(args, .raw);
             if (comptime eq(u8, name, "zlib_inflateRawSync")) return NodeZlib.decompressSync(args, .raw);
             if (comptime eq(u8, name, "zlib_unzipSync")) return NodeZlib.decompressSync(args, null);
+            if (comptime eq(u8, name, "zlib_zstdCompressSync")) return NodeZlibExtra.zstdCompressSync(args);
+            if (comptime eq(u8, name, "zlib_zstdDecompressSync")) return NodeZlibExtra.zstdDecompressSync(args);
             if (comptime eq(u8, name, "zlib_crc32")) return NodeZlib.crc32(args);
+            if (NodeZlibExtra.callAsync(name, args)) |res| return res;
         }
         if (comptime feat.v8) {
             if (comptime eq(u8, name, "v8_serialize")) return NodeV8.serialize(args);
@@ -67,6 +70,8 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "cp_spawnSync")) return NodeChildProcess.spawnSync(args);
             if (comptime eq(u8, name, "cp_execSync")) return NodeChildProcess.execSync(args);
             if (comptime eq(u8, name, "cp_spawn")) return NodeChildProcess.spawn(args);
+            if (comptime eq(u8, name, "cp_exec")) return NodeCpAsync.exec(args);
+            if (comptime eq(u8, name, "cp_execFile")) return NodeCpAsync.execFile(args);
         }
         if (comptime feat.async_rt and feat.events) {
             if (comptime eq(u8, name, "tp_setTimeout")) return TimersPromises.setTimeoutPromise(args);
@@ -177,6 +182,8 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "subtle_decrypt")) return WebCryptoSubtle.decrypt(args);
             if (comptime eq(u8, name, "subtle_deriveBits")) return WebCryptoSubtle.deriveBits(args);
             if (comptime eq(u8, name, "subtle_deriveKey")) return WebCryptoSubtle.deriveKey(args);
+            if (comptime eq(u8, name, "subtle_wrapKey")) return WebCryptoExtra.wrapKey(args);
+            if (comptime eq(u8, name, "subtle_unwrapKey")) return WebCryptoExtra.unwrapKey(args);
             if (comptime eq(u8, name, "crypto_diffieHellman")) return NodeCryptoEc.diffieHellman(args);
         }
         if (comptime feat.als_diag) {
@@ -267,6 +274,11 @@ const NodeDispatchExtra = struct {
                 copy.crypto_key = self.crypto_key.?.clone();
                 break :blk .{ .collection = copy };
             } else unreachable,
+            .x509_cert => if (comptime feat.crypto_asym) blk: {
+                const copy = Collection.create(.x509_cert, 0, self.id);
+                copy.x509_cert = self.x509_cert.?.clone();
+                break :blk .{ .collection = copy };
+            } else unreachable,
             .mime_type => if (comptime feat.util_web) blk: {
                 const copy = Collection.create(.mime_type, 0, self.id);
                 copy.mime_type = self.mime_type.?.clone();
@@ -289,6 +301,8 @@ const NodeDispatchExtra = struct {
             .web_stream => fail("Web Streams require ARC"),
             .crypto_cipher => fail("node:crypto Cipher requires ARC"),
             .crypto_sign => fail("crypto Sign/Verify requires ARC"),
+            .crypto_ecdh => fail("crypto ECDH requires ARC"),
+            .crypto_dh => fail("crypto DiffieHellman requires ARC"),
             .console_obj => fail("node:console requires ARC"),
             .diag_channel => fail("node:diagnostics_channel requires ARC"),
             .async_local => fail("node:async_hooks requires ARC"),
@@ -320,6 +334,9 @@ const NodeDispatchExtra = struct {
             .console_obj => if (comptime feat.util_web and feat.streams) if (self.console_obj) |c| c.deinit(),
             .crypto_key => if (comptime feat.crypto_asym) if (self.crypto_key) |k| k.deinit(),
             .crypto_sign => if (comptime feat.crypto_asym) if (self.crypto_sign) |s| s.deinit(),
+            .crypto_ecdh => if (comptime feat.crypto_asym) if (self.crypto_ecdh) |e| e.deinit(),
+            .crypto_dh => if (comptime feat.crypto_asym) if (self.crypto_dh) |d| d.deinit(),
+            .x509_cert => if (comptime feat.crypto_asym) if (self.x509_cert) |x| x.deinit(),
             .diag_channel => if (comptime feat.als_diag) if (self.diag_channel) |ch| ch.deinit(),
             .async_local => if (comptime feat.als_diag) if (self.async_local) |a| a.deinit(),
             .web_socket => if (comptime feat.ws) if (self.web_socket) |ws| ws.deinit(),
@@ -355,6 +372,9 @@ const NodeDispatchExtra = struct {
             .console_obj => if (comptime feat.util_web and feat.streams) NodeConsole.getProperty(self.console_obj.?, name) else unreachable,
             .crypto_key => if (comptime feat.crypto_asym) NodeCryptoAsym.keyGetProperty(self.crypto_key.?, name) else unreachable,
             .crypto_sign => if (comptime feat.crypto_asym) NodeCryptoSign.getProperty(self.crypto_sign.?, name) else unreachable,
+            .crypto_ecdh => if (comptime feat.crypto_asym) CryptoEcdhObj.getProperty(name) else unreachable,
+            .crypto_dh => if (comptime feat.crypto_asym) CryptoDhObj.getProperty(name) else unreachable,
+            .x509_cert => if (comptime feat.crypto_asym) self.x509_cert.?.getProperty(name) else unreachable,
             .diag_channel => if (comptime feat.als_diag) NodeDiagChannel.getProperty(self.diag_channel.?, name) else unreachable,
             .async_local => if (comptime feat.als_diag) NodeAsyncHooks.getProperty(self.async_local.?, name) else unreachable,
             .web_socket => if (comptime feat.ws) WebSocketBuiltin.getProperty(self.web_socket.?, name) else unreachable,
@@ -412,6 +432,9 @@ const NodeDispatchExtra = struct {
             .console_obj => if (comptime feat.util_web and feat.streams) NodeConsole.method(name, base, args) else unreachable,
             .crypto_key => if (comptime feat.crypto_asym) NodeCryptoAsym.keyMethod(name, base, args) else unreachable,
             .crypto_sign => if (comptime feat.crypto_asym) NodeCryptoSign.method(name, base, args) else unreachable,
+            .crypto_ecdh => if (comptime feat.crypto_asym) CryptoEcdhObj.method(name, base, args) else unreachable,
+            .crypto_dh => if (comptime feat.crypto_asym) CryptoDhObj.method(name, base, args) else unreachable,
+            .x509_cert => if (comptime feat.crypto_asym) X509CertObj.method(name, base, args) else unreachable,
             .diag_channel => if (comptime feat.als_diag) NodeDiagChannel.method(name, base, args) else unreachable,
             .async_local => if (comptime feat.als_diag) NodeAsyncHooks.method(name, base, args) else unreachable,
             .web_socket => if (comptime feat.ws) WebSocketBuiltin.method(name, base, args) else unreachable,

@@ -9,6 +9,7 @@ import {
   webCryptoAlsWsTests,
   webStreamsReadlineTests,
 } from './node-stdlib.ts'
+import { stage3ApiTests } from './node-stdlib-extra.ts'
 import { type RunnerHooks, spawnAsync } from './runner.ts'
 
 export function stdlibExtraTests(hooks: RunnerHooks) {
@@ -83,6 +84,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   webCryptoAlsWsTests(hooks)
   constantsTlsTestTests(hooks)
   runtimePruningAndExtraApiTests(hooks)
+  stage3ApiTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {

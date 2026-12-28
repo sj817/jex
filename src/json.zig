@@ -107,6 +107,11 @@ const JsonBuiltin = struct {
                 current.drop();
                 current = next;
             };
+            if (comptime feat.crypto_asym) if (current == .collection and current.collection.kind == .x509_cert) {
+                const next = String.adopt(NodeCryptoAsym.encodePem("CERTIFICATE", current.collection.x509_cert.?.der));
+                current.drop();
+                current = next;
+            };
             if (current == .collection and current.collection.kind == .object and !current.collection.is_class) {
                 if (current.collection.lookup("toJSON")) |slot| {
                     if (slot.* == .callable) {
@@ -314,7 +319,7 @@ const JsonBuiltin = struct {
                         return false;
                     },
                     .symbol => unreachable,
-                    .map, .set, .weak_map, .weak_set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => self.writer.writeAll("{}") catch @panic("out of memory"),
+                    .map, .set, .weak_map, .weak_set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => self.writer.writeAll("{}") catch @panic("out of memory"),
                     .array => return self.writeArray(c),
                     .object => return self.writeObject(c),
                     .bytes => return if (comptime feat.binary) self.writeBytesObject(c.bytes.?.slice()) else unreachable,

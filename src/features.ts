@@ -144,7 +144,7 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
     if (op === 'fs_constants' || op === 'os_constants') f.constants = true
     else {
       f.fs_os = true
-      if (op.startsWith('fsp_')) f.async_rt = true
+      if (op.startsWith('fsp_') || op.startsWith('fs_cb_')) f.async_rt = true
       if (op === 'fs_createReadStream' || op === 'fs_createWriteStream') f.streams = true
     }
   } else if (op.startsWith('url_') || op.startsWith('urlparams_')) {
@@ -165,35 +165,71 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
   return true
 }
 
-function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
+function markCryptoOp(f: RuntimeFeatures, op: string): boolean {
   if (op.startsWith('subtle_')) {
     f.crypto_asym = true
-  } else if (op.startsWith('crypto_')) {
-    if (op === 'crypto_constants') f.constants = true
-    else if (op === 'crypto_getRandomValues') {
-      f.crypto = true
-      f.util_web = true
-    } else if (
-      op === 'crypto_generateKeyPairSync' ||
-      op === 'crypto_generateKeySync' ||
-      op === 'crypto_createSecretKey' ||
-      op === 'crypto_createPublicKey' ||
-      op === 'crypto_createPrivateKey' ||
-      op === 'crypto_createSign' ||
-      op === 'crypto_createVerify' ||
-      op === 'crypto_randomFillSync' ||
-      op === 'crypto_getCurves' ||
-      op === 'crypto_sign' ||
-      op === 'crypto_verify' ||
-      op === 'crypto_diffieHellman'
-    ) {
-      f.crypto_asym = true
-    } else f.crypto = true
-  } else if (op.startsWith('zlib_') || op === 'web_cstream_new' || op === 'web_dstream_new') {
+    if (op === 'subtle_wrapKey' || op === 'subtle_unwrapKey') f.json = true
+    return true
+  }
+  if (!op.startsWith('crypto_')) return false
+  if (op === 'crypto_constants') f.constants = true
+  else if (op === 'crypto_getRandomValues') {
+    f.crypto = true
+    f.util_web = true
+  } else if (
+    op === 'crypto_pbkdf2' ||
+    op === 'crypto_scrypt' ||
+    op === 'crypto_hkdf' ||
+    op === 'crypto_randomFill'
+  ) {
+    f.crypto = true
+    f.async_rt = true
+  } else if (
+    op === 'crypto_generateKeyPairSync' ||
+    op === 'crypto_generateKeySync' ||
+    op === 'crypto_generateKeyPair' ||
+    op === 'crypto_generateKey' ||
+    op === 'crypto_createSecretKey' ||
+    op === 'crypto_createPublicKey' ||
+    op === 'crypto_createPrivateKey' ||
+    op === 'crypto_createSign' ||
+    op === 'crypto_createVerify' ||
+    op === 'crypto_randomFillSync' ||
+    op === 'crypto_getCurves' ||
+    op === 'crypto_sign' ||
+    op === 'crypto_verify' ||
+    op === 'crypto_diffieHellman' ||
+    op === 'crypto_createECDH' ||
+    op === 'crypto_ecdh_convertKey' ||
+    op === 'crypto_createDiffieHellman' ||
+    op === 'crypto_getDiffieHellman' ||
+    op === 'crypto_generatePrimeSync' ||
+    op === 'crypto_checkPrimeSync' ||
+    op === 'crypto_generatePrime' ||
+    op === 'crypto_checkPrime' ||
+    op === 'crypto_keyObject_from' ||
+    op === 'crypto_x509_new'
+  ) {
+    f.crypto_asym = true
+    if (
+      op === 'crypto_generatePrimeSync' ||
+      op === 'crypto_checkPrimeSync' ||
+      op === 'crypto_generatePrime' ||
+      op === 'crypto_checkPrime'
+    )
+      f.bigint = true
+  } else f.crypto = true
+  return true
+}
+
+function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
+  if (markCryptoOp(f, op)) return
+  if (op.startsWith('zlib_') || op === 'web_cstream_new' || op === 'web_dstream_new') {
     if (op === 'zlib_constants') f.constants = true
     else {
       f.zlib = true
       if (op.startsWith('zlib_create') || op.startsWith('web_')) f.streams = true
+      else if (!op.endsWith('Sync') && op !== 'zlib_crc32') f.async_rt = true
     }
   } else if (op.startsWith('cp_')) {
     f.child_proc = true
@@ -338,8 +374,14 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
     const op = ir[0]
     if (op === 'bigint') f.bigint = true
     else if (op === 'isErrorNamed') f.obj_extra = true
-    else if (op === 'builtin' && typeof ir[1] === 'string') markBuiltinOp(f, ir[1])
-    else if (op === 'method' && typeof ir[1] === 'string') {
+    else if (op === 'builtin' && typeof ir[1] === 'string') {
+      markBuiltinOp(f, ir[1])
+      if (
+        ir[1] === 'crypto_randomBytes' &&
+        (ir.length >= 4 || (ir.length === 3 && Array.isArray(ir[2]) && ir[2][0] === 'spread'))
+      )
+        f.async_rt = true
+    } else if (op === 'method' && typeof ir[1] === 'string') {
       const m = ir[1]
       if (m === 'stream' && (f.binary || f.http_web)) f.streams = true
       if (m === 'match' || m === 'matchAll' || m === 'search') f.regex = true

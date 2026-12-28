@@ -31,9 +31,10 @@ const WebCryptoSubtle = struct {
         const k = v.collection.crypto_key.?;
         return if (k.is_web_key) k else null;
     }
+    const aes_usages: u16 = K.USE_ENCRYPT | K.USE_DECRYPT | K.USE_WRAP_KEY | K.USE_UNWRAP_KEY;
     fn parseAesBits(alg_v: V) ?u16 {
         const lv = K.objField(alg_v, "length");
-        return if (lv == .num and lv.num == 128.0) 128 else if (lv == .num and lv.num == 256.0) 256 else null;
+        return if (lv == .num and lv.num == 128.0) 128 else if (lv == .num and lv.num == 192.0) 192 else if (lv == .num and lv.num == 256.0) 256 else null;
     }
     fn parseHmacBitLen(alg_v: V, h: CryptoHasher.Algo) ?usize {
         const lv = K.objField(alg_v, "length");
@@ -78,8 +79,8 @@ const WebCryptoSubtle = struct {
                 return makeKeyProm(.secret, .hmac, h, 0, ext, usages, raw);
             },
             .aes_gcm, .aes_cbc, .aes_ctr => {
-                if (usages == 0 or (usages & ~(K.USE_ENCRYPT | K.USE_DECRYPT)) != 0) return rejectDom("SyntaxError", "Invalid key usages for AES");
-                const bits = parseAesBits(alg_v) orelse return rejectDom("OperationError", "AES key length must be 128 or 256");
+                if (usages == 0 or (usages & ~aes_usages) != 0) return rejectDom("SyntaxError", "Invalid key usages for AES");
+                const bits = parseAesBits(alg_v) orelse return rejectDom("OperationError", "AES key length must be 128, 192, or 256");
                 var raw: [32]u8 = undefined;
                 NodeCrypto.fillRandom(raw[0 .. bits / 8]);
                 return makeKeyProm(.secret, kind, null, bits, ext, usages, raw[0 .. bits / 8]);
@@ -93,6 +94,11 @@ const WebCryptoSubtle = struct {
                 return resolveProm(Collection.make(false, &.{ str("publicKey"), pub_k, str("privateKey"), priv_k }));
             },
             .ecdsa_p256, .ecdsa_p384 => return NodeCryptoEc.subtleGenerateKey(alg_v, true, ext, usages),
+            .ecdh_p256, .ecdh_p384 => {
+                const nc_v = K.objField(alg_v, "namedCurve");
+                if (nc_v != .str) return rejectDom("NotSupportedError", "Unsupported ECDH namedCurve");
+                return WebCryptoExtra.ecdhGenerateKey(nc_v.str.bytes, ext, usages);
+            },
             .x25519 => return NodeCryptoEc.subtleGenerateKey(alg_v, false, ext, usages),
             .hkdf, .pbkdf2 => return rejectDom("NotSupportedError", "generateKey is not supported for this algorithm"),
         }
@@ -112,8 +118,8 @@ const WebCryptoSubtle = struct {
                 return makeKeyProm(.secret, .hmac, h, 0, ext, usages, bytes);
             },
             .aes_gcm, .aes_cbc, .aes_ctr => {
-                if (usages == 0 or (usages & ~(K.USE_ENCRYPT | K.USE_DECRYPT)) != 0) return rejectDom("SyntaxError", "Invalid key usages for AES");
-                if (bytes.len != 16 and bytes.len != 32) return rejectDom("DataError", "AES key must be 128 or 256 bits");
+                if (usages == 0 or (usages & ~aes_usages) != 0) return rejectDom("SyntaxError", "Invalid key usages for AES");
+                if (bytes.len != 16 and bytes.len != 24 and bytes.len != 32) return rejectDom("DataError", "AES key must be 128, 192, or 256 bits");
                 const bits: u16 = @intCast(bytes.len * 8);
                 if (jwk_alg != .undef and (jwk_alg != .str or !eq(u8, jwk_alg.str.bytes, K.jwkAlgName(kind, null, bits) orelse "")))
                     return rejectDom("DataError", "JWK alg mismatch");
@@ -129,7 +135,7 @@ const WebCryptoSubtle = struct {
                 if (bytes.len != 32) return rejectDom("DataError", "Ed25519 raw public key must be 32 bytes");
                 return makeKeyProm(.public, .ed25519, null, 0, ext, usages, bytes);
             },
-            .ecdsa_p256, .ecdsa_p384, .x25519 => unreachable,
+            .ecdsa_p256, .ecdsa_p384, .ecdh_p256, .ecdh_p384, .x25519 => unreachable,
         }
     }
 
@@ -193,7 +199,7 @@ const WebCryptoSubtle = struct {
         const usages = K.parseUsages(Builtins.arg(args, 4)) orelse return rejectType("Invalid keyUsages");
         const kind = K.parseAlgoKind(alg_v) orelse return rejectDom("NotSupportedError", "Unrecognized algorithm");
         const fmt = fmt_v.str.bytes;
-        if (NodeCryptoEc.isEcOrX25519(kind)) return NodeCryptoEc.subtleImportKey(fmt, data_v, alg_v, kind != .x25519, ext, usages);
+        if (NodeCryptoEc.isEcOrX25519(kind)) return NodeCryptoEc.subtleImportKey(fmt, data_v, alg_v, kind, ext, usages);
         if (eq(u8, fmt, "jwk")) return importJwk(data_v, alg_v, kind, ext, usages);
         const bytes = BinaryViews.extractBytes(data_v) orelse return rejectType("keyData must be a BufferSource");
         if (eq(u8, fmt, "raw")) return importRaw(bytes, alg_v, kind, ext, usages, .undef);
@@ -326,7 +332,8 @@ const WebCryptoSubtle = struct {
             return rejectDom("OperationError", "Invalid AES-GCM tagLength");
         };
         const tag_len = tag_bits / 8;
-        const c = CryptoCipherObj.init(if (k.aes_bits == 128) .aes_128_gcm else .aes_256_gcm, is_dec, k.raw, iv, tag_len, true);
+        const gcm_alg: CryptoCipherObj.Algo = if (k.aes_bits == 128) .aes_128_gcm else if (k.aes_bits == 192) .aes_192_gcm else .aes_256_gcm;
+        const c = CryptoCipherObj.init(gcm_alg, is_dec, k.raw, iv, tag_len, true);
         defer c.deinit();
         if (aad.len > 0) {
             c.aead.gcm.ghash.update(aad);
@@ -357,7 +364,8 @@ const WebCryptoSubtle = struct {
     fn cryptCbc(alg_v: V, k: *const K, data: []const u8, comptime is_dec: bool) V {
         const iv = BinaryViews.extractBytes(K.objField(alg_v, "iv")) orelse return rejectType("AES-CBC iv must be a BufferSource");
         if (iv.len != 16) return rejectDom("OperationError", "AES-CBC iv must be 16 bytes");
-        const c = CryptoCipherObj.init(if (k.aes_bits == 128) .aes_128_cbc else .aes_256_cbc, is_dec, k.raw, iv, 0, false);
+        const cbc_alg: CryptoCipherObj.Algo = if (k.aes_bits == 128) .aes_128_cbc else if (k.aes_bits == 192) .aes_192_cbc else .aes_256_cbc;
+        const c = CryptoCipherObj.init(cbc_alg, is_dec, k.raw, iv, 0, false);
         defer c.deinit();
         if (!is_dec) {
             const body = c.updateBytes(data);
@@ -397,7 +405,8 @@ const WebCryptoSubtle = struct {
         const blocks: u128 = (@as(u128, data.len) + 15) / 16;
         if (bits < 128 and blocks > (@as(u128, 1) << @as(u7, @intCast(bits))))
             return rejectDom("OperationError", "AES-CTR counter length too short for data");
-        const c = CryptoCipherObj.init(if (k.aes_bits == 128) .aes_128_ctr else .aes_256_ctr, false, k.raw, counter, 0, false);
+        const ctr_alg: CryptoCipherObj.Algo = if (k.aes_bits == 128) .aes_128_ctr else if (k.aes_bits == 192) .aes_192_ctr else .aes_256_ctr;
+        const c = CryptoCipherObj.init(ctr_alg, false, k.raw, counter, 0, false);
         defer c.deinit();
         var ctr: [16]u8 = counter[0..16].*;
         const out = allocator.alloc(u8, data.len) catch @panic("out of memory");
@@ -460,6 +469,10 @@ const WebCryptoSubtle = struct {
     fn deriveRawBytes(alg_v: V, base_key: *const K, length_bits: usize, err_out: *?V) ?[]u8 {
         const kind = K.parseAlgoKind(alg_v) orelse return failDerive(err_out, rejectDom("NotSupportedError", "Unrecognized derivation algorithm"));
         if (kind == .x25519) return NodeCryptoEc.subtleDeriveX25519(alg_v, base_key, length_bits, err_out);
+        if (kind == .ecdh_p256) {
+            const pub_k = getWebKey(K.objField(alg_v, "public")) orelse return failDerive(err_out, rejectType("ECDH public must be a CryptoKey"));
+            return WebCryptoExtra.ecdhDeriveRaw(base_key, pub_k, length_bits, err_out);
+        }
         if (kind != .hkdf and kind != .pbkdf2) return failDerive(err_out, rejectDom("NotSupportedError", "Algorithm does not support derivation"));
         if (base_key.algo != kind) return failDerive(err_out, rejectDom("InvalidAccessError", "Key algorithm does not match derivation algorithm"));
         if (length_bits % 8 != 0) return failDerive(err_out, rejectDom("OperationError", "Derived length must be a multiple of 8 bits"));
@@ -492,7 +505,10 @@ const WebCryptoSubtle = struct {
         const k = getWebKey(Builtins.arg(args, 1)) orelse return rejectType("The \"baseKey\" argument must be a CryptoKey");
         if ((k.usages & K.USE_DERIVE_BITS) == 0) return rejectDom("InvalidAccessError", "Key does not support deriveBits");
         const len_v = Builtins.arg(args, 2);
-        const bits: usize = if ((len_v == .nil or len_v == .undef) and K.parseAlgoKind(alg_v) == .x25519) 256 else blk: {
+        const alg_kind = K.parseAlgoKind(alg_v);
+        const bits: usize = if ((len_v == .nil or len_v == .undef) and (alg_kind == .x25519 or alg_kind == .ecdh_p256))
+            (if (k.algo == .ecdh_p384) 384 else 256)
+        else blk: {
             if (len_v != .num or !std.math.isFinite(len_v.num) or @trunc(len_v.num) != len_v.num or len_v.num < 0.0 or len_v.num > @as(f64, @floatFromInt(NodeCrypto.max_bytes * 8)))
                 return rejectDom("OperationError", "Invalid deriveBits length");
             break :blk @intFromFloat(len_v.num);
@@ -523,8 +539,8 @@ const WebCryptoSubtle = struct {
                 return makeKeyProm(.secret, .hmac, h, 0, ext, usages, raw);
             },
             .aes_gcm, .aes_cbc, .aes_ctr => {
-                if (usages == 0 or (usages & ~(K.USE_ENCRYPT | K.USE_DECRYPT)) != 0) return rejectDom("SyntaxError", "Invalid key usages for AES");
-                const bits = parseAesBits(target_v) orelse return rejectDom("OperationError", "AES key length must be 128 or 256");
+                if (usages == 0 or (usages & ~aes_usages) != 0) return rejectDom("SyntaxError", "Invalid key usages for AES");
+                const bits = parseAesBits(target_v) orelse return rejectDom("OperationError", "AES key length must be 128, 192, or 256");
                 const raw = deriveRawBytes(alg_v, k, bits, &err_p) orelse return err_p.?;
                 defer allocator.free(raw);
                 return makeKeyProm(.secret, target_kind, null, bits, ext, usages, raw);

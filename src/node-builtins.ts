@@ -170,6 +170,43 @@ function makeFsModule(): Exports {
     ['promises', { kind: 'namespace', exports: promises }],
     ['constants', valBinding('fs_constants')],
   ])
+  const cbMsg = 'callback fs APIs require ARC'
+  const cbSpecs: readonly (readonly [string, number])[] = [
+    ['readFile', 3],
+    ['writeFile', 4],
+    ['appendFile', 4],
+    ['access', 3],
+    ['stat', 3],
+    ['lstat', 3],
+    ['readdir', 3],
+    ['mkdir', 3],
+    ['mkdtemp', 3],
+    ['unlink', 2],
+    ['rmdir', 3],
+    ['rm', 3],
+    ['rename', 3],
+    ['copyFile', 4],
+    ['realpath', 3],
+    ['symlink', 4],
+    ['readlink', 3],
+    ['truncate', 3],
+    ['chmod', 3],
+    ['utimes', 4],
+    ['open', 4],
+    ['close', 2],
+    ['read', 6],
+    ['write', 6],
+    ['fstat', 3],
+    ['fsync', 2],
+    ['ftruncate', 3],
+    ['futimes', 4],
+    ['opendir', 3],
+    ['cp', 4],
+    ['link', 3],
+    ['statfs', 3],
+  ]
+  for (const [name, arity] of cbSpecs)
+    root.set(name, fnBinding(`fs_cb_${name}`, arity, true, true, cbMsg))
   root.set('default', { kind: 'namespace', exports: root })
   return root
 }
@@ -246,12 +283,15 @@ function makeSubtleExports(): Exports {
     ['decrypt', fnBinding('subtle_decrypt', 3, true, true, msg)],
     ['deriveBits', fnBinding('subtle_deriveBits', 3, true, true, msg)],
     ['deriveKey', fnBinding('subtle_deriveKey', 5, true, true, msg)],
+    ['wrapKey', fnBinding('subtle_wrapKey', 4, true, true, msg)],
+    ['unwrapKey', fnBinding('subtle_unwrapKey', 7, true, true, msg)],
   ])
 }
 
 function makeCryptoModule(): Exports {
   const arcMsg = 'stateful crypto Hash/Hmac requires ARC'
   const cipherMsg = 'node:crypto Cipher requires ARC'
+  const asyncMsg = 'node:crypto async requires ARC'
   const subtle = makeSubtleExports()
   const webcrypto: Exports = new Map<string, Binding | null>([
     ['subtle', { kind: 'namespace', exports: subtle }],
@@ -261,6 +301,8 @@ function makeCryptoModule(): Exports {
       fnBinding('crypto_getRandomValues', 1, true, true, 'crypto.getRandomValues requires ARC'),
     ],
   ])
+  const ecdhNs: Exports = new Map([['convertKey', fnBinding('crypto_ecdh_convertKey', 5)]])
+  const keyObjectNs: Exports = new Map([['from', fnBinding('crypto_keyObject_from', 1)]])
   const root: Exports = new Map<string, Binding | null>([
     ['createHash', fnBinding('crypto_createHash', 1, true, true, arcMsg)],
     ['createHmac', fnBinding('crypto_createHmac', 2, true, true, arcMsg)],
@@ -268,6 +310,8 @@ function makeCryptoModule(): Exports {
     ['createDecipheriv', fnBinding('crypto_createDecipheriv', 4, true, true, cipherMsg)],
     ['generateKeyPairSync', fnBinding('crypto_generateKeyPairSync', 2)],
     ['generateKeySync', fnBinding('crypto_generateKeySync', 2)],
+    ['generateKeyPair', fnBinding('crypto_generateKeyPair', 3, true, true, asyncMsg)],
+    ['generateKey', fnBinding('crypto_generateKey', 3, true, true, asyncMsg)],
     ['createSecretKey', fnBinding('crypto_createSecretKey', 2)],
     ['createPublicKey', fnBinding('crypto_createPublicKey', 1)],
     ['createPrivateKey', fnBinding('crypto_createPrivateKey', 1)],
@@ -282,13 +326,30 @@ function makeCryptoModule(): Exports {
     ['sign', fnBinding('crypto_sign', 3)],
     ['verify', fnBinding('crypto_verify', 4)],
     ['diffieHellman', fnBinding('crypto_diffieHellman', 1)],
+    ['createECDH', fnBinding('crypto_createECDH', 1, true, true, 'crypto ECDH requires ARC')],
+    [
+      'createDiffieHellman',
+      fnBinding('crypto_createDiffieHellman', 4, true, true, 'crypto DiffieHellman requires ARC'),
+    ],
+    [
+      'getDiffieHellman',
+      fnBinding('crypto_getDiffieHellman', 1, true, true, 'crypto DiffieHellman requires ARC'),
+    ],
+    ['ECDH', { kind: 'namespace', exports: ecdhNs }],
+    ['KeyObject', { kind: 'namespace', exports: keyObjectNs }],
+    ['X509Certificate', ctorBinding('X509Certificate')],
+    ['generatePrimeSync', fnBinding('crypto_generatePrimeSync', 2)],
+    ['checkPrimeSync', fnBinding('crypto_checkPrimeSync', 2)],
+    ['generatePrime', fnBinding('crypto_generatePrime', 3, true, true, asyncMsg)],
+    ['checkPrime', fnBinding('crypto_checkPrime', 3, true, true, asyncMsg)],
     ['constants', valBinding('crypto_constants')],
     ['hash', fnBinding('crypto_hash', 3)],
-    ['randomBytes', fnBinding('crypto_randomBytes', 1)],
+    ['randomBytes', fnBinding('crypto_randomBytes', 2)],
     [
       'randomFillSync',
       fnBinding('crypto_randomFillSync', 3, true, true, 'crypto.randomFillSync requires ARC'),
     ],
+    ['randomFill', fnBinding('crypto_randomFill', 4, true, true, asyncMsg)],
     ['randomInt', fnBinding('crypto_randomInt', 2)],
     ['randomUUID', fnBinding('crypto_randomUUID', 0, false)],
     [
@@ -299,6 +360,9 @@ function makeCryptoModule(): Exports {
     ['pbkdf2Sync', fnBinding('crypto_pbkdf2Sync', 5)],
     ['scryptSync', fnBinding('crypto_scryptSync', 4)],
     ['hkdfSync', fnBinding('crypto_hkdfSync', 5)],
+    ['pbkdf2', fnBinding('crypto_pbkdf2', 6, true, true, asyncMsg)],
+    ['scrypt', fnBinding('crypto_scrypt', 5, true, true, asyncMsg)],
+    ['hkdf', fnBinding('crypto_hkdf', 6, true, true, asyncMsg)],
     ['getHashes', fnBinding('crypto_getHashes', 0, false)],
     ['getCiphers', fnBinding('crypto_getCiphers', 0, false)],
     ['getCurves', fnBinding('crypto_getCurves', 0, false)],

@@ -4,7 +4,7 @@ const CryptoKeyObj = struct {
     const eqlCI = std.ascii.eqlIgnoreCase;
 
     const KeyType = enum { secret, public, private };
-    const AlgoKind = enum { hmac, aes_gcm, aes_cbc, aes_ctr, hkdf, pbkdf2, ed25519, ecdsa_p256, ecdsa_p384, x25519 };
+    const AlgoKind = enum { hmac, aes_gcm, aes_cbc, aes_ctr, hkdf, pbkdf2, ed25519, ecdsa_p256, ecdsa_p384, ecdh_p256, ecdh_p384, x25519 };
 
     const USE_ENCRYPT: u16 = 1;
     const USE_DECRYPT: u16 = 2;
@@ -12,6 +12,8 @@ const CryptoKeyObj = struct {
     const USE_VERIFY: u16 = 8;
     const USE_DERIVE_BITS: u16 = 16;
     const USE_DERIVE_KEY: u16 = 32;
+    const USE_WRAP_KEY: u16 = 64;
+    const USE_UNWRAP_KEY: u16 = 128;
 
     is_web_key: bool,
     key_type: KeyType,
@@ -97,6 +99,7 @@ const CryptoKeyObj = struct {
         if (eqlCI(name, "PBKDF2")) return .pbkdf2;
         if (eqlCI(name, "Ed25519")) return .ed25519;
         if (eqlCI(name, "ECDSA")) return .ecdsa_p256;
+        if (eqlCI(name, "ECDH")) return .ecdh_p256;
         if (eqlCI(name, "X25519")) return .x25519;
         return null;
     }
@@ -110,7 +113,7 @@ const CryptoKeyObj = struct {
             defer item.drop();
             if (item != .str) return null;
             const s = item.str.bytes;
-            if (eq(u8, s, "encrypt")) mask |= USE_ENCRYPT else if (eq(u8, s, "decrypt")) mask |= USE_DECRYPT else if (eq(u8, s, "sign")) mask |= USE_SIGN else if (eq(u8, s, "verify")) mask |= USE_VERIFY else if (eq(u8, s, "deriveBits")) mask |= USE_DERIVE_BITS else if (eq(u8, s, "deriveKey")) mask |= USE_DERIVE_KEY else return null;
+            if (eq(u8, s, "encrypt")) mask |= USE_ENCRYPT else if (eq(u8, s, "decrypt")) mask |= USE_DECRYPT else if (eq(u8, s, "sign")) mask |= USE_SIGN else if (eq(u8, s, "verify")) mask |= USE_VERIFY else if (eq(u8, s, "deriveBits")) mask |= USE_DERIVE_BITS else if (eq(u8, s, "deriveKey")) mask |= USE_DERIVE_KEY else if (eq(u8, s, "wrapKey")) mask |= USE_WRAP_KEY else if (eq(u8, s, "unwrapKey")) mask |= USE_UNWRAP_KEY else return null;
         }
         return mask;
     }
@@ -124,9 +127,9 @@ const CryptoKeyObj = struct {
                 .sha512 => "HS512",
                 else => null,
             },
-            .aes_gcm => if (aes_bits == 128) "A128GCM" else if (aes_bits == 256) "A256GCM" else null,
-            .aes_cbc => if (aes_bits == 128) "A128CBC" else if (aes_bits == 256) "A256CBC" else null,
-            .aes_ctr => if (aes_bits == 128) "A128CTR" else if (aes_bits == 256) "A256CTR" else null,
+            .aes_gcm => if (aes_bits == 128) "A128GCM" else if (aes_bits == 192) "A192GCM" else if (aes_bits == 256) "A256GCM" else null,
+            .aes_cbc => if (aes_bits == 128) "A128CBC" else if (aes_bits == 192) "A192CBC" else if (aes_bits == 256) "A256CBC" else null,
+            .aes_ctr => if (aes_bits == 128) "A128CTR" else if (aes_bits == 192) "A192CTR" else if (aes_bits == 256) "A256CTR" else null,
             .ed25519 => "Ed25519",
             else => null,
         };
@@ -475,7 +478,7 @@ const NodeCryptoAsym = struct {
     }
 
     fn makeUsagesArray(usages: u16) V {
-        var items: [6]V = undefined;
+        var items: [8]V = undefined;
         var count: usize = 0;
         const table = .{
             .{ CryptoKeyObj.USE_ENCRYPT, "encrypt" },
@@ -484,6 +487,8 @@ const NodeCryptoAsym = struct {
             .{ CryptoKeyObj.USE_VERIFY, "verify" },
             .{ CryptoKeyObj.USE_DERIVE_KEY, "deriveKey" },
             .{ CryptoKeyObj.USE_DERIVE_BITS, "deriveBits" },
+            .{ CryptoKeyObj.USE_WRAP_KEY, "wrapKey" },
+            .{ CryptoKeyObj.USE_UNWRAP_KEY, "unwrapKey" },
         };
         inline for (table) |row| {
             if ((usages & row[0]) != 0) {
@@ -505,7 +510,7 @@ const NodeCryptoAsym = struct {
             .aes_cbc => Collection.make(false, &.{ str("name"), str("AES-CBC"), str("length"), num(@floatFromInt(k.aes_bits)) }),
             .aes_ctr => Collection.make(false, &.{ str("name"), str("AES-CTR"), str("length"), num(@floatFromInt(k.aes_bits)) }),
             .ed25519 => Collection.make(false, &.{ str("name"), str("Ed25519") }),
-            .ecdsa_p256, .ecdsa_p384, .x25519 => NodeCryptoEc.webAlgorithm(k),
+            .ecdsa_p256, .ecdsa_p384, .ecdh_p256, .ecdh_p384, .x25519 => NodeCryptoEc.webAlgorithm(k),
             .hkdf => Collection.make(false, &.{ str("name"), str("HKDF") }),
             .pbkdf2 => Collection.make(false, &.{ str("name"), str("PBKDF2") }),
         };
@@ -522,7 +527,7 @@ const NodeCryptoAsym = struct {
             if (eq(u8, name, "asymmetricKeyType")) return if (NodeCryptoEc.nodeAsymKeyType(k.algo)) |t| str(t) else .undef;
             if (eq(u8, name, "asymmetricKeyDetails")) return if (k.key_type != .secret) NodeCryptoEc.nodeAsymKeyDetails(k) else .undef;
             if (eq(u8, name, "symmetricKeySize")) return if (k.key_type == .secret) Builtins.size(k.raw.len) else .undef;
-            if (eq(u8, name, "export")) fail("KeyObject methods require direct calls");
+            if (eq(u8, name, "export") or eq(u8, name, "equals")) fail("KeyObject methods require direct calls");
             return .undef;
         }
         if (eq(u8, name, "extractable")) return boolean(k.extractable);
@@ -532,6 +537,11 @@ const NodeCryptoAsym = struct {
     }
 
     fn keyMethod(comptime name: []const u8, base: V, args: []const V) V {
+        if (comptime eq(u8, name, "equals")) {
+            const k = base.collection.crypto_key.?;
+            if (k.is_web_key) return Flow.throwError("TypeError", "CryptoKey does not support equals()");
+            return CryptoPrime.keyEquals(k, Builtins.arg(args, 0));
+        }
         if (comptime eq(u8, name, "export")) {
             const k = base.collection.crypto_key.?;
             if (k.is_web_key) return Flow.throwError("TypeError", "CryptoKey does not support export()");
