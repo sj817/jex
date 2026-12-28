@@ -222,7 +222,7 @@ const ObjectExtra = struct {
             },
             .regexp => if (comptime feat.regex) (if (eq(u8, key, "lastIndex")) makeDescriptor(num(c.regex.?.last_index), true, false, false) else .undef) else .undef,
             .bytes => if (comptime feat.binary) (if (Objects.arrayIndex(key)) |idx| (if (idx < c.bytes.?.len) makeDescriptor(num(@floatFromInt(c.bytes.?.slice()[idx])), true, true, true) else .undef) else .undef) else .undef,
-            .typed_array => if (comptime feat.binary) (if (Objects.arrayIndex(key)) |idx| (if (idx < c.typed_array.?.len) makeDescriptor(num(c.typed_array.?.getElem(idx)), true, true, true) else .undef) else .undef) else .undef,
+            .typed_array => if (comptime feat.binary) (if (Objects.arrayIndex(key)) |idx| (if (idx < c.typed_array.?.len) makeDescriptor(if (BigIntTypedArray.isBigIntKind(c.typed_array.?.elem_kind)) BigIntTypedArray.readElemV(c.typed_array.?, idx) else num(c.typed_array.?.getElem(idx)), true, true, true) else .undef) else .undef) else .undef,
             else => .undef,
         };
     }

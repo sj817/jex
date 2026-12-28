@@ -26,7 +26,7 @@ const ArrayBufferObj = struct {
 };
 
 const TypedArrayObj = struct {
-    const ElemKind = enum { int8, uint8_clamped, int16, uint16, int32, uint32, float32, float64 };
+    const ElemKind = enum { int8, uint8_clamped, int16, uint16, int32, uint32, float32, float64, bigint64, biguint64 };
 
     storage: *ByteStorage,
     byte_offset: usize,
@@ -35,7 +35,7 @@ const TypedArrayObj = struct {
     elem_kind: ElemKind,
 
     fn elemSize(k: ElemKind) usize {
-        return ([_]usize{ 1, 1, 2, 2, 4, 4, 4, 8 })[@intFromEnum(k)];
+        return ([_]usize{ 1, 1, 2, 2, 4, 4, 4, 8, 8, 8 })[@intFromEnum(k)];
     }
     fn initObj(st: *ByteStorage, byte_off: usize, logical_off: usize, count: usize, kind: ElemKind) *TypedArrayObj {
         const ta = allocator.create(TypedArrayObj) catch @panic("out of memory");
@@ -70,6 +70,7 @@ const TypedArrayObj = struct {
             .uint32 => @floatFromInt(std.mem.readInt(u32, s[off..][0..4], end)),
             .float32 => @as(f64, @as(f32, @bitCast(std.mem.readInt(u32, s[off..][0..4], end)))),
             .float64 => @bitCast(std.mem.readInt(u64, s[off..][0..8], end)),
+            .bigint64, .biguint64 => unreachable,
         };
     }
     fn writeAt(kind: ElemKind, s: []u8, off: usize, x: f64, end: std.builtin.Endian) void {
@@ -80,6 +81,7 @@ const TypedArrayObj = struct {
             .int32, .uint32 => std.mem.writeInt(u32, s[off..][0..4], NumberBuiltin.toUint32(x), end),
             .float32 => std.mem.writeInt(u32, s[off..][0..4], @bitCast(@as(f32, @floatCast(x))), end),
             .float64 => std.mem.writeInt(u64, s[off..][0..8], @bitCast(x), end),
+            .bigint64, .biguint64 => unreachable,
         }
     }
     fn getElem(self: *const TypedArrayObj, idx: usize) f64 {
@@ -270,7 +272,11 @@ const BinaryViews = struct {
         if (eq(u8, name, "byteOffset")) return Builtins.size(ta.logical_offset);
         if (eq(u8, name, "BYTES_PER_ELEMENT")) return Builtins.size(TypedArrayObj.elemSize(ta.elem_kind));
         if (eq(u8, name, "buffer")) return Collection.makeArrayBuffer(ArrayBufferObj.fromStorage(ta.storage));
-        if (Objects.arrayIndex(name)) |idx| return if (idx < ta.len) num(ta.getElem(idx)) else .undef;
+        if (Objects.arrayIndex(name)) |idx| {
+            if (idx >= ta.len) return .undef;
+            if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) return BigIntTypedArray.readElemV(ta, idx);
+            return num(ta.getElem(idx));
+        }
         const members = [_][]const u8{
             "at",       "subarray",    "slice",     "set",      "fill",       "includes",
             "indexOf",  "lastIndexOf", "join",      "toString", "keys",       "values",
@@ -282,7 +288,11 @@ const BinaryViews = struct {
         return .undef;
     }
     fn taSetProperty(ta: *TypedArrayObj, name: []const u8, value: V) void {
-        if (Objects.arrayIndex(name)) |idx| if (idx < ta.len) ta.setElem(idx, value);
+        if (Objects.arrayIndex(name)) |idx| if (idx < ta.len) {
+            if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) {
+                _ = BigIntTypedArray.writeElemV(ta, idx, value);
+            } else ta.setElem(idx, value);
+        };
     }
     fn taMakeIter(ta: *const TypedArrayObj, mode: IterMode) V {
         var pack: Pack = .{};
@@ -475,6 +485,7 @@ const BinaryViews = struct {
     }
     fn taMethod(comptime name: []const u8, base: V, args: []const V) V {
         const ta = base.collection.typed_array.?;
+        if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) return BigIntTypedArray.method(name, base, ta, args);
         if (comptime eq(u8, name, "at")) return if (Builtins.at(Builtins.arg(args, 0), ta.len)) |idx| num(ta.getElem(idx)) else .undef;
         if (comptime eq(u8, name, "subarray") or eq(u8, name, "slice")) {
             const start = Builtins.position(Builtins.arg(args, 0), ta.len, 0, true);
@@ -523,10 +534,12 @@ const BinaryViews = struct {
         if (eq(u8, name, "byteOffset")) return Builtins.size(dv.logical_offset);
         if (name.len > 3 and (eq(u8, name[0..3], "get") or eq(u8, name[0..3], "set"))) {
             for (dv_suffixes) |suf| if (eq(u8, name[3..], suf)) fail("DataView methods require direct calls");
+            if (eq(u8, name[3..], "BigInt64") or eq(u8, name[3..], "BigUint64")) fail("DataView methods require direct calls");
         }
         return .undef;
     }
     fn dvMethod(comptime name: []const u8, base: V, args: []const V) V {
+        if (BufferExtra.dvBigIntMethod(name, base, args)) |res| return res;
         inline for (dv_suffixes, dv_kinds) |suf, kind| {
             if (comptime eq(u8, name, "get" ++ suf) or eq(u8, name, "set" ++ suf)) {
                 const s = base.collection.data_view.?.slice();

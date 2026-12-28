@@ -4,6 +4,10 @@ const WriteError = std.Io.Writer.Error;
 
 pub const Features = struct {
     weak: bool = false,
+    obj_extra: bool = false,
+    bigint: bool = false,
+    symbol: bool = false,
+    v8: bool = false,
     json: bool = false,
     date: bool = false,
     regex: bool = false,
@@ -52,6 +56,7 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features) WriteError!void {
     }
     try out.writeAll("};\n");
     try out.writeAll(@embedFile("rt-helpers.zig"));
+    try out.writeAll(@embedFile("ops.zig"));
     try out.writeAll(@embedFile("container.zig"));
     try out.writeAll(@embedFile("container-ops.zig"));
     try out.writeAll(@embedFile("iter-pack.zig"));
@@ -62,7 +67,6 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features) WriteError!void {
     try out.writeAll(@embedFile("array-extra.zig"));
     try out.writeAll(@embedFile("collections.zig"));
     try out.writeAll(@embedFile("objects.zig"));
-    try out.writeAll(@embedFile("object-extra.zig"));
     try out.writeAll(@embedFile("process.zig"));
     try out.writeAll(@embedFile("process-extra.zig"));
     try emitOptionalModules(out, f);
@@ -71,7 +75,10 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features) WriteError!void {
 }
 
 fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
+    if (f.obj_extra) try out.writeAll(@embedFile("object-extra.zig")) else try out.writeAll("const ErrorExtra = struct {};\nconst ObjectExtra = struct {};\nconst SetExtra = struct {};\nconst RegexEscape = struct {};\n");
     if (f.weak) try out.writeAll(@embedFile("weak-collections.zig")) else try out.writeAll("const WeakTable = opaque {};\nconst WeakRuntime = struct {};\nconst WeakCollections = struct {};\n");
+    if (f.bigint) try out.writeAll(@embedFile("bigint.zig")) else try out.writeAll("const BigIntObj = opaque {};\nconst BigIntBuiltin = struct {};\n");
+    if (f.symbol) try out.writeAll(@embedFile("symbol.zig")) else try out.writeAll("const SymbolObj = opaque {};\nconst SymbolRuntime = struct {};\n");
     if (f.json) try out.writeAll(@embedFile("json.zig")) else try out.writeAll("const JsonBuiltin = struct {};\n");
     if (f.date) {
         try out.writeAll(@embedFile("date-parse.zig"));
@@ -95,16 +102,18 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
     if (f.binary) {
         try out.writeAll(@embedFile("buffer.zig"));
         try out.writeAll(@embedFile("buffer-ops.zig"));
+        try out.writeAll(@embedFile("buffer-extra.zig"));
         try out.writeAll(@embedFile("typed-arrays.zig"));
         try out.writeAll(@embedFile("text-codec.zig"));
         try out.writeAll(@embedFile("blob-decoder.zig"));
     } else try out.writeAll(
         "const ByteView = opaque {};\nconst TextCodec = opaque {};\nconst ArrayBufferObj = opaque {};\n" ++
-            "const TypedArrayObj = struct { const ElemKind = enum { int8, uint8_clamped, int16, uint16, int32, uint32, float32, float64 }; };\n" ++
+            "const TypedArrayObj = struct { const ElemKind = enum { int8, uint8_clamped, int16, uint16, int32, uint32, float32, float64, bigint64, biguint64 }; };\n" ++
             "const DataViewObj = opaque {};\nconst BlobObj = opaque {};\nconst StringDecoderObj = opaque {};\n" ++
-            "const BufferBuiltin = struct {};\nconst BufferOps = struct {};\nconst BinaryViews = struct {};\n" ++
+            "const BufferBuiltin = struct {};\nconst BufferOps = struct {};\nconst BufferExtra = struct {};\nconst BigIntTypedArray = struct {};\nconst BinaryViews = struct {};\n" ++
             "const TextCodecBuiltin = struct {};\nconst BlobBuiltin = struct {};\nconst StringDecoderBuiltin = struct {};\n",
     );
+    if (f.v8) try out.writeAll(@embedFile("node-v8.zig")) else try out.writeAll("const NodeV8 = struct {};\n");
     if (f.fs_os) {
         try out.writeAll(@embedFile("node-os.zig"));
         try out.writeAll(@embedFile("node-os-extra.zig"));

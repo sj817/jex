@@ -2,6 +2,10 @@ import type { Compiled, IR } from './ir.ts'
 
 export type RuntimeFeatures = {
   weak: boolean
+  obj_extra: boolean
+  bigint: boolean
+  symbol: boolean
+  v8: boolean
   json: boolean
   date: boolean
   regex: boolean
@@ -32,6 +36,10 @@ export type RuntimeFeatures = {
 function emptyFeatures(): RuntimeFeatures {
   return {
     weak: false,
+    obj_extra: false,
+    bigint: false,
+    symbol: false,
+    v8: false,
     json: false,
     date: false,
     regex: false,
@@ -62,6 +70,32 @@ function emptyFeatures(): RuntimeFeatures {
 
 function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
   if (op === 'weakmap_new' || op === 'weakset_new') f.weak = true
+  else if (
+    op.startsWith('error_new_') ||
+    op === 'map_groupBy' ||
+    op === 'regex_escape' ||
+    (op.startsWith('object_') &&
+      ![
+        'object_keys',
+        'object_values',
+        'object_entries',
+        'object_fromEntries',
+        'object_assign',
+        'object_hasOwn',
+        'object_is',
+        'object_getOwnPropertySymbols',
+      ].includes(op))
+  )
+    f.obj_extra = true
+  else if (op === 'global_BigInt' || op.startsWith('bigint_') || op === 'process_hrtime_bigint')
+    f.bigint = true
+  else if (
+    op === 'global_Symbol' ||
+    op.startsWith('symbol_') ||
+    op === 'object_getOwnPropertySymbols'
+  )
+    f.symbol = true
+  else if (op.startsWith('v8_')) f.v8 = true
   else if (op.startsWith('json_')) f.json = true
   else if (op.startsWith('date_')) f.date = true
   else if (op.startsWith('regex_') && op !== 'regex_escape') f.regex = true
@@ -93,6 +127,7 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
     op.startsWith('string_decoder_')
   ) {
     f.binary = true
+    if (op.startsWith('ta_bigint64_') || op.startsWith('ta_biguint64_')) f.bigint = true
     if (op === 'blob_new' || op === 'file_new') {
       f.async_rt = true
       f.date = true
@@ -125,6 +160,7 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
     op.startsWith('abortsignal_')
   ) {
     f.events = true
+    if (op === 'events_addAbortListener') f.symbol = true
   } else return false
   return true
 }
@@ -290,6 +326,7 @@ function closeFeatures(f: RuntimeFeatures): RuntimeFeatures {
     f.binary = true
     f.json = true
   }
+  if (f.v8) f.binary = true
   if (f.url) f.binary = true
   if (f.fs_os) f.binary = true
   return f
@@ -299,11 +336,30 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
   const f = emptyFeatures()
   function walk(ir: IR) {
     const op = ir[0]
-    if (op === 'builtin' && typeof ir[1] === 'string') markBuiltinOp(f, ir[1])
+    if (op === 'bigint') f.bigint = true
+    else if (op === 'isErrorNamed') f.obj_extra = true
+    else if (op === 'builtin' && typeof ir[1] === 'string') markBuiltinOp(f, ir[1])
     else if (op === 'method' && typeof ir[1] === 'string') {
       const m = ir[1]
       if (m === 'stream' && (f.binary || f.http_web)) f.streams = true
       if (m === 'match' || m === 'matchAll' || m === 'search') f.regex = true
+      if (
+        m === 'union' ||
+        m === 'intersection' ||
+        m === 'difference' ||
+        m === 'symmetricDifference' ||
+        m === 'isSubsetOf' ||
+        m === 'isSupersetOf' ||
+        m === 'isDisjointFrom'
+      )
+        f.obj_extra = true
+      if (
+        m.startsWith('readBig') ||
+        m.startsWith('writeBig') ||
+        m.startsWith('getBig') ||
+        m.startsWith('setBig')
+      )
+        f.bigint = true
     }
     for (const item of ir) if (Array.isArray(item)) walk(item)
   }

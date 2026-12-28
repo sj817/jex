@@ -122,11 +122,13 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
     }
   }
   const { functions, removed } = pruneFunctions(entry, state.all, state.nextId)
+  const features = collectFeatures(functions)
+  const needsEx = state.exceptions || features.bigint || features.symbol
   return {
     functions,
-    features: collectFeatures(functions),
-    control: state.control,
-    exceptions: state.exceptions,
+    features,
+    control: state.control || needsEx,
+    exceptions: needsEx,
     globals: graph.globals,
     modules: graph.units.length,
     removed,

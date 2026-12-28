@@ -6,13 +6,18 @@ const Iterator = struct {
     index: usize = 0,
     registered: bool = false,
     owned: bool = true,
+    custom_next: ?Callable = null,
 
     fn canIterate(v: V) bool {
         if (v == .str) return true;
         if (v != .collection) return false;
+        if (comptime feat.symbol) if (v.collection.kind == .object) {
+            if (v.collection.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| return slot.* == .callable;
+            return false;
+        };
         return switch (v.collection.kind) {
             .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers, .form_data, .mime_params => true,
-            .object, .weak_map, .weak_set, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream => false,
+            .object, .weak_map, .weak_set, .bigint, .symbol, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream => false,
         };
     }
     fn init(source: V) Iterator {
@@ -41,6 +46,29 @@ const Iterator = struct {
                 return .{ .source = it_col, .owned = true };
             }
         }
+        if (comptime feat.symbol) {
+            if (source == .collection and source.collection.kind == .object) {
+                if (source.collection.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| {
+                    if (slot.* == .callable) {
+                        const iter_obj = slot.callable.call(&.{});
+                        if (owned) source.drop();
+                        if (pending != null) {
+                            iter_obj.drop();
+                            return .{ .source = .undef, .owned = false };
+                        }
+                        if (iter_obj == .collection and iter_obj.collection.kind == .iterator)
+                            return .{ .source = iter_obj, .owned = true };
+                        if (iter_obj == .collection and iter_obj.collection.kind == .object) {
+                            if (iter_obj.collection.lookup("next")) |nslot| if (nslot.* == .callable)
+                                return .{ .source = iter_obj, .owned = true, .custom_next = nslot.callable };
+                        }
+                        iter_obj.drop();
+                        _ = Flow.throwError("TypeError", "Symbol.iterator did not return an iterator");
+                        return .{ .source = .undef, .owned = false };
+                    }
+                }
+            }
+        }
         var it = Iterator{ .source = source, .owned = owned };
         if (source == .collection and (source.collection.kind == .map or source.collection.kind == .set)) {
             source.collection.table.?.iterators += 1;
@@ -56,7 +84,23 @@ const Iterator = struct {
         if (self.owned) self.source.drop();
     }
     fn next(self: *Iterator) ?V {
+        if (pending != null) return null;
+        if (self.custom_next) |nf| {
+            const step_v = nf.call(&.{});
+            if (pending != null) {
+                step_v.drop();
+                return null;
+            }
+            defer step_v.drop();
+            if (step_v != .collection or step_v.collection.kind != .object) {
+                _ = Flow.throwError("TypeError", "Iterator result is not an object");
+                return null;
+            }
+            if (step_v.collection.lookup("done")) |d| if (d.truthy()) return null;
+            return if (step_v.collection.lookup("value")) |val| val.read() else .undef;
+        }
         const v = self.source;
+        if (v == .undef) return null;
         if (v == .str) {
             const bytes = v.str.bytes;
             if (self.index >= bytes.len) return null;
@@ -84,6 +128,7 @@ const Iterator = struct {
                 const ta = c.typed_array.?;
                 if (self.index >= ta.len) return null;
                 self.index += 1;
+                if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) return BigIntTypedArray.readElemV(ta, self.index - 1);
                 return num(ta.getElem(self.index - 1));
             },
             .map, .set => {
@@ -109,7 +154,7 @@ const Iterator = struct {
             },
             .iterator => return c.iter.?.step(),
             .headers, .form_data, .mime_params => unreachable,
-            .object, .weak_map, .weak_set, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream => fail("expected iterable value"),
+            .object, .weak_map, .weak_set, .bigint, .symbol, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream => fail("expected iterable value"),
         }
     }
 };
@@ -129,10 +174,20 @@ const Pack = struct {
         defer iter.deinit();
         while (iter.next()) |item| self.add(item);
     }
-    fn field(self: *Pack, key: V, value: V) void {
+    fn field(self: *Pack, raw_key: V, value: V) void {
+        const is_sym = if (comptime feat.symbol) raw_key == .collection and raw_key.collection.kind == .symbol else false;
+        const key = if (is_sym or raw_key == .str) raw_key else blk: {
+            defer raw_key.drop();
+            break :blk Objects.keyString(raw_key);
+        };
         var i: usize = 0;
         while (i < self.values.items.len) : (i += 2) {
-            if (std.mem.eql(u8, key.str.bytes, self.values.items[i].str.bytes)) {
+            const cur = self.values.items[i];
+            const match = if (is_sym)
+                (cur == .collection and cur.collection.kind == .symbol and cur.collection.symbol.?.id == key.collection.symbol.?.id)
+            else
+                (cur == .str and std.mem.eql(u8, key.str.bytes, cur.str.bytes));
+            if (match) {
                 key.drop();
                 self.values.items[i + 1].replace(value);
                 return;
@@ -148,7 +203,9 @@ const Pack = struct {
         const items = v.collection.items;
         var i: usize = 0;
         fields: while (i < items.len) : (i += 2) {
-            for (excluded) |key| if (std.mem.eql(u8, key.str.bytes, items[i].str.bytes)) continue :fields;
+            if (items[i] == .str) {
+                for (excluded) |key| if (key == .str and std.mem.eql(u8, key.str.bytes, items[i].str.bytes)) continue :fields;
+            }
             self.field(items[i].read(), items[i + 1].read());
         }
     }

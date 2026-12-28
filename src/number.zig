@@ -114,6 +114,8 @@ const NumberBuiltin = struct {
         if (args.len == 0) return str("");
         const v = args[0];
         if (v == .str) return v.read();
+        if (comptime feat.bigint) if (v == .collection and v.collection.kind == .bigint) return String.adopt(v.collection.bigint.?.toDecimalAlloc());
+        if (comptime feat.symbol) if (v == .collection and v.collection.kind == .symbol) return String.adopt(v.collection.symbol.?.toStringAlloc());
         if (comptime feat.regex) if (v == .collection and v.collection.kind == .regexp) return RegexBuiltin.formatRegex(v.collection.regex.?);
         if (comptime feat.url) {
             if (v == .collection and v.collection.kind == .url) return String.adopt(v.collection.url.?.formatHref());

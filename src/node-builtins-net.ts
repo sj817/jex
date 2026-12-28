@@ -344,6 +344,18 @@ function makeTestModule(): Exports {
   return root
 }
 
+function makeV8Module(): Exports {
+  const root: Exports = new Map<string, Binding | null>([
+    ['serialize', fn('v8_serialize', 1)],
+    ['deserialize', fn('v8_deserialize', 1)],
+    ['getHeapStatistics', fn('v8_getHeapStatistics', 0, false)],
+    ['getHeapSpaceStatistics', fn('v8_getHeapSpaceStatistics', 0, false)],
+    ['cachedDataVersionTag', fn('v8_cachedDataVersionTag', 0, false)],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
 export function resolveNetBuiltinModule(name: string): Exports | null {
   if (name === 'stream') return makeStreamModule()
   if (name === 'stream/promises') return makeStreamPromisesModule()
@@ -365,6 +377,7 @@ export function resolveNetBuiltinModule(name: string): Exports | null {
   if (name === 'constants') return makeConstantsModule()
   if (name === 'worker_threads') return makeWorkerThreadsModule()
   if (name === 'tls') return makeTlsModule()
+  if (name === 'v8') return makeV8Module()
   if (name === 'node:test') return makeTestModule()
   return null
 }

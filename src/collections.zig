@@ -12,7 +12,11 @@ const KeyContext = struct {
                 break :blk std.hash.Wyhash.hash(1, std.mem.asBytes(&bits));
             },
             .str => |s| std.hash.Wyhash.hash(2, s.bytes),
-            .collection => |c| std.hash.Wyhash.hash(3, std.mem.asBytes(&c.id)),
+            .collection => |c| blk: {
+                if (comptime feat.bigint) if (c.kind == .bigint) break :blk c.bigint.?.hash();
+                if (comptime feat.symbol) if (c.kind == .symbol) break :blk std.hash.Wyhash.hash(7, std.mem.asBytes(&c.symbol.?.id));
+                break :blk std.hash.Wyhash.hash(3, std.mem.asBytes(&c.id));
+            },
             .callable => |c| if (c.env) |env|
                 std.hash.Wyhash.hash(4, std.mem.asBytes(&env.id))
             else
@@ -243,9 +247,12 @@ const IterState = struct {
                 }
                 const i = self.cursor;
                 self.cursor += 1;
-                const val = num(ta.getElem(i));
+                const val = if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, i) else num(ta.getElem(i));
                 return switch (self.mode) {
-                    .keys => Builtins.size(i),
+                    .keys => blk: {
+                        val.drop();
+                        break :blk Builtins.size(i);
+                    },
                     .values => val,
                     .entries => Collection.make(true, &.{ Builtins.size(i), val }),
                 };
@@ -397,7 +404,7 @@ const Collections = struct {
         fail("unsupported Map method");
     }
     fn setMethod(comptime name: []const u8, base: V, args: []const V) V {
-        if (SetExtra.setMethodExtra(name, base, args)) |res| return res;
+        if (comptime feat.obj_extra) if (SetExtra.setMethodExtra(name, base, args)) |res| return res;
         const c = base.collection;
         const table = c.table.?;
         if (comptime eq(u8, name, "add")) {

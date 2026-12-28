@@ -4,6 +4,7 @@ import {
   arrayBufferCalls,
   arrayCalls,
   arrayMutations,
+  bigintStaticCalls,
   bufferCalls,
   bufferMutations,
   builtinInstanceKinds,
@@ -30,6 +31,8 @@ import {
   streamRoles,
   stringCalls,
   subtleCalls,
+  symbolStaticCalls,
+  symbolWellKnown,
   typedArraySpecs,
   uint8Calls,
   urlCalls,
@@ -110,6 +113,10 @@ export function lowerBuiltinStaticMember(env: ScopeEnv, n: MemberExpression): IR
     if (prop === 'timeOrigin') return ['builtin', 'perf_timeOrigin']
     env.unit.fail(n, `unsupported performance.${prop}`)
   }
+  if (env.builtin(obj, 'Symbol')) {
+    if (symbolWellKnown.has(prop)) return ['builtin', `symbol_wk_${prop}`]
+    env.unit.fail(n, `unsupported Symbol.${prop}`)
+  }
   if (prop === 'BYTES_PER_ELEMENT') {
     if (env.builtin(obj, 'Uint8Array')) return ['num', 1]
     for (const [name, , size] of typedArraySpecs) if (env.builtin(obj, name)) return ['num', size]
@@ -159,6 +166,16 @@ export function lowerBuiltinMemberCall(
     if (!regexStaticCalls.has(name)) env.unit.fail(n, `unsupported RegExp.${name}`)
     env.state.control = env.state.exceptions = true
     return ['builtin', `regex_${name}`, ...args]
+  }
+  if (env.builtin(obj, 'BigInt')) {
+    if (!bigintStaticCalls.has(name)) env.unit.fail(n, `unsupported BigInt.${name}`)
+    env.state.control = env.state.exceptions = true
+    return ['builtin', `bigint_${name}`, ...args]
+  }
+  if (env.builtin(obj, 'Symbol')) {
+    if (!symbolStaticCalls.has(name)) env.unit.fail(n, `unsupported Symbol.${name}`)
+    env.state.control = env.state.exceptions = true
+    return ['builtin', `symbol_${name}`, ...args]
   }
   if (env.builtin(obj, 'Array')) {
     if (!arrayCalls.has(name)) env.unit.fail(n, `unsupported Array.${name}`)

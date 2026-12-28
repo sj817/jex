@@ -83,7 +83,7 @@ const ByteView = struct {
     }
 };
 
-const BufferEncoding = enum { utf8, ascii, latin1, hex, base64, base64url };
+const BufferEncoding = enum { utf8, ascii, latin1, hex, base64, base64url, utf16le };
 
 const BufferBuiltin = struct {
     const eq = std.mem.eql;
@@ -103,6 +103,7 @@ const BufferBuiltin = struct {
         if (eq(u8, low, "hex")) return .hex;
         if (eq(u8, low, "base64")) return .base64;
         if (eq(u8, low, "base64url")) return .base64url;
+        if (eq(u8, low, "utf16le") or eq(u8, low, "utf-16le") or eq(u8, low, "ucs2") or eq(u8, low, "ucs-2")) return .utf16le;
         return null;
     }
 
@@ -160,6 +161,13 @@ const BufferBuiltin = struct {
                     }
                 }
                 return out.toOwnedSlice(allocator) catch @panic("out of memory");
+            },
+            .utf16le => {
+                const units = Builtins.units(text);
+                defer allocator.free(units);
+                const out = allocator.alloc(u8, units.len * 2) catch @panic("out of memory");
+                for (units, 0..) |u, i| std.mem.writeInt(u16, out[i * 2 ..][0..2], u, .little);
+                return out;
             },
         }
     }
@@ -224,6 +232,29 @@ const BufferBuiltin = struct {
                 const out = allocator.alloc(u8, n) catch @panic("out of memory");
                 _ = std.base64.url_safe_no_pad.Encoder.encode(out, bytes);
                 return String.adopt(out);
+            },
+            .utf16le => {
+                const count = bytes.len / 2;
+                var out: std.ArrayList(u8) = .empty;
+                defer out.deinit(allocator);
+                var i: usize = 0;
+                while (i < count) : (i += 1) {
+                    const u = std.mem.readInt(u16, bytes[i * 2 ..][0..2], .little);
+                    var cp: u21 = u;
+                    if (u >= 0xD800 and u <= 0xDBFF) {
+                        if (i + 1 < count) {
+                            const lo = std.mem.readInt(u16, bytes[(i + 1) * 2 ..][0..2], .little);
+                            if (lo >= 0xDC00 and lo <= 0xDFFF) {
+                                cp = 0x10000 + (@as(u21, u - 0xD800) << 10) + @as(u21, lo - 0xDC00);
+                                i += 1;
+                            } else cp = 0xFFFD;
+                        } else cp = 0xFFFD;
+                    } else if (u >= 0xDC00 and u <= 0xDFFF) cp = 0xFFFD;
+                    var tmp: [4]u8 = undefined;
+                    const n = std.unicode.utf8Encode(cp, &tmp) catch unreachable;
+                    out.appendSlice(allocator, tmp[0..n]) catch @panic("out of memory");
+                }
+                return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
             },
         }
     }

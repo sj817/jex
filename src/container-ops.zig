@@ -2,11 +2,24 @@
 const CollectionOps = struct {
     fn getBorrowed(base: V, key: V) V {
         defer key.drop();
+        if (comptime feat.symbol) {
+            if (key == .collection and key.collection.kind == .symbol) {
+                if (base == .collection and base.collection.kind == .object) {
+                    if (base.collection.lookupSymbol(key.collection.symbol.?.id)) |slot| return slot.read();
+                }
+                return .undef;
+            }
+        }
         var buf: [64]u8 = undefined;
         const name = Collection.property(key, &buf);
         if (base == .str) return Builtins.stringProperty(base.str.bytes, name);
         if (base != .collection) fail("expected a string, array or plain object");
         const self = base.collection;
+        if (comptime feat.symbol) if (self.kind == .symbol) return SymbolRuntime.getProperty(self.symbol.?, name);
+        if (comptime feat.bigint) if (self.kind == .bigint) {
+            if (std.mem.eql(u8, name, "toString") or std.mem.eql(u8, name, "valueOf")) fail("BigInt methods require direct calls");
+            return .undef;
+        };
         if (self.kind == .array) {
             if (std.mem.eql(u8, name, "length")) return num(@floatFromInt(self.items.len));
             if (self.match_index) |idx| {
@@ -101,7 +114,7 @@ const CollectionOps = struct {
                     if (!state.done) if (state.target) |t| if (t.reaches(target)) return true;
                 }
             },
-            .date, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .crypto_key, .crypto_sign, .async_local, .test_ctx, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .fs_dir, .fs_handle, .mime_params => {},
+            .date, .bigint, .symbol, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .crypto_key, .crypto_sign, .async_local, .test_ctx, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .fs_dir, .fs_handle, .mime_params => {},
             .http_request, .http_response, .http_server, .http_incoming, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .console_obj, .diag_channel, .web_socket, .message_channel, .message_port, .tls_socket, .mime_type => if (NodeDispatch.reachesExtended(self, target)) return true,
             .promise => {
                 if (comptime feat.async_rt) if (self.promise) |ps| {
@@ -201,6 +214,30 @@ const CollectionOps = struct {
         if (base != .collection or (base.collection.kind != .array and base.collection.kind != .object))
             fail("expected an array or plain object");
         const self = base.collection;
+        if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
+            if (self.kind != .object) fail("write requires an existing property or array index");
+            const sslot = self.lookupSymbol(key.collection.symbol.?.id);
+            if (self.is_frozen) {
+                value.drop();
+                _ = Flow.throwError("TypeError", "Cannot assign to read only property of object");
+                return;
+            }
+            if (value.storage()) |node| {
+                Collection.epoch += 1;
+                if (node.reaches(self)) fail("cyclic reference");
+            }
+            if (sslot) |dest| return dest.replace(value);
+            if (!self.is_extensible) {
+                value.drop();
+                _ = Flow.throwError("TypeError", "Cannot add property, object is not extensible");
+                return;
+            }
+            const len = self.items.len;
+            self.items = allocator.realloc(self.items, len + 2) catch @panic("out of memory");
+            self.items[len] = key.read();
+            self.items[len + 1] = value;
+            return;
+        };
         var buf: [64]u8 = undefined;
         const prop_name = Collection.property(key, &buf);
         const slot = self.lookup(prop_name);
@@ -230,7 +267,8 @@ const CollectionOps = struct {
     fn assignProp(self: *Collection, key: V, value: V) void {
         defer key.drop();
         if (self.kind != .object) fail("Object.assign target must be a plain object or instance");
-        const existing = self.lookup(key.str.bytes);
+        const is_sym = if (comptime feat.symbol) key == .collection and key.collection.kind == .symbol else false;
+        const existing = if (is_sym) self.lookupSymbol(key.collection.symbol.?.id) else self.lookup(key.str.bytes);
         if (self.is_frozen) {
             value.drop();
             _ = Flow.throwError("TypeError", "Cannot assign to read only property of object");

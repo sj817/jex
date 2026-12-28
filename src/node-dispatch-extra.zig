@@ -21,6 +21,18 @@ const NodeDispatchExtra = struct {
                 if (comptime eq(u8, name, "ta_" ++ spec[0] ++ "_from")) return BinaryViews.typedFrom(spec[1], args);
                 if (comptime eq(u8, name, "ta_" ++ spec[0] ++ "_of")) return BinaryViews.typedOf(spec[1], args);
             }
+            if (comptime feat.bigint) {
+                inline for (.{
+                    .{ "bigint64", TypedArrayObj.ElemKind.bigint64 },
+                    .{ "biguint64", TypedArrayObj.ElemKind.biguint64 },
+                }) |spec| {
+                    if (comptime eq(u8, name, "ta_" ++ spec[0] ++ "_new")) return BigIntTypedArray.createNew(spec[1], args);
+                    if (comptime eq(u8, name, "ta_" ++ spec[0] ++ "_from")) return BigIntTypedArray.fromIter(spec[1], args);
+                    if (comptime eq(u8, name, "ta_" ++ spec[0] ++ "_of")) return BigIntTypedArray.ofArgs(spec[1], args);
+                }
+            }
+            if (comptime eq(u8, name, "buffer_isAscii")) return BufferExtra.isAscii(args);
+            if (comptime eq(u8, name, "buffer_isUtf8")) return BufferExtra.isUtf8(args);
             if (comptime eq(u8, name, "blob_new")) return BlobBuiltin.create(args, false);
             if (comptime eq(u8, name, "file_new")) return BlobBuiltin.create(args, true);
             if (comptime eq(u8, name, "string_decoder_new")) return StringDecoderBuiltin.create(args);
@@ -38,6 +50,13 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "zlib_inflateRawSync")) return NodeZlib.decompressSync(args, .raw);
             if (comptime eq(u8, name, "zlib_unzipSync")) return NodeZlib.decompressSync(args, null);
             if (comptime eq(u8, name, "zlib_crc32")) return NodeZlib.crc32(args);
+        }
+        if (comptime feat.v8) {
+            if (comptime eq(u8, name, "v8_serialize")) return NodeV8.serialize(args);
+            if (comptime eq(u8, name, "v8_deserialize")) return NodeV8.deserialize(args);
+            if (comptime eq(u8, name, "v8_getHeapStatistics")) return NodeV8.getHeapStatistics(args);
+            if (comptime eq(u8, name, "v8_getHeapSpaceStatistics")) return NodeV8.getHeapSpaceStatistics(args);
+            if (comptime eq(u8, name, "v8_cachedDataVersionTag")) return NodeV8.cachedDataVersionTag(args);
         }
         return null;
     }

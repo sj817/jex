@@ -75,11 +75,19 @@ const NodeUtil = struct {
                 if (strict and ca.class_id != cb.class_id) break :blk false;
                 var i: usize = 0;
                 while (i < ca.items.len) : (i += 2) {
-                    const slot = cb.lookup(ca.items[i].str.bytes) orelse break :blk false;
-                    if (!deepEqInner(ca.items[i + 1], slot.*, strict, seen)) break :blk false;
+                    const slot = if (ca.items[i] == .str)
+                        cb.lookup(ca.items[i].str.bytes)
+                    else if (comptime feat.symbol)
+                        (if (ca.items[i] == .collection and ca.items[i].collection.kind == .symbol) cb.lookupSymbol(ca.items[i].collection.symbol.?.id) else null)
+                    else
+                        null;
+                    const dest = slot orelse break :blk false;
+                    if (!deepEqInner(ca.items[i + 1], dest.*, strict, seen)) break :blk false;
                 }
                 break :blk true;
             },
+            .bigint => if (comptime feat.bigint) ca.bigint.?.eql(cb.bigint.?) else false,
+            .symbol => if (comptime feat.symbol) ca.symbol.?.id == cb.symbol.?.id else false,
             .date => if (strict) V.sameValue(num(ca.time_ms), num(cb.time_ms)) else (std.math.isNan(ca.time_ms) and std.math.isNan(cb.time_ms)) or ca.time_ms == cb.time_ms,
             .regexp => if (comptime feat.regex) eq(u8, ca.regex.?.source, cb.regex.?.source) and eq(u8, ca.regex.?.flags_str, cb.regex.?.flags_str) else false,
             .bytes => (!strict or ca.bytes.?.is_buffer == cb.bytes.?.is_buffer) and eq(u8, ca.bytes.?.slice(), cb.bytes.?.slice()),
@@ -163,6 +171,17 @@ const NodeUtil = struct {
     fn formatCollection(c: *Collection, out: *std.ArrayList(u8), depth: usize, stack: *std.ArrayList(u64)) void {
         for (stack.items) |id| if (id == c.id) return push(out, "[Circular]");
         switch (c.kind) {
+            .bigint => if (comptime feat.bigint) {
+                const s = c.bigint.?.toDecimalAlloc();
+                defer allocator.free(s);
+                push(out, s);
+                pushCh(out, 'n');
+            },
+            .symbol => if (comptime feat.symbol) {
+                const s = c.symbol.?.toStringAlloc();
+                defer allocator.free(s);
+                push(out, s);
+            },
             .date => if (comptime feat.date) (if (std.math.isFinite(c.time_ms)) pushDrop(out, DateBuiltin.formatIso(c.time_ms)) else push(out, "Invalid Date")) else push(out, "[Date]"),
             .regexp => if (comptime feat.regex) pushDrop(out, RegexBuiltin.formatRegex(c.regex.?)) else push(out, "[RegExp]"),
             .bytes => formatBytes(c.bytes.?, out),
@@ -387,6 +406,8 @@ const NodeUtil = struct {
         const c = v.collection;
         if (comptime eq(u8, name, "isNativeError")) return boolean(c.is_error);
         if (comptime eq(u8, name, "isUint8Array")) return boolean(c.kind == .bytes);
+        if (comptime eq(u8, name, "isBigInt64Array")) return boolean(if (comptime feat.binary) c.kind == .typed_array and c.typed_array.?.elem_kind == .bigint64 else false);
+        if (comptime eq(u8, name, "isBigUint64Array")) return boolean(if (comptime feat.binary) c.kind == .typed_array and c.typed_array.?.elem_kind == .biguint64 else false);
         if (comptime eq(u8, name, "isTypedArray")) return boolean(c.kind == .bytes or c.kind == .typed_array);
         if (comptime eq(u8, name, "isArrayBufferView")) return boolean(c.kind == .bytes or c.kind == .typed_array or c.kind == .data_view);
         if (comptime eq(u8, name, "isArrayBuffer") or eq(u8, name, "isAnyArrayBuffer")) return boolean(c.kind == .array_buffer);

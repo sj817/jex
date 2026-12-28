@@ -32,6 +32,8 @@ export const typedArraySpecs: readonly (readonly [string, string, number])[] = [
   ['Uint32Array', 'uint32', 4],
   ['Float32Array', 'float32', 4],
   ['Float64Array', 'float64', 8],
+  ['BigInt64Array', 'bigint64', 8],
+  ['BigUint64Array', 'biguint64', 8],
 ]
 
 export const mathCalls = new Set([
@@ -84,6 +86,7 @@ export const objectCalls = new Set([
   'defineProperty',
   'getOwnPropertyNames',
   'getOwnPropertyDescriptor',
+  'getOwnPropertySymbols',
   'freeze',
   'isFrozen',
   'seal',
@@ -94,6 +97,18 @@ export const objectCalls = new Set([
 ])
 export const mapStaticCalls = new Set(['groupBy'])
 export const regexStaticCalls = new Set(['escape'])
+export const bigintStaticCalls = new Set(['asIntN', 'asUintN'])
+export const symbolStaticCalls = new Set(['for', 'keyFor'])
+export const symbolWellKnown = new Set([
+  'iterator',
+  'asyncIterator',
+  'toStringTag',
+  'dispose',
+  'asyncDispose',
+  'hasInstance',
+  'species',
+  'toPrimitive',
+])
 export const errorSubclasses = [
   'Error',
   'TypeError',
@@ -190,6 +205,8 @@ export const globalCalls = new Set([
   'Number',
   'String',
   'Boolean',
+  'BigInt',
+  'Symbol',
   'isNaN',
   'isFinite',
   'parseInt',
@@ -211,6 +228,8 @@ export const globalCalls = new Set([
   'structuredClone',
 ])
 export const throwingGlobalCalls = new Set([
+  'BigInt',
+  'Symbol',
   'queueMicrotask',
   'fetch',
   'encodeURI',
@@ -240,6 +259,8 @@ export const builtinNewOps: readonly (readonly [string, string, boolean, boolean
   ['Uint32Array', 'ta_uint32_new', true, false],
   ['Float32Array', 'ta_float32_new', true, false],
   ['Float64Array', 'ta_float64_new', true, false],
+  ['BigInt64Array', 'ta_bigint64_new', true, false],
+  ['BigUint64Array', 'ta_biguint64_new', true, false],
   ['Blob', 'blob_new', true, false],
   ['File', 'file_new', true, false],
   ['FormData', 'formdata_new', true, false],
@@ -317,6 +338,8 @@ export const builtinFunctionNames = new Set([
   'Uint32Array',
   'Float32Array',
   'Float64Array',
+  'BigInt64Array',
+  'BigUint64Array',
   'Blob',
   'File',
   'FormData',
@@ -353,6 +376,8 @@ export const builtinFunctionNames = new Set([
   'Number',
   'String',
   'Boolean',
+  'BigInt',
+  'Symbol',
   'isNaN',
   'isFinite',
   'parseInt',
@@ -383,6 +408,8 @@ export const bareNewOnlyNames = [
   'Uint32Array',
   'Float32Array',
   'Float64Array',
+  'BigInt64Array',
+  'BigUint64Array',
   'Blob',
   'File',
   'FormData',

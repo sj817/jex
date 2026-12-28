@@ -13,18 +13,26 @@ const Objects = struct {
     fn lessIndex(_: void, a: IndexPair, b: IndexPair) bool {
         return a.index < b.index;
     }
-    // ECMA-262 OrdinaryOwnPropertyKeys: ascending canonical array indices first,
-    // followed by all other string keys in chronological insertion order.
+    // ECMA-262 OrdinaryOwnPropertyKeys (string keys only): ascending canonical array indices first,
+    // followed by all other string keys in chronological insertion order. Symbol keys are skipped.
     fn ownIndices(items: []const V) []usize {
-        const count = items.len / 2;
-        const order = allocator.alloc(usize, count) catch @panic("out of memory");
+        var str_count: usize = 0;
         var numeric_count: usize = 0;
         var i: usize = 0;
         while (i < items.len) : (i += 2) {
+            if (items[i] != .str) continue;
+            str_count += 1;
             if (arrayIndex(items[i].str.bytes) != null) numeric_count += 1;
         }
+        const order = allocator.alloc(usize, str_count) catch @panic("out of memory");
         if (numeric_count == 0) {
-            for (0..count) |k| order[k] = k * 2;
+            var k: usize = 0;
+            i = 0;
+            while (i < items.len) : (i += 2) {
+                if (items[i] != .str) continue;
+                order[k] = i;
+                k += 1;
+            }
             return order;
         }
         const indices = allocator.alloc(IndexPair, numeric_count) catch @panic("out of memory");
@@ -33,6 +41,7 @@ const Objects = struct {
         var si: usize = numeric_count;
         i = 0;
         while (i < items.len) : (i += 2) {
+            if (items[i] != .str) continue;
             if (arrayIndex(items[i].str.bytes)) |idx| {
                 indices[ni] = .{ .index = idx, .pos = i };
                 ni += 1;
@@ -135,16 +144,19 @@ const Objects = struct {
             .typed_array => if (comptime feat.binary) {
                 const ta = c.typed_array.?;
                 for (0..ta.len) |i| {
-                    const v = num(ta.getElem(i));
+                    const v = if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, i) else num(ta.getElem(i));
                     const item: V = switch (mode) {
-                        .keys => indexKey(i),
+                        .keys => blk: {
+                            v.drop();
+                            break :blk indexKey(i);
+                        },
                         .values => v,
                         .entries => Collection.make(true, &.{ indexKey(i), v }),
                     };
                     out_items.append(allocator, item) catch @panic("out of memory");
                 }
             },
-            .map, .set, .weak_map, .weak_set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => {},
+            .map, .set, .weak_map, .weak_set, .bigint, .symbol, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => {},
         }
         return Collection.make(true, out_items.items);
     }
@@ -214,6 +226,15 @@ const Objects = struct {
                         dst.assignProp(sc.items[pos].read(), sc.items[pos + 1].read());
                         if (pending != null) return .undef;
                     }
+                    if (comptime feat.symbol) {
+                        var si: usize = 0;
+                        while (si < sc.items.len) : (si += 2) {
+                            if (sc.items[si] == .collection and sc.items[si].collection.kind == .symbol) {
+                                dst.assignProp(sc.items[si].read(), sc.items[si + 1].read());
+                                if (pending != null) return .undef;
+                            }
+                        }
+                    }
                 },
                 .bytes => if (comptime feat.binary) {
                     for (sc.bytes.?.slice(), 0..) |b, i| {
@@ -224,11 +245,12 @@ const Objects = struct {
                 .typed_array => if (comptime feat.binary) {
                     const ta = sc.typed_array.?;
                     for (0..ta.len) |i| {
-                        dst.assignProp(indexKey(i), num(ta.getElem(i)));
+                        const elem = if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, i) else num(ta.getElem(i));
+                        dst.assignProp(indexKey(i), elem);
                         if (pending != null) return .undef;
                     }
                 },
-                .map, .set, .weak_map, .weak_set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => {},
+                .map, .set, .weak_map, .weak_set, .bigint, .symbol, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => {},
             }
         }
         return target.read();
@@ -238,8 +260,12 @@ const Objects = struct {
         const obj = Builtins.arg(args, 0);
         if (obj == .nil or obj == .undef)
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+        const key_v = Builtins.arg(args, 1);
+        if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
+            return boolean(obj == .collection and obj.collection.kind == .object and obj.collection.lookupSymbol(key_v.collection.symbol.?.id) != null);
+        };
         var buf: [64]u8 = undefined;
-        const key = Collection.property(Builtins.arg(args, 1), &buf);
+        const key = Collection.property(key_v, &buf);
         if (obj == .str) {
             if (eq(u8, key, "length")) return boolean(true);
             if (arrayIndex(key)) |idx| {
@@ -255,7 +281,7 @@ const Objects = struct {
             .regexp => boolean(eq(u8, key, "lastIndex")),
             .bytes => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.bytes.?.len else false) else boolean(false),
             .typed_array => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.typed_array.?.len else false) else boolean(false),
-            .map, .set, .weak_map, .weak_set, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => boolean(false),
+            .map, .set, .weak_map, .weak_set, .bigint, .symbol, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => boolean(false),
         };
     }
     fn objectIs(args: []const V) V {

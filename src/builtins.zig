@@ -82,27 +82,56 @@ const Builtins = struct {
         return boolean(v == .collection and v.collection.kind == .array);
     }
     fn callCoreExtra(comptime name: []const u8, args: []const V) ?V {
-        inline for (.{ "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError", "EvalError" }) |en| {
-            if (comptime eq(u8, name, "error_new_" ++ en)) return ErrorExtra.makeSpecificError(en, args);
+        if (comptime feat.obj_extra) {
+            inline for (.{ "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError", "EvalError" }) |en| {
+                if (comptime eq(u8, name, "error_new_" ++ en)) return ErrorExtra.makeSpecificError(en, args);
+            }
+            if (comptime eq(u8, name, "error_new_AggregateError")) return ErrorExtra.makeAggregateError(args);
+            if (comptime eq(u8, name, "object_create")) return ObjectExtra.create(args);
+            if (comptime eq(u8, name, "object_defineProperty")) return ObjectExtra.defineProperty(args);
+            if (comptime eq(u8, name, "object_getOwnPropertyNames")) return ObjectExtra.getOwnPropertyNames(args);
+            if (comptime eq(u8, name, "object_getOwnPropertyDescriptor")) return ObjectExtra.getOwnPropertyDescriptor(args);
+            if (comptime eq(u8, name, "object_freeze")) return ObjectExtra.freeze(args);
+            if (comptime eq(u8, name, "object_isFrozen")) return ObjectExtra.isFrozen(args);
+            if (comptime eq(u8, name, "object_seal")) return ObjectExtra.seal(args);
+            if (comptime eq(u8, name, "object_isSealed")) return ObjectExtra.isSealed(args);
+            if (comptime eq(u8, name, "object_preventExtensions")) return ObjectExtra.preventExtensions(args);
+            if (comptime eq(u8, name, "object_isExtensible")) return ObjectExtra.isExtensible(args);
+            if (comptime eq(u8, name, "object_groupBy")) return ObjectExtra.groupBy(args);
+            if (comptime eq(u8, name, "map_groupBy")) return SetExtra.mapGroupBy(args);
+            if (comptime eq(u8, name, "regex_escape")) return RegexEscape.escape(args);
         }
-        if (comptime eq(u8, name, "error_new_AggregateError")) return ErrorExtra.makeAggregateError(args);
         if (comptime feat.weak) {
             if (comptime eq(u8, name, "weakmap_new")) return WeakCollections.weakMapNew(args);
             if (comptime eq(u8, name, "weakset_new")) return WeakCollections.weakSetNew(args);
         }
-        if (comptime eq(u8, name, "object_create")) return ObjectExtra.create(args);
-        if (comptime eq(u8, name, "object_defineProperty")) return ObjectExtra.defineProperty(args);
-        if (comptime eq(u8, name, "object_getOwnPropertyNames")) return ObjectExtra.getOwnPropertyNames(args);
-        if (comptime eq(u8, name, "object_getOwnPropertyDescriptor")) return ObjectExtra.getOwnPropertyDescriptor(args);
-        if (comptime eq(u8, name, "object_freeze")) return ObjectExtra.freeze(args);
-        if (comptime eq(u8, name, "object_isFrozen")) return ObjectExtra.isFrozen(args);
-        if (comptime eq(u8, name, "object_seal")) return ObjectExtra.seal(args);
-        if (comptime eq(u8, name, "object_isSealed")) return ObjectExtra.isSealed(args);
-        if (comptime eq(u8, name, "object_preventExtensions")) return ObjectExtra.preventExtensions(args);
-        if (comptime eq(u8, name, "object_isExtensible")) return ObjectExtra.isExtensible(args);
-        if (comptime eq(u8, name, "object_groupBy")) return ObjectExtra.groupBy(args);
-        if (comptime eq(u8, name, "map_groupBy")) return SetExtra.mapGroupBy(args);
-        if (comptime eq(u8, name, "regex_escape")) return RegexEscape.escape(args);
+        if (comptime feat.bigint) {
+            if (comptime eq(u8, name, "global_BigInt")) return BigIntBuiltin.call(args);
+            if (comptime eq(u8, name, "bigint_asIntN")) return BigIntBuiltin.asIntN(args);
+            if (comptime eq(u8, name, "bigint_asUintN")) return BigIntBuiltin.asUintN(args);
+            if (comptime eq(u8, name, "process_hrtime_bigint")) return BigIntBuiltin.hrtimeBigInt(args);
+        }
+        if (comptime feat.symbol) {
+            if (comptime eq(u8, name, "global_Symbol")) return SymbolRuntime.call(args);
+            if (comptime eq(u8, name, "symbol_for")) return SymbolRuntime.forKey(args);
+            if (comptime eq(u8, name, "symbol_keyFor")) return SymbolRuntime.keyFor(args);
+            if (comptime eq(u8, name, "object_getOwnPropertySymbols")) return SymbolRuntime.getOwnPropertySymbols(args);
+            inline for (.{
+                .{ "iterator", SymbolRuntime.ITERATOR_ID, "Symbol.iterator" },
+                .{ "asyncIterator", SymbolRuntime.ASYNC_ITERATOR_ID, "Symbol.asyncIterator" },
+                .{ "toStringTag", SymbolRuntime.TO_STRING_TAG_ID, "Symbol.toStringTag" },
+                .{ "dispose", SymbolRuntime.DISPOSE_ID, "Symbol.dispose" },
+                .{ "asyncDispose", SymbolRuntime.ASYNC_DISPOSE_ID, "Symbol.asyncDispose" },
+                .{ "hasInstance", SymbolRuntime.HAS_INSTANCE_ID, "Symbol.hasInstance" },
+                .{ "species", SymbolRuntime.SPECIES_ID, "Symbol.species" },
+                .{ "toPrimitive", SymbolRuntime.TO_PRIMITIVE_ID, "Symbol.toPrimitive" },
+            }) |wk| {
+                if (comptime eq(u8, name, "symbol_wk_" ++ wk[0])) {
+                    release(args);
+                    return SymbolRuntime.makeWellKnown(wk[1], wk[2]);
+                }
+            }
+        }
         return null;
     }
     fn call(comptime name: []const u8, args: []const V) V {
@@ -201,6 +230,8 @@ const Builtins = struct {
                 .set => Collections.setMethod(name, base, args),
                 .weak_map => if (comptime feat.weak) WeakCollections.weakMapMethod(name, base, args) else unreachable,
                 .weak_set => if (comptime feat.weak) WeakCollections.weakSetMethod(name, base, args) else unreachable,
+                .bigint => if (comptime feat.bigint) BigIntBuiltin.method(name, base, args) else unreachable,
+                .symbol => if (comptime feat.symbol) SymbolRuntime.method(name, base, args) else unreachable,
                 .iterator => Collections.iteratorMethod(name, base),
                 .date => if (comptime feat.date) DateBuiltin.method(name, base, args) else unreachable,
                 .regexp => if (comptime feat.regex) RegexBuiltin.method(name, base, args) else unreachable,

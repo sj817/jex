@@ -76,7 +76,7 @@ const JsonBuiltin = struct {
             self.stack.deinit(allocator);
         }
         fn isOmitted(v: V) bool {
-            return v == .undef or v == .callable or (v == .collection and v.collection.is_class);
+            return v == .undef or v == .callable or (v == .collection and (v.collection.is_class or v.collection.kind == .symbol));
         }
         fn writeIndent(self: *Serializer) void {
             if (self.gap.len == 0) return;
@@ -276,7 +276,9 @@ const JsonBuiltin = struct {
                     };
                     if (!found) continue;
                 }
-                const prop = self.prepareValue(key, num(ta.getElem(i))) orelse return false;
+                const elem = if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, i) else num(ta.getElem(i));
+                defer elem.drop();
+                const prop = self.prepareValue(key, elem) orelse return false;
                 defer prop.drop();
                 if (isOmitted(prop)) continue;
                 if (wrote_any) self.writer.writeByte(',') catch @panic("out of memory");
@@ -307,6 +309,11 @@ const JsonBuiltin = struct {
                 },
                 .str => |s| std.json.Stringify.encodeJsonString(s.bytes, .{}, self.writer) catch @panic("out of memory"),
                 .collection => |c| switch (c.kind) {
+                    .bigint => {
+                        _ = Flow.throwError("TypeError", "Do not know how to serialize a BigInt");
+                        return false;
+                    },
+                    .symbol => unreachable,
                     .map, .set, .weak_map, .weak_set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => self.writer.writeAll("{}") catch @panic("out of memory"),
                     .array => return self.writeArray(c),
                     .object => return self.writeObject(c),

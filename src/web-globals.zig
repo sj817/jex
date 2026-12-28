@@ -285,6 +285,7 @@ const WebGlobals = struct {
     fn cloneCollection(c: *Collection, memo: *std.AutoHashMapUnmanaged(u64, V)) ?V {
         if (memo.get(c.id)) |cached| return cached.read();
         const copy: V = switch (c.kind) {
+            .bigint => if (comptime feat.bigint) BigIntBuiltin.make(c.bigint.?.clone()) else unreachable,
             .date => Collection.makeDate(c.time_ms),
             .regexp => if (comptime feat.regex) blk: {
                 const re_copy = c.regex.?.clone();
@@ -320,6 +321,7 @@ const WebGlobals = struct {
                 defer pack.free();
                 var i: usize = 0;
                 while (i < c.items.len) : (i += 2) {
+                    if (c.items[i] != .str) continue;
                     const cloned = cloneVal(c.items[i + 1], memo) orelse {
                         Builtins.release(pack.values.items);
                         return null;

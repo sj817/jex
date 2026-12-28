@@ -101,7 +101,8 @@ pub fn emitOwnedBinary(e: anytype, op: S, args: []const Json, id: usize) WriteEr
     try e.out.print("sent{d}=true; ", .{id});
     if (!write) try e.out.print("break :operands{d} ", .{id});
     const equality = is(op, "===") or is(op, "!==");
-    try e.put(if (write) "Collection.set(" else if (is(op, "get")) "Collection.get(" else if (is(op, "instance")) "Class.instance(" else if (is(op, "+")) "plus(" else if (is(op, "===")) "boolean(V.equal(" else "boolean(!V.equal(");
+    const helper: S = if (write) "Collection.set(" else if (is(op, "get")) "Collection.get(" else if (is(op, "instance")) "Class.instance(" else if (is(op, "+")) "plus(" else if (is(op, "===")) "boolean(V.equal(" else if (is(op, "!==")) "boolean(!V.equal(" else if (is(op, "-")) "Ops.sub(" else if (is(op, "*")) "Ops.mul(" else if (is(op, "/")) "Ops.div(" else if (is(op, "%")) "Ops.rem(" else if (is(op, "**")) "Ops.pow(" else if (is(op, "&")) "Ops.band(" else if (is(op, "|")) "Ops.bor(" else if (is(op, "^")) "Ops.bxor(" else if (is(op, "<<")) "Ops.shl(" else if (is(op, ">>")) "Ops.shr(" else if (is(op, ">>>")) "Ops.ushr(" else if (is(op, "<")) "Ops.lt(" else if (is(op, "<=")) "Ops.le(" else if (is(op, ">")) "Ops.gt(" else "Ops.ge(";
+    try e.put(helper);
     for (args, 0..) |_, i| try e.out.print("op{d}_{d},", .{ id, i });
     try e.put(if (equality) ")); }" else "); }");
     if (write and e.exceptions) try e.propagate();
@@ -310,6 +311,10 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
         try e.put("str(\"");
         try e.escaped(args[0].string);
         try e.put("\")");
+    } else if (is(op, "bigint")) {
+        try e.put("BigIntBuiltin.literal(\"");
+        try e.escaped(args[0].string);
+        try e.put("\")");
     } else if (is(op, "special")) {
         try e.put(if (is(args[0].string, "NaN")) "num(std.math.nan(f64))" else "num(std.math.inf(f64))");
     } else if (is(op, "num")) {
@@ -391,33 +396,21 @@ pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
         try e.emit(args[2]);
         try e.put(")");
     } else if (is(op, "!") or is(op, "neg") or is(op, "pos") or is(op, "~")) {
-        try e.put(if (is(op, "!")) "boolean(!V.truth(" else if (is(op, "neg")) "num(-V.number(" else if (is(op, "~")) "bitNot(V.number(" else "num(V.number(");
+        try e.put(if (is(op, "!")) "boolean(!V.truth(" else if (is(op, "neg")) "Ops.neg(" else if (is(op, "~")) "Ops.bnot(" else "Ops.pos(");
         try e.emit(args[0]);
-        try e.put("))");
+        try e.put(if (is(op, "!")) "))" else ")");
     } else if (is(op, "+") or is(op, "===") or is(op, "!==")) {
         try e.put(if (is(op, "+")) "plus(" else if (is(op, "===")) "boolean(V.equal(" else "boolean(!V.equal(");
         try e.emit(args[0]);
         try e.put(", ");
         try e.emit(args[1]);
         try e.put(if (is(op, "+")) ")" else "))");
-    } else if (is(op, "**") or is(op, "&") or is(op, "|") or is(op, "^") or is(op, "<<") or is(op, ">>") or is(op, ">>>")) {
-        const helper: S = if (is(op, "**")) "powOp" else if (is(op, "&")) "bitAnd" else if (is(op, "|")) "bitOr" else if (is(op, "^")) "bitXor" else if (is(op, "<<")) "bitShl" else if (is(op, ">>")) "bitShr" else "bitUshr";
-        try e.out.print("{s}(V.number(", .{helper});
-        try e.emit(args[0]);
-        try e.put("), V.number(");
-        try e.emit(args[1]);
-        try e.put("))");
     } else {
-        const code: S = if (is(op, "<")) "<" else if (is(op, ">")) ">" else if (is(op, "<=")) "<=" else if (is(op, ">=")) ">=" else if (is(op, "-")) "-" else if (is(op, "*")) "*" else if (is(op, "/")) "/" else if (is(op, "%")) "%" else unreachable;
-        const rem = is(code, "%");
-        try e.put(if (rem) "num(@rem(V.number(" else if (code[0] == '<' or code[0] == '>') "boolean(V.number(" else "num(V.number(");
+        const helper: S = if (is(op, "-")) "Ops.sub" else if (is(op, "*")) "Ops.mul" else if (is(op, "/")) "Ops.div" else if (is(op, "%")) "Ops.rem" else if (is(op, "**")) "Ops.pow" else if (is(op, "&")) "Ops.band" else if (is(op, "|")) "Ops.bor" else if (is(op, "^")) "Ops.bxor" else if (is(op, "<<")) "Ops.shl" else if (is(op, ">>")) "Ops.shr" else if (is(op, ">>>")) "Ops.ushr" else if (is(op, "<")) "Ops.lt" else if (is(op, "<=")) "Ops.le" else if (is(op, ">")) "Ops.gt" else if (is(op, ">=")) "Ops.ge" else unreachable;
+        try e.out.print("{s}(", .{helper});
         try e.emit(args[0]);
-        if (rem) try e.put("), V.number(") else {
-            try e.put(") ");
-            try e.put(code);
-            try e.put(" V.number(");
-        }
+        try e.put(", ");
         try e.emit(args[1]);
-        try e.put(if (rem) ")))" else "))");
+        try e.put(")");
     }
 }

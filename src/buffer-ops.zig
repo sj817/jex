@@ -224,6 +224,7 @@ const BufferOps = struct {
         const view = c.bytes.?;
         const slice = view.slice();
         if (intMethod(name, slice, args)) |res| return res;
+        if (BufferExtra.extraMethod(name, base, slice, args)) |res| return res;
         if (comptime eq(u8, name, "toString")) {
             if (!view.is_buffer) return joinBytes(slice, .undef);
             const enc = BufferBuiltin.parseEncoding(Builtins.arg(args, 0)) orelse

@@ -265,6 +265,7 @@ const StringDecoderBuiltin = struct {
             .hex => "hex",
             .base64 => "base64",
             .base64url => "base64url",
+            .utf16le => "utf16le",
         };
     }
 

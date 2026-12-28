@@ -1,6 +1,6 @@
 import type { CallExpression, MemberExpression, Node } from 'oxc-parser'
 import type { IR } from './ir.ts'
-import type { Binding, Exports } from './modules.ts'
+import type { Binding, BuiltinFnBinding, Exports } from './modules.ts'
 import { resolveExtraBuiltinModule } from './node-builtins-extra.ts'
 import type { ScopeEnv } from './scope.ts'
 
@@ -10,7 +10,7 @@ function fnBinding(
   throws = true,
   needsArc = false,
   arcMsg?: string,
-): Binding {
+): BuiltinFnBinding {
   return { kind: 'builtin_fn', op, arity, throws, needsArc, arcMsg }
 }
 
@@ -200,7 +200,14 @@ function makeProcessModule(): Exports {
     ['exit', fnBinding('process_exit', 1, false)],
     ['nextTick', fnBinding('process_nextTick', 64, true, true, 'process.nextTick requires ARC')],
     ['uptime', fnBinding('process_uptime', 0, false)],
-    ['hrtime', fnBinding('process_hrtime', 1)],
+    [
+      'hrtime',
+      {
+        kind: 'namespace',
+        call: fnBinding('process_hrtime', 1),
+        exports: new Map([['bigint', fnBinding('process_hrtime_bigint', 0, false)]]),
+      },
+    ],
     ['memoryUsage', fnBinding('process_memoryUsage', 0, false)],
     ['cpuUsage', fnBinding('process_cpuUsage', 1)],
     ['resourceUsage', fnBinding('process_resourceUsage', 0, false)],
@@ -246,7 +253,7 @@ function makeCryptoModule(): Exports {
   const arcMsg = 'stateful crypto Hash/Hmac requires ARC'
   const cipherMsg = 'node:crypto Cipher requires ARC'
   const subtle = makeSubtleExports()
-  const webcrypto: Exports = new Map([
+  const webcrypto: Exports = new Map<string, Binding | null>([
     ['subtle', { kind: 'namespace', exports: subtle }],
     ['randomUUID', fnBinding('crypto_randomUUID', 0, false)],
     [
@@ -254,7 +261,7 @@ function makeCryptoModule(): Exports {
       fnBinding('crypto_getRandomValues', 1, true, true, 'crypto.getRandomValues requires ARC'),
     ],
   ])
-  const root: Exports = new Map([
+  const root: Exports = new Map<string, Binding | null>([
     ['createHash', fnBinding('crypto_createHash', 1, true, true, arcMsg)],
     ['createHmac', fnBinding('crypto_createHmac', 2, true, true, arcMsg)],
     ['createCipheriv', fnBinding('crypto_createCipheriv', 4, true, true, cipherMsg)],
@@ -441,6 +448,16 @@ export function lowerProcessCall(
     if (name === 'exit' || name === 'uptime' || name === 'memoryUsage' || name === 'resourceUsage')
       return ['builtin', `process_${name}`, ...evalArgs()]
     env.unit.fail(n, `unsupported process.${name}`)
+  }
+  if (
+    c.object.type === 'MemberExpression' &&
+    !c.object.computed &&
+    c.object.property.type === 'Identifier' &&
+    env.builtin(c.object.object, 'process') &&
+    c.object.property.name === 'hrtime'
+  ) {
+    if (name !== 'bigint') env.unit.fail(n, `unsupported process.hrtime.${name}`)
+    return ['builtin', 'process_hrtime_bigint', ...evalArgs()]
   }
   if (
     c.object.type === 'MemberExpression' &&

@@ -83,6 +83,31 @@ const NodeEventsExtra = struct {
         return .undef;
     }
 
+    fn disposeAbortThunk(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        if (frame.env.len < 2) return .undef;
+        const sig_v = frame.env[0];
+        const cb = frame.env[1];
+        if (sig_v == .collection and sig_v.collection.kind == .abort_signal) {
+            sig_v.collection.abort_signal.?.removeListener("abort", cb);
+        }
+        return .undef;
+    }
+
+    fn makeDisposable(dispose_fn: V) V {
+        if (comptime feat.symbol) {
+            const sym = SymbolRuntime.makeWellKnown(SymbolRuntime.DISPOSE_ID, "Symbol.dispose");
+            return Collection.make(false, &.{ sym, dispose_fn });
+        }
+        dispose_fn.drop();
+        return Collection.make(false, &.{});
+    }
+
+    fn noopDispose(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        return .undef;
+    }
+
     fn addAbortListener(args: []const V) V {
         if (!use_arc) fail("events.addAbortListener requires ARC");
         defer Builtins.release(args);
@@ -110,9 +135,9 @@ const NodeEventsExtra = struct {
             defer ev_v.drop();
             ev_obj.target = sig_col.read();
             RtHelpers.scheduleCallback(cb, ev_v);
-            return Collection.make(false, &.{});
+            return makeDisposable(Callable.make(noopDispose, 0, 0, &.{}));
         }
         sig.addListener(sig_col, "abort", cb, true);
-        return Collection.make(false, &.{});
+        return makeDisposable(Callable.make(disposeAbortThunk, 0, 0, &.{ sig_v.read(), cb.read() }));
     }
 };

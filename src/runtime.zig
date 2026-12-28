@@ -136,6 +136,17 @@ const V = union(enum) {
         return step(&cell.collection.items[0], inc, prefix);
     }
     fn step(slot: *V, inc: bool, prefix: bool) V {
+        if (comptime feat.bigint) if (slot.* == .collection and slot.collection.kind == .bigint) {
+            const old = slot.read();
+            const next = BigIntBuiltin.stepOne(slot.collection, inc);
+            slot.replace(next.read());
+            if (prefix) {
+                old.drop();
+                return next;
+            }
+            next.drop();
+            return old;
+        };
         const old = slot.numeric();
         const next = num(if (inc) old + 1 else old - 1);
         slot.replace(next);
@@ -156,7 +167,8 @@ const V = union(enum) {
             .num => |x| x != 0 and !std.math.isNan(x),
             .boolean => |x| x,
             .str => |s| s.bytes.len > 0,
-            .collection, .callable => true,
+            .collection => |c| if (comptime feat.bigint) (if (c.kind == .bigint) !c.bigint.?.isZero() else true) else true,
+            .callable => true,
         };
     }
     fn number(v: V) f64 {
@@ -186,7 +198,11 @@ const V = union(enum) {
             .num => |n| n == b.num,
             .boolean => |x| x == b.boolean,
             .str => |s| std.mem.eql(u8, s.bytes, b.str.bytes),
-            .collection => |c| c.id == b.collection.id,
+            .collection => |c| blk: {
+                if (comptime feat.bigint) if (c.kind == .bigint) break :blk b.collection.kind == .bigint and c.bigint.?.eql(b.collection.bigint.?);
+                if (comptime feat.symbol) if (c.kind == .symbol) break :blk b.collection.kind == .symbol and c.symbol.?.id == b.collection.symbol.?.id;
+                break :blk c.id == b.collection.id;
+            },
             .callable => |c| if (c.env) |env| b.callable.env != null and env.id == b.callable.env.?.id else c.named == b.callable.named,
         };
     }
@@ -277,7 +293,11 @@ const Flow = struct {
             .str => "string",
             .boolean => "boolean",
             .num => "number",
-            .collection => |obj| if (obj.is_class) "function" else "object",
+            .collection => |obj| blk: {
+                if (comptime feat.bigint) if (obj.kind == .bigint) break :blk "bigint";
+                if (comptime feat.symbol) if (obj.kind == .symbol) break :blk "symbol";
+                break :blk if (obj.is_class) "function" else "object";
+            },
             .callable => "function",
         });
     }
@@ -339,7 +359,10 @@ const Flow = struct {
     }
     fn isObjectInstance(value: V) V {
         defer value.drop();
-        return boolean(value == .collection or value == .callable);
+        if (value == .callable) return boolean(true);
+        if (value != .collection) return boolean(false);
+        const k = value.collection.kind;
+        return boolean(k != .bigint and k != .symbol);
     }
     fn makeNamedError(name: []const u8, message: V) V {
         const text = if (message == .undef) str("") else if (message == .str) message else plus(str(""), message);
@@ -419,13 +442,33 @@ var allocator: std.mem.Allocator = undefined;
 var global_io: std.Io = undefined;
 var output: *std.Io.Writer = undefined;
 fn plus(a: V, b: V) V {
-    if (a != .str and b != .str) return num(a.number() + b.number());
+    if (a != .str and b != .str) {
+        if (comptime feat.bigint) {
+            if ((a == .collection and a.collection.kind == .bigint) or (b == .collection and b.collection.kind == .bigint))
+                return BigIntBuiltin.add(a, b);
+        }
+        return num(a.number() + b.number());
+    }
     defer a.drop();
     defer b.drop();
+    if (comptime feat.symbol) {
+        if ((a == .collection and a.collection.kind == .symbol) or (b == .collection and b.collection.kind == .symbol))
+            return Flow.throwError("TypeError", "Cannot convert a Symbol value to a string");
+    }
     var x: [64]u8 = undefined;
     var y: [64]u8 = undefined;
-    const sa = if (a == .num and a.num == 0) "0" else a.text(&x);
-    const sb = if (b == .num and b.num == 0) "0" else b.text(&y);
+    var owned_a: ?[]u8 = null;
+    var owned_b: ?[]u8 = null;
+    defer if (owned_a) |oa| allocator.free(oa);
+    defer if (owned_b) |ob| allocator.free(ob);
+    const sa: []const u8 = if (comptime feat.bigint) (if (a == .collection and a.collection.kind == .bigint) blk: {
+        owned_a = a.collection.bigint.?.toDecimalAlloc();
+        break :blk owned_a.?;
+    } else if (a == .num and a.num == 0) "0" else a.text(&x)) else (if (a == .num and a.num == 0) "0" else a.text(&x));
+    const sb: []const u8 = if (comptime feat.bigint) (if (b == .collection and b.collection.kind == .bigint) blk: {
+        owned_b = b.collection.bigint.?.toDecimalAlloc();
+        break :blk owned_b.?;
+    } else if (b == .num and b.num == 0) "0" else b.text(&y)) else (if (b == .num and b.num == 0) "0" else b.text(&y));
     return String.concat(sa, sb);
 }
 fn log(values: []const V) V {
@@ -433,6 +476,19 @@ fn log(values: []const V) V {
     for (values, 0..) |v, i| {
         defer v.drop();
         if (i > 0) output.writeByte(' ') catch @panic("stdout");
+        if (comptime feat.bigint) if (v == .collection and v.collection.kind == .bigint) {
+            const s = v.collection.bigint.?.toDecimalAlloc();
+            defer allocator.free(s);
+            output.writeAll(s) catch @panic("stdout");
+            output.writeByte('n') catch @panic("stdout");
+            continue;
+        };
+        if (comptime feat.symbol) if (v == .collection and v.collection.kind == .symbol) {
+            const s = v.collection.symbol.?.toStringAlloc();
+            defer allocator.free(s);
+            output.writeAll(s) catch @panic("stdout");
+            continue;
+        };
         output.writeAll(v.text(&buf)) catch @panic("stdout");
     }
     output.writeByte('\n') catch @panic("stdout");
@@ -467,6 +523,7 @@ pub fn main(init: std.process.Init) !void {
     }
     if (comptime feat.fs_os) FsFdTable.cleanup();
     if (comptime feat.weak) WeakRuntime.cleanup();
+    if (comptime feat.symbol) SymbolRuntime.cleanup();
     const failed = pending != null;
     if (failed) Flow.report(Flow.caught());
     const exit_fail = failed or (if (comptime feat.test_rt) TestRuntime.hasFailure() else false);

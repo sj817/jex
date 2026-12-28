@@ -74,6 +74,10 @@ function makeUtilTypesExports(): Exports {
     ['isBooleanObject', fn('util_types_isBooleanObject', 1, false)],
     ['isNumberObject', fn('util_types_isNumberObject', 1, false)],
     ['isStringObject', fn('util_types_isStringObject', 1, false)],
+    ['isBigInt64Array', fn('util_types_isBigInt64Array', 1, false)],
+    ['isBigUint64Array', fn('util_types_isBigUint64Array', 1, false)],
+    ['isBigIntObject', fn('util_types_isBigIntObject', 1, false)],
+    ['isSymbolObject', fn('util_types_isSymbolObject', 1, false)],
   ])
 }
 
@@ -156,6 +160,8 @@ function makeBufferModule(): Exports {
     ['File', { kind: 'builtin_ctor', name: 'File' }],
     ['atob', fn('global_atob', 1)],
     ['btoa', fn('global_btoa', 1)],
+    ['isAscii', fn('buffer_isAscii', 1)],
+    ['isUtf8', fn('buffer_isUtf8', 1)],
     ['kMaxLength', { kind: 'builtin_val', op: 'buffer_kMaxLength' }],
   ])
   root.set('default', { kind: 'namespace', exports: root })

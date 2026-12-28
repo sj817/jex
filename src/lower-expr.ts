@@ -111,6 +111,8 @@ function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
   }
   if (env.builtin(n.callee, 'Buffer'))
     env.unit.fail(n, 'use Buffer.from or Buffer.alloc instead of new Buffer')
+  if (env.builtin(n.callee, 'BigInt') || env.builtin(n.callee, 'Symbol'))
+    env.unit.fail(n, 'BigInt and Symbol are not constructors')
   return ['invoke', ['target', 'construct', 0, lowerExpr(env, n.callee), ['str', '']], ...args]
 }
 
@@ -176,8 +178,13 @@ function lowerObjectExpr(env: ScopeEnv, n: ObjectExpression): IR {
       pairs.push(lowerExpr(env, p))
       continue
     }
-    if (p.type !== 'Property' || p.method || p.computed || p.kind !== 'init')
+    if (p.type !== 'Property' || p.method || p.kind !== 'init')
       env.unit.fail(p, 'expected plain data property')
+    if (p.computed) {
+      env.state.control = env.state.exceptions = true
+      pairs.push(lowerExpr(env, p.key), lowerExpr(env, p.value))
+      continue
+    }
     const rawKey =
       p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null
     const key = typeof rawKey === 'number' && Number.isFinite(rawKey) ? String(rawKey) : rawKey
@@ -325,7 +332,11 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
         env.state.control = env.state.exceptions = true
         return ['builtin', 'regex_new', ['str', n.regex.pattern], ['str', n.regex.flags]]
       }
-      if ('bigint' in n) env.unit.fail(n, 'unsupported literal')
+      if ('bigint' in n && typeof n.bigint === 'string') {
+        env.state.control = env.state.exceptions = true
+        const raw = typeof n.raw === 'string' && n.raw.endsWith('n') ? n.raw.slice(0, -1) : n.bigint
+        return ['bigint', raw]
+      }
       if (n.value === null) return ['null']
       if (typeof n.value === 'string' && n.value.isWellFormed()) return ['str', n.value]
       if (typeof n.value === 'boolean') return ['bool', n.value]

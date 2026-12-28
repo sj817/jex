@@ -21,8 +21,21 @@ fn canThrow(op: S) bool {
 fn isPackable(op: S) bool {
     return canThrow(op) or is(op, "log") or is(op, "math") or is(op, "isArray") or is(op, "array") or is(op, "object");
 }
+fn isArithOrRel(op: S) bool {
+    return is(op, "+") or is(op, "-") or is(op, "*") or is(op, "/") or is(op, "%") or is(op, "**") or is(op, "&") or is(op, "|") or is(op, "^") or is(op, "<<") or is(op, ">>") or is(op, ">>>") or is(op, "<") or is(op, "<=") or is(op, ">") or is(op, ">=");
+}
 fn isOwnedBinary(op: S) bool {
-    return is(op, "+") or is(op, "===") or is(op, "!==") or is(op, "get") or is(op, "write") or is(op, "instance");
+    return is(op, "+") or is(op, "===") or is(op, "!==") or is(op, "get") or is(op, "write") or is(op, "instance") or isArithOrRel(op);
+}
+fn hasDynamicObjKey(op: S, args: []const Json) bool {
+    if (!is(op, "object")) return false;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        if (args[i] == .array and is(tag(args[i]), "spread")) continue;
+        if (args[i] != .array or !is(tag(args[i]), "str")) return true;
+        i += 1;
+    }
+    return false;
 }
 // A call can propagate an explicit throw. Keep direct argument passing when
 // evaluating the operands cannot leave the expression early.
@@ -40,8 +53,25 @@ const Emitter = struct {
     serial: usize = 0,
     control: bool = false,
     exceptions: bool = false,
+    has_bigint: bool = false,
+    has_symbol: bool = false,
     async_mode: bool = false,
     zone: usize = 0,
+
+    fn canThrowOp(self: *const Emitter, op: S) bool {
+        if (canThrow(op)) return true;
+        if (self.has_bigint and (isArithOrRel(op) or is(op, "neg") or is(op, "pos") or is(op, "~"))) return true;
+        if (self.has_symbol and (is(op, "+") or is(op, "object"))) return true;
+        return false;
+    }
+    fn containsThrowing(self: *const Emitter, items: []const Json) bool {
+        for (items) |item| {
+            if (item != .array) continue;
+            const op = tag(item);
+            if (self.canThrowOp(op) or self.containsThrowing(item.array.items[1..])) return true;
+        }
+        return false;
+    }
 
     pub fn put(self: *Emitter, s: S) WriteError!void {
         try self.out.writeAll(s);
@@ -83,7 +113,7 @@ const Emitter = struct {
     }
     pub fn emit(self: *Emitter, n: Json) WriteError!void {
         const op = tag(n);
-        if (self.exceptions and canThrow(op)) {
+        if (self.exceptions and self.canThrowOp(op)) {
             try self.put("(Flow.checked(");
             try self.inner(n);
             try self.out.print(") orelse break :exit{d})", .{self.zone});
@@ -94,9 +124,10 @@ const Emitter = struct {
         const args = n.array.items[1..];
         self.serial += 1;
         const id = self.serial;
-        if (self.exceptions and isPackable(op) and containsCall(args)) return ops.expanded(self, op, args, id);
+        if (hasDynamicObjKey(op, args)) return ops.expanded(self, op, args, id);
+        if (self.exceptions and isPackable(op) and self.containsThrowing(args)) return ops.expanded(self, op, args, id);
         // Keep earlier operands owned until every operand has completed.
-        if (self.exceptions and isOwnedBinary(op) and containsCall(args[1..])) return ops.emitOwnedBinary(self, op, args, id);
+        if (self.exceptions and isOwnedBinary(op) and self.containsThrowing(args[1..])) return ops.emitOwnedBinary(self, op, args, id);
         for (args) |arg| if (arg == .array and is(tag(arg), "spread")) return ops.expanded(self, op, args, id);
         if (try self.emitControl(op, args, id)) return;
         if (try ops.emitClassAndCollection(self, op, args)) return;
@@ -137,6 +168,7 @@ const Emitter = struct {
             try self.out.print("); defer iter{d}.deinit(); while(iter{d}.next())|element{d}|{{ vars[{d}]=element{d}; defer vars[{d}].drop();\n", .{ id, id, id, slot, id, slot });
             try self.loopBody(args[2]);
             try self.put("} }\n");
+            if (self.exceptions) try self.propagate();
         } else if (is(op, "block")) {
             try self.put("{\n");
             for (args) |s| try self.emit(s);
@@ -215,12 +247,14 @@ pub fn main(init: std.process.Init) !void {
     const bytes = try dir.readFileAlloc(init.io, args[1], a, .limited(64 * 1024 * 1024));
     const ir = try std.json.parseFromSliceLeaky(Json, a, bytes, .{});
     var buffer = std.Io.Writer.Allocating.init(a);
+    const features = rt_gen.Features.fromJson(ir);
     var emitter = Emitter{
         .out = &buffer.writer,
         .control = ir.object.get("control").?.bool,
         .exceptions = ir.object.get("exceptions").?.bool,
+        .has_bigint = features.bigint,
+        .has_symbol = features.symbol,
     };
-    const features = rt_gen.Features.fromJson(ir);
     try rt_gen.emitRuntime(&buffer.writer, features);
     try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });
     const slots = ir.object.get("globals").?.integer;

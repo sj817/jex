@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, weak_map, weak_set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj, crypto_key, crypto_sign, diag_channel, async_local, web_socket, message_channel, message_port, tls_socket, test_ctx, fs_dir, fs_handle, mime_type, mime_params };
+    const Kind = enum { array, object, map, set, weak_map, weak_set, bigint, symbol, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj, crypto_key, crypto_sign, diag_channel, async_local, web_socket, message_channel, message_port, tls_socket, test_ctx, fs_dir, fs_handle, mime_type, mime_params };
 
     kind: Kind,
     items: []V,
@@ -21,6 +21,8 @@ const Collection = struct {
     has_weak: bool = false,
     table: ?*MapTable = null,
     weak_table: ?*WeakTable = null,
+    bigint: ?*BigIntObj = null,
+    symbol: ?*SymbolObj = null,
     iter: ?*IterState = null,
     time_ms: f64 = std.math.nan(f64),
     regex: ?*RegexObject = null,
@@ -359,6 +361,20 @@ const Collection = struct {
                 if (comptime !feat.util_web) unreachable;
                 return MimeParamsObj.method("entries", src, &.{});
             },
+            .object => {
+                if (comptime feat.symbol) if (c.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| if (slot.* == .callable) {
+                    const iter_obj = slot.callable.call(&.{});
+                    src.drop();
+                    if (pending != null) {
+                        iter_obj.drop();
+                        return .undef;
+                    }
+                    if (iter_obj == .collection and iter_obj.collection.kind == .iterator) return iter_obj;
+                    return iter_obj;
+                };
+                src.drop();
+                fail("expected iterable value");
+            },
             else => {
                 src.drop();
                 fail("expected iterable value");
@@ -414,6 +430,18 @@ const Collection = struct {
             copy.table = self.table.?.clone();
             return .{ .collection = copy };
         }
+        if (self.kind == .bigint) {
+            if (comptime !feat.bigint) unreachable;
+            const copy = create(.bigint, 0, self.id);
+            copy.bigint = self.bigint.?.clone();
+            return .{ .collection = copy };
+        }
+        if (self.kind == .symbol) {
+            if (comptime !feat.symbol) unreachable;
+            const copy = create(.symbol, 0, self.id);
+            copy.symbol = self.symbol.?.clone();
+            return .{ .collection = copy };
+        }
         const copy = create(self.kind, self.items.len, self.id);
         copy.class_id = self.class_id;
         copy.is_class = self.is_class;
@@ -444,6 +472,12 @@ const Collection = struct {
             },
             .weak_map, .weak_set => {
                 if (comptime feat.weak) if (self.weak_table) |wt| wt.deinit();
+            },
+            .bigint => {
+                if (comptime feat.bigint) if (self.bigint) |bi| bi.deinit();
+            },
+            .symbol => {
+                if (comptime feat.symbol) if (self.symbol) |sy| sy.deinit();
             },
             .iterator => {
                 if (self.iter) |state| state.deinit();
@@ -488,7 +522,16 @@ const Collection = struct {
         if (self.kind != .object) return null;
         var i: usize = 0;
         while (i < self.items.len) : (i += 2) {
-            if (std.mem.eql(u8, self.items[i].str.bytes, key)) return &self.items[i + 1];
+            if (self.items[i] == .str and std.mem.eql(u8, self.items[i].str.bytes, key)) return &self.items[i + 1];
+        }
+        return null;
+    }
+    fn lookupSymbol(self: *Collection, sym_id: u64) ?*V {
+        if (comptime !feat.symbol) return null;
+        if (self.kind != .object) return null;
+        var i: usize = 0;
+        while (i < self.items.len) : (i += 2) {
+            if (self.items[i] == .collection and self.items[i].collection.kind == .symbol and self.items[i].collection.symbol.?.id == sym_id) return &self.items[i + 1];
         }
         return null;
     }
