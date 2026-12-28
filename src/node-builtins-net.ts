@@ -109,6 +109,10 @@ function makeStreamWebModule(): Exports {
     ['TransformStream', { kind: 'builtin_ctor', name: 'TransformStream' }],
     ['CompressionStream', { kind: 'builtin_ctor', name: 'CompressionStream' }],
     ['DecompressionStream', { kind: 'builtin_ctor', name: 'DecompressionStream' }],
+    ['TextEncoderStream', { kind: 'builtin_ctor', name: 'TextEncoderStream' }],
+    ['TextDecoderStream', { kind: 'builtin_ctor', name: 'TextDecoderStream' }],
+    ['ByteLengthQueuingStrategy', { kind: 'builtin_ctor', name: 'ByteLengthQueuingStrategy' }],
+    ['CountQueuingStrategy', { kind: 'builtin_ctor', name: 'CountQueuingStrategy' }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root

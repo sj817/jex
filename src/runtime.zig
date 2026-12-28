@@ -340,7 +340,24 @@ const Flow = struct {
     fn isEvent(comptime custom_only: bool, value: V) V {
         defer value.drop();
         if (comptime !feat.events) return boolean(false);
-        return boolean(value == .collection and value.collection.kind == .web_event and (!custom_only or value.collection.web_event.?.is_custom));
+        if (value == .collection and value.collection.kind == .web_event)
+            return boolean(!custom_only or value.collection.web_event.?.is_custom);
+        if (!custom_only and value == .collection and value.collection.kind == .object) {
+            if (value.collection.lookup("\x00tag")) |t| {
+                if (t.* == .str and (std.mem.eql(u8, t.str.bytes, "MessageEvent") or std.mem.eql(u8, t.str.bytes, "CloseEvent")))
+                    return boolean(true);
+            }
+        }
+        return boolean(false);
+    }
+    fn isTagged(comptime tag_name: []const u8, value: V) V {
+        defer value.drop();
+        if (value == .collection and value.collection.kind == .object) {
+            if (value.collection.lookup("\x00tag")) |t| {
+                if (t.* == .str and std.mem.eql(u8, t.str.bytes, tag_name)) return boolean(true);
+            }
+        }
+        return boolean(false);
     }
     fn isBlob(comptime file_only: bool, value: V) V {
         defer value.drop();

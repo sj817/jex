@@ -68,8 +68,13 @@ export type CompilerState = {
   ) => Compiled
 }
 
+export function runtimeParams(params: OxcFunction['params']): OxcFunction['params'] {
+  return params[0]?.type === 'Identifier' && params[0].name === 'this' ? params.slice(1) : params
+}
+
 export function callbackArity(params: OxcFunction['params']): number {
-  return params.at(-1)?.type === 'RestElement' ? 64 : params.length
+  const real = runtimeParams(params)
+  return real.at(-1)?.type === 'RestElement' ? 64 : real.length
 }
 
 export function rawSlot(ref: Local): IR {

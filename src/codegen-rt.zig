@@ -79,7 +79,7 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features) WriteError!void {
             \\        return std.mem.eql(u8, k, "name") or std.mem.eql(u8, k, "message") or std.mem.eql(u8, k, "cause") or std.mem.eql(u8, k, "errors");
             \\    }
             \\    fn builtinErrorName(_: *const Collection) ?[]const u8 { return null; }
-            \\    fn ownKeyName(raw: []const u8) ?[]const u8 { return raw; }
+            \\    fn ownKeyName(raw: []const u8) ?[]const u8 { return if (raw.len > 0 and raw[0] == 0) null else raw; }
             \\    fn hasOwnPublic(self: *Collection, name: []const u8) bool { return self.lookup(name) != null; }
             \\    fn readOwnProp(base: V, key: []const u8) ?V {
             \\        return if (base.collection.lookup(key)) |sl| sl.read() else null;
@@ -120,7 +120,10 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
     if (f.obj_extra) {
         try out.writeAll(@embedFile("object-extra.zig"));
         try out.writeAll(@embedFile("es2025-extra.zig"));
-    } else try out.writeAll("const ErrorExtra = struct {};\nconst ObjectExtra = struct {};\nconst SetExtra = struct {};\nconst RegexEscape = struct {};\nconst Es2025Extra = struct {};\n");
+        try out.writeAll(@embedFile("iterator-helpers.zig"));
+        try out.writeAll(@embedFile("disposable-stack.zig"));
+        try out.writeAll(@embedFile("reflect-func.zig"));
+    } else try out.writeAll("const ErrorExtra = struct {};\nconst ObjectExtra = struct {};\nconst SetExtra = struct {};\nconst RegexEscape = struct {};\nconst Es2025Extra = struct {};\nconst IteratorHelpers = struct {};\nconst DisposableStackOps = struct {};\nconst ReflectOps = struct {};\nconst FuncProtoOps = struct {};\nconst ObjectProtoOps = struct {};\nconst LegacyGlobals = struct {};\nconst NavigatorOps = struct {};\n");
     if (f.weak) try out.writeAll(@embedFile("weak-collections.zig")) else try out.writeAll("const WeakTable = opaque {};\nconst WeakRuntime = struct {};\nconst WeakCollections = struct {};\n");
     if (f.bigint) try out.writeAll(@embedFile("bigint.zig")) else try out.writeAll("const BigIntObj = opaque {};\nconst BigIntBuiltin = struct {};\n");
     if (f.symbol) try out.writeAll(@embedFile("symbol.zig")) else try out.writeAll("const SymbolObj = opaque {};\nconst SymbolRuntime = struct {};\n");
@@ -267,6 +270,7 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
             "const NodeStreamExtra = struct {};\nconst NodeReadlineExtra = struct {};\n" ++
             "const WebStreams = struct {};\nconst WebStreamOps = struct {};\nconst WebStreamRuntime = struct {};\n",
     );
+    if (f.streams or f.events) try out.writeAll(@embedFile("web-extras.zig")) else try out.writeAll("const WebExtras = struct {};\n");
     if (f.als_diag) {
         try out.writeAll(@embedFile("node-consumers-diag-als.zig"));
     } else try out.writeAll(

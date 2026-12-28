@@ -273,7 +273,7 @@ export function resolveExtraBuiltinModule(name: string): Exports | null {
   if (name === 'events') return makeEventsModule()
   if (name === 'assert') return makeAssertModule(false)
   if (name === 'assert/strict') return makeAssertModule(true)
-  if (name === 'util') return makeUtilModule()
+  if (name === 'util' || name === 'sys') return makeUtilModule()
   if (name === 'util/types') return makeUtilTypesModule()
   if (name === 'querystring') return makeQuerystringModule()
   if (name === 'zlib') return makeZlibModule()

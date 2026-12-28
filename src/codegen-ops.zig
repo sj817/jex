@@ -418,6 +418,10 @@ pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
         try e.out.print("Flow.isWebStream(.{s},", .{args[0].string});
         try e.emit(args[1]);
         try e.put(")");
+    } else if (is(op, "isTagged")) {
+        try e.out.print("Flow.isTagged(\"{s}\",", .{args[0].string});
+        try e.emit(args[1]);
+        try e.put(")");
     } else if (is(op, "isCryptoKey")) {
         try e.put("Flow.isCryptoKey(");
         try e.emit(args[0]);

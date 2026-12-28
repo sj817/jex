@@ -1,6 +1,12 @@
 import type { Node, Function as OxcFunction } from 'oxc-parser'
 import { collectFeatures } from './features.ts'
-import type { Compiled, CompileOptions, CompilerState, IR } from './ir.ts'
+import {
+  type Compiled,
+  type CompileOptions,
+  type CompilerState,
+  type IR,
+  runtimeParams,
+} from './ir.ts'
 import { compileAsyncFunction, compileTopLevelAsync } from './lower-async.ts'
 import { collectDeclaredMethods, privateMangle } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
@@ -28,7 +34,8 @@ function compileFunction(
     }
     return compileAsyncFunction(state, unit, params, body, options)
   }
-  const fixed = params.length - Number(params.at(-1)?.type === 'RestElement')
+  const realParams = runtimeParams(params)
+  const fixed = realParams.length - Number(realParams.at(-1)?.type === 'RestElement')
   const env = new ScopeEnv(
     state,
     unit,
@@ -41,8 +48,8 @@ function compileFunction(
     options.noReturn,
     options.classSelfs,
   )
-  for (const p of params) env.reserve(p)
-  const code: IR[] = params.flatMap((p, i) =>
+  for (const p of realParams) env.reserve(p)
+  const code: IR[] = realParams.flatMap((p, i) =>
     p.type === 'RestElement'
       ? lowerBind(env, p.argument, ['rest', i], 'let')
       : lowerBind(env, p, ['parameter', i], 'let'),
@@ -162,6 +169,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
       if (n.async && state.noArc) unit.fail(n, 'Promise and async require ARC')
       if (n.generator && state.noArc) unit.fail(n, 'generators require ARC')
       state.all[id] = compileFunction(state, unit, n.params, n.body?.body ?? [], {
+        hasThis: true,
         isAsync: n.async,
         isGenerator: n.generator,
       })

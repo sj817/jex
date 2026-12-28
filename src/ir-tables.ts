@@ -99,6 +99,27 @@ export const objectCalls = new Set([
 ])
 export const mapStaticCalls = new Set(['groupBy'])
 export const regexStaticCalls = new Set(['escape'])
+export const iteratorStaticCalls = new Set(['from'])
+export const reflectCalls = new Set([
+  'get',
+  'set',
+  'has',
+  'deleteProperty',
+  'ownKeys',
+  'apply',
+  'construct',
+  'defineProperty',
+  'getOwnPropertyDescriptor',
+  'isExtensible',
+  'preventExtensions',
+])
+export const navigatorProps = new Set([
+  'hardwareConcurrency',
+  'platform',
+  'userAgent',
+  'language',
+  'languages',
+])
 export const bigintStaticCalls = new Set(['asIntN', 'asUintN'])
 export const symbolStaticCalls = new Set(['for', 'keyFor'])
 export const symbolWellKnown = new Set([
@@ -237,6 +258,8 @@ export const globalCalls = new Set([
   'decodeURIComponent',
   'atob',
   'btoa',
+  'escape',
+  'unescape',
   'structuredClone',
 ])
 export const throwingGlobalCalls = new Set([
@@ -250,6 +273,8 @@ export const throwingGlobalCalls = new Set([
   'decodeURIComponent',
   'atob',
   'btoa',
+  'escape',
+  'unescape',
   'structuredClone',
 ])
 export const builtinNewOps: readonly (readonly [string, string, boolean, boolean, string?])[] = [
@@ -296,6 +321,14 @@ export const builtinNewOps: readonly (readonly [string, string, boolean, boolean
   ['MessageChannel', 'mc_new', true, true, 'MessageChannel requires ARC'],
   ['BroadcastChannel', 'bc_new', true, true, 'BroadcastChannel requires ARC'],
   ['WebSocket', 'ws_new', true, true, 'WebSocket requires ARC'],
+  ['DisposableStack', 'dstack_new', true, true, 'DisposableStack requires ARC'],
+  ['AsyncDisposableStack', 'adstack_new', true, true, 'AsyncDisposableStack requires ARC'],
+  ['ByteLengthQueuingStrategy', 'qs_bytelength_new', true, false],
+  ['CountQueuingStrategy', 'qs_count_new', true, false],
+  ['TextEncoderStream', 'web_tenc_stream_new', true, true, 'Web Streams require ARC'],
+  ['TextDecoderStream', 'web_tdec_stream_new', true, true, 'Web Streams require ARC'],
+  ['MessageEvent', 'message_event_new', true, false],
+  ['CloseEvent', 'close_event_new', true, false],
 ]
 export const builtinInstanceKinds: readonly (readonly [string, string])[] = [
   ['Map', 'map'],
@@ -381,6 +414,15 @@ export const builtinFunctionNames = new Set([
   'BroadcastChannel',
   'CryptoKey',
   'WebSocket',
+  'Iterator',
+  'DisposableStack',
+  'AsyncDisposableStack',
+  'ByteLengthQueuingStrategy',
+  'CountQueuingStrategy',
+  'TextEncoderStream',
+  'TextDecoderStream',
+  'MessageEvent',
+  'CloseEvent',
   'fetch',
   'encodeURI',
   'decodeURI',
@@ -388,6 +430,8 @@ export const builtinFunctionNames = new Set([
   'decodeURIComponent',
   'atob',
   'btoa',
+  'escape',
+  'unescape',
   'structuredClone',
   'Number',
   'String',
@@ -451,6 +495,14 @@ export const bareNewOnlyNames = [
   'BroadcastChannel',
   'CryptoKey',
   'WebSocket',
+  'DisposableStack',
+  'AsyncDisposableStack',
+  'ByteLengthQueuingStrategy',
+  'CountQueuingStrategy',
+  'TextEncoderStream',
+  'TextDecoderStream',
+  'MessageEvent',
+  'CloseEvent',
 ] as const
 
 export const importedCtorNewOps: readonly (readonly [string, string, string | null])[] = [

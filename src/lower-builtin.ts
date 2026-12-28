@@ -14,17 +14,21 @@ import {
   dateMutations,
   errorSubclasses,
   eventMutations,
+  globalCalls,
   globalCryptoCalls,
   type IR,
+  iteratorStaticCalls,
   jsonCalls,
   mapStaticCalls,
   mathCalls,
   mathConstants,
+  navigatorProps,
   numberCalls,
   numberConstants,
   objectCalls,
   perfCalls,
   promiseCalls,
+  reflectCalls,
   regexStaticCalls,
   responseCalls,
   streamNetMethods,
@@ -33,6 +37,8 @@ import {
   subtleCalls,
   symbolStaticCalls,
   symbolWellKnown,
+  throwingGlobalCalls,
+  timerCalls,
   typedArraySpecs,
   uint8Calls,
   urlCalls,
@@ -89,6 +95,18 @@ export function lowerInstanceof(
   for (const [name, kind] of webStreamKinds) {
     if (env.builtin(right, name)) return ['isWebStream', kind, expr(env, left)]
   }
+  for (const tag of [
+    'DisposableStack',
+    'AsyncDisposableStack',
+    'ByteLengthQueuingStrategy',
+    'CountQueuingStrategy',
+    'TextEncoderStream',
+    'TextDecoderStream',
+    'MessageEvent',
+    'CloseEvent',
+  ]) {
+    if (env.builtin(right, tag)) return ['isTagged', tag, expr(env, left)]
+  }
   if (env.builtin(right, 'Object')) return ['isObjectInstance', expr(env, left)]
   return ['instance', expr(env, left), expr(env, right)]
 }
@@ -122,9 +140,75 @@ export function lowerBuiltinStaticMember(env: ScopeEnv, n: MemberExpression): IR
     if (symbolWellKnown.has(prop)) return ['builtin', `symbol_wk_${prop}`]
     env.unit.fail(n, `unsupported Symbol.${prop}`)
   }
+  if (env.builtin(obj, 'navigator')) {
+    if (navigatorProps.has(prop)) return ['builtin', `nav_${prop}`]
+    env.unit.fail(n, `unsupported navigator.${prop}`)
+  }
+  if (env.builtin(obj, 'globalThis') || env.builtin(obj, 'global')) {
+    if (prop === 'undefined') return ['undefined']
+    if (prop === 'NaN' || prop === 'Infinity') return ['special', prop]
+  }
   if (prop === 'BYTES_PER_ELEMENT') {
     if (env.builtin(obj, 'Uint8Array')) return ['num', 1]
     for (const [name, , size] of typedArraySpecs) if (env.builtin(obj, name)) return ['num', size]
+  }
+  return null
+}
+
+function lowerEs2025MemberCall(
+  env: ScopeEnv,
+  n: CallExpression,
+  obj: Node,
+  name: string,
+  args: IR[],
+): IR | null {
+  if (env.builtin(obj, 'Error')) {
+    if (name !== 'isError') env.unit.fail(n, `unsupported Error.${name}`)
+    return ['builtin', 'error_isError', ...args]
+  }
+  if (
+    name === 'call' &&
+    obj.type === 'MemberExpression' &&
+    !obj.computed &&
+    obj.property.type === 'Identifier' &&
+    (obj.property.name === 'toString' || obj.property.name === 'hasOwnProperty') &&
+    obj.object.type === 'MemberExpression' &&
+    !obj.object.computed &&
+    obj.object.property.type === 'Identifier' &&
+    obj.object.property.name === 'prototype' &&
+    env.builtin(obj.object.object, 'Object')
+  ) {
+    env.state.control = env.state.exceptions = true
+    return [
+      'builtin',
+      obj.property.name === 'toString' ? 'objproto_toString_call' : 'objproto_hasOwn_call',
+      ...args,
+    ]
+  }
+  if (env.builtin(obj, 'Reflect')) {
+    if (!reflectCalls.has(name)) env.unit.fail(n, `unsupported Reflect.${name}`)
+    if (
+      env.state.noArc &&
+      (name === 'set' || name === 'deleteProperty' || name === 'defineProperty')
+    )
+      env.unit.fail(n, `Reflect.${name} requires ARC`)
+    env.state.control = env.state.exceptions = true
+    return ['builtin', `reflect_${name}`, ...args]
+  }
+  if (env.builtin(obj, 'Iterator')) {
+    if (!iteratorStaticCalls.has(name)) env.unit.fail(n, `unsupported Iterator.${name}`)
+    if (env.state.noArc) env.unit.fail(n, 'Iterator helpers require ARC')
+    env.state.control = env.state.exceptions = true
+    return ['builtin', `iter_${name}`, ...args]
+  }
+  if ((env.builtin(obj, 'globalThis') || env.builtin(obj, 'global')) && globalCalls.has(name)) {
+    if (name === 'queueMicrotask' && env.state.noArc)
+      env.unit.fail(n, 'Promise and async require ARC')
+    else if (name === 'fetch' && env.state.noArc) env.unit.fail(n, 'fetch requires ARC')
+    else if (timerCalls.has(name) && env.state.noArc) env.unit.fail(n, 'timers require ARC')
+    if (throwingGlobalCalls.has(name) || timerCalls.has(name))
+      env.state.control = env.state.exceptions = true
+    return ['builtin', `global_${name}`, ...args]
   }
   return null
 }
@@ -140,10 +224,8 @@ export function lowerBuiltinMemberCall(
     if (!mathCalls.has(name)) env.unit.fail(n, `unsupported Math.${name}`)
     return ['math', name, ...args]
   }
-  if (env.builtin(obj, 'Error')) {
-    if (name !== 'isError') env.unit.fail(n, `unsupported Error.${name}`)
-    return ['builtin', 'error_isError', ...args]
-  }
+  const es2025 = lowerEs2025MemberCall(env, n, obj, name, args)
+  if (es2025) return es2025
   if (env.builtin(obj, 'Object')) {
     if (!objectCalls.has(name)) env.unit.fail(n, `unsupported Object.${name}`)
     if (
@@ -273,4 +355,6 @@ export function checkNoArcMethod(env: ScopeEnv, n: CallExpression, name: string)
   if (name === 'next') env.unit.fail(n, 'iterator mutation requires ARC')
   if (name === 'transfer' || name === 'transferToFixedLength')
     env.unit.fail(n, 'ArrayBuffer.transfer requires ARC')
+  if (name === 'take' || name === 'drop' || name === 'toArray')
+    env.unit.fail(n, 'Iterator helpers require ARC')
 }

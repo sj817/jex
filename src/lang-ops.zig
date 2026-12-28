@@ -70,8 +70,8 @@ const LangOps = struct {
     }
 
     fn ownKeyName(raw: []const u8) ?[]const u8 {
-        if (raw.len >= 2 and raw[0] == 0 and raw[1] == '#') return null;
         if (raw.len >= 3 and raw[0] == 0 and (raw[1] == 'g' or raw[1] == 's') and raw[2] == ':') return raw[3..];
+        if (raw.len > 0 and raw[0] == 0) return null;
         return raw;
     }
 

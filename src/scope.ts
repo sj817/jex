@@ -136,6 +136,13 @@ export class ScopeEnv {
       return n.name === name && !b
     }
     if (n.type === 'MemberExpression') {
+      if (
+        !n.computed &&
+        n.property.type === 'Identifier' &&
+        n.property.name === name &&
+        (this.builtin(n.object, 'globalThis') || this.builtin(n.object, 'global'))
+      )
+        return true
       const b = this.namespace(n)
       return b?.kind === 'builtin_ctor' && b.name === name
     }

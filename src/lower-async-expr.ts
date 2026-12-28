@@ -5,7 +5,6 @@ import {
   arrayCalls,
   bareNewOnlyNames,
   bufferCalls,
-  builtinInstanceKinds,
   builtinNewOps,
   consoleCalls,
   dateCalls,
@@ -15,6 +14,7 @@ import {
   globalCryptoCalls,
   type IR,
   importedCtorNewOps,
+  iteratorStaticCalls,
   jsonCalls,
   mathCalls,
   methods,
@@ -22,17 +22,17 @@ import {
   objectCalls,
   perfCalls,
   promiseCalls,
+  reflectCalls,
   responseCalls,
-  streamRoles,
   stringCalls,
   subtleCalls,
   throwingMethods,
   typedArraySpecs,
   uint8Calls,
   urlCalls,
-  webStreamKinds,
 } from './ir.ts'
 import { lowerAsyncObject } from './lower-async-assign.ts'
+import { lowerInstanceof } from './lower-builtin.ts'
 import { lowerClassExpression } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
 import { lowerYieldExpr, nodeHasSuspend } from './lower-gen.ts'
@@ -223,6 +223,38 @@ function lowerAsyncMemberCall(
     if (name !== 'isError') env.unit.fail(n, `unsupported Error.${name}`)
     return ['builtin', 'error_isError', ...lowerArgList(ctx, n.arguments)]
   }
+  if (
+    name === 'call' &&
+    c.object.type === 'MemberExpression' &&
+    !c.object.computed &&
+    c.object.property.type === 'Identifier' &&
+    (c.object.property.name === 'toString' || c.object.property.name === 'hasOwnProperty') &&
+    c.object.object.type === 'MemberExpression' &&
+    !c.object.object.computed &&
+    c.object.object.property.type === 'Identifier' &&
+    c.object.object.property.name === 'prototype' &&
+    env.builtin(c.object.object.object, 'Object')
+  ) {
+    return [
+      'builtin',
+      c.object.property.name === 'toString' ? 'objproto_toString_call' : 'objproto_hasOwn_call',
+      ...lowerArgList(ctx, n.arguments),
+    ]
+  }
+  if (env.builtin(c.object, 'Reflect')) {
+    if (!reflectCalls.has(name)) env.unit.fail(n, `unsupported Reflect.${name}`)
+    return ['builtin', `reflect_${name}`, ...lowerArgList(ctx, n.arguments)]
+  }
+  if (env.builtin(c.object, 'Iterator')) {
+    if (!iteratorStaticCalls.has(name)) env.unit.fail(n, `unsupported Iterator.${name}`)
+    return ['builtin', `iter_${name}`, ...lowerArgList(ctx, n.arguments)]
+  }
+  if (
+    (env.builtin(c.object, 'globalThis') || env.builtin(c.object, 'global')) &&
+    globalCalls.has(name)
+  ) {
+    return ['builtin', `global_${name}`, ...lowerArgList(ctx, n.arguments)]
+  }
   const builtins: [string, Set<string>, string][] = [
     ['Math', mathCalls, 'math'],
     ['JSON', jsonCalls, 'json_'],
@@ -299,8 +331,8 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
   if (
     c.type === 'MemberExpression' &&
     !c.computed &&
-    c.object.type === 'Identifier' &&
     env.builtin(c.object, 'console') &&
+    c.property.type === 'Identifier' &&
     c.property.name === 'log'
   )
     return ['log', ...lowerArgList(ctx, n.arguments)]
@@ -411,41 +443,10 @@ function lowerAsyncBinary(ctx: AsyncCtx, n: Extract<Node, { type: 'BinaryExpress
   const rawL = lowerAsyncExpr(ctx, n.left)
   const left = containsAwait(n.right) ? spill(ctx, rawL) : rawL
   if (n.operator === 'in') return ['in', left, lowerAsyncExpr(ctx, n.right)]
-  if (n.operator === 'instanceof') {
-    if (ctx.env.builtin(n.right, 'Error')) return ['isError', left]
-    for (const errName of errorSubclasses) {
-      if (errName !== 'Error' && ctx.env.builtin(n.right, errName))
-        return ['isErrorNamed', errName, left]
-    }
-    for (const [name, kind] of builtinInstanceKinds) {
-      if (ctx.env.builtin(n.right, name)) return ['isKind', kind, left]
-    }
-    if (ctx.env.builtin(n.right, 'Buffer')) return ['isBuffer', left]
-    if (ctx.env.builtin(n.right, 'TextEncoder')) return ['isTextEncoder', left]
-    if (ctx.env.builtin(n.right, 'TextDecoder')) return ['isTextDecoder', left]
-    if (ctx.env.builtin(n.right, 'Event')) return ['isEvent', left]
-    if (ctx.env.builtin(n.right, 'CustomEvent')) return ['isCustomEvent', left]
-    if (ctx.env.builtin(n.right, 'Blob')) return ['isBlob', left]
-    if (ctx.env.builtin(n.right, 'File')) return ['isFile', left]
-    for (const [taName, tag] of typedArraySpecs) {
-      if (ctx.env.builtin(n.right, taName)) return ['isTypedArray', tag, left]
-    }
-    if (ctx.env.importedCtor(n.right, 'EventEmitter')) return ['isKind', 'event_emitter', left]
-    if (ctx.env.importedCtor(n.right, 'StringDecoder')) return ['isKind', 'string_decoder', left]
-    if (ctx.env.importedCtor(n.right, 'Server')) return ['isKind', 'net_server', left]
-    if (ctx.env.importedCtor(n.right, 'Socket')) return ['isKind', 'net_socket', left]
-    if (ctx.env.importedCtor(n.right, 'Console')) return ['isKind', 'console_obj', left]
-    if (ctx.env.importedCtor(n.right, 'AsyncLocalStorage')) return ['isKind', 'async_local', left]
-    if (ctx.env.builtin(n.right, 'CryptoKey')) return ['isCryptoKey', left]
-    for (const [sName, role] of streamRoles) {
-      if (ctx.env.importedCtor(n.right, sName)) return ['isStream', role, left]
-    }
-    for (const [wsName, wsKind] of webStreamKinds) {
-      if (ctx.env.builtin(n.right, wsName)) return ['isWebStream', wsKind, left]
-    }
-    if (ctx.env.builtin(n.right, 'Object')) return ['isObjectInstance', left]
-    return ['instance', left, lowerAsyncExpr(ctx, n.right)]
-  }
+  if (n.operator === 'instanceof')
+    return lowerInstanceof(ctx.env, n.left, n.right, (_, node) =>
+      node === n.left ? left : lowerAsyncExpr(ctx, node),
+    )
   return [n.operator, left, lowerAsyncExpr(ctx, n.right)]
 }
 

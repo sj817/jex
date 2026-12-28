@@ -1,0 +1,492 @@
+// Native ES2015 Reflect.*, Function.prototype.{call,apply,bind}, Object.prototype.{toString,hasOwnProperty}, Annex B escape/unescape, and global navigator.
+const ReflectOps = struct {
+    const eq = std.mem.eql;
+
+    fn isObjectTarget(v: V) bool {
+        if (v != .collection) return false;
+        if ((comptime feat.bigint) and v.collection.kind == .bigint) return false;
+        if ((comptime feat.symbol) and v.collection.kind == .symbol) return false;
+        return true;
+    }
+    fn isObjectOrFn(v: V) bool {
+        return isObjectTarget(v) or v == .callable;
+    }
+    fn makeDesc(val: V, writable: bool, enumerable: bool, configurable: bool) V {
+        return Collection.make(false, &.{
+            str("value"),        val,
+            str("writable"),     boolean(writable),
+            str("enumerable"),   boolean(enumerable),
+            str("configurable"), boolean(configurable),
+        });
+    }
+    fn createListFromArrayLike(list_v: V) ?[]V {
+        if (!isObjectTarget(list_v)) {
+            _ = Flow.throwError("TypeError", "CreateListFromArrayLike called on non-object");
+            return null;
+        }
+        const c = list_v.collection;
+        if (c.kind == .array) {
+            const out = allocator.alloc(V, c.items.len) catch @panic("out of memory");
+            for (c.items, 0..) |item, i| out[i] = item.read();
+            return out;
+        }
+        const len_v = CollectionOps.getBorrowed(list_v, str("length"));
+        defer len_v.drop();
+        if (pending != null) return null;
+        const raw = if (len_v == .undef) 0.0 else Builtins.integer(len_v);
+        const len: usize = if (raw <= 0 or !std.math.isFinite(raw)) 0 else @intFromFloat(@min(raw, 65536.0));
+        const out = allocator.alloc(V, len) catch @panic("out of memory");
+        for (0..len) |i| {
+            out[i] = CollectionOps.getBorrowed(list_v, Builtins.size(i));
+            if (pending != null) {
+                Builtins.release(out[0 .. i + 1]);
+                allocator.free(out);
+                return null;
+            }
+        }
+        return out;
+    }
+    fn get(args: []const V) V {
+        defer Builtins.release(args);
+        const target = Builtins.arg(args, 0);
+        if (!isObjectOrFn(target)) return Flow.throwError("TypeError", "Reflect.get called on non-object");
+        const prop = Builtins.arg(args, 1);
+        const is_sym = if (comptime feat.symbol) prop == .collection and prop.collection.kind == .symbol else false;
+        if (target == .callable) {
+            if (is_sym) return .undef;
+            var buf: [64]u8 = undefined;
+            const k = Collection.property(prop, &buf);
+            return if (eq(u8, k, "length")) Builtins.size(target.callable.arity) else if (eq(u8, k, "name")) str("") else .undef;
+        }
+        if (args.len >= 3 and !is_sym and target.collection.kind == .object) {
+            var buf: [64]u8 = undefined;
+            const name = Collection.property(prop, &buf);
+            const c = target.collection;
+            if ((name.len == 0 or name[0] != 0) and c.lookup(name) == null) {
+                if (LangOps.lookupAccessor(c, "\x00g:", name)) |g| return if (g.* == .callable) g.callable.callWithReceiver(args[2], &.{}) else .undef;
+                if (c.class_id) |cid| if (Class.findAccessor(cid, c.is_class, false, name)) |m| return m.code(.{ .receiver = args[2], .args = &.{} });
+            }
+        }
+        return CollectionOps.getBorrowed(target, prop.read());
+    }
+    fn setObject(target: V, prop: V, val: V, recv: V) V {
+        const c = target.collection;
+        if (comptime feat.symbol) if (prop == .collection and prop.collection.kind == .symbol) {
+            if (c.is_frozen or (c.lookupSymbol(prop.collection.symbol.?.id) == null and !c.is_extensible)) return boolean(false);
+            CollectionOps.define(target, prop.read(), val.read());
+            return if (pending != null) .undef else boolean(true);
+        };
+        var buf: [64]u8 = undefined;
+        const name = Collection.property(prop, &buf);
+        if (name.len == 0 or name[0] != 0) {
+            if (LangOps.lookupAccessor(c, "\x00s:", name)) |s| {
+                if (s.* == .callable) s.callable.callWithReceiver(recv, &.{val.read()}).drop();
+                return if (pending != null) .undef else boolean(true);
+            }
+            if (LangOps.lookupAccessor(c, "\x00g:", name) != null) return boolean(false);
+            if (c.class_id) |cid| {
+                if (Class.findAccessor(cid, c.is_class, true, name)) |m| {
+                    m.code(.{ .receiver = recv, .args = &.{val.read()} }).drop();
+                    return if (pending != null) .undef else boolean(true);
+                }
+                if (Class.findAccessor(cid, c.is_class, false, name) != null) return boolean(false);
+            }
+        }
+        if (c.is_frozen or (c.lookup(name) == null and !c.is_extensible)) return boolean(false);
+        CollectionOps.define(target, prop.read(), val.read());
+        return if (pending != null) .undef else boolean(true);
+    }
+    fn setArray(c: *Collection, prop: V, val: V) V {
+        if (c.is_frozen) return boolean(false);
+        if (comptime feat.symbol) if (prop == .collection and prop.collection.kind == .symbol) return boolean(false);
+        var buf: [64]u8 = undefined;
+        const idx = Objects.arrayIndex(Collection.property(prop, &buf)) orelse return boolean(false);
+        if (val.storage()) |node| {
+            Collection.epoch += 1;
+            if (node.reaches(c)) fail("cyclic reference");
+        }
+        if (idx < c.items.len) {
+            c.items[idx].replace(val.read());
+            return boolean(true);
+        }
+        if (!c.is_extensible) return boolean(false);
+        const old_len = c.items.len;
+        c.items = allocator.realloc(c.items, @as(usize, idx) + 1) catch @panic("out of memory");
+        for (old_len..idx) |i| c.items[i] = .undef;
+        c.items[idx] = val.read();
+        return boolean(true);
+    }
+    fn set(args: []const V) V {
+        defer Builtins.release(args);
+        const target = Builtins.arg(args, 0);
+        if (!isObjectTarget(target)) return Flow.throwError("TypeError", "Reflect.set called on non-object");
+        if (!use_arc) fail("Reflect.set requires ARC");
+        const prop = Builtins.arg(args, 1);
+        const val = Builtins.arg(args, 2);
+        if (target.collection.kind == .object) return setObject(target, prop, val, if (args.len >= 4) args[3] else target);
+        if (target.collection.kind == .array) return setArray(target.collection, prop, val);
+        if (target.collection.is_frozen) return boolean(false);
+        if (comptime feat.symbol) if (prop == .collection and prop.collection.kind == .symbol) return boolean(false);
+        CollectionOps.define(target, prop.read(), val.read());
+        return if (pending != null) .undef else boolean(true);
+    }
+    fn has(args: []const V) V {
+        defer Builtins.release(args);
+        const target = Builtins.arg(args, 0);
+        if (!isObjectOrFn(target)) return Flow.throwError("TypeError", "Reflect.has called on non-object");
+        const prop = Builtins.arg(args, 1);
+        if (comptime feat.lang_ops) return LangOps.hasProp(prop.read(), target.read());
+        if (comptime feat.symbol) if (prop == .collection and prop.collection.kind == .symbol) {
+            return boolean(target == .collection and target.collection.kind == .object and target.collection.lookupSymbol(prop.collection.symbol.?.id) != null);
+        };
+        var buf: [64]u8 = undefined;
+        const k = Collection.property(prop, &buf);
+        if (target == .callable) return boolean(eq(u8, k, "length") or eq(u8, k, "name") or eq(u8, k, "call") or eq(u8, k, "apply") or eq(u8, k, "bind"));
+        const c = target.collection;
+        return boolean(if (c.kind == .object) LangOps.hasOwnPublic(c, k) else if (c.kind == .array) (eq(u8, k, "length") or c.lookup(k) != null) else false);
+    }
+    fn deleteProperty(args: []const V) V {
+        defer Builtins.release(args);
+        const target = Builtins.arg(args, 0);
+        if (!isObjectTarget(target)) return Flow.throwError("TypeError", "Reflect.deleteProperty called on non-object");
+        if (!use_arc) fail("Reflect.deleteProperty requires ARC");
+        if (comptime !feat.lang_ops) return boolean(!target.collection.is_frozen and !target.collection.is_sealed);
+        const res = LangOps.deleteProp(target.read(), Builtins.arg(args, 1).read());
+        if (pending != null) {
+            res.drop();
+            Flow.caught().drop();
+            return boolean(false);
+        }
+        return res;
+    }
+    fn ownKeys(args: []const V) V {
+        defer Builtins.release(args);
+        const target = Builtins.arg(args, 0);
+        if (!isObjectOrFn(target)) return Flow.throwError("TypeError", "Reflect.ownKeys called on non-object");
+        if (target == .callable) return Collection.make(true, &.{ str("length"), str("name") });
+        const c = target.collection;
+        var pack: Pack = .{};
+        defer pack.free();
+        switch (c.kind) {
+            .object => {
+                const keys = Objects.ownVisibleKeys(c, false);
+                defer allocator.free(keys);
+                for (keys) |kv| pack.add(kv);
+                if (comptime feat.symbol) {
+                    var si: usize = 0;
+                    while (si < c.items.len) : (si += 2) {
+                        if (c.items[si] == .collection and c.items[si].collection.kind == .symbol) pack.add(c.items[si].read());
+                    }
+                }
+            },
+            .array => {
+                for (0..c.items.len) |i| pack.add(Objects.indexKey(i));
+                pack.add(str("length"));
+                if (c.match_index != null) for ([_][]const u8{ "index", "input", "groups" }) |k| pack.add(str(k));
+            },
+            .regexp => pack.add(str("lastIndex")),
+            .bytes => if (comptime feat.binary) for (0..c.bytes.?.len) |i| pack.add(Objects.indexKey(i)),
+            .typed_array => if (comptime feat.binary) for (0..c.typed_array.?.len) |i| pack.add(Objects.indexKey(i)),
+            else => {},
+        }
+        return Collection.make(true, pack.values.items);
+    }
+    fn apply(args: []const V) V {
+        defer Builtins.release(args);
+        const target = Builtins.arg(args, 0);
+        if (target != .callable) return Flow.throwError("TypeError", "Reflect.apply target is not callable");
+        const owned = createListFromArrayLike(Builtins.arg(args, 2)) orelse return .undef;
+        defer allocator.free(owned);
+        return target.callable.callWithReceiver(Builtins.arg(args, 1), owned);
+    }
+    fn construct(args: []const V) V {
+        defer Builtins.release(args);
+        const target = Builtins.arg(args, 0);
+        if (target != .collection or !target.collection.is_class) return Flow.throwError("TypeError", "Reflect.construct requires a class constructor");
+        const owned = createListFromArrayLike(Builtins.arg(args, 1)) orelse return .undef;
+        defer allocator.free(owned);
+        return Class.invoke(.{ .kind = .construct, .slot = 0, .base = target.read(), .key = "" }, owned);
+    }
+    fn definePlain(target: V, key: V, existing: bool, val_slot: ?*V) V {
+        const c = target.collection;
+        if (existing and val_slot == null) return boolean(!c.is_frozen);
+        if (c.is_frozen or (!existing and !c.is_extensible)) return boolean(false);
+        CollectionOps.define(target, key.read(), if (val_slot) |s| s.read() else .undef);
+        return boolean(pending == null);
+    }
+    fn defineProperty(args: []const V) V {
+        defer Builtins.release(args);
+        const target = Builtins.arg(args, 0);
+        if (!isObjectTarget(target)) return Flow.throwError("TypeError", "Reflect.defineProperty called on non-object");
+        const desc = Builtins.arg(args, 2);
+        if (desc != .collection or desc.collection.kind != .object) return Flow.throwError("TypeError", "Property description must be an object");
+        if (!use_arc) fail("Reflect.defineProperty requires ARC");
+        const c = target.collection;
+        if (c.kind != .object) return boolean(false);
+        const key_v = Builtins.arg(args, 1);
+        const val_slot = desc.collection.lookup("value");
+        if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
+            return definePlain(target, key_v, c.lookupSymbol(key_v.collection.symbol.?.id) != null, val_slot);
+        };
+        const key = Objects.keyString(key_v);
+        defer key.drop();
+        if (comptime feat.obj_extra) {
+            const ok = ObjectExtra.applyDescriptor(c, key, desc);
+            if (pending != null) {
+                Flow.caught().drop();
+                return boolean(false);
+            }
+            return boolean(ok);
+        }
+        return definePlain(target, key, c.lookup(key.str.bytes) != null, val_slot);
+    }
+    fn getOwnPropertyDescriptor(args: []const V) V {
+        defer Builtins.release(args);
+        const target = Builtins.arg(args, 0);
+        if (!isObjectOrFn(target)) return Flow.throwError("TypeError", "Reflect.getOwnPropertyDescriptor called on non-object");
+        const key_v = Builtins.arg(args, 1);
+        if (target == .callable) {
+            if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) return .undef;
+            var buf: [64]u8 = undefined;
+            const k = Collection.property(key_v, &buf);
+            if (eq(u8, k, "length")) return makeDesc(Builtins.size(target.callable.arity), false, false, true);
+            return if (eq(u8, k, "name")) makeDesc(str(""), false, false, true) else .undef;
+        }
+        const c = target.collection;
+        if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
+            if (c.kind == .object) if (c.lookupSymbol(key_v.collection.symbol.?.id)) |s| return makeDesc(s.read(), !c.is_frozen, true, !c.is_sealed and !c.is_frozen);
+            return .undef;
+        };
+        if (comptime feat.obj_extra) return ObjectExtra.getOwnPropertyDescriptor(&.{ target.read(), key_v.read() });
+        var buf: [64]u8 = undefined;
+        const k = Collection.property(key_v, &buf);
+        if (c.kind == .object and (k.len == 0 or k[0] != 0)) if (c.lookup(k)) |s| return makeDesc(s.read(), !c.is_frozen, !LangOps.isErrorHiddenKey(c, k), !c.is_sealed and !c.is_frozen);
+        if (c.kind == .array) {
+            if (eq(u8, k, "length")) return makeDesc(Builtins.size(c.items.len), !c.is_frozen, false, false);
+            if (c.lookup(k)) |s| return makeDesc(s.read(), !c.is_frozen, true, !c.is_sealed and !c.is_frozen);
+        }
+        return .undef;
+    }
+    fn call(comptime name: []const u8, args: []const V) V {
+        if (comptime eq(u8, name, "get")) return get(args);
+        if (comptime eq(u8, name, "set")) return set(args);
+        if (comptime eq(u8, name, "has")) return has(args);
+        if (comptime eq(u8, name, "deleteProperty")) return deleteProperty(args);
+        if (comptime eq(u8, name, "ownKeys")) return ownKeys(args);
+        if (comptime eq(u8, name, "apply")) return apply(args);
+        if (comptime eq(u8, name, "construct")) return construct(args);
+        if (comptime eq(u8, name, "defineProperty")) return defineProperty(args);
+        if (comptime eq(u8, name, "getOwnPropertyDescriptor")) return getOwnPropertyDescriptor(args);
+        if (comptime eq(u8, name, "isExtensible") or eq(u8, name, "preventExtensions")) {
+            defer Builtins.release(args);
+            const target = Builtins.arg(args, 0);
+            if (!isObjectOrFn(target)) return Flow.throwError("TypeError", "Reflect." ++ name ++ " called on non-object");
+            if (comptime eq(u8, name, "isExtensible")) return boolean(if (target == .collection) target.collection.is_extensible else true);
+            if (target == .collection) target.collection.is_extensible = false;
+            return boolean(true);
+        }
+        fail("unsupported Reflect method");
+    }
+};
+
+const FuncProtoOps = struct {
+    const eq = std.mem.eql;
+
+    fn copySlice(src: []const V) []V {
+        const out = allocator.alloc(V, src.len) catch @panic("out of memory");
+        for (src, 0..) |v, i| out[i] = v.read();
+        return out;
+    }
+    fn boundThunk(frame: Frame) V {
+        const orig_fn = frame.env[0];
+        const bound_this = frame.env[1];
+        const bound_args = frame.env[2].collection.items;
+        if (bound_args.len == 0) return orig_fn.callable.callWithReceiver(bound_this, frame.args);
+        const combined = allocator.alloc(V, bound_args.len + frame.args.len) catch @panic("out of memory");
+        defer allocator.free(combined);
+        for (bound_args, 0..) |v, i| combined[i] = v.read();
+        @memcpy(combined[bound_args.len..], frame.args);
+        return orig_fn.callable.callWithReceiver(bound_this, combined);
+    }
+    fn method(comptime name: []const u8, base: V, args: []const V) V {
+        if (base != .callable) fail("Function.prototype method requires a callable target");
+        if (comptime eq(u8, name, "call")) {
+            const this_arg = Builtins.arg(args, 0);
+            if (args.len <= 1) return base.callable.callWithReceiver(this_arg, &.{});
+            const owned = copySlice(args[1..]);
+            defer allocator.free(owned);
+            return base.callable.callWithReceiver(this_arg, owned);
+        }
+        if (comptime eq(u8, name, "apply")) {
+            const this_arg = Builtins.arg(args, 0);
+            const arr = Builtins.arg(args, 1);
+            if (arr == .nil or arr == .undef) return base.callable.callWithReceiver(this_arg, &.{});
+            const owned = ReflectOps.createListFromArrayLike(arr) orelse return .undef;
+            defer allocator.free(owned);
+            return base.callable.callWithReceiver(this_arg, owned);
+        }
+        if (comptime eq(u8, name, "bind")) {
+            const this_arg = Builtins.arg(args, 0).read();
+            const rest = if (args.len > 1) args[1..] else &.{};
+            const copied = copySlice(rest);
+            defer allocator.free(copied);
+            return Callable.make(boundThunk, base.callable.arity -| rest.len, 0, &.{ base.read(), this_arg, Collection.make(true, copied) });
+        }
+        if (comptime eq(u8, name, "toString")) return str("function () { [native code] }");
+        fail("unsupported Function.prototype method");
+    }
+};
+
+const ObjectProtoOps = struct {
+    const ta_names = [_][]const u8{ "Int8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array" };
+    const ws_names = [_][]const u8{ "ReadableStream", "WritableStream", "TransformStream", "CompressionStream", "DecompressionStream", "ReadableStreamDefaultReader", "WritableStreamDefaultWriter", "ReadableStreamDefaultController", "WritableStreamDefaultController", "TransformStreamDefaultController" };
+
+    fn collectionTag(c: *Collection) []const u8 {
+        return switch (c.kind) {
+            .array => "Array",
+            .object => blk: {
+                if (comptime feat.symbol) if (c.lookupSymbol(SymbolRuntime.TO_STRING_TAG_ID)) |s| if (s.* == .str) break :blk s.str.bytes;
+                if (c.lookup("\x00tag")) |s| if (s.* == .str) break :blk s.str.bytes;
+                if (c.is_class) break :blk "Function";
+                if (c.is_dom_exception) break :blk "DOMException";
+                break :blk if (c.is_error) "Error" else "Object";
+            },
+            .map => "Map",
+            .set => "Set",
+            .weak_map => "WeakMap",
+            .weak_set => "WeakSet",
+            .bigint => "BigInt",
+            .symbol => "Symbol",
+            .date => "Date",
+            .regexp => "RegExp",
+            .promise => "Promise",
+            .async_frame => if (comptime feat.async_rt) (if (c.async_frame.?.gen_mode == .async_gen) "AsyncGenerator" else "Generator") else "Object",
+            .bytes => "Uint8Array",
+            .array_buffer => "ArrayBuffer",
+            .data_view => "DataView",
+            .typed_array => if (comptime feat.binary) ta_names[@intFromEnum(c.typed_array.?.elem_kind)] else "Object",
+            .url => "URL",
+            .search_params => "URLSearchParams",
+            .text_codec => if (comptime feat.binary) (if (c.text_codec.?.mode == .encoder) "TextEncoder" else "TextDecoder") else "Object",
+            .headers => "Headers",
+            .http_request => "Request",
+            .http_response => "Response",
+            .form_data => "FormData",
+            .blob => if (comptime feat.binary) (if (c.blob.?.is_file) "File" else "Blob") else "Object",
+            .web_event => if (comptime feat.events) (if (c.web_event.?.is_custom) "CustomEvent" else "Event") else "Object",
+            .event_target => "EventTarget",
+            .abort_signal => "AbortSignal",
+            .abort_controller => "AbortController",
+            .web_stream => if (comptime feat.streams) ws_names[@intFromEnum(c.web_stream.?.kind)] else "Object",
+            .web_socket => "WebSocket",
+            .message_channel => "MessageChannel",
+            .message_port => "MessagePort",
+            .broadcast_channel => "BroadcastChannel",
+            .crypto_key => "CryptoKey",
+            else => "Object",
+        };
+    }
+    fn toStringCall(args: []const V) V {
+        defer Builtins.release(args);
+        return switch (Builtins.arg(args, 0)) {
+            .undef => str("[object Undefined]"),
+            .nil => str("[object Null]"),
+            .boolean => str("[object Boolean]"),
+            .num => str("[object Number]"),
+            .str => str("[object String]"),
+            .callable => |cb| switch (cb.fn_kind) {
+                .normal => str("[object Function]"),
+                .async_fn => str("[object AsyncFunction]"),
+                .gen_fn => str("[object GeneratorFunction]"),
+                .async_gen_fn => str("[object AsyncGeneratorFunction]"),
+            },
+            .collection => |c| String.adopt(std.mem.concat(allocator, u8, &.{ "[object ", collectionTag(c), "]" }) catch @panic("out of memory")),
+        };
+    }
+    fn hasOwnCall(args: []const V) V {
+        return Objects.objectHasOwn(args);
+    }
+};
+
+const LegacyGlobals = struct {
+    const hex_upper = "0123456789ABCDEF";
+
+    fn isEscapeSafe(u: u16) bool {
+        return (u >= 'A' and u <= 'Z') or (u >= 'a' and u <= 'z') or (u >= '0' and u <= '9') or
+            u == '@' or u == '*' or u == '_' or u == '+' or u == '-' or u == '.' or u == '/';
+    }
+    fn hexVal(u: u16) ?u16 {
+        return if (u >= '0' and u <= '9') u - '0' else if (u >= 'a' and u <= 'f') u - 'a' + 10 else if (u >= 'A' and u <= 'F') u - 'A' + 10 else null;
+    }
+    fn toStringArg(v: V) ?V {
+        if (comptime feat.symbol) if (v == .collection and v.collection.kind == .symbol) {
+            _ = Flow.throwError("TypeError", "Cannot convert a Symbol value to a string");
+            return null;
+        };
+        return NumberBuiltin.stringCall(&.{v.read()});
+    }
+    fn escape(args: []const V) V {
+        defer Builtins.release(args);
+        const s_v = toStringArg(Builtins.arg(args, 0)) orelse return .undef;
+        defer s_v.drop();
+        const units = Builtins.units(s_v.str.bytes);
+        defer allocator.free(units);
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+        for (units) |u| {
+            if (isEscapeSafe(u)) {
+                out.append(allocator, @intCast(u)) catch @panic("out of memory");
+            } else if (u < 0x100) {
+                out.appendSlice(allocator, &.{ '%', hex_upper[(u >> 4) & 0xF], hex_upper[u & 0xF] }) catch @panic("out of memory");
+            } else {
+                out.appendSlice(allocator, &.{ '%', 'u', hex_upper[(u >> 12) & 0xF], hex_upper[(u >> 8) & 0xF], hex_upper[(u >> 4) & 0xF], hex_upper[u & 0xF] }) catch @panic("out of memory");
+            }
+        }
+        return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
+    }
+    fn unescape(args: []const V) V {
+        defer Builtins.release(args);
+        const s_v = toStringArg(Builtins.arg(args, 0)) orelse return .undef;
+        defer s_v.drop();
+        const units = Builtins.units(s_v.str.bytes);
+        defer allocator.free(units);
+        var out: std.ArrayList(u16) = .empty;
+        defer out.deinit(allocator);
+        var i: usize = 0;
+        while (i < units.len) {
+            if (units[i] == '%') {
+                if (i + 5 < units.len and units[i + 1] == 'u') {
+                    if (hexVal(units[i + 2])) |h0| if (hexVal(units[i + 3])) |h1| if (hexVal(units[i + 4])) |h2| if (hexVal(units[i + 5])) |h3| {
+                        out.append(allocator, (h0 << 12) | (h1 << 8) | (h2 << 4) | h3) catch @panic("out of memory");
+                        i += 6;
+                        continue;
+                    };
+                } else if (i + 2 < units.len) {
+                    if (hexVal(units[i + 1])) |h0| if (hexVal(units[i + 2])) |h1| {
+                        out.append(allocator, (h0 << 4) | h1) catch @panic("out of memory");
+                        i += 3;
+                        continue;
+                    };
+                }
+            }
+            out.append(allocator, units[i]) catch @panic("out of memory");
+            i += 1;
+        }
+        return Builtins.fromUnits(out.items);
+    }
+};
+
+const NavigatorOps = struct {
+    const eq = std.mem.eql;
+    const os_tag = @import("builtin").os.tag;
+
+    fn getProperty(comptime prop: []const u8, args: []const V) V {
+        defer Builtins.release(args);
+        if (comptime eq(u8, prop, "hardwareConcurrency")) return num(@floatFromInt(std.Thread.getCpuCount() catch 1));
+        if (comptime eq(u8, prop, "platform")) return str(if (os_tag == .windows) "Win32" else if (os_tag == .macos) "MacIntel" else "Linux x86_64");
+        if (comptime eq(u8, prop, "userAgent")) return str("Node.js/24");
+        if (comptime eq(u8, prop, "language")) return str("en-US");
+        if (comptime eq(u8, prop, "languages")) return Collection.make(true, &.{str("en-US")});
+        return .undef;
+    }
+};

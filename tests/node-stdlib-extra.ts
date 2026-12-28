@@ -293,3 +293,42 @@ export function stage5Es2025Tests({ compare, checkCollections }: RunnerHooks) {
     checkCollections('tests/fixtures/es2025-noarc-33.ts', flags, [[], ['long']])
   }
 }
+
+function stage6RejectTests() {
+  const noArcRejects: [string, RegExp][] = [
+    ['new DisposableStack()', /DisposableStack requires ARC/],
+    ['new AsyncDisposableStack()', /AsyncDisposableStack requires ARC/],
+    ['Iterator.from([1, 2])', /Iterator helpers require ARC/],
+    ['new Map().keys().take(1)', /Iterator helpers require ARC/],
+    ['Reflect.set({}, "a", 1)', /Reflect\.set requires ARC/],
+    ['Reflect.deleteProperty({ a: 1 }, "a")', /Reflect\.deleteProperty requires ARC/],
+    ['new TextEncoderStream()', /Web Streams require ARC/],
+    ['new TextDecoderStream()', /Web Streams require ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-34.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    'Reflect.unknown()',
+    'Iterator.unknown()',
+    'const x = navigator.unknown',
+    'DisposableStack()',
+    'AsyncDisposableStack()',
+    'MessageEvent("m")',
+    'CloseEvent("c")',
+    'ByteLengthQueuingStrategy({ highWaterMark: 1 })',
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-34.ts', code), /invalid-34\.ts:\d+:\d+/)
+  }
+}
+
+export function stage6IterReflectWebTests({ compare, checkCollections }: RunnerHooks) {
+  stage6RejectTests()
+  compare('examples/iter-reflect-web-34.ts')
+  checkCollections('tests/fixtures/iter-reflect-web-34.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/iter-reflect-noarc-34.ts', flags, [[], ['long']])
+  }
+}

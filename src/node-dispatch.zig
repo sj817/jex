@@ -311,6 +311,8 @@ const NodeDispatch = struct {
             if (comptime eq(u8, name, "events_addAbortListener")) return NodeEventsExtra.addAbortListener(args);
             if (comptime eq(u8, name, "event_new")) return WebEventsBuiltin.eventNew(args, false);
             if (comptime eq(u8, name, "custom_event_new")) return WebEventsBuiltin.eventNew(args, true);
+            if (comptime eq(u8, name, "message_event_new")) return WebExtras.messageEventNew(args);
+            if (comptime eq(u8, name, "close_event_new")) return WebExtras.closeEventNew(args);
             if (comptime eq(u8, name, "event_target_new")) return WebEventsBuiltin.targetNew(args);
             if (comptime eq(u8, name, "abort_controller_new")) return AbortBuiltin.controllerNew(args);
             if (comptime eq(u8, name, "abortsignal_abort")) return AbortBuiltin.signalAbortStatic(args);

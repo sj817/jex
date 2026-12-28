@@ -70,12 +70,19 @@ function emptyFeatures(): RuntimeFeatures {
   }
 }
 
-function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
-  if (op === 'weakmap_new' || op === 'weakset_new') f.weak = true
-  else if (
+function markObjExtraOp(f: RuntimeFeatures, op: string): boolean {
+  if (
     op.startsWith('error_new_') ||
     op === 'error_isError' ||
     op.startsWith('dispose_') ||
+    op === 'dstack_new' ||
+    op === 'adstack_new' ||
+    op === 'iter_from' ||
+    op.startsWith('reflect_') ||
+    op.startsWith('objproto_') ||
+    op.startsWith('nav_') ||
+    op === 'global_escape' ||
+    op === 'global_unescape' ||
     op === 'map_groupBy' ||
     op === 'regex_escape' ||
     (op.startsWith('object_') &&
@@ -91,9 +98,25 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
       ].includes(op))
   ) {
     f.obj_extra = true
-    if (op.startsWith('dispose_')) f.symbol = true
-    if (op === 'dispose_async') f.async_rt = true
-  } else if (op === 'global_BigInt' || op.startsWith('bigint_') || op === 'process_hrtime_bigint')
+    if (
+      op.startsWith('dispose_') ||
+      op === 'dstack_new' ||
+      op === 'adstack_new' ||
+      op === 'iter_from'
+    )
+      f.symbol = true
+    if (op === 'dstack_new' || op === 'adstack_new' || op.startsWith('reflect_')) f.lang_ops = true
+    if (op === 'reflect_ownKeys') f.symbol = true
+    if (op === 'dispose_async' || op === 'adstack_new') f.async_rt = true
+    return true
+  }
+  return false
+}
+
+function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
+  if (op === 'weakmap_new' || op === 'weakset_new') f.weak = true
+  else if (markObjExtraOp(f, op)) return true
+  else if (op === 'global_BigInt' || op.startsWith('bigint_') || op === 'process_hrtime_bigint')
     f.bigint = true
   else if (
     op === 'global_Symbol' ||
@@ -163,6 +186,8 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
     op.startsWith('events_') ||
     op.startsWith('event_') ||
     op.startsWith('custom_event_') ||
+    op === 'message_event_new' ||
+    op === 'close_event_new' ||
     op.startsWith('abort_') ||
     op.startsWith('abortsignal_') ||
     op === 'process_on' ||
@@ -270,7 +295,11 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
     op.startsWith('rl_') ||
     op === 'web_rstream_new' ||
     op === 'web_wstream_new' ||
-    op === 'web_tstream_new'
+    op === 'web_tstream_new' ||
+    op === 'web_tenc_stream_new' ||
+    op === 'web_tdec_stream_new' ||
+    op === 'qs_bytelength_new' ||
+    op === 'qs_count_new'
   ) {
     f.streams = true
   } else if (op.startsWith('sc_') || op.startsWith('dc_') || op === 'als_new') {
@@ -393,7 +422,12 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
     const op = ir[0]
     if (op === 'bigint') f.bigint = true
     else if (op === 'isErrorNamed') f.obj_extra = true
-    else if (op === 'tryDispose') {
+    else if (op === 'isTagged') {
+      const tagName = ir[1]
+      if (tagName === 'DisposableStack' || tagName === 'AsyncDisposableStack') f.obj_extra = true
+      else if (tagName === 'MessageEvent' || tagName === 'CloseEvent') f.events = true
+      else f.streams = true
+    } else if (op === 'tryDispose') {
       f.obj_extra = true
       f.symbol = true
     } else if (op === 'classError' || op === 'classExprError') {
@@ -427,6 +461,17 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
       if (m === 'stream' && (f.binary || f.http_web)) f.streams = true
       if (m === 'match' || m === 'matchAll' || m === 'search') f.regex = true
       if (
+        m === 'take' ||
+        m === 'drop' ||
+        m === 'toArray' ||
+        m === 'call' ||
+        m === 'apply' ||
+        m === 'bind'
+      ) {
+        f.obj_extra = true
+        if (m === 'take' || m === 'drop' || m === 'toArray') f.symbol = true
+      }
+      if (
         m === 'union' ||
         m === 'intersection' ||
         m === 'difference' ||
@@ -453,18 +498,39 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
       for (const st of fn[3]) for (const stmt of st[2]) walk(stmt)
     }
   }
-  // Second pass for `.stream()` / `.body` / `.formData()` when binary or http_web is present
+  // Second pass for `.stream()` / `.body` / `.formData()` and iterator helpers
+  let hasIterSrc = f.async_rt
+  let hasIterHelper = false
   for (const fn of functions) {
-    const checkStream = (ir: IR) => {
-      if (ir[0] === 'method' && ir[1] === 'stream' && (f.binary || f.http_web)) f.streams = true
+    const checkSecond = (ir: IR) => {
+      if (ir[0] === 'method' && typeof ir[1] === 'string') {
+        const m = ir[1]
+        if (m === 'stream' && (f.binary || f.http_web)) f.streams = true
+        if (m === 'keys' || m === 'values' || m === 'entries') hasIterSrc = true
+        if (
+          m === 'map' ||
+          m === 'filter' ||
+          m === 'flatMap' ||
+          m === 'reduce' ||
+          m === 'forEach' ||
+          m === 'some' ||
+          m === 'every' ||
+          m === 'find'
+        )
+          hasIterHelper = true
+      }
       if (ir[0] === 'get' && f.http_web) {
         const key = ir[2]
         if (!Array.isArray(key) || key[0] !== 'str' || key[1] === 'body') f.streams = true
       }
-      for (const item of ir) if (Array.isArray(item)) checkStream(item)
+      for (const item of ir) if (Array.isArray(item)) checkSecond(item)
     }
-    for (const stmt of fn[2]) checkStream(stmt)
-    if (fn[3]) for (const st of fn[3]) for (const stmt of st[2]) checkStream(stmt)
+    for (const stmt of fn[2]) checkSecond(stmt)
+    if (fn[3]) for (const st of fn[3]) for (const stmt of st[2]) checkSecond(stmt)
+  }
+  if (hasIterSrc && hasIterHelper) {
+    f.obj_extra = true
+    f.symbol = true
   }
   return closeFeatures(f)
 }

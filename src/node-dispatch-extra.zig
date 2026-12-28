@@ -131,6 +131,10 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "web_rstream_new")) return WebStreams.readableNew(args);
             if (comptime eq(u8, name, "web_wstream_new")) return WebStreams.writableNew(args);
             if (comptime eq(u8, name, "web_tstream_new")) return WebStreams.transformNew(args);
+            if (comptime eq(u8, name, "web_tenc_stream_new")) return WebExtras.textEncoderStreamNew(args);
+            if (comptime eq(u8, name, "web_tdec_stream_new")) return WebExtras.textDecoderStreamNew(args);
+            if (comptime eq(u8, name, "qs_bytelength_new")) return WebExtras.byteLengthStrategyNew(args);
+            if (comptime eq(u8, name, "qs_count_new")) return WebExtras.countStrategyNew(args);
         }
         if (comptime feat.net) {
             if (comptime eq(u8, name, "net_isIP")) return NodeNet.isIP(args);

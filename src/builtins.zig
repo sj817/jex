@@ -117,6 +117,15 @@ const Builtins = struct {
                 release(args);
                 return Es2025Extra.combineSuppressed(e1, e2);
             }
+            if (comptime eq(u8, name, "dstack_new")) return DisposableStackOps.createSync(args);
+            if (comptime eq(u8, name, "adstack_new")) return DisposableStackOps.createAsync(args);
+            if (comptime eq(u8, name, "iter_from")) return IteratorHelpers.from(args);
+            if (comptime std.mem.startsWith(u8, name, "reflect_")) return ReflectOps.call(name[8..], args);
+            if (comptime eq(u8, name, "objproto_toString_call")) return ObjectProtoOps.toStringCall(args);
+            if (comptime eq(u8, name, "objproto_hasOwn_call")) return ObjectProtoOps.hasOwnCall(args);
+            if (comptime eq(u8, name, "global_escape")) return LegacyGlobals.escape(args);
+            if (comptime eq(u8, name, "global_unescape")) return LegacyGlobals.unescape(args);
+            if (comptime std.mem.startsWith(u8, name, "nav_")) return NavigatorOps.getProperty(name[4..], args);
             if (comptime eq(u8, name, "object_freeze")) return ObjectExtra.freeze(args);
             if (comptime eq(u8, name, "object_isFrozen")) return ObjectExtra.isFrozen(args);
             if (comptime eq(u8, name, "object_seal")) return ObjectExtra.seal(args);
@@ -254,6 +263,9 @@ const Builtins = struct {
         if (base == .str) return string(name, base, args);
         if (base == .num) return NumberBuiltin.numberMethod(name, base.num, args);
         if (base == .boolean and comptime eq(u8, name, "toString")) return str(if (base.boolean) "true" else "false");
+        if (base == .callable) {
+            if (comptime feat.obj_extra) return FuncProtoOps.method(name, base, args);
+        }
         if (base == .collection) {
             return switch (base.collection.kind) {
                 .array => array(name, base, base.collection, args),
@@ -263,7 +275,10 @@ const Builtins = struct {
                 .weak_set => if (comptime feat.weak) WeakCollections.weakSetMethod(name, base, args) else unreachable,
                 .bigint => if (comptime feat.bigint) BigIntBuiltin.method(name, base, args) else unreachable,
                 .symbol => if (comptime feat.symbol) SymbolRuntime.method(name, base, args) else unreachable,
-                .iterator => Collections.iteratorMethod(name, base),
+                .iterator => blk: {
+                    if (comptime feat.obj_extra) if (IteratorHelpers.method(name, base, args)) |res| break :blk res;
+                    break :blk Collections.iteratorMethod(name, base);
+                },
                 .date => if (comptime feat.date) DateBuiltin.method(name, base, args) else unreachable,
                 .regexp => if (comptime feat.regex) RegexBuiltin.method(name, base, args) else unreachable,
                 .promise => if (comptime feat.async_rt) PromiseBuiltin.method(name, base, args) else unreachable,
@@ -273,8 +288,18 @@ const Builtins = struct {
                 .text_codec => if (comptime feat.binary) TextCodecBuiltin.method(name, base, args) else unreachable,
                 .crypto_hash => if (comptime feat.crypto) NodeCrypto.method(name, base, args) else unreachable,
                 .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params => NodeDispatch.extendedMethod(name, base, args),
-                .async_frame => if (comptime feat.async_rt) GeneratorOps.method(name, base, args) else unreachable,
-                .object => fail("method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance"),
+                .async_frame => if (comptime feat.async_rt) blk: {
+                    if (comptime feat.obj_extra) if (base.collection.async_frame.?.gen_mode == .sync_gen) {
+                        if (IteratorHelpers.method(name, base, args)) |res| break :blk res;
+                    };
+                    break :blk GeneratorOps.method(name, base, args);
+                } else unreachable,
+                .object => blk: {
+                    if (comptime feat.obj_extra) if (IteratorHelpers.isHelperObj(base.collection)) {
+                        if (IteratorHelpers.method(name, base, args)) |res| break :blk res;
+                    };
+                    fail("method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance");
+                },
             };
         }
         fail("method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance");

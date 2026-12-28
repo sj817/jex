@@ -132,7 +132,6 @@ export const streamNetMethods = new Set([
   'destroy',
   'setEncoding',
   'connect',
-  'bind',
   'send',
   'question',
   'getReader',
@@ -206,6 +205,12 @@ export const streamNetMethods = new Set([
   'restore',
   'return',
   'throw',
+  'use',
+  'adopt',
+  'defer',
+  'move',
+  'dispose',
+  'disposeAsync',
 ])
 export const throwingMethods = new Set([
   ...bufferReadMethods,
@@ -293,6 +298,13 @@ export const throwingMethods = new Set([
   'isDisjointFrom',
   'transfer',
   'transferToFixedLength',
+  'take',
+  'drop',
+  'toArray',
+  'call',
+  'apply',
+  'bind',
+  'size',
 ])
 
 const nonThrowingMethods = [

@@ -7,7 +7,14 @@ import type {
   SwitchStatement,
   TryStatement,
 } from 'oxc-parser'
-import type { Compiled, CompileOptions, CompilerState, GenKind, IR } from './ir.ts'
+import {
+  type Compiled,
+  type CompileOptions,
+  type CompilerState,
+  type GenKind,
+  type IR,
+  runtimeParams,
+} from './ir.ts'
 import { AsyncCtx, type FinFrame, lowerAsyncAssign, lowerAsyncExpr } from './lower-async-expr.ts'
 import { lowerClassDeclaration } from './lower-class.ts'
 import { lowerAsyncLabeled, lowerAsyncUsing, lowerForAwaitOf } from './lower-gen.ts'
@@ -534,7 +541,8 @@ export function compileAsyncFunction(
   options: CompileOptions = {},
 ): Compiled {
   state.control = state.exceptions = true
-  const fixed = params.length - Number(params.at(-1)?.type === 'RestElement')
+  const realParams = runtimeParams(params)
+  const fixed = realParams.length - Number(realParams.at(-1)?.type === 'RestElement')
   const env = new ScopeEnv(
     state,
     unit,
@@ -547,8 +555,8 @@ export function compileAsyncFunction(
     options.noReturn,
     options.classSelfs,
   )
-  for (const p of params) env.reserve(p)
-  const initStmts: IR[] = params.flatMap((p, i) =>
+  for (const p of realParams) env.reserve(p)
+  const initStmts: IR[] = realParams.flatMap((p, i) =>
     p.type === 'RestElement'
       ? lowerBind(env, p.argument, ['rest', i], 'let')
       : lowerBind(env, p, ['parameter', i], 'let'),

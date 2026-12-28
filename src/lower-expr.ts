@@ -94,7 +94,7 @@ function lowerFunctionExpr(
       captures,
       privates: env.privates,
       classSelfs: env.classSelfs,
-      hasThis,
+      hasThis: hasThis || n.type === 'FunctionExpression',
       isAsync: n.async,
       isGenerator: n.generator,
     },
@@ -136,7 +136,20 @@ function lowerUnaryExpr(env: ScopeEnv, n: UnaryExpression): IR {
       if (b?.kind === 'namespace') return ['str', 'object']
       if (!b) {
         if (builtinFunctionNames.has(x.name)) return ['str', 'function']
-        if (['Math', 'JSON', 'console', 'process', 'performance', 'crypto'].includes(x.name))
+        if (
+          [
+            'Math',
+            'JSON',
+            'console',
+            'process',
+            'performance',
+            'crypto',
+            'Reflect',
+            'navigator',
+            'globalThis',
+            'global',
+          ].includes(x.name)
+        )
           return ['str', 'object']
         if (!['Infinity', 'NaN'].includes(x.name)) return ['str', 'undefined']
       }
@@ -215,6 +228,12 @@ function lowerBinaryExpr(env: ScopeEnv, n: Extract<Node, { type: 'BinaryExpressi
     return ['in', lowerExpr(env, n.left), lowerExpr(env, n.right)]
   }
   if (n.operator === 'instanceof') return lowerInstanceof(env, n.left, n.right, lowerExpr)
+  if (
+    (n.operator === '===' || n.operator === '!==' || n.operator === '==' || n.operator === '!=') &&
+    (env.builtin(n.left, 'globalThis') || env.builtin(n.left, 'global')) &&
+    (env.builtin(n.right, 'globalThis') || env.builtin(n.right, 'global'))
+  )
+    return ['bool', n.operator === '===' || n.operator === '==']
   if (!binaryOps.has(n.operator)) env.unit.fail(n, `unsupported operator ${n.operator}`)
   return [n.operator, lowerExpr(env, n.left), lowerExpr(env, n.right)]
 }
@@ -345,10 +364,8 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   if (
     c.type === 'MemberExpression' &&
     !c.computed &&
-    c.object.type === 'Identifier' &&
-    c.object.name === 'console' &&
-    !env.lookup('console') &&
-    !env.unit.names.has('console') &&
+    env.builtin(c.object, 'console') &&
+    c.property.type === 'Identifier' &&
     c.property.name === 'log'
   )
     return ['log', ...n.arguments.map((a) => lowerExpr(env, a))]
