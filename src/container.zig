@@ -160,7 +160,7 @@ const Collection = struct {
         self.promise = state;
         return .{ .collection = self };
     }
-    fn makeAsyncFrame(slot_count: usize, frame: Frame, out: *Collection, step_fn: *const fn (*Collection) void) V {
+    fn makeAsyncFrame(slot_count: usize, frame: Frame, out: ?*Collection, step_fn: *const fn (*Collection) void) V {
         next_id += 1;
         const self = create(.async_frame, 0, next_id);
         const af = allocator.create(AsyncFrame) catch @panic("out of memory");
@@ -172,7 +172,7 @@ const Collection = struct {
             .slots = slots,
             .env = env,
             .receiver = frame.receiver.read(),
-            .out = out.read().collection,
+            .out = if (out) |o| o.read().collection else null,
             .step_fn = step_fn,
         };
         self.async_frame = af;
@@ -341,6 +341,11 @@ const Collection = struct {
         const c = src.collection;
         switch (c.kind) {
             .iterator => return src,
+            .async_frame => {
+                if (comptime feat.async_rt) if (c.async_frame.?.gen_mode == .sync_gen) return src;
+                src.drop();
+                fail("expected iterable value");
+            },
             .array, .set, .bytes, .typed_array => {
                 defer src.drop();
                 return makeIterator(c, .values);
@@ -370,13 +375,12 @@ const Collection = struct {
             },
             .object => {
                 if (comptime feat.symbol) if (c.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| if (slot.* == .callable) {
-                    const iter_obj = slot.callable.call(&.{});
+                    const iter_obj = slot.callable.callWithReceiver(src, &.{});
                     src.drop();
                     if (pending != null) {
                         iter_obj.drop();
                         return .undef;
                     }
-                    if (iter_obj == .collection and iter_obj.collection.kind == .iterator) return iter_obj;
                     return iter_obj;
                 };
                 src.drop();

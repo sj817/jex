@@ -4,9 +4,16 @@ const CollectionOps = struct {
         defer key.drop();
         if (comptime feat.symbol) {
             if (key == .collection and key.collection.kind == .symbol) {
+                const sid = key.collection.symbol.?.id;
                 if (base == .collection and base.collection.kind == .object) {
-                    if (base.collection.lookupSymbol(key.collection.symbol.?.id)) |slot| return slot.read();
+                    if (base.collection.lookupSymbol(sid)) |slot| return slot.read();
                 }
+                if (comptime feat.async_rt) if (base == .collection and base.collection.kind == .async_frame) {
+                    const gm = base.collection.async_frame.?.gen_mode;
+                    if ((gm == .sync_gen and sid == SymbolRuntime.ITERATOR_ID) or (gm == .async_gen and sid == SymbolRuntime.ASYNC_ITERATOR_ID)) {
+                        return Callable.make(GeneratorOps.selfIterThunk, 0, 0, &.{base.read()});
+                    }
+                };
                 return .undef;
             }
         }
@@ -148,7 +155,12 @@ const CollectionOps = struct {
                     for (af.env) |v| if (v.storage()) |node| if (node.reaches(target)) return true;
                     if (af.receiver.storage()) |node| if (node.reaches(target)) return true;
                     if (af.resume_val.storage()) |node| if (node.reaches(target)) return true;
+                    if (af.yield_val.storage()) |node| if (node.reaches(target)) return true;
                     if (af.out) |o| if (o.reaches(target)) return true;
+                    for (af.gen_queue.items) |req| {
+                        if (req.arg.storage()) |node| if (node.reaches(target)) return true;
+                        if (req.out.reaches(target)) return true;
+                    }
                 };
             },
         }

@@ -133,12 +133,14 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
     } else try out.writeAll("const RegexObject = opaque {};\nconst RegexBuiltin = struct {};\nconst RegexVm = struct {};\n");
     if (f.async_rt) {
         try out.writeAll(@embedFile("promise.zig"));
+        try out.writeAll(@embedFile("generator.zig"));
+        try out.writeAll(@embedFile("async-iter.zig"));
         try out.writeAll(@embedFile("promise-comb.zig"));
         try out.writeAll(@embedFile("timers.zig"));
         try out.writeAll(@embedFile("node-timers-perf.zig"));
         try out.writeAll(@embedFile("perf-entries.zig"));
     } else try out.writeAll(
-        "const PromiseState = opaque {};\nconst AsyncFrame = opaque {};\nconst PromiseBuiltin = struct {};\nconst PromiseComb = struct {};\n" ++
+        "const PromiseState = opaque {};\nconst AsyncFrame = opaque {};\nconst PromiseBuiltin = struct {};\nconst GeneratorOps = struct {};\nconst AsyncIterOps = struct {};\nconst PromiseComb = struct {};\n" ++
             "const Microtasks = struct {};\nconst EventLoop = struct {};\nconst PerfHooks = struct {};\nconst PerfEntries = struct {};\nconst TimersPromises = struct {};\n",
     );
     if (f.binary) {

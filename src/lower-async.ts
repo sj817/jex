@@ -7,8 +7,10 @@ import type {
   SwitchStatement,
   TryStatement,
 } from 'oxc-parser'
-import type { Compiled, CompileOptions, CompilerState, IR } from './ir.ts'
+import type { Compiled, CompileOptions, CompilerState, GenKind, IR } from './ir.ts'
 import { AsyncCtx, type FinFrame, lowerAsyncAssign, lowerAsyncExpr } from './lower-async-expr.ts'
+import { lowerClassDeclaration } from './lower-class.ts'
+import { lowerForAwaitOf } from './lower-gen.ts'
 import { lowerBind } from './lower-stmt.ts'
 import type { Stmt, Unit } from './modules.ts'
 import { ScopeEnv } from './scope.ts'
@@ -199,14 +201,11 @@ function lowerAsyncSwitch(ctx: AsyncCtx, n: SwitchStatement) {
 }
 
 function lowerAsyncForOf(ctx: AsyncCtx, n: ForOfStatement) {
+  if (n.await) return lowerForAwaitOf(ctx, n, lowerAsyncBlock, clearScopeSlots)
   ctx.env.scoped(() => {
     const left = n.left
-    if (
-      n.await ||
-      left.type !== 'VariableDeclaration' ||
-      (left.kind !== 'const' && left.kind !== 'let')
-    )
-      ctx.env.unit.fail(n, 'expected synchronous for-of with let or const')
+    if (left.type !== 'VariableDeclaration' || (left.kind !== 'const' && left.kind !== 'let'))
+      ctx.env.unit.fail(n, 'expected for-of with let or const')
     const pattern = left.declarations[0].id
     ctx.env.reserve(pattern)
     const mark = ctx.temps.length
@@ -327,6 +326,33 @@ function lowerAsyncBlock(ctx: AsyncCtx, n: Stmt) {
   } else lowerAsyncStmt(ctx, n)
 }
 
+function lowerAsyncWhile(
+  ctx: AsyncCtx,
+  n: Extract<Stmt, { type: 'WhileStatement' | 'DoWhileStatement' }>,
+) {
+  const isDo = n.type === 'DoWhileStatement'
+  const testPc = ctx.newState()
+  const bodyPc = ctx.newState()
+  const afterPc = ctx.newState()
+  ctx.emit(['asyncGoto', isDo ? bodyPc : testPc])
+  if (!isDo) {
+    ctx.switchTo(testPc)
+    const mark = ctx.temps.length
+    ctx.emitBranch(lowerAsyncExpr(ctx, n.test), bodyPc, afterPc, mark)
+  }
+  ctx.switchTo(bodyPc)
+  ctx.loops.push({ breakPc: afterPc, continuePc: testPc, depth: ctx.fins.length })
+  lowerAsyncBlock(ctx, n.body)
+  if (!ctx.isTerminated()) ctx.emit(['asyncGoto', testPc])
+  ctx.loops.pop()
+  if (isDo) {
+    ctx.switchTo(testPc)
+    const mark = ctx.temps.length
+    ctx.emitBranch(lowerAsyncExpr(ctx, n.test), bodyPc, afterPc, mark)
+  }
+  ctx.switchTo(afterPc)
+}
+
 function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
   if (ctx.isTerminated()) return
   switch (n.type) {
@@ -348,7 +374,22 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
     }
     case 'ExpressionStatement':
       return lowerAsyncEffect(ctx, n.expression)
+    case 'ClassDeclaration': {
+      for (const s of lowerClassDeclaration(ctx.env, n)) ctx.emit(s)
+      return
+    }
+    case 'ExportDefaultDeclaration': {
+      const d = n.declaration
+      if (d.type === 'Identifier' && ctx.env.unit.names.get(d.name)?.kind === 'fn') return
+      const b = ctx.env.unit.names.get('#default')
+      if (b?.kind !== 'value') ctx.env.unit.fail(n)
+      const mark = ctx.temps.length
+      ctx.emit(['globalInit', b.id, lowerAsyncExpr(ctx, d)])
+      ctx.clearTemps(mark)
+      return
+    }
     case 'ReturnStatement': {
+      if (ctx.env.noReturn) ctx.env.unit.fail(n, 'return is not allowed at module top level')
       const mark = ctx.temps.length
       const val = n.argument ? lowerAsyncExpr(ctx, n.argument) : (['undefined'] as IR)
       const retSlot = ctx.env.allocSlot()
@@ -384,38 +425,9 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
       ctx.switchTo(afterPc)
       return
     }
-    case 'WhileStatement': {
-      const testPc = ctx.newState()
-      const bodyPc = ctx.newState()
-      const afterPc = ctx.newState()
-      ctx.emit(['asyncGoto', testPc])
-      ctx.switchTo(testPc)
-      const mark = ctx.temps.length
-      ctx.emitBranch(lowerAsyncExpr(ctx, n.test), bodyPc, afterPc, mark)
-      ctx.switchTo(bodyPc)
-      ctx.loops.push({ breakPc: afterPc, continuePc: testPc, depth: ctx.fins.length })
-      lowerAsyncBlock(ctx, n.body)
-      if (!ctx.isTerminated()) ctx.emit(['asyncGoto', testPc])
-      ctx.loops.pop()
-      ctx.switchTo(afterPc)
-      return
-    }
-    case 'DoWhileStatement': {
-      const bodyPc = ctx.newState()
-      const testPc = ctx.newState()
-      const afterPc = ctx.newState()
-      ctx.emit(['asyncGoto', bodyPc])
-      ctx.switchTo(bodyPc)
-      ctx.loops.push({ breakPc: afterPc, continuePc: testPc, depth: ctx.fins.length })
-      lowerAsyncBlock(ctx, n.body)
-      if (!ctx.isTerminated()) ctx.emit(['asyncGoto', testPc])
-      ctx.loops.pop()
-      ctx.switchTo(testPc)
-      const mark = ctx.temps.length
-      ctx.emitBranch(lowerAsyncExpr(ctx, n.test), bodyPc, afterPc, mark)
-      ctx.switchTo(afterPc)
-      return
-    }
+    case 'WhileStatement':
+    case 'DoWhileStatement':
+      return lowerAsyncWhile(ctx, n)
     case 'ForStatement':
       return lowerAsyncFor(ctx, n)
     case 'ForOfStatement':
@@ -477,7 +489,8 @@ export function compileAsyncFunction(
       ? lowerBind(env, p.argument, ['rest', i], 'let')
       : lowerBind(env, p, ['parameter', i], 'let'),
   )
-  const ctx = new AsyncCtx(env)
+  const genKind: GenKind = options.isGenerator ? (options.isAsync ? 'async_gen' : 'gen') : 'async'
+  const ctx = new AsyncCtx(env, genKind, (v) => emitReturn(ctx, v))
   if (Array.isArray(body)) {
     lowerAsyncSequence(ctx, body)
     if (!ctx.isTerminated()) ctx.emit(['asyncReturn', ['undefined']])
@@ -486,5 +499,21 @@ export function compileAsyncFunction(
     ctx.emit(['asyncReturn', val])
   }
   env.runFixups()
-  return [fixed, env.count, initStmts, ctx.states]
+  return genKind === 'async'
+    ? [fixed, env.count, initStmts, ctx.states]
+    : [fixed, env.count, initStmts, ctx.states, genKind]
+}
+
+export function compileTopLevelAsync(state: CompilerState, units: Unit[]): Compiled {
+  state.control = state.exceptions = true
+  const env = new ScopeEnv(state, units[0], true, undefined, [], undefined, undefined, false, true)
+  const ctx = new AsyncCtx(env, 'async', (v) => emitReturn(ctx, v))
+  for (const unit of units) {
+    env.unit = unit
+    env.scopes = [new Map()]
+    lowerAsyncSequence(ctx, unit.body)
+  }
+  if (!ctx.isTerminated()) ctx.emit(['asyncReturn', ['undefined']])
+  env.runFixups()
+  return [0, env.count, [], ctx.states]
 }

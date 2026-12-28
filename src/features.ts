@@ -439,9 +439,9 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
     for (const item of ir) if (Array.isArray(item)) walk(item)
   }
   for (const fn of functions) {
-    if (fn.length === 4) f.async_rt = true
+    if (fn[3]) f.async_rt = true
     for (const stmt of fn[2]) walk(stmt)
-    if (fn.length === 4) {
+    if (fn[3]) {
       for (const st of fn[3]) for (const stmt of st[2]) walk(stmt)
     }
   }
@@ -456,7 +456,7 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
       for (const item of ir) if (Array.isArray(item)) checkStream(item)
     }
     for (const stmt of fn[2]) checkStream(stmt)
-    if (fn.length === 4) for (const st of fn[3]) for (const stmt of st[2]) checkStream(stmt)
+    if (fn[3]) for (const st of fn[3]) for (const stmt of st[2]) checkStream(stmt)
   }
   return closeFeatures(f)
 }

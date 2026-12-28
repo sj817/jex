@@ -9,6 +9,7 @@ import {
   builtinNewOps,
   consoleCalls,
   dateCalls,
+  type GenKind,
   globalCalls,
   globalCryptoCalls,
   type IR,
@@ -32,6 +33,7 @@ import {
 } from './ir.ts'
 import { lowerAsyncObject } from './lower-async-assign.ts'
 import { lowerExpr } from './lower-expr.ts'
+import { lowerYieldExpr, nodeHasSuspend } from './lower-gen.ts'
 import { lowerProcessCall } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
 
@@ -55,6 +57,8 @@ export type LoopFrame = {
 
 export class AsyncCtx {
   env: ScopeEnv
+  genKind: GenKind
+  onReturn: (value: IR) => void
   states: AsyncState[] = []
   cur = 0
   handlers: HandlerFrame[] = []
@@ -62,8 +66,10 @@ export class AsyncCtx {
   loops: LoopFrame[] = []
   temps: number[] = []
 
-  constructor(env: ScopeEnv) {
+  constructor(env: ScopeEnv, genKind: GenKind = 'async', onReturn: (value: IR) => void = () => {}) {
     this.env = env
+    this.genKind = genKind
+    this.onReturn = onReturn
     this.cur = this.newState()
   }
 
@@ -91,7 +97,11 @@ export class AsyncCtx {
       last === 'asyncReturn' ||
       last === 'asyncThrow' ||
       last === 'asyncIterNext' ||
-      last === 'asyncFinDispatch'
+      last === 'asyncFinDispatch' ||
+      last === 'genYield' ||
+      last === 'genDelStep' ||
+      last === 'asyncForAwaitNext' ||
+      last === 'asyncForAwaitStep'
     )
   }
 
@@ -113,26 +123,7 @@ export class AsyncCtx {
 }
 
 export function containsAwait(node: Node | null | undefined): boolean {
-  if (!node) return false
-  if (node.type === 'AwaitExpression') return true
-  if (
-    node.type === 'FunctionExpression' ||
-    node.type === 'ArrowFunctionExpression' ||
-    node.type === 'FunctionDeclaration' ||
-    node.type === 'ClassDeclaration' ||
-    node.type === 'ClassExpression'
-  )
-    return false
-  for (const val of Object.values(node)) {
-    if (!val || typeof val !== 'object') continue
-    if (Array.isArray(val)) {
-      for (const item of val) {
-        if (item && typeof item === 'object' && 'type' in item && containsAwait(item as Node))
-          return true
-      }
-    } else if ('type' in val && containsAwait(val as Node)) return true
-  }
-  return false
+  return nodeHasSuspend(node)
 }
 
 export function spill(ctx: AsyncCtx, expr: IR): IR {
@@ -454,6 +445,7 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
   if (!containsAwait(n)) return lowerExpr(ctx.env, n)
   switch (n.type) {
     case 'AwaitExpression': {
+      if (ctx.genKind === 'gen') ctx.env.unit.fail(n, 'await requires an async function')
       const val = lowerAsyncExpr(ctx, n.argument)
       const dst = ctx.allocTemp()
       const resumePc = ctx.newState()
@@ -462,6 +454,8 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
       ctx.emit(['asyncResume', dst])
       return ['local', dst]
     }
+    case 'YieldExpression':
+      return lowerYieldExpr(ctx, n, (c, v) => c.onReturn(v))
     case 'TSAsExpression':
     case 'TSSatisfiesExpression':
     case 'TSNonNullExpression':

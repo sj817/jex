@@ -291,9 +291,6 @@ try {
     'let x = x',
     'const a =',
     'function f(){ return missing }',
-    'await 1',
-    'async function f() { for await (const x of []) {} }',
-    'const f=function*(){}',
     'const a = [1,,3]',
     'const x = {__proto__: null}',
     'const {[x]: y}={}',
@@ -321,8 +318,8 @@ try {
   await runner.runAll()
   console.log(
     'PASS',
-    invalid.length + 151,
-    'invalid sources, 191 no-ARC writes, 91 invalid runtime operations and 10 uncaught errors verified',
+    invalid.length + 157,
+    'invalid sources, 197 no-ARC writes, 91 invalid runtime operations and 10 uncaught errors verified',
   )
 } finally {
   rmSync(tmp, { recursive: true, force: true })

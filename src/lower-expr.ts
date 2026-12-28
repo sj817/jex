@@ -75,9 +75,10 @@ function lowerFunctionExpr(
   n: ArrowFunctionExpression | OxcFunction,
   hasThis = false,
 ): IR {
-  if (n.generator || n.id || !n.body)
-    env.unit.fail(n, 'expected an anonymous non-generator function')
+  if (n.id || !n.body || (n.type === 'ArrowFunctionExpression' && n.generator))
+    env.unit.fail(n, 'expected an anonymous function')
   if (n.async && env.state.noArc) env.unit.fail(n, 'Promise and async require ARC')
+  if (n.generator && env.state.noArc) env.unit.fail(n, 'generators require ARC')
   const id = ++env.state.nextId
   const captures: IR[] = []
   env.state.all[id] = env.state.compile(
@@ -93,6 +94,7 @@ function lowerFunctionExpr(
       privates: env.privates,
       hasThis,
       isAsync: n.async,
+      isGenerator: n.generator,
     },
   )
   return ['closure', id, callbackArity(n.params), ...captures]
@@ -482,6 +484,8 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
       return lowerCallExpr(env, n)
     case 'AwaitExpression':
       return env.unit.fail(n, 'await requires an async function')
+    case 'YieldExpression':
+      return env.unit.fail(n, 'yield requires a generator function')
     default:
       return env.unit.fail(n)
   }

@@ -32,6 +32,11 @@ const PromiseState = struct {
 };
 
 const AsyncFrame = struct {
+    const GenMode = enum { async_fn, sync_gen, async_gen };
+    const GenState = enum { suspended_start, executing, suspended_yield, completed };
+    const ReqKind = enum { next, ret, throw };
+    const GenReq = struct { kind: ReqKind, arg: V, out: *Collection };
+
     slots: []V,
     env: []V,
     receiver: V = .undef,
@@ -39,19 +44,38 @@ const AsyncFrame = struct {
     pc: usize = 0,
     resume_val: V = .undef,
     resume_throw: bool = false,
+    resume_return: bool = false,
     is_suspended: bool = false,
+    gen_mode: GenMode = .async_fn,
+    gen_state: GenState = .executing,
+    yield_val: V = .undef,
+    did_yield: bool = false,
+    gen_queue: std.ArrayList(GenReq) = .empty,
     step_fn: *const fn (*Collection) void,
 
-    fn clear(self: *AsyncFrame) void {
+    fn clearFrameOnly(self: *AsyncFrame) void {
         for (self.slots) |*s| s.replace(.undef);
         for (self.env) |*e| e.replace(.undef);
         self.receiver.replace(.undef);
         self.resume_val.replace(.undef);
+        self.yield_val.replace(.undef);
         self.resume_throw = false;
+        self.resume_return = false;
+        self.did_yield = false;
+    }
+    fn clear(self: *AsyncFrame) void {
+        self.clearFrameOnly();
         if (self.out) |o| {
             self.out = null;
             o.drop();
         }
+        var q = self.gen_queue;
+        self.gen_queue = .empty;
+        for (q.items) |req| {
+            req.arg.drop();
+            req.out.drop();
+        }
+        q.deinit(allocator);
     }
     fn deinit(self: *AsyncFrame) void {
         Microtasks.unregisterSuspended(self);
@@ -67,12 +91,25 @@ const AsyncFrame = struct {
         self.resume_val = .undef;
         return err;
     }
+    fn takeResumeReturn(self: *AsyncFrame) ?V {
+        if (!self.resume_return) return null;
+        self.resume_return = false;
+        const val = self.resume_val;
+        self.resume_val = .undef;
+        return val;
+    }
     fn takeResumeVal(self: *AsyncFrame) V {
         const val = self.resume_val;
         self.resume_val = .undef;
         return val;
     }
+    fn takeYieldVal(self: *AsyncFrame) V {
+        const val = self.yield_val;
+        self.yield_val = .undef;
+        return val;
+    }
     fn finishResolve(self: *AsyncFrame, val: V) void {
+        if (self.gen_mode != .async_fn) return GeneratorOps.finishGen(self, val, false);
         const out = self.out orelse {
             val.drop();
             return;
@@ -83,6 +120,7 @@ const AsyncFrame = struct {
         out.drop();
     }
     fn finishReject(self: *AsyncFrame, err: V) void {
+        if (self.gen_mode != .async_fn) return GeneratorOps.finishGen(self, err, true);
         const out = self.out orelse {
             err.drop();
             return;

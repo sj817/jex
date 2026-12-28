@@ -1,6 +1,6 @@
 # Jex — JavaScript → Executable
 
-**0.1.0-alpha.31 · Windows x64 本地预览**
+**0.1.0-alpha.32 · Windows x64 本地预览**
 
 从一个入口文件出发，把多个本地 TypeScript 或 JavaScript 模块编译成一个独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。支持的语言子集见下文。
 
@@ -73,12 +73,12 @@ npm.cmd run check
 | --- | --- |
 | TS 类型标注、类型别名、接口、any | 擦除类型，不验证类型正确性 |
 | number、bigint、symbol、boolean、string、null、undefined | 算术、指数（`**`）、32 位与任意精度 `BigInt`（`123n`、`BigInt()`、`BigInt.asIntN`/`asUintN`、`std.math.big.int.Managed`）位运算与跨类型数值比较、严格相等（`===`/`!==`）与抽象相等（`==`/`!=`）、`in`、`delete`、字符串拼接；原生 `Symbol`（`Symbol()`、`Symbol.for`/`keyFor`、8 个内置 well-known 符号、计算属性键 `{ [sym]: v }`、`Object.getOwnPropertySymbols`、自定义 `[Symbol.iterator]()` 迭代协议与 `[Symbol.dispose]()`）。非显式转换的任意字符串算术运算或 BigInt/number 混算会在运行时报错 |
-| let、const、if、三元表达式、for、for...of、for...in、while、do...while、switch | 支持不带标签的 break 和 continue；`for...in` 支持普通对象、数组、字符串、`null`/`undefined` 空循环与异步函数内迭代。标识符支持前置和后置自增、自减。赋值限独立语句或循环更新，支持全部算术/位复合赋值与短路逻辑赋值（`&&=`、`||=`、`??=`） |
+| let、const、if、三元表达式、for、for...of、for await...of、for...in、while、do...while、switch | 支持不带标签的 break 和 continue；`for...in` 支持普通对象、数组、字符串、`null`/`undefined` 空循环与异步函数内迭代；`for await...of` 原生支持异步生成器、`Readable`、`ReadableStream`、`readline.Interface`、`fs.Dir`、自定义 `[Symbol.asyncIterator]()` 及同步可迭代回退。标识符支持前置和后置自增、自减。赋值限独立语句或循环更新，支持全部算术/位复合赋值与短路逻辑赋值（`&&=`、`||=`、`??=`） |
 | typeof、void | 支持基本值、函数、类和对象。直接对未声明标识符使用 typeof 得到字符串 undefined。void 会求值并丢弃结果 |
-| 顶层函数、递归、箭头函数、匿名函数表达式（含 `async`） | 函数可以传参、返回、存入数组和捕获外层变量。缺少的参数为 undefined，多余参数仍会求值。`async` 函数与 `await` 表达式编译为原生显式状态机（需默认 ARC 模式） |
+| 顶层函数、递归、箭头函数、匿名函数表达式、生成器与顶层 `await` | 函数可以传参、返回、存入数组和捕获外层变量。缺少的参数为 undefined，多余参数仍会求值。`async` 函数、`function*` 同步生成器、`async function*` 异步生成器（支持 `yield`、`yield*`、`.next`/`.return`/`.throw`、`[Symbol.iterator]`/`[Symbol.asyncIterator]`、类与对象生成器方法）及 ESM 多模块顶层 `await` 均编译为原生显式状态机（需默认 ARC 模式） |
 | console、process、queueMicrotask、定时器与 performance | `console` 支持 `log`、`info`、`debug`、`warn`、`error`、`assert`、`dir`、`time`/`timeLog`/`timeEnd`（另支持 `node:console` 的 `new Console(stdout, stderr?)` 自定义流输出）；全局 `process` 支持 `argv`、`env`（读写）、`exitCode`（读写并作用于进程退出码）、`platform`、`arch`、`pid`、`version`、`versions`、`execPath`、`title`、`cwd()`、`chdir()`、`exit()`、`nextTick()`、`uptime()`、`hrtime()`、`memoryUsage()`、`cpuUsage()`、`resourceUsage()`、`stdin.isTTY`/`stdout.isTTY`/`stderr.isTTY`、`stdout.write()`、`stderr.write()` 及事件发射器（`on`/`addListener`/`once`/`prependListener`/`prependOnceListener`/`off`/`removeListener`/`removeAllListeners`/`emit`/`listenerCount`/`listeners`/`eventNames` 与 `beforeExit`/`exit` 生命周期事件）；支持单线程事件循环（`setTimeout`/`clearTimeout`/`setInterval`/`clearInterval`/`setImmediate`/`clearImmediate`）与 User Timing / 高精计时 `performance.now()`、`performance.timeOrigin`、`mark`、`measure`、`getEntries`、`getEntriesByName`、`getEntriesByType`、`clearMarks`、`clearMeasures` |
 
-尚不支持 CommonJS require、动态 import、循环模块执行、顶层 `await`、`for await...of`、生成器、npm 依赖及动态代码。浮点格式、求值顺序和诊断仍需更多对照用例。
+尚不支持 CommonJS require、动态 import、循环模块执行、npm 依赖及动态代码。浮点格式、求值顺序和诊断仍需更多对照用例。
 
 ## 控制流与异常
 
@@ -184,6 +184,8 @@ node jex.ts build examples/web-net-stream-mock.ts
 .\dist\web-net-stream-mock.exe
 node jex.ts build examples/lang-modern-31.ts
 .\dist\lang-modern-31.exe
+node jex.ts build examples/generators-tla-32.ts
+.\dist\generators-tla-32.exe
 ```
 
 | 范围 | 已接入的成员 |
@@ -227,7 +229,7 @@ node jex.ts build examples/data.ts --memory-stats
 - `JSON.parse` 复用 Zig `std.json` 解析并按 JS 语义转换数字、重复键与代理对，非法 JSON 抛出可捕获的 `SyntaxError`；暂不支持 `reviver` 参数及 JSON 字符串中的孤立 UTF-16 代理项。`JSON.stringify` 支持 `space`、`replacer`（数组或函数）和 `toJSON`，遇到动态循环引用时抛出可捕获的 `TypeError`；`Array.from` 暂不支持第 3 个 `thisArg` 参数，`forEach` 暂不支持 `thisArg`。
 - `Date` 严格遵循 ECMA-262 `±8.64e15 ms` 时间范围裁剪与外推格里高利历；Windows 平台通过系统时区 API 还原本地时区与夏令时偏移；支持无 `new` 直接调用 `Date()` 与 `toString()`/`toDateString()`/`toTimeString()`；无效日期调用 `toISOString()` 抛出可捕获 `RangeError`，`toJSON()` 返回 `null`。`--no-arc` 模式支持 `Date()`、`new Date()` 构造、只读查询与格式化，拒绝原地 `set*` / `setUTC*` 写入；暂不支持 locale 格式化方法（`toLocaleString` 等）。
 - `RegExp` 采用 Zig 原生回溯 NFA 虚拟机实现（UTF-16 码元语义，带零宽循环防护与步数预算），匹配数组同时暴露 `.index`、`.input` 与 `.groups` 并融入 `Object.keys`/`Object.hasOwn`/`JSON.stringify`。`--no-arc` 模式支持无状态 `test`/`exec` 以及 `search`、`match`、`matchAll`、`replace`、`replaceAll`、`split`，拒绝写入 `lastIndex` 以及带 `g`/`y` 标志的有状态 `exec`/`test`。暂不支持 `d`/`v` 标志、后行断言（`(?<=...)`/`(?<!...)`）、命名捕获组（`(?<name>...)`）及 Unicode 属性转义（`\p{...}`），遇到时会明确报告不支持。
-- `Promise` 与 `async / await` 基于 Zig 原生状态机与 FIFO 微任务队列实现，无追踪式 GC：`async` 函数在编译器降级为显式基本块状态机（支持表达式任意位置 `await`、`&&`/`||`/`??`/`?:`/`?.` 短路、`for`/`while`/`do...while`/`for...of`/`switch` 与嵌套 `try/catch/finally`），模块全局变量延后至事件循环排空后统一释放，孤儿挂起帧在退出前确定性清理。由于待决 Promise 与异步挂起依赖共享可变状态，`--no-arc` 模式会在编译期与运行期明确拒绝 `Promise`、`queueMicrotask` 与 `async`。暂不支持自定义 thenable 对象（非原生 `Promise`）、顶层 `await`、`for await...of` 与异步成员逻辑赋值（`obj.x ??= await ...`）。
+- `Promise`、生成器、`for await...of` 与顶层 `await` 基于 Zig 原生状态机（`AsyncFrame`）与 FIFO 微任务队列实现，无追踪式 GC：`async` 函数、`function*`、`async function*` 及多模块 ESM 顶层 `await` 在编译器降级为显式基本块状态机（支持表达式任意位置 `await`/`yield`/`yield*`、`&&`/`||`/`??`/`?:`/`?.` 短路、`for`/`while`/`do...while`/`for...of`/`for await...of`/`for...in`/`switch` 与嵌套 `try/catch/finally`），`for await...of` 原生桥接异步生成器、`Readable`、`ReadableStream`、`readline.Interface`、`fs.Dir`、自定义 `[Symbol.asyncIterator]()` 与同步可迭代对象，模块全局变量延后至事件循环排空后统一释放，孤儿挂起帧在退出前确定性清理。由于挂起帧与待决 Promise 依赖共享可变状态，`--no-arc` 模式会在编译期与运行期明确拒绝 `Promise`、`queueMicrotask`、`async`、生成器与顶层 `await`。暂不支持自定义 thenable 对象（非原生 `Promise`）与异步成员逻辑赋值（`obj.x ??= await ...`）。
 - 定时器事件循环基于 Zig `std.Io.Clock.awake` 单调时钟与阻塞等待实现，支持 `setTimeout`、`setInterval`、`setImmediate` 及其 `clear*` 取消接口，每次宏任务回调执行后自动排空微任务队列，未捕获异常时自动清理所有剩余定时器与微任务并零泄漏退出；定时器返回数字句柄（暂不支持 Node.js Timer 对象上的 `.ref()` / `.unref()` 方法），`--no-arc` 模式支持 `performance.now()`，拒绝定时器调度。
 - 原生 `BigInt`、`Symbol` 与 `node:v8`：`BigInt` 基于 Zig `std.math.big.int.Managed` 实现任意精度大整数算术、位运算、跨类型数值比较、`asIntN`/`asUintN`、`process.hrtime.bigint()`、`BigInt64Array`/`BigUint64Array`、`DataView` 与 `Buffer` 64 位读写，并支持 `Map`/`Set` 键哈希、`util.isDeepStrictEqual`、`structuredClone`、`util.types.isBigInt64Array`/`isBigUint64Array` 与 `JSON.stringify` 抛出 `TypeError`；`Symbol` 支持唯一符号、`Symbol.for`/`keyFor`、8 个 well-known 符号、对象计算属性键 `{ [sym]: v }`、`Object.getOwnPropertySymbols`、自定义 `[Symbol.iterator]()` 迭代协议（适用于 `for...of`、展开、`Array.from`）以及 `events.addAbortListener` 返回对象上的真实 `[Symbol.dispose]()` 解绑；`node:v8` 提供无损二进制 `serialize`/`deserialize`（支持原始值、`BigInt`、`Date`、`RegExp`、`Array`/`Object`/`Map`/`Set`/`ArrayBuffer`/`Buffer`/`TypedArray`/`DataView`/`Error`）与 `getHeapStatistics`/`getHeapSpaceStatistics`/`cachedDataVersionTag`。三者均按需编译期裁剪，同时支持 ARC 与 `--no-arc`（只读路径）。暂不支持 `Float16Array`、`SharedArrayBuffer`、`using` 显式资源声明语法及 V8 内部二进制线格式跨引擎互通。
 - `Blob` / `File`、`FormData` 与 `node:string_decoder`（`StringDecoder`）：`Blob`/`File` 支持字符串、`ArrayBuffer`/`TypedArray`/`DataView`/嵌套 `Blob` 拼接、MIME 小写规范化、`endings`（`transparent`/`native`）、`slice()`、`.stream()` 及异步 `text()`/`bytes()`/`arrayBuffer()`；全局 `FormData` 支持 `append`/`set`/`get`/`getAll`/`has`/`delete`/`keys`/`values`/`entries`/`forEach`/`for...of`、`File` 附件以及与 `Request`/`Response`/`fetch` 的 `multipart/form-data` 和 `application/x-www-form-urlencoded` 双向序列化与 `.formData()` 解析；`--no-arc` 支持 `Blob`/`File` 只读构造、`slice()`、`structuredClone` 与只读 `FormData` 查询/迭代，拒绝 `FormData` 变更、异步消费方法与有状态 `StringDecoder`。`StringDecoder` 原生缓冲跨分片的不完整多字节 UTF-8 与 base64/base64url 字节序列并在 `.end()` 时补全或输出 `U+FFFD`。

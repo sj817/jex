@@ -9,7 +9,12 @@ import {
   webCryptoAlsWsTests,
   webStreamsReadlineTests,
 } from './node-stdlib.ts'
-import { stage3ApiTests, stage4aApiTests, stage4b1LangTests } from './node-stdlib-extra.ts'
+import {
+  stage3ApiTests,
+  stage4aApiTests,
+  stage4b1LangTests,
+  stage4b2GenTlaTests,
+} from './node-stdlib-extra.ts'
 import { type RunnerHooks, spawnAsync } from './runner.ts'
 
 export function stdlibExtraTests(hooks: RunnerHooks) {
@@ -86,6 +91,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   stage3ApiTests(hooks)
   stage4aApiTests(hooks)
   stage4b1LangTests(hooks)
+  stage4b2GenTlaTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {
@@ -135,12 +141,7 @@ function asyncTests({ compare, checkCollections, rejectCall, checkUncaught }: Ru
       /Promise and async require ARC/,
     )
   }
-  for (const code of [
-    'Promise()',
-    'Promise.unknown()',
-    'const Promise = {}; Promise.all([])',
-    'async function* g() {}',
-  ]) {
+  for (const code of ['Promise()', 'Promise.unknown()', 'const Promise = {}; Promise.all([])']) {
     assert.throws(() => lower('invalid-async.ts', code), /invalid-async\.ts:\d+:\d+/)
   }
 }

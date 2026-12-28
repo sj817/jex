@@ -1,9 +1,10 @@
 import type { Node, Function as OxcFunction } from 'oxc-parser'
 import { collectFeatures } from './features.ts'
 import type { Compiled, CompileOptions, CompilerState, IR } from './ir.ts'
-import { compileAsyncFunction } from './lower-async.ts'
+import { compileAsyncFunction, compileTopLevelAsync } from './lower-async.ts'
 import { collectDeclaredMethods, privateMangle } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
+import { nodeHasSuspend } from './lower-gen.ts'
 import { lowerBind, lowerSequence } from './lower-stmt.ts'
 import { link, type Stmt, type Unit } from './modules.ts'
 import { ScopeEnv } from './scope.ts'
@@ -15,10 +16,15 @@ function compileFunction(
   body: Stmt[] | Node,
   options: CompileOptions = {},
 ): Compiled {
-  if (options.isAsync) {
+  if (options.isAsync || options.isGenerator) {
     if (state.noArc) {
       const site = Array.isArray(body) ? (body[0] ?? unit.body[0] ?? {}) : body
-      unit.fail(site, 'Promise and async require ARC')
+      unit.fail(
+        site,
+        options.isGenerator && !options.isAsync
+          ? 'generators require ARC'
+          : 'Promise and async require ARC',
+      )
     }
     return compileAsyncFunction(state, unit, params, body, options)
   }
@@ -108,7 +114,7 @@ function pruneFunctions(entry: Compiled, all: Compiled[], nextId: number) {
   }
   for (const fn of functions) {
     for (const stmt of fn[2]) rewrite(stmt)
-    if (fn.length === 4) {
+    if (fn[3]) {
       for (const st of fn[3]) for (const stmt of st[2]) rewrite(stmt)
     }
   }
@@ -133,15 +139,29 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
   }
   // Keep every module initializer in dependency order. Only omit function
   // bodies unreachable from their calls. Even unused code is validated first.
-  const entry: Compiled = [0, 0, []]
+  const hasTopAwait = graph.units.some((u) => u.body.some((s) => nodeHasSuspend(s)))
+  let entry: Compiled
+  if (hasTopAwait) {
+    if (noArc) {
+      const site = graph.units.find((u) => u.body.some((s) => nodeHasSuspend(s)))?.body[0] ?? {}
+      graph.units[0].fail(site, 'Promise and async require ARC')
+    }
+    entry = compileTopLevelAsync(state, graph.units)
+  } else {
+    entry = [0, 0, []]
+    for (const unit of graph.units) {
+      const [, slots, body] = compileFunction(state, unit, [], unit.body, { top: true })
+      entry[1] = Math.max(entry[1], slots)
+      entry[2].push(['block', ...body])
+    }
+  }
   for (const unit of graph.units) {
-    const [, slots, body] = compileFunction(state, unit, [], unit.body, { top: true })
-    entry[1] = Math.max(entry[1], slots)
-    entry[2].push(['block', ...body])
     for (const { id, n } of unit.functions) {
       if (n.async && state.noArc) unit.fail(n, 'Promise and async require ARC')
+      if (n.generator && state.noArc) unit.fail(n, 'generators require ARC')
       state.all[id] = compileFunction(state, unit, n.params, n.body?.body ?? [], {
         isAsync: n.async,
+        isGenerator: n.generator,
       })
     }
   }

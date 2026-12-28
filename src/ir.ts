@@ -12,7 +12,11 @@ export type Local = {
 }
 export type Slot = { pending: true } | Local
 export type AsyncState = [number, number, IR[]]
-export type Compiled = [number, number, IR[]] | [number, number, IR[], AsyncState[]]
+export type GenKind = 'async' | 'gen' | 'async_gen'
+export type Compiled =
+  | [number, number, IR[]]
+  | [number, number, IR[], AsyncState[]]
+  | [number, number, IR[], AsyncState[], 'gen' | 'async_gen']
 export type Field = PropertyDefinition
 export type PrivateInfo = {
   slot: number
@@ -42,6 +46,7 @@ export type CompileOptions = {
   hasThis?: boolean
   noReturn?: boolean
   isAsync?: boolean
+  isGenerator?: boolean
 }
 export type CompilerState = {
   noArc: boolean

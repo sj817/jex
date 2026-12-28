@@ -198,6 +198,8 @@ export const streamNetMethods = new Set([
   'mockImplementationOnce',
   'resetCalls',
   'restore',
+  'return',
+  'throw',
 ])
 export const throwingMethods = new Set([
   ...bufferReadMethods,

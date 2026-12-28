@@ -219,3 +219,37 @@ export function stage4b1LangTests({ compare, checkCollections }: RunnerHooks) {
     checkCollections('tests/fixtures/lang-modern-31-noarc.ts', flags, [[]])
   }
 }
+
+function stage4b2RejectTests() {
+  const noArcRejects: [string, RegExp][] = [
+    ['await 1', /Promise and async require ARC/],
+    ['function* g() { yield 1 }', /generators require ARC/],
+    ['const g = function*() { yield 1 }', /generators require ARC/],
+    ['async function* g() { yield 1 }', /Promise and async require ARC/],
+    ['class A { *iter() { yield 1 } }', /generators require ARC/],
+    ['const g: any = {}; g.return(1)', /stream and network methods require ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-32.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    'yield 1',
+    'function f() { yield 1 }',
+    'async function f() { yield 1 }',
+    'function* g() { await 1 }',
+    'function* g() { for await (const x of []) {} }',
+    'function f() { for await (const x of []) {} }',
+    'class A { *constructor() {} }',
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-32.ts', code), /invalid-32\.ts:\d+:\d+/)
+  }
+}
+
+export function stage4b2GenTlaTests({ compare, checkCollections }: RunnerHooks) {
+  stage4b2RejectTests()
+  compare('examples/generators-tla-32.ts')
+  checkCollections('tests/fixtures/generators-for-await-32.ts', [], [[], ['long']])
+  checkCollections('tests/fixtures/tla-32/index.ts', [], [[]])
+}

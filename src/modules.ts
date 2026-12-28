@@ -92,7 +92,7 @@ function bindName(unit: Unit, name: string, b: Binding, site: Site, own = true) 
 }
 
 function registerFn(state: LinkerState, unit: Unit, n: OxcFunction) {
-  if (!n.body || n.generator) unit.fail(n, 'expected non-generator function')
+  if (!n.body) unit.fail(n, 'expected function body')
   const b = { kind: 'fn' as const, id: ++state.functions, n }
   unit.functions.push(b)
   return b
@@ -128,8 +128,7 @@ function declareStmt(state: LinkerState, ctx: UnitBuild, n: Stmt, publish = fals
   }
   if (n.type === 'TSTypeAliasDeclaration' || n.type === 'TSInterfaceDeclaration') return
   if (n.type === 'FunctionDeclaration') {
-    if (!n.id || !n.body || n.generator)
-      return unit.fail(n, 'expected a named non-generator function')
+    if (!n.id || !n.body) return unit.fail(n, 'expected a named function')
     const b = registerFn(state, unit, n)
     bindName(unit, n.id.name, b, n)
     if (publish) exports.set(n.id.name, b)

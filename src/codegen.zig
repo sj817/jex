@@ -217,7 +217,7 @@ const Emitter = struct {
     }
     // A function record holds its arity, total local slot count and statement list.
     fn function(self: *Emitter, n: Json, id: usize) WriteError!void {
-        if (n.array.items.len == 4) return async_gen.emitAsyncFunction(self, n, id);
+        if (n.array.items.len >= 4) return async_gen.emitAsyncFunction(self, n, id);
         const arity: usize = @intCast(at(n, 0).integer);
         const slots = at(n, 1).integer;
         if (id == 0) try self.put("\nfn entry(") else try self.out.print("\nfn jex_fn_{d}(", .{id});

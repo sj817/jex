@@ -17,7 +17,8 @@ const Iterator = struct {
         };
         return switch (v.collection.kind) {
             .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers, .form_data, .mime_params => true,
-            .object, .weak_map, .weak_set, .bigint, .symbol, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream => false,
+            .async_frame => if (comptime feat.async_rt) v.collection.async_frame.?.gen_mode == .sync_gen else false,
+            .object, .weak_map, .weak_set, .bigint, .symbol, .date, .regexp, .promise, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream => false,
         };
     }
     fn init(source: V) Iterator {
@@ -50,13 +51,13 @@ const Iterator = struct {
             if (source == .collection and source.collection.kind == .object) {
                 if (source.collection.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| {
                     if (slot.* == .callable) {
-                        const iter_obj = slot.callable.call(&.{});
+                        const iter_obj = slot.callable.callWithReceiver(source, &.{});
                         if (owned) source.drop();
                         if (pending != null) {
                             iter_obj.drop();
                             return .{ .source = .undef, .owned = false };
                         }
-                        if (iter_obj == .collection and iter_obj.collection.kind == .iterator)
+                        if (iter_obj == .collection and (iter_obj.collection.kind == .iterator or (comptime feat.async_rt) and iter_obj.collection.kind == .async_frame and iter_obj.collection.async_frame.?.gen_mode == .sync_gen))
                             return .{ .source = iter_obj, .owned = true };
                         if (iter_obj == .collection and iter_obj.collection.kind == .object) {
                             if (iter_obj.collection.lookup("next")) |nslot| if (nslot.* == .callable)
@@ -153,8 +154,9 @@ const Iterator = struct {
                 return Collection.make(true, &.{ k, val });
             },
             .iterator => return c.iter.?.step(),
+            .async_frame => return if (comptime feat.async_rt) GeneratorOps.iterNextStep(v) else fail("expected iterable value"),
             .headers, .form_data, .mime_params => unreachable,
-            .object, .weak_map, .weak_set, .bigint, .symbol, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream => fail("expected iterable value"),
+            .object, .weak_map, .weak_set, .bigint, .symbol, .date, .regexp, .promise, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream => fail("expected iterable value"),
         }
     }
 };

@@ -125,9 +125,10 @@ function lowerMethodMember(
   if (isPriv && ctor) env.unit.fail(m, 'private constructor is not allowed')
   if (mk !== 'constructor' && mk !== 'method' && mk !== 'get' && mk !== 'set')
     env.unit.fail(m, 'unsupported class method kind')
-  if (fn.generator || !fn.body || ((ctor || mk === 'get' || mk === 'set') && fn.async))
-    env.unit.fail(m, 'expected non-generator method')
+  if (!fn.body || ((ctor || mk === 'get' || mk === 'set') && (fn.async || fn.generator)))
+    env.unit.fail(m, 'unsupported async or generator class member')
   if (fn.async && env.state.noArc) env.unit.fail(m, 'Promise and async require ARC')
+  if (fn.generator && env.state.noArc) env.unit.fail(m, 'generators require ARC')
   if (!isPriv && rawName === '__proto__') env.unit.fail(m, 'unsupported member name')
   if (mk === 'get' || mk === 'set') {
     env.state.hasAccessors = true
@@ -151,6 +152,7 @@ function lowerMethodMember(
     home: { slot, derived, kind: ctor ? 'ctor' : 'method', privates },
     privates,
     isAsync: fn.async,
+    isGenerator: fn.generator,
   })
   return [
     'member',
