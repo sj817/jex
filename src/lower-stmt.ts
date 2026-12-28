@@ -1,13 +1,14 @@
 import type {
-  Class,
+  ForInStatement,
   ForOfStatement,
   ForStatement,
   Node,
   SwitchStatement,
   TryStatement,
 } from 'oxc-parser'
-import { callbackArity, type Field, type IR } from './ir.ts'
+import type { IR } from './ir.ts'
 import { lowerAssignment } from './lower-assign.ts'
+import { lowerClassDeclaration } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
 import type { Stmt } from './modules.ts'
 import type { ScopeEnv } from './scope.ts'
@@ -79,84 +80,24 @@ function lowerEffect(env: ScopeEnv, n: Node): IR {
     : ['discard', lowerExpr(env, n)]
 }
 
-function lowerClassDeclaration(env: ScopeEnv, n: Class): IR[] {
-  if (!env.moduleScope() || !n.id || n.abstract || n.declare || n.decorators?.length)
-    env.unit.fail(n, 'expected concrete module class')
-  const binding = env.unit.names.get(n.id.name)
-  if (binding?.kind !== 'value') env.unit.fail(n)
-  const slot = binding.id
-  const derived = !!n.superClass
-  if (
-    n.superClass &&
-    n.superClass.type !== 'Identifier' &&
-    n.superClass.type !== 'MemberExpression'
-  )
-    env.unit.fail(n, 'expected named superclass')
-  const definition: IR = [
-    'class',
-    slot,
-    n.superClass ? lowerExpr(env, n.superClass) : ['undefined'],
-    derived,
-  ]
-  const fields: Field[] = []
-  const statics: Field[] = []
-  const seen = new Set<string>()
-  for (const m of n.body.body) {
-    if (
-      (m.type !== 'MethodDefinition' && m.type !== 'PropertyDefinition') ||
-      m.computed ||
-      m.key.type !== 'Identifier' ||
-      m.decorators?.length
-    )
-      env.unit.fail(m, 'expected public class member with a static name')
-    const key = m.key.name
-    const label = (m.static ? 'static:' : 'instance:') + key
-    if (seen.has(label) || key === '__proto__') env.unit.fail(m, 'duplicate or unsupported member')
-    seen.add(label)
-    if (m.type === 'PropertyDefinition') {
-      if (!m.declare) (m.static ? statics : fields).push(m)
-      continue
-    }
-    if (!('kind' in m)) env.unit.fail(m, 'expected class method')
-    const fn = m.value
-    const ctor = m.kind === 'constructor'
-    if (
-      (m.kind !== 'constructor' && m.kind !== 'method') ||
-      fn.generator ||
-      !fn.body ||
-      (ctor && fn.async)
-    )
-      env.unit.fail(m, 'expected non-generator method')
-    if (fn.async && env.state.noArc) env.unit.fail(m, 'Promise and async require ARC')
-    const id = ++env.state.nextId
-    env.state.all[id] = env.state.compile(env.unit, fn.params, fn.body.body, {
-      home: { slot, derived, kind: ctor ? 'ctor' : 'method' },
-      isAsync: fn.async,
-    })
-    definition.push([
-      'member',
-      ctor ? 'ctor' : m.static ? 'static_method' : 'method',
-      ['str', key],
-      ['named', id, callbackArity(fn.params)],
-    ])
-  }
-  for (const list of [fields, statics]) {
-    if (!list.length) continue
-    const id = ++env.state.nextId
-    env.state.all[id] = env.state.compile(env.unit, [], [], {
-      home: { slot, derived, kind: 'fields', fields: list },
-    })
-    definition.push([
-      'member',
-      list === fields ? 'fields' : 'statics',
-      ['str', ''],
-      ['named', id, 0],
-    ])
-  }
-  return [
-    ['globalInit', slot, definition],
-    ['initialize', slot],
-  ]
+function lowerForIn(env: ScopeEnv, n: ForInStatement): IR[] {
+  return env.scoped(() => {
+    const left = n.left
+    if (left.type !== 'VariableDeclaration' || (left.kind !== 'const' && left.kind !== 'let'))
+      env.unit.fail(n, 'expected for-in with let or const')
+    const pattern = left.declarations[0].id
+    env.reserve(pattern)
+    const source: IR = ['builtin', 'forin_keys', lowerExpr(env, n.right)]
+    const slot = env.allocSlot()
+    return [
+      [
+        'each',
+        slot,
+        source,
+        ['block', ...lowerBind(env, pattern, ['local', slot], left.kind), lowerBlock(env, n.body)],
+      ],
+    ]
+  })
 }
 
 function lowerTry(env: ScopeEnv, n: TryStatement): IR[] {
@@ -283,9 +224,12 @@ export function lowerStatement(env: ScopeEnv, n: Stmt): IR[] {
       )
     case 'ForOfStatement':
       return lowerForOf(env, n)
+    case 'ForInStatement':
+      return lowerForIn(env, n)
     case 'ExpressionStatement':
       return [lowerEffect(env, n.expression)]
     case 'ReturnStatement':
+      if (env.noReturn) env.unit.fail(n, 'return is not allowed in static block')
       if (env.home?.kind === 'ctor' && n.argument) env.unit.fail(n, 'constructor return value')
       return [['return', n.argument ? lowerExpr(env, n.argument) : ['undefined']]]
     case 'IfStatement': {

@@ -255,7 +255,8 @@ function lowerAsyncMemberCall(
     if (ns === 'Array' && name === 'isArray') return ['isArray', ...args]
     return ['builtin', `${prefix}${name}`, ...args]
   }
-  if (!methods.has(name) && !env.state.classMethods.has(name)) {
+  const knownObj = env.state.objectMethods.has(name)
+  if (!methods.has(name) && !env.state.classMethods.has(name) && !knownObj) {
     if (c.optional) {
       const rawCallee = lowerAsyncExpr(ctx, c)
       const callee = n.arguments.some((a) => containsAwait(a)) ? spill(ctx, rawCallee) : rawCallee
@@ -263,7 +264,7 @@ function lowerAsyncMemberCall(
     }
     env.unit.fail(n, `unsupported method .${name}`)
   }
-  if (throwingMethods.has(name)) env.state.control = env.state.exceptions = true
+  if (throwingMethods.has(name) || knownObj) env.state.control = env.state.exceptions = true
   const rawObj = lowerAsyncExpr(ctx, c.object)
   const obj = n.arguments.some((a) => containsAwait(a)) ? spill(ctx, rawObj) : rawObj
   return ['method', name, obj, ...lowerArgList(ctx, n.arguments)]
@@ -307,6 +308,19 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
   if (c.type === 'MemberExpression') {
     const procCall = lowerProcessCall(env, n, c, () => lowerArgList(ctx, n.arguments))
     if (procCall) return procCall
+  }
+  if (c.type === 'MemberExpression' && !c.computed && c.property.type === 'PrivateIdentifier') {
+    const info = env.resolvePrivate(c.property, c.property.name)
+    const rawObj = lowerAsyncExpr(ctx, c.object)
+    const obj = n.arguments.some((a) => containsAwait(a)) ? spill(ctx, rawObj) : rawObj
+    return [
+      'callPriv',
+      info.slot,
+      info.isStatic,
+      obj,
+      ['str', info.mangled],
+      ...lowerArgList(ctx, n.arguments),
+    ]
   }
   const ns = c.type === 'MemberExpression' ? env.namespace(c) : undefined
   if (!ns && c.type === 'MemberExpression' && !c.computed && c.property.type === 'Identifier')
@@ -390,6 +404,49 @@ function lowerAsyncChain(ctx: AsyncCtx, root: Node): IR {
   return ['local', resSlot]
 }
 
+function lowerAsyncBinary(ctx: AsyncCtx, n: Extract<Node, { type: 'BinaryExpression' }>): IR {
+  if (n.left.type === 'PrivateIdentifier') {
+    if (n.operator !== 'in') return ctx.env.unit.fail(n)
+    const info = ctx.env.resolvePrivate(n.left, n.left.name)
+    return ['hasPriv', info.slot, info.isStatic, lowerAsyncExpr(ctx, n.right)]
+  }
+  const rawL = lowerAsyncExpr(ctx, n.left)
+  const left = containsAwait(n.right) ? spill(ctx, rawL) : rawL
+  if (n.operator === 'in') return ['in', left, lowerAsyncExpr(ctx, n.right)]
+  if (n.operator === 'instanceof') {
+    if (ctx.env.builtin(n.right, 'Error')) return ['isError', left]
+    for (const [name, kind] of builtinInstanceKinds) {
+      if (ctx.env.builtin(n.right, name)) return ['isKind', kind, left]
+    }
+    if (ctx.env.builtin(n.right, 'Buffer')) return ['isBuffer', left]
+    if (ctx.env.builtin(n.right, 'TextEncoder')) return ['isTextEncoder', left]
+    if (ctx.env.builtin(n.right, 'TextDecoder')) return ['isTextDecoder', left]
+    if (ctx.env.builtin(n.right, 'Event')) return ['isEvent', left]
+    if (ctx.env.builtin(n.right, 'CustomEvent')) return ['isCustomEvent', left]
+    if (ctx.env.builtin(n.right, 'Blob')) return ['isBlob', left]
+    if (ctx.env.builtin(n.right, 'File')) return ['isFile', left]
+    for (const [taName, tag] of typedArraySpecs) {
+      if (ctx.env.builtin(n.right, taName)) return ['isTypedArray', tag, left]
+    }
+    if (ctx.env.importedCtor(n.right, 'EventEmitter')) return ['isKind', 'event_emitter', left]
+    if (ctx.env.importedCtor(n.right, 'StringDecoder')) return ['isKind', 'string_decoder', left]
+    if (ctx.env.importedCtor(n.right, 'Server')) return ['isKind', 'net_server', left]
+    if (ctx.env.importedCtor(n.right, 'Socket')) return ['isKind', 'net_socket', left]
+    if (ctx.env.importedCtor(n.right, 'Console')) return ['isKind', 'console_obj', left]
+    if (ctx.env.importedCtor(n.right, 'AsyncLocalStorage')) return ['isKind', 'async_local', left]
+    if (ctx.env.builtin(n.right, 'CryptoKey')) return ['isCryptoKey', left]
+    for (const [sName, role] of streamRoles) {
+      if (ctx.env.importedCtor(n.right, sName)) return ['isStream', role, left]
+    }
+    for (const [wsName, wsKind] of webStreamKinds) {
+      if (ctx.env.builtin(n.right, wsName)) return ['isWebStream', wsKind, left]
+    }
+    if (ctx.env.builtin(n.right, 'Object')) return ['isObjectInstance', left]
+    return ['instance', left, lowerAsyncExpr(ctx, n.right)]
+  }
+  return [n.operator, left, lowerAsyncExpr(ctx, n.right)]
+}
+
 export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
   if (!n) throw Error('missing expression')
   const rep = ctx.env.replacements.get(n)
@@ -414,50 +471,28 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
     case 'UnaryExpression': {
       if (n.operator === 'typeof') return ['typeof', lowerAsyncExpr(ctx, n.argument)]
       if (n.operator === 'void') return ['void', lowerAsyncExpr(ctx, n.argument)]
+      if (n.operator === 'delete') {
+        const arg = n.argument
+        if (arg.type === 'Identifier') ctx.env.unit.fail(n, 'delete of unqualified identifier')
+        if (arg.type === 'MemberExpression') {
+          if (arg.property.type === 'PrivateIdentifier')
+            ctx.env.unit.fail(n, 'cannot delete private member')
+          const rawO = lowerAsyncExpr(ctx, arg.object)
+          const obj = arg.computed && containsAwait(arg.property) ? spill(ctx, rawO) : rawO
+          const key: IR = arg.computed
+            ? lowerAsyncExpr(ctx, arg.property)
+            : ['str', arg.property.name]
+          return ['delete', obj, key]
+        }
+        return ['lazy', '??', ['void', lowerAsyncExpr(ctx, arg)], ['bool', true]]
+      }
       if (!['!', '-', '+', '~'].includes(n.operator))
         ctx.env.unit.fail(n, `unsupported unary ${n.operator}`)
       const op = n.operator === '-' ? 'neg' : n.operator === '+' ? 'pos' : n.operator
       return [op, lowerAsyncExpr(ctx, n.argument)]
     }
-    case 'BinaryExpression': {
-      if (n.left.type === 'PrivateIdentifier') return ctx.env.unit.fail(n)
-      const rawL = lowerAsyncExpr(ctx, n.left)
-      const left = containsAwait(n.right) ? spill(ctx, rawL) : rawL
-      if (n.operator === 'instanceof') {
-        if (ctx.env.builtin(n.right, 'Error')) return ['isError', left]
-        for (const [name, kind] of builtinInstanceKinds) {
-          if (ctx.env.builtin(n.right, name)) return ['isKind', kind, left]
-        }
-        if (ctx.env.builtin(n.right, 'Buffer')) return ['isBuffer', left]
-        if (ctx.env.builtin(n.right, 'TextEncoder')) return ['isTextEncoder', left]
-        if (ctx.env.builtin(n.right, 'TextDecoder')) return ['isTextDecoder', left]
-        if (ctx.env.builtin(n.right, 'Event')) return ['isEvent', left]
-        if (ctx.env.builtin(n.right, 'CustomEvent')) return ['isCustomEvent', left]
-        if (ctx.env.builtin(n.right, 'Blob')) return ['isBlob', left]
-        if (ctx.env.builtin(n.right, 'File')) return ['isFile', left]
-        for (const [taName, tag] of typedArraySpecs) {
-          if (ctx.env.builtin(n.right, taName)) return ['isTypedArray', tag, left]
-        }
-        if (ctx.env.importedCtor(n.right, 'EventEmitter')) return ['isKind', 'event_emitter', left]
-        if (ctx.env.importedCtor(n.right, 'StringDecoder'))
-          return ['isKind', 'string_decoder', left]
-        if (ctx.env.importedCtor(n.right, 'Server')) return ['isKind', 'net_server', left]
-        if (ctx.env.importedCtor(n.right, 'Socket')) return ['isKind', 'net_socket', left]
-        if (ctx.env.importedCtor(n.right, 'Console')) return ['isKind', 'console_obj', left]
-        if (ctx.env.importedCtor(n.right, 'AsyncLocalStorage'))
-          return ['isKind', 'async_local', left]
-        if (ctx.env.builtin(n.right, 'CryptoKey')) return ['isCryptoKey', left]
-        for (const [sName, role] of streamRoles) {
-          if (ctx.env.importedCtor(n.right, sName)) return ['isStream', role, left]
-        }
-        for (const [wsName, wsKind] of webStreamKinds) {
-          if (ctx.env.builtin(n.right, wsName)) return ['isWebStream', wsKind, left]
-        }
-        if (ctx.env.builtin(n.right, 'Object')) return ['isObjectInstance', left]
-        return ['instance', left, lowerAsyncExpr(ctx, n.right)]
-      }
-      return [n.operator, left, lowerAsyncExpr(ctx, n.right)]
-    }
+    case 'BinaryExpression':
+      return lowerAsyncBinary(ctx, n)
     case 'LogicalExpression':
       return lowerAsyncLogical(ctx, n)
     case 'ConditionalExpression':
@@ -469,7 +504,16 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
     case 'NewExpression':
       return lowerAsyncNew(ctx, n)
     case 'MemberExpression': {
-      if (n.property.type === 'PrivateIdentifier') ctx.env.unit.fail(n)
+      if (!n.computed && n.property.type === 'PrivateIdentifier') {
+        const info = ctx.env.resolvePrivate(n.property, n.property.name)
+        return [
+          'getPriv',
+          info.slot,
+          info.isStatic,
+          lowerAsyncExpr(ctx, n.object),
+          ['str', info.mangled],
+        ]
+      }
       const rawObj = lowerAsyncExpr(ctx, n.object)
       const obj = n.computed && containsAwait(n.property) ? spill(ctx, rawObj) : rawObj
       const prop: IR = n.computed ? lowerAsyncExpr(ctx, n.property) : ['str', n.property.name]

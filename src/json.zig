@@ -193,8 +193,10 @@ const JsonBuiltin = struct {
             return true;
         }
         fn writeObjectField(self: *Serializer, c: *Collection, key: []const u8, wrote_any: *bool) bool {
-            const slot = c.lookup(key) orelse return true;
-            const prop = self.prepareValue(key, slot.*) orelse return false;
+            const raw_val = LangOps.readOwnProp(.{ .collection = c }, key) orelse return true;
+            defer raw_val.drop();
+            if (pending != null) return false;
+            const prop = self.prepareValue(key, raw_val) orelse return false;
             defer prop.drop();
             if (isOmitted(prop)) return true;
             if (wrote_any.*) self.writer.writeByte(',') catch @panic("out of memory");
@@ -205,10 +207,6 @@ const JsonBuiltin = struct {
             return self.writeValue(prop);
         }
         fn writeObject(self: *Serializer, c: *Collection) bool {
-            if (c.is_error) {
-                self.writer.writeAll("{}") catch @panic("out of memory");
-                return true;
-            }
             if (!self.pushAncestor(c.id)) return false;
             defer _ = self.stack.pop();
             self.writer.writeByte('{') catch @panic("out of memory");
@@ -216,17 +214,15 @@ const JsonBuiltin = struct {
             var wrote_any = false;
             if (self.property_list) |allow| {
                 for (allow) |key| {
+                    if (LangOps.isErrorHiddenKey(c, key)) continue;
                     if (!self.writeObjectField(c, key, &wrote_any)) return false;
                 }
             } else {
-                const order = Objects.ownIndices(c.items);
-                defer allocator.free(order);
-                const keys = allocator.alloc(V, order.len) catch @panic("out of memory");
+                const keys = Objects.ownVisibleKeys(c, c.is_error);
                 defer {
                     Builtins.release(keys);
                     allocator.free(keys);
                 }
-                for (order, 0..) |pos, i| keys[i] = c.items[pos].read();
                 for (keys) |key_v| {
                     if (!self.writeObjectField(c, key_v.str.bytes, &wrote_any)) return false;
                 }

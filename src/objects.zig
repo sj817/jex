@@ -14,13 +14,56 @@ const Objects = struct {
         return a.index < b.index;
     }
     // ECMA-262 OrdinaryOwnPropertyKeys (string keys only): ascending canonical array indices first,
-    // followed by all other string keys in chronological insertion order. Symbol keys are skipped.
+    // followed by all other visible string keys in chronological insertion order. Skips private #keys
+    // and deduplicates object-literal getter/setter keys.
+    fn ownVisibleKeys(c: *const Collection, skip_error_hidden: bool) []V {
+        const items = c.items;
+        var seen: std.ArrayList([]const u8) = .empty;
+        defer seen.deinit(allocator);
+        var numeric_count: usize = 0;
+        var i: usize = 0;
+        while (i < items.len) : (i += 2) {
+            if (items[i] != .str) continue;
+            const kname = LangOps.ownKeyName(items[i].str.bytes) orelse continue;
+            if (skip_error_hidden and LangOps.isErrorHiddenKey(c, kname)) continue;
+            var dup = false;
+            for (seen.items) |prev| if (eq(u8, prev, kname)) {
+                dup = true;
+                break;
+            };
+            if (dup) continue;
+            seen.append(allocator, kname) catch @panic("out of memory");
+            if (arrayIndex(kname) != null) numeric_count += 1;
+        }
+        const out = allocator.alloc(V, seen.items.len) catch @panic("out of memory");
+        if (numeric_count == 0) {
+            for (seen.items, 0..) |kname, k| out[k] = RtHelpers.makeStr(kname);
+            return out;
+        }
+        const indices = allocator.alloc(IndexPair, numeric_count) catch @panic("out of memory");
+        defer allocator.free(indices);
+        var ni: usize = 0;
+        var si: usize = numeric_count;
+        for (seen.items, 0..) |kname, idx_pos| {
+            if (arrayIndex(kname)) |idx| {
+                indices[ni] = .{ .index = idx, .pos = idx_pos };
+                ni += 1;
+            } else {
+                out[si] = RtHelpers.makeStr(kname);
+                si += 1;
+            }
+        }
+        std.mem.sort(IndexPair, indices, {}, lessIndex);
+        for (indices, 0..) |pair, k| out[k] = RtHelpers.makeStr(seen.items[pair.pos]);
+        return out;
+    }
     fn ownIndices(items: []const V) []usize {
         var str_count: usize = 0;
         var numeric_count: usize = 0;
         var i: usize = 0;
         while (i < items.len) : (i += 2) {
             if (items[i] != .str) continue;
+            if (items[i].str.bytes.len > 0 and items[i].str.bytes[0] == 0) continue;
             str_count += 1;
             if (arrayIndex(items[i].str.bytes) != null) numeric_count += 1;
         }
@@ -30,6 +73,7 @@ const Objects = struct {
             i = 0;
             while (i < items.len) : (i += 2) {
                 if (items[i] != .str) continue;
+                if (items[i].str.bytes.len > 0 and items[i].str.bytes[0] == 0) continue;
                 order[k] = i;
                 k += 1;
             }
@@ -42,6 +86,7 @@ const Objects = struct {
         i = 0;
         while (i < items.len) : (i += 2) {
             if (items[i] != .str) continue;
+            if (items[i].str.bytes.len > 0 and items[i].str.bytes[0] == 0) continue;
             if (arrayIndex(items[i].str.bytes)) |idx| {
                 indices[ni] = .{ .index = idx, .pos = i };
                 ni += 1;
@@ -117,15 +162,22 @@ const Objects = struct {
                 }
             },
             .object => {
-                if (!c.is_error) {
-                    const order = ownIndices(c.items);
-                    defer allocator.free(order);
-                    for (order) |pos| {
-                        const item: V = switch (mode) {
-                            .keys => c.items[pos].read(),
-                            .values => c.items[pos + 1].read(),
-                            .entries => Collection.make(true, &.{ c.items[pos].read(), c.items[pos + 1].read() }),
-                        };
+                const keys = ownVisibleKeys(c, c.is_error);
+                defer {
+                    Builtins.release(keys);
+                    allocator.free(keys);
+                }
+                for (keys) |kv| {
+                    if (comptime mode == .keys) {
+                        out_items.append(allocator, kv.read()) catch @panic("out of memory");
+                    } else {
+                        const val = LangOps.readOwnProp(obj, kv.str.bytes) orelse .undef;
+                        if (pending != null) {
+                            val.drop();
+                            Builtins.release(out_items.items);
+                            return .undef;
+                        }
+                        const item: V = if (comptime mode == .values) val else Collection.make(true, &.{ kv.read(), val });
                         out_items.append(allocator, item) catch @panic("out of memory");
                     }
                 }
@@ -219,11 +271,19 @@ const Objects = struct {
                     }
                 },
                 .object => {
-                    if (sc.is_error or sc.id == dst.id) continue;
-                    const order = ownIndices(sc.items);
-                    defer allocator.free(order);
-                    for (order) |pos| {
-                        dst.assignProp(sc.items[pos].read(), sc.items[pos + 1].read());
+                    if (sc.id == dst.id) continue;
+                    const keys = ownVisibleKeys(sc, sc.is_error);
+                    defer {
+                        Builtins.release(keys);
+                        allocator.free(keys);
+                    }
+                    for (keys) |kv| {
+                        const val = LangOps.readOwnProp(src, kv.str.bytes) orelse .undef;
+                        if (pending != null) {
+                            val.drop();
+                            return .undef;
+                        }
+                        dst.assignProp(kv.read(), val);
                         if (pending != null) return .undef;
                     }
                     if (comptime feat.symbol) {
@@ -277,7 +337,7 @@ const Objects = struct {
         if (obj != .collection) return boolean(false);
         return switch (obj.collection.kind) {
             .array => boolean(eq(u8, key, "length") or obj.collection.lookup(key) != null or (obj.collection.match_index != null and (eq(u8, key, "index") or eq(u8, key, "input") or eq(u8, key, "groups")))),
-            .object => boolean(obj.collection.lookup(key) != null),
+            .object => boolean(LangOps.hasOwnPublic(obj.collection, key)),
             .regexp => boolean(eq(u8, key, "lastIndex")),
             .bytes => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.bytes.?.len else false) else boolean(false),
             .typed_array => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.typed_array.?.len else false) else boolean(false),

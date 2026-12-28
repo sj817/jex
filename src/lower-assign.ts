@@ -35,6 +35,91 @@ function isProcessExitCodeTarget(env: ScopeEnv, target: MemberExpression): boole
   return b?.kind === 'builtin_val' && b.op === 'process_get_exitCode'
 }
 
+function lowerPrivateAssignment(
+  env: ScopeEnv,
+  target: MemberExpression,
+  n: AssignmentExpression | UpdateExpression,
+  expr: ExprLower,
+): IR {
+  if (target.property.type !== 'PrivateIdentifier') env.unit.fail(target)
+  const info = env.resolvePrivate(target.property, target.property.name)
+  if (
+    target.object.type === 'ThisExpression' &&
+    (env.home?.kind === 'ctor' || env.home?.kind === 'static_block') &&
+    env.ready &&
+    n.type === 'AssignmentExpression' &&
+    n.operator === '=' &&
+    info.kind === 'field' &&
+    info.isStatic === (env.home.kind === 'static_block')
+  ) {
+    env.state.control = env.state.exceptions = true
+    return ['defineOwn', ['str', info.mangled], expr(env, n.right)]
+  }
+  if (env.state.noArc) env.unit.fail(target, 'property writes require ARC')
+  env.state.control = env.state.exceptions = true
+  if (n.type === 'UpdateExpression') {
+    return [
+      'stepPriv',
+      info.slot,
+      info.isStatic,
+      expr(env, target.object),
+      ['str', info.mangled],
+      n.operator === '++',
+      n.prefix,
+    ]
+  }
+  if (n.operator === '=') {
+    return [
+      'setPriv',
+      info.slot,
+      info.isStatic,
+      expr(env, target.object),
+      ['str', info.mangled],
+      expr(env, n.right),
+    ]
+  }
+  if (!compoundAssignOps.has(n.operator) && !logicalAssignOps.has(n.operator))
+    env.unit.fail(n, `unsupported assignment ${n.operator}`)
+  const objSlot = env.allocSlot()
+  const base: IR = ['local', objSlot]
+  const inits: IR[] = [['init', objSlot, expr(env, target.object)]]
+  if (logicalAssignOps.has(n.operator)) {
+    const valSlot = env.allocSlot()
+    inits.push([
+      'init',
+      valSlot,
+      ['getPriv', info.slot, info.isStatic, base, ['str', info.mangled]],
+    ])
+    const cond = logicalCondition(n.operator, ['local', valSlot])
+    return [
+      'block',
+      ...inits,
+      [
+        'if',
+        cond,
+        ['setPriv', info.slot, info.isStatic, base, ['str', info.mangled], expr(env, n.right)],
+      ],
+    ]
+  }
+  const binOp = n.operator.slice(0, -1)
+  return [
+    'block',
+    ...inits,
+    [
+      'setPriv',
+      info.slot,
+      info.isStatic,
+      base,
+      ['str', info.mangled],
+      [
+        binOp,
+        ['getPriv', info.slot, info.isStatic, base, ['str', info.mangled]],
+        expr(env, n.right),
+      ],
+    ],
+  ]
+}
+
 function lowerMemberAssignment(
   env: ScopeEnv,
   target: MemberExpression,
@@ -48,7 +133,9 @@ function lowerMemberAssignment(
     return ['discard', ['builtin', 'process_set_exitCode', expr(env, n.right)]]
   }
   if (env.namespace(target)) env.unit.fail(target, 'cannot write to a module namespace')
-  if (target.property.type === 'PrivateIdentifier') env.unit.fail(target)
+  if (target.property.type === 'PrivateIdentifier') {
+    return lowerPrivateAssignment(env, target, n, expr)
+  }
   if (target.object.type === 'MemberExpression' && isProcessEnvMember(env, target.object)) {
     if (env.state.noArc) env.unit.fail(target, 'process.env writes require ARC')
     if (n.type !== 'AssignmentExpression' || n.operator !== '=')
@@ -59,7 +146,12 @@ function lowerMemberAssignment(
   const field =
     !target.computed && target.property.type === 'Identifier' ? target.property.name : undefined
   const own = target.object.type === 'ThisExpression' && field !== undefined
-  if (own && env.home?.kind === 'ctor' && env.ready && n.operator === '=')
+  if (
+    own &&
+    (env.home?.kind === 'ctor' || env.home?.kind === 'static_block') &&
+    env.ready &&
+    n.operator === '='
+  )
     return ['define', ['str', field], expr(env, n.right)]
   if (env.state.noArc) env.unit.fail(target, 'property writes require ARC')
   if (n.type === 'UpdateExpression') {

@@ -1,4 +1,5 @@
 import type {
+  ForInStatement,
   ForOfStatement,
   ForStatement,
   Node,
@@ -233,6 +234,38 @@ function lowerAsyncForOf(ctx: AsyncCtx, n: ForOfStatement) {
   })
 }
 
+function lowerAsyncForIn(ctx: AsyncCtx, n: ForInStatement) {
+  ctx.env.scoped(() => {
+    const left = n.left
+    if (left.type !== 'VariableDeclaration' || (left.kind !== 'const' && left.kind !== 'let'))
+      ctx.env.unit.fail(n, 'expected for-in with let or const')
+    const pattern = left.declarations[0].id
+    ctx.env.reserve(pattern)
+    const mark = ctx.temps.length
+    const src: IR = ['builtin', 'forin_keys', lowerAsyncExpr(ctx, n.right)]
+    const iterSlot = ctx.env.allocSlot()
+    const elemSlot = ctx.env.allocSlot()
+    ctx.emit(['asyncIterInit', iterSlot, src])
+    ctx.clearTemps(mark)
+    const headPc = ctx.newState()
+    const bodyPc = ctx.newState()
+    const afterPc = ctx.newState()
+    ctx.emit(['asyncGoto', headPc])
+    ctx.switchTo(headPc)
+    ctx.emit(['asyncIterNext', iterSlot, elemSlot, bodyPc, afterPc])
+    ctx.switchTo(bodyPc)
+    ctx.loops.push({ breakPc: afterPc, continuePc: headPc, depth: ctx.fins.length, iterSlot })
+    for (const s of lowerBind(ctx.env, pattern, ['local', elemSlot], left.kind)) ctx.emit(s)
+    ctx.emit(['asyncClear', elemSlot])
+    lowerAsyncBlock(ctx, n.body)
+    clearScopeSlots(ctx)
+    if (!ctx.isTerminated()) ctx.emit(['asyncGoto', headPc])
+    ctx.loops.pop()
+    ctx.switchTo(afterPc)
+    ctx.emit(['asyncClear', iterSlot, elemSlot])
+  })
+}
+
 function lowerAsyncFor(ctx: AsyncCtx, n: ForStatement) {
   ctx.env.scoped(() => {
     if (n.init) {
@@ -387,6 +420,8 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
       return lowerAsyncFor(ctx, n)
     case 'ForOfStatement':
       return lowerAsyncForOf(ctx, n)
+    case 'ForInStatement':
+      return lowerAsyncForIn(ctx, n)
     case 'SwitchStatement':
       return lowerAsyncSwitch(ctx, n)
     case 'TryStatement':
@@ -425,7 +460,17 @@ export function compileAsyncFunction(
 ): Compiled {
   state.control = state.exceptions = true
   const fixed = params.length - Number(params.at(-1)?.type === 'RestElement')
-  const env = new ScopeEnv(state, unit, options.top, options.outer, options.captures, options.home)
+  const env = new ScopeEnv(
+    state,
+    unit,
+    options.top,
+    options.outer,
+    options.captures,
+    options.home,
+    options.privates,
+    options.hasThis,
+    options.noReturn,
+  )
   for (const p of params) env.reserve(p)
   const initStmts: IR[] = params.flatMap((p, i) =>
     p.type === 'RestElement'

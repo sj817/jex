@@ -65,6 +65,9 @@ const Callable = struct {
     fn call(self: Callable, args: []const V) V {
         return self.code(.{ .args = args, .env = if (self.env) |e| e.items else &.{} });
     }
+    fn callWithReceiver(self: Callable, receiver: V, args: []const V) V {
+        return self.code(.{ .receiver = receiver, .args = args, .env = if (self.env) |e| e.items else &.{} });
+    }
     fn invoke(value: V, args: []const V) V {
         defer value.drop();
         if (value != .callable) fail("expected callable value");
@@ -381,10 +384,13 @@ const Flow = struct {
         defer value.drop();
         var buf: [64]u8 = undefined;
         if (value == .collection and value.collection.is_error) {
-            const name_v = value.collection.lookup("name").?.*;
-            const message = value.collection.lookup("message").?.*;
-            if (name_v == .str and message == .str)
-                return std.debug.print("Uncaught {s}: {s}\n", .{ name_v.str.bytes, message.str.bytes });
+            const name_s: ?[]const u8 = if (value.collection.lookup("name")) |sl|
+                (if (sl.* == .str) sl.str.bytes else null)
+            else
+                LangOps.builtinErrorName(value.collection);
+            const message = if (value.collection.lookup("message")) |sl| sl.* else V.undef;
+            if (name_s != null and message == .str)
+                return std.debug.print("Uncaught {s}: {s}\n", .{ name_s.?, message.str.bytes });
         }
         const text = switch (value) {
             .collection => "[object]",

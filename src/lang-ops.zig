@@ -1,0 +1,385 @@
+// Core JS language runtime operations: loose equality, in, delete, for..in, accessors, private members, and Error subclassing.
+const LangOps = struct {
+    const eq = std.mem.eql;
+
+    fn isBig(v: V) bool {
+        if (comptime !feat.bigint) return false;
+        return v == .collection and v.collection.kind == .bigint;
+    }
+
+    fn bigEqNum(b: *const BigIntObj, n: f64) bool {
+        if (!std.math.isFinite(n) or @trunc(n) != n) return false;
+        var m = BigIntObj.managedFromFiniteIntF64(n);
+        defer m.deinit();
+        return b.val.order(m) == .eq;
+    }
+
+    fn bigEqStr(b: *const BigIntObj, s: []const u8) bool {
+        const parsed = BigIntObj.fromStringBase(s) orelse return false;
+        defer parsed.deinit();
+        return b.eql(parsed);
+    }
+
+    fn looseEqBorrowed(a: V, b: V) bool {
+        if (std.meta.activeTag(a) == std.meta.activeTag(b)) return V.same(a, b);
+        if ((a == .nil and b == .undef) or (a == .undef and b == .nil)) return true;
+        if (a == .boolean) return looseEqBorrowed(num(if (a.boolean) 1 else 0), b);
+        if (b == .boolean) return looseEqBorrowed(a, num(if (b.boolean) 1 else 0));
+        if (a == .num and b == .str) return a.num == NumberBuiltin.toNumber(b);
+        if (a == .str and b == .num) return NumberBuiltin.toNumber(a) == b.num;
+        if (comptime feat.bigint) {
+            if (isBig(a) and b == .num) return bigEqNum(a.collection.bigint.?, b.num);
+            if (a == .num and isBig(b)) return bigEqNum(b.collection.bigint.?, a.num);
+            if (isBig(a) and b == .str) return bigEqStr(a.collection.bigint.?, b.str.bytes);
+            if (a == .str and isBig(b)) return bigEqStr(b.collection.bigint.?, a.str.bytes);
+        }
+        return false;
+    }
+
+    fn looseEqual(a: V, b: V) bool {
+        defer a.drop();
+        defer b.drop();
+        return looseEqBorrowed(a, b);
+    }
+
+    fn lookupAccessor(self: *Collection, prefix: []const u8, name: []const u8) ?*V {
+        if (self.kind != .object) return null;
+        var i: usize = 0;
+        while (i < self.items.len) : (i += 2) {
+            if (self.items[i] != .str) continue;
+            const s = self.items[i].str.bytes;
+            if (s.len == prefix.len + name.len and std.mem.startsWith(u8, s, prefix) and eq(u8, s[prefix.len..], name)) {
+                return &self.items[i + 1];
+            }
+        }
+        return null;
+    }
+
+    fn isErrorHiddenKey(c: *const Collection, k: []const u8) bool {
+        if (!c.is_error) return false;
+        if (eq(u8, k, "message") or eq(u8, k, "cause") or eq(u8, k, "errors")) return true;
+        return c.class_id == null and eq(u8, k, "name");
+    }
+
+    fn builtinErrorName(c: *const Collection) ?[]const u8 {
+        var cursor = c.class_id;
+        while (cursor) |id| : (cursor = Class.table[id].parent) {
+            if (Class.table[id].builtin_error) |bn| return bn;
+        }
+        return null;
+    }
+
+    fn ownKeyName(raw: []const u8) ?[]const u8 {
+        if (raw.len >= 2 and raw[0] == 0 and raw[1] == '#') return null;
+        if (raw.len >= 3 and raw[0] == 0 and (raw[1] == 'g' or raw[1] == 's') and raw[2] == ':') return raw[3..];
+        return raw;
+    }
+
+    fn hasOwnPublic(self: *Collection, name: []const u8) bool {
+        if (name.len > 0 and name[0] == 0) return false;
+        return self.lookup(name) != null or lookupAccessor(self, "\x00g:", name) != null or lookupAccessor(self, "\x00s:", name) != null;
+    }
+
+    fn readOwnProp(base: V, key: []const u8) ?V {
+        const self = base.collection;
+        if (self.lookup(key)) |slot| return slot.read();
+        if (lookupAccessor(self, "\x00g:", key)) |g| {
+            if (g.* == .callable) return g.callable.callWithReceiver(base, &.{});
+            return .undef;
+        }
+        if (lookupAccessor(self, "\x00s:", key) != null) return .undef;
+        return null;
+    }
+
+    fn removeRawKey(self: *Collection, raw_key: []const u8) bool {
+        var i: usize = 0;
+        while (i < self.items.len) : (i += 2) {
+            if (self.items[i] == .str and eq(u8, self.items[i].str.bytes, raw_key)) {
+                self.items[i].drop();
+                self.items[i + 1].drop();
+                const tail = self.items.len - (i + 2);
+                if (tail > 0) std.mem.copyForwards(V, self.items[i .. i + tail], self.items[i + 2 ..]);
+                self.items = allocator.realloc(self.items, self.items.len - 2) catch @panic("out of memory");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    fn removeSymbolKey(self: *Collection, sym_id: u64) bool {
+        if (comptime !feat.symbol) return false;
+        var i: usize = 0;
+        while (i < self.items.len) : (i += 2) {
+            if (self.items[i] == .collection and self.items[i].collection.kind == .symbol and self.items[i].collection.symbol.?.id == sym_id) {
+                self.items[i].drop();
+                self.items[i + 1].drop();
+                const tail = self.items.len - (i + 2);
+                if (tail > 0) std.mem.copyForwards(V, self.items[i .. i + tail], self.items[i + 2 ..]);
+                self.items = allocator.realloc(self.items, self.items.len - 2) catch @panic("out of memory");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    fn removePrefixedKey(self: *Collection, prefix: []const u8, name: []const u8) bool {
+        var i: usize = 0;
+        while (i < self.items.len) : (i += 2) {
+            if (self.items[i] != .str) continue;
+            const s = self.items[i].str.bytes;
+            if (s.len == prefix.len + name.len and std.mem.startsWith(u8, s, prefix) and eq(u8, s[prefix.len..], name)) {
+                self.items[i].drop();
+                self.items[i + 1].drop();
+                const tail = self.items.len - (i + 2);
+                if (tail > 0) std.mem.copyForwards(V, self.items[i .. i + tail], self.items[i + 2 ..]);
+                self.items = allocator.realloc(self.items, self.items.len - 2) catch @panic("out of memory");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    fn deleteProp(base: V, key: V) V {
+        if (!use_arc) fail("property writes require ARC");
+        defer base.drop();
+        defer key.drop();
+        if (base == .nil or base == .undef) {
+            return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+        }
+        if (base == .str) {
+            var buf: [64]u8 = undefined;
+            const k = Collection.property(key, &buf);
+            if (eq(u8, k, "length")) return Flow.throwError("TypeError", "Cannot delete property 'length' of string");
+            if (Objects.arrayIndex(k)) |idx| {
+                const len = std.unicode.calcUtf16LeLen(base.str.bytes) catch fail("invalid UTF-8");
+                if (idx < len) return Flow.throwError("TypeError", "Cannot delete index property of string");
+            }
+            return boolean(true);
+        }
+        if (base != .collection) return boolean(true);
+        const self = base.collection;
+        if (self.kind == .array) {
+            var buf: [64]u8 = undefined;
+            const k = Collection.property(key, &buf);
+            if (eq(u8, k, "length")) return Flow.throwError("TypeError", "Cannot delete property 'length' of array");
+            if (Objects.arrayIndex(k)) |idx| {
+                if (idx < self.items.len) fail("delete on array elements is not supported");
+            }
+            return boolean(true);
+        }
+        if (self.kind != .object) return boolean(true);
+        if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
+            const sym_id = key.collection.symbol.?.id;
+            if (self.lookupSymbol(sym_id) != null and (self.is_frozen or self.is_sealed)) {
+                return Flow.throwError("TypeError", "Cannot delete property of frozen or sealed object");
+            }
+            _ = removeSymbolKey(self, sym_id);
+            return boolean(true);
+        };
+        var buf: [64]u8 = undefined;
+        const prop = Collection.property(key, &buf);
+        if (prop.len > 0 and prop[0] == 0) return boolean(true);
+        if (hasOwnPublic(self, prop) and (self.is_frozen or self.is_sealed)) {
+            return Flow.throwError("TypeError", "Cannot delete property of frozen or sealed object");
+        }
+        _ = removeRawKey(self, prop);
+        _ = removePrefixedKey(self, "\x00g:", prop);
+        _ = removePrefixedKey(self, "\x00s:", prop);
+        return boolean(true);
+    }
+
+    fn hasProp(key: V, base: V) V {
+        defer key.drop();
+        defer base.drop();
+        if (base != .collection and base != .callable) {
+            return Flow.throwError("TypeError", "Cannot use 'in' operator to search in non-object");
+        }
+        if (base == .collection) {
+            const k = base.collection.kind;
+            if ((comptime feat.bigint) and k == .bigint) return Flow.throwError("TypeError", "Cannot use 'in' operator to search in bigint");
+            if ((comptime feat.symbol) and k == .symbol) return Flow.throwError("TypeError", "Cannot use 'in' operator to search in symbol");
+        }
+        if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
+            if (base == .collection and base.collection.kind == .object) {
+                return boolean(base.collection.lookupSymbol(key.collection.symbol.?.id) != null);
+            }
+            return boolean(false);
+        };
+        var buf: [64]u8 = undefined;
+        const prop = Collection.property(key, &buf);
+        if (prop.len > 0 and prop[0] == 0) return boolean(false);
+        if (base == .callable) {
+            if (comptime feat.test_rt) if (eq(u8, prop, "mock") and NodeTestMock.getMockProp(base.callable) != null) return boolean(true);
+            return boolean(eq(u8, prop, "length") or eq(u8, prop, "name") or eq(u8, prop, "call") or eq(u8, prop, "apply") or eq(u8, prop, "bind") or eq(u8, prop, "toString"));
+        }
+        const c = base.collection;
+        return switch (c.kind) {
+            .array => boolean(eq(u8, prop, "length") or c.lookup(prop) != null or (c.match_index != null and (eq(u8, prop, "index") or eq(u8, prop, "input") or eq(u8, prop, "groups")))),
+            .object => blk: {
+                if (hasOwnPublic(c, prop)) break :blk boolean(true);
+                if (c.class_id) |cid| {
+                    var cursor: ?usize = cid;
+                    while (cursor) |id| : (cursor = Class.table[id].parent) {
+                        if (c.is_class and id != cid) {
+                            if (hasOwnPublic(globalSlot(id).collection, prop)) break :blk boolean(true);
+                        }
+                        if (!c.is_class and Class.table[id].builtin_error != null and eq(u8, prop, "name")) break :blk boolean(true);
+                        if (c.is_class) {
+                            if (Class.find(id, .static_method, prop) != null or Class.find(id, .static_getter, prop) != null or Class.find(id, .static_setter, prop) != null) break :blk boolean(true);
+                        } else {
+                            if (Class.find(id, .method, prop) != null or Class.find(id, .getter, prop) != null or Class.find(id, .setter, prop) != null) break :blk boolean(true);
+                        }
+                    }
+                }
+                break :blk boolean(false);
+            },
+            .map, .set => boolean(eq(u8, prop, "size")),
+            .regexp => boolean(eq(u8, prop, "lastIndex") or eq(u8, prop, "source") or eq(u8, prop, "flags")),
+            .bytes => if (comptime feat.binary) boolean(eq(u8, prop, "length") or eq(u8, prop, "byteLength") or eq(u8, prop, "byteOffset") or eq(u8, prop, "buffer") or (if (Objects.arrayIndex(prop)) |idx| idx < c.bytes.?.len else false)) else boolean(false),
+            .typed_array => if (comptime feat.binary) boolean(eq(u8, prop, "length") or eq(u8, prop, "byteLength") or eq(u8, prop, "byteOffset") or eq(u8, prop, "buffer") or (if (Objects.arrayIndex(prop)) |idx| idx < c.typed_array.?.len else false)) else boolean(false),
+            else => boolean(false),
+        };
+    }
+
+    fn forInKeys(args: []const V) V {
+        defer Builtins.release(args);
+        const obj = Builtins.arg(args, 0);
+        if (obj == .nil or obj == .undef) return Collection.make(true, &.{});
+        return Objects.objectEnum(.keys, &.{obj.read()});
+    }
+
+    fn defineOwn(base: V, key: V, value: V) void {
+        defer key.drop();
+        if (base != .collection or base.collection.kind != .object) fail("expected plain object or instance");
+        const self = base.collection;
+        if (value.storage()) |node| {
+            Collection.epoch += 1;
+            if (node.reaches(self)) fail("cyclic reference");
+        }
+        var buf: [64]u8 = undefined;
+        const prop = Collection.property(key, &buf);
+        if (self.lookup(prop)) |dest| return dest.replace(value);
+        const k = Objects.keyString(key);
+        const len = self.items.len;
+        self.items = allocator.realloc(self.items, len + 2) catch @panic("out of memory");
+        self.items[len] = k;
+        self.items[len + 1] = value;
+    }
+
+    fn hasBrand(slot: usize, is_static: bool, base: V) bool {
+        if (base != .collection or base.collection.kind != .object) return false;
+        if (is_static) return base.collection.is_class and base.collection.class_id == slot;
+        return !base.collection.is_class and Class.hasClass(base.collection.class_id, slot);
+    }
+
+    fn hasPriv(slot: usize, is_static: bool, base: V) V {
+        defer base.drop();
+        if (base != .collection and base != .callable) {
+            return Flow.throwError("TypeError", "Cannot use 'in' operator to search in non-object");
+        }
+        return boolean(hasBrand(slot, is_static, base));
+    }
+
+    fn getPriv(slot: usize, is_static: bool, base: V, mangled: []const u8) V {
+        defer base.drop();
+        if (!hasBrand(slot, is_static, base)) {
+            return Flow.throwError("TypeError", "Cannot read private member from an object whose class did not declare it");
+        }
+        if (base.collection.lookup(mangled)) |sl| return sl.read();
+        const gk: Class.Kind = if (is_static) .static_getter else .getter;
+        if (Class.find(slot, gk, mangled)) |m| return m.code(.{ .receiver = base, .args = &.{} });
+        const sk: Class.Kind = if (is_static) .static_setter else .setter;
+        if (Class.find(slot, sk, mangled) != null) {
+            return Flow.throwError("TypeError", "Private accessor was defined without a getter");
+        }
+        return Flow.throwError("TypeError", "Cannot read private member from an object whose class did not declare it");
+    }
+
+    fn setPriv(slot: usize, is_static: bool, base: V, mangled: []const u8, value: V) void {
+        if (!use_arc) @compileError("property writes require ARC");
+        defer base.drop();
+        if (!hasBrand(slot, is_static, base)) {
+            value.drop();
+            _ = Flow.throwError("TypeError", "Cannot write private member to an object whose class did not declare it");
+            return;
+        }
+        const sk: Class.Kind = if (is_static) .static_setter else .setter;
+        if (Class.find(slot, sk, mangled)) |m| {
+            m.code(.{ .receiver = base, .args = &.{value} }).drop();
+            return;
+        }
+        const gk: Class.Kind = if (is_static) .static_getter else .getter;
+        if (Class.find(slot, gk, mangled) != null) {
+            value.drop();
+            _ = Flow.throwError("TypeError", "Private accessor was defined without a setter");
+            return;
+        }
+        const mk: Class.Kind = if (is_static) .static_method else .method;
+        if (Class.find(slot, mk, mangled) != null) {
+            value.drop();
+            _ = Flow.throwError("TypeError", "Private method is not writable");
+            return;
+        }
+        defineOwn(base, str(mangled), value);
+    }
+
+    fn stepPriv(slot: usize, is_static: bool, base: V, mangled: []const u8, inc: bool, prefix: bool) V {
+        if (!use_arc) @compileError("property writes require ARC");
+        defer base.drop();
+        if (!hasBrand(slot, is_static, base)) {
+            return Flow.throwError("TypeError", "Cannot write private member to an object whose class did not declare it");
+        }
+        if (base.collection.lookup(mangled)) |sl| return V.step(sl, inc, prefix);
+        const cur = getPriv(slot, is_static, base.read(), mangled);
+        if (pending != null) {
+            cur.drop();
+            return .undef;
+        }
+        const old_n = cur.number();
+        const next_v = num(if (inc) old_n + 1 else old_n - 1);
+        setPriv(slot, is_static, base.read(), mangled, next_v);
+        if (pending != null) return .undef;
+        return if (prefix) next_v else num(old_n);
+    }
+
+    fn callPriv(slot: usize, is_static: bool, base: V, mangled: []const u8, args: []const V) V {
+        defer base.drop();
+        if (!hasBrand(slot, is_static, base)) {
+            Builtins.release(args);
+            return Flow.throwError("TypeError", "Cannot read private member from an object whose class did not declare it");
+        }
+        const mk: Class.Kind = if (is_static) .static_method else .method;
+        if (Class.find(slot, mk, mangled)) |m| return m.code(.{ .receiver = base, .args = args });
+        if (base.collection.lookup(mangled)) |sl| {
+            if (sl.* == .callable) return sl.callable.callWithReceiver(base, args);
+        }
+        Builtins.release(args);
+        return Flow.throwError("TypeError", "Private member is not callable");
+    }
+
+    fn initBuiltinError(err_name: []const u8, receiver: V, args: []const V) void {
+        defer Builtins.release(args);
+        receiver.collection.is_error = true;
+        const is_agg = eq(u8, err_name, "AggregateError");
+        if (is_agg) {
+            const errors_src = Builtins.arg(args, 0);
+            if (!Iterator.canIterate(errors_src)) {
+                _ = Flow.throwError("TypeError", "AggregateError errors is not iterable");
+                return;
+            }
+            var pack: Pack = .{};
+            defer pack.free();
+            var iter = Iterator.initBorrowed(errors_src);
+            defer iter.deinit();
+            while (iter.next()) |item| pack.add(item);
+            defineOwn(receiver, str("errors"), Collection.make(true, pack.values.items));
+        }
+        const msg_v = Builtins.arg(args, if (is_agg) 1 else 0);
+        const opt_v = Builtins.arg(args, if (is_agg) 2 else 1);
+        const text = if (msg_v == .undef) str("") else if (msg_v == .str) msg_v.read() else plus(str(""), msg_v.read());
+        defineOwn(receiver, str("message"), text);
+        if (opt_v == .collection and opt_v.collection.kind == .object) {
+            if (opt_v.collection.lookup("cause")) |cslot| defineOwn(receiver, str("cause"), cslot.read());
+        }
+    }
+};

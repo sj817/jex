@@ -1,10 +1,11 @@
 // Class metadata contains only stable module slot numbers and native code
 // pointers. Instances own their fields, never a copy of the method table.
 const Class = struct {
-    const Kind = enum { ctor, method, static_method, fields, statics };
+    const Kind = enum { ctor, method, static_method, getter, setter, static_getter, static_setter, fields, statics };
     const Method = struct { kind: Kind, name: []const u8, code: *const fn (Frame) V };
     const Target = struct { kind: enum { construct, base, parent_method }, slot: usize, base: V, key: []const u8 };
     parent: ?usize,
+    builtin_error: ?[]const u8 = null,
     methods: []const Method,
     var table: [@max(1, globals.len)]Class = undefined;
 
@@ -14,15 +15,37 @@ const Class = struct {
     }
     fn create(slot: usize, parent: V, derived: bool, methods: []const Method) V {
         defer parent.drop();
-        table[slot] = .{ .parent = if (derived) idOf(parent) else null, .methods = methods };
+        table[slot] = .{ .parent = if (derived) idOf(parent) else null, .builtin_error = null, .methods = methods };
         const value = Collection.make(false, &.{});
         value.collection.is_class = true;
         value.collection.class_id = slot;
         return value;
     }
+    fn createBuiltinError(slot: usize, err_name: []const u8, methods: []const Method) V {
+        table[slot] = .{ .parent = null, .builtin_error = err_name, .methods = methods };
+        const value = Collection.make(false, &.{});
+        value.collection.is_class = true;
+        value.collection.class_id = slot;
+        return value;
+    }
+    fn hasClass(start: ?usize, target_slot: usize) bool {
+        var cursor = start;
+        while (cursor) |id| : (cursor = table[id].parent) {
+            if (id == target_slot) return true;
+        }
+        return false;
+    }
     fn find(slot: usize, kind: Kind, name: []const u8) ?Method {
         for (table[slot].methods) |m| {
             if (m.kind == kind and std.mem.eql(u8, m.name, name)) return m;
+        }
+        return null;
+    }
+    fn findAccessor(start: usize, is_static: bool, is_setter: bool, name: []const u8) ?Method {
+        const want: Kind = if (is_static) (if (is_setter) .static_setter else .static_getter) else (if (is_setter) .setter else .getter);
+        var cursor: ?usize = start;
+        while (cursor) |id| : (cursor = table[id].parent) {
+            if (find(id, want, name)) |m| return m;
         }
         return null;
     }
@@ -39,6 +62,13 @@ const Class = struct {
         if (table[slot].parent) |parent| {
             if (ctor == null) {
                 run(parent, receiver, args);
+                if (pending != null) return;
+                fields(slot, receiver, .fields);
+                return;
+            }
+        } else if (table[slot].builtin_error) |err_name| {
+            if (ctor == null) {
+                LangOps.initBuiltinError(err_name, receiver, args);
                 if (pending != null) return;
                 fields(slot, receiver, .fields);
                 return;
@@ -69,7 +99,11 @@ const Class = struct {
                 return receiver;
             },
             .base => {
-                run(table[target.slot].parent.?, target.base, args);
+                if (table[target.slot].parent) |parent| {
+                    run(parent, target.base, args);
+                } else if (table[target.slot].builtin_error) |err_name| {
+                    LangOps.initBuiltinError(err_name, target.base, args);
+                } else unreachable;
                 if (pending != null) return .undef;
                 fields(target.slot, target.base, .fields);
                 return .undef;

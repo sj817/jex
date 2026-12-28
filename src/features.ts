@@ -1,6 +1,7 @@
 import type { Compiled, IR } from './ir.ts'
 
 export type RuntimeFeatures = {
+  lang_ops: boolean
   weak: boolean
   obj_extra: boolean
   bigint: boolean
@@ -35,6 +36,7 @@ export type RuntimeFeatures = {
 
 function emptyFeatures(): RuntimeFeatures {
   return {
+    lang_ops: false,
     weak: false,
     obj_extra: false,
     bigint: false,
@@ -386,8 +388,27 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
     const op = ir[0]
     if (op === 'bigint') f.bigint = true
     else if (op === 'isErrorNamed') f.obj_extra = true
+    else if (op === 'classError') {
+      f.obj_extra = true
+      f.lang_ops = true
+    } else if (
+      op === '==' ||
+      op === '!=' ||
+      op === 'in' ||
+      op === 'delete' ||
+      op === 'hasPriv' ||
+      op === 'getPriv' ||
+      op === 'setPriv' ||
+      op === 'stepPriv' ||
+      op === 'callPriv' ||
+      op === 'defineOwn'
+    )
+      f.lang_ops = true
+    else if (op === 'str' && typeof ir[1] === 'string' && ir[1].startsWith('\x00'))
+      f.lang_ops = true
     else if (op === 'builtin' && typeof ir[1] === 'string') {
-      markBuiltinOp(f, ir[1])
+      if (ir[1] === 'forin_keys') f.lang_ops = true
+      else markBuiltinOp(f, ir[1])
       if (
         ir[1] === 'crypto_randomBytes' &&
         (ir.length >= 4 || (ir.length === 3 && Array.isArray(ir[2]) && ir[2][0] === 'spread'))

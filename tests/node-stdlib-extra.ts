@@ -182,3 +182,40 @@ export function stage4aApiTests({ tmp, add, pass, compare, checkCollections }: R
     pass(`node:test t.mock ${stats[0]}`)
   })
 }
+
+function stage4b1RejectTests() {
+  const noArcRejects: [string, RegExp][] = [
+    ['const o: any = { a: 1 }; delete o.a', /property writes require ARC/],
+    ['const o: any = { a: 1 }; delete o?.a', /property writes require ARC/],
+    ['class A { #x = 1; setV(v: number) { this.#x = v } }', /property writes require ARC/],
+    ['class A { #x = 1; inc() { this.#x++ } }', /property writes require ARC/],
+    ['class A { #x = 1; add(n: number) { this.#x += n } }', /property writes require ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-31.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    'class A { #x = 1 }; const a = new A(); a.#x',
+    'class A { m() { return this.#missing } }',
+    'class A { #x = 1; #x = 2 }',
+    'class A { static { return 1 } }',
+    'const x = 1; delete x',
+    'class A { #x = 1; m() { delete this.#x } }',
+    'const o = { get a() { return 1 }, get a() { return 2 } }',
+    'class A { get x() { return 1 } x = 2 }',
+    'class A { async get x() { return 1 } }',
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-31.ts', code), /invalid-31\.ts:\d+:\d+/)
+  }
+}
+
+export function stage4b1LangTests({ compare, checkCollections }: RunnerHooks) {
+  stage4b1RejectTests()
+  compare('examples/lang-modern-31.ts')
+  checkCollections('tests/fixtures/lang-modern-31.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/lang-modern-31-noarc.ts', flags, [[]])
+  }
+}

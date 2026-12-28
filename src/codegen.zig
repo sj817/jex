@@ -16,16 +16,16 @@ fn is(a: S, b: S) bool {
     return std.mem.eql(u8, a, b);
 }
 fn canThrow(op: S) bool {
-    return is(op, "invoke") or is(op, "method") or is(op, "call") or is(op, "builtin");
+    return is(op, "invoke") or is(op, "method") or is(op, "call") or is(op, "builtin") or is(op, "in") or is(op, "delete") or is(op, "hasPriv") or is(op, "getPriv") or is(op, "stepPriv") or is(op, "callPriv");
 }
 fn isPackable(op: S) bool {
-    return canThrow(op) or is(op, "log") or is(op, "math") or is(op, "isArray") or is(op, "array") or is(op, "object");
+    return is(op, "invoke") or is(op, "method") or is(op, "call") or is(op, "builtin") or is(op, "callPriv") or is(op, "log") or is(op, "math") or is(op, "isArray") or is(op, "array") or is(op, "object");
 }
 fn isArithOrRel(op: S) bool {
     return is(op, "+") or is(op, "-") or is(op, "*") or is(op, "/") or is(op, "%") or is(op, "**") or is(op, "&") or is(op, "|") or is(op, "^") or is(op, "<<") or is(op, ">>") or is(op, ">>>") or is(op, "<") or is(op, "<=") or is(op, ">") or is(op, ">=");
 }
 fn isOwnedBinary(op: S) bool {
-    return is(op, "+") or is(op, "===") or is(op, "!==") or is(op, "get") or is(op, "write") or is(op, "instance") or isArithOrRel(op);
+    return is(op, "+") or is(op, "===") or is(op, "!==") or is(op, "==") or is(op, "!=") or is(op, "in") or is(op, "delete") or is(op, "get") or is(op, "write") or is(op, "instance") or isArithOrRel(op);
 }
 fn hasDynamicObjKey(op: S, args: []const Json) bool {
     if (!is(op, "object")) return false;
@@ -55,11 +55,13 @@ const Emitter = struct {
     exceptions: bool = false,
     has_bigint: bool = false,
     has_symbol: bool = false,
+    has_accessors: bool = false,
     async_mode: bool = false,
     zone: usize = 0,
 
     fn canThrowOp(self: *const Emitter, op: S) bool {
         if (canThrow(op)) return true;
+        if (self.has_accessors and (is(op, "get") or is(op, "stepField"))) return true;
         if (self.has_bigint and (isArithOrRel(op) or is(op, "neg") or is(op, "pos") or is(op, "~"))) return true;
         if (self.has_symbol and (is(op, "+") or is(op, "object"))) return true;
         return false;
@@ -254,6 +256,7 @@ pub fn main(init: std.process.Init) !void {
         .exceptions = ir.object.get("exceptions").?.bool,
         .has_bigint = features.bigint,
         .has_symbol = features.symbol,
+        .has_accessors = if (ir.object.get("hasAccessors")) |v| v.bool else false,
     };
     try rt_gen.emitRuntime(&buffer.writer, features);
     try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });

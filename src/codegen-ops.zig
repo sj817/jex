@@ -46,12 +46,13 @@ pub fn expanded(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
     const object = is(op, "object");
     const method = is(op, "method");
     const invoke = is(op, "invoke");
-    const start: usize = if (method) 2 else if (invoke or is(op, "call") or is(op, "math") or is(op, "builtin")) 1 else 0;
+    const call_priv = is(op, "callPriv");
+    const start: usize = if (call_priv) 4 else if (method) 2 else if (invoke or is(op, "call") or is(op, "math") or is(op, "builtin")) 1 else 0;
     try e.out.print("build{d}: {{ var pack{d}:Pack=.{{}}; defer pack{d}.free();\n", .{ id, id, id });
     if (e.exceptions) try e.out.print("var sent{d}=false; defer if(!sent{d}) Builtins.release(pack{d}.values.items);\n", .{ id, id, id });
-    if (invoke or method) {
+    if (invoke or method or call_priv) {
         try e.out.print("const base{d}: {s} = ", .{ id, if (invoke and is(tag(args[0]), "target")) "Class.Target" else "V" });
-        try e.emit(args[start - 1]);
+        try e.emit(if (call_priv) args[2] else args[start - 1]);
         try e.put(";\n");
         if (e.exceptions) {
             const target = invoke and is(tag(args[0]), "target");
@@ -79,7 +80,11 @@ pub fn expanded(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
     }
     if (e.exceptions) try e.out.print("sent{d}=true; ", .{id});
     try e.out.print("break :build{d} ", .{id});
-    if (object or is(op, "array")) try e.put(if (object) "Collection.make(false," else "Collection.make(true,") else if (invoke) try e.out.print("{s}.invoke(base{d},", .{ if (is(tag(args[0]), "target")) "Class" else "Callable", id }) else if (is(op, "call")) try e.out.print("jex_fn_{d}(.{{.args=", .{args[0].integer}) else if (method) {
+    if (object or is(op, "array")) try e.put(if (object) "Collection.make(false," else "Collection.make(true,") else if (invoke) try e.out.print("{s}.invoke(base{d},", .{ if (is(tag(args[0]), "target")) "Class" else "Callable", id }) else if (is(op, "call")) try e.out.print("jex_fn_{d}(.{{.args=", .{args[0].integer}) else if (call_priv) {
+        try e.out.print("LangOps.callPriv({d},{},base{d},\"", .{ args[0].integer, args[1].bool, id });
+        try e.escaped(at(args[3], 1).string);
+        try e.put("\",");
+    } else if (method) {
         try e.put("Builtins.method(\"");
         try e.escaped(args[0].string);
         try e.out.print("\",base{d},", .{id});
@@ -100,36 +105,80 @@ pub fn emitOwnedBinary(e: anytype, op: S, args: []const Json, id: usize) WriteEr
     }
     try e.out.print("sent{d}=true; ", .{id});
     if (!write) try e.out.print("break :operands{d} ", .{id});
-    const equality = is(op, "===") or is(op, "!==");
-    const helper: S = if (write) "Collection.set(" else if (is(op, "get")) "Collection.get(" else if (is(op, "instance")) "Class.instance(" else if (is(op, "+")) "plus(" else if (is(op, "===")) "boolean(V.equal(" else if (is(op, "!==")) "boolean(!V.equal(" else if (is(op, "-")) "Ops.sub(" else if (is(op, "*")) "Ops.mul(" else if (is(op, "/")) "Ops.div(" else if (is(op, "%")) "Ops.rem(" else if (is(op, "**")) "Ops.pow(" else if (is(op, "&")) "Ops.band(" else if (is(op, "|")) "Ops.bor(" else if (is(op, "^")) "Ops.bxor(" else if (is(op, "<<")) "Ops.shl(" else if (is(op, ">>")) "Ops.shr(" else if (is(op, ">>>")) "Ops.ushr(" else if (is(op, "<")) "Ops.lt(" else if (is(op, "<=")) "Ops.le(" else if (is(op, ">")) "Ops.gt(" else "Ops.ge(";
+    const equality = is(op, "===") or is(op, "!==") or is(op, "==") or is(op, "!=");
+    const helper: S = if (write) "Collection.set(" else if (is(op, "get")) "Collection.get(" else if (is(op, "in")) "LangOps.hasProp(" else if (is(op, "delete")) "LangOps.deleteProp(" else if (is(op, "instance")) "Class.instance(" else if (is(op, "+")) "plus(" else if (is(op, "===")) "boolean(V.equal(" else if (is(op, "!==")) "boolean(!V.equal(" else if (is(op, "==")) "boolean(LangOps.looseEqual(" else if (is(op, "!=")) "boolean(!LangOps.looseEqual(" else if (is(op, "-")) "Ops.sub(" else if (is(op, "*")) "Ops.mul(" else if (is(op, "/")) "Ops.div(" else if (is(op, "%")) "Ops.rem(" else if (is(op, "**")) "Ops.pow(" else if (is(op, "&")) "Ops.band(" else if (is(op, "|")) "Ops.bor(" else if (is(op, "^")) "Ops.bxor(" else if (is(op, "<<")) "Ops.shl(" else if (is(op, ">>")) "Ops.shr(" else if (is(op, ">>>")) "Ops.ushr(" else if (is(op, "<")) "Ops.lt(" else if (is(op, "<=")) "Ops.le(" else if (is(op, ">")) "Ops.gt(" else "Ops.ge(";
     try e.put(helper);
     for (args, 0..) |_, i| try e.out.print("op{d}_{d},", .{ id, i });
     try e.put(if (equality) ")); }" else "); }");
     if (write and e.exceptions) try e.propagate();
 }
 
+fn emitClassMembers(e: anytype, members: []const Json) WriteError!void {
+    for (members) |m| {
+        try e.out.print(".{{.kind=.{s},.name=", .{at(m, 1).string});
+        try e.emit(at(m, 2));
+        try e.out.print(".str.bytes,.code=jex_fn_{d}}},", .{at(at(m, 3), 1).integer});
+    }
+    try e.put("})");
+}
+
+fn emitPrivOp(e: anytype, op: S, args: []const Json) WriteError!bool {
+    if (is(op, "hasPriv") or is(op, "getPriv") or is(op, "stepPriv")) {
+        try e.out.print("LangOps.{s}({d},{},", .{ op, args[0].integer, args[1].bool });
+        try e.emit(args[2]);
+        if (!is(op, "hasPriv")) {
+            try e.put(",\"");
+            try e.escaped(at(args[3], 1).string);
+            try e.put("\"");
+            if (is(op, "stepPriv")) try e.out.print(",{},{}", .{ args[4].bool, args[5].bool });
+        }
+        try e.put(")");
+    } else if (is(op, "setPriv")) {
+        try e.put("{ const pbase:V=");
+        try e.emit(args[2]);
+        try e.put("; var psent=false; defer if(!psent) pbase.drop(); const pval:V=");
+        try e.emit(args[4]);
+        try e.out.print("; psent=true; LangOps.setPriv({d},{},pbase,\"", .{ args[0].integer, args[1].bool });
+        try e.escaped(at(args[3], 1).string);
+        try e.put("\",pval); }\n");
+        if (e.exceptions) try e.propagate();
+    } else if (is(op, "callPriv")) {
+        try e.out.print("LangOps.callPriv({d},{},", .{ args[0].integer, args[1].bool });
+        try e.emit(args[2]);
+        try e.put(",\"");
+        try e.escaped(at(args[3], 1).string);
+        try e.put("\",&.{");
+        for (args[4..], 0..) |arg, i| {
+            if (i != 0) try e.put(", ");
+            try e.emit(arg);
+        }
+        try e.put("})");
+    } else return false;
+    return true;
+}
+
 pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!bool {
-    if (is(op, "class")) {
+    if (try emitPrivOp(e, op, args)) return true;
+    if (is(op, "classError")) {
+        try e.out.print("Class.createBuiltinError({d}, \"{s}\", comptime &.{{", .{ args[0].integer, at(args[1], 1).string });
+        try emitClassMembers(e, args[2..]);
+    } else if (is(op, "class")) {
         try e.out.print("Class.create({d}, ", .{args[0].integer});
         try e.emit(args[1]);
         try e.out.print(", {}, comptime &.{{", .{args[2].bool});
-        for (args[3..]) |m| {
-            try e.out.print(".{{.kind=.{s},.name=", .{at(m, 1).string});
-            try e.emit(at(m, 2));
-            try e.out.print(".str.bytes,.code=jex_fn_{d}}},", .{at(at(m, 3), 1).integer});
-        }
-        try e.put("})");
+        try emitClassMembers(e, args[3..]);
     } else if (is(op, "initialize")) {
         try e.out.print("Class.initialize({d});\n", .{args[0].integer});
         if (e.exceptions) try e.propagate();
     } else if (is(op, "receiver")) {
         try e.put(if (e.async_mode) "af.receiver.read()" else "frame.receiver.read()");
-    } else if (is(op, "define")) {
-        try e.put("Collection.define(frame.receiver,");
+    } else if (is(op, "define") or is(op, "defineOwn")) {
+        try e.put(if (is(op, "defineOwn")) "LangOps.defineOwn(frame.receiver," else "Collection.define(frame.receiver,");
         try e.emit(args[0]);
         try e.put(",");
         try e.emit(args[1]);
         try e.put(");\n");
+        if (e.exceptions) try e.propagate();
     } else if (is(op, "target")) {
         try e.out.print("Class.Target{{.kind=.{s},.slot={d},.base=", .{ args[0].string, args[1].integer });
         if (is(args[0].string, "base")) try e.put("frame.receiver") else try e.emit(args[2]);
@@ -399,12 +448,12 @@ pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
         try e.put(if (is(op, "!")) "boolean(!V.truth(" else if (is(op, "neg")) "Ops.neg(" else if (is(op, "~")) "Ops.bnot(" else "Ops.pos(");
         try e.emit(args[0]);
         try e.put(if (is(op, "!")) "))" else ")");
-    } else if (is(op, "+") or is(op, "===") or is(op, "!==")) {
-        try e.put(if (is(op, "+")) "plus(" else if (is(op, "===")) "boolean(V.equal(" else "boolean(!V.equal(");
+    } else if (is(op, "+") or is(op, "===") or is(op, "!==") or is(op, "==") or is(op, "!=") or is(op, "in") or is(op, "delete")) {
+        try e.put(if (is(op, "+")) "plus(" else if (is(op, "===")) "boolean(V.equal(" else if (is(op, "!==")) "boolean(!V.equal(" else if (is(op, "==")) "boolean(LangOps.looseEqual(" else if (is(op, "!=")) "boolean(!LangOps.looseEqual(" else if (is(op, "in")) "LangOps.hasProp(" else "LangOps.deleteProp(");
         try e.emit(args[0]);
         try e.put(", ");
         try e.emit(args[1]);
-        try e.put(if (is(op, "+")) ")" else "))");
+        try e.put(if (is(op, "===") or is(op, "!==") or is(op, "==") or is(op, "!=")) "))" else ")");
     } else {
         const helper: S = if (is(op, "-")) "Ops.sub" else if (is(op, "*")) "Ops.mul" else if (is(op, "/")) "Ops.div" else if (is(op, "%")) "Ops.rem" else if (is(op, "**")) "Ops.pow" else if (is(op, "&")) "Ops.band" else if (is(op, "|")) "Ops.bor" else if (is(op, "^")) "Ops.bxor" else if (is(op, "<<")) "Ops.shl" else if (is(op, ">>")) "Ops.shr" else if (is(op, ">>>")) "Ops.ushr" else if (is(op, "<")) "Ops.lt" else if (is(op, "<=")) "Ops.le" else if (is(op, ">")) "Ops.gt" else if (is(op, ">=")) "Ops.ge" else unreachable;
         try e.out.print("{s}(", .{helper});

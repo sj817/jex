@@ -1,6 +1,6 @@
 # Jex — JavaScript → Executable
 
-**0.1.0-alpha.30 · Windows x64 本地预览**
+**0.1.0-alpha.31 · Windows x64 本地预览**
 
 从一个入口文件出发，把多个本地 TypeScript 或 JavaScript 模块编译成一个独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。支持的语言子集见下文。
 
@@ -72,8 +72,8 @@ npm.cmd run check
 | 可试用 | 限制 |
 | --- | --- |
 | TS 类型标注、类型别名、接口、any | 擦除类型，不验证类型正确性 |
-| number、bigint、symbol、boolean、string、null、undefined | 算术、指数（`**`）、32 位与任意精度 `BigInt`（`123n`、`BigInt()`、`BigInt.asIntN`/`asUintN`、`std.math.big.int.Managed`）位运算与跨类型数值比较、严格相等、字符串拼接；原生 `Symbol`（`Symbol()`、`Symbol.for`/`keyFor`、8 个内置 well-known 符号、计算属性键 `{ [sym]: v }`、`Object.getOwnPropertySymbols`、自定义 `[Symbol.iterator]()` 迭代协议与 `[Symbol.dispose]()`）。非显式转换的任意字符串算术运算或 BigInt/number 混算会在运行时报错 |
-| let、const、if、三元表达式、for、for...of、while、do...while、switch | 支持不带标签的 break 和 continue。标识符支持前置和后置自增、自减。赋值限独立语句或循环更新，支持全部算术/位复合赋值与短路逻辑赋值（`&&=`、`||=`、`??=`） |
+| number、bigint、symbol、boolean、string、null、undefined | 算术、指数（`**`）、32 位与任意精度 `BigInt`（`123n`、`BigInt()`、`BigInt.asIntN`/`asUintN`、`std.math.big.int.Managed`）位运算与跨类型数值比较、严格相等（`===`/`!==`）与抽象相等（`==`/`!=`）、`in`、`delete`、字符串拼接；原生 `Symbol`（`Symbol()`、`Symbol.for`/`keyFor`、8 个内置 well-known 符号、计算属性键 `{ [sym]: v }`、`Object.getOwnPropertySymbols`、自定义 `[Symbol.iterator]()` 迭代协议与 `[Symbol.dispose]()`）。非显式转换的任意字符串算术运算或 BigInt/number 混算会在运行时报错 |
+| let、const、if、三元表达式、for、for...of、for...in、while、do...while、switch | 支持不带标签的 break 和 continue；`for...in` 支持普通对象、数组、字符串、`null`/`undefined` 空循环与异步函数内迭代。标识符支持前置和后置自增、自减。赋值限独立语句或循环更新，支持全部算术/位复合赋值与短路逻辑赋值（`&&=`、`||=`、`??=`） |
 | typeof、void | 支持基本值、函数、类和对象。直接对未声明标识符使用 typeof 得到字符串 undefined。void 会求值并丢弃结果 |
 | 顶层函数、递归、箭头函数、匿名函数表达式（含 `async`） | 函数可以传参、返回、存入数组和捕获外层变量。缺少的参数为 undefined，多余参数仍会求值。`async` 函数与 `await` 表达式编译为原生显式状态机（需默认 ARC 模式） |
 | console、process、queueMicrotask、定时器与 performance | `console` 支持 `log`、`info`、`debug`、`warn`、`error`、`assert`、`dir`、`time`/`timeLog`/`timeEnd`（另支持 `node:console` 的 `new Console(stdout, stderr?)` 自定义流输出）；全局 `process` 支持 `argv`、`env`（读写）、`exitCode`（读写并作用于进程退出码）、`platform`、`arch`、`pid`、`version`、`versions`、`execPath`、`title`、`cwd()`、`chdir()`、`exit()`、`nextTick()`、`uptime()`、`hrtime()`、`memoryUsage()`、`cpuUsage()`、`resourceUsage()`、`stdin.isTTY`/`stdout.isTTY`/`stderr.isTTY`、`stdout.write()`、`stderr.write()` 及事件发射器（`on`/`addListener`/`once`/`prependListener`/`prependOnceListener`/`off`/`removeListener`/`removeAllListeners`/`emit`/`listenerCount`/`listeners`/`eventNames` 与 `beforeExit`/`exit` 生命周期事件）；支持单线程事件循环（`setTimeout`/`clearTimeout`/`setInterval`/`clearInterval`/`setImmediate`/`clearImmediate`）与 User Timing / 高精计时 `performance.now()`、`performance.timeOrigin`、`mark`、`measure`、`getEntries`、`getEntriesByName`、`getEntriesByType`、`clearMarks`、`clearMeasures` |
@@ -90,7 +90,7 @@ node jex.ts build examples/errors.ts --memory-stats
 示例在 price 函数里拒绝负数，调用者捕获异常后继续处理其余价格。四次迭代都会打印 checked，包括抛错和执行 continue 的迭代。
 
 - 支持同步与 `async` 方法中的 throw、try/catch、try/finally 和 try/catch/finally（`await` 可出现在 `try`/`catch`/`finally` 任意位置）。catch 可以省略参数或使用解构。可以抛出普通值，包括 null 和 undefined。
-- `Error`、`TypeError`、`RangeError`、`SyntaxError`、`ReferenceError`、`URIError`、`EvalError` 与 `AggregateError(errors, message?, options?)` 均支持带或不带 `new` 调用、`{ cause }` 选项、`name`/`message`/`cause`/`errors` 属性以及对应的 `instanceof` 检查（如 `e instanceof TypeError` 与 `e instanceof Error`）。`JSON.parse` 与 `RegExp` 非法模式/标志会抛出可捕获的 `SyntaxError`，集合、JSON 循环引用、无效比较器、冻结/不可扩展对象写入、Promise 自解析环/非法执行器/非可迭代组合器入参、非全局正则传入 `matchAll`/`replaceAll`、正则传入 `startsWith`/`endsWith`/`includes` 及 `Object.*`/`Array.from` 的无效入参会抛出或拒绝可捕获的 `TypeError`，`Promise.any` 全员拒绝时返回带 `errors` 数组的 `AggregateError`，越界 `toFixed`/`toString`/`repeat`/`fromCodePoint`/`with` 及无效日期 `toISOString` 会抛出可捕获的 `RangeError`。暂不支持 `stack` 堆栈追踪与用户自定义 `class MyError extends Error`。
+- `Error`、`TypeError`、`RangeError`、`SyntaxError`、`ReferenceError`、`URIError`、`EvalError` 与 `AggregateError(errors, message?, options?)` 均支持带或不带 `new` 调用、`{ cause }` 选项、`name`/`message`/`cause`/`errors` 属性、用户自定义 `class MyError extends Error`（及继承上述全部内置错误子类与多级继承）以及对应的 `instanceof` 检查（如 `e instanceof MyError`、`e instanceof TypeError` 与 `e instanceof Error`）。`JSON.parse` 与 `RegExp` 非法模式/标志会抛出可捕获的 `SyntaxError`，集合、JSON 循环引用、无效比较器、冻结/不可扩展对象写入、只读 getter 写入、跨类私有成员访问、Promise 自解析环/非法执行器/非可迭代组合器入参、非全局正则传入 `matchAll`/`replaceAll`、正则传入 `startsWith`/`endsWith`/`includes` 及 `Object.*`/`Array.from` 的无效入参会抛出或拒绝可捕获的 `TypeError`，`Promise.any` 全员拒绝时返回带 `errors` 数组的 `AggregateError`，越界 `toFixed`/`toString`/`repeat`/`fromCodePoint`/`with` 及无效日期 `toISOString` 会抛出可捕获的 `RangeError`。暂不支持 `stack` 堆栈追踪。
 - finally 在返回、抛错或跳出当前作用域时执行。如果 finally 自身返回、抛错或跳转，则覆盖此前的操作。
 - switch 按严格相等匹配，支持 default 和贯穿执行。请用花括号包住 case 中的 let 或 const 声明。暂不支持标签跳转。
 - 未捕获的显式异常以及微任务排空后仍未处理的 Promise rejection 均会在 stderr 输出 Uncaught，清理所有资源后以状态码 1 退出。Jex 不支持的运行时操作仍以状态码 2 退出，无法用 catch 捕获。开启内存统计后，分配与释放不平衡会以状态码 3 退出。
@@ -105,10 +105,10 @@ node jex.ts build examples/classes.ts
 示例从 10 开始计数。子类把步长 3 加倍，调用父类的 add，最后输出 `16 true 1`。第二项表示实例也属于父类，第三项是静态字段记录的创建次数。
 
 - 支持模块顶层的具名 class 声明、具名导出和具名类的默认导出。可用 new 创建实例，通过 instanceof 检查本类和祖先类。每个实例单独初始化自己的字段。
-- 支持 constructor、公开字段、同步与 `async` 实例/静态方法、static 字段。方法内可用 this，箭头函数可捕获 this。调用方法请写 `obj.method()`，暂不支持单独提取方法值。
-- 支持单继承、覆写、super.method() 和静态方法继承。派生类省略构造器时自动转发参数。显式派生构造器必须以 super(...) 开头。父类初始化完成后执行子类字段初始化，再执行剩余构造语句。
-- 默认 ARC 模式支持实例别名和共享修改。字段、数组或闭包形成回指时会拒绝写入。使用 `--no-arc` 时支持字段初始化、构造器内直接写 `this.name = value` 和只读方法。初始化后不能修改属性，读取实例可能需要深拷贝。
-- 暂不支持类表达式、匿名类、私有字段 #x、计算成员名、存取器、静态块、装饰器、参数属性、构造器返回值和动态原型修改。
+- 支持 constructor、公开与私有（`#x` / `static #x`）字段、同步与 `async` 实例/静态方法与私有方法（`#fn()` / `static #fn()`）、实例/静态/私有存取器（`get x()` / `set x(v)`）、`#x in obj` 品牌检查、`static { ... }` 静态初始化块（与静态字段按声明顺序交错执行）。方法内可用 this，箭头函数可捕获 this 与外层私有成员作用域。调用方法请写 `obj.method()`，暂不支持单独提取方法值。
+- 支持单继承（含 `extends Error`/`TypeError`/`RangeError`/`SyntaxError`/`ReferenceError`/`URIError`/`EvalError`/`AggregateError`）、覆写、super.method() 和静态方法继承。派生类省略构造器时自动转发参数。显式派生构造器必须以 super(...) 开头。父类初始化完成后执行子类字段初始化，再执行剩余构造语句。
+- 默认 ARC 模式支持实例别名和共享修改。字段、数组或闭包形成回指时会拒绝写入。使用 `--no-arc` 时支持公开/私有字段初始化、构造器内直接写 `this.name = value` / `this.#x = value`、`#x in obj`、`static {}`、只读 getter 和只读方法。初始化后不能修改属性，读取实例可能需要深拷贝。
+- 暂不支持类表达式、匿名类、计算成员名、装饰器、参数属性、构造器返回值和动态原型修改。
 
 ## 解构、展开与短路求值
 
@@ -182,6 +182,8 @@ node jex.ts build examples/async-fs-crypto-zstd.ts
 .\dist\async-fs-crypto-zstd.exe
 node jex.ts build examples/web-net-stream-mock.ts
 .\dist\web-net-stream-mock.exe
+node jex.ts build examples/lang-modern-31.ts
+.\dist\lang-modern-31.exe
 ```
 
 | 范围 | 已接入的成员 |
@@ -250,7 +252,7 @@ node jex.ts build examples/collections.ts --memory-stats
 .\dist\collections.exe Ada
 ```
 
-购物车示例输出 `coffee-Ada 2 48`。支持稠密数组、length、索引、普通对象字面量、属性简写、点访问、动态键和嵌套读取。缺失的普通字段或越界索引返回 undefined。可把数组和对象传入函数、返回给调用方，或通过严格相等比较引用身份。
+购物车示例输出 `coffee-Ada 2 48`。支持稠密数组、length、索引、普通对象字面量（含属性简写、方法简写 `{ foo(x) {} }`、`get`/`set` 存取器与 `this` 绑定）、点访问、动态键、嵌套读取、`delete obj.prop`、`prop in obj` 与 `for...in`。缺失的普通字段或越界索引返回 undefined。可把数组和对象传入函数、返回给调用方，或通过严格/抽象相等比较引用身份。
 
 默认模式允许用独立的 `=` 语句修改已有字段和已有索引。所有别名可见修改。产生环、增加字段或直接写入越界索引会在运行时报告错误并以状态码 2 退出。可用 push 追加元素。暂不支持原型链、自定义方法、稀疏数组、直接打印整个容器或对象的隐式类型转换。
 

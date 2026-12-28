@@ -205,6 +205,7 @@ const Builtins = struct {
             if (comptime eq(u8, name, "buffer_byteLength")) return BufferOps.byteLength(args);
             if (comptime eq(u8, name, "buffer_compare")) return BufferOps.bufferCompare(args);
         }
+        if (comptime feat.lang_ops) if (comptime eq(u8, name, "forin_keys")) return LangOps.forInKeys(args);
         if (NodeDispatch.call(name, args)) |res| return res;
         fail("unknown built-in call");
     }
@@ -213,7 +214,9 @@ const Builtins = struct {
             if (base.collection.lookup(name)) |slot| {
                 if (slot.* == .callable) {
                     defer base.drop();
-                    return Callable.invoke(slot.read(), args);
+                    const fn_val = slot.read();
+                    defer fn_val.drop();
+                    return fn_val.callable.callWithReceiver(base, args);
                 }
             }
             if (base.collection.class_id != null)

@@ -38,9 +38,19 @@ const ErrorExtra = struct {
     }
     fn isErrorNamed(comptime err_name: []const u8, value: V) V {
         defer value.drop();
-        if (value == .collection and value.collection.is_error) if (value.collection.lookup("name")) |slot| {
-            if (slot.* == .str and std.mem.eql(u8, slot.str.bytes, err_name)) return boolean(true);
-        };
+        if (value == .collection and value.collection.is_error) {
+            if (value.collection.class_id) |cid| {
+                var cursor: ?usize = cid;
+                while (cursor) |id| : (cursor = Class.table[id].parent) {
+                    if (Class.table[id].builtin_error) |bn| {
+                        if (std.mem.eql(u8, bn, err_name)) return boolean(true);
+                    }
+                }
+            }
+            if (value.collection.lookup("name")) |slot| {
+                if (slot.* == .str and std.mem.eql(u8, slot.str.bytes, err_name)) return boolean(true);
+            }
+        }
         return boolean(false);
     }
 };
@@ -170,9 +180,9 @@ const ObjectExtra = struct {
         const c = obj.collection;
         switch (c.kind) {
             .object => {
-                const order = Objects.ownIndices(c.items);
-                defer allocator.free(order);
-                for (order) |pos| pack.add(c.items[pos].read());
+                const keys = Objects.ownVisibleKeys(c, false);
+                defer allocator.free(keys);
+                for (keys) |kv| pack.add(kv);
             },
             .array => {
                 for (0..c.items.len) |i| pack.add(Objects.indexKey(i));
@@ -209,7 +219,24 @@ const ObjectExtra = struct {
         const wr = !c.is_frozen;
         const cfg = !c.is_sealed and !c.is_frozen;
         return switch (c.kind) {
-            .object => if (c.lookup(key)) |slot| makeDescriptor(slot.read(), wr, !c.is_error, cfg) else .undef,
+            .object => blk: {
+                if (key.len > 0 and key[0] == 0) break :blk .undef;
+                if (c.lookup(key)) |slot| {
+                    const is_enum = !LangOps.isErrorHiddenKey(c, key);
+                    break :blk makeDescriptor(slot.read(), wr, is_enum, cfg);
+                }
+                const g = LangOps.lookupAccessor(c, "\x00g:", key);
+                const s = LangOps.lookupAccessor(c, "\x00s:", key);
+                if (g != null or s != null) {
+                    break :blk Collection.make(false, &.{
+                        str("get"),          if (g) |gv| gv.read() else .undef,
+                        str("set"),          if (s) |sv| sv.read() else .undef,
+                        str("enumerable"),   boolean(true),
+                        str("configurable"), boolean(cfg),
+                    });
+                }
+                break :blk .undef;
+            },
             .array => blk: {
                 if (eq(u8, key, "length")) break :blk makeDescriptor(Builtins.size(c.items.len), wr, false, false);
                 if (c.lookup(key)) |slot| break :blk makeDescriptor(slot.read(), wr, true, cfg);

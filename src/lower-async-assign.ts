@@ -52,7 +52,22 @@ export function lowerAsyncAssign(ctx: AsyncCtx, n: AssignmentExpression): void {
     return
   }
   if (n.left.type === 'MemberExpression') {
-    if (n.left.property.type === 'PrivateIdentifier') env.unit.fail(n.left)
+    if (n.left.property.type === 'PrivateIdentifier') {
+      const info = env.resolvePrivate(n.left.property, n.left.property.name)
+      const objRaw = lowerAsyncExpr(ctx, n.left.object)
+      const obj = containsAwait(n.right) ? spill(ctx, objRaw) : objRaw
+      const rhs = lowerAsyncExpr(ctx, n.right)
+      const finalVal: IR =
+        n.operator === '='
+          ? rhs
+          : [
+              n.operator.slice(0, -1),
+              ['getPriv', info.slot, info.isStatic, obj, ['str', info.mangled]],
+              rhs,
+            ]
+      ctx.emit(['setPriv', info.slot, info.isStatic, obj, ['str', info.mangled], finalVal])
+      return
+    }
     if (n.left.object.type === 'MemberExpression' && isProcessEnvMember(env, n.left.object)) {
       if (n.operator !== '=') env.unit.fail(n, 'process.env only supports = assignment')
       const keyRaw: IR = n.left.computed

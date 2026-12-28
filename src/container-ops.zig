@@ -51,15 +51,26 @@ const CollectionOps = struct {
         if (comptime feat.weak) if (self.kind == .weak_map or self.kind == .weak_set) return WeakCollections.getProperty(name);
         if (NodeDispatch.getExtendedProperty(self, name)) |res| return res;
         if ((self.kind == .map or self.kind == .set) and std.mem.eql(u8, name, "size")) return num(@floatFromInt(self.table.?.count));
+        if (name.len > 0 and name[0] == 0) return .undef;
         if (self.lookup(name)) |slot| return slot.read();
+        if (LangOps.lookupAccessor(self, "\x00g:", name)) |g| {
+            return if (g.* == .callable) g.callable.callWithReceiver(base, &.{}) else .undef;
+        }
+        if (LangOps.lookupAccessor(self, "\x00s:", name) != null) return .undef;
         if (self.class_id != null) {
             var next = self.class_id;
             while (next) |id| : (next = Class.table[id].parent) {
                 if (self.is_class and id != self.class_id.?) {
                     if (globalSlot(id).collection.lookup(name)) |slot| return slot.read();
                 }
+                const gk: Class.Kind = if (self.is_class) .static_getter else .getter;
+                if (Class.find(id, gk, name)) |m| return m.code(.{ .receiver = base, .args = &.{} });
+                const sk: Class.Kind = if (self.is_class) .static_setter else .setter;
+                if (Class.find(id, sk, name) != null) return .undef;
                 if (Class.find(id, if (self.is_class) .static_method else .method, name) != null)
                     fail("class methods require direct calls");
+                if (!self.is_class and Class.table[id].builtin_error != null and std.mem.eql(u8, name, "name"))
+                    return str(Class.table[id].builtin_error.?);
             }
         }
         return fallbackProperty(self, name);
@@ -154,9 +165,50 @@ const CollectionOps = struct {
             return num(if (prefix) next else old);
         };
         if (base != .collection or base.collection.kind != .object) fail("expected object");
-        if (base.collection.is_frozen) return Flow.throwError("TypeError", "Cannot assign to read only property of object");
-        const slot = base.collection.lookup(key.str.bytes) orelse fail("expected existing field");
+        const self = base.collection;
+        const prop = key.str.bytes;
+        const has_acc = LangOps.lookupAccessor(self, "\x00g:", prop) != null or LangOps.lookupAccessor(self, "\x00s:", prop) != null or
+            (if (self.class_id) |cid| (Class.findAccessor(cid, self.is_class, false, prop) != null or Class.findAccessor(cid, self.is_class, true, prop) != null) else false);
+        if (has_acc) {
+            const cur = getBorrowed(base, key.read());
+            if (pending != null) {
+                cur.drop();
+                return .undef;
+            }
+            const old_n = cur.number();
+            const next_v = num(if (inc) old_n + 1 else old_n - 1);
+            define(base, key.read(), next_v);
+            if (pending != null) return .undef;
+            return if (prefix) next_v else num(old_n);
+        }
+        if (self.is_frozen) return Flow.throwError("TypeError", "Cannot assign to read only property of object");
+        const slot = self.lookup(prop) orelse fail("expected existing field");
         return V.step(slot, inc, prefix);
+    }
+
+    fn trySetAccessor(base: V, self: *Collection, prop_name: []const u8, value: V) bool {
+        if (self.kind != .object or (prop_name.len > 0 and prop_name[0] == 0)) return false;
+        if (LangOps.lookupAccessor(self, "\x00s:", prop_name)) |s| {
+            if (s.* == .callable) s.callable.callWithReceiver(base, &.{value}).drop() else value.drop();
+            return true;
+        }
+        if (LangOps.lookupAccessor(self, "\x00g:", prop_name) != null) {
+            value.drop();
+            _ = Flow.throwError("TypeError", "Cannot set property which has only a getter");
+            return true;
+        }
+        if (self.class_id) |cid| {
+            if (Class.findAccessor(cid, self.is_class, true, prop_name)) |m| {
+                m.code(.{ .receiver = base, .args = &.{value} }).drop();
+                return true;
+            }
+            if (Class.findAccessor(cid, self.is_class, false, prop_name) != null) {
+                value.drop();
+                _ = Flow.throwError("TypeError", "Cannot set property which has only a getter");
+                return true;
+            }
+        }
+        return false;
     }
 
     fn define(base: V, key: V, value: V) void {
@@ -252,6 +304,7 @@ const CollectionOps = struct {
         };
         var buf: [64]u8 = undefined;
         const prop_name = Collection.property(key, &buf);
+        if (trySetAccessor(base, self, prop_name, value)) return;
         const slot = self.lookup(prop_name);
         if (self.is_frozen) {
             value.drop();

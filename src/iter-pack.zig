@@ -200,13 +200,28 @@ const Pack = struct {
         defer v.drop();
         if (v == .nil or v == .undef) return;
         if (v != .collection or v.collection.kind != .object) fail("expected plain object spread");
-        const items = v.collection.items;
-        var i: usize = 0;
-        fields: while (i < items.len) : (i += 2) {
-            if (items[i] == .str) {
-                for (excluded) |key| if (key == .str and std.mem.eql(u8, key.str.bytes, items[i].str.bytes)) continue :fields;
+        const c = v.collection;
+        const keys = Objects.ownVisibleKeys(c, c.is_error);
+        defer {
+            Builtins.release(keys);
+            allocator.free(keys);
+        }
+        fields: for (keys) |kv| {
+            for (excluded) |key| if (key == .str and std.mem.eql(u8, key.str.bytes, kv.str.bytes)) continue :fields;
+            const val = LangOps.readOwnProp(v, kv.str.bytes) orelse .undef;
+            if (pending != null) {
+                val.drop();
+                return;
             }
-            self.field(items[i].read(), items[i + 1].read());
+            self.field(kv.read(), val);
+        }
+        if (comptime feat.symbol) {
+            var si: usize = 0;
+            while (si < c.items.len) : (si += 2) {
+                if (c.items[si] == .collection and c.items[si].collection.kind == .symbol) {
+                    self.field(c.items[si].read(), c.items[si + 1].read());
+                }
+            }
         }
     }
     fn omit(v: V, keys: []const V) V {

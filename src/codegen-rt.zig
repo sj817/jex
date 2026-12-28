@@ -3,6 +3,7 @@ const Json = std.json.Value;
 const WriteError = std.Io.Writer.Error;
 
 pub const Features = struct {
+    lang_ops: bool = false,
     weak: bool = false,
     obj_extra: bool = false,
     bigint: bool = false,
@@ -48,6 +49,12 @@ fn emitBool(out: *std.Io.Writer, name: []const u8, val: bool) WriteError!void {
     try out.print("    const {s} = {};\n", .{ name, val });
 }
 
+fn hasNodeExtra(f: Features) bool {
+    return f.binary or f.zlib or f.v8 or f.child_proc or f.async_rt or f.streams or f.net or
+        f.http_web or f.http_node or f.util_web or f.crypto or f.crypto_asym or f.als_diag or
+        f.ws or f.constants or f.mc or f.tls or f.test_rt or f.mod_builtin or f.fs_os or f.weak;
+}
+
 pub fn emitRuntime(out: *std.Io.Writer, f: Features) WriteError!void {
     try out.writeAll(@embedFile("runtime.zig"));
     try out.writeAll("\nconst feat = struct {\n");
@@ -61,6 +68,27 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features) WriteError!void {
     try out.writeAll(@embedFile("container-ops.zig"));
     try out.writeAll(@embedFile("iter-pack.zig"));
     try out.writeAll(@embedFile("class.zig"));
+    if (f.lang_ops) {
+        try out.writeAll(@embedFile("lang-ops.zig"));
+    } else {
+        try out.writeAll(
+            \\const LangOps = struct {
+            \\    fn lookupAccessor(_: *Collection, _: []const u8, _: []const u8) ?*V { return null; }
+            \\    fn isErrorHiddenKey(c: *const Collection, k: []const u8) bool {
+            \\        if (!c.is_error) return false;
+            \\        return std.mem.eql(u8, k, "name") or std.mem.eql(u8, k, "message") or std.mem.eql(u8, k, "cause") or std.mem.eql(u8, k, "errors");
+            \\    }
+            \\    fn builtinErrorName(_: *const Collection) ?[]const u8 { return null; }
+            \\    fn ownKeyName(raw: []const u8) ?[]const u8 { return raw; }
+            \\    fn hasOwnPublic(self: *Collection, name: []const u8) bool { return self.lookup(name) != null; }
+            \\    fn readOwnProp(base: V, key: []const u8) ?V {
+            \\        return if (base.collection.lookup(key)) |sl| sl.read() else null;
+            \\    }
+            \\    fn initBuiltinError(_: []const u8, _: V, _: []const V) void { unreachable; }
+            \\};
+            \\
+        );
+    }
     try out.writeAll(@embedFile("builtins.zig"));
     try out.writeAll(@embedFile("number.zig"));
     try out.writeAll(@embedFile("string-extra.zig"));
@@ -70,7 +98,21 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features) WriteError!void {
     try out.writeAll(@embedFile("process.zig"));
     try out.writeAll(@embedFile("process-extra.zig"));
     try emitOptionalModules(out, f);
-    try out.writeAll(@embedFile("node-dispatch-extra.zig"));
+    if (hasNodeExtra(f)) {
+        try out.writeAll(@embedFile("node-dispatch-extra.zig"));
+    } else {
+        try out.writeAll(
+            \\const NodeDispatchExtra = struct {
+            \\    fn call(comptime _: []const u8, _: []const V) ?V { return null; }
+            \\    fn readExtended(_: *Collection) ?V { return null; }
+            \\    fn dropExtended(_: *Collection) void { unreachable; }
+            \\    fn getExtendedProperty(_: *Collection, _: []const u8) ?V { return null; }
+            \\    fn reachesExtended(_: *Collection, _: *Collection) bool { return false; }
+            \\    fn extendedMethod(comptime _: []const u8, _: V, _: []const V) V { unreachable; }
+            \\};
+            \\
+        );
+    }
     try out.writeAll(@embedFile("node-dispatch.zig"));
 }
 

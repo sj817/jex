@@ -2,6 +2,7 @@ import type { Node, Function as OxcFunction } from 'oxc-parser'
 import { collectFeatures } from './features.ts'
 import type { Compiled, CompileOptions, CompilerState, IR } from './ir.ts'
 import { compileAsyncFunction } from './lower-async.ts'
+import { collectDeclaredMethods, privateMangle } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
 import { lowerBind, lowerSequence } from './lower-stmt.ts'
 import { link, type Stmt, type Unit } from './modules.ts'
@@ -22,16 +23,47 @@ function compileFunction(
     return compileAsyncFunction(state, unit, params, body, options)
   }
   const fixed = params.length - Number(params.at(-1)?.type === 'RestElement')
-  const env = new ScopeEnv(state, unit, options.top, options.outer, options.captures, options.home)
+  const env = new ScopeEnv(
+    state,
+    unit,
+    options.top,
+    options.outer,
+    options.captures,
+    options.home,
+    options.privates,
+    options.hasThis,
+    options.noReturn,
+  )
   for (const p of params) env.reserve(p)
   const code: IR[] = params.flatMap((p, i) =>
     p.type === 'RestElement'
       ? lowerBind(env, p.argument, ['rest', i], 'let')
       : lowerBind(env, p, ['parameter', i], 'let'),
   )
-  for (const f of env.home?.fields ?? []) {
-    if (f.key.type !== 'Identifier') unit.fail(f)
-    code.push(['define', ['str', f.key.name], f.value ? lowerExpr(env, f.value) : ['undefined']])
+  if (env.home) {
+    const homeSlot = env.home.slot
+    for (const f of env.home.fields ?? []) {
+      if (f.key.type !== 'Identifier' && f.key.type !== 'PrivateIdentifier') unit.fail(f)
+      const key =
+        f.key.type === 'PrivateIdentifier' ? privateMangle(homeSlot, f.key.name) : f.key.name
+      code.push(['defineOwn', ['str', key], f.value ? lowerExpr(env, f.value) : ['undefined']])
+    }
+    for (const item of env.home.staticItems ?? []) {
+      if (item.type === 'StaticBlock') {
+        code.push(env.scoped(() => ['block', ...lowerSequence(env, item.body)]))
+      } else {
+        if (item.key.type !== 'Identifier' && item.key.type !== 'PrivateIdentifier') unit.fail(item)
+        const key =
+          item.key.type === 'PrivateIdentifier'
+            ? privateMangle(homeSlot, item.key.name)
+            : item.key.name
+        code.push([
+          'defineOwn',
+          ['str', key],
+          item.value ? lowerExpr(env, item.value) : ['undefined'],
+        ])
+      }
+    }
   }
   let restBody = body
   if (Array.isArray(restBody) && !env.ready && env.home) {
@@ -57,17 +89,6 @@ function compileFunction(
   else code.push(['return', lowerExpr(env, restBody)])
   env.runFixups()
   return [fixed, env.count, code]
-}
-
-function collectClassMethods(units: Unit[]): Set<string> {
-  const classMethods = new Set<string>()
-  for (const module of units)
-    for (const n of module.body)
-      if (n.type === 'ClassDeclaration')
-        for (const m of n.body.body)
-          if (m.type === 'MethodDefinition' && m.key.type === 'Identifier')
-            classMethods.add(m.key.name)
-  return classMethods
 }
 
 function pruneFunctions(entry: Compiled, all: Compiled[], nextId: number) {
@@ -97,11 +118,14 @@ function pruneFunctions(entry: Compiled, all: Compiled[], nextId: number) {
 // This bridge only handles syntax and names. Source identifiers never become Zig text.
 export function lower(file: string, source?: string, { noArc = false } = {}) {
   const graph = link(file, source)
+  const declared = collectDeclaredMethods(graph.units)
   const state: CompilerState = {
     noArc,
     control: false,
     exceptions: false,
-    classMethods: collectClassMethods(graph.units),
+    hasAccessors: false,
+    classMethods: declared.classMethods,
+    objectMethods: declared.objectMethods,
     builtinWrappers: new Map(),
     all: [],
     nextId: graph.functions,
@@ -129,6 +153,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
     features,
     control: state.control || needsEx,
     exceptions: needsEx,
+    hasAccessors: state.hasAccessors,
     globals: graph.globals,
     modules: graph.units.length,
     removed,

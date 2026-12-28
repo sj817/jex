@@ -1,4 +1,4 @@
-import type { Node, Function as OxcFunction, PropertyDefinition } from 'oxc-parser'
+import type { Node, Function as OxcFunction, PropertyDefinition, StaticBlock } from 'oxc-parser'
 import type { Stmt, Unit } from './modules.ts'
 
 export type IR = [string, ...(number | boolean | string | IR)[]]
@@ -14,24 +14,42 @@ export type Slot = { pending: true } | Local
 export type AsyncState = [number, number, IR[]]
 export type Compiled = [number, number, IR[]] | [number, number, IR[], AsyncState[]]
 export type Field = PropertyDefinition
+export type PrivateInfo = {
+  slot: number
+  isStatic: boolean
+  kind: 'field' | 'method' | 'accessor'
+  mangled: string
+}
+export type PrivateScope = {
+  slot: number
+  members: Map<string, PrivateInfo>
+  parent?: PrivateScope
+}
 export type ClassScope = {
   slot: number
   derived: boolean
-  kind: 'ctor' | 'method' | 'fields'
+  kind: 'ctor' | 'method' | 'fields' | 'static_block'
   fields?: Field[]
+  staticItems?: (Field | StaticBlock)[]
+  privates?: PrivateScope
 }
 export type CompileOptions = {
   top?: boolean
   outer?: (name: string) => Slot | undefined
   captures?: IR[]
   home?: ClassScope
+  privates?: PrivateScope
+  hasThis?: boolean
+  noReturn?: boolean
   isAsync?: boolean
 }
 export type CompilerState = {
   noArc: boolean
   control: boolean
   exceptions: boolean
+  hasAccessors: boolean
   classMethods: Set<string>
+  objectMethods: Set<string>
   builtinWrappers: Map<string, number>
   all: Compiled[]
   nextId: number

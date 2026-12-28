@@ -4,6 +4,8 @@ import {
   type CompilerState,
   type IR,
   type Local,
+  type PrivateInfo,
+  type PrivateScope,
   rawSlot,
   type Slot,
 } from './ir.ts'
@@ -16,6 +18,8 @@ export class ScopeEnv {
   outer?: (name: string) => Slot | undefined
   captures: IR[]
   home?: ClassScope
+  privates?: PrivateScope
+  noReturn: boolean
   scopes: Map<string, Slot>[]
   captured: Map<string, Local>
   fixups: (() => void)[]
@@ -30,6 +34,9 @@ export class ScopeEnv {
     outer?: (name: string) => Slot | undefined,
     captures: IR[] = [],
     home?: ClassScope,
+    privates?: PrivateScope,
+    hasThis = false,
+    noReturn = false,
   ) {
     this.state = state
     this.unit = unit
@@ -37,19 +44,31 @@ export class ScopeEnv {
     this.outer = outer
     this.captures = captures
     this.home = home
+    this.privates = privates ?? home?.privates
+    this.noReturn = noReturn
     this.scopes = [new Map()]
     this.captured = new Map()
     this.fixups = []
     this.replacements = new Map()
     this.count = 0
     this.ready = !(home?.kind === 'ctor' && home.derived)
-    if (home) {
+    if (home || hasThis) {
       this.current().set('#this', {
         slot: -1,
         constant: true,
         state: { captured: false, written: false },
       })
     }
+  }
+
+  resolvePrivate(n: Node, name: string): PrivateInfo {
+    let cur = this.privates
+    while (cur) {
+      const found = cur.members.get(name)
+      if (found) return found
+      cur = cur.parent
+    }
+    return this.unit.fail(n, `unknown private member #${name}`)
   }
 
   current(): Map<string, Slot> {

@@ -271,9 +271,6 @@ try {
   const invalid = [
     'eval("1")',
     'new Function("return 1")',
-    'class A { #secret=2 }',
-    'class A { get x(){return 2} }',
-    'class A { static {} }',
     'class A { async constructor(){} }',
     'class A { constructor(){ return {} } }',
     'class A {} class B extends A { constructor(){ this.n=2; super() } }',
@@ -290,7 +287,6 @@ try {
     'break',
     'continue',
     'import("fs")',
-    'const x = {get x(){return 1}}',
     'const a = 1; a++',
     'let x = x',
     'const a =',
@@ -325,8 +321,8 @@ try {
   await runner.runAll()
   console.log(
     'PASS',
-    invalid.length + 142,
-    'invalid sources, 186 no-ARC writes, 91 invalid runtime operations and 10 uncaught errors verified',
+    invalid.length + 151,
+    'invalid sources, 191 no-ARC writes, 91 invalid runtime operations and 10 uncaught errors verified',
   )
 } finally {
   rmSync(tmp, { recursive: true, force: true })

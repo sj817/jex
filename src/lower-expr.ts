@@ -70,7 +70,11 @@ function lowerChain(env: ScopeEnv, root: Node): IR {
   return next(0)
 }
 
-function lowerFunctionExpr(env: ScopeEnv, n: ArrowFunctionExpression | OxcFunction): IR {
+function lowerFunctionExpr(
+  env: ScopeEnv,
+  n: ArrowFunctionExpression | OxcFunction,
+  hasThis = false,
+): IR {
   if (n.generator || n.id || !n.body)
     env.unit.fail(n, 'expected an anonymous non-generator function')
   if (n.async && env.state.noArc) env.unit.fail(n, 'Promise and async require ARC')
@@ -86,6 +90,8 @@ function lowerFunctionExpr(env: ScopeEnv, n: ArrowFunctionExpression | OxcFuncti
           ? (name) => env.lookup(name)
           : (name) => (name === '#this' ? undefined : env.lookup(name)),
       captures,
+      privates: env.privates,
+      hasThis,
       isAsync: n.async,
     },
   )
@@ -136,10 +142,38 @@ function lowerUnaryExpr(env: ScopeEnv, n: UnaryExpression): IR {
     return ['typeof', lowerExpr(env, x)]
   }
   if (n.operator === 'void') return ['void', lowerExpr(env, n.argument)]
+  if (n.operator === 'delete') return lowerDeleteExpr(env, n)
   if (!['!', '-', '+', '~'].includes(n.operator))
     env.unit.fail(n, `unsupported unary ${n.operator}`)
   const op = n.operator === '-' ? 'neg' : n.operator === '+' ? 'pos' : n.operator
   return [op, lowerExpr(env, n.argument)]
+}
+
+function lowerDeleteExpr(env: ScopeEnv, n: UnaryExpression): IR {
+  const arg = n.argument
+  if (arg.type === 'Identifier') env.unit.fail(n, 'delete of unqualified identifier')
+  if (arg.type === 'MemberExpression') {
+    if (arg.property.type === 'PrivateIdentifier') env.unit.fail(n, 'cannot delete private member')
+    if (env.state.noArc) env.unit.fail(n, 'property writes require ARC')
+    env.state.control = env.state.exceptions = true
+    const key: IR = arg.computed ? lowerExpr(env, arg.property) : ['str', arg.property.name]
+    return ['delete', lowerExpr(env, arg.object), key]
+  }
+  if (arg.type === 'ChainExpression' && arg.expression.type === 'MemberExpression') {
+    const m = arg.expression
+    if (m.property.type === 'PrivateIdentifier') env.unit.fail(n, 'cannot delete private member')
+    if (env.state.noArc) env.unit.fail(n, 'property writes require ARC')
+    env.state.control = env.state.exceptions = true
+    const slot = env.allocSlot()
+    const key: IR = m.computed ? lowerExpr(env, m.property) : ['str', m.property.name]
+    return [
+      'lazy',
+      '??',
+      ['guard', slot, lowerExpr(env, m.object), ['delete', ['local', slot], key]],
+      ['bool', true],
+    ]
+  }
+  return ['lazy', '??', ['void', lowerExpr(env, arg)], ['bool', true]]
 }
 
 const binaryOps = new Set([
@@ -159,44 +193,87 @@ const binaryOps = new Set([
   '<=',
   '>',
   '>=',
+  '==',
+  '!=',
   '===',
   '!==',
 ])
 
 function lowerBinaryExpr(env: ScopeEnv, n: Extract<Node, { type: 'BinaryExpression' }>): IR {
-  if (n.left.type === 'PrivateIdentifier') return env.unit.fail(n)
+  if (n.left.type === 'PrivateIdentifier') {
+    if (n.operator !== 'in') return env.unit.fail(n)
+    env.state.control = env.state.exceptions = true
+    const info = env.resolvePrivate(n.left, n.left.name)
+    return ['hasPriv', info.slot, info.isStatic, lowerExpr(env, n.right)]
+  }
+  if (n.operator === 'in') {
+    env.state.control = env.state.exceptions = true
+    return ['in', lowerExpr(env, n.left), lowerExpr(env, n.right)]
+  }
   if (n.operator === 'instanceof') return lowerInstanceof(env, n.left, n.right, lowerExpr)
   if (!binaryOps.has(n.operator)) env.unit.fail(n, `unsupported operator ${n.operator}`)
   return [n.operator, lowerExpr(env, n.left), lowerExpr(env, n.right)]
 }
 
 function lowerObjectExpr(env: ScopeEnv, n: ObjectExpression): IR {
-  const keys = new Set<string>()
+  const seen = new Set<string>()
   const pairs: IR[] = []
   for (const p of n.properties) {
     if (p.type === 'SpreadElement') {
       pairs.push(lowerExpr(env, p))
       continue
     }
-    if (p.type !== 'Property' || p.method || p.kind !== 'init')
+    if (p.type !== 'Property') env.unit.fail(p, 'expected property')
+    const isAccessor = p.kind === 'get' || p.kind === 'set'
+    if (isAccessor) {
+      if (p.computed) env.unit.fail(p, 'computed accessor keys are not supported')
+      if (p.value.type !== 'FunctionExpression' || p.value.async || p.value.generator)
+        env.unit.fail(p, 'expected synchronous accessor function')
+      env.state.hasAccessors = env.state.control = env.state.exceptions = true
+    } else if (p.kind !== 'init') {
       env.unit.fail(p, 'expected plain data property')
+    }
     if (p.computed) {
       env.state.control = env.state.exceptions = true
-      pairs.push(lowerExpr(env, p.key), lowerExpr(env, p.value))
+      const val =
+        p.method && p.value.type === 'FunctionExpression'
+          ? lowerFunctionExpr(env, p.value, true)
+          : lowerExpr(env, p.value)
+      pairs.push(lowerExpr(env, p.key), val)
       continue
     }
     const rawKey =
       p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null
     const key = typeof rawKey === 'number' && Number.isFinite(rawKey) ? String(rawKey) : rawKey
-    if (typeof key !== 'string' || !key.isWellFormed() || key === '__proto__' || keys.has(key))
+    if (typeof key !== 'string' || !key.isWellFormed() || key === '__proto__')
       env.unit.fail(p, 'expected unique string key without __proto__')
-    keys.add(key)
-    pairs.push(['str', key], lowerExpr(env, p.value))
+    if (isAccessor) {
+      const accTag = `${p.kind}:${key}`
+      if (seen.has(accTag) || seen.has(`val:${key}`))
+        env.unit.fail(p, 'duplicate or conflicting accessor')
+      seen.add(accTag)
+      const fnExpr = lowerFunctionExpr(env, p.value as OxcFunction, true)
+      pairs.push(['str', `\x00${p.kind === 'get' ? 'g' : 's'}:${key}`], fnExpr)
+    } else {
+      if (seen.has(`val:${key}`) || seen.has(`get:${key}`) || seen.has(`set:${key}`))
+        env.unit.fail(p, 'expected unique string key without __proto__')
+      seen.add(`val:${key}`)
+      const val =
+        p.method && p.value.type === 'FunctionExpression'
+          ? lowerFunctionExpr(env, p.value, true)
+          : lowerExpr(env, p.value)
+      pairs.push(['str', key], val)
+    }
   }
   return ['object', ...pairs]
 }
 
 function lowerMemberExpr(env: ScopeEnv, n: MemberExpression): IR {
+  if (!n.computed && n.property.type === 'PrivateIdentifier') {
+    const info = env.resolvePrivate(n.property, n.property.name)
+    env.state.control = env.state.exceptions = true
+    return ['getPriv', info.slot, info.isStatic, lowerExpr(env, n.object), ['str', info.mangled]]
+  }
   const builtinStatic = lowerBuiltinStaticMember(env, n)
   if (builtinStatic) return builtinStatic
   const b = env.namespace(n)
@@ -214,12 +291,14 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
   const args = n.arguments.map((a) => lowerExpr(env, a))
   const builtinCall = lowerBuiltinMemberCall(env, n, c.object, name, args)
   if (builtinCall) return builtinCall
-  if (!methods.has(name) && !env.state.classMethods.has(name)) {
+  const knownObj = env.state.objectMethods.has(name)
+  if (!methods.has(name) && !env.state.classMethods.has(name) && !knownObj) {
     if (c.optional) return ['invoke', lowerExpr(env, c), ...args]
     env.unit.fail(n, `unsupported method .${name}`)
   }
-  if (env.state.noArc && !env.state.classMethods.has(name)) checkNoArcMethod(env, n, name)
-  if (throwingMethods.has(name)) env.state.control = env.state.exceptions = true
+  if (env.state.noArc && !env.state.classMethods.has(name) && !knownObj)
+    checkNoArcMethod(env, n, name)
+  if (throwingMethods.has(name) || knownObj) env.state.control = env.state.exceptions = true
   return ['method', name, lowerExpr(env, c.object), ...args]
 }
 
@@ -272,6 +351,18 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   if (c.type === 'MemberExpression') {
     const procCall = lowerProcessCall(env, n, c, () => n.arguments.map((a) => lowerExpr(env, a)))
     if (procCall) return procCall
+  }
+  if (c.type === 'MemberExpression' && !c.computed && c.property.type === 'PrivateIdentifier') {
+    const info = env.resolvePrivate(c.property, c.property.name)
+    env.state.control = env.state.exceptions = true
+    return [
+      'callPriv',
+      info.slot,
+      info.isStatic,
+      lowerExpr(env, c.object),
+      ['str', info.mangled],
+      ...n.arguments.map((a) => lowerExpr(env, a)),
+    ]
   }
   const ns = c.type === 'MemberExpression' ? env.namespace(c) : undefined
   if (!ns && c.type === 'MemberExpression' && !c.computed && c.property.type === 'Identifier')
