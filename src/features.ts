@@ -85,6 +85,7 @@ function markObjExtraOp(f: RuntimeFeatures, op: string): boolean {
     op === 'global_unescape' ||
     op === 'map_groupBy' ||
     op === 'regex_escape' ||
+    op === 'string_raw' ||
     (op.startsWith('object_') &&
       ![
         'object_keys',
@@ -130,6 +131,7 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
   else if (op.startsWith('regex_') && op !== 'regex_escape') f.regex = true
   else if (
     op.startsWith('promise_') ||
+    op === 'array_fromAsync' ||
     op.startsWith('tp_') ||
     op.startsWith('perf_') ||
     op === 'global_queueMicrotask' ||
@@ -143,7 +145,7 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
   ) {
     f.async_rt = true
     if (op.startsWith('tp_')) f.events = true
-    if (op === 'tp_setInterval') f.symbol = true
+    if (op === 'tp_setInterval' || op === 'array_fromAsync') f.symbol = true
   } else if (
     op.startsWith('uint8_') ||
     op.startsWith('buffer_') ||
@@ -158,7 +160,7 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
   ) {
     f.binary = true
     if (op.startsWith('ta_bigint64_') || op.startsWith('ta_biguint64_')) f.bigint = true
-    if (op === 'blob_new' || op === 'file_new') {
+    if (op === 'blob_new' || op === 'file_new' || op === 'buffer_resolveObjectURL') {
       f.async_rt = true
       f.date = true
     }
@@ -425,6 +427,42 @@ function closeFeatures(f: RuntimeFeatures): RuntimeFeatures {
   return f
 }
 
+function markMethodFeature(f: RuntimeFeatures, m: string): void {
+  if (m === 'stream' && (f.binary || f.http_web)) f.streams = true
+  if (m === 'match' || m === 'matchAll' || m === 'search') f.regex = true
+  if (
+    m === 'take' ||
+    m === 'drop' ||
+    m === 'toArray' ||
+    m === 'call' ||
+    m === 'apply' ||
+    m === 'bind' ||
+    m === 'toExponential' ||
+    m === 'toPrecision' ||
+    m === 'substr'
+  ) {
+    f.obj_extra = true
+    if (m === 'take' || m === 'drop' || m === 'toArray') f.symbol = true
+  }
+  if (
+    m === 'union' ||
+    m === 'intersection' ||
+    m === 'difference' ||
+    m === 'symmetricDifference' ||
+    m === 'isSubsetOf' ||
+    m === 'isSupersetOf' ||
+    m === 'isDisjointFrom'
+  )
+    f.obj_extra = true
+  if (
+    m.startsWith('readBig') ||
+    m.startsWith('writeBig') ||
+    m.startsWith('getBig') ||
+    m.startsWith('setBig')
+  )
+    f.bigint = true
+}
+
 export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
   const f = emptyFeatures()
   function walk(ir: IR) {
@@ -468,37 +506,7 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
       )
         f.async_rt = true
     } else if (op === 'method' && typeof ir[1] === 'string') {
-      const m = ir[1]
-      if (m === 'stream' && (f.binary || f.http_web)) f.streams = true
-      if (m === 'match' || m === 'matchAll' || m === 'search') f.regex = true
-      if (
-        m === 'take' ||
-        m === 'drop' ||
-        m === 'toArray' ||
-        m === 'call' ||
-        m === 'apply' ||
-        m === 'bind'
-      ) {
-        f.obj_extra = true
-        if (m === 'take' || m === 'drop' || m === 'toArray') f.symbol = true
-      }
-      if (
-        m === 'union' ||
-        m === 'intersection' ||
-        m === 'difference' ||
-        m === 'symmetricDifference' ||
-        m === 'isSubsetOf' ||
-        m === 'isSupersetOf' ||
-        m === 'isDisjointFrom'
-      )
-        f.obj_extra = true
-      if (
-        m.startsWith('readBig') ||
-        m.startsWith('writeBig') ||
-        m.startsWith('getBig') ||
-        m.startsWith('setBig')
-      )
-        f.bigint = true
+      markMethodFeature(f, ir[1])
     }
     for (const item of ir) if (Array.isArray(item)) walk(item)
   }

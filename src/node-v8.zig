@@ -146,8 +146,14 @@ const NodeV8 = struct {
                 return true;
             },
             .array_buffer => {
+                const ab = c.array_buffer.?;
+                if (ab.resizable) {
+                    writeByte(out, 0x12);
+                    writeU32(out, @intCast(ab.max_byte_len));
+                    return writeBytes(out, ab.sliceBytes());
+                }
                 writeByte(out, 0x0D);
-                return writeBytes(out, c.array_buffer.?.sliceBytes());
+                return writeBytes(out, ab.sliceBytes());
             },
             .bytes => {
                 const view = c.bytes.?;
@@ -310,6 +316,16 @@ const NodeV8 = struct {
             const copy = allocator.dupe(u8, bytes) catch @panic("out of memory");
             return Collection.makeArrayBuffer(ArrayBufferObj.wrap(ByteStorage.adopt(copy)));
         }
+        if (tag_b == 0x12) {
+            const max_len = readU32(raw, pos) orelse return failDeser();
+            const bytes = readSlice(raw, pos) orelse return failDeser();
+            if (max_len < bytes.len or max_len > BufferBuiltin.max_bytes) return failDeser();
+            const copy = allocator.dupe(u8, bytes) catch @panic("out of memory");
+            const ab = ArrayBufferObj.wrap(ByteStorage.adopt(copy));
+            ab.resizable = true;
+            ab.max_byte_len = max_len;
+            return Collection.makeArrayBuffer(ab);
+        }
         if (tag_b == 0x0E) {
             const flag = readU8(raw, pos) orelse return failDeser();
             if (flag > 1) return failDeser();
@@ -364,7 +380,7 @@ const NodeV8 = struct {
             0x0A => decodeObject(raw, pos, depth),
             0x0B => decodeTable(raw, pos, depth, true),
             0x0C => decodeTable(raw, pos, depth, false),
-            0x0D, 0x0E, 0x0F, 0x11 => decodeBinary(tag_b, raw, pos),
+            0x0D, 0x0E, 0x0F, 0x11, 0x12 => decodeBinary(tag_b, raw, pos),
             0x10 => decodeError(raw, pos, depth),
             else => failDeser(),
         };

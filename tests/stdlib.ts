@@ -17,6 +17,7 @@ import {
   stage5Es2025Tests,
   stage6IterReflectWebTests,
   stage7DeepNodeTests,
+  stage8Es2025GlobalsTests,
 } from './node-stdlib-extra.ts'
 import { type RunnerHooks, spawnAsync } from './runner.ts'
 
@@ -98,6 +99,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   stage5Es2025Tests(hooks)
   stage6IterReflectWebTests(hooks)
   stage7DeepNodeTests(hooks)
+  stage8Es2025GlobalsTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {

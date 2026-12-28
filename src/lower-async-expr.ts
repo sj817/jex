@@ -32,7 +32,7 @@ import {
   urlCalls,
 } from './ir.ts'
 import { lowerAsyncObject } from './lower-async-assign.ts'
-import { lowerInstanceof } from './lower-builtin.ts'
+import { lowerInstanceof, lowerTaggedTemplate } from './lower-builtin.ts'
 import { lowerClassExpression } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
 import { lowerYieldExpr, nodeHasSuspend } from './lower-gen.ts'
@@ -538,6 +538,18 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
         ctx.env,
         n,
         n.superClass && !isErrBase ? lowerAsyncExpr(ctx, n.superClass) : undefined,
+      )
+    }
+    case 'TaggedTemplateExpression': {
+      const hasAfter = n.quasi.expressions.some((e) => containsAwait(e))
+      return lowerTaggedTemplate(
+        ctx.env,
+        n,
+        (t) => {
+          const v = lowerAsyncExpr(ctx, t)
+          return hasAfter ? spill(ctx, v) : v
+        },
+        () => lowerArgList(ctx, n.quasi.expressions),
       )
     }
     case 'TemplateLiteral': {

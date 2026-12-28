@@ -32,6 +32,7 @@ const CollectionOps = struct {
         };
         if (self.kind == .array) {
             if (std.mem.eql(u8, name, "length")) return num(@floatFromInt(self.items.len));
+            if (std.mem.eql(u8, name, "raw")) if (self.template_raw) |raw| return raw.read();
             if (self.match_index) |idx| {
                 if (std.mem.eql(u8, name, "index")) return num(@floatFromInt(idx));
                 if (std.mem.eql(u8, name, "input")) return if (self.match_input) |inp| inp.read() else .undef;
@@ -118,6 +119,7 @@ const CollectionOps = struct {
         switch (self.kind) {
             .array, .object => {
                 if (self.match_groups) |grp| if (grp.storage()) |node| if (node.reaches(target)) return true;
+                if (self.template_raw) |raw| if (raw.storage()) |node| if (node.reaches(target)) return true;
                 for (self.items) |child| {
                     if (child.storage()) |node| if (node.reaches(target)) return true;
                 }

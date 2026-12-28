@@ -208,7 +208,11 @@ function makeBufferModule(): Exports {
     ['btoa', fn('global_btoa', 1)],
     ['isAscii', fn('buffer_isAscii', 1)],
     ['isUtf8', fn('buffer_isUtf8', 1)],
+    ['resolveObjectURL', fn('buffer_resolveObjectURL', 1, false)],
+    ['transcode', fn('buffer_transcode', 3)],
     ['kMaxLength', { kind: 'builtin_val', op: 'buffer_kMaxLength' }],
+    ['kStringMaxLength', { kind: 'builtin_val', op: 'buffer_kStringMaxLength' }],
+    ['constants', { kind: 'builtin_val', op: 'buffer_constants' }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root

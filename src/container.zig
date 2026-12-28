@@ -84,6 +84,7 @@ const Collection = struct {
     match_index: ?usize = null,
     match_input: ?V = null,
     match_groups: ?V = null,
+    template_raw: ?V = null,
 
     var next_id: u64 = 0;
     var epoch: u64 = 0;
@@ -465,6 +466,7 @@ const Collection = struct {
         copy.match_index = self.match_index;
         if (self.match_input) |inp| copy.match_input = inp.read();
         if (self.match_groups) |grp| copy.match_groups = grp.read();
+        if (self.template_raw) |raw| copy.template_raw = raw.read();
         for (self.items, 0..) |v, i| copy.items[i] = v.read();
         return .{ .collection = copy };
     }
@@ -478,6 +480,7 @@ const Collection = struct {
             .array, .object => {
                 if (self.match_input) |inp| inp.drop();
                 if (self.match_groups) |grp| grp.drop();
+                if (self.template_raw) |raw| raw.drop();
                 for (self.items) |v| v.drop();
                 allocator.free(self.items);
             },

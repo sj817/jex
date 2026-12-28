@@ -369,3 +369,36 @@ export function stage7DeepNodeTests({ compare, checkCollections }: RunnerHooks) 
     checkCollections('tests/fixtures/node-deep-noarc-35.ts', flags, [[], ['long']])
   }
 }
+
+function stage8RejectTests() {
+  const noArcRejects: [string, RegExp][] = [
+    ['Array.fromAsync([1, 2])', /Array\.fromAsync requires ARC/],
+    ['const a = [1, 2]; a.copyWithin(0, 1)', /array mutation requires ARC/],
+    [
+      'const ab = new ArrayBuffer(4, { maxByteLength: 8 }); ab.resize(6)',
+      /ArrayBuffer\.transfer requires ARC/,
+    ],
+    [
+      'const dv = new DataView(new ArrayBuffer(4)); dv.setFloat16(0, 1)',
+      /buffer mutation requires ARC/,
+    ],
+    ['const ta = new Float16Array(4); ta.copyWithin(0, 2)', /array mutation requires ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-36.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = ['Float16Array(4)', 'const x = new.target']
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-36.ts', code), /invalid-36\.ts:\d+:\d+/)
+  }
+}
+
+export function stage8Es2025GlobalsTests({ compare, checkCollections }: RunnerHooks) {
+  stage8RejectTests()
+  compare('examples/es2025-globals-36.ts')
+  checkCollections('tests/fixtures/es2025-globals-36.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/es2025-noarc-36.ts', flags, [[], ['long']])
+  }
+}

@@ -14,6 +14,7 @@ const NodeDispatchExtra = struct {
                 .{ "uint16", TypedArrayObj.ElemKind.uint16 },
                 .{ "int32", TypedArrayObj.ElemKind.int32 },
                 .{ "uint32", TypedArrayObj.ElemKind.uint32 },
+                .{ "float16", TypedArrayObj.ElemKind.float16 },
                 .{ "float32", TypedArrayObj.ElemKind.float32 },
                 .{ "float64", TypedArrayObj.ElemKind.float64 },
             }) |spec| {
@@ -33,6 +34,15 @@ const NodeDispatchExtra = struct {
             }
             if (comptime eq(u8, name, "buffer_isAscii")) return BufferExtra.isAscii(args);
             if (comptime eq(u8, name, "buffer_isUtf8")) return BufferExtra.isUtf8(args);
+            if (comptime eq(u8, name, "buffer_resolveObjectURL")) return ObjectUrlRegistry.resolveObjectURL(args);
+            if (comptime eq(u8, name, "buffer_transcode")) return BufferEs2025.transcode(args);
+            if (comptime eq(u8, name, "buffer_allocUnsafeSlow")) return BufferEs2025.allocUnsafeSlow(args);
+            if (comptime eq(u8, name, "buffer_copyBytesFrom")) return BufferEs2025.copyBytesFrom(args);
+            if (comptime eq(u8, name, "buffer_kStringMaxLength")) {
+                Builtins.release(args);
+                return num(@floatFromInt(BufferEs2025.k_string_max_length));
+            }
+            if (comptime eq(u8, name, "buffer_constants")) return BufferEs2025.constantsObj(args);
             if (comptime eq(u8, name, "blob_new")) return BlobBuiltin.create(args, false);
             if (comptime eq(u8, name, "file_new")) return BlobBuiltin.create(args, true);
             if (comptime eq(u8, name, "string_decoder_new")) return StringDecoderBuiltin.create(args);

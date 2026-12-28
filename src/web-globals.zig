@@ -388,7 +388,7 @@ const WebGlobals = struct {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
         if (target == .collection and (target.collection.kind == .data_view or (target.collection.kind == .typed_array and
-            (target.collection.typed_array.?.elem_kind == .float32 or target.collection.typed_array.?.elem_kind == .float64))))
+            (target.collection.typed_array.?.elem_kind == .float16 or target.collection.typed_array.?.elem_kind == .float32 or target.collection.typed_array.?.elem_kind == .float64))))
         {
             pending = RtHelpers.makeDomError("TypeMismatchError", "The ArrayBufferView's buffer type is not supported", 17);
             return .undef;

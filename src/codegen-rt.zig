@@ -123,7 +123,8 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("iterator-helpers.zig"));
         try out.writeAll(@embedFile("disposable-stack.zig"));
         try out.writeAll(@embedFile("reflect-func.zig"));
-    } else try out.writeAll("const ErrorExtra = struct {};\nconst ObjectExtra = struct {};\nconst SetExtra = struct {};\nconst RegexEscape = struct {};\nconst Es2025Extra = struct {};\nconst IteratorHelpers = struct {};\nconst DisposableStackOps = struct {};\nconst ReflectOps = struct {};\nconst FuncProtoOps = struct {};\nconst ObjectProtoOps = struct {};\nconst LegacyGlobals = struct {};\nconst NavigatorOps = struct {};\n");
+        try out.writeAll(@embedFile("number-fmt.zig"));
+    } else try out.writeAll("const ErrorExtra = struct {};\nconst ObjectExtra = struct {};\nconst SetExtra = struct {};\nconst RegexEscape = struct {};\nconst Es2025Extra = struct {};\nconst IteratorHelpers = struct {};\nconst DisposableStackOps = struct {};\nconst ReflectOps = struct {};\nconst FuncProtoOps = struct {};\nconst ObjectProtoOps = struct {};\nconst LegacyGlobals = struct {};\nconst NavigatorOps = struct {};\nconst NumberFmt = struct {};\n");
     if (f.weak) try out.writeAll(@embedFile("weak-collections.zig")) else try out.writeAll("const WeakTable = opaque {};\nconst WeakRuntime = struct {};\nconst WeakCollections = struct {};\n");
     if (f.bigint) try out.writeAll(@embedFile("bigint.zig")) else try out.writeAll("const BigIntObj = opaque {};\nconst BigIntBuiltin = struct {};\n");
     if (f.symbol) try out.writeAll(@embedFile("symbol.zig")) else try out.writeAll("const SymbolObj = opaque {};\nconst SymbolRuntime = struct {};\n");
@@ -160,9 +161,9 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("blob-decoder.zig"));
     } else try out.writeAll(
         "const ByteView = opaque {};\nconst TextCodec = opaque {};\nconst ArrayBufferObj = opaque {};\n" ++
-            "const TypedArrayObj = struct { const ElemKind = enum { int8, uint8_clamped, int16, uint16, int32, uint32, float32, float64, bigint64, biguint64 }; };\n" ++
+            "const TypedArrayObj = struct { const ElemKind = enum { int8, uint8_clamped, int16, uint16, int32, uint32, float16, float32, float64, bigint64, biguint64 }; };\n" ++
             "const DataViewObj = opaque {};\nconst BlobObj = opaque {};\nconst StringDecoderObj = opaque {};\n" ++
-            "const BufferBuiltin = struct {};\nconst BufferOps = struct {};\nconst BufferExtra = struct {};\nconst BigIntTypedArray = struct {};\nconst BinaryViews = struct {};\nconst ArrayBufferTransfer = struct {};\n" ++
+            "const BufferBuiltin = struct {};\nconst BufferOps = struct {};\nconst BufferExtra = struct {};\nconst BigIntTypedArray = struct {};\nconst BinaryViews = struct {};\nconst ArrayBufferTransfer = struct {};\nconst ObjectUrlRegistry = struct {};\nconst BufferEs2025 = struct {};\n" ++
             "const TextCodecBuiltin = struct {};\nconst BlobBuiltin = struct {};\nconst StringDecoderBuiltin = struct {};\n",
     );
     if (f.v8) try out.writeAll(@embedFile("node-v8.zig")) else try out.writeAll("const NodeV8 = struct {};\n");

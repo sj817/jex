@@ -338,7 +338,7 @@ const FuncProtoOps = struct {
 };
 
 const ObjectProtoOps = struct {
-    const ta_names = [_][]const u8{ "Int8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array" };
+    const ta_names = [_][]const u8{ "Int8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array" };
     const ws_names = [_][]const u8{ "ReadableStream", "WritableStream", "TransformStream", "CompressionStream", "DecompressionStream", "ReadableStreamDefaultReader", "WritableStreamDefaultWriter", "ReadableStreamDefaultController", "WritableStreamDefaultController", "TransformStreamDefaultController" };
 
     fn collectionTag(c: *Collection) []const u8 {

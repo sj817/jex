@@ -2,6 +2,8 @@
 const ArrayBufferObj = struct {
     storage: *ByteStorage,
     detached: bool = false,
+    resizable: bool = false,
+    max_byte_len: usize = 0,
 
     fn wrap(st: *ByteStorage) *ArrayBufferObj {
         const ab = allocator.create(ArrayBufferObj) catch @panic("out of memory");
@@ -21,6 +23,8 @@ const ArrayBufferObj = struct {
     fn clone(self: *const ArrayBufferObj) *ArrayBufferObj {
         const ab = wrap(ByteStorage.adopt(allocator.dupe(u8, self.storage.data) catch @panic("out of memory")));
         ab.detached = self.detached;
+        ab.resizable = self.resizable;
+        ab.max_byte_len = self.max_byte_len;
         return ab;
     }
     fn sliceBytes(self: *const ArrayBufferObj) []u8 {
@@ -29,7 +33,7 @@ const ArrayBufferObj = struct {
 };
 
 const TypedArrayObj = struct {
-    const ElemKind = enum { int8, uint8_clamped, int16, uint16, int32, uint32, float32, float64, bigint64, biguint64 };
+    const ElemKind = enum { int8, uint8_clamped, int16, uint16, int32, uint32, float16, float32, float64, bigint64, biguint64 };
 
     storage: *ByteStorage,
     byte_offset: usize,
@@ -38,7 +42,7 @@ const TypedArrayObj = struct {
     elem_kind: ElemKind,
 
     fn elemSize(k: ElemKind) usize {
-        return ([_]usize{ 1, 1, 2, 2, 4, 4, 4, 8, 8, 8 })[@intFromEnum(k)];
+        return ([_]usize{ 1, 1, 2, 2, 4, 4, 2, 4, 8, 8, 8 })[@intFromEnum(k)];
     }
     fn initObj(st: *ByteStorage, byte_off: usize, logical_off: usize, count: usize, kind: ElemKind) *TypedArrayObj {
         const ta = allocator.create(TypedArrayObj) catch @panic("out of memory");
@@ -52,7 +56,9 @@ const TypedArrayObj = struct {
         return self.len * elemSize(self.elem_kind);
     }
     fn byteSlice(self: *const TypedArrayObj) []u8 {
-        return self.storage.data[self.byte_offset..][0..self.byteLen()];
+        const blen = self.byteLen();
+        if (self.byte_offset > self.storage.data.len or blen > self.storage.data.len - self.byte_offset) return &.{};
+        return self.storage.data[self.byte_offset..][0..blen];
     }
     fn toUint8Clamp(x: f64) u8 {
         if (std.math.isNan(x) or x <= 0.0) return 0;
@@ -71,6 +77,7 @@ const TypedArrayObj = struct {
             .uint16 => @floatFromInt(std.mem.readInt(u16, s[off..][0..2], end)),
             .int32 => @floatFromInt(std.mem.readInt(i32, s[off..][0..4], end)),
             .uint32 => @floatFromInt(std.mem.readInt(u32, s[off..][0..4], end)),
+            .float16 => @as(f64, @as(f16, @bitCast(std.mem.readInt(u16, s[off..][0..2], end)))),
             .float32 => @as(f64, @as(f32, @bitCast(std.mem.readInt(u32, s[off..][0..4], end)))),
             .float64 => @bitCast(std.mem.readInt(u64, s[off..][0..8], end)),
             .bigint64, .biguint64 => unreachable,
@@ -82,16 +89,21 @@ const TypedArrayObj = struct {
             .uint8_clamped => s[off] = toUint8Clamp(x),
             .int16, .uint16 => std.mem.writeInt(u16, s[off..][0..2], @truncate(NumberBuiltin.toUint32(x)), end),
             .int32, .uint32 => std.mem.writeInt(u32, s[off..][0..4], NumberBuiltin.toUint32(x), end),
+            .float16 => std.mem.writeInt(u16, s[off..][0..2], @bitCast(@as(f16, @floatCast(x))), end),
             .float32 => std.mem.writeInt(u32, s[off..][0..4], @bitCast(@as(f32, @floatCast(x))), end),
             .float64 => std.mem.writeInt(u64, s[off..][0..8], @bitCast(x), end),
             .bigint64, .biguint64 => unreachable,
         }
     }
     fn getElem(self: *const TypedArrayObj, idx: usize) f64 {
-        return readAt(self.elem_kind, self.byteSlice(), idx * elemSize(self.elem_kind), .little);
+        const s = self.byteSlice();
+        const es = elemSize(self.elem_kind);
+        return if (idx * es + es <= s.len) readAt(self.elem_kind, s, idx * es, .little) else std.math.nan(f64);
     }
     fn writeNumber(self: *TypedArrayObj, idx: usize, x: f64) void {
-        writeAt(self.elem_kind, self.byteSlice(), idx * elemSize(self.elem_kind), x, .little);
+        const s = self.byteSlice();
+        const es = elemSize(self.elem_kind);
+        if (idx * es + es <= s.len) writeAt(self.elem_kind, s, idx * es, x, .little);
     }
     fn setElem(self: *TypedArrayObj, idx: usize, v: V) void {
         self.writeNumber(idx, NumberBuiltin.toNumber(v));
@@ -126,6 +138,7 @@ const DataViewObj = struct {
         return dv;
     }
     fn slice(self: *const DataViewObj) []u8 {
+        if (self.byte_offset > self.storage.data.len or self.byte_len > self.storage.data.len - self.byte_offset) return &.{};
         return self.storage.data[self.byte_offset..][0..self.byte_len];
     }
     fn deinit(self: *DataViewObj) void {
@@ -140,8 +153,8 @@ const DataViewObj = struct {
 
 const BinaryViews = struct {
     const eq = std.mem.eql;
-    const dv_suffixes = [_][]const u8{ "Int8", "Uint8", "Int16", "Uint16", "Int32", "Uint32", "Float32", "Float64" };
-    const dv_kinds = [_]TypedArrayObj.ElemKind{ .int8, .uint8_clamped, .int16, .uint16, .int32, .uint32, .float32, .float64 };
+    const dv_suffixes = [_][]const u8{ "Int8", "Uint8", "Int16", "Uint16", "Int32", "Uint32", "Float16", "Float32", "Float64" };
+    const dv_kinds = [_]TypedArrayObj.ElemKind{ .int8, .uint8_clamped, .int16, .uint16, .int32, .uint32, .float16, .float32, .float64 };
 
     fn extractBytes(v: V) ?[]const u8 {
         if (v != .collection) return null;
@@ -167,13 +180,7 @@ const BinaryViews = struct {
         return parseNonNegInt(v, max_val, msg);
     }
     fn arrayBufferNew(args: []const V) V {
-        defer Builtins.release(args);
-        const first = Builtins.arg(args, 0);
-        if (first == .undef) return Collection.makeArrayBuffer(ArrayBufferObj.create(0));
-        const raw = NumberBuiltin.toNumber(first);
-        if (!std.math.isFinite(raw) or raw < 0 or raw > @as(f64, @floatFromInt(BufferBuiltin.max_bytes)))
-            return Flow.throwError("RangeError", "Invalid ArrayBuffer length");
-        return Collection.makeArrayBuffer(ArrayBufferObj.create(@intFromFloat(@trunc(raw))));
+        return ArrayBufferTransfer.create(args);
     }
     fn isView(args: []const V) V {
         defer Builtins.release(args);
@@ -182,10 +189,10 @@ const BinaryViews = struct {
     }
     fn abGetProperty(ab: *const ArrayBufferObj, name: []const u8) V {
         if (eq(u8, name, "byteLength")) return Builtins.size(if (ab.detached) 0 else ab.storage.data.len);
-        if (eq(u8, name, "maxByteLength")) return Builtins.size(if (ab.detached) 0 else ab.storage.data.len);
+        if (eq(u8, name, "maxByteLength")) return Builtins.size(if (ab.detached) 0 else if (ab.resizable) ab.max_byte_len else ab.storage.data.len);
         if (eq(u8, name, "detached")) return boolean(ab.detached);
-        if (eq(u8, name, "resizable")) return boolean(false);
-        if (eq(u8, name, "slice") or eq(u8, name, "transfer") or eq(u8, name, "transferToFixedLength")) fail("ArrayBuffer methods require direct calls");
+        if (eq(u8, name, "resizable")) return boolean(ab.resizable);
+        if (eq(u8, name, "slice") or eq(u8, name, "resize") or eq(u8, name, "transfer") or eq(u8, name, "transferToFixedLength")) fail("ArrayBuffer methods require direct calls");
         return .undef;
     }
     fn abMethod(comptime name: []const u8, base: V, args: []const V) V {
@@ -198,6 +205,7 @@ const BinaryViews = struct {
             const copy = allocator.dupe(u8, bytes[@min(start, end)..end]) catch @panic("out of memory");
             return Collection.makeArrayBuffer(ArrayBufferObj.wrap(ByteStorage.adopt(copy)));
         }
+        if (comptime eq(u8, name, "resize")) return ArrayBufferTransfer.resize(base, args);
         if (comptime eq(u8, name, "transfer")) return ArrayBufferTransfer.transfer(base, args, false);
         if (comptime eq(u8, name, "transferToFixedLength")) return ArrayBufferTransfer.transfer(base, args, true);
         fail("unsupported ArrayBuffer method");
@@ -283,7 +291,7 @@ const BinaryViews = struct {
         if (eq(u8, name, "BYTES_PER_ELEMENT")) return Builtins.size(TypedArrayObj.elemSize(ta.elem_kind));
         if (eq(u8, name, "buffer")) return Collection.makeArrayBuffer(ArrayBufferObj.fromStorage(ta.storage));
         if (Objects.arrayIndex(name)) |idx| {
-            if (idx >= ta.len) return .undef;
+            if (idx >= ta.len or ta.byteSlice().len == 0) return .undef;
             if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) return BigIntTypedArray.readElemV(ta, idx);
             return num(ta.getElem(idx));
         }
@@ -292,7 +300,7 @@ const BinaryViews = struct {
             "indexOf",  "lastIndexOf", "join",      "toString", "keys",       "values",
             "entries",  "forEach",     "map",       "filter",   "reduce",     "some",
             "every",    "find",        "findIndex", "reverse",  "toReversed", "sort",
-            "toSorted",
+            "toSorted", "copyWithin",
         };
         for (members) |m| if (eq(u8, name, m)) fail("TypedArray methods require direct calls");
         return .undef;
@@ -484,7 +492,8 @@ const BinaryViews = struct {
         if (!in_place) dst.logical_offset = 0;
         const es = TypedArrayObj.elemSize(dst.elem_kind);
         const s = dst.byteSlice();
-        for (0..dst.len / 2) |i| {
+        const half = if (s.len == dst.byteLen()) dst.len / 2 else 0;
+        for (0..half) |i| {
             const j = dst.len - 1 - i;
             var tmp: [8]u8 = undefined;
             @memcpy(tmp[0..es], s[i * es ..][0..es]);
@@ -503,10 +512,12 @@ const BinaryViews = struct {
             if (comptime eq(u8, name, "subarray")) return Collection.makeTypedArray(ta.subview(start, end));
             const count = end -| start;
             const es = TypedArrayObj.elemSize(ta.elem_kind);
-            const raw = allocator.dupe(u8, ta.byteSlice()[start * es ..][0 .. count * es]) catch @panic("out of memory");
-            return Collection.makeTypedArray(TypedArrayObj.initObj(ByteStorage.adopt(raw), 0, 0, count, ta.elem_kind));
+            const bs = ta.byteSlice();
+            const raw = if (bs.len >= (start + count) * es) allocator.dupe(u8, bs[start * es ..][0 .. count * es]) catch @panic("out of memory") else allocator.alloc(u8, 0) catch @panic("out of memory");
+            return Collection.makeTypedArray(TypedArrayObj.initObj(ByteStorage.adopt(raw), 0, 0, raw.len / es, ta.elem_kind));
         }
         if (comptime eq(u8, name, "set")) return taSet(ta, args);
+        if (comptime eq(u8, name, "copyWithin")) return BufferEs2025.taCopyWithin(base, ta, args);
         if (comptime eq(u8, name, "fill")) {
             if (!use_arc) fail("TypedArray mutation requires ARC");
             const val = NumberBuiltin.toNumber(Builtins.arg(args, 0));

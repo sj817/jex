@@ -241,6 +241,7 @@ const NodeUtilTypesExtra = struct {
             .{ "isUint16Array", TypedArrayObj.ElemKind.uint16 },
             .{ "isInt32Array", TypedArrayObj.ElemKind.int32 },
             .{ "isUint32Array", TypedArrayObj.ElemKind.uint32 },
+            .{ "isFloat16Array", TypedArrayObj.ElemKind.float16 },
             .{ "isFloat32Array", TypedArrayObj.ElemKind.float32 },
             .{ "isFloat64Array", TypedArrayObj.ElemKind.float64 },
         }) |spec| {
@@ -253,7 +254,7 @@ const NodeUtilTypesExtra = struct {
             return if (comptime feat.crypto_asym) v == .collection and v.collection.kind == .crypto_key and v.collection.crypto_key.?.is_web_key else false;
         }
         if (comptime eq(u8, name, "isArgumentsObject") or eq(u8, name, "isExternal") or eq(u8, name, "isModuleNamespaceObject") or
-            eq(u8, name, "isProxy") or eq(u8, name, "isSharedArrayBuffer") or eq(u8, name, "isFloat16Array"))
+            eq(u8, name, "isProxy") or eq(u8, name, "isSharedArrayBuffer"))
         {
             return false;
         }

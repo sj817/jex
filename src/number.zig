@@ -4,6 +4,38 @@ const NumberBuiltin = struct {
     const nan = std.math.nan(f64);
     const inf = std.math.inf(f64);
     const spaces = [_]u16{ 9, 10, 11, 12, 13, 32, 160, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff };
+    var rng_seeded: bool = false;
+    var rng_state: [4]u64 = .{ 0, 0, 0, 0 };
+
+    fn seedRng() void {
+        var raw: [32]u8 = undefined;
+        global_io.randomSecure(&raw) catch global_io.random(&raw);
+        for (0..4) |i| rng_state[i] = std.mem.readInt(u64, raw[i * 8 ..][0..8], .little);
+        if ((rng_state[0] | rng_state[1] | rng_state[2] | rng_state[3]) == 0) {
+            var z: u64 = @truncate(@as(u96, @bitCast(std.Io.Clock.awake.now(global_io).nanoseconds)));
+            for (&rng_state) |*w| {
+                z +%= 0x9e3779b97f4a7c15;
+                var x = z;
+                x = (x ^ (x >> 30)) *% 0xbf58476d1ce4e5b9;
+                x = (x ^ (x >> 27)) *% 0x94d049bb133111eb;
+                w.* = x ^ (x >> 31);
+            }
+        }
+        rng_seeded = true;
+    }
+    fn mathRandom() V {
+        if (!rng_seeded) seedRng();
+        const sum = rng_state[0] +% rng_state[3];
+        const result = ((sum << 23) | (sum >> 41)) +% rng_state[0];
+        const t = rng_state[1] << 17;
+        rng_state[2] ^= rng_state[0];
+        rng_state[3] ^= rng_state[1];
+        rng_state[1] ^= rng_state[2];
+        rng_state[0] ^= rng_state[3];
+        rng_state[2] ^= t;
+        rng_state[3] = (rng_state[3] << 45) | (rng_state[3] >> 19);
+        return num(@as(f64, @floatFromInt(result >> 11)) * (1.0 / 9007199254740992.0));
+    }
 
     fn isSpaceUnit(u: u16) bool {
         for (spaces) |sp| if (u == sp) return true;
@@ -334,6 +366,10 @@ const NumberBuiltin = struct {
     }
     fn numberMethod(comptime name: []const u8, n: f64, args: []const V) V {
         if (comptime eq(u8, name, "toFixed")) return toFixed(n, args);
+        if (comptime feat.obj_extra) {
+            if (comptime eq(u8, name, "toExponential")) return NumberFmt.toExponential(n, args);
+            if (comptime eq(u8, name, "toPrecision")) return NumberFmt.toPrecision(n, args);
+        }
         if (comptime eq(u8, name, "toString")) {
             const raw = if (args.len == 0 or args[0] == .undef) 10.0 else Builtins.integer(args[0]);
             if (!std.math.isFinite(raw) or raw < 2 or raw > 36)
@@ -350,6 +386,7 @@ const NumberBuiltin = struct {
     }
 
     fn mathExtra(comptime name: []const u8, args: []const V) V {
+        if (comptime eq(u8, name, "random")) return mathRandom();
         if (comptime eq(u8, name, "hypot")) {
             var max_val: f64 = 0;
             var has_nan = false;
@@ -377,6 +414,10 @@ const NumberBuiltin = struct {
         if (comptime eq(u8, name, "fround")) {
             if (std.math.isNan(x) or std.math.isInf(x) or x == 0) return num(x);
             return num(@floatCast(@as(f32, @floatCast(x))));
+        }
+        if (comptime eq(u8, name, "f16round")) {
+            if (std.math.isNan(x) or std.math.isInf(x) or x == 0) return num(x);
+            return num(@floatCast(@as(f16, @floatCast(x))));
         }
         if (comptime eq(u8, name, "cbrt")) return num(std.math.cbrt(x));
         if (comptime eq(u8, name, "expm1")) return num(std.math.expm1(x));

@@ -194,6 +194,9 @@ const StringExtra = struct {
             if (comptime eq(u8, name, "match")) return RegexBuiltin.stringMatch(base, s, args);
             if (comptime eq(u8, name, "matchAll")) return RegexBuiltin.stringMatchAll(base, args);
         }
+        if (comptime eq(u8, name, "isWellFormed")) return boolean(true);
+        if (comptime eq(u8, name, "toWellFormed")) return base.read();
+        if (comptime feat.obj_extra) if (comptime eq(u8, name, "substr")) return NumberFmt.substr(s, args);
         if (comptime eq(u8, name, "toString")) return base.read();
         return null;
     }

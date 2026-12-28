@@ -27,7 +27,10 @@ import {
   checkNoArcMethod,
   lowerBuiltinMemberCall,
   lowerBuiltinStaticMember,
+  lowerImportMetaMember,
   lowerInstanceof,
+  lowerMetaProperty,
+  lowerTaggedTemplate,
 } from './lower-builtin.ts'
 import { lowerClassExpression } from './lower-class.ts'
 import { lowerProcessCall, lowerProcessMember, wrapBuiltinFn } from './node-builtins.ts'
@@ -292,6 +295,8 @@ function lowerObjectExpr(env: ScopeEnv, n: ObjectExpression): IR {
 }
 
 function lowerMemberExpr(env: ScopeEnv, n: MemberExpression): IR {
+  const metaMember = lowerImportMetaMember(env, n)
+  if (metaMember) return metaMember
   if (!n.computed && n.property.type === 'PrivateIdentifier') {
     const info = env.resolvePrivate(n.property, n.property.name)
     env.state.control = env.state.exceptions = true
@@ -428,6 +433,15 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
       return ['lazy', n.operator, lowerExpr(env, n.left), lowerExpr(env, n.right)]
     case 'SpreadElement':
       return ['spread', lowerExpr(env, n.argument)]
+    case 'MetaProperty':
+      return lowerMetaProperty(env, n)
+    case 'TaggedTemplateExpression':
+      return lowerTaggedTemplate(
+        env,
+        n,
+        (t) => lowerExpr(env, t),
+        () => n.quasi.expressions.map((e) => lowerExpr(env, e)),
+      )
     case 'TemplateLiteral': {
       let result: IR = ['str', '']
       for (const [i, q] of n.quasis.entries()) {

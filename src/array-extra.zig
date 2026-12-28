@@ -301,6 +301,23 @@ const ArrayExtra = struct {
         return base.read();
     }
 
+    fn copyWithin(base: V, a: *Collection, args: []const V) V {
+        if (!use_arc) fail("array mutation requires ARC");
+        if (a.is_frozen) return Flow.throwError("TypeError", "Cannot assign to read only property");
+        const len = a.items.len;
+        const to = Builtins.position(Builtins.arg(args, 0), len, 0, true);
+        const from = Builtins.position(Builtins.arg(args, 1), len, 0, true);
+        const final = Builtins.position(Builtins.arg(args, 2), len, len, true);
+        const count = @min(final -| from, len -| to);
+        if (count > 0 and to != from) {
+            const tmp = allocator.alloc(V, count) catch @panic("out of memory");
+            defer allocator.free(tmp);
+            for (0..count) |i| tmp[i] = a.items[from + i].read();
+            for (0..count) |i| a.items[to + i].replace(tmp[i]);
+        }
+        return base.read();
+    }
+
     fn withMethod(a: *Collection, args: []const V) V {
         const raw = Builtins.integer(Builtins.arg(args, 0));
         const limit: f64 = @floatFromInt(a.items.len);
@@ -331,6 +348,7 @@ const ArrayExtra = struct {
         if (comptime eq(u8, name, "splice")) return splice(a, args, true);
         if (comptime eq(u8, name, "toSpliced")) return splice(a, args, false);
         if (comptime eq(u8, name, "fill")) return fill(base, a, args);
+        if (comptime eq(u8, name, "copyWithin")) return copyWithin(base, a, args);
         if (comptime eq(u8, name, "with")) return withMethod(a, args);
         return null;
     }

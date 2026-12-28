@@ -297,7 +297,7 @@ try {
     'const x=1; [x]=[2]',
     'for (var x of []) {}',
     'const text=tag`x`',
-    'Math.random()',
+    'Math.unknown()',
     'const Math = {abs: 1}; Math.abs(-1)',
     'const Array = {}; Array.isArray([])',
     'const JSON = {}; JSON.parse("1")',
@@ -316,8 +316,8 @@ try {
   await runner.runAll()
   console.log(
     'PASS',
-    invalid.length + 175,
-    'invalid sources, 217 no-ARC writes, 87 invalid runtime operations and 10 uncaught errors verified',
+    invalid.length + 177,
+    'invalid sources, 222 no-ARC writes, 87 invalid runtime operations and 10 uncaught errors verified',
   )
 } finally {
   rmSync(tmp, { recursive: true, force: true })

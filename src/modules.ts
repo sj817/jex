@@ -34,6 +34,7 @@ export type Binding =
 export type Exports = Map<string, Binding | null>
 type Site = { start?: number; type?: string }
 export type Unit = {
+  file: string
   fail: (site: Site, msg?: string) => never
   names: Map<string, Binding>
   own: Set<string>
@@ -232,7 +233,7 @@ function visitModule(state: LinkerState, file: string, code: string): Exports {
   state.path.push(file)
   const ctx: UnitBuild = {
     file,
-    unit: { fail, names: new Map(), own: new Set(), functions: [], body: [] },
+    unit: { file, fail, names: new Map(), own: new Set(), functions: [], body: [] },
     exports: new Map(),
     stars: [],
     localExports: [],

@@ -210,6 +210,8 @@ const NodeDispatch = struct {
             if (comptime eq(u8, name, "url_new")) return UrlBuiltin.create(args);
             if (comptime eq(u8, name, "url_canParse")) return UrlBuiltin.canParse(args);
             if (comptime eq(u8, name, "url_parse")) return UrlBuiltin.parseStatic(args);
+            if (comptime eq(u8, name, "url_createObjectURL")) return ObjectUrlRegistry.createObjectURL(args);
+            if (comptime eq(u8, name, "url_revokeObjectURL")) return ObjectUrlRegistry.revokeObjectURL(args);
             if (comptime eq(u8, name, "url_pattern_new")) return UrlPatternOps.create(args);
             if (comptime eq(u8, name, "url_domainToASCII")) return UrlExtra.domainToASCII(args);
             if (comptime eq(u8, name, "url_domainToUnicode")) return UrlExtra.domainToUnicode(args);

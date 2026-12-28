@@ -81,6 +81,19 @@ const Builtins = struct {
         const v = arg(args, 0);
         return boolean(v == .collection and v.collection.kind == .array);
     }
+    fn templateObj(args: []const V) V {
+        const cooked = arg(args, 0);
+        const raw = arg(args, 1);
+        if (args.len > 2) release(args[2..]);
+        raw.collection.is_frozen = true;
+        raw.collection.is_sealed = true;
+        raw.collection.is_extensible = false;
+        cooked.collection.template_raw = raw;
+        cooked.collection.is_frozen = true;
+        cooked.collection.is_sealed = true;
+        cooked.collection.is_extensible = false;
+        return cooked;
+    }
     fn callCoreExtra(comptime name: []const u8, args: []const V) ?V {
         if (comptime feat.obj_extra) {
             inline for (.{ "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError", "EvalError" }) |en| {
@@ -186,8 +199,10 @@ const Builtins = struct {
         if (comptime eq(u8, name, "object_is")) return Objects.objectIs(args);
         if (comptime eq(u8, name, "array_from")) return Objects.arrayFrom(args);
         if (comptime eq(u8, name, "array_of")) return Objects.arrayOf(args);
+        if (comptime eq(u8, name, "template_obj")) return templateObj(args);
         if (comptime eq(u8, name, "string_fromCharCode")) return StringExtra.fromCharCode(args);
         if (comptime eq(u8, name, "string_fromCodePoint")) return StringExtra.fromCodePoint(args);
+        if (comptime feat.obj_extra) if (comptime eq(u8, name, "string_raw")) return NumberFmt.stringRaw(args);
         if (comptime eq(u8, name, "global_Number")) return NumberBuiltin.numberCall(args);
         if (comptime eq(u8, name, "global_String")) return NumberBuiltin.stringCall(args);
         if (comptime eq(u8, name, "global_Boolean")) return NumberBuiltin.booleanCall(args);
@@ -211,6 +226,7 @@ const Builtins = struct {
             if (comptime eq(u8, name, "regex_call")) return RegexBuiltin.create(args, false);
         }
         if (comptime feat.async_rt) {
+            if (comptime eq(u8, name, "array_fromAsync")) return AsyncIterOps.arrayFromAsync(args);
             if (comptime eq(u8, name, "promise_new")) return PromiseBuiltin.newPromise(args);
             if (comptime eq(u8, name, "promise_resolve")) return PromiseComb.resolve(args);
             if (comptime eq(u8, name, "promise_reject")) return PromiseComb.reject(args);

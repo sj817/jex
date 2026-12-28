@@ -30,6 +30,7 @@ export const typedArraySpecs: readonly (readonly [string, string, number])[] = [
   ['Uint16Array', 'uint16', 2],
   ['Int32Array', 'int32', 4],
   ['Uint32Array', 'uint32', 4],
+  ['Float16Array', 'float16', 2],
   ['Float32Array', 'float32', 4],
   ['Float64Array', 'float64', 8],
   ['BigInt64Array', 'bigint64', 8],
@@ -71,6 +72,8 @@ export const mathCalls = new Set([
   'clz32',
   'imul',
   'fround',
+  'f16round',
+  'random',
 ])
 
 export const jsonCalls = new Set(['parse', 'stringify'])
@@ -143,8 +146,8 @@ export const errorSubclasses = [
   'AggregateError',
   'SuppressedError',
 ] as const
-export const arrayCalls = new Set(['isArray', 'from', 'of'])
-export const stringCalls = new Set(['fromCharCode', 'fromCodePoint'])
+export const arrayCalls = new Set(['isArray', 'from', 'fromAsync', 'of'])
+export const stringCalls = new Set(['fromCharCode', 'fromCodePoint', 'raw'])
 export const dateCalls = new Set(['now', 'parse', 'UTC'])
 export const promiseCalls = new Set([
   'resolve',
@@ -166,7 +169,7 @@ export const perfCalls = new Set([
   'clearMarks',
   'clearMeasures',
 ])
-export const urlCalls = new Set(['canParse', 'parse'])
+export const urlCalls = new Set(['canParse', 'parse', 'createObjectURL', 'revokeObjectURL'])
 export const responseCalls = new Set(['json', 'redirect', 'error'])
 export const abortSignalCalls = new Set(['abort', 'timeout', 'any'])
 export const arrayBufferCalls = new Set(['isView'])
@@ -212,11 +215,13 @@ export const uint8Calls = new Set(['from', 'of'])
 export const bufferCalls = new Set([
   'alloc',
   'allocUnsafe',
+  'allocUnsafeSlow',
   'from',
   'concat',
   'isBuffer',
   'byteLength',
   'compare',
+  'copyBytesFrom',
 ])
 export const timerCalls = new Set([
   'setTimeout',
@@ -294,6 +299,7 @@ export const builtinNewOps: readonly (readonly [string, string, boolean, boolean
   ['Uint16Array', 'ta_uint16_new', true, false],
   ['Int32Array', 'ta_int32_new', true, false],
   ['Uint32Array', 'ta_uint32_new', true, false],
+  ['Float16Array', 'ta_float16_new', true, false],
   ['Float32Array', 'ta_float32_new', true, false],
   ['Float64Array', 'ta_float64_new', true, false],
   ['BigInt64Array', 'ta_bigint64_new', true, false],
@@ -386,6 +392,7 @@ export const builtinFunctionNames = new Set([
   'Uint16Array',
   'Int32Array',
   'Uint32Array',
+  'Float16Array',
   'Float32Array',
   'Float64Array',
   'BigInt64Array',
@@ -469,6 +476,7 @@ export const bareNewOnlyNames = [
   'Uint16Array',
   'Int32Array',
   'Uint32Array',
+  'Float16Array',
   'Float32Array',
   'Float64Array',
   'BigInt64Array',
