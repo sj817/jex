@@ -121,6 +121,17 @@ const Objects = struct {
                     }
                 }
             },
+            .bytes => {
+                const slice = c.bytes.?.slice();
+                for (slice, 0..) |b, i| {
+                    const item: V = switch (mode) {
+                        .keys => indexKey(i),
+                        .values => num(@floatFromInt(b)),
+                        .entries => Collection.make(true, &.{ indexKey(i), num(@floatFromInt(b)) }),
+                    };
+                    out_items.append(allocator, item) catch @panic("out of memory");
+                }
+            },
             .map, .set, .iterator, .date, .regexp, .promise, .async_frame => {},
         }
         return Collection.make(true, out_items.items);
@@ -180,6 +191,9 @@ const Objects = struct {
                     defer allocator.free(order);
                     for (order) |pos| dst.assignProp(sc.items[pos].read(), sc.items[pos + 1].read());
                 },
+                .bytes => {
+                    for (sc.bytes.?.slice(), 0..) |b, i| dst.assignProp(indexKey(i), num(@floatFromInt(b)));
+                },
                 .map, .set, .iterator, .date, .regexp, .promise, .async_frame => {},
             }
         }
@@ -205,6 +219,7 @@ const Objects = struct {
             .array => boolean(eq(u8, key, "length") or obj.collection.lookup(key) != null or (obj.collection.match_index != null and (eq(u8, key, "index") or eq(u8, key, "input") or eq(u8, key, "groups")))),
             .object => boolean(obj.collection.lookup(key) != null),
             .regexp => boolean(eq(u8, key, "lastIndex")),
+            .bytes => boolean(if (arrayIndex(key)) |idx| idx < obj.collection.bytes.?.len else false),
             .map, .set, .iterator, .date, .promise, .async_frame => boolean(false),
         };
     }

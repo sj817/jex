@@ -289,6 +289,10 @@ const Flow = struct {
         defer value.drop();
         return boolean(value == .collection and value.collection.kind == kind);
     }
+    fn isBufferInstance(value: V) V {
+        defer value.drop();
+        return boolean(value == .collection and value.collection.kind == .bytes and value.collection.bytes.?.is_buffer);
+    }
     fn isObjectInstance(value: V) V {
         defer value.drop();
         return boolean(value == .collection or value == .callable);
@@ -398,6 +402,7 @@ fn argument(i: usize) V {
 pub fn main(init: std.process.Init) !void {
     allocator = init.gpa;
     global_io = init.io;
+    EventLoop.initClock();
     argv = try init.minimal.args.toSlice(init.arena.allocator());
     var buf: [4096]u8 = undefined;
     var file = std.Io.File.Writer.init(.stdout(), init.io, &buf);
@@ -405,7 +410,10 @@ pub fn main(init: std.process.Init) !void {
     {
         defer dropGlobals();
         entry().drop();
-        if (pending == null) Microtasks.drain() else Microtasks.cleanup();
+        if (pending == null) EventLoop.run() else {
+            EventLoop.cleanup();
+            Microtasks.cleanup();
+        }
     }
     const failed = pending != null;
     if (failed) Flow.report(Flow.caught());

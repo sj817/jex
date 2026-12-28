@@ -7,6 +7,7 @@ import type {
 } from 'oxc-parser'
 import {
   arrayCalls,
+  bufferCalls,
   dateCalls,
   globalCalls,
   type IR,
@@ -15,9 +16,11 @@ import {
   methods,
   numberCalls,
   objectCalls,
+  perfCalls,
   promiseCalls,
   stringCalls,
   throwingMethods,
+  uint8Calls,
 } from './ir.ts'
 import { lowerExpr } from './lower-expr.ts'
 import { lowerBind } from './lower-stmt.ts'
@@ -208,6 +211,9 @@ function lowerAsyncMemberCall(
     ['Number', numberCalls, 'number_'],
     ['Date', dateCalls, 'date_'],
     ['Promise', promiseCalls, 'promise_'],
+    ['performance', perfCalls, 'perf_'],
+    ['Uint8Array', uint8Calls, 'uint8_'],
+    ['Buffer', bufferCalls, 'buffer_'],
   ]
   for (const [ns, set, prefix] of builtins) {
     if (!env.builtin(c.object, ns)) continue
@@ -243,9 +249,11 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
     env.builtin(c, 'Map') ||
     env.builtin(c, 'Set') ||
     env.builtin(c, 'Date') ||
-    env.builtin(c, 'Promise')
+    env.builtin(c, 'Promise') ||
+    env.builtin(c, 'Uint8Array') ||
+    env.builtin(c, 'Buffer')
   )
-    env.unit.fail(n, `${c.type === 'Identifier' ? c.name : ''} requires new`)
+    env.unit.fail(n, `${c.type === 'Identifier' ? c.name : ''} requires new or static constructor`)
   if (env.builtin(c, 'RegExp')) return ['builtin', 'regex_call', ...lowerArgList(ctx, n.arguments)]
   if (c.type === 'Identifier' && env.builtin(c, c.name) && globalCalls.has(c.name))
     return ['builtin', `global_${c.name}`, ...lowerArgList(ctx, n.arguments)]
@@ -296,9 +304,12 @@ function lowerAsyncNew(ctx: AsyncCtx, n: NewExpression): IR {
     ['Date', 'date_new'],
     ['RegExp', 'regex_new'],
     ['Promise', 'promise_new'],
+    ['Uint8Array', 'uint8_new'],
   ] as const) {
     if (env.builtin(n.callee, name)) return ['builtin', op, ...lowerArgList(ctx, n.arguments)]
   }
+  if (env.builtin(n.callee, 'Buffer'))
+    env.unit.fail(n, 'use Buffer.from or Buffer.alloc instead of new Buffer')
   const rawC = lowerAsyncExpr(ctx, n.callee)
   const callee = n.arguments.some((a) => containsAwait(a)) ? spill(ctx, rawC) : rawC
   return [
@@ -477,10 +488,12 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
           ['Date', 'date'],
           ['RegExp', 'regexp'],
           ['Promise', 'promise'],
+          ['Uint8Array', 'bytes'],
           ['Array', 'array'],
         ] as const) {
           if (ctx.env.builtin(n.right, name)) return ['isKind', kind, left]
         }
+        if (ctx.env.builtin(n.right, 'Buffer')) return ['isBuffer', left]
         if (ctx.env.builtin(n.right, 'Object')) return ['isObjectInstance', left]
         return ['instance', left, lowerAsyncExpr(ctx, n.right)]
       }

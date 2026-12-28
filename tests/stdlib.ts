@@ -134,4 +134,52 @@ function asyncTests({ compare, checkCollections, rejectCall }: StdlibHooks) {
   ]) {
     assert.throws(() => lower('invalid-async.ts', code), /invalid-async\.ts:\d+:\d+/)
   }
+  timersBufferTests({ compare, checkCollections, rejectCall })
+}
+
+function timersBufferTests({ compare, checkCollections, rejectCall }: StdlibHooks) {
+  compare('examples/binary-timers.ts', [], ['Native Buffer 42'])
+  for (const flags of [[], ['--no-arc']]) {
+    const binary = checkCollections('tests/fixtures/buffer.ts', flags, [[], ['long']])
+    rejectCall(binary, 'unbound', /buffer methods require direct calls/)
+  }
+  const writer = checkCollections('tests/fixtures/buffer-timers-write.ts', [], [[], ['long']])
+  const uncaught = spawnSync(writer, ['uncaught-timer'], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 10000,
+  })
+  assert.equal(uncaught.status, 1, uncaught.stderr)
+  assert.match(uncaught.stderr, /Uncaught Error: timer-boom/)
+  assert.match(uncaught.stderr, /live_bytes=0 /)
+  assert.match(uncaught.stderr, /JEX_COLLECTIONS created=(\d+) destroyed=\1 /)
+  for (const code of [
+    'setTimeout(() => {}, 1)',
+    'setInterval(() => {}, 1)',
+    'setImmediate(() => {})',
+    'clearTimeout(1)',
+  ]) {
+    assert.throws(() => lower('noarc-timer.ts', code, { noArc: true }), /timers require ARC/)
+  }
+  for (const call of ['b.copy(b)', 'b.write("a")', 'b.writeUInt8(1, 0)']) {
+    assert.throws(
+      () => lower('noarc-buf.ts', `const b = Buffer.alloc(2); ${call}`, { noArc: true }),
+      /buffer mutation requires ARC/,
+    )
+  }
+  assert.throws(
+    () => lower('noarc-buf-idx.ts', 'const b = Buffer.alloc(2); b[0] = 1', { noArc: true }),
+    /property writes require ARC/,
+  )
+  for (const code of [
+    'new Buffer(4)',
+    'Buffer(4)',
+    'Uint8Array(4)',
+    'Buffer.unknown()',
+    'Uint8Array.unknown()',
+    'performance.unknown()',
+    'const Buffer = {}; Buffer.alloc(1)',
+  ]) {
+    assert.throws(() => lower('invalid-buf.ts', code), /invalid-buf\.ts:\d+:\d+/)
+  }
 }

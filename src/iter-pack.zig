@@ -1,0 +1,145 @@
+// Stack iterators and spread/destructuring builders shared across runtime modules.
+// The iterator owns or borrows its source. Re-read arrays and tables on each
+// step because a loop body may mutate them. Strings advance by code point.
+const Iterator = struct {
+    source: V,
+    index: usize = 0,
+    registered: bool = false,
+    owned: bool = true,
+
+    fn canIterate(v: V) bool {
+        if (v == .str) return true;
+        if (v != .collection) return false;
+        return switch (v.collection.kind) {
+            .array, .map, .set, .iterator, .bytes => true,
+            .object, .date, .regexp, .promise, .async_frame => false,
+        };
+    }
+    fn init(source: V) Iterator {
+        return initMode(source, true);
+    }
+    fn initBorrowed(source: V) Iterator {
+        return initMode(source, false);
+    }
+    fn initMode(source: V, owned: bool) Iterator {
+        var it = Iterator{ .source = source, .owned = owned };
+        if (source == .collection and (source.collection.kind == .map or source.collection.kind == .set)) {
+            source.collection.table.?.iterators += 1;
+            it.registered = true;
+        }
+        return it;
+    }
+    fn deinit(self: *Iterator) void {
+        if (self.registered) {
+            self.source.collection.table.?.iterators -= 1;
+            self.registered = false;
+        }
+        if (self.owned) self.source.drop();
+    }
+    fn next(self: *Iterator) ?V {
+        const v = self.source;
+        if (v == .str) {
+            const bytes = v.str.bytes;
+            if (self.index >= bytes.len) return null;
+            const start = self.index;
+            self.index += std.unicode.utf8ByteSequenceLength(bytes[start]) catch fail("invalid UTF-8");
+            return String.adopt(allocator.dupe(u8, bytes[start..self.index]) catch @panic("out of memory"));
+        }
+        if (v != .collection) fail("expected iterable value");
+        const c = v.collection;
+        switch (c.kind) {
+            .array => {
+                if (self.index >= c.items.len) return null;
+                self.index += 1;
+                return c.items[self.index - 1].read();
+            },
+            .bytes => {
+                const slice = c.bytes.?.slice();
+                if (self.index >= slice.len) return null;
+                self.index += 1;
+                return num(@floatFromInt(slice[self.index - 1]));
+            },
+            .map, .set => {
+                const table = c.table.?;
+                while (self.index < table.entries.items.len) {
+                    const row = table.entries.items[self.index];
+                    self.index += 1;
+                    if (!row.active) continue;
+                    if (c.kind == .set) return row.key.read();
+                    return Collection.make(true, &.{ row.key.read(), row.value.read() });
+                }
+                return null;
+            },
+            .iterator => return c.iter.?.step(),
+            .object, .date, .regexp, .promise, .async_frame => fail("expected iterable value"),
+        }
+    }
+};
+
+// Builders transfer their elements into the final collection or call.
+// Only the temporary backing buffer is released after that transfer.
+const Pack = struct {
+    values: std.ArrayList(V) = .empty,
+    fn free(self: *Pack) void {
+        self.values.deinit(allocator);
+    }
+    fn add(self: *Pack, v: V) void {
+        self.values.append(allocator, v) catch @panic("out of memory");
+    }
+    fn expand(self: *Pack, v: V) void {
+        var iter = Iterator.init(v);
+        defer iter.deinit();
+        while (iter.next()) |item| self.add(item);
+    }
+    fn field(self: *Pack, key: V, value: V) void {
+        var i: usize = 0;
+        while (i < self.values.items.len) : (i += 2) {
+            if (std.mem.eql(u8, key.str.bytes, self.values.items[i].str.bytes)) {
+                key.drop();
+                self.values.items[i + 1].replace(value);
+                return;
+            }
+        }
+        self.add(key);
+        self.add(value);
+    }
+    fn merge(self: *Pack, v: V, excluded: []const V) void {
+        defer v.drop();
+        if (v == .nil or v == .undef) return;
+        if (v != .collection or v.collection.kind != .object) fail("expected plain object spread");
+        const items = v.collection.items;
+        var i: usize = 0;
+        fields: while (i < items.len) : (i += 2) {
+            for (excluded) |key| if (std.mem.eql(u8, key.str.bytes, items[i].str.bytes)) continue :fields;
+            self.field(items[i].read(), items[i + 1].read());
+        }
+    }
+    fn omit(v: V, keys: []const V) V {
+        defer Builtins.release(keys);
+        var pack: Pack = .{};
+        defer pack.free();
+        pack.merge(v, keys);
+        return Collection.make(false, pack.values.items);
+    }
+    fn rest(args: []const V, start: usize) V {
+        var pack: Pack = .{};
+        defer pack.free();
+        for (args[@min(start, args.len)..]) |item| pack.add(item.read());
+        return Collection.make(true, pack.values.items);
+    }
+    fn pattern(v: V, array: bool) V {
+        if (array) {
+            if (v == .collection and v.collection.kind == .array) return v;
+            if (Iterator.canIterate(v)) {
+                var pack: Pack = .{};
+                defer pack.free();
+                pack.expand(v);
+                return Collection.make(true, pack.values.items);
+            }
+            fail("invalid destructuring source");
+        }
+        if (v == .collection and (v.collection.kind == .object or v.collection.kind == .map or v.collection.kind == .set or v.collection.kind == .regexp or v.collection.kind == .bytes or (v.collection.kind == .array and v.collection.match_index != null)))
+            return v;
+        fail("invalid destructuring source");
+    }
+};

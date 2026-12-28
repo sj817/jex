@@ -123,6 +123,23 @@ const Builtins = struct {
         if (comptime eq(u8, name, "promise_race")) return PromiseComb.race(args);
         if (comptime eq(u8, name, "promise_any")) return PromiseComb.any(args);
         if (comptime eq(u8, name, "global_queueMicrotask")) return PromiseBuiltin.queueMicrotask(args);
+        if (comptime eq(u8, name, "global_setTimeout")) return EventLoop.scheduleTimer(args, false);
+        if (comptime eq(u8, name, "global_clearTimeout")) return EventLoop.clearTimer(args);
+        if (comptime eq(u8, name, "global_setInterval")) return EventLoop.scheduleTimer(args, true);
+        if (comptime eq(u8, name, "global_clearInterval")) return EventLoop.clearTimer(args);
+        if (comptime eq(u8, name, "global_setImmediate")) return EventLoop.scheduleImmediate(args);
+        if (comptime eq(u8, name, "global_clearImmediate")) return EventLoop.clearImmediate(args);
+        if (comptime eq(u8, name, "perf_now")) return EventLoop.performanceNow(args);
+        if (comptime eq(u8, name, "uint8_new")) return BufferBuiltin.uint8New(args);
+        if (comptime eq(u8, name, "uint8_from")) return BufferOps.uint8From(args);
+        if (comptime eq(u8, name, "uint8_of")) return BufferOps.uint8Of(args);
+        if (comptime eq(u8, name, "buffer_alloc")) return BufferBuiltin.bufferAlloc(args, true);
+        if (comptime eq(u8, name, "buffer_allocUnsafe")) return BufferBuiltin.bufferAlloc(args, false);
+        if (comptime eq(u8, name, "buffer_from")) return BufferBuiltin.bufferFrom(args);
+        if (comptime eq(u8, name, "buffer_concat")) return BufferOps.bufferConcat(args);
+        if (comptime eq(u8, name, "buffer_isBuffer")) return BufferOps.isBuffer(args);
+        if (comptime eq(u8, name, "buffer_byteLength")) return BufferOps.byteLength(args);
+        if (comptime eq(u8, name, "buffer_compare")) return BufferOps.bufferCompare(args);
         fail("unknown built-in call");
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
@@ -150,11 +167,12 @@ const Builtins = struct {
                 .date => DateBuiltin.method(name, base, args),
                 .regexp => RegexBuiltin.method(name, base, args),
                 .promise => PromiseBuiltin.method(name, base, args),
+                .bytes => BufferOps.method(name, base, args),
                 .async_frame => unreachable,
-                .object => fail("method requires string, array, Map, Set, Date, RegExp, Promise or class instance"),
+                .object => fail("method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance"),
             };
         }
-        fail("method requires string, array, Map, Set, Date, RegExp, Promise or class instance");
+        fail("method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance");
     }
 
     // Capture the initial length, never a backing slice. A callback can

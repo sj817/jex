@@ -217,6 +217,7 @@ pub fn main(init: std.process.Init) !void {
     };
     try emitter.put(@embedFile("runtime.zig"));
     try emitter.put(@embedFile("container.zig"));
+    try emitter.put(@embedFile("iter-pack.zig"));
     try emitter.put(@embedFile("class.zig"));
     try emitter.put(@embedFile("builtins.zig"));
     try emitter.put(@embedFile("number.zig"));
@@ -231,6 +232,9 @@ pub fn main(init: std.process.Init) !void {
     try emitter.put(@embedFile("regex.zig"));
     try emitter.put(@embedFile("promise.zig"));
     try emitter.put(@embedFile("promise-comb.zig"));
+    try emitter.put(@embedFile("timers.zig"));
+    try emitter.put(@embedFile("buffer.zig"));
+    try emitter.put(@embedFile("buffer-ops.zig"));
     try emitter.put(@embedFile("json.zig"));
     try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });
     const slots = ir.object.get("globals").?.integer;

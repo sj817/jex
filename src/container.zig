@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame };
+    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes };
 
     kind: Kind,
     items: []V,
@@ -20,6 +20,7 @@ const Collection = struct {
     regex: ?*RegexObject = null,
     promise: ?*PromiseState = null,
     async_frame: ?*AsyncFrame = null,
+    bytes: ?*ByteView = null,
     match_index: ?usize = null,
     match_input: ?V = null,
 
@@ -117,6 +118,12 @@ const Collection = struct {
         self.async_frame = af;
         return .{ .collection = self };
     }
+    fn makeBytes(view: *ByteView) V {
+        next_id += 1;
+        const self = create(.bytes, 0, next_id);
+        self.bytes = view;
+        return .{ .collection = self };
+    }
     fn makeForOf(src: V) V {
         if (src == .str) {
             next_id += 1;
@@ -133,7 +140,7 @@ const Collection = struct {
         const c = src.collection;
         switch (c.kind) {
             .iterator => return src,
-            .array, .set => {
+            .array, .set, .bytes => {
                 defer src.drop();
                 return makeIterator(c, .values);
             },
@@ -154,6 +161,11 @@ const Collection = struct {
         }
         if (self.kind == .iterator) fail("iterator variable requires ARC");
         if (self.kind == .promise or self.kind == .async_frame) fail("Promise and async require ARC");
+        if (self.kind == .bytes) {
+            const copy = create(.bytes, 0, self.id);
+            copy.bytes = self.bytes.?.cloneCopy();
+            return .{ .collection = copy };
+        }
         if (self.kind == .date) {
             const copy = create(.date, 0, self.id);
             copy.time_ms = self.time_ms;
@@ -205,6 +217,9 @@ const Collection = struct {
             .async_frame => {
                 if (self.async_frame) |af| af.deinit();
             },
+            .bytes => {
+                if (self.bytes) |bv| bv.deinit();
+            },
         }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;
@@ -255,6 +270,7 @@ const Collection = struct {
                 fail("promise methods require direct calls");
             return .undef;
         }
+        if (self.kind == .bytes) return BufferBuiltin.getProperty(self.bytes.?, name);
         if ((self.kind == .map or self.kind == .set) and std.mem.eql(u8, name, "size")) return num(@floatFromInt(self.table.?.count));
         // Acquire the result before a temporary parent releases its children.
         if (self.lookup(name)) |slot| return slot.read();
@@ -317,7 +333,7 @@ const Collection = struct {
                     if (!state.done) if (state.target) |t| if (t.reaches(target)) return true;
                 }
             },
-            .date, .regexp => {},
+            .date, .regexp, .bytes => {},
             .promise => {
                 if (self.promise) |ps| {
                     if (ps.value.storage()) |node| if (node.reaches(target)) return true;
@@ -370,6 +386,15 @@ const Collection = struct {
             base.collection.regex.?.last_index = NumberBuiltin.toNumber(value);
             return;
         }
+        if (base == .collection and base.collection.kind == .bytes) {
+            defer value.drop();
+            var buf: [64]u8 = undefined;
+            if (Objects.arrayIndex(property(key, &buf))) |idx| {
+                const s = base.collection.bytes.?.slice();
+                if (idx < s.len) s[idx] = BufferBuiltin.toByte(value);
+            }
+            return;
+        }
         if (base != .collection or (base.collection.kind != .array and base.collection.kind != .object))
             fail("expected an array or plain object");
         const self = base.collection;
@@ -398,144 +423,5 @@ const Collection = struct {
         self.items = allocator.realloc(self.items, len + 2) catch @panic("out of memory");
         self.items[len] = key.read();
         self.items[len + 1] = value;
-    }
-};
-
-// The iterator owns or borrows its source. Re-read arrays and tables on each
-// step because a loop body may mutate them. Strings advance by code point.
-const Iterator = struct {
-    source: V,
-    index: usize = 0,
-    registered: bool = false,
-    owned: bool = true,
-
-    fn canIterate(v: V) bool {
-        if (v == .str) return true;
-        if (v != .collection) return false;
-        return switch (v.collection.kind) {
-            .array, .map, .set, .iterator => true,
-            .object, .date, .regexp, .promise, .async_frame => false,
-        };
-    }
-    fn init(source: V) Iterator {
-        return initMode(source, true);
-    }
-    fn initBorrowed(source: V) Iterator {
-        return initMode(source, false);
-    }
-    fn initMode(source: V, owned: bool) Iterator {
-        var it = Iterator{ .source = source, .owned = owned };
-        if (source == .collection and (source.collection.kind == .map or source.collection.kind == .set)) {
-            source.collection.table.?.iterators += 1;
-            it.registered = true;
-        }
-        return it;
-    }
-    fn deinit(self: *Iterator) void {
-        if (self.registered) {
-            self.source.collection.table.?.iterators -= 1;
-            self.registered = false;
-        }
-        if (self.owned) self.source.drop();
-    }
-    fn next(self: *Iterator) ?V {
-        const v = self.source;
-        if (v == .str) {
-            const bytes = v.str.bytes;
-            if (self.index >= bytes.len) return null;
-            const start = self.index;
-            self.index += std.unicode.utf8ByteSequenceLength(bytes[start]) catch fail("invalid UTF-8");
-            return String.adopt(allocator.dupe(u8, bytes[start..self.index]) catch @panic("out of memory"));
-        }
-        if (v != .collection) fail("expected iterable value");
-        const c = v.collection;
-        switch (c.kind) {
-            .array => {
-                if (self.index >= c.items.len) return null;
-                self.index += 1;
-                return c.items[self.index - 1].read();
-            },
-            .map, .set => {
-                const table = c.table.?;
-                while (self.index < table.entries.items.len) {
-                    const row = table.entries.items[self.index];
-                    self.index += 1;
-                    if (!row.active) continue;
-                    if (c.kind == .set) return row.key.read();
-                    return Collection.make(true, &.{ row.key.read(), row.value.read() });
-                }
-                return null;
-            },
-            .iterator => return c.iter.?.step(),
-            .object, .date, .regexp, .promise, .async_frame => fail("expected iterable value"),
-        }
-    }
-};
-
-// Builders transfer their elements into the final collection or call.
-// Only the temporary backing buffer is released after that transfer.
-const Pack = struct {
-    values: std.ArrayList(V) = .empty,
-    fn free(self: *Pack) void {
-        self.values.deinit(allocator);
-    }
-    fn add(self: *Pack, v: V) void {
-        self.values.append(allocator, v) catch @panic("out of memory");
-    }
-    fn expand(self: *Pack, v: V) void {
-        var iter = Iterator.init(v);
-        defer iter.deinit();
-        while (iter.next()) |item| self.add(item);
-    }
-    fn field(self: *Pack, key: V, value: V) void {
-        var i: usize = 0;
-        while (i < self.values.items.len) : (i += 2) {
-            if (std.mem.eql(u8, key.str.bytes, self.values.items[i].str.bytes)) {
-                key.drop();
-                self.values.items[i + 1].replace(value);
-                return;
-            }
-        }
-        self.add(key);
-        self.add(value);
-    }
-    fn merge(self: *Pack, v: V, excluded: []const V) void {
-        defer v.drop();
-        if (v == .nil or v == .undef) return;
-        if (v != .collection or v.collection.kind != .object) fail("expected plain object spread");
-        const items = v.collection.items;
-        var i: usize = 0;
-        fields: while (i < items.len) : (i += 2) {
-            for (excluded) |key| if (std.mem.eql(u8, key.str.bytes, items[i].str.bytes)) continue :fields;
-            self.field(items[i].read(), items[i + 1].read());
-        }
-    }
-    fn omit(v: V, keys: []const V) V {
-        defer Builtins.release(keys);
-        var pack: Pack = .{};
-        defer pack.free();
-        pack.merge(v, keys);
-        return Collection.make(false, pack.values.items);
-    }
-    fn rest(args: []const V, start: usize) V {
-        var pack: Pack = .{};
-        defer pack.free();
-        for (args[@min(start, args.len)..]) |item| pack.add(item.read());
-        return Collection.make(true, pack.values.items);
-    }
-    fn pattern(v: V, array: bool) V {
-        if (array) {
-            if (v == .collection and v.collection.kind == .array) return v;
-            if (Iterator.canIterate(v)) {
-                var pack: Pack = .{};
-                defer pack.free();
-                pack.expand(v);
-                return Collection.make(true, pack.values.items);
-            }
-            fail("invalid destructuring source");
-        }
-        if (v == .collection and (v.collection.kind == .object or v.collection.kind == .map or v.collection.kind == .set or v.collection.kind == .regexp or (v.collection.kind == .array and v.collection.match_index != null)))
-            return v;
-        fail("invalid destructuring source");
     }
 };

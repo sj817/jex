@@ -134,6 +134,25 @@ export const promiseCalls = new Set([
   'race',
   'any',
 ])
+export const perfCalls = new Set(['now'])
+export const uint8Calls = new Set(['from', 'of'])
+export const bufferCalls = new Set([
+  'alloc',
+  'allocUnsafe',
+  'from',
+  'concat',
+  'isBuffer',
+  'byteLength',
+  'compare',
+])
+export const timerCalls = new Set([
+  'setTimeout',
+  'clearTimeout',
+  'setInterval',
+  'clearInterval',
+  'setImmediate',
+  'clearImmediate',
+])
 export const numberCalls = new Set([
   'isNaN',
   'isFinite',
@@ -142,6 +161,12 @@ export const numberCalls = new Set([
   'parseInt',
   'parseFloat',
   'queueMicrotask',
+  'setTimeout',
+  'clearTimeout',
+  'setInterval',
+  'clearInterval',
+  'setImmediate',
+  'clearImmediate',
 ])
 export const globalCalls = new Set([
   'Number',
@@ -152,6 +177,12 @@ export const globalCalls = new Set([
   'parseInt',
   'parseFloat',
   'queueMicrotask',
+  'setTimeout',
+  'clearTimeout',
+  'setInterval',
+  'clearInterval',
+  'setImmediate',
+  'clearImmediate',
 ])
 export const arrayMutations = new Set([
   'push',
@@ -164,6 +195,15 @@ export const arrayMutations = new Set([
   'fill',
 ])
 export const collectionMutations = new Set(['set', 'add', 'delete', 'clear'])
+export const bufferMutations = new Set([
+  'copy',
+  'write',
+  'writeUInt8',
+  'writeUInt16BE',
+  'writeUInt16LE',
+  'writeUInt32BE',
+  'writeUInt32LE',
+])
 export const dateMutations = new Set([
   'setTime',
   'setMilliseconds',
@@ -197,6 +237,26 @@ export const throwingMethods = new Set([
   'startsWith',
   'endsWith',
   'includes',
+  'indexOf',
+  'fill',
+  'set',
+  'copy',
+  'write',
+  'equals',
+  'compare',
+  'readUInt8',
+  'readInt8',
+  'readUInt16BE',
+  'readUInt16LE',
+  'readUInt32BE',
+  'readUInt32LE',
+  'readInt32BE',
+  'readInt32LE',
+  'writeUInt8',
+  'writeUInt16BE',
+  'writeUInt16LE',
+  'writeUInt32BE',
+  'writeUInt32LE',
   'flatMap',
   'reduceRight',
   'findLast',
@@ -314,4 +374,22 @@ export const methods = new Set([
   'finally',
   'resolve',
   'reject',
+  'subarray',
+  'copy',
+  'write',
+  'equals',
+  'compare',
+  'readUInt8',
+  'readInt8',
+  'readUInt16BE',
+  'readUInt16LE',
+  'readUInt32BE',
+  'readUInt32LE',
+  'readInt32BE',
+  'readInt32LE',
+  'writeUInt8',
+  'writeUInt16BE',
+  'writeUInt16LE',
+  'writeUInt32BE',
+  'writeUInt32LE',
 ])

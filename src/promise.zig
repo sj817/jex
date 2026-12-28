@@ -214,7 +214,10 @@ const Microtasks = struct {
         defer target.drop();
         PromiseBuiltin.attachReaction(source, .{ .child = target.read().collection });
     }
-    fn drain() void {
+    fn hasPending() bool {
+        return head < queue.items.len;
+    }
+    fn drainTick() void {
         while (head < queue.items.len) {
             const job = queue.items[head];
             head += 1;
@@ -232,6 +235,8 @@ const Microtasks = struct {
                 .adopt => |ad| runAdopt(ad.source, ad.target),
             }
         }
+    }
+    fn finishAndCleanup() void {
         if (pending == null) {
             for (unhandled.items) |p| {
                 if (!p.promise.?.handled) {

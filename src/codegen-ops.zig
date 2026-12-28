@@ -328,8 +328,8 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
 
 pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!void {
     if (try emitSlotAndLiteral(e, op, args)) return;
-    if (is(op, "typeof") or is(op, "void") or is(op, "errorObject") or is(op, "isError") or is(op, "isObjectInstance")) {
-        try e.put(if (is(op, "typeof")) "Flow.typeName(" else if (is(op, "void")) "Flow.ignore(" else if (is(op, "isError")) "Flow.isError(" else if (is(op, "isObjectInstance")) "Flow.isObjectInstance(" else "Flow.makeError(");
+    if (is(op, "typeof") or is(op, "void") or is(op, "errorObject") or is(op, "isError") or is(op, "isObjectInstance") or is(op, "isBuffer")) {
+        try e.put(if (is(op, "typeof")) "Flow.typeName(" else if (is(op, "void")) "Flow.ignore(" else if (is(op, "isError")) "Flow.isError(" else if (is(op, "isObjectInstance")) "Flow.isObjectInstance(" else if (is(op, "isBuffer")) "Flow.isBufferInstance(" else "Flow.makeError(");
         try e.emit(args[0]);
         try e.put(")");
     } else if (is(op, "isKind")) {

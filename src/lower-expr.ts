@@ -11,6 +11,8 @@ import type {
 import {
   arrayCalls,
   arrayMutations,
+  bufferCalls,
+  bufferMutations,
   callbackArity,
   collectionMutations,
   dateCalls,
@@ -24,9 +26,12 @@ import {
   numberCalls,
   numberConstants,
   objectCalls,
+  perfCalls,
   promiseCalls,
   stringCalls,
   throwingMethods,
+  timerCalls,
+  uint8Calls,
 } from './ir.ts'
 import { lowerAssignment } from './lower-assign.ts'
 import type { ScopeEnv } from './scope.ts'
@@ -109,6 +114,12 @@ function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
     env.state.control = env.state.exceptions = true
     return ['builtin', 'promise_new', ...args]
   }
+  if (env.builtin(n.callee, 'Uint8Array')) {
+    env.state.control = env.state.exceptions = true
+    return ['builtin', 'uint8_new', ...args]
+  }
+  if (env.builtin(n.callee, 'Buffer'))
+    env.unit.fail(n, 'use Buffer.from or Buffer.alloc instead of new Buffer')
   return ['invoke', ['target', 'construct', 0, lowerExpr(env, n.callee), ['str', '']], ...args]
 }
 
@@ -126,6 +137,8 @@ function lowerUnaryExpr(env: ScopeEnv, n: UnaryExpression): IR {
           'Date',
           'RegExp',
           'Promise',
+          'Uint8Array',
+          'Buffer',
           'Number',
           'String',
           'Boolean',
@@ -134,10 +147,17 @@ function lowerUnaryExpr(env: ScopeEnv, n: UnaryExpression): IR {
           'parseInt',
           'parseFloat',
           'queueMicrotask',
+          'setTimeout',
+          'clearTimeout',
+          'setInterval',
+          'clearInterval',
+          'setImmediate',
+          'clearImmediate',
         ].includes(x.name)
       )
         return ['str', 'function']
-      if (['Math', 'JSON', 'console', 'process'].includes(x.name)) return ['str', 'object']
+      if (['Math', 'JSON', 'console', 'process', 'performance'].includes(x.name))
+        return ['str', 'object']
       if (!['Infinity', 'NaN'].includes(x.name)) return ['str', 'undefined']
     }
     return ['typeof', lowerExpr(env, x)]
@@ -179,6 +199,8 @@ function lowerBinaryExpr(env: ScopeEnv, n: Extract<Node, { type: 'BinaryExpressi
     if (env.builtin(n.right, 'Date')) return ['isKind', 'date', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'RegExp')) return ['isKind', 'regexp', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'Promise')) return ['isKind', 'promise', lowerExpr(env, n.left)]
+    if (env.builtin(n.right, 'Uint8Array')) return ['isKind', 'bytes', lowerExpr(env, n.left)]
+    if (env.builtin(n.right, 'Buffer')) return ['isBuffer', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'Array')) return ['isKind', 'array', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'Object')) return ['isObjectInstance', lowerExpr(env, n.left)]
     return ['instance', lowerExpr(env, n.left), lowerExpr(env, n.right)]
@@ -290,6 +312,20 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
     env.state.control = env.state.exceptions = true
     return ['builtin', `promise_${name}`, ...args]
   }
+  if (env.builtin(c.object, 'performance')) {
+    if (!perfCalls.has(name)) env.unit.fail(n, `unsupported performance.${name}`)
+    return ['builtin', `perf_${name}`, ...args]
+  }
+  if (env.builtin(c.object, 'Uint8Array')) {
+    if (!uint8Calls.has(name)) env.unit.fail(n, `unsupported Uint8Array.${name}`)
+    env.state.control = env.state.exceptions = true
+    return ['builtin', `uint8_${name}`, ...args]
+  }
+  if (env.builtin(c.object, 'Buffer')) {
+    if (!bufferCalls.has(name)) env.unit.fail(n, `unsupported Buffer.${name}`)
+    env.state.control = env.state.exceptions = true
+    return ['builtin', `buffer_${name}`, ...args]
+  }
   if (!methods.has(name) && !env.state.classMethods.has(name)) {
     if (c.optional) return ['invoke', lowerExpr(env, c), ...args]
     env.unit.fail(n, `unsupported method .${name}`)
@@ -298,6 +334,7 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
     if (arrayMutations.has(name)) env.unit.fail(n, 'array mutation requires ARC')
     if (collectionMutations.has(name)) env.unit.fail(n, 'collection mutation requires ARC')
     if (dateMutations.has(name)) env.unit.fail(n, 'date mutation requires ARC')
+    if (bufferMutations.has(name)) env.unit.fail(n, 'buffer mutation requires ARC')
     if (name === 'next') env.unit.fail(n, 'iterator mutation requires ARC')
   }
   if (throwingMethods.has(name)) env.state.control = env.state.exceptions = true
@@ -311,6 +348,8 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   if (env.builtin(c, 'Set')) env.unit.fail(n, 'Set requires new')
   if (env.builtin(c, 'Date')) env.unit.fail(n, 'Date requires new')
   if (env.builtin(c, 'Promise')) env.unit.fail(n, 'Promise requires new')
+  if (env.builtin(c, 'Uint8Array')) env.unit.fail(n, 'Uint8Array requires new')
+  if (env.builtin(c, 'Buffer')) env.unit.fail(n, 'use Buffer.from or Buffer.alloc')
   if (env.builtin(c, 'RegExp')) {
     env.state.control = env.state.exceptions = true
     return ['builtin', 'regex_call', ...n.arguments.map((a) => lowerExpr(env, a))]
@@ -318,6 +357,9 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   if (c.type === 'Identifier' && env.builtin(c, c.name) && globalCalls.has(c.name)) {
     if (c.name === 'queueMicrotask') {
       if (env.state.noArc) env.unit.fail(n, 'Promise and async require ARC')
+      env.state.control = env.state.exceptions = true
+    } else if (timerCalls.has(c.name)) {
+      if (env.state.noArc) env.unit.fail(n, 'timers require ARC')
       env.state.control = env.state.exceptions = true
     }
     return ['builtin', `global_${c.name}`, ...n.arguments.map((a) => lowerExpr(env, a))]

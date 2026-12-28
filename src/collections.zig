@@ -220,6 +220,21 @@ const IterState = struct {
                     .entries => Collection.make(true, &.{ Builtins.size(i), t.items[i].read() }),
                 };
             },
+            .bytes => {
+                const slice = t.bytes.?.slice();
+                if (self.cursor >= slice.len) {
+                    self.finish();
+                    return null;
+                }
+                const i = self.cursor;
+                self.cursor += 1;
+                const val = num(@floatFromInt(slice[i]));
+                return switch (self.mode) {
+                    .keys => Builtins.size(i),
+                    .values => val,
+                    .entries => Collection.make(true, &.{ Builtins.size(i), val }),
+                };
+            },
             .map, .set => {
                 const table = t.table.?;
                 while (self.cursor < table.entries.items.len) {

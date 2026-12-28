@@ -96,6 +96,10 @@ const JsonBuiltin = struct {
                 const next = DateBuiltin.toJson(current.collection.time_ms);
                 current.drop();
                 current = next;
+            } else if (current == .collection and current.collection.kind == .bytes and current.collection.bytes.?.is_buffer) {
+                const next = BufferBuiltin.toJson(current.collection.bytes.?);
+                current.drop();
+                current = next;
             } else if (current == .collection and current.collection.kind == .object and !current.collection.is_class) {
                 if (current.collection.lookup("toJSON")) |slot| {
                     if (slot.* == .callable) {
@@ -220,6 +224,36 @@ const JsonBuiltin = struct {
             self.writer.writeByte('}') catch @panic("out of memory");
             return true;
         }
+        fn writeBytesObject(self: *Serializer, slice: []const u8) bool {
+            self.writer.writeByte('{') catch @panic("out of memory");
+            self.indent_depth += 1;
+            var wrote_any = false;
+            for (slice, 0..) |b, i| {
+                var kbuf: [32]u8 = undefined;
+                const key = std.fmt.bufPrint(&kbuf, "{d}", .{i}) catch unreachable;
+                if (self.property_list) |allow| {
+                    var found = false;
+                    for (allow) |a| if (std.mem.eql(u8, a, key)) {
+                        found = true;
+                        break;
+                    };
+                    if (!found) continue;
+                }
+                const prop = self.prepareValue(key, num(@floatFromInt(b))) orelse return false;
+                defer prop.drop();
+                if (isOmitted(prop)) continue;
+                if (wrote_any) self.writer.writeByte(',') catch @panic("out of memory");
+                wrote_any = true;
+                self.writeIndent();
+                std.json.Stringify.encodeJsonString(key, .{}, self.writer) catch @panic("out of memory");
+                self.writer.writeAll(if (self.gap.len > 0) ": " else ":") catch @panic("out of memory");
+                if (!self.writeValue(prop)) return false;
+            }
+            self.indent_depth -= 1;
+            if (wrote_any) self.writeIndent();
+            self.writer.writeByte('}') catch @panic("out of memory");
+            return true;
+        }
         fn writeValue(self: *Serializer, val: V) bool {
             switch (val) {
                 .nil => self.writer.writeAll("null") catch @panic("out of memory"),
@@ -239,6 +273,7 @@ const JsonBuiltin = struct {
                     .map, .set, .iterator, .date, .regexp, .promise, .async_frame => self.writer.writeAll("{}") catch @panic("out of memory"),
                     .array => return self.writeArray(c),
                     .object => return self.writeObject(c),
+                    .bytes => return self.writeBytesObject(c.bytes.?.slice()),
                 },
                 .undef, .callable => unreachable,
             }
