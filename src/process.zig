@@ -7,9 +7,11 @@ const ProcessBuiltin = struct {
     } else struct {};
 
     var environ_map: *std.process.Environ.Map = undefined;
+    var start_ns: i96 = 0;
 
     fn init(env_map: *std.process.Environ.Map) void {
         environ_map = env_map;
+        start_ns = std.Io.Clock.awake.now(global_io).nanoseconds;
     }
 
     fn platformName() []const u8 {
@@ -128,5 +130,99 @@ const ProcessBuiltin = struct {
             output.flush() catch @panic("stdout");
         }
         return boolean(true);
+    }
+
+    fn getVersion() V {
+        return str("v24.0.0");
+    }
+
+    fn getVersions() V {
+        return Collection.make(false, &.{
+            str("node"), str("24.0.0"),
+            str("jex"),  str("0.1.0-alpha.23"),
+        });
+    }
+
+    fn getExecPath() V {
+        return if (argv.len > 0) str(argv[0]) else str("");
+    }
+
+    fn getTitle() V {
+        return str("jex");
+    }
+
+    fn nextTickThunk(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const cb = frame.env[0];
+        const extra_len = frame.env.len - 1;
+        const call_args = allocator.alloc(V, extra_len) catch @panic("out of memory");
+        defer allocator.free(call_args);
+        for (frame.env[1..], 0..) |v, i| call_args[i] = v.read();
+        cb.callable.call(call_args).drop();
+        return .undef;
+    }
+
+    fn nextTick(args: []const V) V {
+        if (!use_arc) fail("process.nextTick requires ARC");
+        defer Builtins.release(args);
+        const cb = Builtins.arg(args, 0);
+        if (cb != .callable)
+            return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+        if (args.len <= 1) {
+            Microtasks.enqueueNextTick(cb.read());
+        } else {
+            const env_vals = allocator.alloc(V, args.len) catch @panic("out of memory");
+            defer allocator.free(env_vals);
+            for (args, 0..) |a, i| env_vals[i] = a.read();
+            Microtasks.enqueueNextTick(Callable.make(nextTickThunk, 0, 0, env_vals));
+        }
+        return .undef;
+    }
+
+    fn uptime(args: []const V) V {
+        defer Builtins.release(args);
+        const now_ns = std.Io.Clock.awake.now(global_io).nanoseconds;
+        const diff: i96 = if (now_ns > start_ns) now_ns - start_ns else 0;
+        return num(@as(f64, @floatFromInt(diff)) / 1_000_000_000.0);
+    }
+
+    fn hrtime(args: []const V) V {
+        defer Builtins.release(args);
+        const now_ns = std.Io.Clock.awake.now(global_io).nanoseconds;
+        const elapsed: i96 = if (now_ns > start_ns) now_ns - start_ns else 0;
+        var sec: i64 = @intCast(@divTrunc(elapsed, 1_000_000_000));
+        var nsec: i64 = @intCast(@rem(elapsed, 1_000_000_000));
+        const prev = Builtins.arg(args, 0);
+        if (prev != .undef) {
+            if (prev != .collection or prev.collection.kind != .array or prev.collection.items.len < 2 or
+                prev.collection.items[0] != .num or prev.collection.items[1] != .num or
+                !std.math.isFinite(prev.collection.items[0].num) or !std.math.isFinite(prev.collection.items[1].num))
+            {
+                return UrlParamsBuiltin.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"time\" argument must be an instance of Array");
+            }
+            const psec: i64 = @intFromFloat(@trunc(prev.collection.items[0].num));
+            const pnsec: i64 = @intFromFloat(@trunc(prev.collection.items[1].num));
+            sec -= psec;
+            nsec -= pnsec;
+            if (nsec < 0) {
+                sec -= 1;
+                nsec += 1_000_000_000;
+            }
+        }
+        return Collection.make(true, &.{ num(@floatFromInt(sec)), num(@floatFromInt(nsec)) });
+    }
+
+    fn memoryUsage(args: []const V) V {
+        defer Builtins.release(args);
+        const used: f64 = @floatFromInt(live_bytes);
+        const total: f64 = @floatFromInt(@max(peak_bytes, live_bytes) + 65536);
+        const rss: f64 = total + 1048576.0;
+        return Collection.make(false, &.{
+            str("rss"),          num(rss),
+            str("heapTotal"),    num(total),
+            str("heapUsed"),     num(used),
+            str("external"),     num(0),
+            str("arrayBuffers"), num(0),
+        });
     }
 };

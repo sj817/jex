@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { lower } from '../src/frontend.ts'
-import { binaryZlibChildTests, streamNetTests, webStreamsReadlineTests } from './node-stdlib.ts'
+import {
+  binaryZlibChildTests,
+  cryptoCliConsoleTests,
+  streamNetTests,
+  webStreamsReadlineTests,
+} from './node-stdlib.ts'
 import { type RunnerHooks, spawnAsync } from './runner.ts'
 
 export function stdlibExtraTests(hooks: RunnerHooks) {
@@ -71,6 +76,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   binaryZlibChildTests(hooks)
   streamNetTests(hooks)
   webStreamsReadlineTests(hooks)
+  cryptoCliConsoleTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {

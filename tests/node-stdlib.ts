@@ -154,3 +154,45 @@ export function webStreamsReadlineTests({ compare, checkCollections }: RunnerHoo
     assert.throws(() => lower('invalid-ws.ts', code), /invalid-ws\.ts:\d+:\d+/)
   }
 }
+
+export function cryptoCliConsoleTests({ compare, checkCollections }: RunnerHooks) {
+  compare('examples/crypto-cli.ts', [], ['Native'])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/kdf-cli-puny.ts', flags, [[], ['long']])
+  }
+  checkCollections('tests/fixtures/cipher-compress-console.ts', [], [[], ['long']])
+
+  const noArcRejects: [string, RegExp][] = [
+    [
+      "import crypto from 'node:crypto'; crypto.createCipheriv('aes-128-cbc', '0123456789abcdef', '0123456789abcdef')",
+      /node:crypto Cipher requires ARC/,
+    ],
+    [
+      "import crypto from 'node:crypto'; crypto.createDecipheriv('aes-128-cbc', '0123456789abcdef', '0123456789abcdef')",
+      /node:crypto Cipher requires ARC/,
+    ],
+    ["new CompressionStream('gzip')", /Web Streams require ARC/],
+    ["new DecompressionStream('gzip')", /Web Streams require ARC/],
+    ["import { Console } from 'node:console'; new Console(null)", /node:console requires ARC/],
+    ['process.nextTick(() => {})', /process\.nextTick requires ARC/],
+    ["import proc from 'node:process'; proc.nextTick(() => {})", /process\.nextTick requires ARC/],
+    ['const x: any = {}; x.final()', /stream and network methods require ARC/],
+    ['const x: any = {}; x.getAuthTag()', /stream and network methods require ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-cc.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    "CompressionStream('gzip')",
+    "DecompressionStream('gzip')",
+    "import { Console } from 'node:console'; Console(null)",
+    "import { missing } from 'node:tty'",
+    "import { missing } from 'node:console'",
+    "import { missing } from 'node:punycode'",
+    "import { missing } from 'node:crypto'",
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-cc.ts', code), /invalid-cc\.ts:\d+:\d+/)
+  }
+}

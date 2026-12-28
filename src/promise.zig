@@ -133,6 +133,8 @@ const Microtasks = struct {
 
     var queue: std.ArrayList(Job) = .empty;
     var head: usize = 0;
+    var next_ticks: std.ArrayList(V) = .empty;
+    var nt_head: usize = 0;
     var unhandled: std.ArrayList(*Collection) = .empty;
     var suspended: std.ArrayList(*AsyncFrame) = .empty;
 
@@ -154,6 +156,9 @@ const Microtasks = struct {
 
     fn enqueue(job: Job) void {
         queue.append(allocator, job) catch @panic("out of memory");
+    }
+    fn enqueueNextTick(cb: V) void {
+        next_ticks.append(allocator, cb) catch @panic("out of memory");
     }
     fn trackUnhandled(p: *Collection) void {
         if (p.promise.?.handled) return;
@@ -215,10 +220,25 @@ const Microtasks = struct {
         PromiseBuiltin.attachReaction(source, .{ .child = target.read().collection });
     }
     fn hasPending() bool {
-        return head < queue.items.len;
+        return nt_head < next_ticks.items.len or head < queue.items.len;
+    }
+    fn drainNextTicks() void {
+        while (nt_head < next_ticks.items.len) {
+            const cb = next_ticks.items[nt_head];
+            nt_head += 1;
+            if (nt_head == next_ticks.items.len) {
+                nt_head = 0;
+                next_ticks.clearRetainingCapacity();
+            }
+            defer cb.drop();
+            cb.callable.call(&.{}).drop();
+            if (pending != null) break;
+        }
     }
     fn drainTick() void {
-        while (head < queue.items.len) {
+        while (hasPending()) {
+            drainNextTicks();
+            if (pending != null or head >= queue.items.len) break;
             const job = queue.items[head];
             head += 1;
             if (head == queue.items.len) {
@@ -248,6 +268,10 @@ const Microtasks = struct {
         cleanup();
     }
     fn cleanup() void {
+        while (nt_head < next_ticks.items.len) : (nt_head += 1) next_ticks.items[nt_head].drop();
+        nt_head = 0;
+        next_ticks.deinit(allocator);
+        next_ticks = .empty;
         while (head < queue.items.len) : (head += 1) queue.items[head].drop();
         head = 0;
         queue.deinit(allocator);

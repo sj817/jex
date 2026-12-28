@@ -194,6 +194,8 @@ export const builtinNewOps: readonly (readonly [string, string, boolean, boolean
   ['ReadableStream', 'web_rstream_new', true, true, 'Web Streams require ARC'],
   ['WritableStream', 'web_wstream_new', true, true, 'Web Streams require ARC'],
   ['TransformStream', 'web_tstream_new', true, true, 'Web Streams require ARC'],
+  ['CompressionStream', 'web_cstream_new', true, true, 'Web Streams require ARC'],
+  ['DecompressionStream', 'web_dstream_new', true, true, 'Web Streams require ARC'],
   ['URL', 'url_new', true, false],
   ['URLSearchParams', 'urlparams_new', true, false],
   ['TextEncoder', 'text_encoder_new', false, false],
@@ -253,6 +255,8 @@ export const builtinFunctionNames = new Set([
   'ReadableStream',
   'WritableStream',
   'TransformStream',
+  'CompressionStream',
+  'DecompressionStream',
   'URL',
   'URLSearchParams',
   'TextEncoder',
@@ -310,6 +314,8 @@ export const bareNewOnlyNames = [
   'ReadableStream',
   'WritableStream',
   'TransformStream',
+  'CompressionStream',
+  'DecompressionStream',
   'URL',
   'URLSearchParams',
   'TextEncoder',
@@ -334,6 +340,7 @@ export const importedCtorNewOps: readonly (readonly [string, string, string])[] 
   ['PassThrough', 'stream_passthrough_new', 'node:stream requires ARC'],
   ['Server', 'net_server_new', 'node:net requires ARC'],
   ['Socket', 'net_socket_new', 'node:net requires ARC'],
+  ['Console', 'console_obj_new', 'node:console requires ARC'],
 ]
 
 export const streamRoles: readonly (readonly [string, string])[] = [
@@ -348,4 +355,6 @@ export const webStreamKinds: readonly (readonly [string, string])[] = [
   ['ReadableStream', 'readable'],
   ['WritableStream', 'writable'],
   ['TransformStream', 'transform'],
+  ['CompressionStream', 'compression'],
+  ['DecompressionStream', 'decompression'],
 ]

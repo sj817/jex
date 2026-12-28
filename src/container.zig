@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, dgram_socket, readline, web_stream, form_data };
+    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj };
 
     kind: Kind,
     items: []V,
@@ -51,6 +51,8 @@ const Collection = struct {
     readline: ?*ReadlineObj = null,
     web_stream: ?*WebStreamObj = null,
     form_data: ?*FormDataObj = null,
+    crypto_cipher: ?*CryptoCipherObj = null,
+    console_obj: ?*ConsoleObj = null,
     match_index: ?usize = null,
     match_input: ?V = null,
 
@@ -262,6 +264,12 @@ const Collection = struct {
     fn makeFormData(fd: *FormDataObj) V {
         return makePtr(.form_data, "form_data", fd);
     }
+    fn makeCryptoCipher(c: *CryptoCipherObj) V {
+        return makePtr(.crypto_cipher, "crypto_cipher", c);
+    }
+    fn makeConsoleObj(c: *ConsoleObj) V {
+        return makePtr(.console_obj, "console_obj", c);
+    }
     fn makeForOf(src: V) V {
         if (src == .str) {
             next_id += 1;
@@ -399,7 +407,7 @@ const Collection = struct {
             .crypto_hash => {
                 if (self.crypto_hash) |h| h.deinit();
             },
-            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => NodeDispatch.dropExtended(self),
+            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj => NodeDispatch.dropExtended(self),
         }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;

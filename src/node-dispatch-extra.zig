@@ -100,10 +100,26 @@ const NodeDispatchExtra = struct {
         return null;
     }
 
+    fn callWebTtyConsolePuny(comptime name: []const u8, args: []const V) ?V {
+        if (comptime eq(u8, name, "web_cstream_new")) return WebCompression.create(args, false);
+        if (comptime eq(u8, name, "web_dstream_new")) return WebCompression.create(args, true);
+        if (comptime eq(u8, name, "tty_isatty")) return NodeTty.isatty(args);
+        if (comptime eq(u8, name, "console_obj_new")) return NodeConsole.create(args);
+        if (comptime eq(u8, name, "punycode_version")) return NodePunycode.version(args);
+        if (comptime eq(u8, name, "punycode_encode")) return NodePunycode.encode(args);
+        if (comptime eq(u8, name, "punycode_decode")) return NodePunycode.decode(args);
+        if (comptime eq(u8, name, "punycode_toASCII")) return NodePunycode.toASCII(args);
+        if (comptime eq(u8, name, "punycode_toUnicode")) return NodePunycode.toUnicode(args);
+        if (comptime eq(u8, name, "punycode_ucs2_decode")) return NodePunycode.ucs2Decode(args);
+        if (comptime eq(u8, name, "punycode_ucs2_encode")) return NodePunycode.ucs2Encode(args);
+        return null;
+    }
+
     fn call(comptime name: []const u8, args: []const V) ?V {
         if (callBinaryZlib(name, args)) |res| return res;
         if (callChildTimersPerf(name, args)) |res| return res;
-        return callStreamNetDns(name, args);
+        if (callStreamNetDns(name, args)) |res| return res;
+        return callWebTtyConsolePuny(name, args);
     }
 
     fn readExtended(self: *Collection) ?V {
@@ -140,6 +156,8 @@ const NodeDispatchExtra = struct {
             .dgram_socket => fail("node:dgram requires ARC"),
             .readline => fail("node:readline requires ARC"),
             .web_stream => fail("Web Streams require ARC"),
+            .crypto_cipher => fail("node:crypto Cipher requires ARC"),
+            .console_obj => fail("node:console requires ARC"),
             else => null,
         };
     }
@@ -160,6 +178,8 @@ const NodeDispatchExtra = struct {
             .readline => if (self.readline) |rl| rl.deinit(),
             .web_stream => if (self.web_stream) |ws| ws.deinit(),
             .form_data => if (self.form_data) |fd| fd.deinit(),
+            .crypto_cipher => if (self.crypto_cipher) |c| c.deinit(),
+            .console_obj => if (self.console_obj) |c| c.deinit(),
             else => unreachable,
         }
     }
@@ -180,6 +200,8 @@ const NodeDispatchExtra = struct {
             .readline => NodeReadline.getProperty(self.readline.?, name),
             .web_stream => WebStreams.getProperty(self.web_stream.?, name),
             .form_data => FormDataBuiltin.getProperty(self.form_data.?, name),
+            .crypto_cipher => NodeCryptoCipher.getProperty(self.crypto_cipher.?, name),
+            .console_obj => NodeConsole.getProperty(self.console_obj.?, name),
             else => null,
         };
     }
@@ -195,6 +217,7 @@ const NodeDispatchExtra = struct {
             .readline => if (self.readline) |rl| rl.reaches(target) else false,
             .web_stream => if (self.web_stream) |ws| ws.reaches(target) else false,
             .form_data => if (self.form_data) |fd| fd.reaches(target) else false,
+            .console_obj => if (self.console_obj) |c| c.reaches(target) else false,
             else => false,
         };
     }
@@ -215,6 +238,8 @@ const NodeDispatchExtra = struct {
             .readline => NodeReadline.method(name, base, args),
             .web_stream => WebStreams.method(name, base, args),
             .form_data => FormDataBuiltin.method(name, base, args),
+            .crypto_cipher => NodeCryptoCipher.method(name, base, args),
+            .console_obj => NodeConsole.method(name, base, args),
             else => unreachable,
         };
     }

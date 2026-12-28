@@ -73,6 +73,7 @@ function makeUtilModule(): Exports {
     ['inspect', fn('util_inspect', 2, false)],
     ['isDeepStrictEqual', fn('util_isDeepStrictEqual', 2, false)],
     ['stripVTControlCharacters', fn('util_stripVT', 1)],
+    ['parseArgs', fn('util_parseArgs', 1)],
     ['promisify', fn('util_promisify', 1, true, true, 'util.promisify requires ARC')],
     ['callbackify', fn('util_callbackify', 1, true, true, 'util.callbackify requires ARC')],
     ['types', { kind: 'namespace', exports: types }],
@@ -268,6 +269,8 @@ function makeStreamWebModule(): Exports {
     ['ReadableStream', { kind: 'builtin_ctor', name: 'ReadableStream' }],
     ['WritableStream', { kind: 'builtin_ctor', name: 'WritableStream' }],
     ['TransformStream', { kind: 'builtin_ctor', name: 'TransformStream' }],
+    ['CompressionStream', { kind: 'builtin_ctor', name: 'CompressionStream' }],
+    ['DecompressionStream', { kind: 'builtin_ctor', name: 'DecompressionStream' }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -313,6 +316,47 @@ function makeModuleBuiltin(): Exports {
   return root
 }
 
+function makeTtyModule(): Exports {
+  const root: Exports = new Map<string, Binding | null>([['isatty', fn('tty_isatty', 1, false)]])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeConsoleModule(): Exports {
+  const root: Exports = new Map<string, Binding | null>([
+    ['Console', { kind: 'builtin_ctor', name: 'Console' }],
+    ['log', fn('console_log', 64, false)],
+    ['info', fn('console_info', 64, false)],
+    ['debug', fn('console_debug', 64, false)],
+    ['warn', fn('console_warn', 64, false)],
+    ['error', fn('console_error', 64, false)],
+    ['assert', fn('console_assert', 64, false)],
+    ['dir', fn('console_dir', 2, false)],
+    ['time', fn('console_time', 1, false)],
+    ['timeLog', fn('console_timeLog', 64, false)],
+    ['timeEnd', fn('console_timeEnd', 1, false)],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makePunycodeModule(): Exports {
+  const ucs2: Exports = new Map<string, Binding | null>([
+    ['decode', fn('punycode_ucs2_decode', 1)],
+    ['encode', fn('punycode_ucs2_encode', 1)],
+  ])
+  const root: Exports = new Map<string, Binding | null>([
+    ['version', { kind: 'builtin_val', op: 'punycode_version' }],
+    ['encode', fn('punycode_encode', 1)],
+    ['decode', fn('punycode_decode', 1)],
+    ['toASCII', fn('punycode_toASCII', 1)],
+    ['toUnicode', fn('punycode_toUnicode', 1)],
+    ['ucs2', { kind: 'namespace', exports: ucs2 }],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
 export function resolveExtraBuiltinModule(name: string): Exports | null {
   if (name === 'events') return makeEventsModule()
   if (name === 'assert') return makeAssertModule(false)
@@ -337,5 +381,8 @@ export function resolveExtraBuiltinModule(name: string): Exports | null {
   if (name === 'readline/promises') return makeReadlinePromisesModule()
   if (name === 'https') return makeHttpsModule()
   if (name === 'module') return makeModuleBuiltin()
+  if (name === 'tty') return makeTtyModule()
+  if (name === 'console') return makeConsoleModule()
+  if (name === 'punycode') return makePunycodeModule()
   return null
 }

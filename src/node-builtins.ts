@@ -127,9 +127,17 @@ function makeProcessModule(): Exports {
     ['platform', valBinding('process_platform')],
     ['arch', valBinding('process_arch')],
     ['pid', valBinding('process_pid')],
+    ['version', valBinding('process_version')],
+    ['versions', valBinding('process_versions')],
+    ['execPath', valBinding('process_execPath')],
+    ['title', valBinding('process_title')],
     ['cwd', fnBinding('process_cwd', 0)],
     ['chdir', fnBinding('process_chdir', 1)],
     ['exit', fnBinding('process_exit', 1, false)],
+    ['nextTick', fnBinding('process_nextTick', 64, true, true, 'process.nextTick requires ARC')],
+    ['uptime', fnBinding('process_uptime', 0, false)],
+    ['hrtime', fnBinding('process_hrtime', 1)],
+    ['memoryUsage', fnBinding('process_memoryUsage', 0, false)],
     ['stdout', { kind: 'namespace', exports: stdout }],
     ['stderr', { kind: 'namespace', exports: stderr }],
   ])
@@ -150,16 +158,22 @@ function makeUrlModule(): Exports {
 
 function makeCryptoModule(): Exports {
   const arcMsg = 'stateful crypto Hash/Hmac requires ARC'
+  const cipherMsg = 'node:crypto Cipher requires ARC'
   const root: Exports = new Map([
     ['createHash', fnBinding('crypto_createHash', 1, true, true, arcMsg)],
     ['createHmac', fnBinding('crypto_createHmac', 2, true, true, arcMsg)],
+    ['createCipheriv', fnBinding('crypto_createCipheriv', 4, true, true, cipherMsg)],
+    ['createDecipheriv', fnBinding('crypto_createDecipheriv', 4, true, true, cipherMsg)],
     ['hash', fnBinding('crypto_hash', 3)],
     ['randomBytes', fnBinding('crypto_randomBytes', 1)],
     ['randomInt', fnBinding('crypto_randomInt', 2)],
     ['randomUUID', fnBinding('crypto_randomUUID', 0, false)],
     ['timingSafeEqual', fnBinding('crypto_timingSafeEqual', 2)],
     ['pbkdf2Sync', fnBinding('crypto_pbkdf2Sync', 5)],
+    ['scryptSync', fnBinding('crypto_scryptSync', 4)],
+    ['hkdfSync', fnBinding('crypto_hkdfSync', 5)],
     ['getHashes', fnBinding('crypto_getHashes', 0, false)],
+    ['getCiphers', fnBinding('crypto_getCiphers', 0, false)],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -247,7 +261,19 @@ export function lowerProcessMember(
     return ['argv', n.property.value - 1]
   if (env.builtin(obj, 'process') && !n.computed && n.property.type === 'Identifier') {
     const prop = n.property.name
-    if (['argv', 'env', 'platform', 'arch', 'pid'].includes(prop))
+    if (
+      [
+        'argv',
+        'env',
+        'platform',
+        'arch',
+        'pid',
+        'version',
+        'versions',
+        'execPath',
+        'title',
+      ].includes(prop)
+    )
       return ['builtin', `process_${prop}`]
     env.unit.fail(n, `unsupported process.${prop}`)
   }
@@ -263,11 +289,17 @@ export function lowerProcessCall(
   if (c.computed || c.property.type !== 'Identifier') return null
   const name = c.property.name
   if (env.builtin(c.object, 'process')) {
-    if (name === 'cwd' || name === 'chdir') {
+    if (name === 'nextTick') {
+      if (env.state.noArc) env.unit.fail(n, 'process.nextTick requires ARC')
+      env.state.control = env.state.exceptions = true
+      return ['builtin', 'process_nextTick', ...evalArgs()]
+    }
+    if (name === 'cwd' || name === 'chdir' || name === 'hrtime') {
       env.state.control = env.state.exceptions = true
       return ['builtin', `process_${name}`, ...evalArgs()]
     }
-    if (name === 'exit') return ['builtin', 'process_exit', ...evalArgs()]
+    if (name === 'exit' || name === 'uptime' || name === 'memoryUsage')
+      return ['builtin', `process_${name}`, ...evalArgs()]
     env.unit.fail(n, `unsupported process.${name}`)
   }
   if (

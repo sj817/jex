@@ -432,6 +432,7 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
           return ['isKind', 'string_decoder', left]
         if (ctx.env.importedCtor(n.right, 'Server')) return ['isKind', 'net_server', left]
         if (ctx.env.importedCtor(n.right, 'Socket')) return ['isKind', 'net_socket', left]
+        if (ctx.env.importedCtor(n.right, 'Console')) return ['isKind', 'console_obj', left]
         for (const [sName, role] of streamRoles) {
           if (ctx.env.importedCtor(n.right, sName)) return ['isStream', role, left]
         }

@@ -35,7 +35,7 @@ const TeeState = struct {
 };
 
 const WebStreamObj = struct {
-    const Kind = enum { readable, writable, transform, reader, writer, r_ctrl, w_ctrl, t_ctrl };
+    const Kind = enum { readable, writable, transform, compression, decompression, reader, writer, r_ctrl, w_ctrl, t_ctrl };
     const State = enum { readable, closed, errored };
     const WriteReq = struct { chunk: V, promise: *Collection, is_close: bool };
 
@@ -447,7 +447,7 @@ const WebStreams = struct {
         return switch (ws.kind) {
             .readable => if (eq(u8, name, "locked")) boolean(ws.r_locked) else guardMembers(name, &.{ "getReader", "cancel", "pipeTo", "pipeThrough", "tee" }, "ReadableStream methods require direct calls"),
             .writable => if (eq(u8, name, "locked")) boolean(ws.w_locked) else guardMembers(name, &.{ "getWriter", "abort", "close" }, "WritableStream methods require direct calls"),
-            .transform => if (eq(u8, name, "readable")) ws.t_readable.?.read() else if (eq(u8, name, "writable")) ws.t_writable.?.read() else .undef,
+            .transform, .compression, .decompression => if (eq(u8, name, "readable")) ws.t_readable.?.read() else if (eq(u8, name, "writable")) ws.t_writable.?.read() else .undef,
             .reader => if (eq(u8, name, "closed")) ws.r_closed_p.?.read() else guardMembers(name, &.{ "read", "cancel", "releaseLock" }, "ReadableStreamDefaultReader methods require direct calls"),
             .writer => if (eq(u8, name, "closed")) ws.w_closed_p.?.read() else if (eq(u8, name, "ready")) writerReadyPromise(ws) else if (eq(u8, name, "desiredSize")) (if (ws.owner) |o| desiredSize(o.web_stream.?.w_state, o.web_stream.?.w_closing, o.web_stream.?.w_queue.items.len) else Flow.throwError("TypeError", "Writer lock was released")) else guardMembers(name, &.{ "write", "close", "abort", "releaseLock" }, "WritableStreamDefaultWriter methods require direct calls"),
             .r_ctrl => if (eq(u8, name, "desiredSize")) (if (ws.owner) |o| desiredSize(o.web_stream.?.r_state, o.web_stream.?.r_close_requested, o.web_stream.?.r_queue.items.len) else V.nil) else guardMembers(name, &.{ "enqueue", "close", "error" }, "ReadableStreamDefaultController methods require direct calls"),

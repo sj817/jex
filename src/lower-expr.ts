@@ -202,6 +202,8 @@ function lowerBinaryExpr(env: ScopeEnv, n: Extract<Node, { type: 'BinaryExpressi
       return ['isKind', 'string_decoder', lowerExpr(env, n.left)]
     if (env.importedCtor(n.right, 'Server')) return ['isKind', 'net_server', lowerExpr(env, n.left)]
     if (env.importedCtor(n.right, 'Socket')) return ['isKind', 'net_socket', lowerExpr(env, n.left)]
+    if (env.importedCtor(n.right, 'Console'))
+      return ['isKind', 'console_obj', lowerExpr(env, n.left)]
     for (const [name, role] of streamRoles) {
       if (env.importedCtor(n.right, name)) return ['isStream', role, lowerExpr(env, n.left)]
     }

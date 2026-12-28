@@ -434,7 +434,8 @@ const WebStreamOps = struct {
         const src = src_col.web_stream.?;
         if (src.kind != .readable) fail("pipeThrough requires ReadableStream");
         const pair = Builtins.arg(args, 0);
-        if (pair != .collection or (pair.collection.kind != .object and !(pair.collection.kind == .web_stream and pair.collection.web_stream.?.kind == .transform))) return Flow.throwError("TypeError", "pipeThrough requires a { readable, writable } transform object");
+        const is_xform = pair == .collection and pair.collection.kind == .web_stream and (pair.collection.web_stream.?.kind == .transform or pair.collection.web_stream.?.kind == .compression or pair.collection.web_stream.?.kind == .decompression);
+        if (pair != .collection or (pair.collection.kind != .object and !is_xform)) return Flow.throwError("TypeError", "pipeThrough requires a { readable, writable } transform object");
         const r_v = Collection.getBorrowed(pair, str("readable"));
         const w_v = Collection.getBorrowed(pair, str("writable"));
         defer w_v.drop();

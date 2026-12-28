@@ -25,9 +25,29 @@ const NodeDispatch = struct {
             Builtins.release(args);
             return ProcessBuiltin.getPid();
         }
+        if (comptime eq(u8, name, "process_version")) {
+            Builtins.release(args);
+            return ProcessBuiltin.getVersion();
+        }
+        if (comptime eq(u8, name, "process_versions")) {
+            Builtins.release(args);
+            return ProcessBuiltin.getVersions();
+        }
+        if (comptime eq(u8, name, "process_execPath")) {
+            Builtins.release(args);
+            return ProcessBuiltin.getExecPath();
+        }
+        if (comptime eq(u8, name, "process_title")) {
+            Builtins.release(args);
+            return ProcessBuiltin.getTitle();
+        }
         if (comptime eq(u8, name, "process_cwd")) return ProcessBuiltin.cwd(args);
         if (comptime eq(u8, name, "process_chdir")) return ProcessBuiltin.chdir(args);
         if (comptime eq(u8, name, "process_exit")) return ProcessBuiltin.exit(args);
+        if (comptime eq(u8, name, "process_nextTick")) return ProcessBuiltin.nextTick(args);
+        if (comptime eq(u8, name, "process_uptime")) return ProcessBuiltin.uptime(args);
+        if (comptime eq(u8, name, "process_hrtime")) return ProcessBuiltin.hrtime(args);
+        if (comptime eq(u8, name, "process_memoryUsage")) return ProcessBuiltin.memoryUsage(args);
         if (comptime eq(u8, name, "process_stdout_write")) return ProcessBuiltin.writeStream(args, false);
         if (comptime eq(u8, name, "process_stderr_write")) return ProcessBuiltin.writeStream(args, true);
         if (comptime eq(u8, name, "os_EOL")) {
@@ -110,13 +130,18 @@ const NodeDispatch = struct {
         if (comptime eq(u8, name, "text_decoder_new")) return TextCodecBuiltin.decoderNew(args);
         if (comptime eq(u8, name, "crypto_createHash")) return NodeCrypto.createHash(args);
         if (comptime eq(u8, name, "crypto_createHmac")) return NodeCrypto.createHmac(args);
+        if (comptime eq(u8, name, "crypto_createCipheriv")) return NodeCryptoCipher.createCipheriv(args, false);
+        if (comptime eq(u8, name, "crypto_createDecipheriv")) return NodeCryptoCipher.createCipheriv(args, true);
         if (comptime eq(u8, name, "crypto_hash")) return NodeCrypto.oneShotHash(args);
         if (comptime eq(u8, name, "crypto_randomBytes")) return NodeCrypto.randomBytes(args);
         if (comptime eq(u8, name, "crypto_randomInt")) return NodeCrypto.randomInt(args);
         if (comptime eq(u8, name, "crypto_randomUUID")) return NodeCrypto.randomUUID(args);
         if (comptime eq(u8, name, "crypto_timingSafeEqual")) return NodeCrypto.timingSafeEqual(args);
         if (comptime eq(u8, name, "crypto_pbkdf2Sync")) return NodeCrypto.pbkdf2Sync(args);
+        if (comptime eq(u8, name, "crypto_scryptSync")) return NodeCryptoCipher.scryptSync(args);
+        if (comptime eq(u8, name, "crypto_hkdfSync")) return NodeCryptoCipher.hkdfSync(args);
         if (comptime eq(u8, name, "crypto_getHashes")) return NodeCrypto.getHashes(args);
+        if (comptime eq(u8, name, "crypto_getCiphers")) return NodeCryptoCipher.getCiphers(args);
         return null;
     }
 
@@ -165,7 +190,7 @@ const NodeDispatch = struct {
         if (comptime eq(u8, name, "qs_escape")) return NodeQuerystring.escape(args);
         if (comptime eq(u8, name, "qs_unescape")) return NodeQuerystring.unescape(args);
         if (comptime eq(u8, name, "console_error") or eq(u8, name, "console_warn")) return WebGlobals.consoleLog(args, true);
-        if (comptime eq(u8, name, "console_info") or eq(u8, name, "console_debug")) return WebGlobals.consoleLog(args, false);
+        if (comptime eq(u8, name, "console_log") or eq(u8, name, "console_info") or eq(u8, name, "console_debug")) return WebGlobals.consoleLog(args, false);
         if (comptime eq(u8, name, "console_assert")) return WebGlobals.consoleAssert(args);
         if (comptime eq(u8, name, "console_dir")) return WebGlobals.consoleDir(args);
         if (comptime eq(u8, name, "console_time")) return WebGlobals.consoleTime(args);
@@ -179,6 +204,7 @@ const NodeDispatch = struct {
         if (comptime eq(u8, name, "util_inspect")) return NodeUtil.inspect(args);
         if (comptime eq(u8, name, "util_isDeepStrictEqual")) return NodeUtil.isDeepStrictEqual(args);
         if (comptime eq(u8, name, "util_stripVT")) return NodeUtil.stripVT(args);
+        if (comptime eq(u8, name, "util_parseArgs")) return NodeParseArgs.parseArgs(args);
         if (comptime eq(u8, name, "util_promisify")) return NodeUtil.promisify(args);
         if (comptime eq(u8, name, "util_callbackify")) return NodeUtil.callbackify(args);
         if (comptime std.mem.startsWith(u8, name, "util_types_")) return NodeUtil.typeCheck(name[11..], args);
