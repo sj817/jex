@@ -27,6 +27,7 @@ import {
   typedArraySpecs,
   uint8Calls,
   urlCalls,
+  webStreamKinds,
 } from './ir.ts'
 import { lowerAsyncObject } from './lower-async-assign.ts'
 import { lowerExpr } from './lower-expr.ts'
@@ -433,6 +434,9 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
         if (ctx.env.importedCtor(n.right, 'Socket')) return ['isKind', 'net_socket', left]
         for (const [sName, role] of streamRoles) {
           if (ctx.env.importedCtor(n.right, sName)) return ['isStream', role, left]
+        }
+        for (const [wsName, wsKind] of webStreamKinds) {
+          if (ctx.env.builtin(n.right, wsName)) return ['isWebStream', wsKind, left]
         }
         if (ctx.env.builtin(n.right, 'Object')) return ['isObjectInstance', left]
         return ['instance', left, lowerAsyncExpr(ctx, n.right)]

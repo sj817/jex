@@ -108,6 +108,13 @@ function makeZlibModule(): Exports {
     ['inflateRawSync', fn('zlib_inflateRawSync', 2)],
     ['unzipSync', fn('zlib_unzipSync', 2)],
     ['crc32', fn('zlib_crc32', 2)],
+    ['createGzip', fn('zlib_createGzip', 1, true, true, 'node:stream requires ARC')],
+    ['createGunzip', fn('zlib_createGunzip', 1, true, true, 'node:stream requires ARC')],
+    ['createDeflate', fn('zlib_createDeflate', 1, true, true, 'node:stream requires ARC')],
+    ['createInflate', fn('zlib_createInflate', 1, true, true, 'node:stream requires ARC')],
+    ['createDeflateRaw', fn('zlib_createDeflateRaw', 1, true, true, 'node:stream requires ARC')],
+    ['createInflateRaw', fn('zlib_createInflateRaw', 1, true, true, 'node:stream requires ARC')],
+    ['createUnzip', fn('zlib_createUnzip', 1, true, true, 'node:stream requires ARC')],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -256,6 +263,56 @@ function makeDnsModule(): Exports {
   return root
 }
 
+function makeStreamWebModule(): Exports {
+  const root: Exports = new Map<string, Binding | null>([
+    ['ReadableStream', { kind: 'builtin_ctor', name: 'ReadableStream' }],
+    ['WritableStream', { kind: 'builtin_ctor', name: 'WritableStream' }],
+    ['TransformStream', { kind: 'builtin_ctor', name: 'TransformStream' }],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeReadlinePromisesModule(): Exports {
+  const root: Exports = new Map<string, Binding | null>([
+    [
+      'createInterface',
+      fn('rl_createInterface_promises', 2, true, true, 'node:readline requires ARC'),
+    ],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeReadlineModule(): Exports {
+  const promises = makeReadlinePromisesModule()
+  const root: Exports = new Map<string, Binding | null>([
+    ['createInterface', fn('rl_createInterface', 2, true, true, 'node:readline requires ARC')],
+    ['promises', { kind: 'namespace', exports: promises }],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeHttpsModule(): Exports {
+  const arcMsg = 'node:https requires ARC'
+  const root: Exports = new Map<string, Binding | null>([
+    ['request', fn('https_request', 3, true, true, arcMsg)],
+    ['get', fn('https_get', 3, true, true, arcMsg)],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeModuleBuiltin(): Exports {
+  const root: Exports = new Map<string, Binding | null>([
+    ['builtinModules', { kind: 'builtin_val', op: 'mod_builtinModules' }],
+    ['isBuiltin', fn('mod_isBuiltin', 1, false)],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
 export function resolveExtraBuiltinModule(name: string): Exports | null {
   if (name === 'events') return makeEventsModule()
   if (name === 'assert') return makeAssertModule(false)
@@ -271,9 +328,14 @@ export function resolveExtraBuiltinModule(name: string): Exports | null {
   if (name === 'perf_hooks') return makePerfHooksModule()
   if (name === 'stream') return makeStreamModule()
   if (name === 'stream/promises') return makeStreamPromisesModule()
+  if (name === 'stream/web') return makeStreamWebModule()
   if (name === 'net') return makeNetModule()
   if (name === 'dgram') return makeDgramModule()
   if (name === 'dns') return makeDnsModule()
   if (name === 'dns/promises') return makeDnsPromisesModule()
+  if (name === 'readline') return makeReadlineModule()
+  if (name === 'readline/promises') return makeReadlinePromisesModule()
+  if (name === 'https') return makeHttpsModule()
+  if (name === 'module') return makeModuleBuiltin()
   return null
 }

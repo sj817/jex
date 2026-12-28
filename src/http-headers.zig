@@ -291,7 +291,7 @@ const HeadersBuiltin = struct {
 };
 
 const HttpBody = struct {
-    const Extracted = struct { bytes: []u8, content_type: ?[]const u8, has_body: bool };
+    const Extracted = struct { bytes: []u8, content_type: ?[]const u8, owned_ct: ?[]u8 = null, has_body: bool };
     const eq = std.mem.eql;
 
     fn failType(msg: []const u8) bool {
@@ -331,6 +331,10 @@ const HttpBody = struct {
                     .content_type = "application/x-www-form-urlencoded;charset=UTF-8",
                     .has_body = true,
                 };
+            }
+            if (v.collection.kind == .form_data) {
+                const ser = FormDataBuiltin.serializeMultipart(v.collection.form_data.?);
+                return .{ .bytes = ser.bytes, .content_type = ser.content_type, .owned_ct = ser.content_type, .has_body = true };
             }
             if (v.collection.kind == .blob) {
                 const b = v.collection.blob.?;
@@ -376,6 +380,16 @@ const HttpBody = struct {
             const blob = allocator.create(BlobObj) catch @panic("out of memory");
             blob.* = .{ .data = BlobObj.dupeBytes(body), .mime = mime };
             PromiseBuiltin.resolvePromise(p.collection, Collection.makeBlob(blob));
+            return p;
+        }
+        if (comptime eq(u8, name, "formData")) {
+            const raw_ct = headers_col.headers.?.getJoined("content-type");
+            defer if (raw_ct) |ct| allocator.free(ct);
+            if (FormDataBuiltin.parseFromBody(body, raw_ct)) |fd| {
+                PromiseBuiltin.resolvePromise(p.collection, Collection.makeFormData(fd));
+            } else {
+                PromiseBuiltin.rejectPromise(p.collection, Flow.caught());
+            }
             return p;
         }
         const trimmed = if (body.len >= 3 and body[0] == 0xEF and body[1] == 0xBB and body[2] == 0xBF) body[3..] else body;
@@ -490,6 +504,7 @@ const RequestBuiltin = struct {
         };
         if (obj.lookup("body")) |slot| if (slot.* != .undef) {
             const ext = HttpBody.extract(slot.*) orelse return false;
+            defer if (ext.owned_ct) |ct| allocator.free(ct);
             UrlObject.replace(&r.body, ext.bytes);
             r.has_body = ext.has_body;
             HttpBody.setDefaultContentType(r.headers_col, ext.content_type);
@@ -518,8 +533,9 @@ const RequestBuiltin = struct {
         if (eq(u8, name, "method")) return HttpBody.dupStr(r.method);
         if (eq(u8, name, "headers")) return r.headers_col.read();
         if (eq(u8, name, "bodyUsed")) return boolean(r.body_used);
+        if (eq(u8, name, "body")) return if (r.has_body) WebStreams.fromBytes(r.body) else V.nil;
         if (eq(u8, name, "redirect")) return HttpBody.dupStr(r.redirect);
-        if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "clone")) {
+        if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "formData") or eq(u8, name, "clone")) {
             fail("Request methods require direct calls");
         }
         return .undef;
@@ -527,7 +543,7 @@ const RequestBuiltin = struct {
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         _ = args;
         const r = base.collection.http_request.?;
-        if (comptime eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob")) {
+        if (comptime eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "formData")) {
             return HttpBody.consume(name, r.body, r.headers_col, &r.body_used);
         }
         if (comptime eq(u8, name, "clone")) {

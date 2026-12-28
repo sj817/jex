@@ -104,6 +104,14 @@ function makeFsModule(): Exports {
     ['renameSync', fnBinding('fs_renameSync', 2)],
     ['copyFileSync', fnBinding('fs_copyFileSync', 2)],
     ['realpathSync', fnBinding('fs_realpathSync', 1)],
+    [
+      'createReadStream',
+      fnBinding('fs_createReadStream', 2, true, true, 'node:stream requires ARC'),
+    ],
+    [
+      'createWriteStream',
+      fnBinding('fs_createWriteStream', 2, true, true, 'node:stream requires ARC'),
+    ],
     ['promises', { kind: 'namespace', exports: promises }],
   ])
   root.set('default', { kind: 'namespace', exports: root })

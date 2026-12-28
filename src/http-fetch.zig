@@ -85,6 +85,7 @@ const ResponseBuiltin = struct {
         defer if (!ok) r.deinit();
         if (!parseInit(r, Builtins.arg(args, 1))) return .undef;
         const ext = HttpBody.extract(Builtins.arg(args, 0)) orelse return .undef;
+        defer if (ext.owned_ct) |ct| allocator.free(ct);
         if (ext.has_body and isNullBodyStatus(r.status)) {
             if (ext.bytes.len > 0) allocator.free(ext.bytes);
             return Flow.throwError("TypeError", "Response with null body status cannot have body");
@@ -147,7 +148,8 @@ const ResponseBuiltin = struct {
         if (eq(u8, name, "type")) return str(if (r.is_error) "error" else "default");
         if (eq(u8, name, "headers")) return r.headers_col.read();
         if (eq(u8, name, "bodyUsed")) return boolean(r.body_used);
-        if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "clone")) {
+        if (eq(u8, name, "body")) return if (r.body.len > 0) WebStreams.fromBytes(r.body) else V.nil;
+        if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "formData") or eq(u8, name, "clone")) {
             fail("Response methods require direct calls");
         }
         return .undef;
@@ -155,7 +157,7 @@ const ResponseBuiltin = struct {
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         _ = args;
         const r = base.collection.http_response.?;
-        if (comptime eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob")) {
+        if (comptime eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "formData")) {
             return HttpBody.consume(name, r.body, r.headers_col, &r.body_used);
         }
         if (comptime eq(u8, name, "clone")) {

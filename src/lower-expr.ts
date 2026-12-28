@@ -48,6 +48,7 @@ import {
   typedArraySpecs,
   uint8Calls,
   urlCalls,
+  webStreamKinds,
 } from './ir.ts'
 import { lowerAssignment } from './lower-assign.ts'
 import { lowerProcessCall, lowerProcessMember, wrapBuiltinFn } from './node-builtins.ts'
@@ -203,6 +204,9 @@ function lowerBinaryExpr(env: ScopeEnv, n: Extract<Node, { type: 'BinaryExpressi
     if (env.importedCtor(n.right, 'Socket')) return ['isKind', 'net_socket', lowerExpr(env, n.left)]
     for (const [name, role] of streamRoles) {
       if (env.importedCtor(n.right, name)) return ['isStream', role, lowerExpr(env, n.left)]
+    }
+    for (const [name, kind] of webStreamKinds) {
+      if (env.builtin(n.right, name)) return ['isWebStream', kind, lowerExpr(env, n.left)]
     }
     if (env.builtin(n.right, 'Object')) return ['isObjectInstance', lowerExpr(env, n.left)]
     return ['instance', lowerExpr(env, n.left), lowerExpr(env, n.right)]

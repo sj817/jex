@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, dgram_socket };
+    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, dgram_socket, readline, web_stream, form_data };
 
     kind: Kind,
     items: []V,
@@ -48,6 +48,9 @@ const Collection = struct {
     net_server: ?*NetServerObj = null,
     net_socket: ?*NetSocketObj = null,
     dgram_socket: ?*DgramSocketObj = null,
+    readline: ?*ReadlineObj = null,
+    web_stream: ?*WebStreamObj = null,
+    form_data: ?*FormDataObj = null,
     match_index: ?usize = null,
     match_input: ?V = null,
 
@@ -250,6 +253,15 @@ const Collection = struct {
     fn makeDgramSocket(ds: *DgramSocketObj) V {
         return makePtr(.dgram_socket, "dgram_socket", ds);
     }
+    fn makeReadline(rl: *ReadlineObj) V {
+        return makePtr(.readline, "readline", rl);
+    }
+    fn makeWebStream(ws: *WebStreamObj) V {
+        return makePtr(.web_stream, "web_stream", ws);
+    }
+    fn makeFormData(fd: *FormDataObj) V {
+        return makePtr(.form_data, "form_data", fd);
+    }
     fn makeForOf(src: V) V {
         if (src == .str) {
             next_id += 1;
@@ -277,6 +289,12 @@ const Collection = struct {
             .headers => {
                 defer src.drop();
                 const arr = c.headers.?.makePairsArray(.entries);
+                defer arr.drop();
+                return makeIterator(arr.collection, .values);
+            },
+            .form_data => {
+                defer src.drop();
+                const arr = c.form_data.?.makePairsArray(.entries);
                 defer arr.drop();
                 return makeIterator(arr.collection, .values);
             },
@@ -381,7 +399,7 @@ const Collection = struct {
             .crypto_hash => {
                 if (self.crypto_hash) |h| h.deinit();
             },
-            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket => NodeDispatch.dropExtended(self),
+            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => NodeDispatch.dropExtended(self),
         }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;

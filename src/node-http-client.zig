@@ -477,9 +477,12 @@ const NodeHttpClient = struct {
         return true;
     }
     fn request(args: []const V, auto_end: bool) V {
+        return requestWithProto(args, auto_end, "http:");
+    }
+    fn requestWithProto(args: []const V, auto_end: bool, default_proto: []const u8) V {
         if (!use_arc) fail("node:http requires ARC");
         defer Builtins.release(args);
-        var spec = TargetSpec{ .protocol = dupeBytes(allocator, "http:"), .hostname = dupeBytes(allocator, "localhost"), .port = &.{}, .path = dupeBytes(allocator, "/"), .method = dupeBytes(allocator, "GET") };
+        var spec = TargetSpec{ .protocol = dupeBytes(allocator, default_proto), .hostname = dupeBytes(allocator, "localhost"), .port = &.{}, .path = dupeBytes(allocator, "/"), .method = dupeBytes(allocator, "GET") };
         defer spec.deinit();
         var req_headers: std.ArrayList(HttpHeaderPair) = .empty;
         var adopted = false;

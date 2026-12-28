@@ -313,6 +313,10 @@ const Flow = struct {
         defer value.drop();
         return boolean(value == .collection and value.collection.kind == .node_stream and value.collection.node_stream.?.matchesRole(role));
     }
+    fn isWebStream(comptime kind: WebStreamObj.Kind, value: V) V {
+        defer value.drop();
+        return boolean(value == .collection and value.collection.kind == .web_stream and value.collection.web_stream.?.kind == kind);
+    }
     fn isObjectInstance(value: V) V {
         defer value.drop();
         return boolean(value == .collection or value == .callable);

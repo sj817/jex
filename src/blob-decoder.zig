@@ -174,7 +174,7 @@ const BlobBuiltin = struct {
             if (eq(u8, name, "name")) return dupStr(b.name);
             if (eq(u8, name, "lastModified")) return num(b.last_modified);
         }
-        if (eq(u8, name, "slice") or eq(u8, name, "text") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer"))
+        if (eq(u8, name, "slice") or eq(u8, name, "text") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "stream"))
             fail("Blob methods require direct calls");
         return .undef;
     }
@@ -228,6 +228,10 @@ const BlobBuiltin = struct {
             ab.* = .{ .storage = ByteStorage.adopt(copy) };
             PromiseBuiltin.resolvePromise(p.collection, Collection.makeArrayBuffer(ab));
             return p;
+        }
+        if (comptime eq(u8, name, "stream")) {
+            if (!use_arc) fail("Web Streams require ARC");
+            return WebStreams.fromBytes(b.data);
         }
         fail("unsupported Blob method");
     }

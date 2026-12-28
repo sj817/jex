@@ -11,8 +11,8 @@ const Iterator = struct {
         if (v == .str) return true;
         if (v != .collection) return false;
         return switch (v.collection.kind) {
-            .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers => true,
-            .object, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket => false,
+            .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers, .form_data => true,
+            .object, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream => false,
         };
     }
     fn init(source: V) Iterator {
@@ -24,6 +24,11 @@ const Iterator = struct {
     fn initMode(source: V, owned: bool) Iterator {
         if (source == .collection and source.collection.kind == .headers) {
             const arr = source.collection.headers.?.makePairsArray(.entries);
+            if (owned) source.drop();
+            return .{ .source = arr, .owned = true };
+        }
+        if (source == .collection and source.collection.kind == .form_data) {
+            const arr = source.collection.form_data.?.makePairsArray(.entries);
             if (owned) source.drop();
             return .{ .source = arr, .owned = true };
         }
@@ -91,8 +96,8 @@ const Iterator = struct {
                 return Collection.make(true, &.{ k, val });
             },
             .iterator => return c.iter.?.step(),
-            .headers => unreachable,
-            .object, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket => fail("expected iterable value"),
+            .headers, .form_data => unreachable,
+            .object, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream => fail("expected iterable value"),
         }
     }
 };
@@ -159,7 +164,7 @@ const Pack = struct {
             }
             fail("invalid destructuring source");
         }
-        if (v == .collection and (v.collection.kind == .object or v.collection.kind == .map or v.collection.kind == .set or v.collection.kind == .regexp or v.collection.kind == .bytes or v.collection.kind == .url or v.collection.kind == .search_params or v.collection.kind == .text_codec or v.collection.kind == .http_request or v.collection.kind == .http_response or v.collection.kind == .http_server or v.collection.kind == .http_incoming or v.collection.kind == .http_server_res or v.collection.kind == .web_event or v.collection.kind == .abort_signal or v.collection.kind == .abort_controller or v.collection.kind == .array_buffer or v.collection.kind == .typed_array or v.collection.kind == .data_view or v.collection.kind == .blob or v.collection.kind == .string_decoder or v.collection.kind == .child_process or v.collection.kind == .node_stream or v.collection.kind == .net_server or v.collection.kind == .net_socket or v.collection.kind == .dgram_socket or (v.collection.kind == .array and v.collection.match_index != null)))
+        if (v == .collection and (v.collection.kind == .object or v.collection.kind == .map or v.collection.kind == .set or v.collection.kind == .regexp or v.collection.kind == .bytes or v.collection.kind == .url or v.collection.kind == .search_params or v.collection.kind == .text_codec or v.collection.kind == .http_request or v.collection.kind == .http_response or v.collection.kind == .http_server or v.collection.kind == .http_incoming or v.collection.kind == .http_server_res or v.collection.kind == .web_event or v.collection.kind == .abort_signal or v.collection.kind == .abort_controller or v.collection.kind == .array_buffer or v.collection.kind == .typed_array or v.collection.kind == .data_view or v.collection.kind == .blob or v.collection.kind == .string_decoder or v.collection.kind == .child_process or v.collection.kind == .node_stream or v.collection.kind == .net_server or v.collection.kind == .net_socket or v.collection.kind == .dgram_socket or v.collection.kind == .readline or v.collection.kind == .web_stream or v.collection.kind == .form_data or (v.collection.kind == .array and v.collection.match_index != null)))
             return v;
         fail("invalid destructuring source");
     }

@@ -106,3 +106,51 @@ export function streamNetTests({ compare, checkCollections }: RunnerHooks) {
     assert.throws(() => lower('invalid-net.ts', code), /invalid-net\.ts:\d+:\d+/)
   }
 }
+
+export function webStreamsReadlineTests({ compare, checkCollections }: RunnerHooks) {
+  compare('examples/web-streams.ts', [], ['Native'])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/module-form.ts', flags, [[], ['long']])
+  }
+  checkCollections('tests/fixtures/web-streams-io.ts', [], [[], ['long']])
+
+  const noArcRejects: [string, RegExp][] = [
+    ["import fs from 'node:fs'; fs.createReadStream('a')", /node:stream requires ARC/],
+    ["import fs from 'node:fs'; fs.createWriteStream('a')", /node:stream requires ARC/],
+    ["import zlib from 'node:zlib'; zlib.createGzip()", /node:stream requires ARC/],
+    ["import zlib from 'node:zlib'; zlib.createGunzip()", /node:stream requires ARC/],
+    [
+      "import readline from 'node:readline'; readline.createInterface({})",
+      /node:readline requires ARC/,
+    ],
+    [
+      "import rl from 'node:readline/promises'; rl.createInterface({})",
+      /node:readline requires ARC/,
+    ],
+    ['new ReadableStream()', /Web Streams require ARC/],
+    ['new WritableStream()', /Web Streams require ARC/],
+    ['new TransformStream()', /Web Streams require ARC/],
+    ["new Blob(['a']).stream()", /stream and network methods require ARC/],
+    ["new Response('a').formData()", /stream and network methods require ARC/],
+    ["new FormData().append('a', '1')", /URLSearchParams mutation requires ARC/],
+    ["import https from 'node:https'; https.get('https://example.com')", /node:https requires ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-ws.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    'FormData()',
+    'ReadableStream()',
+    'WritableStream()',
+    'TransformStream()',
+    "import { missing } from 'node:readline'",
+    "import { missing } from 'node:readline/promises'",
+    "import { missing } from 'node:stream/web'",
+    "import { missing } from 'node:https'",
+    "import { missing } from 'node:module'",
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-ws.ts', code), /invalid-ws\.ts:\d+:\d+/)
+  }
+}

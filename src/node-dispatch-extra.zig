@@ -78,6 +78,25 @@ const NodeDispatchExtra = struct {
         if (comptime eq(u8, name, "dns_resolve4_promise")) return NodeDns.resolveFamily(args, .ip4, true);
         if (comptime eq(u8, name, "dns_resolve6")) return NodeDns.resolveFamily(args, .ip6, false);
         if (comptime eq(u8, name, "dns_resolve6_promise")) return NodeDns.resolveFamily(args, .ip6, true);
+        if (comptime eq(u8, name, "fs_createReadStream")) return NodeStreamIo.fsCreateReadStream(args);
+        if (comptime eq(u8, name, "fs_createWriteStream")) return NodeStreamIo.fsCreateWriteStream(args);
+        if (comptime eq(u8, name, "zlib_createGzip")) return NodeStreamIo.zlibCreateStream(args, .gzip);
+        if (comptime eq(u8, name, "zlib_createGunzip")) return NodeStreamIo.zlibCreateStream(args, .gunzip);
+        if (comptime eq(u8, name, "zlib_createDeflate")) return NodeStreamIo.zlibCreateStream(args, .deflate);
+        if (comptime eq(u8, name, "zlib_createInflate")) return NodeStreamIo.zlibCreateStream(args, .inflate);
+        if (comptime eq(u8, name, "zlib_createDeflateRaw")) return NodeStreamIo.zlibCreateStream(args, .deflate_raw);
+        if (comptime eq(u8, name, "zlib_createInflateRaw")) return NodeStreamIo.zlibCreateStream(args, .inflate_raw);
+        if (comptime eq(u8, name, "zlib_createUnzip")) return NodeStreamIo.zlibCreateStream(args, .unzip);
+        if (comptime eq(u8, name, "rl_createInterface")) return NodeReadline.createInterface(args, false);
+        if (comptime eq(u8, name, "rl_createInterface_promises")) return NodeReadline.createInterface(args, true);
+        if (comptime eq(u8, name, "web_rstream_new")) return WebStreams.readableNew(args);
+        if (comptime eq(u8, name, "web_wstream_new")) return WebStreams.writableNew(args);
+        if (comptime eq(u8, name, "web_tstream_new")) return WebStreams.transformNew(args);
+        if (comptime eq(u8, name, "formdata_new")) return FormDataBuiltin.create(args);
+        if (comptime eq(u8, name, "https_request")) return NodeHttpsMod.httpsRequest(args, false);
+        if (comptime eq(u8, name, "https_get")) return NodeHttpsMod.httpsRequest(args, true);
+        if (comptime eq(u8, name, "mod_builtinModules")) return NodeHttpsMod.builtinModules(args);
+        if (comptime eq(u8, name, "mod_isBuiltin")) return NodeHttpsMod.isBuiltin(args);
         return null;
     }
 
@@ -109,11 +128,18 @@ const NodeDispatchExtra = struct {
                 copy.blob = self.blob.?.clone();
                 break :blk .{ .collection = copy };
             },
+            .form_data => blk: {
+                const copy = Collection.create(.form_data, 0, self.id);
+                copy.form_data = self.form_data.?.clone();
+                break :blk .{ .collection = copy };
+            },
             .string_decoder => fail("StringDecoder requires ARC"),
             .child_process, .child_stream => fail("child_process.spawn requires ARC"),
             .node_stream => fail("node:stream requires ARC"),
             .net_server, .net_socket => fail("node:net requires ARC"),
             .dgram_socket => fail("node:dgram requires ARC"),
+            .readline => fail("node:readline requires ARC"),
+            .web_stream => fail("Web Streams require ARC"),
             else => null,
         };
     }
@@ -131,6 +157,9 @@ const NodeDispatchExtra = struct {
             .net_server => if (self.net_server) |ns| ns.deinit(),
             .net_socket => if (self.net_socket) |ns| ns.deinit(),
             .dgram_socket => if (self.dgram_socket) |ds| ds.deinit(),
+            .readline => if (self.readline) |rl| rl.deinit(),
+            .web_stream => if (self.web_stream) |ws| ws.deinit(),
+            .form_data => if (self.form_data) |fd| fd.deinit(),
             else => unreachable,
         }
     }
@@ -148,6 +177,9 @@ const NodeDispatchExtra = struct {
             .net_server => NodeNet.serverGetProperty(self.net_server.?, name),
             .net_socket => NodeNet.socketGetProperty(self.net_socket.?, name),
             .dgram_socket => NodeDgram.getProperty(self.dgram_socket.?, name),
+            .readline => NodeReadline.getProperty(self.readline.?, name),
+            .web_stream => WebStreams.getProperty(self.web_stream.?, name),
+            .form_data => FormDataBuiltin.getProperty(self.form_data.?, name),
             else => null,
         };
     }
@@ -160,6 +192,9 @@ const NodeDispatchExtra = struct {
             .net_server => if (self.net_server) |ns| ns.reaches(target) else false,
             .net_socket => if (self.net_socket) |ns| ns.reaches(target) else false,
             .dgram_socket => if (self.dgram_socket) |ds| ds.reaches(target) else false,
+            .readline => if (self.readline) |rl| rl.reaches(target) else false,
+            .web_stream => if (self.web_stream) |ws| ws.reaches(target) else false,
+            .form_data => if (self.form_data) |fd| fd.reaches(target) else false,
             else => false,
         };
     }
@@ -177,6 +212,9 @@ const NodeDispatchExtra = struct {
             .net_server => NodeNet.serverMethod(name, base, args),
             .net_socket => NodeNet.socketMethod(name, base, args),
             .dgram_socket => NodeDgram.method(name, base, args),
+            .readline => NodeReadline.method(name, base, args),
+            .web_stream => WebStreams.method(name, base, args),
+            .form_data => FormDataBuiltin.method(name, base, args),
             else => unreachable,
         };
     }
