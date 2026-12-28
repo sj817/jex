@@ -221,6 +221,8 @@ pub fn main(init: std.process.Init) !void {
     try emitter.put(@embedFile("array-extra.zig"));
     try emitter.put(@embedFile("collections.zig"));
     try emitter.put(@embedFile("objects.zig"));
+    try emitter.put(@embedFile("date-parse.zig"));
+    try emitter.put(@embedFile("date.zig"));
     try emitter.put(@embedFile("json.zig"));
     try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });
     const slots = ir.object.get("globals").?.integer;

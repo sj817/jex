@@ -104,7 +104,7 @@ const Objects = struct {
                     }
                 }
             },
-            .map, .set, .iterator => {},
+            .map, .set, .iterator, .date => {},
         }
         return Collection.make(true, out_items.items);
     }
@@ -158,7 +158,7 @@ const Objects = struct {
                     defer allocator.free(order);
                     for (order) |pos| dst.assignProp(sc.items[pos].read(), sc.items[pos + 1].read());
                 },
-                .map, .set, .iterator => {},
+                .map, .set, .iterator, .date => {},
             }
         }
         return target.read();
@@ -182,7 +182,7 @@ const Objects = struct {
         return switch (obj.collection.kind) {
             .array => boolean(eq(u8, key, "length") or obj.collection.lookup(key) != null),
             .object => boolean(obj.collection.lookup(key) != null),
-            .map, .set, .iterator => boolean(false),
+            .map, .set, .iterator, .date => boolean(false),
         };
     }
     fn objectIs(args: []const V) V {

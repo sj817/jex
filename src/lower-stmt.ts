@@ -7,7 +7,8 @@ import type {
   TryStatement,
 } from 'oxc-parser'
 import { callbackArity, type Field, type IR } from './ir.ts'
-import { lowerAssignment, lowerExpr } from './lower-expr.ts'
+import { lowerAssignment } from './lower-assign.ts'
+import { lowerExpr } from './lower-expr.ts'
 import type { Stmt } from './modules.ts'
 import type { ScopeEnv } from './scope.ts'
 
@@ -74,7 +75,7 @@ function lowerEffect(env: ScopeEnv, n: Node): IR {
   )
     return ['block', ...lowerBind(env, n.left, lowerExpr(env, n.right), 'assign')]
   return n.type === 'AssignmentExpression'
-    ? lowerAssignment(env, n)
+    ? lowerAssignment(env, n, lowerExpr)
     : ['discard', lowerExpr(env, n)]
 }
 

@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, iterator };
+    const Kind = enum { array, object, map, set, iterator, date };
 
     kind: Kind,
     items: []V,
@@ -16,6 +16,7 @@ const Collection = struct {
     is_error: bool = false,
     table: ?*MapTable = null,
     iter: ?*IterState = null,
+    time_ms: f64 = std.math.nan(f64),
 
     var next_id: u64 = 0;
     var epoch: u64 = 0;
@@ -60,12 +61,23 @@ const Collection = struct {
         self.iter = state;
         return .{ .collection = self };
     }
+    fn makeDate(ms: f64) V {
+        next_id += 1;
+        const self = create(.date, 0, next_id);
+        self.time_ms = ms;
+        return .{ .collection = self };
+    }
     fn read(self: *Collection) V {
         if (use_arc) {
             self.refs += 1;
             return .{ .collection = self };
         }
         if (self.kind == .iterator) fail("iterator variable requires ARC");
+        if (self.kind == .date) {
+            const copy = create(.date, 0, self.id);
+            copy.time_ms = self.time_ms;
+            return .{ .collection = copy };
+        }
         if (self.kind == .map or self.kind == .set) {
             const copy = create(self.kind, 0, self.id);
             copy.table = self.table.?.clone();
@@ -94,6 +106,7 @@ const Collection = struct {
             .iterator => {
                 if (self.iter) |state| state.deinit();
             },
+            .date => {},
         }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;
@@ -148,6 +161,21 @@ const Collection = struct {
             for (members) |s| if (std.mem.eql(u8, name, s)) fail("collection methods require direct calls");
             return .undef;
         }
+        if (self.kind == .date) {
+            const date_members = [_][]const u8{
+                "getTime",         "setTime",            "toISOString",     "toUTCString",
+                "toJSON",          "getTimezoneOffset",  "getFullYear",     "getUTCFullYear",
+                "getMonth",        "getUTCMonth",        "getDate",         "getUTCDate",
+                "getDay",          "getUTCDay",          "getHours",        "getUTCHours",
+                "getMinutes",      "getUTCMinutes",      "getSeconds",      "getUTCSeconds",
+                "getMilliseconds", "getUTCMilliseconds", "setFullYear",     "setUTCFullYear",
+                "setMonth",        "setUTCMonth",        "setDate",         "setUTCDate",
+                "setHours",        "setUTCHours",        "setMinutes",      "setUTCMinutes",
+                "setSeconds",      "setUTCSeconds",      "setMilliseconds", "setUTCMilliseconds",
+            };
+            for (date_members) |s| if (std.mem.eql(u8, name, s)) fail("date methods require direct calls");
+            return .undef;
+        }
         if (self.kind == .array and name.len > 0 and std.ascii.isAlphabetic(name[0])) fail("unsupported array property");
         return .undef;
     }
@@ -175,6 +203,7 @@ const Collection = struct {
                     if (!state.done and state.target.reaches(target)) return true;
                 }
             },
+            .date => {},
         }
         return false;
     }
@@ -238,7 +267,7 @@ const Iterator = struct {
         if (v != .collection) return false;
         return switch (v.collection.kind) {
             .array, .map, .set, .iterator => true,
-            .object => false,
+            .object, .date => false,
         };
     }
     fn init(source: V) Iterator {
@@ -291,7 +320,7 @@ const Iterator = struct {
                 return null;
             },
             .iterator => return c.iter.?.step(),
-            .object => fail("expected iterable value"),
+            .object, .date => fail("expected iterable value"),
         }
     }
 };

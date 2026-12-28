@@ -164,7 +164,7 @@ const V = union(enum) {
             .nil => 0,
             .undef => std.math.nan(f64),
             .str => fail("string coercion"),
-            .collection => fail("collection coercion"),
+            .collection => |c| if (c.kind == .date) c.time_ms else fail("collection coercion"),
             .callable => fail("function coercion"),
         };
     }
@@ -330,7 +330,39 @@ fn boolean(b: bool) V {
 fn str(s: []const u8) V {
     return .{ .str = .{ .bytes = s } };
 }
+fn toInt32(x: f64) i32 {
+    return @bitCast(NumberBuiltin.toUint32(x));
+}
+fn bitNot(x: f64) V {
+    return num(@floatFromInt(~toInt32(x)));
+}
+fn bitAnd(a: f64, b: f64) V {
+    return num(@floatFromInt(toInt32(a) & toInt32(b)));
+}
+fn bitOr(a: f64, b: f64) V {
+    return num(@floatFromInt(toInt32(a) | toInt32(b)));
+}
+fn bitXor(a: f64, b: f64) V {
+    return num(@floatFromInt(toInt32(a) ^ toInt32(b)));
+}
+fn bitShl(a: f64, b: f64) V {
+    const shift: u5 = @truncate(NumberBuiltin.toUint32(b));
+    return num(@floatFromInt(toInt32(a) << shift));
+}
+fn bitShr(a: f64, b: f64) V {
+    const shift: u5 = @truncate(NumberBuiltin.toUint32(b));
+    return num(@floatFromInt(toInt32(a) >> shift));
+}
+fn bitUshr(a: f64, b: f64) V {
+    const shift: u5 = @truncate(NumberBuiltin.toUint32(b));
+    return num(@floatFromInt(NumberBuiltin.toUint32(a) >> shift));
+}
+fn powOp(x: f64, y: f64) V {
+    if (std.math.isNan(y) or (@abs(x) == 1 and std.math.isInf(y))) return num(std.math.nan(f64));
+    return num(std.math.pow(f64, x, y));
+}
 var allocator: std.mem.Allocator = undefined;
+var global_io: std.Io = undefined;
 var output: *std.Io.Writer = undefined;
 fn plus(a: V, b: V) V {
     if (a != .str and b != .str) return num(a.number() + b.number());
@@ -359,6 +391,7 @@ fn argument(i: usize) V {
 }
 pub fn main(init: std.process.Init) !void {
     allocator = init.gpa;
+    global_io = init.io;
     argv = try init.minimal.args.toSlice(init.arena.allocator());
     var buf: [4096]u8 = undefined;
     var file = std.Io.File.Writer.init(.stdout(), init.io, &buf);

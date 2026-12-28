@@ -351,8 +351,8 @@ pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
         try e.put(" else ");
         try e.emit(args[2]);
         try e.put(")");
-    } else if (is(op, "!") or is(op, "neg") or is(op, "pos")) {
-        try e.put(if (is(op, "!")) "boolean(!V.truth(" else if (is(op, "neg")) "num(-V.number(" else "num(V.number(");
+    } else if (is(op, "!") or is(op, "neg") or is(op, "pos") or is(op, "~")) {
+        try e.put(if (is(op, "!")) "boolean(!V.truth(" else if (is(op, "neg")) "num(-V.number(" else if (is(op, "~")) "bitNot(V.number(" else "num(V.number(");
         try e.emit(args[0]);
         try e.put("))");
     } else if (is(op, "+") or is(op, "===") or is(op, "!==")) {
@@ -361,6 +361,13 @@ pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
         try e.put(", ");
         try e.emit(args[1]);
         try e.put(if (is(op, "+")) ")" else "))");
+    } else if (is(op, "**") or is(op, "&") or is(op, "|") or is(op, "^") or is(op, "<<") or is(op, ">>") or is(op, ">>>")) {
+        const helper: S = if (is(op, "**")) "powOp" else if (is(op, "&")) "bitAnd" else if (is(op, "|")) "bitOr" else if (is(op, "^")) "bitXor" else if (is(op, "<<")) "bitShl" else if (is(op, ">>")) "bitShr" else "bitUshr";
+        try e.out.print("{s}(V.number(", .{helper});
+        try e.emit(args[0]);
+        try e.put("), V.number(");
+        try e.emit(args[1]);
+        try e.put("))");
     } else {
         const code: S = if (is(op, "<")) "<" else if (is(op, ">")) ">" else if (is(op, "<=")) "<=" else if (is(op, ">=")) ">=" else if (is(op, "-")) "-" else if (is(op, "*")) "*" else if (is(op, "/")) "/" else if (is(op, "%")) "%" else unreachable;
         const rem = is(code, "%");

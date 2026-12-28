@@ -1,0 +1,100 @@
+import type { AssignmentExpression, MemberExpression, Node, UpdateExpression } from 'oxc-parser'
+import type { IR } from './ir.ts'
+import type { ScopeEnv } from './scope.ts'
+
+const compoundAssignOps = new Set([
+  '+=',
+  '-=',
+  '*=',
+  '/=',
+  '%=',
+  '**=',
+  '&=',
+  '|=',
+  '^=',
+  '<<=',
+  '>>=',
+  '>>>=',
+])
+const logicalAssignOps = new Set(['&&=', '||=', '??='])
+
+type ExprLower = (env: ScopeEnv, n: Node | null) => IR
+
+function logicalCondition(op: string, value: IR): IR {
+  if (op === '&&=') return value
+  if (op === '||=') return ['!', value]
+  return ['lazy', '||', ['===', value, ['null']], ['===', value, ['undefined']]]
+}
+
+function lowerMemberAssignment(
+  env: ScopeEnv,
+  target: MemberExpression,
+  n: AssignmentExpression | UpdateExpression,
+  expr: ExprLower,
+): IR {
+  if (env.namespace(target)) env.unit.fail(target, 'cannot write to a module namespace')
+  if (target.property.type === 'PrivateIdentifier') env.unit.fail(target)
+  const field =
+    !target.computed && target.property.type === 'Identifier' ? target.property.name : undefined
+  const own = target.object.type === 'ThisExpression' && field !== undefined
+  if (own && env.home?.kind === 'ctor' && env.ready && n.operator === '=')
+    return ['define', ['str', field], expr(env, n.right)]
+  if (env.state.noArc) env.unit.fail(target, 'property writes require ARC')
+  if (n.type === 'UpdateExpression') {
+    if (field === undefined) env.unit.fail(n, 'only simple property update supported')
+    return ['stepField', expr(env, target.object), ['str', field], n.operator === '++', n.prefix]
+  }
+  if (n.operator === '=') {
+    const key: IR = target.computed ? expr(env, target.property) : ['str', field ?? '']
+    return ['write', expr(env, target.object), key, expr(env, n.right)]
+  }
+  if (!compoundAssignOps.has(n.operator) && !logicalAssignOps.has(n.operator))
+    env.unit.fail(n, `unsupported assignment ${n.operator}`)
+  const objSlot = env.allocSlot()
+  const base: IR = ['local', objSlot]
+  const inits: IR[] = [['init', objSlot, expr(env, target.object)]]
+  let key: IR
+  if (target.computed) {
+    const keySlot = env.allocSlot()
+    inits.push(['init', keySlot, expr(env, target.property)])
+    key = ['local', keySlot]
+  } else {
+    key = ['str', field ?? '']
+  }
+  if (logicalAssignOps.has(n.operator)) {
+    const valSlot = env.allocSlot()
+    inits.push(['init', valSlot, ['get', base, key]])
+    const cond = logicalCondition(n.operator, ['local', valSlot])
+    return ['block', ...inits, ['if', cond, ['write', base, key, expr(env, n.right)]]]
+  }
+  const binOp = n.operator.slice(0, -1)
+  return ['block', ...inits, ['write', base, key, [binOp, ['get', base, key], expr(env, n.right)]]]
+}
+
+export function lowerAssignment(
+  env: ScopeEnv,
+  n: AssignmentExpression | UpdateExpression,
+  expr: ExprLower,
+): IR {
+  const target = n.type === 'UpdateExpression' ? n.argument : n.left
+  if (target.type === 'MemberExpression') return lowerMemberAssignment(env, target, n, expr)
+  if (target.type !== 'Identifier') return env.unit.fail(target)
+  if (n.type === 'UpdateExpression') return env.stepVariable(target, n.operator === '++', n.prefix)
+  const op = n.operator
+  if (op === '=') return env.storeBinding(target, expr(env, n.right))
+  if (logicalAssignOps.has(op)) {
+    const store = env.storeBinding(target, expr(env, n.right))
+    if (op === '??=') {
+      const slot = env.allocSlot()
+      return [
+        'block',
+        ['init', slot, expr(env, target)],
+        ['if', logicalCondition(op, ['local', slot]), store],
+      ]
+    }
+    return ['if', logicalCondition(op, expr(env, target)), store]
+  }
+  if (!compoundAssignOps.has(op)) env.unit.fail(n, `unsupported assignment ${op}`)
+  const binOp = op.slice(0, -1)
+  return env.storeBinding(target, [binOp, expr(env, target), expr(env, n.right)])
+}

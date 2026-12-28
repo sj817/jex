@@ -34,10 +34,30 @@ export function stdlibExtraTests({ compare, checkCollections, rejectCall }: Stdl
   for (const code of [
     'Number.unknown()',
     'String.unknown()',
+    'Date()',
+    'Date.unknown()',
     'const x = Number.UNKNOWN',
     'const Number = {}; Number.isNaN(1)',
     'const String = {}; String.fromCharCode(65)',
+    'const Date = {}; Date.now()',
   ]) {
     assert.throws(() => lower('invalid-std.ts', code), /invalid-std\.ts:\d+:\d+/)
   }
+  compare('examples/schedule.ts', [], ['2025-12-31T20:00:00.000Z'])
+  for (const flags of [[], ['--no-arc']]) {
+    const binary = checkCollections('tests/fixtures/bitwise-date.ts', flags, [[], ['long']])
+    rejectCall(binary, 'unbound', /date methods require direct calls/)
+  }
+  const dateWrite = checkCollections('tests/fixtures/assign-date-write.ts', [], [[], ['long']])
+  rejectCall(dateWrite, 'assign-cycle', /cyclic reference/)
+  for (const call of ['d.setTime(0)', 'd.setUTCFullYear(2025)', 'd.setHours(1)']) {
+    assert.throws(
+      () => lower('noarc-date.ts', `const d = new Date(0); ${call}`, { noArc: true }),
+      /date mutation requires ARC/,
+    )
+  }
+  assert.throws(
+    () => lower('noarc-logic.ts', 'const o = { a: null }; o.a ??= 1', { noArc: true }),
+    /property writes require ARC/,
+  )
 }

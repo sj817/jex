@@ -92,7 +92,11 @@ const JsonBuiltin = struct {
         }
         fn prepareValue(self: *Serializer, key: []const u8, raw: V) ?V {
             var current = raw.read();
-            if (current == .collection and current.collection.kind == .object and !current.collection.is_class) {
+            if (current == .collection and current.collection.kind == .date) {
+                const next = DateBuiltin.toJson(current.collection.time_ms);
+                current.drop();
+                current = next;
+            } else if (current == .collection and current.collection.kind == .object and !current.collection.is_class) {
                 if (current.collection.lookup("toJSON")) |slot| {
                     if (slot.* == .callable) {
                         const fn_v = slot.read();
@@ -232,7 +236,7 @@ const JsonBuiltin = struct {
                 },
                 .str => |s| std.json.Stringify.encodeJsonString(s.bytes, .{}, self.writer) catch @panic("out of memory"),
                 .collection => |c| switch (c.kind) {
-                    .map, .set, .iterator => self.writer.writeAll("{}") catch @panic("out of memory"),
+                    .map, .set, .iterator, .date => self.writer.writeAll("{}") catch @panic("out of memory"),
                     .array => return self.writeArray(c),
                     .object => return self.writeObject(c),
                 },

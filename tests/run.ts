@@ -352,8 +352,8 @@ try {
   }
   console.log(
     'PASS',
-    invalid.length + 5,
-    'invalid sources, 19 no-ARC writes, 57 invalid runtime operations and 4 uncaught errors verified',
+    invalid.length + 8,
+    'invalid sources, 23 no-ARC writes, 60 invalid runtime operations and 4 uncaught errors verified',
   )
 } finally {
   rmSync(tmp, { recursive: true, force: true })

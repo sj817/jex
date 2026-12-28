@@ -1,6 +1,5 @@
 import type {
   ArrowFunctionExpression,
-  AssignmentExpression,
   CallExpression,
   MemberExpression,
   NewExpression,
@@ -8,13 +7,14 @@ import type {
   ObjectExpression,
   Function as OxcFunction,
   UnaryExpression,
-  UpdateExpression,
 } from 'oxc-parser'
 import {
   arrayCalls,
   arrayMutations,
   callbackArity,
   collectionMutations,
+  dateCalls,
+  dateMutations,
   globalCalls,
   type IR,
   jsonCalls,
@@ -27,6 +27,7 @@ import {
   stringCalls,
   throwingMethods,
 } from './ir.ts'
+import { lowerAssignment } from './lower-assign.ts'
 import type { ScopeEnv } from './scope.ts'
 
 export function lowerMember(env: ScopeEnv, n: MemberExpression): [IR, IR] {
@@ -95,6 +96,7 @@ function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
     if (n.arguments.length) env.state.control = env.state.exceptions = true
     return ['builtin', 'setNew', ...args]
   }
+  if (env.builtin(n.callee, 'Date')) return ['builtin', 'date_new', ...args]
   return ['invoke', ['target', 'construct', 0, lowerExpr(env, n.callee), ['str', '']], ...args]
 }
 
@@ -109,6 +111,7 @@ function lowerUnaryExpr(env: ScopeEnv, n: UnaryExpression): IR {
           'Map',
           'Set',
           'Object',
+          'Date',
           'Number',
           'String',
           'Boolean',
@@ -125,10 +128,32 @@ function lowerUnaryExpr(env: ScopeEnv, n: UnaryExpression): IR {
     return ['typeof', lowerExpr(env, x)]
   }
   if (n.operator === 'void') return ['void', lowerExpr(env, n.argument)]
-  if (!['!', '-', '+'].includes(n.operator)) env.unit.fail(n, `unsupported unary ${n.operator}`)
-  const op = n.operator === '-' ? 'neg' : n.operator === '+' ? 'pos' : '!'
+  if (!['!', '-', '+', '~'].includes(n.operator))
+    env.unit.fail(n, `unsupported unary ${n.operator}`)
+  const op = n.operator === '-' ? 'neg' : n.operator === '+' ? 'pos' : n.operator
   return [op, lowerExpr(env, n.argument)]
 }
+
+const binaryOps = new Set([
+  '+',
+  '-',
+  '*',
+  '/',
+  '%',
+  '**',
+  '&',
+  '|',
+  '^',
+  '<<',
+  '>>',
+  '>>>',
+  '<',
+  '<=',
+  '>',
+  '>=',
+  '===',
+  '!==',
+])
 
 function lowerBinaryExpr(env: ScopeEnv, n: Extract<Node, { type: 'BinaryExpression' }>): IR {
   if (n.left.type === 'PrivateIdentifier') return env.unit.fail(n)
@@ -136,12 +161,12 @@ function lowerBinaryExpr(env: ScopeEnv, n: Extract<Node, { type: 'BinaryExpressi
     if (env.builtin(n.right, 'Error')) return ['isError', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'Map')) return ['isKind', 'map', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'Set')) return ['isKind', 'set', lowerExpr(env, n.left)]
+    if (env.builtin(n.right, 'Date')) return ['isKind', 'date', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'Array')) return ['isKind', 'array', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'Object')) return ['isObjectInstance', lowerExpr(env, n.left)]
     return ['instance', lowerExpr(env, n.left), lowerExpr(env, n.right)]
   }
-  if (!['+', '-', '*', '/', '%', '<', '<=', '>', '>=', '===', '!=='].includes(n.operator))
-    env.unit.fail(n, `unsupported operator ${n.operator}`)
+  if (!binaryOps.has(n.operator)) env.unit.fail(n, `unsupported operator ${n.operator}`)
   return [n.operator, lowerExpr(env, n.left), lowerExpr(env, n.right)]
 }
 
@@ -238,6 +263,10 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
     if (!numberCalls.has(name)) env.unit.fail(n, `unsupported Number.${name}`)
     return ['builtin', `number_${name}`, ...args]
   }
+  if (env.builtin(c.object, 'Date')) {
+    if (!dateCalls.has(name)) env.unit.fail(n, `unsupported Date.${name}`)
+    return ['builtin', `date_${name}`, ...args]
+  }
   if (!methods.has(name) && !env.state.classMethods.has(name)) {
     if (c.optional) return ['invoke', lowerExpr(env, c), ...args]
     env.unit.fail(n, `unsupported method .${name}`)
@@ -245,6 +274,7 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
   if (env.state.noArc && !env.state.classMethods.has(name)) {
     if (arrayMutations.has(name)) env.unit.fail(n, 'array mutation requires ARC')
     if (collectionMutations.has(name)) env.unit.fail(n, 'collection mutation requires ARC')
+    if (dateMutations.has(name)) env.unit.fail(n, 'date mutation requires ARC')
     if (name === 'next') env.unit.fail(n, 'iterator mutation requires ARC')
   }
   if (throwingMethods.has(name)) env.state.control = env.state.exceptions = true
@@ -256,6 +286,7 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   if (env.builtin(c, 'Error')) return makeError(env, n.arguments, n)
   if (env.builtin(c, 'Map')) env.unit.fail(n, 'Map requires new')
   if (env.builtin(c, 'Set')) env.unit.fail(n, 'Set requires new')
+  if (env.builtin(c, 'Date')) env.unit.fail(n, 'Date requires new')
   if (c.type === 'Identifier' && env.builtin(c, c.name) && globalCalls.has(c.name)) {
     return ['builtin', `global_${c.name}`, ...n.arguments.map((a) => lowerExpr(env, a))]
   }
@@ -298,51 +329,6 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   return ['call', fn.id, ...args]
 }
 
-export function lowerAssignment(env: ScopeEnv, n: AssignmentExpression | UpdateExpression): IR {
-  const target = n.type === 'UpdateExpression' ? n.argument : n.left
-  if (target.type === 'MemberExpression') {
-    if (env.namespace(target)) env.unit.fail(target, 'cannot write to a module namespace')
-    const field =
-      !target.computed && target.property.type === 'Identifier' ? target.property.name : undefined
-    const own = target.object.type === 'ThisExpression' && field !== undefined
-    if (own && env.home?.kind === 'ctor' && env.ready && n.operator === '=')
-      return ['define', ['str', field], lowerExpr(env, n.right)]
-    if (env.state.noArc) env.unit.fail(target, 'property writes require ARC')
-    if (n.type === 'UpdateExpression' && field !== undefined)
-      return [
-        'stepField',
-        lowerExpr(env, target.object),
-        ['str', field],
-        n.operator === '++',
-        n.prefix,
-      ]
-    if (
-      field !== undefined &&
-      ['+=', '-=', '*=', '/=', '%='].includes(n.operator) &&
-      n.type === 'AssignmentExpression'
-    ) {
-      // Keep the original receiver even if the right operand rebinds it.
-      const slot = env.allocSlot()
-      const base: IR = ['local', slot]
-      const key: IR = ['str', field]
-      return [
-        'block',
-        ['init', slot, lowerExpr(env, target.object)],
-        ['write', base, key, [n.operator[0], ['get', base, key], lowerExpr(env, n.right)]],
-      ]
-    }
-    if (n.operator !== '=') env.unit.fail(n, 'only simple property assignment supported')
-    return ['write', ...lowerMember(env, target), lowerExpr(env, n.right)]
-  }
-  if (target.type !== 'Identifier') env.unit.fail(target)
-  if (n.type === 'UpdateExpression') return env.stepVariable(target, n.operator === '++', n.prefix)
-  const op = n.operator
-  if (!['=', '+=', '-=', '*=', '/=', '%='].includes(op))
-    env.unit.fail(n, `unsupported assignment ${op}`)
-  const rhs = lowerExpr(env, n.right)
-  return env.storeBinding(target, op === '=' ? rhs : [op[0], lowerExpr(env, target), rhs])
-}
-
 export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
   if (!n) throw Error('missing expression')
   const replacement = env.replacements.get(n)
@@ -381,7 +367,7 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
       if (typeof n.value === 'number' && Number.isFinite(n.value)) return ['num', n.value]
       return env.unit.fail(n, 'unsupported literal')
     case 'UpdateExpression':
-      return lowerAssignment(env, n)
+      return lowerAssignment(env, n, lowerExpr)
     case 'Identifier': {
       const ref = env.lookup(n.name)
       if (ref?.pending) env.unit.fail(n, 'binding used before initialization')

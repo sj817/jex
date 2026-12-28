@@ -108,6 +108,10 @@ const Builtins = struct {
         if (comptime eq(u8, name, "number_isFinite")) return NumberBuiltin.numberIsFinite(args);
         if (comptime eq(u8, name, "number_isInteger")) return NumberBuiltin.numberIsInteger(args);
         if (comptime eq(u8, name, "number_isSafeInteger")) return NumberBuiltin.numberIsSafeInteger(args);
+        if (comptime eq(u8, name, "date_new")) return DateBuiltin.dateNew(args);
+        if (comptime eq(u8, name, "date_now")) return DateBuiltin.dateNow(args);
+        if (comptime eq(u8, name, "date_UTC")) return DateBuiltin.dateUtc(args);
+        if (comptime eq(u8, name, "date_parse")) return DateBuiltin.dateParse(args);
         fail("unknown built-in call");
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
@@ -129,10 +133,11 @@ const Builtins = struct {
                 .map => Collections.mapMethod(name, base, args),
                 .set => Collections.setMethod(name, base, args),
                 .iterator => Collections.iteratorMethod(name, base),
-                .object => fail("method requires string, array, Map, Set or class instance"),
+                .date => DateBuiltin.method(name, base, args),
+                .object => fail("method requires string, array, Map, Set, Date or class instance"),
             };
         }
-        fail("method requires string, array, Map, Set or class instance");
+        fail("method requires string, array, Map, Set, Date or class instance");
     }
 
     // Capture the initial length, never a backing slice. A callback can
