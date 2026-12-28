@@ -211,7 +211,7 @@ const EventLoop = struct {
     }
 
     fn hasNetworkWork() bool {
-        return FetchRuntime.hasActive() or HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive() or ChildProcessRuntime.hasActive();
+        return FetchRuntime.hasActive() or HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive() or ChildProcessRuntime.hasActive() or StreamRuntime.hasActive() or NetRuntime.hasActive() or DgramRuntime.hasActive() or DnsRuntime.hasActive();
     }
 
     fn pollNetwork() bool {
@@ -220,6 +220,10 @@ const EventLoop = struct {
         if (pending == null and HttpServerRuntime.poll()) did = true;
         if (pending == null and HttpClientRuntime.poll()) did = true;
         if (pending == null and ChildProcessRuntime.poll()) did = true;
+        if (pending == null and StreamRuntime.poll()) did = true;
+        if (pending == null and NetRuntime.poll()) did = true;
+        if (pending == null and DgramRuntime.poll()) did = true;
+        if (pending == null and DnsRuntime.poll()) did = true;
         return did;
     }
 
@@ -263,6 +267,10 @@ const EventLoop = struct {
         HttpServerRuntime.cleanup();
         HttpClientRuntime.cleanup();
         ChildProcessRuntime.cleanup();
+        StreamRuntime.cleanup();
+        NetRuntime.cleanup();
+        DgramRuntime.cleanup();
+        DnsRuntime.cleanup();
         WebGlobals.cleanupConsoleTimers();
         for (timers.items) |t| t.deinit();
         timers.deinit(allocator);

@@ -95,7 +95,7 @@ const CollectionOps = struct {
                 }
             },
             .date, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder => {},
-            .http_request, .http_response, .http_server, .http_incoming, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .child_process, .child_stream => if (NodeDispatch.reachesExtended(self, target)) return true,
+            .http_request, .http_response, .http_server, .http_incoming, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket => if (NodeDispatch.reachesExtended(self, target)) return true,
             .promise => {
                 if (self.promise) |ps| {
                     if (ps.value.storage()) |node| if (node.reaches(target)) return true;

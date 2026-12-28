@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream };
+    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, dgram_socket };
 
     kind: Kind,
     items: []V,
@@ -44,6 +44,10 @@ const Collection = struct {
     string_decoder: ?*StringDecoderObj = null,
     child_process: ?*ChildProcessObj = null,
     child_stream: ?*ChildStreamObj = null,
+    node_stream: ?*NodeStreamObj = null,
+    net_server: ?*NetServerObj = null,
+    net_socket: ?*NetSocketObj = null,
+    dgram_socket: ?*DgramSocketObj = null,
     match_index: ?usize = null,
     match_input: ?V = null,
 
@@ -234,6 +238,18 @@ const Collection = struct {
     fn makeChildStream(cs: *ChildStreamObj) V {
         return makePtr(.child_stream, "child_stream", cs);
     }
+    fn makeNodeStream(ns: *NodeStreamObj) V {
+        return makePtr(.node_stream, "node_stream", ns);
+    }
+    fn makeNetServer(ns: *NetServerObj) V {
+        return makePtr(.net_server, "net_server", ns);
+    }
+    fn makeNetSocket(ns: *NetSocketObj) V {
+        return makePtr(.net_socket, "net_socket", ns);
+    }
+    fn makeDgramSocket(ds: *DgramSocketObj) V {
+        return makePtr(.dgram_socket, "dgram_socket", ds);
+    }
     fn makeForOf(src: V) V {
         if (src == .str) {
             next_id += 1;
@@ -365,7 +381,7 @@ const Collection = struct {
             .crypto_hash => {
                 if (self.crypto_hash) |h| h.deinit();
             },
-            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream => NodeDispatch.dropExtended(self),
+            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket => NodeDispatch.dropExtended(self),
         }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;

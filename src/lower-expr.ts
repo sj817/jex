@@ -28,6 +28,7 @@ import {
   globalCalls,
   globalCryptoCalls,
   type IR,
+  importedCtorNewOps,
   jsonCalls,
   mathCalls,
   mathConstants,
@@ -38,6 +39,8 @@ import {
   perfCalls,
   promiseCalls,
   responseCalls,
+  streamNetMethods,
+  streamRoles,
   stringCalls,
   throwingGlobalCalls,
   throwingMethods,
@@ -110,15 +113,11 @@ function lowerFunctionExpr(env: ScopeEnv, n: ArrowFunctionExpression | OxcFuncti
 function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
   if (env.builtin(n.callee, 'Error')) return makeError(env, n.arguments, n)
   const args = n.arguments.map((a) => lowerExpr(env, a))
-  if (env.importedCtor(n.callee, 'EventEmitter')) {
-    if (env.state.noArc) env.unit.fail(n, 'EventEmitter requires ARC')
+  for (const [name, op, arcMsg] of importedCtorNewOps) {
+    if (!env.importedCtor(n.callee, name)) continue
+    if (env.state.noArc) env.unit.fail(n, arcMsg)
     env.state.control = env.state.exceptions = true
-    return ['builtin', 'events_emitter_new', ...args]
-  }
-  if (env.importedCtor(n.callee, 'StringDecoder')) {
-    if (env.state.noArc) env.unit.fail(n, 'StringDecoder requires ARC')
-    env.state.control = env.state.exceptions = true
-    return ['builtin', 'string_decoder_new', ...args]
+    return ['builtin', op, ...args]
   }
   for (const [name, op, throws, needsArc, arcMsg] of builtinNewOps) {
     if (!env.builtin(n.callee, name)) continue
@@ -200,6 +199,11 @@ function lowerBinaryExpr(env: ScopeEnv, n: Extract<Node, { type: 'BinaryExpressi
       return ['isKind', 'event_emitter', lowerExpr(env, n.left)]
     if (env.importedCtor(n.right, 'StringDecoder'))
       return ['isKind', 'string_decoder', lowerExpr(env, n.left)]
+    if (env.importedCtor(n.right, 'Server')) return ['isKind', 'net_server', lowerExpr(env, n.left)]
+    if (env.importedCtor(n.right, 'Socket')) return ['isKind', 'net_socket', lowerExpr(env, n.left)]
+    for (const [name, role] of streamRoles) {
+      if (env.importedCtor(n.right, name)) return ['isStream', role, lowerExpr(env, n.left)]
+    }
     if (env.builtin(n.right, 'Object')) return ['isObjectInstance', lowerExpr(env, n.left)]
     return ['instance', lowerExpr(env, n.left), lowerExpr(env, n.right)]
   }
@@ -351,6 +355,7 @@ function checkNoArcMethod(env: ScopeEnv, n: CallExpression, name: string): void 
   )
     env.unit.fail(n, 'Promise and async require ARC')
   if (name === 'kill') env.unit.fail(n, 'child_process.spawn requires ARC')
+  if (streamNetMethods.has(name)) env.unit.fail(n, 'stream and network methods require ARC')
   if (['listen', 'close', 'on', 'setHeader', 'removeHeader', 'writeHead', 'end'].includes(name))
     env.unit.fail(n, 'node:http requires ARC')
   if (name === 'next') env.unit.fail(n, 'iterator mutation requires ARC')
@@ -372,8 +377,8 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
 function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   const c = n.callee
   if (env.builtin(c, 'Error')) return makeError(env, n.arguments, n)
-  if (env.importedCtor(c, 'EventEmitter')) env.unit.fail(n, 'EventEmitter requires new')
-  if (env.importedCtor(c, 'StringDecoder')) env.unit.fail(n, 'StringDecoder requires new')
+  for (const [name] of importedCtorNewOps)
+    if (env.importedCtor(c, name)) env.unit.fail(n, `${name} requires new`)
   for (const name of bareNewOnlyNames)
     if (env.builtin(c, name)) env.unit.fail(n, `${name} requires new`)
   if (env.builtin(c, 'Buffer')) env.unit.fail(n, 'use Buffer.from or Buffer.alloc')

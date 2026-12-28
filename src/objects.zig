@@ -144,7 +144,7 @@ const Objects = struct {
                     out_items.append(allocator, item) catch @panic("out of memory");
                 }
             },
-            .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream => {},
+            .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket => {},
         }
         return Collection.make(true, out_items.items);
     }
@@ -210,7 +210,7 @@ const Objects = struct {
                     const ta = sc.typed_array.?;
                     for (0..ta.len) |i| dst.assignProp(indexKey(i), num(ta.getElem(i)));
                 },
-                .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream => {},
+                .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket => {},
             }
         }
         return target.read();
@@ -237,7 +237,7 @@ const Objects = struct {
             .regexp => boolean(eq(u8, key, "lastIndex")),
             .bytes => boolean(if (arrayIndex(key)) |idx| idx < obj.collection.bytes.?.len else false),
             .typed_array => boolean(if (arrayIndex(key)) |idx| idx < obj.collection.typed_array.?.len else false),
-            .map, .set, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream => boolean(false),
+            .map, .set, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket => boolean(false),
         };
     }
     fn objectIs(args: []const V) V {

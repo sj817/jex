@@ -261,6 +261,11 @@ pub fn main(init: std.process.Init) !void {
     try emitter.put(@embedFile("node-zlib.zig"));
     try emitter.put(@embedFile("node-child-process.zig"));
     try emitter.put(@embedFile("node-timers-perf.zig"));
+    try emitter.put(@embedFile("node-stream.zig"));
+    try emitter.put(@embedFile("node-stream-ops.zig"));
+    try emitter.put(@embedFile("node-net.zig"));
+    try emitter.put(@embedFile("node-dgram.zig"));
+    try emitter.put(@embedFile("node-dns.zig"));
     try emitter.put(@embedFile("node-dispatch-extra.zig"));
     try emitter.put(@embedFile("node-dispatch.zig"));
     try emitter.put(@embedFile("json.zig"));

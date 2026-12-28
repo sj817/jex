@@ -310,3 +310,23 @@ export const bareNewOnlyNames = [
   'AbortController',
   'AbortSignal',
 ] as const
+
+export const importedCtorNewOps: readonly (readonly [string, string, string])[] = [
+  ['EventEmitter', 'events_emitter_new', 'EventEmitter requires ARC'],
+  ['StringDecoder', 'string_decoder_new', 'StringDecoder requires ARC'],
+  ['Readable', 'stream_readable_new', 'node:stream requires ARC'],
+  ['Writable', 'stream_writable_new', 'node:stream requires ARC'],
+  ['Duplex', 'stream_duplex_new', 'node:stream requires ARC'],
+  ['Transform', 'stream_transform_new', 'node:stream requires ARC'],
+  ['PassThrough', 'stream_passthrough_new', 'node:stream requires ARC'],
+  ['Server', 'net_server_new', 'node:net requires ARC'],
+  ['Socket', 'net_socket_new', 'node:net requires ARC'],
+]
+
+export const streamRoles: readonly (readonly [string, string])[] = [
+  ['Readable', 'readable'],
+  ['Writable', 'writable'],
+  ['Duplex', 'duplex'],
+  ['Transform', 'transform'],
+  ['PassThrough', 'passthrough'],
+]

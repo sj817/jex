@@ -52,9 +52,39 @@ const NodeDispatchExtra = struct {
         return null;
     }
 
+    fn callStreamNetDns(comptime name: []const u8, args: []const V) ?V {
+        if (comptime eq(u8, name, "stream_readable_new")) return NodeStream.create(.readable, args);
+        if (comptime eq(u8, name, "stream_writable_new")) return NodeStream.create(.writable, args);
+        if (comptime eq(u8, name, "stream_duplex_new")) return NodeStream.create(.duplex, args);
+        if (comptime eq(u8, name, "stream_transform_new")) return NodeStream.create(.transform, args);
+        if (comptime eq(u8, name, "stream_passthrough_new")) return NodeStream.create(.passthrough, args);
+        if (comptime eq(u8, name, "stream_readable_from")) return NodeStream.readableFrom(args);
+        if (comptime eq(u8, name, "stream_pipeline")) return StreamPipeline.pipeline(args, false);
+        if (comptime eq(u8, name, "stream_pipeline_promise")) return StreamPipeline.pipeline(args, true);
+        if (comptime eq(u8, name, "stream_finished")) return StreamPipeline.finished(args, false);
+        if (comptime eq(u8, name, "stream_finished_promise")) return StreamPipeline.finished(args, true);
+        if (comptime eq(u8, name, "net_isIP")) return NodeNet.isIP(args);
+        if (comptime eq(u8, name, "net_isIPv4")) return NodeNet.isIPv4(args);
+        if (comptime eq(u8, name, "net_isIPv6")) return NodeNet.isIPv6(args);
+        if (comptime eq(u8, name, "net_createServer") or eq(u8, name, "net_server_new")) return NodeNet.createServer(args);
+        if (comptime eq(u8, name, "net_connect")) return NodeNet.connect(args);
+        if (comptime eq(u8, name, "net_socket_new")) return NodeNet.socketNew(args);
+        if (comptime eq(u8, name, "dgram_createSocket")) return NodeDgram.createSocket(args);
+        if (comptime eq(u8, name, "dns_lookup")) return NodeDns.lookup(args, false);
+        if (comptime eq(u8, name, "dns_lookup_promise")) return NodeDns.lookup(args, true);
+        if (comptime eq(u8, name, "dns_resolve")) return NodeDns.resolveFamily(args, null, false);
+        if (comptime eq(u8, name, "dns_resolve_promise")) return NodeDns.resolveFamily(args, null, true);
+        if (comptime eq(u8, name, "dns_resolve4")) return NodeDns.resolveFamily(args, .ip4, false);
+        if (comptime eq(u8, name, "dns_resolve4_promise")) return NodeDns.resolveFamily(args, .ip4, true);
+        if (comptime eq(u8, name, "dns_resolve6")) return NodeDns.resolveFamily(args, .ip6, false);
+        if (comptime eq(u8, name, "dns_resolve6_promise")) return NodeDns.resolveFamily(args, .ip6, true);
+        return null;
+    }
+
     fn call(comptime name: []const u8, args: []const V) ?V {
         if (callBinaryZlib(name, args)) |res| return res;
-        return callChildTimersPerf(name, args);
+        if (callChildTimersPerf(name, args)) |res| return res;
+        return callStreamNetDns(name, args);
     }
 
     fn readExtended(self: *Collection) ?V {
@@ -81,6 +111,9 @@ const NodeDispatchExtra = struct {
             },
             .string_decoder => fail("StringDecoder requires ARC"),
             .child_process, .child_stream => fail("child_process.spawn requires ARC"),
+            .node_stream => fail("node:stream requires ARC"),
+            .net_server, .net_socket => fail("node:net requires ARC"),
+            .dgram_socket => fail("node:dgram requires ARC"),
             else => null,
         };
     }
@@ -94,6 +127,10 @@ const NodeDispatchExtra = struct {
             .string_decoder => if (self.string_decoder) |sd| sd.deinit(),
             .child_process => if (self.child_process) |cp| cp.deinit(),
             .child_stream => if (self.child_stream) |cs| cs.deinit(),
+            .node_stream => if (self.node_stream) |ns| ns.deinit(),
+            .net_server => if (self.net_server) |ns| ns.deinit(),
+            .net_socket => if (self.net_socket) |ns| ns.deinit(),
+            .dgram_socket => if (self.dgram_socket) |ds| ds.deinit(),
             else => unreachable,
         }
     }
@@ -107,6 +144,10 @@ const NodeDispatchExtra = struct {
             .string_decoder => StringDecoderBuiltin.getProperty(self.string_decoder.?, name),
             .child_process => NodeChildProcess.procGetProperty(self.child_process.?, name),
             .child_stream => NodeChildProcess.streamGetProperty(self.child_stream.?, name),
+            .node_stream => NodeStream.getProperty(self.node_stream.?, name),
+            .net_server => NodeNet.serverGetProperty(self.net_server.?, name),
+            .net_socket => NodeNet.socketGetProperty(self.net_socket.?, name),
+            .dgram_socket => NodeDgram.getProperty(self.dgram_socket.?, name),
             else => null,
         };
     }
@@ -115,6 +156,10 @@ const NodeDispatchExtra = struct {
         return switch (self.kind) {
             .child_process => if (self.child_process) |cp| cp.reaches(target) else false,
             .child_stream => if (self.child_stream) |cs| cs.reaches(target) else false,
+            .node_stream => if (self.node_stream) |ns| ns.reaches(target) else false,
+            .net_server => if (self.net_server) |ns| ns.reaches(target) else false,
+            .net_socket => if (self.net_socket) |ns| ns.reaches(target) else false,
+            .dgram_socket => if (self.dgram_socket) |ds| ds.reaches(target) else false,
             else => false,
         };
     }
@@ -128,6 +173,10 @@ const NodeDispatchExtra = struct {
             .string_decoder => StringDecoderBuiltin.method(name, base, args),
             .child_process => NodeChildProcess.procMethod(name, base, args),
             .child_stream => NodeChildProcess.streamMethod(name, base, args),
+            .node_stream => NodeStream.method(name, base, args),
+            .net_server => NodeNet.serverMethod(name, base, args),
+            .net_socket => NodeNet.socketMethod(name, base, args),
+            .dgram_socket => NodeDgram.method(name, base, args),
             else => unreachable,
         };
     }

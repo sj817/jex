@@ -62,6 +62,18 @@ export const eventMutations = new Set([
   'stopPropagation',
   'stopImmediatePropagation',
 ])
+export const streamNetMethods = new Set([
+  'read',
+  'pause',
+  'resume',
+  'pipe',
+  'unpipe',
+  'destroy',
+  'setEncoding',
+  'connect',
+  'bind',
+  'send',
+])
 export const throwingMethods = new Set([
   'repeat',
   'toFixed',
@@ -169,6 +181,16 @@ export const throwingMethods = new Set([
   'dispatchEvent',
   'abort',
   'throwIfAborted',
+  'read',
+  'pause',
+  'resume',
+  'pipe',
+  'unpipe',
+  'destroy',
+  'setEncoding',
+  'connect',
+  'bind',
+  'send',
 ])
 
 export const methods = new Set([
@@ -366,4 +388,14 @@ export const methods = new Set([
   'dispatchEvent',
   'abort',
   'throwIfAborted',
+  'read',
+  'pause',
+  'resume',
+  'pipe',
+  'unpipe',
+  'destroy',
+  'setEncoding',
+  'connect',
+  'bind',
+  'send',
 ])

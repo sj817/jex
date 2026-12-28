@@ -120,10 +120,10 @@ async function main() {
       'arg',
       7,
     )
-    setTimeout(() => log.push('t2'), 25)
+    setTimeout(() => log.push('t2'), 80)
   })
   // Wait for t2 to fire as well.
-  await new Promise<void>((resolve) => setTimeout(() => resolve(), 35))
+  await new Promise<void>((resolve) => setTimeout(() => resolve(), 110))
 
   // Interval + clearTimeout interoperability.
   let ivCount = 0

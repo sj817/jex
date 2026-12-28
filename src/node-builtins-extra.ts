@@ -180,6 +180,82 @@ function makePerfHooksModule(): Exports {
   return root
 }
 
+function makeStreamPromisesModule(): Exports {
+  const root: Exports = new Map<string, Binding | null>([
+    ['pipeline', fn('stream_pipeline_promise', 64, true, true, 'node:stream requires ARC')],
+    ['finished', fn('stream_finished_promise', 2, true, true, 'node:stream requires ARC')],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeStreamModule(): Exports {
+  const promises = makeStreamPromisesModule()
+  const readableExports: Exports = new Map<string, Binding | null>([
+    ['from', fn('stream_readable_from', 2, true, true, 'node:stream requires ARC')],
+  ])
+  const root: Exports = new Map<string, Binding | null>([
+    ['Readable', { kind: 'builtin_ctor', name: 'Readable', exports: readableExports }],
+    ['Writable', { kind: 'builtin_ctor', name: 'Writable' }],
+    ['Duplex', { kind: 'builtin_ctor', name: 'Duplex' }],
+    ['Transform', { kind: 'builtin_ctor', name: 'Transform' }],
+    ['PassThrough', { kind: 'builtin_ctor', name: 'PassThrough' }],
+    ['pipeline', fn('stream_pipeline', 64, true, true, 'node:stream requires ARC')],
+    ['finished', fn('stream_finished', 3, true, true, 'node:stream requires ARC')],
+    ['promises', { kind: 'namespace', exports: promises }],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeNetModule(): Exports {
+  const connectFn = fn('net_connect', 3, true, true, 'node:net requires ARC')
+  const root: Exports = new Map<string, Binding | null>([
+    ['createServer', fn('net_createServer', 2, true, true, 'node:net requires ARC')],
+    ['Server', { kind: 'builtin_ctor', name: 'Server' }],
+    ['Socket', { kind: 'builtin_ctor', name: 'Socket' }],
+    ['connect', connectFn],
+    ['createConnection', connectFn],
+    ['isIP', fn('net_isIP', 1, false)],
+    ['isIPv4', fn('net_isIPv4', 1, false)],
+    ['isIPv6', fn('net_isIPv6', 1, false)],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeDgramModule(): Exports {
+  const root: Exports = new Map<string, Binding | null>([
+    ['createSocket', fn('dgram_createSocket', 2, true, true, 'node:dgram requires ARC')],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeDnsPromisesModule(): Exports {
+  const root: Exports = new Map<string, Binding | null>([
+    ['lookup', fn('dns_lookup_promise', 2, true, true, 'node:dns requires ARC')],
+    ['resolve', fn('dns_resolve_promise', 2, true, true, 'node:dns requires ARC')],
+    ['resolve4', fn('dns_resolve4_promise', 1, true, true, 'node:dns requires ARC')],
+    ['resolve6', fn('dns_resolve6_promise', 1, true, true, 'node:dns requires ARC')],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
+function makeDnsModule(): Exports {
+  const promises = makeDnsPromisesModule()
+  const root: Exports = new Map<string, Binding | null>([
+    ['lookup', fn('dns_lookup', 3, true, true, 'node:dns requires ARC')],
+    ['resolve', fn('dns_resolve', 3, true, true, 'node:dns requires ARC')],
+    ['resolve4', fn('dns_resolve4', 2, true, true, 'node:dns requires ARC')],
+    ['resolve6', fn('dns_resolve6', 2, true, true, 'node:dns requires ARC')],
+    ['promises', { kind: 'namespace', exports: promises }],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
 export function resolveExtraBuiltinModule(name: string): Exports | null {
   if (name === 'events') return makeEventsModule()
   if (name === 'assert') return makeAssertModule(false)
@@ -193,5 +269,11 @@ export function resolveExtraBuiltinModule(name: string): Exports | null {
   if (name === 'timers') return makeTimersModule()
   if (name === 'timers/promises') return makeTimersPromisesModule()
   if (name === 'perf_hooks') return makePerfHooksModule()
+  if (name === 'stream') return makeStreamModule()
+  if (name === 'stream/promises') return makeStreamPromisesModule()
+  if (name === 'net') return makeNetModule()
+  if (name === 'dgram') return makeDgramModule()
+  if (name === 'dns') return makeDnsModule()
+  if (name === 'dns/promises') return makeDnsPromisesModule()
   return null
 }

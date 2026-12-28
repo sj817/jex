@@ -63,3 +63,46 @@ export function binaryZlibChildTests({ compare, checkCollections, rejectCall }: 
     assert.throws(() => lower('invalid-bin.ts', code), /invalid-bin\.ts:\d+:\d+/)
   }
 }
+
+export function streamNetTests({ compare, checkCollections }: RunnerHooks) {
+  compare('examples/net-stream.ts', [], ['Native'])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/net-ip.ts', flags, [[], ['long']])
+  }
+  checkCollections('tests/fixtures/stream-net.ts', [], [[], ['long']])
+
+  const noArcRejects: [string, RegExp][] = [
+    ["import { Readable } from 'node:stream'; new Readable()", /node:stream requires ARC/],
+    ["import { Writable } from 'node:stream'; new Writable()", /node:stream requires ARC/],
+    ["import { Transform } from 'node:stream'; new Transform()", /node:stream requires ARC/],
+    ["import { PassThrough } from 'node:stream'; new PassThrough()", /node:stream requires ARC/],
+    ["import { Readable } from 'node:stream'; Readable.from([])", /node:stream requires ARC/],
+    ["import { pipeline } from 'node:stream/promises'; pipeline()", /node:stream requires ARC/],
+    ["import net from 'node:net'; net.createServer()", /node:net requires ARC/],
+    ["import net from 'node:net'; net.connect(80)", /node:net requires ARC/],
+    ["import { Socket } from 'node:net'; new Socket()", /node:net requires ARC/],
+    ["import dgram from 'node:dgram'; dgram.createSocket('udp4')", /node:dgram requires ARC/],
+    ["import dns from 'node:dns'; dns.lookup('localhost', () => {})", /node:dns requires ARC/],
+    ["import { lookup } from 'node:dns/promises'; lookup('localhost')", /node:dns requires ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-net.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    "import { Readable } from 'node:stream'; Readable()",
+    "import { Writable } from 'node:stream'; Writable()",
+    "import { Transform } from 'node:stream'; Transform()",
+    "import { Server } from 'node:net'; Server()",
+    "import { Socket } from 'node:net'; Socket()",
+    "import { missing } from 'node:stream'",
+    "import { missing } from 'node:stream/promises'",
+    "import { missing } from 'node:net'",
+    "import { missing } from 'node:dgram'",
+    "import { missing } from 'node:dns'",
+    "import { missing } from 'node:dns/promises'",
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-net.ts', code), /invalid-net\.ts:\d+:\d+/)
+  }
+}

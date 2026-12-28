@@ -342,6 +342,10 @@ pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
         try e.out.print("Flow.isTypedArray(.{s},", .{args[0].string});
         try e.emit(args[1]);
         try e.put(")");
+    } else if (is(op, "isStream")) {
+        try e.out.print("Flow.isStream(.{s},", .{args[0].string});
+        try e.emit(args[1]);
+        try e.put(")");
     } else if (is(op, "lazy")) {
         const kind = args[0].string;
         try e.out.print("lazy{d}: {{ const lhs{d}: V = ", .{ id, id });

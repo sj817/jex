@@ -12,6 +12,7 @@ import {
   globalCalls,
   globalCryptoCalls,
   type IR,
+  importedCtorNewOps,
   jsonCalls,
   mathCalls,
   methods,
@@ -20,6 +21,7 @@ import {
   perfCalls,
   promiseCalls,
   responseCalls,
+  streamRoles,
   stringCalls,
   throwingMethods,
   typedArraySpecs,
@@ -263,8 +265,8 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
       env.unit.fail(n, 'Error accepts one message')
     return ['errorObject', n.arguments.length ? lowerAsyncExpr(ctx, n.arguments[0]) : ['undefined']]
   }
-  if (env.importedCtor(c, 'EventEmitter')) env.unit.fail(n, 'EventEmitter requires new')
-  if (env.importedCtor(c, 'StringDecoder')) env.unit.fail(n, 'StringDecoder requires new')
+  for (const [name] of importedCtorNewOps)
+    if (env.importedCtor(c, name)) env.unit.fail(n, `${name} requires new`)
   for (const name of bareNewOnlyNames)
     if (env.builtin(c, name)) env.unit.fail(n, `${name} requires new`)
   if (env.builtin(c, 'Buffer')) env.unit.fail(n, 'use Buffer.from or Buffer.alloc')
@@ -318,10 +320,9 @@ function lowerAsyncNew(ctx: AsyncCtx, n: NewExpression): IR {
       env.unit.fail(n, 'Error accepts one message')
     return ['errorObject', n.arguments.length ? lowerAsyncExpr(ctx, n.arguments[0]) : ['undefined']]
   }
-  if (env.importedCtor(n.callee, 'EventEmitter'))
-    return ['builtin', 'events_emitter_new', ...lowerArgList(ctx, n.arguments)]
-  if (env.importedCtor(n.callee, 'StringDecoder'))
-    return ['builtin', 'string_decoder_new', ...lowerArgList(ctx, n.arguments)]
+  for (const [name, op] of importedCtorNewOps) {
+    if (env.importedCtor(n.callee, name)) return ['builtin', op, ...lowerArgList(ctx, n.arguments)]
+  }
   for (const [name, op] of builtinNewOps) {
     if (env.builtin(n.callee, name)) return ['builtin', op, ...lowerArgList(ctx, n.arguments)]
   }
@@ -428,6 +429,11 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
         if (ctx.env.importedCtor(n.right, 'EventEmitter')) return ['isKind', 'event_emitter', left]
         if (ctx.env.importedCtor(n.right, 'StringDecoder'))
           return ['isKind', 'string_decoder', left]
+        if (ctx.env.importedCtor(n.right, 'Server')) return ['isKind', 'net_server', left]
+        if (ctx.env.importedCtor(n.right, 'Socket')) return ['isKind', 'net_socket', left]
+        for (const [sName, role] of streamRoles) {
+          if (ctx.env.importedCtor(n.right, sName)) return ['isStream', role, left]
+        }
         if (ctx.env.builtin(n.right, 'Object')) return ['isObjectInstance', left]
         return ['instance', left, lowerAsyncExpr(ctx, n.right)]
       }
