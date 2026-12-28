@@ -6,13 +6,16 @@ import type {
   Node,
 } from 'oxc-parser'
 import {
+  abortSignalCalls,
   arrayCalls,
   bareNewOnlyNames,
   bufferCalls,
   builtinInstanceKinds,
   builtinNewOps,
+  consoleCalls,
   dateCalls,
   globalCalls,
+  globalCryptoCalls,
   type IR,
   jsonCalls,
   mathCalls,
@@ -222,6 +225,9 @@ function lowerAsyncMemberCall(
     ['Buffer', bufferCalls, 'buffer_'],
     ['URL', urlCalls, 'url_'],
     ['Response', responseCalls, 'response_'],
+    ['AbortSignal', abortSignalCalls, 'abortsignal_'],
+    ['crypto', globalCryptoCalls, 'crypto_'],
+    ['console', consoleCalls, 'console_'],
   ]
   for (const [ns, set, prefix] of builtins) {
     if (!env.builtin(c.object, ns)) continue
@@ -253,6 +259,7 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
       env.unit.fail(n, 'Error accepts one message')
     return ['errorObject', n.arguments.length ? lowerAsyncExpr(ctx, n.arguments[0]) : ['undefined']]
   }
+  if (env.importedCtor(c, 'EventEmitter')) env.unit.fail(n, 'EventEmitter requires new')
   for (const name of bareNewOnlyNames)
     if (env.builtin(c, name)) env.unit.fail(n, `${name} requires new`)
   if (env.builtin(c, 'Buffer')) env.unit.fail(n, 'use Buffer.from or Buffer.alloc')
@@ -291,7 +298,8 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
       : c.type === 'Identifier' && !env.lookup(c.name)
         ? env.unit.names.get(c.name)
         : undefined
-  if (fn?.kind === 'builtin_fn') return ['builtin', fn.op, ...lowerArgList(ctx, n.arguments)]
+  const bfn = fn?.kind === 'builtin_fn' ? fn : fn?.kind === 'namespace' ? fn.call : undefined
+  if (bfn) return ['builtin', bfn.op, ...lowerArgList(ctx, n.arguments)]
   if (fn?.kind === 'fn') return ['call', fn.id, ...lowerArgList(ctx, n.arguments)]
   const rawCallee = lowerAsyncExpr(ctx, c)
   const callee = n.arguments.some((a) => containsAwait(a)) ? spill(ctx, rawCallee) : rawCallee
@@ -305,6 +313,8 @@ function lowerAsyncNew(ctx: AsyncCtx, n: NewExpression): IR {
       env.unit.fail(n, 'Error accepts one message')
     return ['errorObject', n.arguments.length ? lowerAsyncExpr(ctx, n.arguments[0]) : ['undefined']]
   }
+  if (env.importedCtor(n.callee, 'EventEmitter'))
+    return ['builtin', 'events_emitter_new', ...lowerArgList(ctx, n.arguments)]
   for (const [name, op] of builtinNewOps) {
     if (env.builtin(n.callee, name)) return ['builtin', op, ...lowerArgList(ctx, n.arguments)]
   }
@@ -497,6 +507,9 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
         if (ctx.env.builtin(n.right, 'Buffer')) return ['isBuffer', left]
         if (ctx.env.builtin(n.right, 'TextEncoder')) return ['isTextEncoder', left]
         if (ctx.env.builtin(n.right, 'TextDecoder')) return ['isTextDecoder', left]
+        if (ctx.env.builtin(n.right, 'Event')) return ['isEvent', left]
+        if (ctx.env.builtin(n.right, 'CustomEvent')) return ['isCustomEvent', left]
+        if (ctx.env.importedCtor(n.right, 'EventEmitter')) return ['isKind', 'event_emitter', left]
         if (ctx.env.builtin(n.right, 'Object')) return ['isObjectInstance', left]
         return ['instance', left, lowerAsyncExpr(ctx, n.right)]
       }

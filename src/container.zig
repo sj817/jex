@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req };
+    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller };
 
     kind: Kind,
     items: []V,
@@ -32,6 +32,11 @@ const Collection = struct {
     http_incoming: ?*HttpIncoming = null,
     http_server_res: ?*HttpServerRes = null,
     http_client_req: ?*HttpClientReq = null,
+    event_emitter: ?*EventEmitterObj = null,
+    web_event: ?*EventObj = null,
+    event_target: ?*EventTargetObj = null,
+    abort_signal: ?*AbortSignalObj = null,
+    abort_controller: ?*AbortControllerObj = null,
     match_index: ?usize = null,
     match_input: ?V = null,
 
@@ -186,6 +191,21 @@ const Collection = struct {
     fn makeHttpClientReq(req: *HttpClientReq) V {
         return makePtr(.http_client_req, "http_client_req", req);
     }
+    fn makeEventEmitter(e: *EventEmitterObj) V {
+        return makePtr(.event_emitter, "event_emitter", e);
+    }
+    fn makeWebEvent(ev: *EventObj) V {
+        return makePtr(.web_event, "web_event", ev);
+    }
+    fn makeEventTarget(t: *EventTargetObj) V {
+        return makePtr(.event_target, "event_target", t);
+    }
+    fn makeAbortSignal(s: *AbortSignalObj) V {
+        return makePtr(.abort_signal, "abort_signal", s);
+    }
+    fn makeAbortController(c: *AbortControllerObj) V {
+        return makePtr(.abort_controller, "abort_controller", c);
+    }
     fn makeForOf(src: V) V {
         if (src == .str) {
             next_id += 1;
@@ -245,7 +265,7 @@ const Collection = struct {
             copy.text_codec = self.text_codec.?.clone();
             return .{ .collection = copy };
         }
-        if (NodeDispatch.readHttp(self)) |copy| return copy;
+        if (NodeDispatch.readExtended(self)) |copy| return copy;
         if (self.kind == .bytes) {
             const copy = create(.bytes, 0, self.id);
             copy.bytes = self.bytes.?.cloneCopy();
@@ -317,7 +337,7 @@ const Collection = struct {
             .crypto_hash => {
                 if (self.crypto_hash) |h| h.deinit();
             },
-            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req => NodeDispatch.dropHttp(self),
+            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller => NodeDispatch.dropExtended(self),
         }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;
@@ -342,202 +362,26 @@ const Collection = struct {
     }
     fn get(base: V, key: V) V {
         defer base.drop();
-        return getBorrowed(base, key);
+        return CollectionOps.getBorrowed(base, key);
     }
     fn getBorrowed(base: V, key: V) V {
-        defer key.drop();
-        var buf: [64]u8 = undefined;
-        const name = property(key, &buf);
-        if (base == .str) return Builtins.stringProperty(base.str.bytes, name);
-        if (base != .collection) fail("expected a string, array or plain object");
-        const self = base.collection;
-        if (self.kind == .array) {
-            if (std.mem.eql(u8, name, "length")) return num(@floatFromInt(self.items.len));
-            if (self.match_index) |idx| {
-                if (std.mem.eql(u8, name, "index")) return num(@floatFromInt(idx));
-                if (std.mem.eql(u8, name, "input")) return if (self.match_input) |inp| inp.read() else .undef;
-                if (std.mem.eql(u8, name, "groups")) return .undef;
-            }
-        }
-        if (self.kind == .regexp) {
-            if (std.mem.eql(u8, name, "toString")) fail("prototype property");
-            return RegexBuiltin.getProperty(self.regex.?, name);
-        }
-        if (self.kind == .promise) {
-            if (std.mem.eql(u8, name, "then") or std.mem.eql(u8, name, "catch") or std.mem.eql(u8, name, "finally"))
-                fail("promise methods require direct calls");
-            return .undef;
-        }
-        if (self.kind == .bytes) return BufferBuiltin.getProperty(self.bytes.?, name);
-        if (self.kind == .url) return UrlBuiltin.getProperty(self.url.?, name);
-        if (self.kind == .search_params) return UrlParamsBuiltin.getProperty(self.search_params.?, name);
-        if (self.kind == .text_codec) return TextCodecBuiltin.getProperty(self.text_codec.?, name);
-        if (self.kind == .crypto_hash) return NodeCrypto.getProperty(self.crypto_hash.?, name);
-        if (NodeDispatch.getHttpProperty(self, name)) |res| return res;
-        if ((self.kind == .map or self.kind == .set) and std.mem.eql(u8, name, "size")) return num(@floatFromInt(self.table.?.count));
-        // Acquire the result before a temporary parent releases its children.
-        if (self.lookup(name)) |slot| return slot.read();
-        if (self.class_id != null) {
-            var next = self.class_id;
-            while (next) |id| : (next = Class.table[id].parent) {
-                if (self.is_class and id != self.class_id.?) {
-                    if (globalSlot(id).collection.lookup(name)) |slot| return slot.read();
-                }
-                if (Class.find(id, if (self.is_class) .static_method else .method, name) != null)
-                    fail("class methods require direct calls");
-            }
-        }
-        const inherited = [_][]const u8{ "toString", "valueOf", "constructor", "__proto__", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "hasOwnProperty" };
-        for (inherited) |s| if (std.mem.eql(u8, name, s)) fail("prototype property");
-        if (self.kind == .map or self.kind == .set or self.kind == .iterator) {
-            const members = [_][]const u8{ "set", "get", "has", "delete", "clear", "add", "keys", "values", "entries", "forEach", "next" };
-            for (members) |s| if (std.mem.eql(u8, name, s)) fail("collection methods require direct calls");
-            return .undef;
-        }
-        if (self.kind == .date) {
-            const date_members = [_][]const u8{
-                "getTime",         "setTime",            "toISOString",     "toUTCString",
-                "toJSON",          "getTimezoneOffset",  "getFullYear",     "getUTCFullYear",
-                "getMonth",        "getUTCMonth",        "getDate",         "getUTCDate",
-                "getDay",          "getUTCDay",          "getHours",        "getUTCHours",
-                "getMinutes",      "getUTCMinutes",      "getSeconds",      "getUTCSeconds",
-                "getMilliseconds", "getUTCMilliseconds", "setFullYear",     "setUTCFullYear",
-                "setMonth",        "setUTCMonth",        "setDate",         "setUTCDate",
-                "setHours",        "setUTCHours",        "setMinutes",      "setUTCMinutes",
-                "setSeconds",      "setUTCSeconds",      "setMilliseconds", "setUTCMilliseconds",
-            };
-            for (date_members) |s| if (std.mem.eql(u8, name, s)) fail("date methods require direct calls");
-            return .undef;
-        }
-        if (self.kind == .array and name.len > 0 and std.ascii.isAlphabetic(name[0])) fail("unsupported array property");
-        return .undef;
+        return CollectionOps.getBorrowed(base, key);
     }
-    // Only inspect the proposed child graph. Reject back edges before replacing
-    // the old slot. Epoch marks bound the work for shared subgraphs.
     fn reaches(self: *Collection, target: *Collection) bool {
-        if (self.id == target.id) return true;
-        if (self.visited == epoch) return false;
-        self.visited = epoch;
-        switch (self.kind) {
-            .array, .object => {
-                for (self.items) |child| {
-                    if (child.storage()) |node| if (node.reaches(target)) return true;
-                }
-            },
-            .map, .set => {
-                for (self.table.?.entries.items) |row| {
-                    if (!row.active) continue;
-                    if (row.key.storage()) |node| if (node.reaches(target)) return true;
-                    if (row.value.storage()) |node| if (node.reaches(target)) return true;
-                }
-            },
-            .iterator => {
-                if (self.iter) |state| {
-                    if (!state.done) if (state.target) |t| if (t.reaches(target)) return true;
-                }
-            },
-            .date, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .headers, .http_server_res => {},
-            .http_request, .http_response, .http_server, .http_incoming, .http_client_req => if (NodeDispatch.reachesHttp(self, target)) return true,
-            .promise => {
-                if (self.promise) |ps| {
-                    if (ps.value.storage()) |node| if (node.reaches(target)) return true;
-                    for (ps.reactions.items) |r| {
-                        if (r.on_fulfilled) |f| if (f.storage()) |node| if (node.reaches(target)) return true;
-                        if (r.on_rejected) |f| if (f.storage()) |node| if (node.reaches(target)) return true;
-                        if (r.child) |c| if (c.reaches(target)) return true;
-                        if (r.async_frame) |af_c| if (af_c.reaches(target)) return true;
-                    }
-                }
-            },
-            .async_frame => {
-                if (self.async_frame) |af| {
-                    for (af.slots) |v| if (v.storage()) |node| if (node.reaches(target)) return true;
-                    for (af.env) |v| if (v.storage()) |node| if (node.reaches(target)) return true;
-                    if (af.receiver.storage()) |node| if (node.reaches(target)) return true;
-                    if (af.resume_val.storage()) |node| if (node.reaches(target)) return true;
-                    if (af.out) |o| if (o.reaches(target)) return true;
-                }
-            },
-        }
-        return false;
+        return CollectionOps.reaches(self, target);
     }
     fn set(base: V, key: V, value: V) void {
         if (!use_arc) @compileError("property writes require ARC");
         defer base.drop();
-        define(base, key, value);
+        CollectionOps.define(base, key, value);
     }
     fn stepField(base: V, key: V, inc: bool, prefix: bool) V {
-        defer base.drop();
-        defer key.drop();
-        if (base == .collection and base.collection.kind == .regexp and std.mem.eql(u8, key.str.bytes, "lastIndex")) {
-            const old = base.collection.regex.?.last_index;
-            const next = if (inc) old + 1 else old - 1;
-            base.collection.regex.?.last_index = next;
-            return num(if (prefix) next else old);
-        }
-        if (base != .collection or base.collection.kind != .object) fail("expected object");
-        const slot = base.collection.lookup(key.str.bytes) orelse fail("expected existing field");
-        return V.step(slot, inc, prefix);
+        return CollectionOps.stepField(base, key, inc, prefix);
     }
-    // Initializers borrow the construction receiver. Never retain an interior
-    // pointer across evaluation of a field initializer or a resize.
     fn define(base: V, key: V, value: V) void {
-        defer key.drop();
-        if (base == .collection and base.collection.kind == .regexp) {
-            defer value.drop();
-            var buf: [64]u8 = undefined;
-            if (!std.mem.eql(u8, property(key, &buf), "lastIndex")) fail("write requires lastIndex on RegExp");
-            base.collection.regex.?.last_index = NumberBuiltin.toNumber(value);
-            return;
-        }
-        if (base == .collection and base.collection.kind == .bytes) {
-            defer value.drop();
-            var buf: [64]u8 = undefined;
-            if (Objects.arrayIndex(property(key, &buf))) |idx| {
-                const s = base.collection.bytes.?.slice();
-                if (idx < s.len) s[idx] = BufferBuiltin.toByte(value);
-            }
-            return;
-        }
-        if (base == .collection and base.collection.kind == .url) {
-            defer value.drop();
-            var buf: [64]u8 = undefined;
-            UrlBuiltin.setProperty(base.collection.url.?, property(key, &buf), value);
-            return;
-        }
-        if (base == .collection and base.collection.kind == .http_server_res) {
-            defer value.drop();
-            var buf: [64]u8 = undefined;
-            NodeHttpServer.resSetProperty(base.collection.http_server_res.?, property(key, &buf), value);
-            return;
-        }
-        if (base != .collection or (base.collection.kind != .array and base.collection.kind != .object))
-            fail("expected an array or plain object");
-        const self = base.collection;
-        var buf: [64]u8 = undefined;
-        const slot = self.lookup(property(key, &buf));
-        if (value.storage()) |node| {
-            epoch += 1;
-            if (node.reaches(self)) fail("cyclic reference");
-        }
-        if (slot) |dest| return dest.replace(value);
-        if (self.class_id == null or key != .str) fail("write requires an existing property or array index");
-        const len = self.items.len;
-        self.items = allocator.realloc(self.items, len + 2) catch @panic("out of memory");
-        self.items[len] = key.read();
-        self.items[len + 1] = value;
+        CollectionOps.define(base, key, value);
     }
     fn assignProp(self: *Collection, key: V, value: V) void {
-        defer key.drop();
-        if (self.kind != .object) fail("Object.assign target must be a plain object or instance");
-        if (value.storage()) |node| {
-            epoch += 1;
-            if (node.reaches(self)) fail("cyclic reference");
-        }
-        if (self.lookup(key.str.bytes)) |dest| return dest.replace(value);
-        const len = self.items.len;
-        self.items = allocator.realloc(self.items, len + 2) catch @panic("out of memory");
-        self.items[len] = key.read();
-        self.items[len + 1] = value;
+        CollectionOps.assignProp(self, key, value);
     }
 };

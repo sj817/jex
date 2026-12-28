@@ -1,0 +1,197 @@
+// Collection property lookup, mutation, reachability and field update operations.
+const CollectionOps = struct {
+    fn getBorrowed(base: V, key: V) V {
+        defer key.drop();
+        var buf: [64]u8 = undefined;
+        const name = Collection.property(key, &buf);
+        if (base == .str) return Builtins.stringProperty(base.str.bytes, name);
+        if (base != .collection) fail("expected a string, array or plain object");
+        const self = base.collection;
+        if (self.kind == .array) {
+            if (std.mem.eql(u8, name, "length")) return num(@floatFromInt(self.items.len));
+            if (self.match_index) |idx| {
+                if (std.mem.eql(u8, name, "index")) return num(@floatFromInt(idx));
+                if (std.mem.eql(u8, name, "input")) return if (self.match_input) |inp| inp.read() else .undef;
+                if (std.mem.eql(u8, name, "groups")) return .undef;
+            }
+        }
+        if (self.kind == .regexp) {
+            if (std.mem.eql(u8, name, "toString")) fail("prototype property");
+            return RegexBuiltin.getProperty(self.regex.?, name);
+        }
+        if (self.kind == .promise) {
+            if (std.mem.eql(u8, name, "then") or std.mem.eql(u8, name, "catch") or std.mem.eql(u8, name, "finally"))
+                fail("promise methods require direct calls");
+            return .undef;
+        }
+        if (self.kind == .bytes) return BufferBuiltin.getProperty(self.bytes.?, name);
+        if (self.kind == .url) return UrlBuiltin.getProperty(self.url.?, name);
+        if (self.kind == .search_params) return UrlParamsBuiltin.getProperty(self.search_params.?, name);
+        if (self.kind == .text_codec) return TextCodecBuiltin.getProperty(self.text_codec.?, name);
+        if (self.kind == .crypto_hash) return NodeCrypto.getProperty(self.crypto_hash.?, name);
+        if (NodeDispatch.getExtendedProperty(self, name)) |res| return res;
+        if ((self.kind == .map or self.kind == .set) and std.mem.eql(u8, name, "size")) return num(@floatFromInt(self.table.?.count));
+        if (self.lookup(name)) |slot| return slot.read();
+        if (self.class_id != null) {
+            var next = self.class_id;
+            while (next) |id| : (next = Class.table[id].parent) {
+                if (self.is_class and id != self.class_id.?) {
+                    if (globalSlot(id).collection.lookup(name)) |slot| return slot.read();
+                }
+                if (Class.find(id, if (self.is_class) .static_method else .method, name) != null)
+                    fail("class methods require direct calls");
+            }
+        }
+        return fallbackProperty(self, name);
+    }
+
+    fn fallbackProperty(self: *Collection, name: []const u8) V {
+        const inherited = [_][]const u8{ "toString", "valueOf", "constructor", "__proto__", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "hasOwnProperty" };
+        for (inherited) |s| if (std.mem.eql(u8, name, s)) fail("prototype property");
+        if (self.kind == .map or self.kind == .set or self.kind == .iterator) {
+            const members = [_][]const u8{ "set", "get", "has", "delete", "clear", "add", "keys", "values", "entries", "forEach", "next" };
+            for (members) |s| if (std.mem.eql(u8, name, s)) fail("collection methods require direct calls");
+            return .undef;
+        }
+        if (self.kind == .date) {
+            const date_members = [_][]const u8{
+                "getTime",         "setTime",            "toISOString",     "toUTCString",
+                "toJSON",          "getTimezoneOffset",  "getFullYear",     "getUTCFullYear",
+                "getMonth",        "getUTCMonth",        "getDate",         "getUTCDate",
+                "getDay",          "getUTCDay",          "getHours",        "getUTCHours",
+                "getMinutes",      "getUTCMinutes",      "getSeconds",      "getUTCSeconds",
+                "getMilliseconds", "getUTCMilliseconds", "setFullYear",     "setUTCFullYear",
+                "setMonth",        "setUTCMonth",        "setDate",         "setUTCDate",
+                "setHours",        "setUTCHours",        "setMinutes",      "setUTCMinutes",
+                "setSeconds",      "setUTCSeconds",      "setMilliseconds", "setUTCMilliseconds",
+            };
+            for (date_members) |s| if (std.mem.eql(u8, name, s)) fail("date methods require direct calls");
+            return .undef;
+        }
+        if (self.kind == .array and name.len > 0 and std.ascii.isAlphabetic(name[0])) fail("unsupported array property");
+        return .undef;
+    }
+
+    fn reaches(self: *Collection, target: *Collection) bool {
+        if (self.id == target.id) return true;
+        if (self.visited == Collection.epoch) return false;
+        self.visited = Collection.epoch;
+        switch (self.kind) {
+            .array, .object => {
+                for (self.items) |child| {
+                    if (child.storage()) |node| if (node.reaches(target)) return true;
+                }
+            },
+            .map, .set => {
+                for (self.table.?.entries.items) |row| {
+                    if (!row.active) continue;
+                    if (row.key.storage()) |node| if (node.reaches(target)) return true;
+                    if (row.value.storage()) |node| if (node.reaches(target)) return true;
+                }
+            },
+            .iterator => {
+                if (self.iter) |state| {
+                    if (!state.done) if (state.target) |t| if (t.reaches(target)) return true;
+                }
+            },
+            .date, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .headers, .http_server_res => {},
+            .http_request, .http_response, .http_server, .http_incoming, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller => if (NodeDispatch.reachesExtended(self, target)) return true,
+            .promise => {
+                if (self.promise) |ps| {
+                    if (ps.value.storage()) |node| if (node.reaches(target)) return true;
+                    for (ps.reactions.items) |r| {
+                        if (r.on_fulfilled) |f| if (f.storage()) |node| if (node.reaches(target)) return true;
+                        if (r.on_rejected) |f| if (f.storage()) |node| if (node.reaches(target)) return true;
+                        if (r.child) |c| if (c.reaches(target)) return true;
+                        if (r.async_frame) |af_c| if (af_c.reaches(target)) return true;
+                    }
+                }
+            },
+            .async_frame => {
+                if (self.async_frame) |af| {
+                    for (af.slots) |v| if (v.storage()) |node| if (node.reaches(target)) return true;
+                    for (af.env) |v| if (v.storage()) |node| if (node.reaches(target)) return true;
+                    if (af.receiver.storage()) |node| if (node.reaches(target)) return true;
+                    if (af.resume_val.storage()) |node| if (node.reaches(target)) return true;
+                    if (af.out) |o| if (o.reaches(target)) return true;
+                }
+            },
+        }
+        return false;
+    }
+
+    fn stepField(base: V, key: V, inc: bool, prefix: bool) V {
+        defer base.drop();
+        defer key.drop();
+        if (base == .collection and base.collection.kind == .regexp and std.mem.eql(u8, key.str.bytes, "lastIndex")) {
+            const old = base.collection.regex.?.last_index;
+            const next = if (inc) old + 1 else old - 1;
+            base.collection.regex.?.last_index = next;
+            return num(if (prefix) next else old);
+        }
+        if (base != .collection or base.collection.kind != .object) fail("expected object");
+        const slot = base.collection.lookup(key.str.bytes) orelse fail("expected existing field");
+        return V.step(slot, inc, prefix);
+    }
+
+    fn define(base: V, key: V, value: V) void {
+        defer key.drop();
+        if (base == .collection and base.collection.kind == .regexp) {
+            defer value.drop();
+            var buf: [64]u8 = undefined;
+            if (!std.mem.eql(u8, Collection.property(key, &buf), "lastIndex")) fail("write requires lastIndex on RegExp");
+            base.collection.regex.?.last_index = NumberBuiltin.toNumber(value);
+            return;
+        }
+        if (base == .collection and base.collection.kind == .bytes) {
+            defer value.drop();
+            var buf: [64]u8 = undefined;
+            if (Objects.arrayIndex(Collection.property(key, &buf))) |idx| {
+                const s = base.collection.bytes.?.slice();
+                if (idx < s.len) s[idx] = BufferBuiltin.toByte(value);
+            }
+            return;
+        }
+        if (base == .collection and base.collection.kind == .url) {
+            defer value.drop();
+            var buf: [64]u8 = undefined;
+            UrlBuiltin.setProperty(base.collection.url.?, Collection.property(key, &buf), value);
+            return;
+        }
+        if (base == .collection and base.collection.kind == .http_server_res) {
+            defer value.drop();
+            var buf: [64]u8 = undefined;
+            NodeHttpServer.resSetProperty(base.collection.http_server_res.?, Collection.property(key, &buf), value);
+            return;
+        }
+        if (base != .collection or (base.collection.kind != .array and base.collection.kind != .object))
+            fail("expected an array or plain object");
+        const self = base.collection;
+        var buf: [64]u8 = undefined;
+        const slot = self.lookup(Collection.property(key, &buf));
+        if (value.storage()) |node| {
+            Collection.epoch += 1;
+            if (node.reaches(self)) fail("cyclic reference");
+        }
+        if (slot) |dest| return dest.replace(value);
+        if (self.class_id == null or key != .str) fail("write requires an existing property or array index");
+        const len = self.items.len;
+        self.items = allocator.realloc(self.items, len + 2) catch @panic("out of memory");
+        self.items[len] = key.read();
+        self.items[len + 1] = value;
+    }
+
+    fn assignProp(self: *Collection, key: V, value: V) void {
+        defer key.drop();
+        if (self.kind != .object) fail("Object.assign target must be a plain object or instance");
+        if (value.storage()) |node| {
+            Collection.epoch += 1;
+            if (node.reaches(self)) fail("cyclic reference");
+        }
+        if (self.lookup(key.str.bytes)) |dest| return dest.replace(value);
+        const len = self.items.len;
+        self.items = allocator.realloc(self.items, len + 2) catch @panic("out of memory");
+        self.items[len] = key.read();
+        self.items[len + 1] = value;
+    }
+};

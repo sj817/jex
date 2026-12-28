@@ -110,6 +110,19 @@ export class ScopeEnv {
     return false
   }
 
+  importedCtor(n: Node, name: string): boolean {
+    if (n.type === 'Identifier') {
+      if (this.lookup(n.name)) return false
+      const b = this.unit.names.get(n.name)
+      return b?.kind === 'builtin_ctor' && b.name === name
+    }
+    if (n.type === 'MemberExpression') {
+      const b = this.namespace(n)
+      return b?.kind === 'builtin_ctor' && b.name === name
+    }
+    return false
+  }
+
   declare(n: Node, constant: boolean): Local {
     if (
       n.type !== 'Identifier' ||
@@ -145,7 +158,9 @@ export class ScopeEnv {
         : n.object.type === 'MemberExpression'
           ? this.namespace(n.object)
           : undefined
-    if (ns?.kind !== 'namespace') return
+    const exports =
+      ns?.kind === 'namespace' ? ns.exports : ns?.kind === 'builtin_ctor' ? ns.exports : undefined
+    if (!exports) return
     const key =
       !n.computed && n.property.type === 'Identifier'
         ? n.property.name
@@ -153,7 +168,7 @@ export class ScopeEnv {
           ? n.property.value
           : null
     if (typeof key !== 'string') this.unit.fail(n, 'expected static namespace key')
-    const b = ns.exports.get(key)
+    const b = exports.get(key)
     if (!b) this.unit.fail(n, `missing or ambiguous export ${key}`)
     return b
   }

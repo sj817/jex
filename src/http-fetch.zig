@@ -171,7 +171,8 @@ const FetchJob = struct {
     const work_alloc = std.heap.smp_allocator;
 
     // Main-thread ONLY handle; worker thread must never read or mutate this.
-    promise_col: *Collection,
+    promise_col: ?*Collection,
+    signal_col: ?*Collection = null,
     thread: ?std.Thread = null,
 
     url: []u8,
@@ -261,12 +262,21 @@ const FetchRuntime = struct {
         return jobs.items.len > 0;
     }
     fn settleJob(job: *FetchJob) void {
+        const p_col = job.promise_col orelse return;
+        job.promise_col = null;
+        defer p_col.drop();
+        if (job.signal_col) |sig| {
+            if (sig.abort_signal.?.aborted) {
+                PromiseBuiltin.rejectPromise(p_col, sig.abort_signal.?.reason.read());
+                return;
+            }
+        }
         if (!job.ok) {
             const msg_v = if (job.err_msg.len == 0)
                 str("fetch failed")
             else
                 String.adopt(allocator.dupe(u8, job.err_msg) catch @panic("out of memory"));
-            PromiseBuiltin.rejectPromise(job.promise_col, Flow.makeNamedError("TypeError", msg_v));
+            PromiseBuiltin.rejectPromise(p_col, Flow.makeNamedError("TypeError", msg_v));
             return;
         }
         const hdrs = HeadersObject.create();
@@ -281,11 +291,12 @@ const FetchRuntime = struct {
             .headers_col = Collection.makeHeaders(hdrs).collection,
             .body = UrlObject.dupe(job.resp_body),
         };
-        PromiseBuiltin.resolvePromise(job.promise_col, Collection.makeHttpResponse(resp));
+        PromiseBuiltin.resolvePromise(p_col, Collection.makeHttpResponse(resp));
     }
     fn poll() bool {
         var completed: std.ArrayList(*FetchJob) = .empty;
         defer completed.deinit(work_alloc);
+        var did_abort = false;
         {
             mutex.lockUncancelable(global_io);
             defer mutex.unlock(global_io);
@@ -294,17 +305,24 @@ const FetchRuntime = struct {
                 if (job.done) {
                     completed.append(work_alloc, job) catch @panic("out of memory");
                 } else {
+                    if (job.promise_col != null and job.signal_col != null and job.signal_col.?.abort_signal.?.aborted) {
+                        const p = job.promise_col.?;
+                        job.promise_col = null;
+                        PromiseBuiltin.rejectPromise(p, job.signal_col.?.abort_signal.?.reason.read());
+                        p.drop();
+                        did_abort = true;
+                    }
                     jobs.items[write] = job;
                     write += 1;
                 }
             }
             jobs.items.len = write;
         }
-        if (completed.items.len == 0) return false;
+        if (completed.items.len == 0) return did_abort;
         for (completed.items) |job| {
             if (job.thread) |th| th.join();
             settleJob(job);
-            job.promise_col.drop();
+            if (job.signal_col) |sig| sig.drop();
             job.deinitWork();
         }
         return true;
@@ -320,7 +338,8 @@ const FetchRuntime = struct {
         }
         for (remaining.items) |job| {
             if (job.thread) |th| th.join();
-            job.promise_col.drop();
+            if (job.promise_col) |p| p.drop();
+            if (job.signal_col) |sig| sig.drop();
             job.deinitWork();
         }
     }
@@ -494,7 +513,25 @@ const FetchBuiltin = struct {
             return promise_v;
         }
         const input = Builtins.arg(args, 0);
-        const req = RequestBuiltin.build(input, Builtins.arg(args, 1)) orelse {
+        const init_v = Builtins.arg(args, 1);
+        var sig_col: ?*Collection = null;
+        if (init_v == .collection and init_v.collection.kind == .object) {
+            if (init_v.collection.lookup("signal")) |s| {
+                if (s.* != .undef and s.* != .nil) {
+                    if (s.* != .collection or s.*.collection.kind != .abort_signal) {
+                        PromiseBuiltin.rejectPromise(promise_v.collection, Flow.makeNamedError("TypeError", str("Expected signal to be an AbortSignal")));
+                        return promise_v;
+                    }
+                    if (s.*.collection.abort_signal.?.aborted) {
+                        PromiseBuiltin.rejectPromise(promise_v.collection, s.*.collection.abort_signal.?.reason.read());
+                        return promise_v;
+                    }
+                    sig_col = s.*.collection.read().collection;
+                }
+            }
+        }
+        const req = RequestBuiltin.build(input, init_v) orelse {
+            if (sig_col) |sc| sc.drop();
             PromiseBuiltin.rejectPromise(promise_v.collection, Flow.caught());
             return promise_v;
         };
@@ -504,7 +541,9 @@ const FetchBuiltin = struct {
         }
         const p_col = promise_v.collection.read().collection;
         const job = FetchJob.createFromRequest(req, p_col);
+        job.signal_col = sig_col;
         job.thread = std.Thread.spawn(.{}, fetchWorker, .{job}) catch {
+            if (sig_col) |sc| sc.drop();
             job.deinitWork();
             PromiseBuiltin.rejectPromise(p_col, Flow.makeNamedError("TypeError", str("fetch failed: unable to spawn worker thread")));
             p_col.drop();

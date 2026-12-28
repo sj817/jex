@@ -261,6 +261,7 @@ const EventLoop = struct {
         FetchRuntime.cleanup();
         HttpServerRuntime.cleanup();
         HttpClientRuntime.cleanup();
+        WebGlobals.cleanupConsoleTimers();
         for (timers.items) |t| t.deinit();
         timers.deinit(allocator);
         timers = .empty;

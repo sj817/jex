@@ -1,6 +1,6 @@
 # Jex — JavaScript → Executable
 
-**0.1.0-alpha.18 · Windows x64 本地预览**
+**0.1.0-alpha.19 · Windows x64 本地预览**
 
 从一个入口文件出发，把多个本地 TypeScript 或 JavaScript 模块编译成一个独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。支持的语言子集见下文。
 
@@ -76,7 +76,7 @@ npm.cmd run check
 | let、const、if、三元表达式、for、for...of、while、do...while、switch | 支持不带标签的 break 和 continue。标识符支持前置和后置自增、自减。赋值限独立语句或循环更新，支持全部算术/位复合赋值与短路逻辑赋值（`&&=`、`||=`、`??=`） |
 | typeof、void | 支持基本值、函数、类和对象。直接对未声明标识符使用 typeof 得到字符串 undefined。void 会求值并丢弃结果 |
 | 顶层函数、递归、箭头函数、匿名函数表达式（含 `async`） | 函数可以传参、返回、存入数组和捕获外层变量。缺少的参数为 undefined，多余参数仍会求值。`async` 函数与 `await` 表达式编译为原生显式状态机（需默认 ARC 模式） |
-| console.log、process、queueMicrotask、定时器与 performance.now | 简单空格分隔输出，无格式化占位符。全局 `process` 支持 `argv`、`env`（读写）、`platform`、`arch`、`pid`、`cwd()`、`chdir()`、`exit()`、`stdout.write()` 与 `stderr.write()`；支持单线程事件循环（`setTimeout`/`clearTimeout`/`setInterval`/`clearInterval`/`setImmediate`/`clearImmediate`）与单调高精计时 `performance.now()` |
+| console、process、queueMicrotask、定时器与 performance.now | `console` 支持 `log`、`info`、`debug`、`warn`、`error`、`assert`、`dir`、`time`/`timeLog`/`timeEnd`；全局 `process` 支持 `argv`、`env`（读写）、`platform`、`arch`、`pid`、`cwd()`、`chdir()`、`exit()`、`stdout.write()` 与 `stderr.write()`；支持单线程事件循环（`setTimeout`/`clearTimeout`/`setInterval`/`clearInterval`/`setImmediate`/`clearImmediate`）与单调高精计时 `performance.now()` |
 
 尚不支持 CommonJS require、动态 import、循环模块执行、顶层 `await`、`for await...of`、生成器、流式大文件/分块传输 API、npm 依赖及动态代码。浮点格式、求值顺序和诊断仍需更多对照用例。
 
@@ -158,6 +158,8 @@ node jex.ts build examples/url-crypto.ts
 .\dist\url-crypto.exe
 node jex.ts build examples/http-demo.ts
 .\dist\http-demo.exe
+node jex.ts build examples/events-util.ts
+.\dist\events-util.exe
 ```
 
 | 范围 | 已接入的成员 |
@@ -170,8 +172,8 @@ node jex.ts build examples/http-demo.ts
 | Promise 与异步 | `new Promise(executor)`、`then`、`catch`、`finally`、`Promise.resolve`、`Promise.reject`、`Promise.withResolvers`、`Promise.all`、`Promise.allSettled`、`Promise.race`、`Promise.any`、`queueMicrotask`、`instanceof Promise`、`async` 函数/箭头函数/类方法与 `await` |
 | 事件循环与定时器 | `setTimeout`、`clearTimeout`、`setInterval`、`clearInterval`、`setImmediate`、`clearImmediate`、`performance.now`（每条宏任务回调后自动排空微任务队列） |
 | Uint8Array 与 Buffer | `new Uint8Array(...)`、`Uint8Array.from`、`Uint8Array.of`、`Buffer.alloc`、`Buffer.allocUnsafe`、`Buffer.from`、`Buffer.concat`、`Buffer.isBuffer`、`Buffer.byteLength`、`Buffer.compare`、`length`/`byteLength`/`byteOffset`、字节索引、utf8/ascii/latin1/hex/base64/base64url 编解码、`subarray`/`slice`/`fill`/`set`/`copy`/`write`/`equals`/`compare`/`indexOf`/`includes`/`at`/`join`/`toJSON`/`keys`/`values`/`entries` 与 BE/LE 整型读写（`readUInt8`/`readInt8`/`readUInt16BE/LE`/`readUInt32BE/LE`/`readInt32BE/LE`/`writeUInt8`/`writeUInt16BE/LE`/`writeUInt32BE/LE`） |
-| Node.js 内置模块 | 静态导入 `node:path`/`path`（含 `posix`/`win32`：`sep`、`delimiter`、`isAbsolute`、`normalize`、`join`、`resolve`、`dirname`、`basename`、`extname`、`parse`、`format`、`relative`）、`node:os`/`os`（`EOL`、`platform`、`arch`、`type`、`endianness`、`tmpdir`、`homedir`、`hostname`、`availableParallelism`、`cpus`）、`node:fs`/`fs`（`readFileSync`、`writeFileSync`、`appendFileSync`、`existsSync`、`accessSync`、`statSync`、`readdirSync`、`mkdirSync`、`unlinkSync`、`rmdirSync`、`rmSync`、`renameSync`、`copyFileSync`、`realpathSync` 及 `fs.promises`）、`node:fs/promises`/`fs/promises`（对应 Promise 异步版）、`node:process`/`process`、`node:url`/`url`（`URL`、`URLSearchParams`、`fileURLToPath`、`pathToFileURL`）、`node:crypto`/`crypto`（`createHash`、`createHmac`、`hash`、`randomBytes`、`randomInt`、`randomUUID`、`timingSafeEqual`、`pbkdf2Sync`、`getHashes`）与 `node:http`/`http`（`createServer`、`request`、`get`、`STATUS_CODES`、`METHODS`） |
-| URL、文本编解码与 HTTP Fetch | 全局 `URL`（`new URL(input, base?)`、`URL.canParse`、`URL.parse`、`href`/`origin`/`protocol`/`username`/`password`/`host`/`hostname`/`port`/`pathname`/`search`/`searchParams`/`hash`、`toString`/`toJSON`）、`URLSearchParams`（`size`、`append`/`delete`/`get`/`getAll`/`has`/`set`/`sort`/`toString`/`keys`/`values`/`entries`/`forEach`/`for...of`）、`TextEncoder`（`encoding`/`encode`/`encodeInto`）、`TextDecoder`（`utf-8`/`windows-1252`、`fatal`/`ignoreBOM`/`decode`）、`Headers`（`append`/`delete`/`get`/`getSetCookie`/`has`/`set`/`keys`/`values`/`entries`/`forEach`/`for...of`）、`Request` / `Response`（含 `Response.json`/`Response.redirect`/`Response.error`、`text`/`json`/`bytes`/`clone`）与全局 `fetch(input, init?)` |
+| Node.js 内置模块 | 静态导入 `node:path`/`path`（含 `posix`/`win32`）、`node:os`/`os`、`node:fs`/`fs` 与 `node:fs/promises`/`fs/promises`、`node:process`/`process`、`node:url`/`url`、`node:crypto`/`crypto`、`node:http`/`http`、`node:events`/`events`（`EventEmitter` 与 `once`）、`node:assert`/`assert` 与 `node:assert/strict`/`assert/strict`（含默认调用、`ok`/`equal`/`strictEqual`/`deepEqual`/`deepStrictEqual`/`throws`/`doesNotThrow`/`rejects`/`doesNotReject`/`match`/`doesNotMatch`/`fail`/`ifError`）、`node:util`/`util`（`format`/`inspect`/`isDeepStrictEqual`/`stripVTControlCharacters`/`promisify`/`callbackify`/`types.*`/`TextEncoder`/`TextDecoder`）与 `node:querystring`/`querystring`（`parse`/`decode`/`stringify`/`encode`/`escape`/`unescape`） |
+| Web / Node 全局 API | `URL`/`URLSearchParams`、`TextEncoder`/`TextDecoder`、`Headers`/`Request`/`Response`/`fetch`（含 `{ signal }` 取消）、`Event`/`CustomEvent`/`EventTarget`、`AbortController`/`AbortSignal`（含 `abort`/`timeout`/`any`）、`encodeURI`/`decodeURI`/`encodeURIComponent`/`decodeURIComponent`、`atob`/`btoa`、`structuredClone` 与全局 `crypto`（`randomUUID`/`getRandomValues`） |
 | Map 与 Set | `new Map(entries?)`、`new Set(iterable?)`、size、set、get、add、has、delete、clear、keys、values、entries、forEach、`for...of`、`instanceof Map/Set` |
 | Object | Object.keys、Object.values、Object.entries、Object.fromEntries、Object.assign、Object.hasOwn、Object.is |
 | JSON | JSON.parse、JSON.stringify（含嵌套对象/数组、转义、Unicode、格式化缩进、`replacer`、`toJSON`、可捕获 `SyntaxError`/`TypeError` 与循环引用检测） |
@@ -206,7 +208,9 @@ node jex.ts build examples/data.ts --memory-stats
 - `URL` 与 `URLSearchParams` 按 WHATWG URL 规范在 Zig 原生实现，支持相对解析、默认端口规范化、百分号编解码、UTF-16 码元序稳定 `sort()`、`JSON.stringify` / `String(...)` 集成与 `node:url` 的 `fileURLToPath` / `pathToFileURL` 互转；默认 ARC 模式下 `url.searchParams` 与 `url.search` 双向实时同步，且 `URLSearchParams` 脱离父 `URL` 存活时通过弱回指清零避免循环引用与悬空指针；`--no-arc` 模式支持构造、只读查询、直接迭代与转换，拒绝 `URL` 属性写入及 `append`/`set`/`delete`/`sort`。暂不支持 IDNA/Punycode 国际化域名编码。
 - `TextEncoder` 与 `TextDecoder` 原生支持 UTF-8（含 BOM 剥离、`fatal` 严格校验与 WHATWG maximal-subpart `U+FFFD` 替换）及 `windows-1252`/`latin1`/`ascii` 解码；`TextEncoder.encodeInto` 仅在默认 ARC 模式可用；暂不支持流式分块解码（`{ stream: true }`）及 CJK 等其他传统编码标签。
 - `node:crypto` 直接复用 Zig `std.crypto` 与系统安全随机源 `std.Io.randomSecure`，支持 `md5`、`sha1`、`sha224`、`sha256`、`sha384`、`sha512`、`sha3-256`、`sha3-384`、`sha3-512`、`blake2b512`、`blake2s256` 哈希与 HMAC、`crypto.hash`、`pbkdf2Sync`、`timingSafeEqual`、`randomBytes`、`randomInt`、`randomUUID` 与 `getHashes`。无状态接口（`hash`、`pbkdf2Sync`、`timingSafeEqual`、`randomBytes`、`randomInt`、`randomUUID`、`getHashes`）同时支持 ARC 与 `--no-arc`；有状态流式 `createHash` / `createHmac` 需要默认 ARC 模式。暂不支持对称/非对称加解密（`createCipheriv`/`sign`/`verify`）、密钥对象（`KeyObject`）与 WebCrypto `crypto.subtle`。
-- `Headers`、`Request`、`Response`、`fetch` 与 `node:http` 基于 Zig 0.16.0 `std.http` 与 `std.Io.net` 原生实现，采用“后台网络 I/O 线程 + 主线程事件循环回调”的零死锁架构：所有 JS 对象分配、ARC 引用计数、回调与 Promise 结算严格在主线程完成，后台线程仅使用 `smp_allocator` 搬运纯字节，支持同进程 `http.createServer` 与并发 `fetch` / `http.request` / `http.get` 互调、HTTP/HTTPS（含原生 TLS 与 gzip/deflate/zstd 自动解压）与 `follow`/`manual`/`error` 重定向策略。`--no-arc` 模式支持 `Headers`/`Request`/`Response` 只读构造、查询、迭代、`clone()` 以及 `http.STATUS_CODES`/`http.METHODS`，拒绝 `fetch`、`node:http` 网络 I/O、`Headers` 变更与基于 Promise 的 `text()`/`json()`/`bytes()`。暂不支持 `ReadableStream` 流式响应体、`AbortController`/`signal` 取消、`FormData`/`Blob`、HTTP/2、WebSocket 与持久化连接池复用。
+- `Headers`、`Request`、`Response`、`fetch` 与 `node:http` 基于 Zig 0.16.0 `std.http` 与 `std.Io.net` 原生实现，采用“后台网络 I/O 线程 + 主线程事件循环回调”的零死锁架构：所有 JS 对象分配、ARC 引用计数、回调与 Promise 结算严格在主线程完成，后台线程仅使用 `smp_allocator` 搬运纯字节，支持同进程 `http.createServer` 与并发 `fetch` / `http.request` / `http.get` 互调、HTTP/HTTPS（含原生 TLS 与 gzip/deflate/zstd 自动解压）、`follow`/`manual`/`error` 重定向策略以及 `fetch(url, { signal })` 取消。`--no-arc` 模式支持 `Headers`/`Request`/`Response` 只读构造、查询、迭代、`clone()` 以及 `http.STATUS_CODES`/`http.METHODS`，拒绝 `fetch`、`node:http` 网络 I/O、`Headers` 变更与基于 Promise 的 `text()`/`json()`/`bytes()`。暂不支持 `ReadableStream` 流式响应体、`FormData`/`Blob`、HTTP/2、WebSocket 与持久化连接池复用。
+- `node:events`（`EventEmitter` 与 `events.once`）、`Event`/`CustomEvent`/`EventTarget` 与 `AbortController`/`AbortSignal`（含 `AbortSignal.abort`/`timeout`/`any`）原生实现于 Zig 运行时：所有监听器注册均参与 ARC 循环引用检测，`events.once` 通过配对编号清理避免闭包环，`AbortSignal` 触发时两阶段标记并通知依赖信号；`--no-arc` 支持只读 `Event`/`CustomEvent` 构造与 `AbortSignal.abort()`，拒绝 `EventEmitter`/`EventTarget`/`AbortController` 与事件变更。暂不支持 `Symbol` 事件名、`EventEmitter` 的 `newListener`/`removeListener` 元事件及 `EventTarget` 捕获阶段。
+- `node:assert`（及 `node:assert/strict`）、`node:util`、`node:querystring` 与全局 `encodeURI`/`decodeURI`/`encodeURIComponent`/`decodeURIComponent`、`atob`/`btoa`、`structuredClone`、`crypto.getRandomValues`/`randomUUID` 及扩展 `console.*` 均按 Node.js 24 语义实现（含 `AssertionError`/`ERR_ASSERTION`、`URIError`、`InvalidCharacterError`、`DataCloneError`、`QuotaExceededError`）；除异步/可变接口（`util.promisify`/`callbackify`、`assert.rejects`/`doesNotReject`、`crypto.getRandomValues`）需 ARC 外，其余均同时支持 ARC 与 `--no-arc`。暂不支持 `structuredClone` 的 `transfer` 转移列表、自定义类实例原型克隆与 `util.parseArgs`。
 
 ## 数组和普通对象
 

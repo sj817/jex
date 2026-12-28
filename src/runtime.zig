@@ -297,6 +297,10 @@ const Flow = struct {
         defer value.drop();
         return boolean(value == .collection and value.collection.kind == .text_codec and value.collection.text_codec.?.mode == (if (is_encoder) TextCodec.Mode.encoder else TextCodec.Mode.decoder));
     }
+    fn isEvent(comptime custom_only: bool, value: V) V {
+        defer value.drop();
+        return boolean(value == .collection and value.collection.kind == .web_event and (!custom_only or value.collection.web_event.?.is_custom));
+    }
     fn isObjectInstance(value: V) V {
         defer value.drop();
         return boolean(value == .collection or value == .callable);

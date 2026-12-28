@@ -142,7 +142,67 @@ const NodeDispatch = struct {
         return null;
     }
 
-    fn readHttp(self: *Collection) ?V {
+    fn callEventsGlobals(comptime name: []const u8, args: []const V) ?V {
+        if (comptime eq(u8, name, "events_emitter_new")) return NodeEvents.emitterNew(args);
+        if (comptime eq(u8, name, "events_once")) return NodeEvents.onceStatic(args);
+        if (comptime eq(u8, name, "event_new")) return WebEventsBuiltin.eventNew(args, false);
+        if (comptime eq(u8, name, "custom_event_new")) return WebEventsBuiltin.eventNew(args, true);
+        if (comptime eq(u8, name, "event_target_new")) return WebEventsBuiltin.targetNew(args);
+        if (comptime eq(u8, name, "abort_controller_new")) return AbortBuiltin.controllerNew(args);
+        if (comptime eq(u8, name, "abortsignal_abort")) return AbortBuiltin.signalAbortStatic(args);
+        if (comptime eq(u8, name, "abortsignal_timeout")) return AbortBuiltin.signalTimeoutStatic(args);
+        if (comptime eq(u8, name, "abortsignal_any")) return AbortBuiltin.signalAnyStatic(args);
+        if (comptime eq(u8, name, "crypto_getRandomValues")) return WebGlobals.getRandomValues(args);
+        if (comptime eq(u8, name, "global_encodeURI")) return WebGlobals.encodeUri(args, false);
+        if (comptime eq(u8, name, "global_decodeURI")) return WebGlobals.decodeUri(args, false);
+        if (comptime eq(u8, name, "global_encodeURIComponent")) return WebGlobals.encodeUri(args, true);
+        if (comptime eq(u8, name, "global_decodeURIComponent")) return WebGlobals.decodeUri(args, true);
+        if (comptime eq(u8, name, "global_atob")) return WebGlobals.atob(args);
+        if (comptime eq(u8, name, "global_btoa")) return WebGlobals.btoa(args);
+        if (comptime eq(u8, name, "global_structuredClone")) return WebGlobals.structuredClone(args);
+        if (comptime eq(u8, name, "qs_parse")) return NodeQuerystring.parse(args);
+        if (comptime eq(u8, name, "qs_stringify")) return NodeQuerystring.stringify(args);
+        if (comptime eq(u8, name, "qs_escape")) return NodeQuerystring.escape(args);
+        if (comptime eq(u8, name, "qs_unescape")) return NodeQuerystring.unescape(args);
+        if (comptime eq(u8, name, "console_error") or eq(u8, name, "console_warn")) return WebGlobals.consoleLog(args, true);
+        if (comptime eq(u8, name, "console_info") or eq(u8, name, "console_debug")) return WebGlobals.consoleLog(args, false);
+        if (comptime eq(u8, name, "console_assert")) return WebGlobals.consoleAssert(args);
+        if (comptime eq(u8, name, "console_dir")) return WebGlobals.consoleDir(args);
+        if (comptime eq(u8, name, "console_time")) return WebGlobals.consoleTime(args);
+        if (comptime eq(u8, name, "console_timeLog")) return WebGlobals.consoleTimeLog(args);
+        if (comptime eq(u8, name, "console_timeEnd")) return WebGlobals.consoleTimeEnd(args);
+        return null;
+    }
+
+    fn callUtilAssert(comptime name: []const u8, args: []const V) ?V {
+        if (comptime eq(u8, name, "util_format")) return NodeUtil.format(args);
+        if (comptime eq(u8, name, "util_inspect")) return NodeUtil.inspect(args);
+        if (comptime eq(u8, name, "util_isDeepStrictEqual")) return NodeUtil.isDeepStrictEqual(args);
+        if (comptime eq(u8, name, "util_stripVT")) return NodeUtil.stripVT(args);
+        if (comptime eq(u8, name, "util_promisify")) return NodeUtil.promisify(args);
+        if (comptime eq(u8, name, "util_callbackify")) return NodeUtil.callbackify(args);
+        if (comptime std.mem.startsWith(u8, name, "util_types_")) return NodeUtil.typeCheck(name[11..], args);
+        if (comptime eq(u8, name, "assert_ok")) return NodeAssert.ok(args);
+        if (comptime eq(u8, name, "assert_equal")) return NodeAssert.equal(args, false, false);
+        if (comptime eq(u8, name, "assert_notEqual")) return NodeAssert.equal(args, false, true);
+        if (comptime eq(u8, name, "assert_strictEqual")) return NodeAssert.equal(args, true, false);
+        if (comptime eq(u8, name, "assert_notStrictEqual")) return NodeAssert.equal(args, true, true);
+        if (comptime eq(u8, name, "assert_deepEqual")) return NodeAssert.deep(args, false, false);
+        if (comptime eq(u8, name, "assert_notDeepEqual")) return NodeAssert.deep(args, false, true);
+        if (comptime eq(u8, name, "assert_deepStrictEqual")) return NodeAssert.deep(args, true, false);
+        if (comptime eq(u8, name, "assert_notDeepStrictEqual")) return NodeAssert.deep(args, true, true);
+        if (comptime eq(u8, name, "assert_throws")) return NodeAssert.throwsCheck(args, true);
+        if (comptime eq(u8, name, "assert_doesNotThrow")) return NodeAssert.throwsCheck(args, false);
+        if (comptime eq(u8, name, "assert_rejects")) return NodeAssert.rejectsCheck(args, true);
+        if (comptime eq(u8, name, "assert_doesNotReject")) return NodeAssert.rejectsCheck(args, false);
+        if (comptime eq(u8, name, "assert_match")) return NodeAssert.matchCheck(args, true);
+        if (comptime eq(u8, name, "assert_doesNotMatch")) return NodeAssert.matchCheck(args, false);
+        if (comptime eq(u8, name, "assert_fail")) return NodeAssert.failCall(args);
+        if (comptime eq(u8, name, "assert_ifError")) return NodeAssert.ifError(args);
+        return null;
+    }
+
+    fn readExtended(self: *Collection) ?V {
         return switch (self.kind) {
             .headers => blk: {
                 const copy = Collection.create(.headers, 0, self.id);
@@ -159,12 +219,23 @@ const NodeDispatch = struct {
                 copy.http_response = self.http_response.?.clone();
                 break :blk .{ .collection = copy };
             },
+            .web_event => blk: {
+                const copy = Collection.create(.web_event, 0, self.id);
+                copy.web_event = self.web_event.?.clone();
+                break :blk .{ .collection = copy };
+            },
+            .abort_signal => blk: {
+                const copy = Collection.create(.abort_signal, 0, self.id);
+                copy.abort_signal = self.abort_signal.?.clone();
+                break :blk .{ .collection = copy };
+            },
             .http_server, .http_incoming, .http_server_res, .http_client_req => fail("node:http requires ARC"),
+            .event_emitter, .event_target, .abort_controller => fail("events and AbortController require ARC"),
             else => null,
         };
     }
 
-    fn dropHttp(self: *Collection) void {
+    fn dropExtended(self: *Collection) void {
         switch (self.kind) {
             .headers => if (self.headers) |h| h.deinit(),
             .http_request => if (self.http_request) |r| r.deinit(),
@@ -173,11 +244,16 @@ const NodeDispatch = struct {
             .http_incoming => if (self.http_incoming) |inc| inc.deinit(),
             .http_server_res => if (self.http_server_res) |res| res.deinit(),
             .http_client_req => if (self.http_client_req) |req| req.deinit(),
+            .event_emitter => if (self.event_emitter) |e| e.deinit(),
+            .web_event => if (self.web_event) |ev| ev.deinit(),
+            .event_target => if (self.event_target) |t| t.deinit(),
+            .abort_signal => if (self.abort_signal) |s| s.deinit(),
+            .abort_controller => if (self.abort_controller) |c| c.deinit(),
             else => unreachable,
         }
     }
 
-    fn getHttpProperty(self: *Collection, name: []const u8) ?V {
+    fn getExtendedProperty(self: *Collection, name: []const u8) ?V {
         return switch (self.kind) {
             .headers => HeadersBuiltin.getProperty(self.headers.?, name),
             .http_request => RequestBuiltin.getProperty(self.http_request.?, name),
@@ -186,22 +262,32 @@ const NodeDispatch = struct {
             .http_incoming => NodeHttpServer.incomingGetProperty(self.http_incoming.?, name),
             .http_server_res => NodeHttpServer.resGetProperty(self.http_server_res.?, name),
             .http_client_req => NodeHttpClient.reqGetProperty(self.http_client_req.?, name),
+            .event_emitter => NodeEvents.emitterGetProperty(self.event_emitter.?, name),
+            .web_event => WebEventsBuiltin.eventGetProperty(self.web_event.?, name),
+            .event_target => WebEventsBuiltin.targetGetProperty(self.event_target.?, name),
+            .abort_signal => AbortBuiltin.signalGetProperty(self.abort_signal.?, name),
+            .abort_controller => AbortBuiltin.controllerGetProperty(self.abort_controller.?, name),
             else => null,
         };
     }
 
-    fn reachesHttp(self: *Collection, target: *Collection) bool {
+    fn reachesExtended(self: *Collection, target: *Collection) bool {
         return switch (self.kind) {
             .http_request => if (self.http_request) |r| r.reaches(target) else false,
             .http_response => if (self.http_response) |r| r.reaches(target) else false,
             .http_server => if (self.http_server) |s| s.reaches(target) else false,
             .http_incoming => if (self.http_incoming) |inc| inc.reaches(target) else false,
             .http_client_req => if (self.http_client_req) |req| req.reaches(target) else false,
+            .event_emitter => if (self.event_emitter) |e| e.reaches(target) else false,
+            .web_event => if (self.web_event) |ev| ev.reaches(target) else false,
+            .event_target => if (self.event_target) |t| t.reaches(target) else false,
+            .abort_signal => if (self.abort_signal) |s| s.reaches(target) else false,
+            .abort_controller => if (self.abort_controller) |c| c.reaches(target) else false,
             else => false,
         };
     }
 
-    fn httpMethod(comptime name: []const u8, base: V, args: []const V) V {
+    fn extendedMethod(comptime name: []const u8, base: V, args: []const V) V {
         return switch (base.collection.kind) {
             .headers => HeadersBuiltin.method(name, base, args),
             .http_request => RequestBuiltin.method(name, base, args),
@@ -210,6 +296,11 @@ const NodeDispatch = struct {
             .http_incoming => NodeHttpServer.incomingMethod(name, base, args),
             .http_server_res => NodeHttpServer.resMethod(name, base, args),
             .http_client_req => NodeHttpClient.reqMethod(name, base, args),
+            .event_emitter => NodeEvents.emitterMethod(name, base, args),
+            .web_event => WebEventsBuiltin.eventMethod(name, base, args),
+            .event_target => WebEventsBuiltin.targetMethod(name, base, args),
+            .abort_signal => AbortBuiltin.signalMethod(name, base, args),
+            .abort_controller => AbortBuiltin.controllerMethod(name, base, args),
             else => unreachable,
         };
     }
@@ -218,6 +309,8 @@ const NodeDispatch = struct {
         if (callProcessOs(name, args)) |res| return res;
         if (callUrlCrypto(name, args)) |res| return res;
         if (callHttp(name, args)) |res| return res;
+        if (callEventsGlobals(name, args)) |res| return res;
+        if (callUtilAssert(name, args)) |res| return res;
         if (comptime std.mem.startsWith(u8, name, "path_"))
             return callPathMode(name[5..], NodePath.native_win, args);
         if (comptime std.mem.startsWith(u8, name, "posix_"))

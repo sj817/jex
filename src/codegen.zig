@@ -221,6 +221,7 @@ pub fn main(init: std.process.Init) !void {
     };
     try emitter.put(@embedFile("runtime.zig"));
     try emitter.put(@embedFile("container.zig"));
+    try emitter.put(@embedFile("container-ops.zig"));
     try emitter.put(@embedFile("iter-pack.zig"));
     try emitter.put(@embedFile("class.zig"));
     try emitter.put(@embedFile("builtins.zig"));
@@ -251,6 +252,10 @@ pub fn main(init: std.process.Init) !void {
     try emitter.put(@embedFile("http-fetch.zig"));
     try emitter.put(@embedFile("node-http-server.zig"));
     try emitter.put(@embedFile("node-http-client.zig"));
+    try emitter.put(@embedFile("node-events.zig"));
+    try emitter.put(@embedFile("abort-signal.zig"));
+    try emitter.put(@embedFile("node-util-assert.zig"));
+    try emitter.put(@embedFile("web-globals.zig"));
     try emitter.put(@embedFile("node-dispatch.zig"));
     try emitter.put(@embedFile("json.zig"));
     try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });

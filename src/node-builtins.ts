@@ -1,6 +1,7 @@
 import type { CallExpression, MemberExpression, Node } from 'oxc-parser'
 import type { IR } from './ir.ts'
 import type { Binding, Exports } from './modules.ts'
+import { resolveExtraBuiltinModule } from './node-builtins-extra.ts'
 import type { ScopeEnv } from './scope.ts'
 
 function fnBinding(
@@ -179,7 +180,7 @@ export function resolveBuiltinModule(spec: string): Exports | null {
   if (name === 'url') return makeUrlModule()
   if (name === 'crypto') return makeCryptoModule()
   if (name === 'http') return makeHttpModule()
-  return null
+  return resolveExtraBuiltinModule(name)
 }
 
 export function isBuiltinSpecifier(spec: string): boolean {

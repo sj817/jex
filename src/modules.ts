@@ -16,20 +16,21 @@ import { ResolverFactory } from 'oxc-resolver'
 import { isBuiltinSpecifier, resolveBuiltinModule } from './node-builtins.ts'
 
 export type Stmt = Statement | Directive
+export type BuiltinFnBinding = {
+  kind: 'builtin_fn'
+  op: string
+  arity: number
+  throws?: boolean
+  needsArc?: boolean
+  arcMsg?: string
+}
 export type Binding =
   | { kind: 'fn'; id: number; n: OxcFunction }
   | { kind: 'value'; id: number; mutable: boolean }
-  | { kind: 'namespace'; exports: Exports }
-  | {
-      kind: 'builtin_fn'
-      op: string
-      arity: number
-      throws?: boolean
-      needsArc?: boolean
-      arcMsg?: string
-    }
+  | { kind: 'namespace'; exports: Exports; call?: BuiltinFnBinding }
+  | BuiltinFnBinding
   | { kind: 'builtin_val'; op: string }
-  | { kind: 'builtin_ctor'; name: string }
+  | { kind: 'builtin_ctor'; name: string; exports?: Exports }
 export type Exports = Map<string, Binding | null>
 type Site = { start?: number; type?: string }
 export type Unit = {

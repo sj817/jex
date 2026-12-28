@@ -66,6 +66,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   nodeBuiltinTests(hooks)
   urlCryptoTests(hooks)
   httpTests(hooks)
+  eventsUtilTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {
@@ -299,5 +300,49 @@ function httpTests({ compare, checkCollections, rejectCall }: RunnerHooks) {
     "const Response = {}; Response.redirect('https://a.com')",
   ]) {
     assert.throws(() => lower('invalid-http.ts', code), /invalid-http\.ts:\d+:\d+/)
+  }
+}
+
+function eventsUtilTests({ compare, checkCollections, rejectCall }: RunnerHooks) {
+  compare('examples/events-util.ts', [], ['Native'])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/node-util-globals.ts', flags, [[], ['long']])
+  }
+  checkCollections('tests/fixtures/events-abort.ts', [], [[], ['long']], async (binary) => {
+    await rejectCall(binary, 'ee-cycle', /cyclic reference/)
+  })
+  const noArcRejects: [string, RegExp][] = [
+    ["import EventEmitter from 'node:events'; new EventEmitter()", /EventEmitter requires ARC/],
+    ["import { once } from 'node:events'; once(null, 'a')", /EventEmitter requires ARC/],
+    ['new EventTarget()', /EventTarget requires ARC/],
+    ['new AbortController()', /AbortController requires ARC/],
+    ['AbortSignal.timeout(10)', /AbortSignal requires ARC/],
+    ['AbortSignal.any([])', /AbortSignal requires ARC/],
+    ['crypto.getRandomValues(new Uint8Array(4))', /crypto\.getRandomValues requires ARC/],
+    ["import util from 'node:util'; util.promisify(() => {})", /util\.promisify requires ARC/],
+    ["import util from 'node:util'; util.callbackify(() => {})", /util\.callbackify requires ARC/],
+    ["import assert from 'node:assert'; assert.rejects(() => {})", /Promise and async require ARC/],
+    ["new Event('a').preventDefault()", /event mutation requires ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-ev.ts', code, { noArc: true }), pattern)
+  }
+  for (const code of [
+    'new EventEmitter()',
+    "import EventEmitter from 'node:events'; EventEmitter()",
+    "Event('a')",
+    "CustomEvent('a')",
+    'EventTarget()',
+    'AbortController()',
+    'AbortSignal()',
+    'AbortSignal.unknown()',
+    'crypto.unknown()',
+    'console.unknown()',
+    "import { missing } from 'node:events'",
+    "import { missing } from 'node:assert'",
+    "import { missing } from 'node:util'",
+    "import { missing } from 'node:querystring'",
+  ]) {
+    assert.throws(() => lower('invalid-ev.ts', code), /invalid-ev\.ts:\d+:\d+/)
   }
 }
