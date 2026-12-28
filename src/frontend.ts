@@ -4,6 +4,7 @@ import {
   type Compiled,
   type CompileOptions,
   type CompilerState,
+  type FnMeta,
   type IR,
   runtimeParams,
 } from './ir.ts'
@@ -105,8 +106,15 @@ function compileFunction(
   return [fixed, env.count, code]
 }
 
-function pruneFunctions(entry: Compiled, all: Compiled[], nextId: number) {
+function pruneFunctions(
+  entry: Compiled,
+  entryMeta: FnMeta,
+  all: Compiled[],
+  allMeta: FnMeta[],
+  nextId: number,
+) {
   const functions = [entry]
+  const fnMeta: FnMeta[] = [entryMeta]
   const ids = new Map<number, number>()
   function rewrite(ir: IR) {
     if (['call', 'named', 'closure'].includes(ir[0]) && typeof ir[1] === 'number') {
@@ -115,6 +123,7 @@ function pruneFunctions(entry: Compiled, all: Compiled[], nextId: number) {
       if (!ids.has(old)) {
         ids.set(old, id)
         functions.push(all[old])
+        fnMeta.push(allMeta[old] ?? ['', entryMeta[1], 1])
       }
       ir[1] = id
     }
@@ -126,7 +135,7 @@ function pruneFunctions(entry: Compiled, all: Compiled[], nextId: number) {
       for (const st of fn[3]) for (const stmt of st[2]) rewrite(stmt)
     }
   }
-  return { functions, removed: nextId - ids.size }
+  return { functions, fnMeta, removed: nextId - ids.size }
 }
 
 // This bridge only handles syntax and names. Source identifiers never become Zig text.
@@ -143,6 +152,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
     objectMethods: declared.objectMethods,
     builtinWrappers: new Map(),
     all: [],
+    fnMeta: [],
     nextId: graph.functions,
     compile: (unit, params, body, options) => compileFunction(state, unit, params, body, options),
   }
@@ -168,6 +178,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
     for (const { id, n } of unit.functions) {
       if (n.async && state.noArc) unit.fail(n, 'Promise and async require ARC')
       if (n.generator && state.noArc) unit.fail(n, 'generators require ARC')
+      state.fnMeta[id] = [n.id?.name ?? '', unit.file, unit.lineOf(n.start)]
       state.all[id] = compileFunction(state, unit, n.params, n.body?.body ?? [], {
         hasThis: true,
         isAsync: n.async,
@@ -175,11 +186,19 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
       })
     }
   }
-  const { functions, removed } = pruneFunctions(entry, state.all, state.nextId)
+  const entryFile = graph.units.at(-1)?.file ?? file
+  const { functions, fnMeta, removed } = pruneFunctions(
+    entry,
+    ['', entryFile, 1],
+    state.all,
+    state.fnMeta,
+    state.nextId,
+  )
   const features = collectFeatures(functions)
   const needsEx = state.exceptions || features.bigint || features.symbol
   return {
     functions,
+    fnMeta,
     features,
     control: state.control || needsEx,
     exceptions: needsEx,

@@ -148,6 +148,7 @@ const NodeAssertExtra = struct {
             str("generatedMessage"), boolean(generated),
         });
         err.collection.is_error = true;
+        CallStack.attach(err.collection);
         return err;
     }
 };

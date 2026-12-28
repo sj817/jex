@@ -528,6 +528,14 @@ export const bareNewOnlyNames = [
   'PerformanceObserver',
 ] as const
 
+export const intlCtors = new Map([
+  ['NumberFormat', 'intl_NumberFormat_new'],
+  ['DateTimeFormat', 'intl_DateTimeFormat_new'],
+  ['Collator', 'intl_Collator_new'],
+  ['PluralRules', 'intl_PluralRules_new'],
+  ['Segmenter', 'intl_Segmenter_new'],
+])
+
 export const importedCtorNewOps: readonly (readonly [string, string, string | null])[] = [
   ['EventEmitter', 'events_emitter_new', 'EventEmitter requires ARC'],
   ['StringDecoder', 'string_decoder_new', 'StringDecoder requires ARC'],

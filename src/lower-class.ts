@@ -150,6 +150,7 @@ function lowerMethodMember(
     seen.add(valDup)
   }
   const id = ++env.state.nextId
+  env.state.fnMeta[id] = [rawName, env.unit.file, env.unit.lineOf(m.start)]
   env.state.all[id] = env.state.compile(env.unit, fn.params, fn.body.body, {
     home: { slot, derived, kind: ctor ? 'ctor' : 'method', privates },
     privates,

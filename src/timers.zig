@@ -230,7 +230,7 @@ const EventLoop = struct {
         if (comptime feat.http_node) if (HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive()) return true;
         if (comptime feat.child_proc) if (ChildProcessRuntime.hasActive()) return true;
         if (comptime feat.streams) if (StreamRuntime.hasActive() or WebStreamRuntime.hasActive()) return true;
-        if (comptime feat.net) if (NetRuntime.hasActive() or DgramRuntime.hasActive() or DnsRuntime.hasActive()) return true;
+        if (comptime feat.net) if (NetRuntime.hasActive() or DgramRuntime.hasActive() or DnsRuntime.hasActive() or DnsRecordRuntime.hasActive()) return true;
         if (comptime feat.ws) if (WebSocketRuntime.hasActive()) return true;
         if (comptime feat.mc) if (MessageChannelRuntime.hasActive() or BroadcastRuntime.hasActive()) return true;
         if (comptime feat.tls) if (TlsRuntime.hasActive()) return true;
@@ -258,6 +258,7 @@ const EventLoop = struct {
             if (pending == null and NetRuntime.poll()) did = true;
             if (pending == null and DgramRuntime.poll()) did = true;
             if (pending == null and DnsRuntime.poll()) did = true;
+            if (pending == null and DnsRecordRuntime.poll()) did = true;
         }
         if (comptime feat.ws) if (pending == null and WebSocketRuntime.poll()) {
             did = true;
@@ -337,6 +338,7 @@ const EventLoop = struct {
             NetRuntime.cleanup();
             DgramRuntime.cleanup();
             DnsRuntime.cleanup();
+            DnsRecordRuntime.cleanup();
             NodeDnsExtra.cleanup();
         }
         if (comptime feat.ws) WebSocketRuntime.cleanup();

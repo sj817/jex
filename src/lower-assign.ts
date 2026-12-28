@@ -126,6 +126,17 @@ function lowerMemberAssignment(
   n: AssignmentExpression | UpdateExpression,
   expr: ExprLower,
 ): IR {
+  if (
+    !target.computed &&
+    target.property.type === 'Identifier' &&
+    target.property.name === 'stackTraceLimit' &&
+    env.builtin(target.object, 'Error')
+  ) {
+    if (n.type !== 'AssignmentExpression' || n.operator !== '=')
+      env.unit.fail(n, 'Error.stackTraceLimit only supports = assignment')
+    env.state.control = env.state.exceptions = true
+    return ['discard', ['builtin', 'error_set_stackTraceLimit', expr(env, n.right)]]
+  }
   if (isProcessExitCodeTarget(env, target)) {
     if (n.type !== 'AssignmentExpression' || n.operator !== '=')
       env.unit.fail(n, 'process.exitCode only supports = assignment')

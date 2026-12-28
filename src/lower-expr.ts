@@ -17,6 +17,7 @@ import {
   globalCalls,
   type IR,
   importedCtorNewOps,
+  intlCtors,
   methods,
   throwingGlobalCalls,
   throwingMethods,
@@ -89,6 +90,7 @@ function lowerFunctionExpr(
   if (n.async && env.state.noArc) env.unit.fail(n, 'Promise and async require ARC')
   if (n.generator && env.state.noArc) env.unit.fail(n, 'generators require ARC')
   const id = ++env.state.nextId
+  env.state.fnMeta[id] = ['', env.unit.file, env.unit.lineOf(n.start)]
   const captures: IR[] = []
   env.state.all[id] = env.state.compile(
     env.unit,
@@ -114,6 +116,17 @@ function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
   const errCtor = lowerErrorCtor(env, n.callee, n.arguments)
   if (errCtor) return errCtor
   const args = n.arguments.map((a) => lowerExpr(env, a))
+  if (
+    n.callee.type === 'MemberExpression' &&
+    !n.callee.computed &&
+    n.callee.property.type === 'Identifier' &&
+    env.builtin(n.callee.object, 'Intl')
+  ) {
+    const op = intlCtors.get(n.callee.property.name)
+    if (!op) env.unit.fail(n, `unsupported new Intl.${n.callee.property.name}`)
+    env.state.control = env.state.exceptions = true
+    return ['builtin', op, ...args]
+  }
   for (const [name, op, arcMsg] of importedCtorNewOps) {
     if (!env.importedCtor(n.callee, name)) continue
     if (arcMsg && env.state.noArc) env.unit.fail(n, arcMsg)
@@ -153,6 +166,7 @@ function lowerUnaryExpr(env: ScopeEnv, n: UnaryExpression): IR {
             'performance',
             'crypto',
             'Reflect',
+            'Intl',
             'navigator',
             'globalThis',
             'global',

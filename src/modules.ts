@@ -36,6 +36,7 @@ type Site = { start?: number; type?: string }
 export type Unit = {
   file: string
   fail: (site: Site, msg?: string) => never
+  lineOf: (offset?: number) => number
   names: Map<string, Binding>
   own: Set<string>
   functions: Extract<Binding, { kind: 'fn' }>[]
@@ -227,13 +228,16 @@ function visitModule(state: LinkerState, file: string, code: string): Exports {
     const lines = code.slice(0, n.start ?? 0).split('\n')
     throw Error(`${file}:${lines.length}:${lines[lines.length - 1].length + 1}  ${msg}`)
   }
+  function lineOf(offset = 0): number {
+    return code.slice(0, offset).split('\n').length
+  }
   const ast = parseSync(file, code, { showSemanticErrors: true })
   const err = ast.errors[0]
   if (err) fail({ start: err.labels?.[0]?.start }, err.message)
   state.path.push(file)
   const ctx: UnitBuild = {
     file,
-    unit: { file, fail, names: new Map(), own: new Set(), functions: [], body: [] },
+    unit: { file, fail, lineOf, names: new Map(), own: new Set(), functions: [], body: [] },
     exports: new Map(),
     stars: [],
     localExports: [],

@@ -57,7 +57,7 @@ const LangOps = struct {
 
     fn isErrorHiddenKey(c: *const Collection, k: []const u8) bool {
         if (!c.is_error) return false;
-        if (eq(u8, k, "message") or eq(u8, k, "cause") or eq(u8, k, "errors")) return true;
+        if (eq(u8, k, "message") or eq(u8, k, "cause") or eq(u8, k, "errors") or eq(u8, k, "stack")) return true;
         return c.class_id == null and eq(u8, k, "name");
     }
 
@@ -390,5 +390,6 @@ const LangOps = struct {
         if (!is_sup and opt_v == .collection and opt_v.collection.kind == .object) {
             if (opt_v.collection.lookup("cause")) |cslot| defineOwn(receiver, str("cause"), cslot.read());
         }
+        CallStack.attach(receiver.collection);
     }
 };

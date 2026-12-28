@@ -401,6 +401,7 @@ const Flow = struct {
         const text = if (message == .undef) str("") else if (message == .str) message else plus(str(""), message);
         const value = Collection.make(false, &.{ str("name"), str(name), str("message"), text });
         value.collection.is_error = true;
+        CallStack.attach(value.collection);
         return value;
     }
     fn makeError(message: V) V {

@@ -286,8 +286,17 @@ const Builtins = struct {
         }
         defer base.drop();
         defer release(args);
-        if (base == .str) return string(name, base, args);
-        if (base == .num) return NumberBuiltin.numberMethod(name, base.num, args);
+        if (base == .str) {
+            if (comptime feat.intl) {
+                if (comptime eq(u8, name, "normalize")) return IntlBuiltin.stringNormalize(base, args);
+                if (comptime eq(u8, name, "localeCompare")) return IntlBuiltin.stringLocaleCompare(base, args);
+            }
+            return string(name, base, args);
+        }
+        if (base == .num) {
+            if (comptime feat.intl) if (comptime eq(u8, name, "toLocaleString")) return IntlBuiltin.numberToLocaleString(base, args);
+            return NumberBuiltin.numberMethod(name, base.num, args);
+        }
         if (base == .boolean and comptime eq(u8, name, "toString")) return str(if (base.boolean) "true" else "false");
         if (base == .callable) {
             if (comptime feat.obj_extra) return FuncProtoOps.method(name, base, args);
@@ -305,7 +314,14 @@ const Builtins = struct {
                     if (comptime feat.obj_extra) if (IteratorHelpers.method(name, base, args)) |res| break :blk res;
                     break :blk Collections.iteratorMethod(name, base);
                 },
-                .date => if (comptime feat.date) DateBuiltin.method(name, base, args) else unreachable,
+                .date => if (comptime feat.date) blk: {
+                    if (comptime feat.intl) {
+                        if (comptime eq(u8, name, "toLocaleString")) break :blk IntlBuiltin.dateToLocaleString(base, args, .full);
+                        if (comptime eq(u8, name, "toLocaleDateString")) break :blk IntlBuiltin.dateToLocaleString(base, args, .date_only);
+                        if (comptime eq(u8, name, "toLocaleTimeString")) break :blk IntlBuiltin.dateToLocaleString(base, args, .time_only);
+                    }
+                    break :blk DateBuiltin.method(name, base, args);
+                } else unreachable,
                 .regexp => if (comptime feat.regex) RegexBuiltin.method(name, base, args) else unreachable,
                 .promise => if (comptime feat.async_rt) PromiseBuiltin.method(name, base, args) else unreachable,
                 .bytes => if (comptime feat.binary) BufferOps.method(name, base, args) else unreachable,

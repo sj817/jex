@@ -453,6 +453,7 @@ const DomExceptionBuiltin = struct {
         });
         val.collection.is_error = true;
         val.collection.is_dom_exception = true;
+        CallStack.attach(val.collection);
         return val;
     }
 };

@@ -14,6 +14,7 @@ import {
   globalCryptoCalls,
   type IR,
   importedCtorNewOps,
+  intlCtors,
   iteratorStaticCalls,
   jsonCalls,
   mathCalls,
@@ -220,8 +221,16 @@ function lowerAsyncMemberCall(
     return ['builtin', `subtle_${name}`, ...lowerArgList(ctx, n.arguments)]
   }
   if (env.builtin(c.object, 'Error')) {
-    if (name !== 'isError') env.unit.fail(n, `unsupported Error.${name}`)
-    return ['builtin', 'error_isError', ...lowerArgList(ctx, n.arguments)]
+    if (name === 'isError' || name === 'captureStackTrace')
+      return ['builtin', `error_${name}`, ...lowerArgList(ctx, n.arguments)]
+    env.unit.fail(n, `unsupported Error.${name}`)
+  }
+  if (env.builtin(c.object, 'Intl')) {
+    if (name === 'getCanonicalLocales' || name === 'supportedValuesOf')
+      return ['builtin', `intl_${name}`, ...lowerArgList(ctx, n.arguments)]
+    if (name === 'NumberFormat' || name === 'DateTimeFormat' || name === 'Collator')
+      return ['builtin', `intl_${name}_new`, ...lowerArgList(ctx, n.arguments)]
+    env.unit.fail(n, `unsupported Intl.${name}`)
   }
   if (
     name === 'call' &&
@@ -375,6 +384,16 @@ function lowerAsyncNew(ctx: AsyncCtx, n: NewExpression): IR {
   for (const errName of errorSubclasses) {
     if (env.builtin(n.callee, errName))
       return ['builtin', `error_new_${errName}`, ...lowerArgList(ctx, n.arguments)]
+  }
+  if (
+    n.callee.type === 'MemberExpression' &&
+    !n.callee.computed &&
+    n.callee.property.type === 'Identifier' &&
+    env.builtin(n.callee.object, 'Intl')
+  ) {
+    const op = intlCtors.get(n.callee.property.name)
+    if (!op) env.unit.fail(n, `unsupported new Intl.${n.callee.property.name}`)
+    return ['builtin', op as string, ...lowerArgList(ctx, n.arguments)]
   }
   for (const [name, op] of importedCtorNewOps) {
     if (env.importedCtor(n.callee, name)) return ['builtin', op, ...lowerArgList(ctx, n.arguments)]

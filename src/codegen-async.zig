@@ -131,6 +131,7 @@ pub fn emitAsyncFunction(e: anytype, n: Json, id: usize) WriteError!void {
     try e.put("}\n}\n");
 
     try e.out.print("\nfn jex_step_{d}(af_col: *Collection) void {{\n", .{id});
+    if (e.exceptions) try e.out.print("CallStack.push({d}); defer CallStack.pop();\n", .{id});
     try e.put("const af = af_col.async_frame.?;\nwhile(true){\nconst cur = af.pc;\nswitch(cur){\n");
     for (states, 0..) |st, si| {
         e.serial += 1;

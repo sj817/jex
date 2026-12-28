@@ -49,6 +49,7 @@ export type CompileOptions = {
   isAsync?: boolean
   isGenerator?: boolean
 }
+export type FnMeta = [string, string, number]
 export type CompilerState = {
   noArc: boolean
   control: boolean
@@ -59,6 +60,7 @@ export type CompilerState = {
   objectMethods: Set<string>
   builtinWrappers: Map<string, number>
   all: Compiled[]
+  fnMeta: FnMeta[]
   nextId: number
   compile: (
     unit: Unit,

@@ -19,6 +19,7 @@ const ErrorExtra = struct {
         }
         const value = Collection.make(false, pack.values.items);
         value.collection.is_error = true;
+        CallStack.attach(value.collection);
         return value;
     }
     fn makeSpecificError(comptime err_name: []const u8, args: []const V) V {

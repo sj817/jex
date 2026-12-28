@@ -112,3 +112,35 @@ export function stage11Tier1Part2Tests({ tmp, add, pass, compare, checkCollectio
     pass('process.setUncaughtExceptionCaptureCallback')
   })
 }
+
+function stage12RejectTests() {
+  const noArcRejects: [string, RegExp][] = [
+    ['Error.captureStackTrace({})', /Error\.captureStackTrace requires ARC/],
+    ['import dns from "node:dns"; dns.resolveTxt("a", () => {})', /node:dns requires ARC/],
+    ['import dns from "node:dns/promises"; dns.resolveMx("a")', /node:dns requires ARC/],
+    ['import dns from "node:dns/promises"; dns.reverse("127.0.0.1")', /node:dns requires ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-40.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    'Intl.PluralRules("en")',
+    'Intl.Segmenter("en")',
+    'Intl.unknown()',
+    'new Intl.Unknown()',
+    'const x = Error.unknownProp',
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-40.ts', code), /invalid-40\.ts:\d+:\d+/)
+  }
+}
+
+export function stage12SysIntlDnsTests({ compare, checkCollections }: RunnerHooks) {
+  stage12RejectTests()
+  compare('examples/sys-intl-dns-40.ts')
+  checkCollections('tests/fixtures/sys-intl-dns-40.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/sys-intl-noarc-40.ts', flags, [[], ['long']])
+  }
+}

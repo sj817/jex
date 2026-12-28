@@ -68,6 +68,16 @@ export function lowerAsyncAssign(ctx: AsyncCtx, n: AssignmentExpression): void {
       ctx.emit(['setPriv', info.slot, info.isStatic, obj, ['str', info.mangled], finalVal])
       return
     }
+    if (
+      !n.left.computed &&
+      n.left.property.type === 'Identifier' &&
+      n.left.property.name === 'stackTraceLimit' &&
+      env.builtin(n.left.object, 'Error')
+    ) {
+      if (n.operator !== '=') env.unit.fail(n, 'Error.stackTraceLimit only supports = assignment')
+      ctx.emit(['discard', ['builtin', 'error_set_stackTraceLimit', lowerAsyncExpr(ctx, n.right)]])
+      return
+    }
     if (n.left.object.type === 'MemberExpression' && isProcessEnvMember(env, n.left.object)) {
       if (n.operator !== '=') env.unit.fail(n, 'process.env only supports = assignment')
       const keyRaw: IR = n.left.computed

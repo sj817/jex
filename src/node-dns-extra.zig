@@ -205,9 +205,15 @@ const NodeDnsExtra = struct {
         return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'order' must be one of 'ipv4first', 'ipv6first', 'verbatim'");
     }
 
+    fn receiverState(frame: Frame) ?*Collection {
+        if (frame.receiver != .collection or frame.receiver.collection.kind != .object) return null;
+        const sl = frame.receiver.collection.lookup("\x00st") orelse return null;
+        return if (sl.* == .collection) sl.collection else null;
+    }
+
     fn resolverGetServersFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const st = frame.env[0].collection;
+        const st = receiverState(frame) orelse return Collection.make(true, &.{str("127.0.0.53")});
         if (!st.items[0].boolean) return Collection.make(true, &.{str("127.0.0.53")});
         const src = st.items[1].collection.items;
         const items = allocator.alloc(V, src.len) catch @panic("out of memory");
@@ -235,18 +241,42 @@ const NodeDnsExtra = struct {
             };
             next_vals.append(allocator, String.adopt(norm)) catch @panic("out of memory");
         }
-        const st = frame.env[0].collection;
+        const st = receiverState(frame) orelse return .undef;
         st.items[1].replace(Collection.make(true, next_vals.items));
         st.items[0] = boolean(true);
         return .undef;
     }
 
-    fn ResolverMethod(comptime fam: ?std.Io.net.IpAddress.Family) type {
+    fn resolverServers(st: *Collection) ?[]const V {
+        return if (st.items[0].boolean) st.items[1].collection.items else null;
+    }
+
+    fn ResolverTypedMethod(comptime rr: DnsWire.RrType) type {
         return struct {
             fn call(frame: Frame) V {
-                return NodeDns.resolveFamily(frame.args, fam, frame.env[0].boolean);
+                const st = receiverState(frame) orelse {
+                    Builtins.release(frame.args);
+                    return Flow.throwError("TypeError", "Illegal invocation");
+                };
+                return NodeDnsRecords.resolveTyped(frame.args, rr, st.items[2].boolean, resolverServers(st));
             }
         };
+    }
+
+    fn resolverDynamicFn(frame: Frame) V {
+        const st = receiverState(frame) orelse {
+            Builtins.release(frame.args);
+            return Flow.throwError("TypeError", "Illegal invocation");
+        };
+        return NodeDnsRecords.resolveDynamic(frame.args, st.items[2].boolean, resolverServers(st));
+    }
+
+    fn resolverReverseFn(frame: Frame) V {
+        const st = receiverState(frame) orelse {
+            Builtins.release(frame.args);
+            return Flow.throwError("TypeError", "Illegal invocation");
+        };
+        return NodeDnsRecords.reverse(frame.args, st.items[2].boolean, resolverServers(st));
     }
 
     fn resolverCancelFn(frame: Frame) V {
@@ -261,16 +291,26 @@ const NodeDnsExtra = struct {
         if (opts != .undef and opts != .nil and (opts != .collection or opts.collection.kind != .object)) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
         }
-        const srv_state = Collection.make(true, &.{ boolean(false), Collection.make(true, &.{}) });
-        defer srv_state.drop();
+        const srv_state = Collection.make(true, &.{ boolean(false), Collection.make(true, &.{}), boolean(is_promise) });
         return Collection.make(false, &.{
-            str("\x00tag"),    str("DnsResolver"),
-            str("getServers"), Callable.make(resolverGetServersFn, 0, 0, &.{srv_state.read()}),
-            str("setServers"), Callable.make(resolverSetServersFn, 1, 0, &.{srv_state.read()}),
-            str("resolve"),    Callable.make(ResolverMethod(null).call, 3, 0, &.{boolean(is_promise)}),
-            str("resolve4"),   Callable.make(ResolverMethod(.ip4).call, 2, 0, &.{boolean(is_promise)}),
-            str("resolve6"),   Callable.make(ResolverMethod(.ip6).call, 2, 0, &.{boolean(is_promise)}),
-            str("cancel"),     Callable.make(resolverCancelFn, 0, 0, &.{}),
+            str("\x00tag"),      str("DnsResolver"),
+            str("\x00st"),       srv_state,
+            str("getServers"),   Callable.make(resolverGetServersFn, 0, 1, &.{}),
+            str("setServers"),   Callable.make(resolverSetServersFn, 1, 1, &.{}),
+            str("resolve"),      Callable.make(resolverDynamicFn, 3, 1, &.{}),
+            str("resolve4"),     Callable.make(ResolverTypedMethod(.A).call, 3, 1, &.{}),
+            str("resolve6"),     Callable.make(ResolverTypedMethod(.AAAA).call, 3, 1, &.{}),
+            str("resolveTxt"),   Callable.make(ResolverTypedMethod(.TXT).call, 2, 1, &.{}),
+            str("resolveMx"),    Callable.make(ResolverTypedMethod(.MX).call, 2, 1, &.{}),
+            str("resolveSrv"),   Callable.make(ResolverTypedMethod(.SRV).call, 2, 1, &.{}),
+            str("resolveCname"), Callable.make(ResolverTypedMethod(.CNAME).call, 2, 1, &.{}),
+            str("resolveNs"),    Callable.make(ResolverTypedMethod(.NS).call, 2, 1, &.{}),
+            str("resolvePtr"),   Callable.make(ResolverTypedMethod(.PTR).call, 2, 1, &.{}),
+            str("resolveSoa"),   Callable.make(ResolverTypedMethod(.SOA).call, 2, 1, &.{}),
+            str("resolveCaa"),   Callable.make(ResolverTypedMethod(.CAA).call, 2, 1, &.{}),
+            str("resolveAny"),   Callable.make(ResolverTypedMethod(.ANY).call, 2, 1, &.{}),
+            str("reverse"),      Callable.make(resolverReverseFn, 2, 1, &.{}),
+            str("cancel"),       Callable.make(resolverCancelFn, 0, 1, &.{}),
         });
     }
 

@@ -34,6 +34,7 @@ export type RuntimeFeatures = {
   constants: boolean
   mod_builtin: boolean
   proc_more: boolean
+  intl: boolean
 }
 
 function emptyFeatures(): RuntimeFeatures {
@@ -70,6 +71,7 @@ function emptyFeatures(): RuntimeFeatures {
     constants: false,
     mod_builtin: false,
     proc_more: false,
+    intl: false,
   }
 }
 
@@ -296,6 +298,8 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
   } else if (procMoreOps.has(op)) {
     f.proc_more = true
     if (op === 'process_loadEnvFile') f.fs_os = true
+  } else if (op.startsWith('intl_')) {
+    f.intl = true
   } else if (op.startsWith('tls_')) {
     f.tls = true
   } else if (op === 'ws_new') {
@@ -404,6 +408,7 @@ function closeFeatures(f: RuntimeFeatures): RuntimeFeatures {
     f.binary = true
     f.json = true
   }
+  if (f.intl) f.symbol = true
   if (f.v8) f.binary = true
   if (f.url) f.binary = true
   if (f.fs_os) f.binary = true
@@ -438,6 +443,14 @@ function markMethodFeature(f: RuntimeFeatures, m: string): void {
   )
     f.obj_extra = true
   if (
+    m === 'normalize' ||
+    m === 'localeCompare' ||
+    m === 'toLocaleString' ||
+    m === 'toLocaleDateString' ||
+    m === 'toLocaleTimeString'
+  )
+    f.intl = true
+  if (
     m.startsWith('readBig') ||
     m.startsWith('writeBig') ||
     m.startsWith('getBig') ||
@@ -466,6 +479,7 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
         (typeof tagName === 'string' && tagName.startsWith('Http'))
       )
         f.http_node = true
+      else if (typeof tagName === 'string' && tagName.startsWith('Intl')) f.intl = true
       else f.streams = true
     } else if (op === 'tryDispose') {
       f.obj_extra = true

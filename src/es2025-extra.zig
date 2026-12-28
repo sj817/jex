@@ -23,6 +23,7 @@ const Es2025Extra = struct {
             str("suppressed"), sup_v.read(),
         });
         value.collection.is_error = true;
+        CallStack.attach(value.collection);
         return value;
     }
 
@@ -265,6 +266,7 @@ const Es2025Extra = struct {
             str("suppressed"), prior_err,
         });
         value.collection.is_error = true;
+        CallStack.attach(value.collection);
         return value;
     }
 };

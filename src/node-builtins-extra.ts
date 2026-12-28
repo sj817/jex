@@ -131,6 +131,7 @@ function makeUtilModule(): Exports {
     ['markPromiseAsHandled', fn('util_markPromiseAsHandled', 1)],
     ['debounce', fn('util_debounce', 3, true, true, 'util.debounce requires ARC')],
     ['throttle', fn('util_throttle', 4, true, true, 'util.throttle requires ARC')],
+    ['getCallSites', fn('util_getCallSites', 1, true)],
     ['isDeepStrictEqual', fn('util_isDeepStrictEqual', 2, false)],
     ['stripVTControlCharacters', fn('util_stripVT', 1)],
     ['styleText', fn('util_styleText', 3)],

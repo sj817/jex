@@ -27,6 +27,10 @@ const NodeDispatch39 = struct {
     }
 
     fn callProcUtilPerf(comptime name: []const u8, args: []const V) ?V {
+        if (comptime eq(u8, name, "error_captureStackTrace")) return CallStack.captureStackTrace(args);
+        if (comptime eq(u8, name, "error_get_stackTraceLimit")) return CallStack.getLimit(args);
+        if (comptime eq(u8, name, "error_set_stackTraceLimit")) return CallStack.setLimit(args);
+        if (comptime eq(u8, name, "util_getCallSites")) return CallStack.getCallSites(args);
         if (comptime feat.proc_more) {
             if (comptime eq(u8, name, "process_loadEnvFile")) return ProcessExtra39.loadEnvFile(args);
             if (comptime eq(u8, name, "process_kill")) return ProcessExtra39.kill(args);
@@ -92,9 +96,44 @@ const NodeDispatch39 = struct {
         return null;
     }
 
+    fn callDnsRecords(comptime name: []const u8, args: []const V) ?V {
+        if (comptime !feat.net) return null;
+        if (comptime eq(u8, name, "dns_resolveTxt")) return NodeDnsRecords.resolveTyped(args, .TXT, false, null);
+        if (comptime eq(u8, name, "dns_resolveTxt_promise")) return NodeDnsRecords.resolveTyped(args, .TXT, true, null);
+        if (comptime eq(u8, name, "dns_resolveMx")) return NodeDnsRecords.resolveTyped(args, .MX, false, null);
+        if (comptime eq(u8, name, "dns_resolveMx_promise")) return NodeDnsRecords.resolveTyped(args, .MX, true, null);
+        if (comptime eq(u8, name, "dns_resolveSrv")) return NodeDnsRecords.resolveTyped(args, .SRV, false, null);
+        if (comptime eq(u8, name, "dns_resolveSrv_promise")) return NodeDnsRecords.resolveTyped(args, .SRV, true, null);
+        if (comptime eq(u8, name, "dns_resolveCname")) return NodeDnsRecords.resolveTyped(args, .CNAME, false, null);
+        if (comptime eq(u8, name, "dns_resolveCname_promise")) return NodeDnsRecords.resolveTyped(args, .CNAME, true, null);
+        if (comptime eq(u8, name, "dns_resolveNs")) return NodeDnsRecords.resolveTyped(args, .NS, false, null);
+        if (comptime eq(u8, name, "dns_resolveNs_promise")) return NodeDnsRecords.resolveTyped(args, .NS, true, null);
+        if (comptime eq(u8, name, "dns_resolvePtr")) return NodeDnsRecords.resolveTyped(args, .PTR, false, null);
+        if (comptime eq(u8, name, "dns_resolvePtr_promise")) return NodeDnsRecords.resolveTyped(args, .PTR, true, null);
+        if (comptime eq(u8, name, "dns_resolveSoa")) return NodeDnsRecords.resolveTyped(args, .SOA, false, null);
+        if (comptime eq(u8, name, "dns_resolveSoa_promise")) return NodeDnsRecords.resolveTyped(args, .SOA, true, null);
+        if (comptime eq(u8, name, "dns_resolveCaa")) return NodeDnsRecords.resolveTyped(args, .CAA, false, null);
+        if (comptime eq(u8, name, "dns_resolveCaa_promise")) return NodeDnsRecords.resolveTyped(args, .CAA, true, null);
+        if (comptime eq(u8, name, "dns_resolveAny")) return NodeDnsRecords.resolveTyped(args, .ANY, false, null);
+        if (comptime eq(u8, name, "dns_resolveAny_promise")) return NodeDnsRecords.resolveTyped(args, .ANY, true, null);
+        if (comptime eq(u8, name, "dns_reverse")) return NodeDnsRecords.reverse(args, false, null);
+        if (comptime eq(u8, name, "dns_reverse_promise")) return NodeDnsRecords.reverse(args, true, null);
+        return null;
+    }
+
     fn call(comptime name: []const u8, args: []const V) ?V {
         if (callFs(name, args)) |res| return res;
         if (callProcUtilPerf(name, args)) |res| return res;
+        if (callDnsRecords(name, args)) |res| return res;
+        if (comptime feat.intl) {
+            if (comptime eq(u8, name, "intl_getCanonicalLocales")) return IntlBuiltin.getCanonicalLocales(args);
+            if (comptime eq(u8, name, "intl_supportedValuesOf")) return IntlBuiltin.supportedValuesOf(args);
+            if (comptime eq(u8, name, "intl_NumberFormat_new")) return IntlBuiltin.newNumberFormat(args);
+            if (comptime eq(u8, name, "intl_DateTimeFormat_new")) return IntlBuiltin.newDateTimeFormat(args);
+            if (comptime eq(u8, name, "intl_Collator_new")) return IntlBuiltin.newCollator(args);
+            if (comptime eq(u8, name, "intl_PluralRules_new")) return IntlBuiltin.newPluralRules(args);
+            if (comptime eq(u8, name, "intl_Segmenter_new")) return IntlBuiltin.newSegmenter(args);
+        }
         return callNetHttpCrypto(name, args);
     }
 };

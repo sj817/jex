@@ -288,12 +288,12 @@ const NodeDispatchExtra = struct {
         if (comptime eq(u8, name, "dgram_createSocket")) return NodeDgram.createSocket(args);
         if (comptime eq(u8, name, "dns_lookup")) return NodeDns.lookup(args, false);
         if (comptime eq(u8, name, "dns_lookup_promise")) return NodeDns.lookup(args, true);
-        if (comptime eq(u8, name, "dns_resolve")) return NodeDns.resolveFamily(args, null, false);
-        if (comptime eq(u8, name, "dns_resolve_promise")) return NodeDns.resolveFamily(args, null, true);
-        if (comptime eq(u8, name, "dns_resolve4")) return NodeDns.resolveFamily(args, .ip4, false);
-        if (comptime eq(u8, name, "dns_resolve4_promise")) return NodeDns.resolveFamily(args, .ip4, true);
-        if (comptime eq(u8, name, "dns_resolve6")) return NodeDns.resolveFamily(args, .ip6, false);
-        if (comptime eq(u8, name, "dns_resolve6_promise")) return NodeDns.resolveFamily(args, .ip6, true);
+        if (comptime eq(u8, name, "dns_resolve")) return NodeDnsRecords.resolveDynamic(args, false, null);
+        if (comptime eq(u8, name, "dns_resolve_promise")) return NodeDnsRecords.resolveDynamic(args, true, null);
+        if (comptime eq(u8, name, "dns_resolve4")) return NodeDnsRecords.resolveTyped(args, .A, false, null);
+        if (comptime eq(u8, name, "dns_resolve4_promise")) return NodeDnsRecords.resolveTyped(args, .A, true, null);
+        if (comptime eq(u8, name, "dns_resolve6")) return NodeDnsRecords.resolveTyped(args, .AAAA, false, null);
+        if (comptime eq(u8, name, "dns_resolve6_promise")) return NodeDnsRecords.resolveTyped(args, .AAAA, true, null);
         if (comptime eq(u8, name, "dns_getServers")) return NodeDnsExtra.getServers(args);
         if (comptime eq(u8, name, "dns_setServers")) return NodeDnsExtra.setServers(args);
         if (comptime eq(u8, name, "dns_getDefaultResultOrder")) return NodeDnsExtra.getDefaultResultOrder(args);

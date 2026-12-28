@@ -255,6 +255,7 @@ const Emitter = struct {
         if (id == 0) try self.put("\nfn entry(") else try self.out.print("\nfn jex_fn_{d}(", .{id});
         if (id != 0) try self.put("frame: Frame");
         try self.put(") V {\n");
+        if (self.exceptions) try self.out.print("CallStack.push({d}); defer CallStack.pop();\n", .{id});
         if (id != 0) {
             if (self.exceptions and arity > 0) try self.put("var consumed:usize=0; defer frame.releaseExtra(consumed);\n") else try self.out.print("defer frame.releaseExtra({d});\n", .{arity});
         }
@@ -292,7 +293,20 @@ pub fn main(init: std.process.Init) !void {
         .has_symbol = features.symbol,
         .has_accessors = if (ir.object.get("hasAccessors")) |v| v.bool else false,
     };
-    try rt_gen.emitRuntime(&buffer.writer, features);
+    try rt_gen.emitRuntime(&buffer.writer, features, emitter.exceptions);
+    if (emitter.exceptions) {
+        try emitter.put("\nconst fn_meta = [_]CallStack.Meta{\n");
+        if (ir.object.get("fnMeta")) |meta_v| {
+            for (meta_v.array.items) |m| {
+                try emitter.put("    .{ .name = \"");
+                try emitter.escaped(at(m, 0).string);
+                try emitter.put("\", .file = \"");
+                try emitter.escaped(at(m, 1).string);
+                try emitter.out.print("\", .line = {d} }},\n", .{at(m, 2).integer});
+            }
+        }
+        try emitter.put("};\n");
+    }
     try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });
     const slots = ir.object.get("globals").?.integer;
     try emitter.out.print("var globals: [{d}]?V = @splat(null);\n", .{slots});

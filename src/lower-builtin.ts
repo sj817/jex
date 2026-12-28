@@ -25,6 +25,7 @@ import {
   globalCalls,
   globalCryptoCalls,
   type IR,
+  intlCtors,
   iteratorStaticCalls,
   jsonCalls,
   mapStaticCalls,
@@ -137,6 +138,14 @@ export function lowerInstanceof(
   ]) {
     if (env.builtin(right, tag)) return ['isTagged', tag, expr(env, left)]
   }
+  if (
+    right.type === 'MemberExpression' &&
+    !right.computed &&
+    right.property.type === 'Identifier' &&
+    env.builtin(right.object, 'Intl') &&
+    intlCtors.has(right.property.name)
+  )
+    return ['isTagged', `Intl${right.property.name}`, expr(env, left)]
   if (env.builtin(right, 'Object')) return ['isObjectInstance', expr(env, left)]
   return ['instance', expr(env, left), expr(env, right)]
 }
@@ -182,6 +191,13 @@ export function lowerBuiltinStaticMember(env: ScopeEnv, n: MemberExpression): IR
     if (prop === 'undefined') return ['undefined']
     if (prop === 'NaN' || prop === 'Infinity') return ['special', prop]
   }
+  if (env.builtin(obj, 'Error')) {
+    if (prop === 'stackTraceLimit') {
+      env.state.control = env.state.exceptions = true
+      return ['builtin', 'error_get_stackTraceLimit']
+    }
+    env.unit.fail(n, `unsupported Error.${prop}`)
+  }
   if (env.builtin(obj, 'Buffer')) {
     if (prop === 'poolSize') return ['builtin', 'buffer_poolSize']
     env.unit.fail(n, `unsupported Buffer.${prop}`)
@@ -200,9 +216,26 @@ function lowerEs2025MemberCall(
   name: string,
   args: IR[],
 ): IR | null {
+  if (env.builtin(obj, 'Intl')) {
+    if (name === 'getCanonicalLocales' || name === 'supportedValuesOf') {
+      env.state.control = env.state.exceptions = true
+      return ['builtin', `intl_${name}`, ...args]
+    }
+    if (name === 'NumberFormat' || name === 'DateTimeFormat' || name === 'Collator') {
+      env.state.control = env.state.exceptions = true
+      return ['builtin', `intl_${name}_new`, ...args]
+    }
+    if (intlCtors.has(name)) env.unit.fail(n, `Intl.${name} requires new`)
+    env.unit.fail(n, `unsupported Intl.${name}`)
+  }
   if (env.builtin(obj, 'Error')) {
-    if (name !== 'isError') env.unit.fail(n, `unsupported Error.${name}`)
-    return ['builtin', 'error_isError', ...args]
+    if (name === 'isError') return ['builtin', 'error_isError', ...args]
+    if (name === 'captureStackTrace') {
+      if (env.state.noArc) env.unit.fail(n, 'Error.captureStackTrace requires ARC')
+      env.state.control = env.state.exceptions = true
+      return ['builtin', 'error_captureStackTrace', ...args]
+    }
+    env.unit.fail(n, `unsupported Error.${name}`)
   }
   if (
     name === 'call' &&
