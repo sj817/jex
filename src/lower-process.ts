@@ -1,0 +1,154 @@
+import type { CallExpression, MemberExpression, Node } from 'oxc-parser'
+import type { IR } from './ir.ts'
+import type { ScopeEnv } from './scope.ts'
+
+export function isProcessEnvMember(env: ScopeEnv, n: MemberExpression): boolean {
+  return (
+    !n.computed &&
+    n.property.type === 'Identifier' &&
+    n.property.name === 'env' &&
+    env.builtin(n.object, 'process')
+  )
+}
+
+export function lowerProcessMember(
+  env: ScopeEnv,
+  n: MemberExpression,
+  expr: (env: ScopeEnv, x: Node | null) => IR,
+): IR | null {
+  const obj = n.object
+  if (obj.type === 'MemberExpression' && isProcessEnvMember(env, obj)) {
+    if (n.property.type === 'PrivateIdentifier') env.unit.fail(n)
+    const key: IR = n.computed ? expr(env, n.property) : ['str', n.property.name]
+    return ['builtin', 'process_env_get', key]
+  }
+  if (
+    obj.type === 'MemberExpression' &&
+    env.builtin(obj.object, 'process') &&
+    !obj.computed &&
+    obj.property.type === 'Identifier' &&
+    obj.property.name === 'argv' &&
+    n.computed &&
+    n.property.type === 'Literal' &&
+    typeof n.property.value === 'number' &&
+    Number.isSafeInteger(n.property.value) &&
+    n.property.value >= 2
+  )
+    return ['argv', n.property.value - 1]
+  if (
+    obj.type === 'MemberExpression' &&
+    !obj.computed &&
+    obj.property.type === 'Identifier' &&
+    env.builtin(obj.object, 'process') &&
+    (obj.property.name === 'stdin' ||
+      obj.property.name === 'stdout' ||
+      obj.property.name === 'stderr') &&
+    !n.computed &&
+    n.property.type === 'Identifier' &&
+    n.property.name === 'isTTY'
+  )
+    return ['builtin', `process_${obj.property.name}_isTTY`]
+  if (env.builtin(obj, 'process') && !n.computed && n.property.type === 'Identifier') {
+    const prop = n.property.name
+    if (prop === 'exitCode') return ['builtin', 'process_get_exitCode']
+    if (
+      [
+        'argv',
+        'argv0',
+        'execArgv',
+        'env',
+        'platform',
+        'arch',
+        'pid',
+        'ppid',
+        'version',
+        'versions',
+        'release',
+        'features',
+        'execPath',
+        'title',
+      ].includes(prop)
+    )
+      return ['builtin', `process_${prop}`]
+    env.unit.fail(n, `unsupported process.${prop}`)
+  }
+  return null
+}
+
+const procEvents = new Set([
+  'on',
+  'addListener',
+  'once',
+  'prependListener',
+  'prependOnceListener',
+  'off',
+  'removeListener',
+  'removeAllListeners',
+  'emit',
+  'listenerCount',
+  'listeners',
+  'eventNames',
+])
+
+export function lowerProcessCall(
+  env: ScopeEnv,
+  n: CallExpression,
+  c: MemberExpression,
+  evalArgs: () => IR[],
+): IR | null {
+  if (c.computed || c.property.type !== 'Identifier') return null
+  const name = c.property.name
+  if (env.builtin(c.object, 'process')) {
+    if (name === 'nextTick') {
+      if (env.state.noArc) env.unit.fail(n, 'process.nextTick requires ARC')
+      env.state.control = env.state.exceptions = true
+      return ['builtin', 'process_nextTick', ...evalArgs()]
+    }
+    if (
+      name === 'cwd' ||
+      name === 'chdir' ||
+      name === 'hrtime' ||
+      name === 'cpuUsage' ||
+      name === 'emitWarning'
+    ) {
+      env.state.control = env.state.exceptions = true
+      return ['builtin', `process_${name}`, ...evalArgs()]
+    }
+    if (
+      name === 'exit' ||
+      name === 'uptime' ||
+      name === 'memoryUsage' ||
+      name === 'resourceUsage' ||
+      name === 'availableMemory' ||
+      name === 'constrainedMemory'
+    )
+      return ['builtin', `process_${name}`, ...evalArgs()]
+    if (procEvents.has(name)) {
+      if (env.state.noArc) env.unit.fail(n, 'process events require ARC')
+      env.state.control = env.state.exceptions = true
+      return ['builtin', `process_${name}`, ...evalArgs()]
+    }
+    env.unit.fail(n, `unsupported process.${name}`)
+  }
+  if (
+    c.object.type === 'MemberExpression' &&
+    !c.object.computed &&
+    c.object.property.type === 'Identifier' &&
+    env.builtin(c.object.object, 'process')
+  ) {
+    const sub = c.object.property.name
+    if (sub === 'hrtime') {
+      if (name !== 'bigint') env.unit.fail(n, `unsupported process.hrtime.${name}`)
+      return ['builtin', 'process_hrtime_bigint', ...evalArgs()]
+    }
+    if (sub === 'memoryUsage') {
+      if (name !== 'rss') env.unit.fail(n, `unsupported process.memoryUsage.${name}`)
+      return ['builtin', 'process_memoryUsage_rss', ...evalArgs()]
+    }
+    if (sub === 'stdout' || sub === 'stderr') {
+      if (name !== 'write') env.unit.fail(n, `unsupported process.${sub}.${name}`)
+      return ['builtin', `process_${sub}_write`, ...evalArgs()]
+    }
+  }
+  return null
+}

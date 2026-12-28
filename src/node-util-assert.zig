@@ -423,7 +423,7 @@ const NodeAssert = struct {
     fn makeAssertionError(actual: V, expected: V, op: []const u8, msg_arg: V, default_msg: []const u8) V {
         if (msg_arg != .undef and msg_arg == .collection and msg_arg.collection.is_error) return msg_arg.read();
         const msg_v: V = if (msg_arg == .undef) String.adopt(allocator.dupe(u8, default_msg) catch @panic("out of memory")) else if (msg_arg == .str) msg_arg.read() else NodeUtil.inspectToString(msg_arg, false);
-        const err = Collection.make(false, &.{ str("name"), str("AssertionError"), str("code"), str("ERR_ASSERTION"), str("message"), msg_v, str("actual"), actual.read(), str("expected"), expected.read(), str("operator"), str(op) });
+        const err = Collection.make(false, &.{ str("name"), str("AssertionError"), str("code"), str("ERR_ASSERTION"), str("message"), msg_v, str("actual"), actual.read(), str("expected"), expected.read(), str("operator"), str(op), str("generatedMessage"), boolean(msg_arg == .undef) });
         err.collection.is_error = true;
         return err;
     }

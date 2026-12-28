@@ -23,6 +23,9 @@ const CollectionOps = struct {
         if (comptime feat.test_rt) if (base == .callable and std.mem.eql(u8, name, "mock")) {
             if (NodeTestMock.getMockProp(base.callable)) |mv| return mv;
         };
+        if (comptime feat.util_web) if (base == .callable) {
+            if (NodeUtilMore.getDebuglogProp(base.callable, name)) |dv| return dv;
+        };
         if (base != .collection) fail("expected a string, array or plain object");
         const self = base.collection;
         if (comptime feat.symbol) if (self.kind == .symbol) return SymbolRuntime.getProperty(self.symbol.?, name);

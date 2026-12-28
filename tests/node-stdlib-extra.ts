@@ -402,3 +402,54 @@ export function stage8Es2025GlobalsTests({ compare, checkCollections }: RunnerHo
     checkCollections('tests/fixtures/es2025-noarc-36.ts', flags, [[], ['long']])
   }
 }
+
+function stage9RejectTests() {
+  const noArcRejects: [string, RegExp][] = [
+    [
+      'import { readvSync } from "node:fs"; readvSync(3, [Buffer.alloc(2)])',
+      /fs\.readvSync requires ARC/,
+    ],
+    ['import { openAsBlob } from "node:fs"; openAsBlob("x")', /fs\.openAsBlob requires ARC/],
+    ['import { watchFile } from "node:fs"; watchFile("x", () => {})', /fs\.watchFile requires ARC/],
+    [
+      'import { mkdtempDisposable } from "node:fs/promises"; mkdtempDisposable("p")',
+      /fs\.promises\.mkdtempDisposable requires ARC/,
+    ],
+    [
+      'import { argon2 } from "node:crypto"; argon2("argon2id", {}, () => {})',
+      /node:crypto async requires ARC/,
+    ],
+    [
+      'import { createZstdCompress } from "node:zlib"; createZstdCompress()',
+      /node:stream requires ARC/,
+    ],
+    ['import { Duplex } from "node:stream"; Duplex.from("hi")', /node:stream requires ARC/],
+    ['import { Resolver } from "node:dns"; new Resolver()', /node:dns requires ARC/],
+    [
+      'import { AsyncLocalStorage } from "node:async_hooks"; AsyncLocalStorage.snapshot()',
+      /node:async_hooks requires ARC/,
+    ],
+    ['delete process.env.TMP_DEL', /property writes require ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-37.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    'import { AssertionError } from "node:assert"; AssertionError({})',
+    'import { Resolver } from "node:dns"; Resolver()',
+    'process.memoryUsage.unknown()',
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-37.ts', code), /invalid-37\.ts:\d+:\d+/)
+  }
+}
+
+export function stage9NodeCompleteTests({ compare, checkCollections }: RunnerHooks) {
+  stage9RejectTests()
+  compare('examples/node-complete-37.ts')
+  checkCollections('tests/fixtures/node-complete-37.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/node-complete-noarc-37.ts', flags, [[], ['long']])
+  }
+}

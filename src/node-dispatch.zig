@@ -70,6 +70,7 @@ const NodeDispatch = struct {
         if (comptime eq(u8, name, "process_stdout_write")) return ProcessBuiltin.writeStream(args, false);
         if (comptime eq(u8, name, "process_stderr_write")) return ProcessBuiltin.writeStream(args, true);
         if (comptime feat.events) if (ProcessEvents.call(name, args)) |res| return res;
+        if (comptime feat.proc_more) if (ProcessMore.call(name, args)) |res| return res;
         if (comptime feat.fs_os) {
             if (comptime eq(u8, name, "os_EOL")) {
                 Builtins.release(args);
@@ -133,6 +134,9 @@ const NodeDispatch = struct {
         if (comptime eq(u8, name, "fs_closeSync")) return FsFdTable.closeSync(args);
         if (comptime eq(u8, name, "fs_readSync")) return FsFdTable.readSync(args);
         if (comptime eq(u8, name, "fs_writeSync")) return FsFdTable.writeSync(args);
+        if (comptime eq(u8, name, "fs_readvSync")) return NodeFs37.readvSync(args);
+        if (comptime eq(u8, name, "fs_writevSync")) return NodeFs37.writevSync(args);
+        if (comptime eq(u8, name, "fs_mkdtempDisposableSync")) return NodeFs37.mkdtempDisposableSync(args);
         if (comptime eq(u8, name, "fs_fstatSync")) return FsFdTable.fstatSync(args);
         if (comptime eq(u8, name, "fs_fsyncSync")) return FsFdTable.fsyncSync(args);
         if (comptime eq(u8, name, "fs_ftruncateSync")) return FsFdTable.ftruncateSync(args);
@@ -145,6 +149,10 @@ const NodeDispatch = struct {
         if (comptime feat.async_rt) {
             if (comptime eq(u8, name, "fs_watch")) return NodeFsWatch.watchSync(args);
             if (comptime eq(u8, name, "fsp_watch")) return NodeFsWatch.watchPromise(args);
+            if (comptime eq(u8, name, "fs_watchFile")) return NodeFs37.watchFile(args);
+            if (comptime eq(u8, name, "fs_unwatchFile")) return NodeFs37.unwatchFile(args);
+            if (comptime eq(u8, name, "fs_openAsBlob")) return NodeFs37.openAsBlob(args);
+            if (comptime eq(u8, name, "fsp_mkdtempDisposable")) return NodeFs37.fspMkdtempDisposable(args);
             if (comptime eq(u8, name, "fsp_open")) return FsFileHandleObj.fspOpen(args);
             if (comptime eq(u8, name, "fsp_opendir")) return FsDirObj.fspOpendir(args);
             if (comptime eq(u8, name, "fsp_cp")) return NodeFs.wrapAsync(NodeFsHigh.cpSync(args));
@@ -216,6 +224,7 @@ const NodeDispatch = struct {
             if (comptime eq(u8, name, "url_domainToASCII")) return UrlExtra.domainToASCII(args);
             if (comptime eq(u8, name, "url_domainToUnicode")) return UrlExtra.domainToUnicode(args);
             if (comptime eq(u8, name, "url_format")) return UrlExtra.format(args);
+            if (comptime eq(u8, name, "url_urlToHttpOptions")) return UrlExtra.urlToHttpOptions(args);
             if (comptime feat.fs_os) {
                 if (comptime eq(u8, name, "url_fileURLToPath")) return UrlBuiltin.fileURLToPath(args);
                 if (comptime eq(u8, name, "url_pathToFileURL")) return UrlBuiltin.pathToFileURL(args);
@@ -239,12 +248,14 @@ const NodeDispatch = struct {
             if (comptime eq(u8, name, "crypto_pbkdf2Sync")) return NodeCrypto.pbkdf2Sync(args);
             if (comptime eq(u8, name, "crypto_scryptSync")) return NodeCryptoCipher.scryptSync(args);
             if (comptime eq(u8, name, "crypto_hkdfSync")) return NodeCryptoCipher.hkdfSync(args);
+            if (comptime eq(u8, name, "crypto_argon2Sync")) return NodeCryptoAsync.argon2Sync(args);
             if (comptime eq(u8, name, "crypto_getHashes")) return NodeCrypto.getHashes(args);
             if (comptime eq(u8, name, "crypto_getCiphers")) return NodeCryptoCipher.getCiphers(args);
             if (comptime feat.async_rt) {
                 if (comptime eq(u8, name, "crypto_pbkdf2")) return NodeCryptoAsync.pbkdf2(args);
                 if (comptime eq(u8, name, "crypto_scrypt")) return NodeCryptoAsync.scrypt(args);
                 if (comptime eq(u8, name, "crypto_hkdf")) return NodeCryptoAsync.hkdf(args);
+                if (comptime eq(u8, name, "crypto_argon2")) return NodeCryptoAsync.argon2(args);
                 if (comptime eq(u8, name, "crypto_randomFill")) return NodeCryptoAsync.randomFill(args);
             }
         }
@@ -366,6 +377,7 @@ const NodeDispatch = struct {
         if (comptime eq(u8, name, "util_stripVT")) return NodeUtil.stripVT(args);
         if (comptime eq(u8, name, "util_styleText")) return NodeUtilExtra.styleText(args);
         if (comptime eq(u8, name, "util_deprecate")) return NodeUtilExtra.deprecate(args);
+        if (comptime eq(u8, name, "util_debuglog")) return NodeUtilMore.debuglog(args);
         if (comptime eq(u8, name, "util_getSystemErrorName")) return NodeUtilExtra.getSystemErrorName(args);
         if (comptime eq(u8, name, "util_getSystemErrorMessage")) return NodeUtilMore.getSystemErrorMessage(args);
         if (comptime eq(u8, name, "util_getSystemErrorMap")) return NodeUtilMore.getSystemErrorMap(args);
@@ -398,6 +410,7 @@ const NodeDispatch = struct {
         if (comptime eq(u8, name, "assert_doesNotMatch")) return NodeAssert.matchCheck(args, false);
         if (comptime eq(u8, name, "assert_fail")) return NodeAssert.failCall(args);
         if (comptime eq(u8, name, "assert_ifError")) return NodeAssert.ifError(args);
+        if (comptime eq(u8, name, "assert_error_new")) return NodeAssertExtra.createAssertionError(args);
         return null;
     }
 

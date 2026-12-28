@@ -307,4 +307,50 @@ const UrlExtra = struct {
         }
         return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"urlObject\" argument must be one of type object or string");
     }
+
+    fn urlToHttpOptions(args: []const V) V {
+        defer Builtins.release(args);
+        const v = Builtins.arg(args, 0);
+        if (v != .collection or v.collection.kind != .url) {
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"url\" argument must be an instance of URL");
+        }
+        const u = v.collection.url.?;
+        const host_raw = if (u.hostname.len >= 2 and u.hostname[0] == '[' and u.hostname[u.hostname.len - 1] == ']')
+            u.hostname[1 .. u.hostname.len - 1]
+        else
+            u.hostname;
+        const path_v: V = if (u.pathname.len == 0 and u.search.len == 0) str("") else String.concat(u.pathname, u.search);
+        var pack: Pack = .{};
+        defer pack.free();
+        pack.add(str("protocol"));
+        pack.add(RtHelpers.makeStr(u.protocol));
+        pack.add(str("hostname"));
+        pack.add(RtHelpers.makeStr(host_raw));
+        pack.add(str("hash"));
+        pack.add(RtHelpers.makeStr(u.hash));
+        pack.add(str("search"));
+        pack.add(RtHelpers.makeStr(u.search));
+        pack.add(str("pathname"));
+        pack.add(RtHelpers.makeStr(u.pathname));
+        pack.add(str("path"));
+        pack.add(path_v);
+        pack.add(str("href"));
+        pack.add(String.adopt(u.formatHref()));
+        if (u.port.len > 0) {
+            if (std.fmt.parseInt(u16, u.port, 10)) |p| {
+                pack.add(str("port"));
+                pack.add(num(@floatFromInt(p)));
+            } else |_| {}
+        }
+        if (u.username.len > 0 or u.password.len > 0) {
+            const dec_u = SearchParams.decodePercent(u.username, false);
+            defer allocator.free(dec_u);
+            const dec_p = SearchParams.decodePercent(u.password, false);
+            defer allocator.free(dec_p);
+            const auth = std.mem.concat(allocator, u8, &.{ dec_u, ":", dec_p }) catch @panic("out of memory");
+            pack.add(str("auth"));
+            pack.add(String.adopt(auth));
+        }
+        return Collection.make(false, pack.values.items);
+    }
 };

@@ -30,7 +30,7 @@ function makeEventsModule(): Exports {
 
 function makeAssertModule(strictMode: boolean): Exports {
   const okFn = fn('assert_ok', 2)
-  const root: Exports = new Map([
+  const root: Exports = new Map<string, Binding | null>([
     ['ok', okFn],
     ['equal', fn(strictMode ? 'assert_strictEqual' : 'assert_equal', 3)],
     ['notEqual', fn(strictMode ? 'assert_notStrictEqual' : 'assert_notEqual', 3)],
@@ -49,6 +49,7 @@ function makeAssertModule(strictMode: boolean): Exports {
     ['doesNotMatch', fn('assert_doesNotMatch', 3)],
     ['fail', fn('assert_fail', 1)],
     ['ifError', fn('assert_ifError', 1)],
+    ['AssertionError', { kind: 'builtin_ctor', name: 'AssertionError' }],
   ])
   if (!strictMode) {
     const strictExports = makeAssertModule(true)
@@ -121,6 +122,8 @@ function makeUtilModule(): Exports {
     ['stripVTControlCharacters', fn('util_stripVT', 1)],
     ['styleText', fn('util_styleText', 3)],
     ['deprecate', fn('util_deprecate', 3, true, true, 'util.deprecate requires ARC')],
+    ['debuglog', fn('util_debuglog', 2)],
+    ['debug', fn('util_debuglog', 2)],
     ['getSystemErrorName', fn('util_getSystemErrorName', 1)],
     ['getSystemErrorMessage', fn('util_getSystemErrorMessage', 1)],
     ['getSystemErrorMap', fn('util_getSystemErrorMap', 0, false)],
@@ -193,6 +196,14 @@ function makeZlibModule(): Exports {
     ['createDeflateRaw', fn('zlib_createDeflateRaw', 1, true, true, 'node:stream requires ARC')],
     ['createInflateRaw', fn('zlib_createInflateRaw', 1, true, true, 'node:stream requires ARC')],
     ['createUnzip', fn('zlib_createUnzip', 1, true, true, 'node:stream requires ARC')],
+    [
+      'createZstdCompress',
+      fn('zlib_createZstdCompress', 1, true, true, 'node:stream requires ARC'),
+    ],
+    [
+      'createZstdDecompress',
+      fn('zlib_createZstdDecompress', 1, true, true, 'node:stream requires ARC'),
+    ],
     ['constants', { kind: 'builtin_val', op: 'zlib_constants' }],
   ])
   root.set('default', { kind: 'namespace', exports: root })

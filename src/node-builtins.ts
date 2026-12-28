@@ -1,8 +1,10 @@
-import type { CallExpression, MemberExpression, Node } from 'oxc-parser'
+import type { Node } from 'oxc-parser'
 import type { IR } from './ir.ts'
 import type { Binding, BuiltinFnBinding, Exports } from './modules.ts'
 import { resolveExtraBuiltinModule } from './node-builtins-extra.ts'
 import type { ScopeEnv } from './scope.ts'
+
+export { isProcessEnvMember, lowerProcessCall, lowerProcessMember } from './lower-process.ts'
 
 function fnBinding(
   op: string,
@@ -117,6 +119,16 @@ function makeFsPromisesExports(): Exports {
     ['link', fnBinding('fsp_link', 2, true, true)],
     ['statfs', fnBinding('fsp_statfs', 2, true, true)],
     ['watch', fnBinding('fsp_watch', 2, true, true, 'fs.promises.watch requires ARC')],
+    [
+      'mkdtempDisposable',
+      fnBinding(
+        'fsp_mkdtempDisposable',
+        2,
+        true,
+        true,
+        'fs.promises.mkdtempDisposable requires ARC',
+      ),
+    ],
     ['constants', valBinding('fs_constants')],
   ])
   root.set('default', { kind: 'namespace', exports: root })
@@ -151,6 +163,8 @@ function makeFsModule(): Exports {
     ['closeSync', fnBinding('fs_closeSync', 1)],
     ['readSync', fnBinding('fs_readSync', 5, true, true, 'fs.readSync requires ARC')],
     ['writeSync', fnBinding('fs_writeSync', 5)],
+    ['readvSync', fnBinding('fs_readvSync', 3, true, true, 'fs.readvSync requires ARC')],
+    ['writevSync', fnBinding('fs_writevSync', 3)],
     ['fstatSync', fnBinding('fs_fstatSync', 1)],
     ['fsyncSync', fnBinding('fs_fsyncSync', 1)],
     ['ftruncateSync', fnBinding('fs_ftruncateSync', 2)],
@@ -160,6 +174,8 @@ function makeFsModule(): Exports {
     ['globSync', fnBinding('fs_globSync', 2)],
     ['linkSync', fnBinding('fs_linkSync', 2)],
     ['statfsSync', fnBinding('fs_statfsSync', 2)],
+    ['mkdtempDisposableSync', fnBinding('fs_mkdtempDisposableSync', 2)],
+    ['openAsBlob', fnBinding('fs_openAsBlob', 2, true, true, 'fs.openAsBlob requires ARC')],
     [
       'createReadStream',
       fnBinding('fs_createReadStream', 2, true, true, 'node:stream requires ARC'),
@@ -169,6 +185,8 @@ function makeFsModule(): Exports {
       fnBinding('fs_createWriteStream', 2, true, true, 'node:stream requires ARC'),
     ],
     ['watch', fnBinding('fs_watch', 3, true, true, 'fs.watch requires ARC')],
+    ['watchFile', fnBinding('fs_watchFile', 3, true, true, 'fs.watchFile requires ARC')],
+    ['unwatchFile', fnBinding('fs_unwatchFile', 2, true, true, 'fs.watchFile requires ARC')],
     ['promises', { kind: 'namespace', exports: promises }],
     ['constants', valBinding('fs_constants')],
   ])
@@ -225,12 +243,17 @@ function makeProcessModule(): Exports {
   ])
   const root: Exports = new Map([
     ['argv', valBinding('process_argv')],
+    ['argv0', valBinding('process_argv0')],
+    ['execArgv', valBinding('process_execArgv')],
     ['env', valBinding('process_env')],
     ['platform', valBinding('process_platform')],
     ['arch', valBinding('process_arch')],
     ['pid', valBinding('process_pid')],
+    ['ppid', valBinding('process_ppid')],
     ['version', valBinding('process_version')],
     ['versions', valBinding('process_versions')],
+    ['release', valBinding('process_release')],
+    ['features', valBinding('process_features')],
     ['execPath', valBinding('process_execPath')],
     ['title', valBinding('process_title')],
     ['exitCode', valBinding('process_get_exitCode')],
@@ -239,6 +262,9 @@ function makeProcessModule(): Exports {
     ['exit', fnBinding('process_exit', 1, false)],
     ['nextTick', fnBinding('process_nextTick', 64, true, true, 'process.nextTick requires ARC')],
     ['uptime', fnBinding('process_uptime', 0, false)],
+    ['availableMemory', fnBinding('process_availableMemory', 0, false)],
+    ['constrainedMemory', fnBinding('process_constrainedMemory', 0, false)],
+    ['emitWarning', fnBinding('process_emitWarning', 3)],
     [
       'hrtime',
       {
@@ -247,7 +273,14 @@ function makeProcessModule(): Exports {
         exports: new Map([['bigint', fnBinding('process_hrtime_bigint', 0, false)]]),
       },
     ],
-    ['memoryUsage', fnBinding('process_memoryUsage', 0, false)],
+    [
+      'memoryUsage',
+      {
+        kind: 'namespace',
+        call: fnBinding('process_memoryUsage', 0, false),
+        exports: new Map([['rss', fnBinding('process_memoryUsage_rss', 0, false)]]),
+      },
+    ],
     ['cpuUsage', fnBinding('process_cpuUsage', 1)],
     ['resourceUsage', fnBinding('process_resourceUsage', 0, false)],
     ['stdin', { kind: 'namespace', exports: stdin }],
@@ -285,6 +318,7 @@ function makeUrlModule(): Exports {
     ['domainToASCII', fnBinding('url_domainToASCII', 1, false)],
     ['domainToUnicode', fnBinding('url_domainToUnicode', 1, false)],
     ['format', fnBinding('url_format', 2)],
+    ['urlToHttpOptions', fnBinding('url_urlToHttpOptions', 1)],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -380,9 +414,11 @@ function makeCryptoModule(): Exports {
     ['pbkdf2Sync', fnBinding('crypto_pbkdf2Sync', 5)],
     ['scryptSync', fnBinding('crypto_scryptSync', 4)],
     ['hkdfSync', fnBinding('crypto_hkdfSync', 5)],
+    ['argon2Sync', fnBinding('crypto_argon2Sync', 2)],
     ['pbkdf2', fnBinding('crypto_pbkdf2', 6, true, true, asyncMsg)],
     ['scrypt', fnBinding('crypto_scrypt', 5, true, true, asyncMsg)],
     ['hkdf', fnBinding('crypto_hkdf', 6, true, true, asyncMsg)],
+    ['argon2', fnBinding('crypto_argon2', 3, true, true, asyncMsg)],
     ['getHashes', fnBinding('crypto_getHashes', 0, false)],
     ['getCiphers', fnBinding('crypto_getCiphers', 0, false)],
     ['getCurves', fnBinding('crypto_getCurves', 0, false)],
@@ -444,137 +480,4 @@ export function wrapBuiltinFn(
     env.state.builtinWrappers.set(b.op, id)
   }
   return ['named', id, b.arity]
-}
-
-export function isProcessEnvMember(env: ScopeEnv, n: MemberExpression): boolean {
-  return (
-    !n.computed &&
-    n.property.type === 'Identifier' &&
-    n.property.name === 'env' &&
-    env.builtin(n.object, 'process')
-  )
-}
-
-export function lowerProcessMember(
-  env: ScopeEnv,
-  n: MemberExpression,
-  expr: (env: ScopeEnv, x: Node | null) => IR,
-): IR | null {
-  const obj = n.object
-  if (obj.type === 'MemberExpression' && isProcessEnvMember(env, obj)) {
-    if (n.property.type === 'PrivateIdentifier') env.unit.fail(n)
-    const key: IR = n.computed ? expr(env, n.property) : ['str', n.property.name]
-    return ['builtin', 'process_env_get', key]
-  }
-  if (
-    obj.type === 'MemberExpression' &&
-    env.builtin(obj.object, 'process') &&
-    !obj.computed &&
-    obj.property.type === 'Identifier' &&
-    obj.property.name === 'argv' &&
-    n.computed &&
-    n.property.type === 'Literal' &&
-    typeof n.property.value === 'number' &&
-    Number.isSafeInteger(n.property.value) &&
-    n.property.value >= 2
-  )
-    return ['argv', n.property.value - 1]
-  if (
-    obj.type === 'MemberExpression' &&
-    !obj.computed &&
-    obj.property.type === 'Identifier' &&
-    env.builtin(obj.object, 'process') &&
-    (obj.property.name === 'stdin' ||
-      obj.property.name === 'stdout' ||
-      obj.property.name === 'stderr') &&
-    !n.computed &&
-    n.property.type === 'Identifier' &&
-    n.property.name === 'isTTY'
-  )
-    return ['builtin', `process_${obj.property.name}_isTTY`]
-  if (env.builtin(obj, 'process') && !n.computed && n.property.type === 'Identifier') {
-    const prop = n.property.name
-    if (prop === 'exitCode') return ['builtin', 'process_get_exitCode']
-    if (
-      [
-        'argv',
-        'env',
-        'platform',
-        'arch',
-        'pid',
-        'version',
-        'versions',
-        'execPath',
-        'title',
-      ].includes(prop)
-    )
-      return ['builtin', `process_${prop}`]
-    env.unit.fail(n, `unsupported process.${prop}`)
-  }
-  return null
-}
-
-export function lowerProcessCall(
-  env: ScopeEnv,
-  n: CallExpression,
-  c: MemberExpression,
-  evalArgs: () => IR[],
-): IR | null {
-  if (c.computed || c.property.type !== 'Identifier') return null
-  const name = c.property.name
-  if (env.builtin(c.object, 'process')) {
-    if (name === 'nextTick') {
-      if (env.state.noArc) env.unit.fail(n, 'process.nextTick requires ARC')
-      env.state.control = env.state.exceptions = true
-      return ['builtin', 'process_nextTick', ...evalArgs()]
-    }
-    if (name === 'cwd' || name === 'chdir' || name === 'hrtime' || name === 'cpuUsage') {
-      env.state.control = env.state.exceptions = true
-      return ['builtin', `process_${name}`, ...evalArgs()]
-    }
-    if (name === 'exit' || name === 'uptime' || name === 'memoryUsage' || name === 'resourceUsage')
-      return ['builtin', `process_${name}`, ...evalArgs()]
-    if (
-      [
-        'on',
-        'addListener',
-        'once',
-        'prependListener',
-        'prependOnceListener',
-        'off',
-        'removeListener',
-        'removeAllListeners',
-        'emit',
-        'listenerCount',
-        'listeners',
-        'eventNames',
-      ].includes(name)
-    ) {
-      if (env.state.noArc) env.unit.fail(n, 'process events require ARC')
-      env.state.control = env.state.exceptions = true
-      return ['builtin', `process_${name}`, ...evalArgs()]
-    }
-    env.unit.fail(n, `unsupported process.${name}`)
-  }
-  if (
-    c.object.type === 'MemberExpression' &&
-    !c.object.computed &&
-    c.object.property.type === 'Identifier' &&
-    env.builtin(c.object.object, 'process') &&
-    c.object.property.name === 'hrtime'
-  ) {
-    if (name !== 'bigint') env.unit.fail(n, `unsupported process.hrtime.${name}`)
-    return ['builtin', 'process_hrtime_bigint', ...evalArgs()]
-  }
-  if (
-    c.object.type === 'MemberExpression' &&
-    !c.object.computed &&
-    c.object.property.type === 'Identifier' &&
-    env.builtin(c.object.object, 'process') &&
-    (c.object.property.name === 'stdout' || c.object.property.name === 'stderr')
-  ) {
-    if (name !== 'write') env.unit.fail(n, `unsupported process.${c.object.property.name}.${name}`)
-    return ['builtin', `process_${c.object.property.name}_write`, ...evalArgs()]
-  }
-  return null
 }

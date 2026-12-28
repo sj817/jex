@@ -536,6 +536,9 @@ export const importedCtorNewOps: readonly (readonly [string, string, string | nu
   ['AsyncLocalStorage', 'als_new', 'node:async_hooks requires ARC'],
   ['MIMEType', 'util_mimetype_new', null],
   ['X509Certificate', 'crypto_x509_new', null],
+  ['AssertionError', 'assert_error_new', null],
+  ['DnsResolver', 'dns_resolver_new', 'node:dns requires ARC'],
+  ['DnsPromisesResolver', 'dns_promises_resolver_new', 'node:dns requires ARC'],
 ]
 
 export const streamRoles: readonly (readonly [string, string])[] = [

@@ -34,6 +34,7 @@ pub const Features = struct {
     util_web: bool = false,
     constants: bool = false,
     mod_builtin: bool = false,
+    proc_more: bool = false,
 
     pub fn fromJson(ir: Json) Features {
         var f = Features{};
@@ -97,6 +98,11 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features) WriteError!void {
     try out.writeAll(@embedFile("objects.zig"));
     try out.writeAll(@embedFile("process.zig"));
     try out.writeAll(@embedFile("process-extra.zig"));
+    if (f.proc_more) {
+        try out.writeAll(@embedFile("process-more.zig"));
+    } else {
+        try out.writeAll("const ProcessMore = struct {};\n");
+    }
     try emitOptionalModules(out, f);
     if (hasNodeExtra(f)) {
         try out.writeAll(@embedFile("node-dispatch-extra.zig"));
@@ -175,6 +181,7 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("node-fs-extra.zig"));
         try out.writeAll(@embedFile("node-fs-fd.zig"));
         try out.writeAll(@embedFile("node-fs-high.zig"));
+        try out.writeAll(@embedFile("node-fs-extra37.zig"));
         if (f.async_rt) {
             try out.writeAll(@embedFile("node-fs-cb.zig"));
             try out.writeAll(@embedFile("node-fs-watch.zig"));
@@ -182,7 +189,7 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
     } else try out.writeAll(
         "const NodeOs = struct {};\nconst NodeOsExtra = struct {};\nconst NodePath = struct {};\n" ++
             "const NodeFs = struct {};\nconst NodeFsExtra = struct {};\nconst FsFdTable = struct {};\n" ++
-            "const FsDirObj = opaque {};\nconst FsFileHandleObj = opaque {};\nconst NodeFsHigh = struct {};\nconst NodeFsCb = struct {};\nconst NodeFsWatch = struct {};\n",
+            "const FsDirObj = opaque {};\nconst FsFileHandleObj = opaque {};\nconst NodeFsHigh = struct {};\nconst NodeFs37 = struct { fn cleanup() void {} };\nconst NodeFsCb = struct {};\nconst NodeFsWatch = struct {};\n",
     );
     if (f.url) {
         try out.writeAll(@embedFile("url-params.zig"));

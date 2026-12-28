@@ -118,6 +118,14 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "stream_readable_fromWeb")) return StreamWebInterop.readableFromWeb(args);
             if (comptime eq(u8, name, "stream_writable_toWeb")) return StreamWebInterop.writableToWeb(args);
             if (comptime eq(u8, name, "stream_writable_fromWeb")) return StreamWebInterop.writableFromWeb(args);
+            if (comptime eq(u8, name, "stream_duplex_from")) return StreamWebInterop.duplexFrom(args);
+            if (comptime eq(u8, name, "stream_duplex_toWeb")) return StreamWebInterop.duplexToWeb(args);
+            if (comptime eq(u8, name, "stream_duplex_fromWeb")) return StreamWebInterop.duplexFromWeb(args);
+            if (comptime eq(u8, name, "stream_isErrored")) return StreamWebInterop.isErrored(args);
+            if (comptime eq(u8, name, "stream_isReadable")) return StreamWebInterop.isReadable(args);
+            if (comptime eq(u8, name, "stream_isWritable")) return StreamWebInterop.isWritable(args);
+            if (comptime eq(u8, name, "stream_isDestroyed")) return StreamWebInterop.isDestroyed(args);
+            if (comptime eq(u8, name, "stream_isDisturbed")) return StreamWebInterop.isDisturbed(args);
             if (comptime eq(u8, name, "stream_pipeline")) return StreamPipeline.pipeline(args, false);
             if (comptime eq(u8, name, "stream_pipeline_promise")) return StreamPipeline.pipeline(args, true);
             if (comptime eq(u8, name, "stream_finished")) return StreamPipeline.finished(args, false);
@@ -136,6 +144,8 @@ const NodeDispatchExtra = struct {
                 if (comptime eq(u8, name, "zlib_createDeflateRaw")) return NodeStreamIo.zlibCreateStream(args, .deflate_raw);
                 if (comptime eq(u8, name, "zlib_createInflateRaw")) return NodeStreamIo.zlibCreateStream(args, .inflate_raw);
                 if (comptime eq(u8, name, "zlib_createUnzip")) return NodeStreamIo.zlibCreateStream(args, .unzip);
+                if (comptime eq(u8, name, "zlib_createZstdCompress")) return NodeStreamIo.zlibCreateStream(args, .zstd_compress);
+                if (comptime eq(u8, name, "zlib_createZstdDecompress")) return NodeStreamIo.zlibCreateStream(args, .zstd_decompress);
             }
             if (comptime eq(u8, name, "rl_createInterface")) return NodeReadline.createInterface(args, false);
             if (comptime eq(u8, name, "rl_createInterface_promises")) return NodeReadline.createInterface(args, true);
@@ -153,29 +163,7 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "qs_count_new")) return WebExtras.countStrategyNew(args);
         }
         if (comptime feat.net) {
-            if (comptime eq(u8, name, "net_isIP")) return NodeNet.isIP(args);
-            if (comptime eq(u8, name, "net_isIPv4")) return NodeNet.isIPv4(args);
-            if (comptime eq(u8, name, "net_isIPv6")) return NodeNet.isIPv6(args);
-            if (comptime eq(u8, name, "net_createServer") or eq(u8, name, "net_server_new")) return NodeNet.createServer(args);
-            if (comptime eq(u8, name, "net_connect")) return NodeNet.connect(args);
-            if (comptime eq(u8, name, "net_socket_new")) return NodeNet.socketNew(args);
-            if (comptime eq(u8, name, "net_blocklist_new")) return NetBlockListObj.create(args);
-            if (comptime eq(u8, name, "net_blocklist_isBlockList")) return NetBlockListObj.isBlockList(args);
-            if (comptime eq(u8, name, "net_sockaddr_new")) return NetSocketAddrObj.create(args);
-            if (comptime eq(u8, name, "net_sockaddr_parse")) return NetSocketAddrObj.parseStatic(args);
-            if (comptime eq(u8, name, "dgram_createSocket")) return NodeDgram.createSocket(args);
-            if (comptime eq(u8, name, "dns_lookup")) return NodeDns.lookup(args, false);
-            if (comptime eq(u8, name, "dns_lookup_promise")) return NodeDns.lookup(args, true);
-            if (comptime eq(u8, name, "dns_resolve")) return NodeDns.resolveFamily(args, null, false);
-            if (comptime eq(u8, name, "dns_resolve_promise")) return NodeDns.resolveFamily(args, null, true);
-            if (comptime eq(u8, name, "dns_resolve4")) return NodeDns.resolveFamily(args, .ip4, false);
-            if (comptime eq(u8, name, "dns_resolve4_promise")) return NodeDns.resolveFamily(args, .ip4, true);
-            if (comptime eq(u8, name, "dns_resolve6")) return NodeDns.resolveFamily(args, .ip6, false);
-            if (comptime eq(u8, name, "dns_resolve6_promise")) return NodeDns.resolveFamily(args, .ip6, true);
-            if (comptime eq(u8, name, "dns_getServers")) return NodeDnsExtra.getServers(args);
-            if (comptime eq(u8, name, "dns_setServers")) return NodeDnsExtra.setServers(args);
-            if (comptime eq(u8, name, "dns_lookupService")) return NodeDnsExtra.lookupService(args, false);
-            if (comptime eq(u8, name, "dns_lookupService_promise")) return NodeDnsExtra.lookupService(args, true);
+            if (callNetDns(name, args)) |res| return res;
         }
         if (comptime feat.http_web) {
             if (comptime eq(u8, name, "formdata_new")) return FormDataBuiltin.create(args);
@@ -236,6 +224,8 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "dc_unsubscribe")) return NodeDiagChannel.unsubscribe(args);
             if (comptime eq(u8, name, "dc_tracingChannel")) return TracingChannelOps.create(args);
             if (comptime eq(u8, name, "als_new")) return NodeAsyncHooks.createAls(args);
+            if (comptime eq(u8, name, "als_snapshot")) return NodeAsyncHooks.snapshot(args);
+            if (comptime eq(u8, name, "als_bind")) return NodeAsyncHooks.bind(args);
         }
         if (comptime feat.ws) if (comptime eq(u8, name, "ws_new")) return WebSocketBuiltin.create(args);
         if (comptime feat.constants) {
@@ -273,6 +263,49 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "test_mock_method")) return NodeTestMock.methodCall(args);
             if (comptime eq(u8, name, "test_mock_reset")) return NodeTestMock.reset(args);
             if (comptime eq(u8, name, "test_mock_restoreAll")) return NodeTestMock.restoreAll(args);
+        }
+        return null;
+    }
+
+    fn callNetDns(comptime name: []const u8, args: []const V) ?V {
+        if (comptime eq(u8, name, "net_isIP")) return NodeNet.isIP(args);
+        if (comptime eq(u8, name, "net_isIPv4")) return NodeNet.isIPv4(args);
+        if (comptime eq(u8, name, "net_isIPv6")) return NodeNet.isIPv6(args);
+        if (comptime eq(u8, name, "net_createServer") or eq(u8, name, "net_server_new")) return NodeNet.createServer(args);
+        if (comptime eq(u8, name, "net_connect")) return NodeNet.connect(args);
+        if (comptime eq(u8, name, "net_socket_new")) return NodeNet.socketNew(args);
+        if (comptime eq(u8, name, "net_blocklist_new")) return NetBlockListObj.create(args);
+        if (comptime eq(u8, name, "net_blocklist_isBlockList")) return NetBlockListObj.isBlockList(args);
+        if (comptime eq(u8, name, "net_sockaddr_new")) return NetSocketAddrObj.create(args);
+        if (comptime eq(u8, name, "net_sockaddr_parse")) return NetSocketAddrObj.parseStatic(args);
+        if (comptime eq(u8, name, "dgram_createSocket")) return NodeDgram.createSocket(args);
+        if (comptime eq(u8, name, "dns_lookup")) return NodeDns.lookup(args, false);
+        if (comptime eq(u8, name, "dns_lookup_promise")) return NodeDns.lookup(args, true);
+        if (comptime eq(u8, name, "dns_resolve")) return NodeDns.resolveFamily(args, null, false);
+        if (comptime eq(u8, name, "dns_resolve_promise")) return NodeDns.resolveFamily(args, null, true);
+        if (comptime eq(u8, name, "dns_resolve4")) return NodeDns.resolveFamily(args, .ip4, false);
+        if (comptime eq(u8, name, "dns_resolve4_promise")) return NodeDns.resolveFamily(args, .ip4, true);
+        if (comptime eq(u8, name, "dns_resolve6")) return NodeDns.resolveFamily(args, .ip6, false);
+        if (comptime eq(u8, name, "dns_resolve6_promise")) return NodeDns.resolveFamily(args, .ip6, true);
+        if (comptime eq(u8, name, "dns_getServers")) return NodeDnsExtra.getServers(args);
+        if (comptime eq(u8, name, "dns_setServers")) return NodeDnsExtra.setServers(args);
+        if (comptime eq(u8, name, "dns_getDefaultResultOrder")) return NodeDnsExtra.getDefaultResultOrder(args);
+        if (comptime eq(u8, name, "dns_setDefaultResultOrder")) return NodeDnsExtra.setDefaultResultOrder(args);
+        if (comptime eq(u8, name, "dns_resolver_new")) return NodeDnsExtra.createResolver(args, false);
+        if (comptime eq(u8, name, "dns_promises_resolver_new")) return NodeDnsExtra.createResolver(args, true);
+        if (comptime eq(u8, name, "dns_lookupService")) return NodeDnsExtra.lookupService(args, false);
+        if (comptime eq(u8, name, "dns_lookupService_promise")) return NodeDnsExtra.lookupService(args, true);
+        if (comptime eq(u8, name, "dns_const_ADDRCONFIG")) {
+            Builtins.release(args);
+            return num(1024);
+        }
+        if (comptime eq(u8, name, "dns_const_V4MAPPED")) {
+            Builtins.release(args);
+            return num(2048);
+        }
+        if (comptime eq(u8, name, "dns_const_ALL")) {
+            Builtins.release(args);
+            return num(256);
         }
         return null;
     }

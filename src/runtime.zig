@@ -558,7 +558,10 @@ pub fn main(init: std.process.Init) !void {
     }
     if (comptime feat.events) ProcessEvents.cleanup();
     if (comptime feat.binary) ObjectUrlRegistry.cleanup();
-    if (comptime feat.fs_os) FsFdTable.cleanup();
+    if (comptime feat.fs_os) {
+        NodeFs37.cleanup();
+        FsFdTable.cleanup();
+    }
     if (comptime feat.weak) WeakRuntime.cleanup();
     if (comptime feat.symbol) SymbolRuntime.cleanup();
     if (comptime feat.util_web) ConsoleExtra.cleanup();

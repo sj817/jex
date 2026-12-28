@@ -33,7 +33,12 @@ import {
   lowerTaggedTemplate,
 } from './lower-builtin.ts'
 import { lowerClassExpression } from './lower-class.ts'
-import { lowerProcessCall, lowerProcessMember, wrapBuiltinFn } from './node-builtins.ts'
+import {
+  isProcessEnvMember,
+  lowerProcessCall,
+  lowerProcessMember,
+  wrapBuiltinFn,
+} from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
 
 export function lowerMember(env: ScopeEnv, n: MemberExpression): [IR, IR] {
@@ -177,6 +182,8 @@ function lowerDeleteExpr(env: ScopeEnv, n: UnaryExpression): IR {
     if (env.state.noArc) env.unit.fail(n, 'property writes require ARC')
     env.state.control = env.state.exceptions = true
     const key: IR = arg.computed ? lowerExpr(env, arg.property) : ['str', arg.property.name]
+    if (arg.object.type === 'MemberExpression' && isProcessEnvMember(env, arg.object))
+      return ['builtin', 'process_env_delete', key]
     return ['delete', lowerExpr(env, arg.object), key]
   }
   if (arg.type === 'ChainExpression' && arg.expression.type === 'MemberExpression') {
@@ -228,6 +235,8 @@ function lowerBinaryExpr(env: ScopeEnv, n: Extract<Node, { type: 'BinaryExpressi
   }
   if (n.operator === 'in') {
     env.state.control = env.state.exceptions = true
+    if (n.right.type === 'MemberExpression' && isProcessEnvMember(env, n.right))
+      return ['builtin', 'process_env_has', lowerExpr(env, n.left)]
     return ['in', lowerExpr(env, n.left), lowerExpr(env, n.right)]
   }
   if (n.operator === 'instanceof') return lowerInstanceof(env, n.left, n.right, lowerExpr)

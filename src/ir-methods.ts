@@ -223,6 +223,10 @@ export const streamNetMethods = new Set([
   'getEntries',
   'getEntriesByName',
   'getEntriesByType',
+  'getServers',
+  'setServers',
+  'resolve4',
+  'resolve6',
 ])
 export const throwingMethods = new Set([
   ...bufferReadMethods,
@@ -320,6 +324,7 @@ export const throwingMethods = new Set([
   'apply',
   'bind',
   'size',
+  'remove',
 ])
 
 const nonThrowingMethods = [

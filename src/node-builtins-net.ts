@@ -30,16 +30,26 @@ function makeStreamModule(): Exports {
     ['toWeb', fn('stream_writable_toWeb', 1, true, true, 'node:stream requires ARC')],
     ['fromWeb', fn('stream_writable_fromWeb', 2, true, true, 'node:stream requires ARC')],
   ])
+  const duplexExports: Exports = new Map<string, Binding | null>([
+    ['from', fn('stream_duplex_from', 1, true, true, 'node:stream requires ARC')],
+    ['toWeb', fn('stream_duplex_toWeb', 1, true, true, 'node:stream requires ARC')],
+    ['fromWeb', fn('stream_duplex_fromWeb', 2, true, true, 'node:stream requires ARC')],
+  ])
   const root: Exports = new Map<string, Binding | null>([
     ['Readable', { kind: 'builtin_ctor', name: 'Readable', exports: readableExports }],
     ['Writable', { kind: 'builtin_ctor', name: 'Writable', exports: writableExports }],
-    ['Duplex', { kind: 'builtin_ctor', name: 'Duplex' }],
+    ['Duplex', { kind: 'builtin_ctor', name: 'Duplex', exports: duplexExports }],
     ['Transform', { kind: 'builtin_ctor', name: 'Transform' }],
     ['PassThrough', { kind: 'builtin_ctor', name: 'PassThrough' }],
     ['pipeline', fn('stream_pipeline', 64, true, true, 'node:stream requires ARC')],
     ['finished', fn('stream_finished', 3, true, true, 'node:stream requires ARC')],
     ['compose', fn('stream_compose', 64, true, true, 'node:stream requires ARC')],
     ['addAbortSignal', fn('stream_addAbortSignal', 2, true, true, 'node:stream requires ARC')],
+    ['isErrored', fn('stream_isErrored', 1, false)],
+    ['isReadable', fn('stream_isReadable', 1, false)],
+    ['isWritable', fn('stream_isWritable', 1, false)],
+    ['isDestroyed', fn('stream_isDestroyed', 1, false)],
+    ['isDisturbed', fn('stream_isDisturbed', 1, false)],
     ['promises', { kind: 'namespace', exports: promises }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
@@ -87,6 +97,9 @@ function makeDnsPromisesModule(): Exports {
     ['resolve6', fn('dns_resolve6_promise', 1, true, true, 'node:dns requires ARC')],
     ['getServers', fn('dns_getServers', 0, false)],
     ['setServers', fn('dns_setServers', 1)],
+    ['getDefaultResultOrder', fn('dns_getDefaultResultOrder', 0, false)],
+    ['setDefaultResultOrder', fn('dns_setDefaultResultOrder', 1)],
+    ['Resolver', { kind: 'builtin_ctor', name: 'DnsPromisesResolver' }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -102,6 +115,12 @@ function makeDnsModule(): Exports {
     ['resolve6', fn('dns_resolve6', 2, true, true, 'node:dns requires ARC')],
     ['getServers', fn('dns_getServers', 0, false)],
     ['setServers', fn('dns_setServers', 1)],
+    ['getDefaultResultOrder', fn('dns_getDefaultResultOrder', 0, false)],
+    ['setDefaultResultOrder', fn('dns_setDefaultResultOrder', 1)],
+    ['Resolver', { kind: 'builtin_ctor', name: 'DnsResolver' }],
+    ['ADDRCONFIG', { kind: 'builtin_val', op: 'dns_const_ADDRCONFIG' }],
+    ['V4MAPPED', { kind: 'builtin_val', op: 'dns_const_V4MAPPED' }],
+    ['ALL', { kind: 'builtin_val', op: 'dns_const_ALL' }],
     ['promises', { kind: 'namespace', exports: promises }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
@@ -244,8 +263,12 @@ function makeDiagnosticsChannelModule(): Exports {
 }
 
 function makeAsyncHooksModule(): Exports {
+  const alsExports: Exports = new Map<string, Binding | null>([
+    ['snapshot', fn('als_snapshot', 0, true, true, 'node:async_hooks requires ARC')],
+    ['bind', fn('als_bind', 1, true, true, 'node:async_hooks requires ARC')],
+  ])
   const root: Exports = new Map<string, Binding | null>([
-    ['AsyncLocalStorage', { kind: 'builtin_ctor', name: 'AsyncLocalStorage' }],
+    ['AsyncLocalStorage', { kind: 'builtin_ctor', name: 'AsyncLocalStorage', exports: alsExports }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root

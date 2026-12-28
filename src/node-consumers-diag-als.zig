@@ -476,4 +476,60 @@ const NodeAsyncHooks = struct {
         }
         fail("unsupported AsyncLocalStorage method");
     }
+    fn capturePairsArray() V {
+        const cur = AsyncLocalRuntime.current orelse return Collection.make(true, &.{});
+        if (cur.entries.len == 0) return Collection.make(true, &.{});
+        const items = allocator.alloc(V, cur.entries.len * 2) catch @panic("out of memory");
+        defer allocator.free(items);
+        for (cur.entries, 0..) |rec, i| {
+            items[i * 2] = num(@floatFromInt(rec.id));
+            items[i * 2 + 1] = rec.val.read();
+        }
+        return Collection.make(true, items);
+    }
+    fn buildSnapFromPairs(pairs: *Collection) ?*AsyncCtxSnapshot {
+        const n = pairs.items.len / 2;
+        if (n == 0) return null;
+        const entries = allocator.alloc(AsyncCtxSnapshot.Entry, n) catch @panic("out of memory");
+        for (0..n) |i| {
+            entries[i] = .{ .id = @intFromFloat(pairs.items[i * 2].num), .val = pairs.items[i * 2 + 1].read() };
+        }
+        return AsyncCtxSnapshot.allocSnap(entries);
+    }
+    fn alsSnapshotRunner(frame: Frame) V {
+        const fn_v = Builtins.arg(frame.args, 0);
+        if (fn_v != .callable) {
+            Builtins.release(frame.args);
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+        }
+        defer fn_v.drop();
+        const snap = buildSnapFromPairs(frame.env[0].collection);
+        const prev = AsyncLocalRuntime.enter(snap);
+        defer {
+            AsyncLocalRuntime.restore(prev);
+            AsyncLocalRuntime.dropSnap(snap);
+        }
+        return fn_v.callable.call(if (frame.args.len > 1) frame.args[1..] else &.{});
+    }
+    fn alsBoundRunner(frame: Frame) V {
+        const snap = buildSnapFromPairs(frame.env[1].collection);
+        const prev = AsyncLocalRuntime.enter(snap);
+        defer {
+            AsyncLocalRuntime.restore(prev);
+            AsyncLocalRuntime.dropSnap(snap);
+        }
+        return frame.env[0].callable.callWithReceiver(frame.receiver, frame.args);
+    }
+    fn snapshot(args: []const V) V {
+        if (!use_arc) fail("node:async_hooks requires ARC");
+        defer Builtins.release(args);
+        return Callable.make(alsSnapshotRunner, 64, 0, &.{capturePairsArray()});
+    }
+    fn bind(args: []const V) V {
+        if (!use_arc) fail("node:async_hooks requires ARC");
+        defer Builtins.release(args);
+        const fn_v = Builtins.arg(args, 0);
+        if (fn_v != .callable) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+        return Callable.make(alsBoundRunner, 64, 0, &.{ fn_v.read(), capturePairsArray() });
+    }
 };

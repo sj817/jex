@@ -274,4 +274,114 @@ const NodeCryptoAsync = struct {
         }
         return NodeCrypto.randomBytes(args);
     }
+
+    fn extractBytesOrStr(v: V) ?[]const u8 {
+        if (v == .str) return v.str.bytes;
+        if (comptime feat.binary) if (v == .collection) return switch (v.collection.kind) {
+            .bytes => v.collection.bytes.?.slice(),
+            .typed_array => v.collection.typed_array.?.byteSlice(),
+            .data_view => v.collection.data_view.?.slice(),
+            .array_buffer => v.collection.array_buffer.?.sliceBytes(),
+            else => null,
+        };
+        return null;
+    }
+
+    fn parseArgon2Mode(v: V) ?std.crypto.pwhash.argon2.Mode {
+        if (v != .str) {
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"algorithm\" argument must be of type string");
+            return null;
+        }
+        const s = v.str.bytes;
+        if (eq(u8, s, "argon2d")) return .argon2d;
+        if (eq(u8, s, "argon2i")) return .argon2i;
+        if (eq(u8, s, "argon2id")) return .argon2id;
+        _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Invalid Argon2 algorithm");
+        return null;
+    }
+
+    fn parseArgon2U32(obj: *Collection, key: []const u8, min_val: f64, max_val: f64) ?u32 {
+        const slot = obj.lookup(key) orelse {
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Missing required Argon2 integer parameter");
+            return null;
+        };
+        if (slot.* != .num) {
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Argon2 parameter must be of type number");
+            return null;
+        }
+        const x = slot.num;
+        if (!std.math.isFinite(x) or @trunc(x) != x or x < min_val or x > max_val) {
+            _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "Argon2 parameter is out of range");
+            return null;
+        }
+        return @intFromFloat(x);
+    }
+
+    fn parseArgon2OptBytes(obj: *Collection, key: []const u8, ok: *bool) ?[]const u8 {
+        ok.* = true;
+        const slot = obj.lookup(key) orelse return null;
+        if (slot.* == .undef) return null;
+        const bytes = extractBytesOrStr(slot.*) orelse {
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Argon2 optional parameter must be a string or buffer");
+            ok.* = false;
+            return null;
+        };
+        return if (bytes.len > 0) bytes else null;
+    }
+
+    fn argon2Sync(args: []const V) V {
+        defer Builtins.release(args);
+        const mode = parseArgon2Mode(Builtins.arg(args, 0)) orelse return .undef;
+        const params_v = Builtins.arg(args, 1);
+        if (params_v != .collection or params_v.collection.kind != .object) {
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"parameters\" argument must be of type object");
+        }
+        const obj = params_v.collection;
+        const msg_slot = obj.lookup("message") orelse
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"parameters.message\" property must be a string or buffer");
+        const msg = extractBytesOrStr(msg_slot.*) orelse
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"parameters.message\" property must be a string or buffer");
+        const nonce_slot = obj.lookup("nonce") orelse
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"parameters.nonce\" property must be a string or buffer");
+        const nonce = extractBytesOrStr(nonce_slot.*) orelse
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"parameters.nonce\" property must be a string or buffer");
+        if (nonce.len < 8) {
+            return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The \"parameters.nonce\" length must be at least 8 bytes");
+        }
+        var ok = true;
+        const secret = parseArgon2OptBytes(obj, "secret", &ok);
+        if (!ok) return .undef;
+        const ad = parseArgon2OptBytes(obj, "associatedData", &ok);
+        if (!ok) return .undef;
+        const parallelism = parseArgon2U32(obj, "parallelism", 1.0, 16_777_215.0) orelse return .undef;
+        const tag_len_u32 = parseArgon2U32(obj, "tagLength", 4.0, 65_536.0) orelse return .undef;
+        const min_mem: f64 = @floatFromInt(@as(u64, parallelism) * 8);
+        const memory = parseArgon2U32(obj, "memory", min_mem, 4_294_967_295.0) orelse return .undef;
+        const passes = parseArgon2U32(obj, "passes", 1.0, 4_294_967_295.0) orelse return .undef;
+        const out = allocator.alloc(u8, @intCast(tag_len_u32)) catch @panic("out of memory");
+        std.crypto.pwhash.argon2.kdf(
+            allocator,
+            out,
+            msg,
+            nonce,
+            .{
+                .t = passes,
+                .m = memory,
+                .p = @intCast(parallelism),
+                .secret = secret,
+                .ad = ad,
+            },
+            mode,
+            global_io,
+        ) catch {
+            allocator.free(out);
+            return Flow.throwError("Error", "Argon2 key derivation failed");
+        };
+        return BufferBuiltin.makeFromRaw(out, true);
+    }
+
+    fn argon2(args: []const V) V {
+        if (comptime !feat.async_rt) unreachable;
+        return runSingle(args, argon2Sync);
+    }
 };

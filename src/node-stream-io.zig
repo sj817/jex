@@ -1,7 +1,7 @@
 // Native streaming file I/O (fs.createReadStream / fs.createWriteStream) and streaming zlib transforms.
 const NodeStreamIo = struct {
     const eq = std.mem.eql;
-    const ZlibStreamMode = enum { gzip, gunzip, deflate, inflate, deflate_raw, inflate_raw, unzip };
+    const ZlibStreamMode = enum { gzip, gunzip, deflate, inflate, deflate_raw, inflate_raw, unzip, zstd_compress, zstd_decompress };
     const default_chunk_size: usize = 65536;
     const max_chunk_size: usize = 1048576;
     const max_safe_int: f64 = 9007199254740991.0;
@@ -311,7 +311,7 @@ const NodeStreamIo = struct {
         defer Builtins.release(frame.args);
         const cb = Builtins.arg(frame.args, 0);
         const combined = concatAndClearChunks(frame.env[0].collection);
-        const is_decompress = comptime (mode == .gunzip or mode == .inflate or mode == .inflate_raw or mode == .unzip);
+        const is_decompress = comptime (mode == .gunzip or mode == .inflate or mode == .inflate_raw or mode == .unzip or mode == .zstd_decompress);
         if (comptime is_decompress) {
             if (combined.collection.bytes.?.len == 0) {
                 combined.drop();
@@ -327,6 +327,8 @@ const NodeStreamIo = struct {
             .inflate => NodeZlib.decompressSync(&.{combined}, .zlib),
             .inflate_raw => NodeZlib.decompressSync(&.{combined}, .raw),
             .unzip => NodeZlib.decompressSync(&.{combined}, null),
+            .zstd_compress => NodeZlibExtra.zstdCompressSync(&.{combined}),
+            .zstd_decompress => NodeZlibExtra.zstdDecompressSync(&.{combined}),
         };
         if (pending != null) {
             res.drop();

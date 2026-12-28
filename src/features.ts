@@ -32,6 +32,7 @@ export type RuntimeFeatures = {
   util_web: boolean
   constants: boolean
   mod_builtin: boolean
+  proc_more: boolean
 }
 
 function emptyFeatures(): RuntimeFeatures {
@@ -67,6 +68,7 @@ function emptyFeatures(): RuntimeFeatures {
     util_web: false,
     constants: false,
     mod_builtin: false,
+    proc_more: false,
   }
 }
 
@@ -176,15 +178,30 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
     if (op === 'fs_constants' || op === 'os_constants') f.constants = true
     else {
       f.fs_os = true
-      if (op.startsWith('fsp_') || op.startsWith('fs_cb_') || op === 'fs_watch') f.async_rt = true
+      if (
+        op.startsWith('fsp_') ||
+        op.startsWith('fs_cb_') ||
+        op === 'fs_watch' ||
+        op === 'fs_watchFile' ||
+        op === 'fs_unwatchFile' ||
+        op === 'fs_openAsBlob'
+      )
+        f.async_rt = true
       if (op === 'fs_watch' || op === 'fsp_watch') f.events = true
-      if (op === 'fsp_watch') f.symbol = true
+      if (op === 'fsp_watch' || op === 'fs_mkdtempDisposableSync' || op === 'fsp_mkdtempDisposable')
+        f.symbol = true
+      if (op === 'fs_openAsBlob') f.date = true
       if (op === 'fs_createReadStream' || op === 'fs_createWriteStream') f.streams = true
     }
   } else if (op.startsWith('url_') || op.startsWith('urlparams_')) {
     f.url = true
     if (op === 'url_fileURLToPath' || op === 'url_pathToFileURL') f.fs_os = true
-    if (op === 'url_domainToASCII' || op === 'url_domainToUnicode' || op === 'url_format')
+    if (
+      op === 'url_domainToASCII' ||
+      op === 'url_domainToUnicode' ||
+      op === 'url_format' ||
+      op === 'url_urlToHttpOptions'
+    )
       f.util_web = true
   } else if (
     op.startsWith('events_') ||
@@ -228,6 +245,7 @@ function markCryptoOp(f: RuntimeFeatures, op: string): boolean {
     op === 'crypto_pbkdf2' ||
     op === 'crypto_scrypt' ||
     op === 'crypto_hkdf' ||
+    op === 'crypto_argon2' ||
     op === 'crypto_randomFill'
   ) {
     f.crypto = true
@@ -306,13 +324,27 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
     op === 'qs_count_new'
   ) {
     f.streams = true
-  } else if (op.startsWith('sc_') || op.startsWith('dc_') || op === 'als_new') {
+  } else if (op.startsWith('sc_') || op.startsWith('dc_') || op.startsWith('als_')) {
     f.als_diag = true
     if (op === 'dc_tracingChannel') f.lang_ops = true
     if (op.startsWith('sc_')) {
       f.streams = true
       f.json = true
     }
+  } else if (
+    op === 'process_argv0' ||
+    op === 'process_execArgv' ||
+    op === 'process_ppid' ||
+    op === 'process_release' ||
+    op === 'process_features' ||
+    op === 'process_availableMemory' ||
+    op === 'process_constrainedMemory' ||
+    op === 'process_memoryUsage_rss' ||
+    op === 'process_emitWarning' ||
+    op === 'process_env_delete' ||
+    op === 'process_env_has'
+  ) {
+    f.proc_more = true
   } else if (op.startsWith('tls_')) {
     f.tls = true
   } else if (op === 'ws_new') {
@@ -475,6 +507,7 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
       else if (tagName === 'MessageEvent' || tagName === 'CloseEvent') f.events = true
       else if (tagName === 'URLPattern') f.url = true
       else if (tagName === 'PerformanceObserver') f.async_rt = true
+      else if (tagName === 'DnsResolver') f.net = true
       else f.streams = true
     } else if (op === 'tryDispose') {
       f.obj_extra = true

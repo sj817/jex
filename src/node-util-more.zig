@@ -194,6 +194,97 @@ const NodeUtilMore = struct {
         }
         return Collection.make(false, pack.values.items);
     }
+    fn debugMatchPattern(pat: []const u8, sec: []const u8) bool {
+        if (pat.len == 0) return false;
+        var pi: usize = 0;
+        var si: usize = 0;
+        var star_p: ?usize = null;
+        var star_s: usize = 0;
+        while (si < sec.len) {
+            if (pi < pat.len and pat[pi] == '*') {
+                star_p = pi;
+                pi += 1;
+                star_s = si;
+            } else if (pi < pat.len and std.ascii.toUpper(pat[pi]) == std.ascii.toUpper(sec[si])) {
+                pi += 1;
+                si += 1;
+            } else if (star_p) |sp| {
+                pi = sp + 1;
+                star_s += 1;
+                si = star_s;
+            } else return false;
+        }
+        while (pi < pat.len and pat[pi] == '*') pi += 1;
+        return pi == pat.len;
+    }
+    fn isDebugEnabled(sec: []const u8) bool {
+        const raw = ProcessBuiltin.environ_map.get("NODE_DEBUG") orelse return false;
+        if (raw.len == 0) return false;
+        var it = std.mem.splitScalar(u8, raw, ',');
+        while (it.next()) |pat| if (debugMatchPattern(pat, sec)) return true;
+        return false;
+    }
+    fn upperStr(s: []const u8) V {
+        if (s.len == 0) return str("");
+        const out = allocator.alloc(u8, s.len) catch @panic("out of memory");
+        for (s, 0..) |c, i| out[i] = std.ascii.toUpper(c);
+        return String.adopt(out);
+    }
+    fn debuglogEnabledFn(frame: Frame) V {
+        if (frame.env.len > 1) {
+            const box = frame.env[1].collection;
+            if (box.items[0] == .callable) {
+                const cb = box.items[0];
+                box.items[0] = .undef;
+                defer cb.drop();
+                cb.callable.call(&.{Callable.make(debuglogEnabledFn, 64, 0, &.{frame.env[0].read()})}).drop();
+                if (pending != null) {
+                    Builtins.release(frame.args);
+                    return .undef;
+                }
+            }
+        }
+        const msg = NodeUtil.format(frame.args);
+        defer msg.drop();
+        const pid: u64 = @intFromFloat(ProcessBuiltin.getPid().num);
+        const line = std.fmt.allocPrint(allocator, "{s} {d}: {s}", .{ frame.env[0].str.bytes, pid, msg.str.bytes }) catch @panic("out of memory");
+        defer allocator.free(line);
+        WebGlobals.writeLine(line, true);
+        return .undef;
+    }
+    fn debuglogNoopFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        if (frame.env.len > 0) {
+            const box = frame.env[0].collection;
+            if (box.items[0] == .callable) {
+                const cb = box.items[0];
+                box.items[0] = .undef;
+                defer cb.drop();
+                cb.callable.call(&.{Callable.make(debuglogNoopFn, 64, 0, &.{})}).drop();
+            }
+        }
+        return .undef;
+    }
+    fn debuglog(args: []const V) V {
+        defer Builtins.release(args);
+        const sec_v = Builtins.arg(args, 0);
+        if (sec_v != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"section\" argument must be of type string");
+        const cb_v = Builtins.arg(args, 1);
+        if (cb_v != .undef and cb_v != .callable) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"cb\" argument must be of type function");
+        if (isDebugEnabled(sec_v.str.bytes)) {
+            const up = upperStr(sec_v.str.bytes);
+            if (cb_v == .callable) return Callable.make(debuglogEnabledFn, 64, 0, &.{ up, Collection.make(true, &.{cb_v.read()}) });
+            return Callable.make(debuglogEnabledFn, 64, 0, &.{up});
+        }
+        if (cb_v == .callable) return Callable.make(debuglogNoopFn, 64, 0, &.{Collection.make(true, &.{cb_v.read()})});
+        return Callable.make(debuglogNoopFn, 64, 0, &.{});
+    }
+    fn getDebuglogProp(cb: Callable, name: []const u8) ?V {
+        if (!eq(u8, name, "enabled")) return null;
+        if (cb.code == &debuglogEnabledFn) return boolean(true);
+        if (cb.code == &debuglogNoopFn) return boolean(false);
+        return null;
+    }
 };
 
 const MimeParamEntry = struct {

@@ -36,7 +36,7 @@ import { lowerInstanceof, lowerTaggedTemplate } from './lower-builtin.ts'
 import { lowerClassExpression } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
 import { lowerYieldExpr, nodeHasSuspend } from './lower-gen.ts'
-import { lowerProcessCall } from './node-builtins.ts'
+import { isProcessEnvMember, lowerProcessCall } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
 
 export { lowerAsyncAssign } from './lower-async-assign.ts'
@@ -442,7 +442,11 @@ function lowerAsyncBinary(ctx: AsyncCtx, n: Extract<Node, { type: 'BinaryExpress
   }
   const rawL = lowerAsyncExpr(ctx, n.left)
   const left = containsAwait(n.right) ? spill(ctx, rawL) : rawL
-  if (n.operator === 'in') return ['in', left, lowerAsyncExpr(ctx, n.right)]
+  if (n.operator === 'in') {
+    if (n.right.type === 'MemberExpression' && isProcessEnvMember(ctx.env, n.right))
+      return ['builtin', 'process_env_has', left]
+    return ['in', left, lowerAsyncExpr(ctx, n.right)]
+  }
   if (n.operator === 'instanceof')
     return lowerInstanceof(ctx.env, n.left, n.right, (_, node) =>
       node === n.left ? left : lowerAsyncExpr(ctx, node),
@@ -488,6 +492,8 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
           const key: IR = arg.computed
             ? lowerAsyncExpr(ctx, arg.property)
             : ['str', arg.property.name]
+          if (arg.object.type === 'MemberExpression' && isProcessEnvMember(ctx.env, arg.object))
+            return ['builtin', 'process_env_delete', key]
           return ['delete', obj, key]
         }
         return ['lazy', '??', ['void', lowerAsyncExpr(ctx, arg)], ['bool', true]]

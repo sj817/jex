@@ -4,12 +4,14 @@ const NodeDnsExtra = struct {
 
     var servers: std.ArrayList([]u8) = .empty;
     var has_custom: bool = false;
+    var default_order: []const u8 = "verbatim";
 
     fn cleanup() void {
         for (servers.items) |s| RtHelpers.freeBytes(allocator, s);
         servers.deinit(allocator);
         servers = .empty;
         has_custom = false;
+        default_order = "verbatim";
     }
 
     fn parsePortDigits(s: []const u8) ?u16 {
@@ -176,5 +178,99 @@ const NodeDnsExtra = struct {
         const thunk = Callable.make(deliverCallbackFn, 0, 0, &.{ cb_v.read(), host_v, svc_v });
         Microtasks.enqueue(.{ .callback = thunk });
         return .undef;
+    }
+
+    fn getDefaultResultOrder(args: []const V) V {
+        defer Builtins.release(args);
+        return str(default_order);
+    }
+
+    fn setDefaultResultOrder(args: []const V) V {
+        defer Builtins.release(args);
+        const v = Builtins.arg(args, 0);
+        if (v == .str) {
+            if (eq(u8, v.str.bytes, "ipv4first")) {
+                default_order = "ipv4first";
+                return .undef;
+            }
+            if (eq(u8, v.str.bytes, "ipv6first")) {
+                default_order = "ipv6first";
+                return .undef;
+            }
+            if (eq(u8, v.str.bytes, "verbatim")) {
+                default_order = "verbatim";
+                return .undef;
+            }
+        }
+        return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'order' must be one of 'ipv4first', 'ipv6first', 'verbatim'");
+    }
+
+    fn resolverGetServersFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const st = frame.env[0].collection;
+        if (!st.items[0].boolean) return Collection.make(true, &.{str("127.0.0.53")});
+        const src = st.items[1].collection.items;
+        const items = allocator.alloc(V, src.len) catch @panic("out of memory");
+        defer allocator.free(items);
+        for (src, 0..) |item, i| items[i] = item.read();
+        return Collection.make(true, items);
+    }
+
+    fn resolverSetServersFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const a0 = Builtins.arg(frame.args, 0);
+        if (a0 != .collection or a0.collection.kind != .array) {
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"servers\" argument must be an instance of Array");
+        }
+        var next_vals: std.ArrayList(V) = .empty;
+        defer next_vals.deinit(allocator);
+        for (a0.collection.items) |item| {
+            if (item != .str) {
+                Builtins.release(next_vals.items);
+                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"servers\" entries must be of type string");
+            }
+            const norm = normalizeServerAlloc(item.str.bytes) orelse {
+                Builtins.release(next_vals.items);
+                return RtHelpers.throwCodeError("Error", "ERR_INVALID_IP_ADDRESS", "Invalid IP address");
+            };
+            next_vals.append(allocator, String.adopt(norm)) catch @panic("out of memory");
+        }
+        const st = frame.env[0].collection;
+        st.items[1].replace(Collection.make(true, next_vals.items));
+        st.items[0] = boolean(true);
+        return .undef;
+    }
+
+    fn ResolverMethod(comptime fam: ?std.Io.net.IpAddress.Family) type {
+        return struct {
+            fn call(frame: Frame) V {
+                return NodeDns.resolveFamily(frame.args, fam, frame.env[0].boolean);
+            }
+        };
+    }
+
+    fn resolverCancelFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        return .undef;
+    }
+
+    fn createResolver(args: []const V, is_promise: bool) V {
+        if (!use_arc) fail("node:dns requires ARC");
+        defer Builtins.release(args);
+        const opts = Builtins.arg(args, 0);
+        if (opts != .undef and opts != .nil and (opts != .collection or opts.collection.kind != .object)) {
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+        }
+        const srv_state = Collection.make(true, &.{ boolean(false), Collection.make(true, &.{}) });
+        defer srv_state.drop();
+        return Collection.make(false, &.{
+            str("\x00tag"),    str("DnsResolver"),
+            str("getServers"), Callable.make(resolverGetServersFn, 0, 0, &.{srv_state.read()}),
+            str("setServers"), Callable.make(resolverSetServersFn, 1, 0, &.{srv_state.read()}),
+            str("resolve"),    Callable.make(ResolverMethod(null).call, 3, 0, &.{boolean(is_promise)}),
+            str("resolve4"),   Callable.make(ResolverMethod(.ip4).call, 2, 0, &.{boolean(is_promise)}),
+            str("resolve6"),   Callable.make(ResolverMethod(.ip6).call, 2, 0, &.{boolean(is_promise)}),
+            str("cancel"),     Callable.make(resolverCancelFn, 0, 0, &.{}),
+        });
     }
 };

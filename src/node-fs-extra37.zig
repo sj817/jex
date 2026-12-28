@@ -1,0 +1,400 @@
+// Stage 9 node:fs additions: readvSync, writevSync, mkdtempDisposable, openAsBlob, watchFile/unwatchFile.
+const NodeFs37 = struct {
+    const eq = std.mem.eql;
+
+    var next_watcher_id: u64 = 1;
+    var watchers: std.ArrayList(V) = .empty;
+
+    fn parsePos(v: V) ?(?u64) {
+        if (v == .undef or v == .nil) return @as(?u64, null);
+        const x = FsFdTable.checkInt(
+            v,
+            0.0,
+            FsFdTable.max_safe_int,
+            "The \"position\" argument must be of type number",
+            "The value of \"position\" is out of range",
+        ) orelse return null;
+        return @as(?u64, @intFromFloat(x));
+    }
+
+    fn validateBuffers(v: V) ?[]const V {
+        if (v != .collection or v.collection.kind != .array) {
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"buffers\" argument must be an instance of Array");
+            return null;
+        }
+        const items = v.collection.items;
+        for (items) |item| {
+            if (FsFdTable.extractWritableBytes(item) == null) {
+                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"buffers\" argument must be an Array of ArrayBufferView");
+                return null;
+            }
+        }
+        return items;
+    }
+
+    fn readvSync(args: []const V) V {
+        if (!use_arc) fail("fs.readvSync requires ARC");
+        defer Builtins.release(args);
+        const fd = FsFdTable.requireFd(Builtins.arg(args, 0), "readv") orelse return .undef;
+        const items = validateBuffers(Builtins.arg(args, 1)) orelse return .undef;
+        const pos_opt = parsePos(Builtins.arg(args, 2)) orelse return .undef;
+        const ent = FsFdTable.getEntry(fd, "readv", true, false) orelse return .undef;
+        var total: usize = 0;
+        var cur_pos: ?u64 = pos_opt;
+        for (items) |item| {
+            const dst = FsFdTable.extractWritableBytes(item).?;
+            if (dst.len == 0) continue;
+            const read_at = cur_pos orelse ent.pos;
+            const n = ent.file.readPositionalAll(global_io, dst, read_at) catch |err|
+                return NodeFs.throwFsError(err, "readv", "");
+            total += n;
+            if (cur_pos) |p| {
+                cur_pos = p + @as(u64, @intCast(n));
+            } else {
+                ent.pos += @as(u64, @intCast(n));
+            }
+            if (n < dst.len) break;
+        }
+        return Builtins.size(total);
+    }
+
+    fn writevSync(args: []const V) V {
+        defer Builtins.release(args);
+        const fd = FsFdTable.requireFd(Builtins.arg(args, 0), "writev") orelse return .undef;
+        const items = validateBuffers(Builtins.arg(args, 1)) orelse return .undef;
+        const pos_opt = parsePos(Builtins.arg(args, 2)) orelse return .undef;
+        const ent = FsFdTable.getEntry(fd, "writev", false, true) orelse return .undef;
+        var total: usize = 0;
+        var cur_pos: ?u64 = pos_opt;
+        for (items) |item| {
+            const src = FsFdTable.extractWritableBytes(item).?;
+            const n = FsFdTable.writeBytesAt(ent, src, cur_pos) orelse return .undef;
+            total += n;
+            if (cur_pos) |p| cur_pos = p + @as(u64, @intCast(n));
+        }
+        return Builtins.size(total);
+    }
+
+    fn extractPathArg(path_v: V) V {
+        if (path_v == .str) return path_v.read();
+        if (comptime feat.binary) {
+            if (path_v == .collection and path_v.collection.kind == .bytes) {
+                return RtHelpers.makeStr(path_v.collection.bytes.?.slice());
+            }
+        }
+        return path_v.read();
+    }
+
+    fn mkdtempRemoveSyncThunk(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const path_arg = extractPathArg(frame.env[0]);
+        const opts = Collection.make(false, &.{
+            str("recursive"), boolean(true),
+            str("force"),     boolean(true),
+        });
+        return NodeFs.rmSync(&.{ path_arg, opts });
+    }
+
+    fn mkdtempRemoveAsyncThunk(frame: Frame) V {
+        if (comptime !feat.async_rt) fail("Promise and async require async runtime");
+        return NodeFs.wrapAsync(mkdtempRemoveSyncThunk(frame));
+    }
+
+    fn mkdtempDisposableSync(args: []const V) V {
+        const dir_path = NodeFsExtra.mkdtempSync(args);
+        if (pending != null) {
+            dir_path.drop();
+            return .undef;
+        }
+        const remove_fn = Callable.make(mkdtempRemoveSyncThunk, 0, 0, &.{dir_path.read()});
+        if (comptime feat.symbol) {
+            const disp_sym = SymbolRuntime.makeWellKnown(SymbolRuntime.DISPOSE_ID, "Symbol.dispose");
+            return Collection.make(false, &.{
+                str("path"),   dir_path,
+                str("remove"), remove_fn.read(),
+                disp_sym,      remove_fn,
+            });
+        }
+        return Collection.make(false, &.{
+            str("path"),   dir_path,
+            str("remove"), remove_fn,
+        });
+    }
+
+    fn fspMkdtempDisposable(args: []const V) V {
+        if (comptime !feat.async_rt) fail("Promise and async require async runtime");
+        if (!use_arc) fail("fs.promises.mkdtempDisposable requires ARC");
+        const dir_path = NodeFsExtra.mkdtempSync(args);
+        if (pending != null) {
+            dir_path.drop();
+            return NodeFs.wrapAsync(.undef);
+        }
+        const remove_fn = Callable.make(mkdtempRemoveAsyncThunk, 0, 0, &.{dir_path.read()});
+        const obj: V = if (comptime feat.symbol) blk: {
+            const disp_sym = SymbolRuntime.makeWellKnown(SymbolRuntime.ASYNC_DISPOSE_ID, "Symbol.asyncDispose");
+            break :blk Collection.make(false, &.{
+                str("path"),   dir_path,
+                str("remove"), remove_fn.read(),
+                disp_sym,      remove_fn,
+            });
+        } else Collection.make(false, &.{
+            str("path"),   dir_path,
+            str("remove"), remove_fn,
+        });
+        return NodeFs.wrapAsync(obj);
+    }
+
+    fn openAsBlob(args: []const V) V {
+        if (comptime !feat.async_rt) fail("Promise and async require async runtime");
+        if (comptime !feat.binary) fail("fs.openAsBlob requires binary runtime");
+        if (!use_arc) fail("fs.openAsBlob requires ARC");
+        defer Builtins.release(args);
+        const path_v = Builtins.arg(args, 0);
+        if (path_v != .str) {
+            _ = Flow.throwError("TypeError", "The \"path\" argument must be of type string");
+            return NodeFs.wrapAsync(.undef);
+        }
+        var mime: []u8 = &.{};
+        defer if (mime.len > 0) allocator.free(mime);
+        const opts_v = Builtins.arg(args, 1);
+        if (opts_v != .undef and opts_v != .nil) {
+            if (opts_v != .collection or opts_v.collection.kind != .object) {
+                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+                return NodeFs.wrapAsync(.undef);
+            }
+            if (opts_v.collection.lookup("type")) |slot| {
+                if (slot.* != .undef) {
+                    if (slot.* != .str) {
+                        _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.type\" property must be of type string");
+                        return NodeFs.wrapAsync(.undef);
+                    }
+                    mime = BlobBuiltin.normalizeType(slot.str.bytes);
+                }
+            }
+        }
+        const buf_v = NodeFs.readFileSync(&.{path_v.read()});
+        defer buf_v.drop();
+        if (pending != null) return NodeFs.wrapAsync(.undef);
+        const b = allocator.create(BlobObj) catch @panic("out of memory");
+        b.* = .{
+            .data = BlobObj.dupeBytes(buf_v.collection.bytes.?.slice()),
+            .mime = mime,
+            .is_file = false,
+            .name = &.{},
+            .last_modified = 0,
+        };
+        mime = &.{};
+        return NodeFs.wrapAsync(Collection.makeBlob(b));
+    }
+
+    fn makeZeroStats() V {
+        const is_f = Callable.make(NodeFs.boolThunk, 0, 0, &.{boolean(false)});
+        return Collection.make(false, &.{
+            str("size"),           num(0),
+            str("mtimeMs"),        num(0),
+            str("atimeMs"),        num(0),
+            str("ctimeMs"),        num(0),
+            str("isFile"),         is_f.read(),
+            str("isDirectory"),    is_f.read(),
+            str("isSymbolicLink"), is_f,
+        });
+    }
+
+    fn statOrZero(path_v: V) V {
+        const st = NodeFs.statSync(&.{path_v.read()});
+        if (pending != null) {
+            st.drop();
+            Flow.caught().drop();
+            return makeZeroStats();
+        }
+        return st;
+    }
+
+    fn statNum(obj: *Collection, key: []const u8) f64 {
+        const slot = obj.lookup(key) orelse return 0.0;
+        return if (slot.* == .num) slot.num else 0.0;
+    }
+
+    fn pushListener(arr: *Collection, cb: V) void {
+        const len = arr.items.len;
+        arr.items = allocator.realloc(arr.items, len + 1) catch @panic("out of memory");
+        arr.items[len] = cb;
+    }
+
+    fn removeListenerAt(arr: *Collection, idx: usize) void {
+        arr.items[idx].drop();
+        if (idx + 1 < arr.items.len) {
+            std.mem.copyForwards(V, arr.items[idx .. arr.items.len - 1], arr.items[idx + 1 ..]);
+        }
+        arr.items = allocator.realloc(arr.items, arr.items.len - 1) catch @panic("out of memory");
+    }
+
+    fn stopWatcherAt(idx: usize) void {
+        const w = watchers.swapRemove(idx);
+        const st = w.collection;
+        if (st.items[4].boolean) {
+            st.items[4] = boolean(false);
+            if (comptime feat.async_rt) _ = EventLoop.clearTimer(&.{st.items[3]});
+        }
+        st.items[2].replace(Collection.make(true, &.{}));
+        w.drop();
+        if (watchers.items.len == 0) {
+            watchers.deinit(allocator);
+            watchers = .empty;
+        }
+    }
+
+    fn findWatcherById(id: u64) ?usize {
+        for (watchers.items, 0..) |w, i| {
+            if (@as(u64, @intFromFloat(w.collection.items[5].num)) == id) return i;
+        }
+        return null;
+    }
+
+    fn findWatcherByPath(path: []const u8) ?usize {
+        for (watchers.items, 0..) |w, i| {
+            if (eq(u8, w.collection.items[0].str.bytes, path)) return i;
+        }
+        return null;
+    }
+
+    fn watchFileTick(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const st = frame.env[0].collection;
+        if (!st.items[4].boolean) return .undef;
+        const curr = statOrZero(st.items[0]);
+        const prev = st.items[1];
+        const changed = statNum(curr.collection, "size") != statNum(prev.collection, "size") or
+            statNum(curr.collection, "mtimeMs") != statNum(prev.collection, "mtimeMs");
+        if (!changed) {
+            curr.drop();
+            return .undef;
+        }
+        st.items[1] = curr.read();
+        defer prev.drop();
+        defer curr.drop();
+        const list = st.items[2].collection;
+        var snap: std.ArrayList(V) = .empty;
+        defer RtHelpers.dropList(&snap);
+        for (list.items) |cb| snap.append(allocator, cb.read()) catch @panic("out of memory");
+        for (snap.items) |cb| {
+            if (pending != null or !st.items[4].boolean) break;
+            cb.callable.call(&.{ curr.read(), prev.read() }).drop();
+        }
+        return .undef;
+    }
+
+    fn statWatcherRefFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        return frame.receiver.read();
+    }
+
+    fn statWatcherCloseFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        if (findWatcherById(@intFromFloat(frame.env[0].num))) |idx| stopWatcherAt(idx);
+        return .undef;
+    }
+
+    fn makeStatWatcher(id: u64) V {
+        const id_v = num(@floatFromInt(id));
+        return Collection.make(false, &.{
+            str("\x00tag"), str("StatWatcher"),
+            str("ref"),     Callable.make(statWatcherRefFn, 0, 0, &.{}),
+            str("unref"),   Callable.make(statWatcherRefFn, 0, 0, &.{}),
+            str("close"),   Callable.make(statWatcherCloseFn, 0, 0, &.{id_v}),
+        });
+    }
+
+    fn parseWatchInterval(opts_v: V) ?f64 {
+        var interval_ms: f64 = 5007.0;
+        if (opts_v == .undef or opts_v == .nil) return interval_ms;
+        if (opts_v != .collection or opts_v.collection.kind != .object) {
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            return null;
+        }
+        if (opts_v.collection.lookup("interval")) |slot| {
+            if (slot.* != .undef) {
+                if (slot.* != .num) {
+                    _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.interval\" property must be of type number");
+                    return null;
+                }
+                if (std.math.isFinite(slot.num)) interval_ms = @min(@max(slot.num, 10.0), 2_147_483_647.0);
+            }
+        }
+        return interval_ms;
+    }
+
+    fn watchFile(args: []const V) V {
+        if (comptime !feat.async_rt) fail("fs.watchFile requires async runtime");
+        if (!use_arc) fail("fs.watchFile requires ARC");
+        defer Builtins.release(args);
+        const path = NodeFs.requirePath(args, 0) orelse return .undef;
+        const a1 = Builtins.arg(args, 1);
+        const has_opts = a1 != .callable;
+        const listener_v = if (has_opts) Builtins.arg(args, 2) else a1;
+        if (listener_v != .callable) {
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
+        }
+        const interval_ms = parseWatchInterval(if (has_opts) a1 else .undef) orelse return .undef;
+        if (findWatcherByPath(path)) |idx| {
+            const existing = watchers.items[idx].collection;
+            pushListener(existing.items[2].collection, listener_v.read());
+            return makeStatWatcher(@intFromFloat(existing.items[5].num));
+        }
+        const id = next_watcher_id;
+        next_watcher_id += 1;
+        const path_v = args[0].read();
+        const prev_stats = statOrZero(path_v);
+        const listeners = Collection.make(true, &.{listener_v.read()});
+        const st = Collection.make(true, &.{
+            path_v,
+            prev_stats,
+            listeners,
+            num(0),
+            boolean(true),
+            num(@floatFromInt(id)),
+        });
+        const poll_cb = Callable.make(watchFileTick, 0, 0, &.{st.read()});
+        st.collection.items[3] = EventLoop.scheduleTimer(&.{ poll_cb, num(interval_ms) }, true);
+        watchers.append(allocator, st) catch @panic("out of memory");
+        return makeStatWatcher(id);
+    }
+
+    fn unwatchFile(args: []const V) V {
+        defer Builtins.release(args);
+        const path = NodeFs.requirePath(args, 0) orelse return .undef;
+        const listener_v = Builtins.arg(args, 1);
+        if (listener_v != .undef and listener_v != .callable) {
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
+        }
+        var i = watchers.items.len;
+        while (i > 0) {
+            i -= 1;
+            const st = watchers.items[i].collection;
+            if (!eq(u8, st.items[0].str.bytes, path)) continue;
+            if (listener_v == .undef) {
+                stopWatcherAt(i);
+                continue;
+            }
+            const list = st.items[2].collection;
+            var j = list.items.len;
+            while (j > 0) {
+                j -= 1;
+                if (V.same(list.items[j], listener_v)) {
+                    removeListenerAt(list, j);
+                    break;
+                }
+            }
+            if (list.items.len == 0) stopWatcherAt(i);
+        }
+        return .undef;
+    }
+
+    fn cleanup() void {
+        while (watchers.items.len > 0) {
+            stopWatcherAt(watchers.items.len - 1);
+        }
+        watchers.deinit(allocator);
+        watchers = .empty;
+    }
+};

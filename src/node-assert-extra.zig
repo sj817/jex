@@ -98,4 +98,56 @@ const NodeAssertExtra = struct {
         }
         return .undef;
     }
+
+    fn toAssertionStr(v: V) V {
+        if (v == .str) return v.read();
+        if (v == .callable) return String.adopt(WebGlobals.toStringOwned(v));
+        if (v == .collection) {
+            const k = v.collection.kind;
+            const ok_num_str = k == .url or k == .search_params or k == .regexp or k == .bytes or
+                (if (comptime feat.bigint) k == .bigint else false) or
+                (if (comptime feat.symbol) k == .symbol else false);
+            if (!ok_num_str) return String.adopt(WebGlobals.toStringOwned(v));
+        }
+        return NumberBuiltin.stringCall(&.{v.read()});
+    }
+
+    fn createAssertionError(args: []const V) V {
+        defer Builtins.release(args);
+        const opts = Builtins.arg(args, 0);
+        if (opts != .undef and opts != .nil and (opts != .collection or opts.collection.kind != .object)) {
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+        }
+        var msg_v: V = .undef;
+        var actual_v: V = .undef;
+        var expected_v: V = .undef;
+        var op_v: V = .undef;
+        if (opts == .collection) {
+            const col = opts.collection;
+            if (col.lookup("message")) |s| msg_v = s.*;
+            if (col.lookup("actual")) |s| actual_v = s.*;
+            if (col.lookup("expected")) |s| expected_v = s.*;
+            if (col.lookup("operator")) |s| op_v = s.*;
+        }
+        const op_str: V = if (op_v == .undef) str("==") else toAssertionStr(op_v);
+        const generated = msg_v == .undef;
+        const final_msg: V = if (generated) blk: {
+            const act_s = NodeUtil.inspectToString(actual_v, true);
+            defer act_s.drop();
+            const exp_s = NodeUtil.inspectToString(expected_v, true);
+            defer exp_s.drop();
+            break :blk String.adopt(std.mem.concat(allocator, u8, &.{ act_s.str.bytes, " ", op_str.str.bytes, " ", exp_s.str.bytes }) catch @panic("out of memory"));
+        } else toAssertionStr(msg_v);
+        const err = Collection.make(false, &.{
+            str("name"),             str("AssertionError"),
+            str("code"),             str("ERR_ASSERTION"),
+            str("message"),          final_msg,
+            str("actual"),           actual_v.read(),
+            str("expected"),         expected_v.read(),
+            str("operator"),         op_str,
+            str("generatedMessage"), boolean(generated),
+        });
+        err.collection.is_error = true;
+        return err;
+    }
 };
