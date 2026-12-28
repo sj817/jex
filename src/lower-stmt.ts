@@ -119,12 +119,19 @@ function lowerClassDeclaration(env: ScopeEnv, n: Class): IR[] {
     }
     if (!('kind' in m)) env.unit.fail(m, 'expected class method')
     const fn = m.value
-    if ((m.kind !== 'constructor' && m.kind !== 'method') || fn.async || fn.generator || !fn.body)
-      env.unit.fail(m, 'expected synchronous method')
     const ctor = m.kind === 'constructor'
+    if (
+      (m.kind !== 'constructor' && m.kind !== 'method') ||
+      fn.generator ||
+      !fn.body ||
+      (ctor && fn.async)
+    )
+      env.unit.fail(m, 'expected non-generator method')
+    if (fn.async && env.state.noArc) env.unit.fail(m, 'Promise and async require ARC')
     const id = ++env.state.nextId
     env.state.all[id] = env.state.compile(env.unit, fn.params, fn.body.body, {
       home: { slot, derived, kind: ctor ? 'ctor' : 'method' },
+      isAsync: fn.async,
     })
     definition.push([
       'member',

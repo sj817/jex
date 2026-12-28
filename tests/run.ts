@@ -306,7 +306,7 @@ try {
     'class A { #secret=2 }',
     'class A { get x(){return 2} }',
     'class A { static {} }',
-    'class A { async f(){} }',
+    'class A { async constructor(){} }',
     'class A { constructor(){ return {} } }',
     'class A {} class B extends A { constructor(){ this.n=2; super() } }',
     'class A {} class B extends A { constructor(){ super(this.x) } }',
@@ -324,8 +324,8 @@ try {
     'let x = x',
     'const a =',
     'function f(){ return missing }',
-    'async function f() {}',
-    'const f=async ()=>1',
+    'await 1',
+    'async function f() { for await (const x of []) {} }',
     'const f=function*(){}',
     'const a = [1,,3]',
     'const x = {__proto__: null}',
@@ -352,8 +352,8 @@ try {
   }
   console.log(
     'PASS',
-    invalid.length + 11,
-    'invalid sources, 24 no-ARC writes, 67 invalid runtime operations and 6 uncaught errors verified',
+    invalid.length + 15,
+    'invalid sources, 30 no-ARC writes, 69 invalid runtime operations and 9 uncaught errors verified',
   )
 } finally {
   rmSync(tmp, { recursive: true, force: true })

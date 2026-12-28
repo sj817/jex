@@ -1,5 +1,6 @@
 const std = @import("std");
 const ops = @import("codegen-ops.zig");
+const async_gen = @import("codegen-async.zig");
 const Json = std.json.Value;
 const S = []const u8;
 const WriteError = std.Io.Writer.Error;
@@ -38,6 +39,7 @@ const Emitter = struct {
     serial: usize = 0,
     control: bool = false,
     exceptions: bool = false,
+    async_mode: bool = false,
     zone: usize = 0,
 
     pub fn put(self: *Emitter, s: S) WriteError!void {
@@ -97,6 +99,7 @@ const Emitter = struct {
         try ops.emitExpr(self, op, args, id);
     }
     fn emitControl(self: *Emitter, op: S, args: []const Json, id: usize) WriteError!bool {
+        if (self.async_mode and try async_gen.emitAsyncStmt(self, op, args)) return true;
         if (is(op, "try")) {
             try self.region(args[0]);
             if (!is(tag(args[1]), "none")) {
@@ -175,12 +178,12 @@ const Emitter = struct {
     }
     // A function record holds its arity, total local slot count and statement list.
     fn function(self: *Emitter, n: Json, id: usize) WriteError!void {
+        if (n.array.items.len == 4) return async_gen.emitAsyncFunction(self, n, id);
         const arity: usize = @intCast(at(n, 0).integer);
         const slots = at(n, 1).integer;
         if (id == 0) try self.put("\nfn entry(") else try self.out.print("\nfn jex_fn_{d}(", .{id});
         if (id != 0) try self.put("frame: Frame");
         try self.put(") V {\n");
-        if (id == 0) try self.put("defer dropGlobals();\n");
         if (id != 0) {
             if (self.exceptions and arity > 0) try self.put("var consumed:usize=0; defer frame.releaseExtra(consumed);\n") else try self.out.print("defer frame.releaseExtra({d});\n", .{arity});
         }
@@ -226,6 +229,8 @@ pub fn main(init: std.process.Init) !void {
     try emitter.put(@embedFile("regex-parse.zig"));
     try emitter.put(@embedFile("regex-vm.zig"));
     try emitter.put(@embedFile("regex.zig"));
+    try emitter.put(@embedFile("promise.zig"));
+    try emitter.put(@embedFile("promise-comb.zig"));
     try emitter.put(@embedFile("json.zig"));
     try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });
     const slots = ir.object.get("globals").?.integer;

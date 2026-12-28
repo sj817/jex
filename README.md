@@ -1,6 +1,6 @@
 # Jex — JavaScript → Executable
 
-**0.1.0-alpha.13 · Windows x64 本地预览**
+**0.1.0-alpha.14 · Windows x64 本地预览**
 
 从一个入口文件出发，把多个本地 TypeScript 或 JavaScript 模块编译成一个独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。支持的语言子集见下文。
 
@@ -75,10 +75,10 @@ npm.cmd run check
 | number、boolean、string、null、undefined | 算术、指数（`**`）、32 位位运算（`~`、`&`、`|`、`^`、`<<`、`>>`、`>>>`）、数值比较、严格相等、字符串拼接。非显式转换的任意字符串算术运算会在运行时报错 |
 | let、const、if、三元表达式、for、for...of、while、do...while、switch | 支持不带标签的 break 和 continue。标识符支持前置和后置自增、自减。赋值限独立语句或循环更新，支持全部算术/位复合赋值与短路逻辑赋值（`&&=`、`||=`、`??=`） |
 | typeof、void | 支持基本值、函数、类和对象。直接对未声明标识符使用 typeof 得到字符串 undefined。void 会求值并丢弃结果 |
-| 顶层同步函数、递归、箭头函数、匿名函数表达式 | 函数可以传参、返回、存入数组和捕获外层变量。缺少的参数为 undefined，多余参数仍会求值 |
-| console.log、process.argv[2] 及更高的常量索引 | 简单空格分隔输出，无格式化占位符。只实现这两项宿主能力 |
+| 顶层函数、递归、箭头函数、匿名函数表达式（含 `async`） | 函数可以传参、返回、存入数组和捕获外层变量。缺少的参数为 undefined，多余参数仍会求值。`async` 函数与 `await` 表达式编译为原生显式状态机（需默认 ARC 模式） |
+| console.log、process.argv[2] 及更高的常量索引、queueMicrotask | 简单空格分隔输出，无格式化占位符。微任务队列在入口返回后自动排空至空 |
 
-尚不支持 CommonJS require、动态 import、循环模块执行、异步、npm 依赖及动态代码。浮点格式、求值顺序和诊断仍需更多对照用例。
+尚不支持 CommonJS require、动态 import、循环模块执行、顶层 `await`、`for await...of`、生成器、定时器/I/O 事件循环、npm 依赖及动态代码。浮点格式、求值顺序和诊断仍需更多对照用例。
 
 ## 控制流与异常
 
@@ -89,11 +89,11 @@ node jex.ts build examples/errors.ts --memory-stats
 
 示例在 price 函数里拒绝负数，调用者捕获异常后继续处理其余价格。四次迭代都会打印 checked，包括抛错和执行 continue 的迭代。
 
-- 支持同步 throw、try/catch、try/finally 和 try/catch/finally。catch 可以省略参数或使用解构。可以抛出普通值，包括 null 和 undefined。
-- `new Error(message)` 和 `Error(message)` 支持 name、message 和 `instanceof Error`。`JSON.parse` 与 `RegExp` 非法模式/标志会抛出可捕获的 `SyntaxError`，集合、JSON 循环引用、无效比较器、非全局正则传入 `matchAll`/`replaceAll`、正则传入 `startsWith`/`endsWith`/`includes` 及 `Object.*`/`Array.from` 的无效入参会抛出可捕获的 `TypeError`，越界 `toFixed`/`toString`/`repeat`/`fromCodePoint`/`with` 及无效日期 `toISOString` 会抛出可捕获的 `RangeError`（均为 `instanceof Error`）。暂不支持 stack、cause 和自定义错误子类。
+- 支持同步与 `async` 方法中的 throw、try/catch、try/finally 和 try/catch/finally（`await` 可出现在 `try`/`catch`/`finally` 任意位置）。catch 可以省略参数或使用解构。可以抛出普通值，包括 null 和 undefined。
+- `new Error(message)` 和 `Error(message)` 支持 name、message 和 `instanceof Error`。`JSON.parse` 与 `RegExp` 非法模式/标志会抛出可捕获的 `SyntaxError`，集合、JSON 循环引用、无效比较器、Promise 自解析环/非法执行器/非可迭代组合器入参、非全局正则传入 `matchAll`/`replaceAll`、正则传入 `startsWith`/`endsWith`/`includes` 及 `Object.*`/`Array.from` 的无效入参会抛出或拒绝可捕获的 `TypeError`，`Promise.any` 全员拒绝时返回带 `errors` 数组的 `AggregateError`，越界 `toFixed`/`toString`/`repeat`/`fromCodePoint`/`with` 及无效日期 `toISOString` 会抛出可捕获的 `RangeError`（均为 `instanceof Error`）。暂不支持 stack、cause 和自定义错误子类。
 - finally 在返回、抛错或跳出当前作用域时执行。如果 finally 自身返回、抛错或跳转，则覆盖此前的操作。
 - switch 按严格相等匹配，支持 default 和贯穿执行。请用花括号包住 case 中的 let 或 const 声明。暂不支持标签跳转。
-- 未捕获的显式异常会在 stderr 输出 Uncaught，清理后以状态码 1 退出。Jex 不支持的运行时操作仍以状态码 2 退出，无法用 catch 捕获。开启内存统计后，分配与释放不平衡会以状态码 3 退出。
+- 未捕获的显式异常以及微任务排空后仍未处理的 Promise rejection 均会在 stderr 输出 Uncaught，清理所有资源后以状态码 1 退出。Jex 不支持的运行时操作仍以状态码 2 退出，无法用 catch 捕获。开启内存统计后，分配与释放不平衡会以状态码 3 退出。
 
 ## 类与继承
 
@@ -105,7 +105,7 @@ node jex.ts build examples/classes.ts
 示例从 10 开始计数。子类把步长 3 加倍，调用父类的 add，最后输出 `16 true 1`。第二项表示实例也属于父类，第三项是静态字段记录的创建次数。
 
 - 支持模块顶层的具名 class 声明、具名导出和具名类的默认导出。可用 new 创建实例，通过 instanceof 检查本类和祖先类。每个实例单独初始化自己的字段。
-- 支持 constructor、公开字段、实例方法、static 字段和方法。方法内可用 this，箭头函数可捕获 this。调用方法请写 `obj.method()`，暂不支持单独提取方法值。
+- 支持 constructor、公开字段、同步与 `async` 实例/静态方法、static 字段。方法内可用 this，箭头函数可捕获 this。调用方法请写 `obj.method()`，暂不支持单独提取方法值。
 - 支持单继承、覆写、super.method() 和静态方法继承。派生类省略构造器时自动转发参数。显式派生构造器必须以 super(...) 开头。父类初始化完成后执行子类字段初始化，再执行剩余构造语句。
 - 默认 ARC 模式支持实例别名和共享修改。字段、数组或闭包形成回指时会拒绝写入。使用 `--no-arc` 时支持字段初始化、构造器内直接写 `this.name = value` 和只读方法。初始化后不能修改属性，读取实例可能需要深拷贝。
 - 暂不支持类表达式、匿名类、私有字段 #x、计算成员名、存取器、静态块、装饰器、参数属性、构造器返回值和动态原型修改。
@@ -148,6 +148,8 @@ node jex.ts build examples/schedule.ts
 .\dist\schedule.exe
 node jex.ts build examples/regex.ts
 .\dist\regex.exe
+node jex.ts build examples/async.ts
+.\dist\async.exe
 ```
 
 | 范围 | 已接入的成员 |
@@ -157,6 +159,7 @@ node jex.ts build examples/regex.ts
 | Number 与全局转换 | `Number(...)`、`Boolean(...)`、`isNaN`、`isFinite`、`parseInt`、`parseFloat`、`Number.isNaN`、`Number.isFinite`、`Number.isInteger`、`Number.isSafeInteger`、`Number.parseInt`、`Number.parseFloat`、`Number` 数值常量（`MAX_SAFE_INTEGER`、`MIN_SAFE_INTEGER`、`MAX_VALUE`、`MIN_VALUE`、`EPSILON`、`POSITIVE_INFINITY`、`NEGATIVE_INFINITY`、`NaN`）、`toFixed`、`toString(radix?)` |
 | Date | `new Date(...)`、`Date.now`、`Date.UTC`、`Date.parse`（ISO-8601 与 RFC 2822）、`getTime`/`setTime`/`valueOf`、`toISOString`、`toUTCString`、`toJSON`、`getTimezoneOffset`、全部 UTC 与本地分量 getter/setter、`instanceof Date`、数值比较/差值运算与 `JSON.stringify` 集成 |
 | RegExp | 正则字面量 `/pat/flags`、`new RegExp(pat?, flags?)`、`RegExp(pat?, flags?)`、`test`、`exec`、`toString`、`String(re)`、`source`、`flags`、`global`、`ignoreCase`、`multiline`、`dotAll`、`unicode`、`sticky`、`lastIndex`、`instanceof RegExp`；支持 `gimsuy` 标志、捕获与非捕获组、反向引用、正负前瞻、贪婪/惰性量词与字符类 |
+| Promise 与异步 | `new Promise(executor)`、`then`、`catch`、`finally`、`Promise.resolve`、`Promise.reject`、`Promise.withResolvers`、`Promise.all`、`Promise.allSettled`、`Promise.race`、`Promise.any`、`queueMicrotask`、`instanceof Promise`、`async` 函数/箭头函数/类方法与 `await` |
 | Map 与 Set | `new Map(entries?)`、`new Set(iterable?)`、size、set、get、add、has、delete、clear、keys、values、entries、forEach、`for...of`、`instanceof Map/Set` |
 | Object | Object.keys、Object.values、Object.entries、Object.fromEntries、Object.assign、Object.hasOwn、Object.is |
 | JSON | JSON.parse、JSON.stringify（含嵌套对象/数组、转义、Unicode、格式化缩进、`replacer`、`toJSON`、可捕获 `SyntaxError`/`TypeError` 与循环引用检测） |
@@ -184,6 +187,7 @@ node jex.ts build examples/data.ts --memory-stats
 - `JSON.parse` 复用 Zig `std.json` 解析并按 JS 语义转换数字、重复键与代理对，非法 JSON 抛出可捕获的 `SyntaxError`；暂不支持 `reviver` 参数及 JSON 字符串中的孤立 UTF-16 代理项。`JSON.stringify` 支持 `space`、`replacer`（数组或函数）和 `toJSON`，遇到动态循环引用时抛出可捕获的 `TypeError`；`Array.from` 暂不支持第 3 个 `thisArg` 参数，`forEach` 暂不支持 `thisArg`。
 - `Date` 严格遵循 ECMA-262 `±8.64e15 ms` 时间范围裁剪与外推格里高利历；Windows 平台通过系统时区 API 还原本地时区与夏令时偏移；无效日期调用 `toISOString()` 抛出可捕获 `RangeError`，`toJSON()` 返回 `null`。`--no-arc` 模式支持 `Date` 构造、只读查询与格式化，拒绝原地 `set*` / `setUTC*` 写入；暂不支持不带 `new` 直接调用 `Date()` 或 locale 格式化方法（`toLocaleString` 等）。
 - `RegExp` 采用 Zig 原生回溯 NFA 虚拟机实现（UTF-16 码元语义，带零宽循环防护与步数预算），匹配数组同时暴露 `.index`、`.input` 与 `.groups` 并融入 `Object.keys`/`Object.hasOwn`/`JSON.stringify`。`--no-arc` 模式支持无状态 `test`/`exec` 以及 `search`、`match`、`matchAll`、`replace`、`replaceAll`、`split`，拒绝写入 `lastIndex` 以及带 `g`/`y` 标志的有状态 `exec`/`test`。暂不支持 `d`/`v` 标志、后行断言（`(?<=...)`/`(?<!...)`）、命名捕获组（`(?<name>...)`）及 Unicode 属性转义（`\p{...}`），遇到时会明确报告不支持。
+- `Promise` 与 `async / await` 基于 Zig 原生状态机与 FIFO 微任务队列实现，无追踪式 GC：`async` 函数在编译器降级为显式基本块状态机（支持表达式任意位置 `await`、`&&`/`||`/`??`/`?:`/`?.` 短路、`for`/`while`/`do...while`/`for...of`/`switch` 与嵌套 `try/catch/finally`），模块全局变量延后至微任务排空后统一释放，孤儿挂起帧在退出前确定性清理。由于待决 Promise 与异步挂起依赖共享可变状态，`--no-arc` 模式会在编译期与运行期明确拒绝 `Promise`、`queueMicrotask` 与 `async`。暂不支持自定义 thenable 对象（非原生 `Promise`）、顶层 `await`、`for await...of`、异步成员逻辑赋值（`obj.x ??= await ...`）与 `setTimeout` 等宏任务定时器。
 
 ## 数组和普通对象
 

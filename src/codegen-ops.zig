@@ -121,7 +121,7 @@ pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!
         try e.out.print("Class.initialize({d});\n", .{args[0].integer});
         if (e.exceptions) try e.propagate();
     } else if (is(op, "receiver")) {
-        try e.put("frame.receiver.read()");
+        try e.put(if (e.async_mode) "af.receiver.read()" else "frame.receiver.read()");
     } else if (is(op, "define")) {
         try e.put("Collection.define(frame.receiver,");
         try e.emit(args[0]);
@@ -161,7 +161,8 @@ pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!
         try e.emit(args[1]);
         try e.put(")");
     } else if (is(op, "get") and (is(tag(args[0]), "local") or is(tag(args[0]), "env"))) {
-        try e.put(if (is(tag(args[0]), "env")) "Collection.getBorrowed(frame.env[" else "Collection.getBorrowed(vars[");
+        const is_env = is(tag(args[0]), "env");
+        try e.put(if (is_env) (if (e.async_mode) "Collection.getBorrowed(af.env[" else "Collection.getBorrowed(frame.env[") else (if (e.async_mode) "Collection.getBorrowed(af.slots[" else "Collection.getBorrowed(vars["));
         try e.index(at(args[0], 1));
         try e.put("], ");
         try e.emit(args[1]);
@@ -272,27 +273,35 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
             try e.emit(args[0]);
         } else {
             const local = is(op, "stepLocal");
-            try e.put(if (local) "V.step(&vars[" else "V.step(globalSlot(");
+            try e.put(if (local) (if (e.async_mode) "V.step(&af.slots[" else "V.step(&vars[") else "V.step(globalSlot(");
             try e.index(args[0]);
             try e.put(if (local) "]" else ")");
         }
         try e.out.print(", {}, {})", .{ args[1].bool, args[2].bool });
     } else if (is(op, "init")) {
-        try e.put("vars[");
-        try e.index(args[0]);
-        try e.put("] = ");
-        try e.emit(args[1]);
-        try e.put(";\ndefer vars[");
-        try e.index(args[0]);
-        try e.put("].drop();\n");
+        if (e.async_mode) {
+            try e.put("V.replace(&af.slots[");
+            try e.index(args[0]);
+            try e.put("], ");
+            try e.emit(args[1]);
+            try e.put(");\n");
+        } else {
+            try e.put("vars[");
+            try e.index(args[0]);
+            try e.put("] = ");
+            try e.emit(args[1]);
+            try e.put(";\ndefer vars[");
+            try e.index(args[0]);
+            try e.put("].drop();\n");
+        }
     } else if (is(op, "set")) {
-        try e.put("V.replace(&vars[");
+        try e.put(if (e.async_mode) "V.replace(&af.slots[" else "V.replace(&vars[");
         try e.index(args[0]);
         try e.put("], ");
         try e.emit(args[1]);
         try e.put(");\n");
     } else if (is(op, "argv") or is(op, "env") or is(op, "local")) {
-        try e.put(if (is(op, "argv")) "argument(" else if (is(op, "env")) "frame.env[" else "vars[");
+        try e.put(if (is(op, "argv")) "argument(" else if (is(op, "env")) (if (e.async_mode) "af.env[" else "frame.env[") else (if (e.async_mode) "af.slots[" else "vars["));
         try e.index(args[0]);
         try e.put(if (is(op, "argv")) ")" else "].read()");
     } else if (is(op, "str")) {
@@ -338,11 +347,19 @@ pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
         try e.put("; }");
     } else if (is(op, "guard")) {
         const slot = args[0].integer;
-        try e.out.print("guard{d}: {{ vars[{d}]=", .{ id, slot });
-        try e.emit(args[1]);
-        try e.out.print("; defer vars[{d}].drop(); if(vars[{d}]==.nil or vars[{d}]==.undef) break :guard{d} V.undef; break :guard{d} ", .{ slot, slot, slot, id, id });
-        try e.emit(args[2]);
-        try e.put("; }");
+        if (e.async_mode) {
+            try e.out.print("guard{d}: {{ V.replace(&af.slots[{d}], ", .{ id, slot });
+            try e.emit(args[1]);
+            try e.out.print("); if(af.slots[{d}]==.nil or af.slots[{d}]==.undef) break :guard{d} V.undef; const gres{d}:V=", .{ slot, slot, id, id });
+            try e.emit(args[2]);
+            try e.out.print("; V.replace(&af.slots[{d}], V.undef); break :guard{d} gres{d}; }}", .{ slot, id, id });
+        } else {
+            try e.out.print("guard{d}: {{ vars[{d}]=", .{ id, slot });
+            try e.emit(args[1]);
+            try e.out.print("; defer vars[{d}].drop(); if(vars[{d}]==.nil or vars[{d}]==.undef) break :guard{d} V.undef; break :guard{d} ", .{ slot, slot, slot, id, id });
+            try e.emit(args[2]);
+            try e.put("; }");
+        }
     } else if (is(op, "?:")) {
         try e.put("(if (V.truth(");
         try e.emit(args[0]);

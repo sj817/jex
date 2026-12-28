@@ -94,4 +94,44 @@ function regexTests({ compare, checkCollections, rejectCall }: StdlibHooks) {
   for (const code of ['const r = /a/d', 'const r = /a/v', 'const RegExp = {}; RegExp.unknown()']) {
     assert.throws(() => lower('invalid-re.ts', code), /invalid-re\.ts:\d+:\d+/)
   }
+  asyncTests({ compare, checkCollections, rejectCall })
+}
+
+function asyncTests({ compare, checkCollections, rejectCall }: StdlibHooks) {
+  compare('examples/async.ts', [], ['Zoe'])
+  const binary = checkCollections('tests/fixtures/promise.ts', [], [[], ['long']])
+  rejectCall(binary, 'unbound', /promise methods require direct calls/)
+  rejectCall(binary, 'self-await', /cyclic reference/)
+  for (const [arg, pattern] of [
+    ['uncaught-reject', /Uncaught Error: unhandled-boom/],
+    ['uncaught-async', /Uncaught Error: async-boom/],
+    ['uncaught-mt', /Uncaught Error: mt-boom/],
+  ] as const) {
+    const p = spawnSync(binary, [arg], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
+    assert.equal(p.status, 1, p.stderr)
+    assert.match(p.stderr, pattern)
+    assert.match(p.stderr, /live_bytes=0 /)
+    assert.match(p.stderr, /JEX_COLLECTIONS created=(\d+) destroyed=\1 /)
+  }
+  for (const code of [
+    'new Promise(() => {})',
+    'Promise.resolve(1)',
+    'queueMicrotask(() => {})',
+    'async function f() {}',
+    'const f = async () => 1',
+    'class A { async f() {} }',
+  ]) {
+    assert.throws(
+      () => lower('noarc-async.ts', code, { noArc: true }),
+      /Promise and async require ARC/,
+    )
+  }
+  for (const code of [
+    'Promise()',
+    'Promise.unknown()',
+    'const Promise = {}; Promise.all([])',
+    'async function* g() {}',
+  ]) {
+    assert.throws(() => lower('invalid-async.ts', code), /invalid-async\.ts:\d+:\d+/)
+  }
 }

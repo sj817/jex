@@ -1,5 +1,6 @@
 import type { Node, Function as OxcFunction } from 'oxc-parser'
 import type { Compiled, CompileOptions, CompilerState, IR } from './ir.ts'
+import { compileAsyncFunction } from './lower-async.ts'
 import { lowerExpr } from './lower-expr.ts'
 import { lowerBind, lowerSequence } from './lower-stmt.ts'
 import { link, type Stmt, type Unit } from './modules.ts'
@@ -12,6 +13,13 @@ function compileFunction(
   body: Stmt[] | Node,
   options: CompileOptions = {},
 ): Compiled {
+  if (options.isAsync) {
+    if (state.noArc) {
+      const site = Array.isArray(body) ? (body[0] ?? unit.body[0] ?? {}) : body
+      unit.fail(site, 'Promise and async require ARC')
+    }
+    return compileAsyncFunction(state, unit, params, body, options)
+  }
   const fixed = params.length - Number(params.at(-1)?.type === 'RestElement')
   const env = new ScopeEnv(state, unit, options.top, options.outer, options.captures, options.home)
   for (const p of params) env.reserve(p)
@@ -76,7 +84,12 @@ function pruneFunctions(entry: Compiled, all: Compiled[], nextId: number) {
     }
     for (const item of ir) if (Array.isArray(item)) rewrite(item)
   }
-  for (const fn of functions) for (const stmt of fn[2]) rewrite(stmt)
+  for (const fn of functions) {
+    for (const stmt of fn[2]) rewrite(stmt)
+    if (fn.length === 4) {
+      for (const st of fn[3]) for (const stmt of st[2]) rewrite(stmt)
+    }
+  }
   return { functions, removed: nextId - ids.size }
 }
 
@@ -99,8 +112,12 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
     const [, slots, body] = compileFunction(state, unit, [], unit.body, { top: true })
     entry[1] = Math.max(entry[1], slots)
     entry[2].push(['block', ...body])
-    for (const { id, n } of unit.functions)
-      state.all[id] = compileFunction(state, unit, n.params, n.body?.body ?? [])
+    for (const { id, n } of unit.functions) {
+      if (n.async && state.noArc) unit.fail(n, 'Promise and async require ARC')
+      state.all[id] = compileFunction(state, unit, n.params, n.body?.body ?? [], {
+        isAsync: n.async,
+      })
+    }
   }
   const { functions, removed } = pruneFunctions(entry, state.all, state.nextId)
   return {

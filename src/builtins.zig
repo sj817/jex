@@ -114,15 +114,27 @@ const Builtins = struct {
         if (comptime eq(u8, name, "date_parse")) return DateBuiltin.dateParse(args);
         if (comptime eq(u8, name, "regex_new")) return RegexBuiltin.create(args, true);
         if (comptime eq(u8, name, "regex_call")) return RegexBuiltin.create(args, false);
+        if (comptime eq(u8, name, "promise_new")) return PromiseBuiltin.newPromise(args);
+        if (comptime eq(u8, name, "promise_resolve")) return PromiseComb.resolve(args);
+        if (comptime eq(u8, name, "promise_reject")) return PromiseComb.reject(args);
+        if (comptime eq(u8, name, "promise_withResolvers")) return PromiseComb.withResolvers(args);
+        if (comptime eq(u8, name, "promise_all")) return PromiseComb.all(args);
+        if (comptime eq(u8, name, "promise_allSettled")) return PromiseComb.allSettled(args);
+        if (comptime eq(u8, name, "promise_race")) return PromiseComb.race(args);
+        if (comptime eq(u8, name, "promise_any")) return PromiseComb.any(args);
+        if (comptime eq(u8, name, "global_queueMicrotask")) return PromiseBuiltin.queueMicrotask(args);
         fail("unknown built-in call");
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        if (base == .collection and base.collection.class_id != null) {
+        if (base == .collection and base.collection.kind == .object) {
             if (base.collection.lookup(name)) |slot| {
-                defer base.drop();
-                return Callable.invoke(slot.read(), args);
+                if (slot.* == .callable) {
+                    defer base.drop();
+                    return Callable.invoke(slot.read(), args);
+                }
             }
-            return Class.call(base.collection.class_id.?, base, name, args);
+            if (base.collection.class_id != null)
+                return Class.call(base.collection.class_id.?, base, name, args);
         }
         defer base.drop();
         defer release(args);
@@ -137,10 +149,12 @@ const Builtins = struct {
                 .iterator => Collections.iteratorMethod(name, base),
                 .date => DateBuiltin.method(name, base, args),
                 .regexp => RegexBuiltin.method(name, base, args),
-                .object => fail("method requires string, array, Map, Set, Date, RegExp or class instance"),
+                .promise => PromiseBuiltin.method(name, base, args),
+                .async_frame => unreachable,
+                .object => fail("method requires string, array, Map, Set, Date, RegExp, Promise or class instance"),
             };
         }
-        fail("method requires string, array, Map, Set, Date, RegExp or class instance");
+        fail("method requires string, array, Map, Set, Date, RegExp, Promise or class instance");
     }
 
     // Capture the initial length, never a backing slice. A callback can

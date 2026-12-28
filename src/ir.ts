@@ -11,7 +11,8 @@ export type Local = {
   state: BindingState
 }
 export type Slot = { pending: true } | Local
-export type Compiled = [number, number, IR[]]
+export type AsyncState = [number, number, IR[]]
+export type Compiled = [number, number, IR[]] | [number, number, IR[], AsyncState[]]
 export type Field = PropertyDefinition
 export type ClassScope = {
   slot: number
@@ -24,6 +25,7 @@ export type CompileOptions = {
   outer?: (name: string) => Slot | undefined
   captures?: IR[]
   home?: ClassScope
+  isAsync?: boolean
 }
 export type CompilerState = {
   noArc: boolean
@@ -123,6 +125,15 @@ export const objectCalls = new Set([
 export const arrayCalls = new Set(['isArray', 'from', 'of'])
 export const stringCalls = new Set(['fromCharCode', 'fromCodePoint'])
 export const dateCalls = new Set(['now', 'parse', 'UTC'])
+export const promiseCalls = new Set([
+  'resolve',
+  'reject',
+  'withResolvers',
+  'all',
+  'allSettled',
+  'race',
+  'any',
+])
 export const numberCalls = new Set([
   'isNaN',
   'isFinite',
@@ -130,6 +141,7 @@ export const numberCalls = new Set([
   'isSafeInteger',
   'parseInt',
   'parseFloat',
+  'queueMicrotask',
 ])
 export const globalCalls = new Set([
   'Number',
@@ -139,6 +151,7 @@ export const globalCalls = new Set([
   'isFinite',
   'parseInt',
   'parseFloat',
+  'queueMicrotask',
 ])
 export const arrayMutations = new Set([
   'push',
@@ -296,4 +309,9 @@ export const methods = new Set([
   'values',
   'entries',
   'next',
+  'then',
+  'catch',
+  'finally',
+  'resolve',
+  'reject',
 ])

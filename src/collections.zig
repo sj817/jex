@@ -145,12 +145,17 @@ const IterState = struct {
     regex: ?*RegexObject = null,
     input_v: V = .undef,
     input_u16: []u16 = &.{},
+    str_v: V = .undef,
     cursor: usize = 0,
     done: bool = false,
 
     fn finish(self: *IterState) void {
         if (self.done) return;
         self.done = true;
+        if (self.str_v != .undef) {
+            self.str_v.drop();
+            self.str_v = .undef;
+        }
         if (self.regex) |re| {
             re.deinit();
             self.regex = null;
@@ -174,6 +179,16 @@ const IterState = struct {
     }
     fn step(self: *IterState) ?V {
         if (self.done) return null;
+        if (self.str_v == .str) {
+            const bytes = self.str_v.str.bytes;
+            if (self.cursor >= bytes.len) {
+                self.finish();
+                return null;
+            }
+            const start = self.cursor;
+            self.cursor += std.unicode.utf8ByteSequenceLength(bytes[start]) catch fail("invalid UTF-8");
+            return String.adopt(allocator.dupe(u8, bytes[start..self.cursor]) catch @panic("out of memory"));
+        }
         if (self.regex) |re| {
             if (self.cursor > self.input_u16.len) {
                 self.finish();

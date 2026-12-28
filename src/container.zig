@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, iterator, date, regexp };
+    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame };
 
     kind: Kind,
     items: []V,
@@ -18,6 +18,8 @@ const Collection = struct {
     iter: ?*IterState = null,
     time_ms: f64 = std.math.nan(f64),
     regex: ?*RegexObject = null,
+    promise: ?*PromiseState = null,
+    async_frame: ?*AsyncFrame = null,
     match_index: ?usize = null,
     match_input: ?V = null,
 
@@ -89,12 +91,69 @@ const Collection = struct {
         self.iter = state;
         return .{ .collection = self };
     }
+    fn makePromise() V {
+        next_id += 1;
+        const self = create(.promise, 0, next_id);
+        const state = allocator.create(PromiseState) catch @panic("out of memory");
+        state.* = .{};
+        self.promise = state;
+        return .{ .collection = self };
+    }
+    fn makeAsyncFrame(slot_count: usize, frame: Frame, out: *Collection, step_fn: *const fn (*Collection) void) V {
+        next_id += 1;
+        const self = create(.async_frame, 0, next_id);
+        const af = allocator.create(AsyncFrame) catch @panic("out of memory");
+        const slots = allocator.alloc(V, slot_count) catch @panic("out of memory");
+        @memset(slots, .undef);
+        const env = allocator.alloc(V, frame.env.len) catch @panic("out of memory");
+        for (frame.env, 0..) |v, i| env[i] = v.read();
+        af.* = .{
+            .slots = slots,
+            .env = env,
+            .receiver = frame.receiver.read(),
+            .out = out.read().collection,
+            .step_fn = step_fn,
+        };
+        self.async_frame = af;
+        return .{ .collection = self };
+    }
+    fn makeForOf(src: V) V {
+        if (src == .str) {
+            next_id += 1;
+            const self = create(.iterator, 0, next_id);
+            const state = allocator.create(IterState) catch @panic("out of memory");
+            state.* = .{ .str_v = src };
+            self.iter = state;
+            return .{ .collection = self };
+        }
+        if (src != .collection) {
+            src.drop();
+            fail("expected iterable value");
+        }
+        const c = src.collection;
+        switch (c.kind) {
+            .iterator => return src,
+            .array, .set => {
+                defer src.drop();
+                return makeIterator(c, .values);
+            },
+            .map => {
+                defer src.drop();
+                return makeIterator(c, .entries);
+            },
+            else => {
+                src.drop();
+                fail("expected iterable value");
+            },
+        }
+    }
     fn read(self: *Collection) V {
         if (use_arc) {
             self.refs += 1;
             return .{ .collection = self };
         }
         if (self.kind == .iterator) fail("iterator variable requires ARC");
+        if (self.kind == .promise or self.kind == .async_frame) fail("Promise and async require ARC");
         if (self.kind == .date) {
             const copy = create(.date, 0, self.id);
             copy.time_ms = self.time_ms;
@@ -140,6 +199,12 @@ const Collection = struct {
             .regexp => {
                 if (self.regex) |re| re.deinit();
             },
+            .promise => {
+                if (self.promise) |ps| ps.deinit();
+            },
+            .async_frame => {
+                if (self.async_frame) |af| af.deinit();
+            },
         }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;
@@ -184,6 +249,11 @@ const Collection = struct {
         if (self.kind == .regexp) {
             if (std.mem.eql(u8, name, "toString")) fail("prototype property");
             return RegexBuiltin.getProperty(self.regex.?, name);
+        }
+        if (self.kind == .promise) {
+            if (std.mem.eql(u8, name, "then") or std.mem.eql(u8, name, "catch") or std.mem.eql(u8, name, "finally"))
+                fail("promise methods require direct calls");
+            return .undef;
         }
         if ((self.kind == .map or self.kind == .set) and std.mem.eql(u8, name, "size")) return num(@floatFromInt(self.table.?.count));
         // Acquire the result before a temporary parent releases its children.
@@ -248,6 +318,26 @@ const Collection = struct {
                 }
             },
             .date, .regexp => {},
+            .promise => {
+                if (self.promise) |ps| {
+                    if (ps.value.storage()) |node| if (node.reaches(target)) return true;
+                    for (ps.reactions.items) |r| {
+                        if (r.on_fulfilled) |f| if (f.storage()) |node| if (node.reaches(target)) return true;
+                        if (r.on_rejected) |f| if (f.storage()) |node| if (node.reaches(target)) return true;
+                        if (r.child) |c| if (c.reaches(target)) return true;
+                        if (r.async_frame) |af_c| if (af_c.reaches(target)) return true;
+                    }
+                }
+            },
+            .async_frame => {
+                if (self.async_frame) |af| {
+                    for (af.slots) |v| if (v.storage()) |node| if (node.reaches(target)) return true;
+                    for (af.env) |v| if (v.storage()) |node| if (node.reaches(target)) return true;
+                    if (af.receiver.storage()) |node| if (node.reaches(target)) return true;
+                    if (af.resume_val.storage()) |node| if (node.reaches(target)) return true;
+                    if (af.out) |o| if (o.reaches(target)) return true;
+                }
+            },
         }
         return false;
     }
@@ -324,7 +414,7 @@ const Iterator = struct {
         if (v != .collection) return false;
         return switch (v.collection.kind) {
             .array, .map, .set, .iterator => true,
-            .object, .date, .regexp => false,
+            .object, .date, .regexp, .promise, .async_frame => false,
         };
     }
     fn init(source: V) Iterator {
@@ -377,7 +467,7 @@ const Iterator = struct {
                 return null;
             },
             .iterator => return c.iter.?.step(),
-            .object, .date, .regexp => fail("expected iterable value"),
+            .object, .date, .regexp, .promise, .async_frame => fail("expected iterable value"),
         }
     }
 };

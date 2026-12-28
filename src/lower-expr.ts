@@ -24,6 +24,7 @@ import {
   numberCalls,
   numberConstants,
   objectCalls,
+  promiseCalls,
   stringCalls,
   throwingMethods,
 } from './ir.ts'
@@ -66,8 +67,9 @@ function lowerChain(env: ScopeEnv, root: Node): IR {
 }
 
 function lowerFunctionExpr(env: ScopeEnv, n: ArrowFunctionExpression | OxcFunction): IR {
-  if (n.async || n.generator || n.id || !n.body)
-    env.unit.fail(n, 'expected a synchronous anonymous function')
+  if (n.generator || n.id || !n.body)
+    env.unit.fail(n, 'expected an anonymous non-generator function')
+  if (n.async && env.state.noArc) env.unit.fail(n, 'Promise and async require ARC')
   const id = ++env.state.nextId
   const captures: IR[] = []
   env.state.all[id] = env.state.compile(
@@ -80,6 +82,7 @@ function lowerFunctionExpr(env: ScopeEnv, n: ArrowFunctionExpression | OxcFuncti
           ? (name) => env.lookup(name)
           : (name) => (name === '#this' ? undefined : env.lookup(name)),
       captures,
+      isAsync: n.async,
     },
   )
   return ['closure', id, callbackArity(n.params), ...captures]
@@ -101,6 +104,11 @@ function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
     env.state.control = env.state.exceptions = true
     return ['builtin', 'regex_new', ...args]
   }
+  if (env.builtin(n.callee, 'Promise')) {
+    if (env.state.noArc) env.unit.fail(n, 'Promise and async require ARC')
+    env.state.control = env.state.exceptions = true
+    return ['builtin', 'promise_new', ...args]
+  }
   return ['invoke', ['target', 'construct', 0, lowerExpr(env, n.callee), ['str', '']], ...args]
 }
 
@@ -117,6 +125,7 @@ function lowerUnaryExpr(env: ScopeEnv, n: UnaryExpression): IR {
           'Object',
           'Date',
           'RegExp',
+          'Promise',
           'Number',
           'String',
           'Boolean',
@@ -124,6 +133,7 @@ function lowerUnaryExpr(env: ScopeEnv, n: UnaryExpression): IR {
           'isFinite',
           'parseInt',
           'parseFloat',
+          'queueMicrotask',
         ].includes(x.name)
       )
         return ['str', 'function']
@@ -168,6 +178,7 @@ function lowerBinaryExpr(env: ScopeEnv, n: Extract<Node, { type: 'BinaryExpressi
     if (env.builtin(n.right, 'Set')) return ['isKind', 'set', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'Date')) return ['isKind', 'date', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'RegExp')) return ['isKind', 'regexp', lowerExpr(env, n.left)]
+    if (env.builtin(n.right, 'Promise')) return ['isKind', 'promise', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'Array')) return ['isKind', 'array', lowerExpr(env, n.left)]
     if (env.builtin(n.right, 'Object')) return ['isObjectInstance', lowerExpr(env, n.left)]
     return ['instance', lowerExpr(env, n.left), lowerExpr(env, n.right)]
@@ -273,6 +284,12 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
     if (!dateCalls.has(name)) env.unit.fail(n, `unsupported Date.${name}`)
     return ['builtin', `date_${name}`, ...args]
   }
+  if (env.builtin(c.object, 'Promise')) {
+    if (env.state.noArc) env.unit.fail(n, 'Promise and async require ARC')
+    if (!promiseCalls.has(name)) env.unit.fail(n, `unsupported Promise.${name}`)
+    env.state.control = env.state.exceptions = true
+    return ['builtin', `promise_${name}`, ...args]
+  }
   if (!methods.has(name) && !env.state.classMethods.has(name)) {
     if (c.optional) return ['invoke', lowerExpr(env, c), ...args]
     env.unit.fail(n, `unsupported method .${name}`)
@@ -293,11 +310,16 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   if (env.builtin(c, 'Map')) env.unit.fail(n, 'Map requires new')
   if (env.builtin(c, 'Set')) env.unit.fail(n, 'Set requires new')
   if (env.builtin(c, 'Date')) env.unit.fail(n, 'Date requires new')
+  if (env.builtin(c, 'Promise')) env.unit.fail(n, 'Promise requires new')
   if (env.builtin(c, 'RegExp')) {
     env.state.control = env.state.exceptions = true
     return ['builtin', 'regex_call', ...n.arguments.map((a) => lowerExpr(env, a))]
   }
   if (c.type === 'Identifier' && env.builtin(c, c.name) && globalCalls.has(c.name)) {
+    if (c.name === 'queueMicrotask') {
+      if (env.state.noArc) env.unit.fail(n, 'Promise and async require ARC')
+      env.state.control = env.state.exceptions = true
+    }
     return ['builtin', `global_${c.name}`, ...n.arguments.map((a) => lowerExpr(env, a))]
   }
   if (c.type === 'MemberExpression' && c.object.type === 'Super') {
@@ -421,6 +443,8 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
       return lowerMemberExpr(env, n)
     case 'CallExpression':
       return lowerCallExpr(env, n)
+    case 'AwaitExpression':
+      return env.unit.fail(n, 'await requires an async function')
     default:
       return env.unit.fail(n)
   }

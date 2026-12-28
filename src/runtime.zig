@@ -402,7 +402,11 @@ pub fn main(init: std.process.Init) !void {
     var buf: [4096]u8 = undefined;
     var file = std.Io.File.Writer.init(.stdout(), init.io, &buf);
     output = &file.interface;
-    entry().drop();
+    {
+        defer dropGlobals();
+        entry().drop();
+        if (pending == null) Microtasks.drain() else Microtasks.cleanup();
+    }
     const failed = pending != null;
     if (failed) Flow.report(Flow.caught());
     if (report_memory) {
