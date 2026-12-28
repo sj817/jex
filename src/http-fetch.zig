@@ -1,0 +1,516 @@
+// Native Fetch API Response object and threaded std.http.Client fetch() runtime.
+const ResponseObject = struct {
+    status: u16,
+    status_text: []u8,
+    url: []u8,
+    redirected: bool,
+    is_error: bool,
+    headers_col: *Collection,
+    body: []u8,
+    body_used: bool = false,
+
+    fn createDefault() *ResponseObject {
+        const r = allocator.create(ResponseObject) catch @panic("out of memory");
+        r.* = .{
+            .status = 200,
+            .status_text = &.{},
+            .url = &.{},
+            .redirected = false,
+            .is_error = false,
+            .headers_col = Collection.makeHeaders(HeadersObject.create()).collection,
+            .body = &.{},
+        };
+        return r;
+    }
+    fn deinit(self: *ResponseObject) void {
+        if (self.status_text.len > 0) allocator.free(self.status_text);
+        if (self.url.len > 0) allocator.free(self.url);
+        self.headers_col.drop();
+        if (self.body.len > 0) allocator.free(self.body);
+        allocator.destroy(self);
+    }
+    fn clone(self: *const ResponseObject) *ResponseObject {
+        const r = allocator.create(ResponseObject) catch @panic("out of memory");
+        r.* = .{
+            .status = self.status,
+            .status_text = UrlObject.dupe(self.status_text),
+            .url = UrlObject.dupe(self.url),
+            .redirected = self.redirected,
+            .is_error = self.is_error,
+            .headers_col = Collection.makeHeaders(self.headers_col.headers.?.clone()).collection,
+            .body = UrlObject.dupe(self.body),
+        };
+        return r;
+    }
+    fn reaches(self: *const ResponseObject, target: *Collection) bool {
+        return self.headers_col.reaches(target);
+    }
+};
+
+const ResponseBuiltin = struct {
+    const eq = std.mem.eql;
+
+    fn isNullBodyStatus(status: u16) bool {
+        return status == 204 or status == 205 or status == 304;
+    }
+    fn parseInit(r: *ResponseObject, init_v: V) bool {
+        if (init_v == .undef or init_v == .nil) return true;
+        if (init_v != .collection or init_v.collection.kind != .object) return HttpBody.failType("ResponseInit must be an object");
+        const obj = init_v.collection;
+        if (obj.lookup("status")) |slot| if (slot.* != .undef) {
+            const raw = NumberBuiltin.toNumber(slot.*);
+            if (!std.math.isFinite(raw) or @trunc(raw) < 200.0 or @trunc(raw) > 599.0) {
+                _ = Flow.throwError("RangeError", "Response status must be in 200..599");
+                return false;
+            }
+            r.status = @intFromFloat(@trunc(raw));
+        };
+        if (obj.lookup("statusText")) |slot| if (slot.* != .undef) {
+            const raw = UrlParamsBuiltin.toWebString(slot.*);
+            for (raw) |c| if (c == 0 or c == '\r' or c == '\n') {
+                allocator.free(raw);
+                return HttpBody.failType("Invalid statusText");
+            };
+            UrlObject.replace(&r.status_text, raw);
+        };
+        if (obj.lookup("headers")) |slot| if (slot.* != .undef) {
+            if (!r.headers_col.headers.?.initFromValue(slot.*)) return false;
+        };
+        return true;
+    }
+    fn create(args: []const V) V {
+        defer Builtins.release(args);
+        const r = ResponseObject.createDefault();
+        var ok = false;
+        defer if (!ok) r.deinit();
+        if (!parseInit(r, Builtins.arg(args, 1))) return .undef;
+        const ext = HttpBody.extract(Builtins.arg(args, 0)) orelse return .undef;
+        if (ext.has_body and isNullBodyStatus(r.status)) {
+            if (ext.bytes.len > 0) allocator.free(ext.bytes);
+            return Flow.throwError("TypeError", "Response with null body status cannot have body");
+        }
+        r.body = ext.bytes;
+        HttpBody.setDefaultContentType(r.headers_col, ext.content_type);
+        ok = true;
+        return Collection.makeHttpResponse(r);
+    }
+    fn jsonStatic(args: []const V) V {
+        defer Builtins.release(args);
+        const json_v = JsonBuiltin.stringify(&.{Builtins.arg(args, 0).read()});
+        if (pending != null) {
+            json_v.drop();
+            return .undef;
+        }
+        defer json_v.drop();
+        if (json_v != .str) return Flow.throwError("TypeError", "Value is not JSON serializable");
+        const r = ResponseObject.createDefault();
+        var ok = false;
+        defer if (!ok) r.deinit();
+        if (!parseInit(r, Builtins.arg(args, 1))) return .undef;
+        if (isNullBodyStatus(r.status)) return Flow.throwError("TypeError", "Response with null body status cannot have body");
+        r.body = UrlObject.dupe(json_v.str.bytes);
+        HttpBody.setDefaultContentType(r.headers_col, "application/json");
+        ok = true;
+        return Collection.makeHttpResponse(r);
+    }
+    fn redirectStatic(args: []const V) V {
+        defer Builtins.release(args);
+        const href = HttpBody.parseUrlArg(Builtins.arg(args, 0)) orelse return .undef;
+        defer allocator.free(href);
+        var status: u16 = 302;
+        if (args.len > 1 and args[1] != .undef) {
+            const raw_s = NumberBuiltin.toNumber(args[1]);
+            const trunc = @trunc(raw_s);
+            if (!std.math.isFinite(raw_s) or (trunc != 301.0 and trunc != 302.0 and trunc != 303.0 and trunc != 307.0 and trunc != 308.0)) {
+                return Flow.throwError("RangeError", "Invalid redirect status");
+            }
+            status = @intFromFloat(trunc);
+        }
+        const r = ResponseObject.createDefault();
+        r.status = status;
+        _ = r.headers_col.headers.?.appendChecked("location", href);
+        return Collection.makeHttpResponse(r);
+    }
+    fn errorStatic(args: []const V) V {
+        defer Builtins.release(args);
+        const r = ResponseObject.createDefault();
+        r.status = 0;
+        r.is_error = true;
+        return Collection.makeHttpResponse(r);
+    }
+    fn getProperty(r: *const ResponseObject, name: []const u8) V {
+        if (eq(u8, name, "status")) return num(@floatFromInt(r.status));
+        if (eq(u8, name, "statusText")) return HttpBody.dupStr(r.status_text);
+        if (eq(u8, name, "ok")) return boolean(r.status >= 200 and r.status <= 299);
+        if (eq(u8, name, "url")) return HttpBody.dupStr(r.url);
+        if (eq(u8, name, "redirected")) return boolean(r.redirected);
+        if (eq(u8, name, "type")) return str(if (r.is_error) "error" else "default");
+        if (eq(u8, name, "headers")) return r.headers_col.read();
+        if (eq(u8, name, "bodyUsed")) return boolean(r.body_used);
+        if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "clone")) {
+            fail("Response methods require direct calls");
+        }
+        return .undef;
+    }
+    fn method(comptime name: []const u8, base: V, args: []const V) V {
+        _ = args;
+        const r = base.collection.http_response.?;
+        if (comptime eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes")) {
+            return HttpBody.consume(name, r.body, &r.body_used);
+        }
+        if (comptime eq(u8, name, "clone")) {
+            return if (r.body_used) Flow.throwError("TypeError", "Body is unusable") else Collection.makeHttpResponse(r.clone());
+        }
+        fail("unsupported Response method");
+    }
+};
+
+const FetchHeader = struct { name: []u8, value: []u8 };
+
+const FetchJob = struct {
+    const work_alloc = std.heap.smp_allocator;
+
+    // Main-thread ONLY handle; worker thread must never read or mutate this.
+    promise_col: *Collection,
+    thread: ?std.Thread = null,
+
+    url: []u8,
+    method: []u8,
+    redirect: []u8,
+    req_headers: []FetchHeader,
+    req_body: []u8,
+    has_body: bool,
+
+    done: bool = false,
+    ok: bool = false,
+    status: u16 = 0,
+    status_text: []u8 = &.{},
+    final_url: []u8 = &.{},
+    redirected: bool = false,
+    resp_headers: std.ArrayList(FetchHeader) = .empty,
+    resp_body: []u8 = &.{},
+    err_msg: []u8 = &.{},
+
+    fn dupWork(s: []const u8) error{OutOfMemory}![]u8 {
+        return if (s.len == 0) &.{} else try work_alloc.dupe(u8, s);
+    }
+    fn freeWork(s: []u8) void {
+        if (s.len > 0) work_alloc.free(s);
+    }
+    fn createFromRequest(req: *const RequestObject, promise_col: *Collection) *FetchJob {
+        const src_hdrs = req.headers_col.headers.?.entries.items;
+        const req_headers: []FetchHeader = if (src_hdrs.len > 0)
+            work_alloc.alloc(FetchHeader, src_hdrs.len) catch @panic("out of memory")
+        else
+            &.{};
+        for (src_hdrs, 0..) |e, i| {
+            req_headers[i] = .{
+                .name = dupWork(e.name) catch @panic("out of memory"),
+                .value = dupWork(e.value) catch @panic("out of memory"),
+            };
+        }
+        const job = work_alloc.create(FetchJob) catch @panic("out of memory");
+        job.* = .{
+            .promise_col = promise_col,
+            .url = dupWork(req.url) catch @panic("out of memory"),
+            .method = dupWork(req.method) catch @panic("out of memory"),
+            .redirect = dupWork(req.redirect) catch @panic("out of memory"),
+            .req_headers = req_headers,
+            .req_body = dupWork(req.body) catch @panic("out of memory"),
+            .has_body = req.has_body,
+        };
+        return job;
+    }
+    fn deinitWork(self: *FetchJob) void {
+        freeWork(self.url);
+        freeWork(self.method);
+        freeWork(self.redirect);
+        for (self.req_headers) |h| {
+            freeWork(h.name);
+            freeWork(h.value);
+        }
+        if (self.req_headers.len > 0) work_alloc.free(self.req_headers);
+        freeWork(self.req_body);
+        freeWork(self.status_text);
+        freeWork(self.final_url);
+        for (self.resp_headers.items) |h| {
+            freeWork(h.name);
+            freeWork(h.value);
+        }
+        self.resp_headers.deinit(work_alloc);
+        freeWork(self.resp_body);
+        freeWork(self.err_msg);
+        work_alloc.destroy(self);
+    }
+};
+
+const FetchRuntime = struct {
+    const work_alloc = std.heap.smp_allocator;
+
+    var mutex: std.Io.Mutex = .init;
+    var jobs: std.ArrayList(*FetchJob) = .empty;
+
+    fn register(job: *FetchJob) void {
+        mutex.lockUncancelable(global_io);
+        defer mutex.unlock(global_io);
+        jobs.append(work_alloc, job) catch @panic("out of memory");
+    }
+    fn hasActive() bool {
+        mutex.lockUncancelable(global_io);
+        defer mutex.unlock(global_io);
+        return jobs.items.len > 0;
+    }
+    fn settleJob(job: *FetchJob) void {
+        if (!job.ok) {
+            const msg_v = if (job.err_msg.len == 0)
+                str("fetch failed")
+            else
+                String.adopt(allocator.dupe(u8, job.err_msg) catch @panic("out of memory"));
+            PromiseBuiltin.rejectPromise(job.promise_col, Flow.makeNamedError("TypeError", msg_v));
+            return;
+        }
+        const hdrs = HeadersObject.create();
+        for (job.resp_headers.items) |h| _ = hdrs.appendChecked(h.name, h.value);
+        const resp = allocator.create(ResponseObject) catch @panic("out of memory");
+        resp.* = .{
+            .status = job.status,
+            .status_text = UrlObject.dupe(job.status_text),
+            .url = UrlObject.dupe(job.final_url),
+            .redirected = job.redirected,
+            .is_error = false,
+            .headers_col = Collection.makeHeaders(hdrs).collection,
+            .body = UrlObject.dupe(job.resp_body),
+        };
+        PromiseBuiltin.resolvePromise(job.promise_col, Collection.makeHttpResponse(resp));
+    }
+    fn poll() bool {
+        var completed: std.ArrayList(*FetchJob) = .empty;
+        defer completed.deinit(work_alloc);
+        {
+            mutex.lockUncancelable(global_io);
+            defer mutex.unlock(global_io);
+            var write: usize = 0;
+            for (jobs.items) |job| {
+                if (job.done) {
+                    completed.append(work_alloc, job) catch @panic("out of memory");
+                } else {
+                    jobs.items[write] = job;
+                    write += 1;
+                }
+            }
+            jobs.items.len = write;
+        }
+        if (completed.items.len == 0) return false;
+        for (completed.items) |job| {
+            if (job.thread) |th| th.join();
+            settleJob(job);
+            job.promise_col.drop();
+            job.deinitWork();
+        }
+        return true;
+    }
+    fn cleanup() void {
+        var remaining: std.ArrayList(*FetchJob) = .empty;
+        defer remaining.deinit(work_alloc);
+        {
+            mutex.lockUncancelable(global_io);
+            defer mutex.unlock(global_io);
+            remaining = jobs;
+            jobs = .empty;
+        }
+        for (remaining.items) |job| {
+            if (job.thread) |th| th.join();
+            job.promise_col.drop();
+            job.deinitWork();
+        }
+    }
+};
+
+const FetchBuiltin = struct {
+    const work_alloc = std.heap.smp_allocator;
+    const eq = std.mem.eql;
+    const max_redirects: u16 = 20;
+
+    fn parseMethod(name: []const u8) ?std.http.Method {
+        if (eq(u8, name, "GET")) return .GET;
+        if (eq(u8, name, "HEAD")) return .HEAD;
+        if (eq(u8, name, "POST")) return .POST;
+        if (eq(u8, name, "PUT")) return .PUT;
+        if (eq(u8, name, "DELETE")) return .DELETE;
+        if (eq(u8, name, "OPTIONS")) return .OPTIONS;
+        if (eq(u8, name, "PATCH")) return .PATCH;
+        return null;
+    }
+    fn parseRedirect(mode: []const u8) std.http.Client.Request.RedirectBehavior {
+        if (eq(u8, mode, "manual")) return .unhandled;
+        if (eq(u8, mode, "error")) return .not_allowed;
+        return @enumFromInt(max_redirects);
+    }
+    fn buildRequestHeaders(
+        req_headers: []const FetchHeader,
+        has_content_length: bool,
+        extra: *std.ArrayList(std.http.Header),
+    ) !std.http.Client.Request.Headers {
+        var std_headers: std.http.Client.Request.Headers = .{};
+        for (req_headers) |h| {
+            if (eq(u8, h.name, "content-type")) {
+                std_headers.content_type = .{ .override = h.value };
+            } else if (eq(u8, h.name, "host")) {
+                std_headers.host = .{ .override = h.value };
+            } else if (eq(u8, h.name, "user-agent")) {
+                std_headers.user_agent = .{ .override = h.value };
+            } else if (eq(u8, h.name, "authorization")) {
+                std_headers.authorization = .{ .override = h.value };
+            } else if (eq(u8, h.name, "connection")) {
+                std_headers.connection = .{ .override = h.value };
+            } else if (eq(u8, h.name, "accept-encoding")) {
+                std_headers.accept_encoding = .{ .override = h.value };
+            } else if (eq(u8, h.name, "transfer-encoding") or (has_content_length and eq(u8, h.name, "content-length"))) {
+                continue;
+            } else {
+                try extra.append(work_alloc, .{ .name = h.name, .value = h.value });
+            }
+        }
+        return std_headers;
+    }
+    fn formatFinalUrl(uri: *const std.Uri, orig_url: []const u8, did_redirect: bool) ![]u8 {
+        if (!did_redirect) {
+            const cut = std.mem.indexOfScalar(u8, orig_url, '#') orelse orig_url.len;
+            return try FetchJob.dupWork(orig_url[0..cut]);
+        }
+        const default_port = uri.port != null and
+            ((std.ascii.eqlIgnoreCase(uri.scheme, "http") and uri.port.? == 80) or
+                (std.ascii.eqlIgnoreCase(uri.scheme, "https") and uri.port.? == 443));
+        var out: std.Io.Writer.Allocating = .init(work_alloc);
+        errdefer out.deinit();
+        try uri.writeToStream(&out.writer, .{
+            .scheme = true,
+            .authentication = true,
+            .authority = true,
+            .path = true,
+            .query = true,
+            .fragment = false,
+            .port = !default_port,
+        });
+        return try out.toOwnedSlice();
+    }
+    fn copyResponseHead(
+        job: *FetchJob,
+        req: *const std.http.Client.Request,
+        head: *const std.http.Client.Response.Head,
+        initial_redirect: std.http.Client.Request.RedirectBehavior,
+    ) !void {
+        job.status = @intFromEnum(head.status);
+        job.status_text = try FetchJob.dupWork(head.reason);
+        var hit = head.iterateHeaders();
+        while (hit.next()) |hdr| {
+            const k = try FetchJob.dupWork(hdr.name);
+            errdefer FetchJob.freeWork(k);
+            const v = try FetchJob.dupWork(hdr.value);
+            errdefer FetchJob.freeWork(v);
+            try job.resp_headers.append(work_alloc, .{ .name = k, .value = v });
+        }
+        const did_redirect = initial_redirect != .unhandled and
+            initial_redirect != .not_allowed and
+            @intFromEnum(req.redirect_behavior) < max_redirects;
+        job.redirected = did_redirect;
+        job.final_url = try formatFinalUrl(&req.uri, job.url, did_redirect);
+    }
+    fn readResponseBody(job: *FetchJob, resp: *std.http.Client.Response, encoding: std.http.ContentEncoding) !void {
+        const decompress_buf: []u8 = switch (encoding) {
+            .identity => &.{},
+            .gzip, .deflate => try work_alloc.alloc(u8, std.compress.flate.max_window_len),
+            .zstd => try work_alloc.alloc(u8, std.compress.zstd.default_window_len),
+            .compress => return error.UnsupportedCompressionMethod,
+        };
+        defer if (decompress_buf.len > 0) work_alloc.free(decompress_buf);
+        var transfer_buf: [4096]u8 = undefined;
+        var decompress: std.http.Decompress = undefined;
+        const body_reader = resp.readerDecompressing(&transfer_buf, &decompress, decompress_buf);
+        var body_out: std.Io.Writer.Allocating = .init(work_alloc);
+        defer body_out.deinit();
+        _ = body_reader.streamRemaining(&body_out.writer) catch |err| switch (err) {
+            error.ReadFailed => return resp.bodyErr() orelse error.ReadFailed,
+            else => |e| return e,
+        };
+        job.resp_body = try body_out.toOwnedSlice();
+    }
+    fn performFetch(job: *FetchJob) !void {
+        const uri = try std.Uri.parse(job.url);
+        if (!std.ascii.eqlIgnoreCase(uri.scheme, "http") and !std.ascii.eqlIgnoreCase(uri.scheme, "https")) {
+            return error.UnsupportedUriScheme;
+        }
+        const method = parseMethod(job.method) orelse return error.UnsupportedHttpMethod;
+        const sends_body = method.requestHasBody();
+        if (!sends_body and job.req_body.len > 0) return error.BodyNotSupportedForMethod;
+
+        var extra_headers: std.ArrayList(std.http.Header) = .empty;
+        defer extra_headers.deinit(work_alloc);
+        const std_headers = try buildRequestHeaders(job.req_headers, sends_body, &extra_headers);
+        const redirect_behavior = parseRedirect(job.redirect);
+        const redirect_buf: []u8 = if (redirect_behavior == .unhandled) &.{} else try work_alloc.alloc(u8, 16 * 1024);
+        defer if (redirect_buf.len > 0) work_alloc.free(redirect_buf);
+
+        var client: std.http.Client = .{ .allocator = work_alloc, .io = global_io };
+        defer client.deinit();
+        var req = try client.request(method, uri, .{
+            .redirect_behavior = redirect_behavior,
+            .headers = std_headers,
+            .extra_headers = extra_headers.items,
+            .keep_alive = false,
+        });
+        defer req.deinit();
+        if (sends_body) {
+            req.transfer_encoding = .{ .content_length = job.req_body.len };
+            var body_w = try req.sendBodyUnflushed(&.{});
+            if (job.req_body.len > 0) try body_w.writer.writeAll(job.req_body);
+            try body_w.end();
+            try req.connection.?.flush();
+        } else try req.sendBodiless();
+
+        var resp = try req.receiveHead(redirect_buf);
+        const encoding = resp.head.content_encoding;
+        try copyResponseHead(job, &req, &resp.head, redirect_behavior);
+        const has_resp_body = req.method != .HEAD and job.status != 204 and job.status != 304 and
+            (job.status < 100 or job.status >= 200);
+        if (has_resp_body) try readResponseBody(job, &resp, encoding) else req.reader.state = .closing;
+        job.ok = true;
+    }
+    fn fetchWorker(job: *FetchJob) void {
+        performFetch(job) catch |err| {
+            job.ok = false;
+            job.err_msg = std.fmt.allocPrint(work_alloc, "fetch failed: {s}", .{@errorName(err)}) catch &.{};
+        };
+        FetchRuntime.mutex.lockUncancelable(global_io);
+        job.done = true;
+        FetchRuntime.mutex.unlock(global_io);
+    }
+    fn fetch(args: []const V) V {
+        if (!use_arc) fail("fetch requires ARC");
+        defer Builtins.release(args);
+        const promise_v = Collection.makePromise();
+        if (args.len < 1) {
+            PromiseBuiltin.rejectPromise(promise_v.collection, Flow.makeNamedError("TypeError", str("fetch requires at least 1 argument")));
+            return promise_v;
+        }
+        const input = Builtins.arg(args, 0);
+        const req = RequestBuiltin.build(input, Builtins.arg(args, 1)) orelse {
+            PromiseBuiltin.rejectPromise(promise_v.collection, Flow.caught());
+            return promise_v;
+        };
+        defer req.deinit();
+        if (input == .collection and input.collection.kind == .http_request and input.collection.http_request.?.has_body) {
+            input.collection.http_request.?.body_used = true;
+        }
+        const p_col = promise_v.collection.read().collection;
+        const job = FetchJob.createFromRequest(req, p_col);
+        job.thread = std.Thread.spawn(.{}, fetchWorker, .{job}) catch {
+            job.deinitWork();
+            PromiseBuiltin.rejectPromise(p_col, Flow.makeNamedError("TypeError", str("fetch failed: unable to spawn worker thread")));
+            p_col.drop();
+            return promise_v;
+        };
+        FetchRuntime.register(job);
+        return promise_v;
+    }
+};

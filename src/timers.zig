@@ -210,12 +210,30 @@ const EventLoop = struct {
         return if (diff > 0) diff else 0;
     }
 
+    fn hasNetworkWork() bool {
+        return FetchRuntime.hasActive() or HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive();
+    }
+
+    fn pollNetwork() bool {
+        var did = false;
+        if (FetchRuntime.poll()) did = true;
+        if (pending == null and HttpServerRuntime.poll()) did = true;
+        if (pending == null and HttpClientRuntime.poll()) did = true;
+        return did;
+    }
+
     fn run() void {
         Microtasks.drainTick();
         while (pending == null) {
             purgeCancelled();
-            if (timers.items.len == 0 and immediates.items.len == 0 and !Microtasks.hasPending()) break;
+            const net_active = hasNetworkWork();
+            if (timers.items.len == 0 and immediates.items.len == 0 and !Microtasks.hasPending() and !net_active) break;
             if (Microtasks.hasPending()) {
+                Microtasks.drainTick();
+                continue;
+            }
+            if (pollNetwork()) {
+                if (pending != null) break;
                 Microtasks.drainTick();
                 continue;
             }
@@ -227,9 +245,12 @@ const EventLoop = struct {
             if (Microtasks.hasPending() or immediates.items.len > 0) continue;
             if (nextWaitNs()) |wait_ns| {
                 if (wait_ns > 0) {
-                    const dur: i64 = @intCast(@min(wait_ns, 100 * std.time.ns_per_ms));
+                    const cap: i96 = if (hasNetworkWork()) 250 * std.time.ns_per_us else 100 * std.time.ns_per_ms;
+                    const dur: i64 = @intCast(@min(wait_ns, cap));
                     global_io.sleep(.{ .nanoseconds = dur }, .awake) catch {};
                 }
+            } else if (hasNetworkWork()) {
+                global_io.sleep(.{ .nanoseconds = 250 * std.time.ns_per_us }, .awake) catch {};
             }
         }
         cleanup();
@@ -237,6 +258,9 @@ const EventLoop = struct {
     }
 
     fn cleanup() void {
+        FetchRuntime.cleanup();
+        HttpServerRuntime.cleanup();
+        HttpClientRuntime.cleanup();
         for (timers.items) |t| t.deinit();
         timers.deinit(allocator);
         timers = .empty;

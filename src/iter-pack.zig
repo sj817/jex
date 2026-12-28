@@ -11,8 +11,8 @@ const Iterator = struct {
         if (v == .str) return true;
         if (v != .collection) return false;
         return switch (v.collection.kind) {
-            .array, .map, .set, .iterator, .bytes, .search_params => true,
-            .object, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash => false,
+            .array, .map, .set, .iterator, .bytes, .search_params, .headers => true,
+            .object, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req => false,
         };
     }
     fn init(source: V) Iterator {
@@ -22,6 +22,11 @@ const Iterator = struct {
         return initMode(source, false);
     }
     fn initMode(source: V, owned: bool) Iterator {
+        if (source == .collection and source.collection.kind == .headers) {
+            const arr = source.collection.headers.?.makePairsArray(.entries);
+            if (owned) source.drop();
+            return .{ .source = arr, .owned = true };
+        }
         var it = Iterator{ .source = source, .owned = owned };
         if (source == .collection and (source.collection.kind == .map or source.collection.kind == .set)) {
             source.collection.table.?.iterators += 1;
@@ -80,7 +85,8 @@ const Iterator = struct {
                 return Collection.make(true, &.{ k, val });
             },
             .iterator => return c.iter.?.step(),
-            .object, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash => fail("expected iterable value"),
+            .headers => unreachable,
+            .object, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req => fail("expected iterable value"),
         }
     }
 };
@@ -147,7 +153,7 @@ const Pack = struct {
             }
             fail("invalid destructuring source");
         }
-        if (v == .collection and (v.collection.kind == .object or v.collection.kind == .map or v.collection.kind == .set or v.collection.kind == .regexp or v.collection.kind == .bytes or v.collection.kind == .url or v.collection.kind == .search_params or v.collection.kind == .text_codec or (v.collection.kind == .array and v.collection.match_index != null)))
+        if (v == .collection and (v.collection.kind == .object or v.collection.kind == .map or v.collection.kind == .set or v.collection.kind == .regexp or v.collection.kind == .bytes or v.collection.kind == .url or v.collection.kind == .search_params or v.collection.kind == .text_codec or v.collection.kind == .http_request or v.collection.kind == .http_response or v.collection.kind == .http_server or v.collection.kind == .http_incoming or v.collection.kind == .http_server_res or (v.collection.kind == .array and v.collection.match_index != null)))
             return v;
         fail("invalid destructuring source");
     }

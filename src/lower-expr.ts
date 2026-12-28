@@ -32,6 +32,7 @@ import {
   objectCalls,
   perfCalls,
   promiseCalls,
+  responseCalls,
   stringCalls,
   throwingMethods,
   timerCalls,
@@ -286,6 +287,11 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
     if (!urlCalls.has(name)) env.unit.fail(n, `unsupported URL.${name}`)
     return ['builtin', `url_${name}`, ...args]
   }
+  if (env.builtin(c.object, 'Response')) {
+    if (!responseCalls.has(name)) env.unit.fail(n, `unsupported Response.${name}`)
+    env.state.control = env.state.exceptions = true
+    return ['builtin', `response_${name}`, ...args]
+  }
   if (!methods.has(name) && !env.state.classMethods.has(name)) {
     if (c.optional) return ['invoke', lowerExpr(env, c), ...args]
     env.unit.fail(n, `unsupported method .${name}`)
@@ -299,6 +305,10 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
     if (name === 'encodeInto') env.unit.fail(n, 'TextEncoder.encodeInto requires ARC')
     if (name === 'update' || name === 'digest')
       env.unit.fail(n, 'stateful crypto Hash/Hmac requires ARC')
+    if (name === 'text' || name === 'json' || name === 'bytes')
+      env.unit.fail(n, 'Promise and async require ARC')
+    if (['listen', 'close', 'on', 'setHeader', 'removeHeader', 'writeHead', 'end'].includes(name))
+      env.unit.fail(n, 'node:http requires ARC')
     if (name === 'next') env.unit.fail(n, 'iterator mutation requires ARC')
   }
   if (throwingMethods.has(name)) env.state.control = env.state.exceptions = true
@@ -318,6 +328,9 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   if (c.type === 'Identifier' && env.builtin(c, c.name) && globalCalls.has(c.name)) {
     if (c.name === 'queueMicrotask') {
       if (env.state.noArc) env.unit.fail(n, 'Promise and async require ARC')
+      env.state.control = env.state.exceptions = true
+    } else if (c.name === 'fetch') {
+      if (env.state.noArc) env.unit.fail(n, 'fetch requires ARC')
       env.state.control = env.state.exceptions = true
     } else if (timerCalls.has(c.name)) {
       if (env.state.noArc) env.unit.fail(n, 'timers require ARC')

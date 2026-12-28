@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash };
+    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req };
 
     kind: Kind,
     items: []V,
@@ -25,6 +25,13 @@ const Collection = struct {
     search_params: ?*SearchParams = null,
     text_codec: ?*TextCodec = null,
     crypto_hash: ?*CryptoHasher = null,
+    headers: ?*HeadersObject = null,
+    http_request: ?*RequestObject = null,
+    http_response: ?*ResponseObject = null,
+    http_server: ?*HttpServer = null,
+    http_incoming: ?*HttpIncoming = null,
+    http_server_res: ?*HttpServerRes = null,
+    http_client_req: ?*HttpClientReq = null,
     match_index: ?usize = null,
     match_input: ?V = null,
 
@@ -152,6 +159,33 @@ const Collection = struct {
         self.crypto_hash = h;
         return .{ .collection = self };
     }
+    fn makePtr(comptime kind: Kind, comptime field: []const u8, ptr: anytype) V {
+        next_id += 1;
+        const self = create(kind, 0, next_id);
+        @field(self, field) = ptr;
+        return .{ .collection = self };
+    }
+    fn makeHeaders(h: *HeadersObject) V {
+        return makePtr(.headers, "headers", h);
+    }
+    fn makeHttpRequest(r: *RequestObject) V {
+        return makePtr(.http_request, "http_request", r);
+    }
+    fn makeHttpResponse(r: *ResponseObject) V {
+        return makePtr(.http_response, "http_response", r);
+    }
+    fn makeHttpServer(s: *HttpServer) V {
+        return makePtr(.http_server, "http_server", s);
+    }
+    fn makeHttpIncoming(inc: *HttpIncoming) V {
+        return makePtr(.http_incoming, "http_incoming", inc);
+    }
+    fn makeHttpServerRes(res: *HttpServerRes) V {
+        return makePtr(.http_server_res, "http_server_res", res);
+    }
+    fn makeHttpClientReq(req: *HttpClientReq) V {
+        return makePtr(.http_client_req, "http_client_req", req);
+    }
     fn makeForOf(src: V) V {
         if (src == .str) {
             next_id += 1;
@@ -175,6 +209,12 @@ const Collection = struct {
             .map, .search_params => {
                 defer src.drop();
                 return makeIterator(c, .entries);
+            },
+            .headers => {
+                defer src.drop();
+                const arr = c.headers.?.makePairsArray(.entries);
+                defer arr.drop();
+                return makeIterator(arr.collection, .values);
             },
             else => {
                 src.drop();
@@ -205,6 +245,7 @@ const Collection = struct {
             copy.text_codec = self.text_codec.?.clone();
             return .{ .collection = copy };
         }
+        if (NodeDispatch.readHttp(self)) |copy| return copy;
         if (self.kind == .bytes) {
             const copy = create(.bytes, 0, self.id);
             copy.bytes = self.bytes.?.cloneCopy();
@@ -276,6 +317,7 @@ const Collection = struct {
             .crypto_hash => {
                 if (self.crypto_hash) |h| h.deinit();
             },
+            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req => NodeDispatch.dropHttp(self),
         }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;
@@ -331,6 +373,7 @@ const Collection = struct {
         if (self.kind == .search_params) return UrlParamsBuiltin.getProperty(self.search_params.?, name);
         if (self.kind == .text_codec) return TextCodecBuiltin.getProperty(self.text_codec.?, name);
         if (self.kind == .crypto_hash) return NodeCrypto.getProperty(self.crypto_hash.?, name);
+        if (NodeDispatch.getHttpProperty(self, name)) |res| return res;
         if ((self.kind == .map or self.kind == .set) and std.mem.eql(u8, name, "size")) return num(@floatFromInt(self.table.?.count));
         // Acquire the result before a temporary parent releases its children.
         if (self.lookup(name)) |slot| return slot.read();
@@ -393,7 +436,8 @@ const Collection = struct {
                     if (!state.done) if (state.target) |t| if (t.reaches(target)) return true;
                 }
             },
-            .date, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash => {},
+            .date, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .headers, .http_server_res => {},
+            .http_request, .http_response, .http_server, .http_incoming, .http_client_req => if (NodeDispatch.reachesHttp(self, target)) return true,
             .promise => {
                 if (self.promise) |ps| {
                     if (ps.value.storage()) |node| if (node.reaches(target)) return true;
@@ -459,6 +503,12 @@ const Collection = struct {
             defer value.drop();
             var buf: [64]u8 = undefined;
             UrlBuiltin.setProperty(base.collection.url.?, property(key, &buf), value);
+            return;
+        }
+        if (base == .collection and base.collection.kind == .http_server_res) {
+            defer value.drop();
+            var buf: [64]u8 = undefined;
+            NodeHttpServer.resSetProperty(base.collection.http_server_res.?, property(key, &buf), value);
             return;
         }
         if (base != .collection or (base.collection.kind != .array and base.collection.kind != .object))

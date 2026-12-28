@@ -120,9 +120,104 @@ const NodeDispatch = struct {
         return null;
     }
 
+    fn callHttp(comptime name: []const u8, args: []const V) ?V {
+        if (comptime eq(u8, name, "headers_new")) return HeadersBuiltin.create(args);
+        if (comptime eq(u8, name, "request_new")) return RequestBuiltin.create(args);
+        if (comptime eq(u8, name, "response_new")) return ResponseBuiltin.create(args);
+        if (comptime eq(u8, name, "response_json")) return ResponseBuiltin.jsonStatic(args);
+        if (comptime eq(u8, name, "response_redirect")) return ResponseBuiltin.redirectStatic(args);
+        if (comptime eq(u8, name, "response_error")) return ResponseBuiltin.errorStatic(args);
+        if (comptime eq(u8, name, "global_fetch")) return FetchBuiltin.fetch(args);
+        if (comptime eq(u8, name, "http_STATUS_CODES")) {
+            Builtins.release(args);
+            return NodeHttpClient.statusCodes();
+        }
+        if (comptime eq(u8, name, "http_METHODS")) {
+            Builtins.release(args);
+            return NodeHttpClient.methodsList();
+        }
+        if (comptime eq(u8, name, "http_createServer")) return NodeHttpServer.createServer(args);
+        if (comptime eq(u8, name, "http_request")) return NodeHttpClient.request(args, false);
+        if (comptime eq(u8, name, "http_get")) return NodeHttpClient.request(args, true);
+        return null;
+    }
+
+    fn readHttp(self: *Collection) ?V {
+        return switch (self.kind) {
+            .headers => blk: {
+                const copy = Collection.create(.headers, 0, self.id);
+                copy.headers = self.headers.?.clone();
+                break :blk .{ .collection = copy };
+            },
+            .http_request => blk: {
+                const copy = Collection.create(.http_request, 0, self.id);
+                copy.http_request = self.http_request.?.clone();
+                break :blk .{ .collection = copy };
+            },
+            .http_response => blk: {
+                const copy = Collection.create(.http_response, 0, self.id);
+                copy.http_response = self.http_response.?.clone();
+                break :blk .{ .collection = copy };
+            },
+            .http_server, .http_incoming, .http_server_res, .http_client_req => fail("node:http requires ARC"),
+            else => null,
+        };
+    }
+
+    fn dropHttp(self: *Collection) void {
+        switch (self.kind) {
+            .headers => if (self.headers) |h| h.deinit(),
+            .http_request => if (self.http_request) |r| r.deinit(),
+            .http_response => if (self.http_response) |r| r.deinit(),
+            .http_server => if (self.http_server) |s| s.deinit(),
+            .http_incoming => if (self.http_incoming) |inc| inc.deinit(),
+            .http_server_res => if (self.http_server_res) |res| res.deinit(),
+            .http_client_req => if (self.http_client_req) |req| req.deinit(),
+            else => unreachable,
+        }
+    }
+
+    fn getHttpProperty(self: *Collection, name: []const u8) ?V {
+        return switch (self.kind) {
+            .headers => HeadersBuiltin.getProperty(self.headers.?, name),
+            .http_request => RequestBuiltin.getProperty(self.http_request.?, name),
+            .http_response => ResponseBuiltin.getProperty(self.http_response.?, name),
+            .http_server => NodeHttpServer.serverGetProperty(self.http_server.?, name),
+            .http_incoming => NodeHttpServer.incomingGetProperty(self.http_incoming.?, name),
+            .http_server_res => NodeHttpServer.resGetProperty(self.http_server_res.?, name),
+            .http_client_req => NodeHttpClient.reqGetProperty(self.http_client_req.?, name),
+            else => null,
+        };
+    }
+
+    fn reachesHttp(self: *Collection, target: *Collection) bool {
+        return switch (self.kind) {
+            .http_request => if (self.http_request) |r| r.reaches(target) else false,
+            .http_response => if (self.http_response) |r| r.reaches(target) else false,
+            .http_server => if (self.http_server) |s| s.reaches(target) else false,
+            .http_incoming => if (self.http_incoming) |inc| inc.reaches(target) else false,
+            .http_client_req => if (self.http_client_req) |req| req.reaches(target) else false,
+            else => false,
+        };
+    }
+
+    fn httpMethod(comptime name: []const u8, base: V, args: []const V) V {
+        return switch (base.collection.kind) {
+            .headers => HeadersBuiltin.method(name, base, args),
+            .http_request => RequestBuiltin.method(name, base, args),
+            .http_response => ResponseBuiltin.method(name, base, args),
+            .http_server => NodeHttpServer.serverMethod(name, base, args),
+            .http_incoming => NodeHttpServer.incomingMethod(name, base, args),
+            .http_server_res => NodeHttpServer.resMethod(name, base, args),
+            .http_client_req => NodeHttpClient.reqMethod(name, base, args),
+            else => unreachable,
+        };
+    }
+
     fn call(comptime name: []const u8, args: []const V) ?V {
         if (callProcessOs(name, args)) |res| return res;
         if (callUrlCrypto(name, args)) |res| return res;
+        if (callHttp(name, args)) |res| return res;
         if (comptime std.mem.startsWith(u8, name, "path_"))
             return callPathMode(name[5..], NodePath.native_win, args);
         if (comptime std.mem.startsWith(u8, name, "posix_"))

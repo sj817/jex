@@ -132,7 +132,7 @@ const Objects = struct {
                     out_items.append(allocator, item) catch @panic("out of memory");
                 }
             },
-            .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash => {},
+            .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req => {},
         }
         return Collection.make(true, out_items.items);
     }
@@ -194,7 +194,7 @@ const Objects = struct {
                 .bytes => {
                     for (sc.bytes.?.slice(), 0..) |b, i| dst.assignProp(indexKey(i), num(@floatFromInt(b)));
                 },
-                .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash => {},
+                .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req => {},
             }
         }
         return target.read();
@@ -220,7 +220,7 @@ const Objects = struct {
             .object => boolean(obj.collection.lookup(key) != null),
             .regexp => boolean(eq(u8, key, "lastIndex")),
             .bytes => boolean(if (arrayIndex(key)) |idx| idx < obj.collection.bytes.?.len else false),
-            .map, .set, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash => boolean(false),
+            .map, .set, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req => boolean(false),
         };
     }
     fn objectIs(args: []const V) V {

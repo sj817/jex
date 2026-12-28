@@ -247,6 +247,10 @@ pub fn main(init: std.process.Init) !void {
     try emitter.put(@embedFile("url.zig"));
     try emitter.put(@embedFile("text-codec.zig"));
     try emitter.put(@embedFile("node-crypto.zig"));
+    try emitter.put(@embedFile("http-headers.zig"));
+    try emitter.put(@embedFile("http-fetch.zig"));
+    try emitter.put(@embedFile("node-http-server.zig"));
+    try emitter.put(@embedFile("node-http-client.zig"));
     try emitter.put(@embedFile("node-dispatch.zig"));
     try emitter.put(@embedFile("json.zig"));
     try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });

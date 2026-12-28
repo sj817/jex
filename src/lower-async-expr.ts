@@ -21,6 +21,7 @@ import {
   objectCalls,
   perfCalls,
   promiseCalls,
+  responseCalls,
   stringCalls,
   throwingMethods,
   uint8Calls,
@@ -220,6 +221,7 @@ function lowerAsyncMemberCall(
     ['Uint8Array', uint8Calls, 'uint8_'],
     ['Buffer', bufferCalls, 'buffer_'],
     ['URL', urlCalls, 'url_'],
+    ['Response', responseCalls, 'response_'],
   ]
   for (const [ns, set, prefix] of builtins) {
     if (!env.builtin(c.object, ns)) continue

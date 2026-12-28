@@ -173,6 +173,7 @@ const Builtins = struct {
                 .search_params => UrlParamsBuiltin.method(name, base, args),
                 .text_codec => TextCodecBuiltin.method(name, base, args),
                 .crypto_hash => NodeCrypto.method(name, base, args),
+                .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req => NodeDispatch.httpMethod(name, base, args),
                 .async_frame => unreachable,
                 .object => fail("method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance"),
             };

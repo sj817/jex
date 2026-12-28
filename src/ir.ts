@@ -137,6 +137,7 @@ export const promiseCalls = new Set([
 ])
 export const perfCalls = new Set(['now'])
 export const urlCalls = new Set(['canParse', 'parse'])
+export const responseCalls = new Set(['json', 'redirect', 'error'])
 export const uint8Calls = new Set(['from', 'of'])
 export const bufferCalls = new Set([
   'alloc',
@@ -178,6 +179,7 @@ export const globalCalls = new Set([
   'clearInterval',
   'setImmediate',
   'clearImmediate',
+  'fetch',
 ])
 export const arrayMutations = new Set([
   'push',
@@ -227,6 +229,9 @@ export const builtinNewOps: readonly (readonly [string, string, boolean, boolean
   ['URLSearchParams', 'urlparams_new', true, false],
   ['TextEncoder', 'text_encoder_new', false, false],
   ['TextDecoder', 'text_decoder_new', true, false],
+  ['Headers', 'headers_new', true, false],
+  ['Request', 'request_new', true, false],
+  ['Response', 'response_new', true, false],
 ]
 export const builtinInstanceKinds: readonly (readonly [string, string])[] = [
   ['Map', 'map'],
@@ -237,6 +242,9 @@ export const builtinInstanceKinds: readonly (readonly [string, string])[] = [
   ['Uint8Array', 'bytes'],
   ['URL', 'url'],
   ['URLSearchParams', 'search_params'],
+  ['Headers', 'headers'],
+  ['Request', 'http_request'],
+  ['Response', 'http_response'],
   ['Array', 'array'],
 ]
 export const builtinFunctionNames = new Set([
@@ -254,6 +262,10 @@ export const builtinFunctionNames = new Set([
   'URLSearchParams',
   'TextEncoder',
   'TextDecoder',
+  'Headers',
+  'Request',
+  'Response',
+  'fetch',
   'Number',
   'String',
   'Boolean',
@@ -279,6 +291,9 @@ export const bareNewOnlyNames = [
   'URLSearchParams',
   'TextEncoder',
   'TextDecoder',
+  'Headers',
+  'Request',
+  'Response',
 ] as const
 export const throwingMethods = new Set([
   'repeat',
@@ -331,6 +346,21 @@ export const throwingMethods = new Set([
   'decode',
   'update',
   'digest',
+  'getSetCookie',
+  'text',
+  'json',
+  'bytes',
+  'clone',
+  'listen',
+  'close',
+  'address',
+  'on',
+  'setHeader',
+  'getHeader',
+  'hasHeader',
+  'removeHeader',
+  'writeHead',
+  'end',
 ])
 
 export const methods = new Set([
@@ -472,4 +502,19 @@ export const methods = new Set([
   'decode',
   'update',
   'digest',
+  'getSetCookie',
+  'text',
+  'json',
+  'bytes',
+  'clone',
+  'listen',
+  'close',
+  'address',
+  'on',
+  'setHeader',
+  'getHeader',
+  'hasHeader',
+  'removeHeader',
+  'writeHead',
+  'end',
 ])

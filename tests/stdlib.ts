@@ -65,6 +65,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   timersBufferTests(hooks)
   nodeBuiltinTests(hooks)
   urlCryptoTests(hooks)
+  httpTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {
@@ -261,5 +262,42 @@ function urlCryptoTests({ compare, checkCollections, rejectCall }: RunnerHooks) 
     "const URL = {}; URL.canParse('https://a.com')",
   ]) {
     assert.throws(() => lower('invalid-url.ts', code), /invalid-url\.ts:\d+:\d+/)
+  }
+}
+
+function httpTests({ compare, checkCollections, rejectCall }: RunnerHooks) {
+  compare('examples/http-demo.ts', [], ['Native'])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/http-headers.ts', flags, [[], ['long']], async (binary) => {
+      await rejectCall(binary, 'unbound-headers', /Headers methods require direct calls/)
+      await rejectCall(binary, 'unbound-req', /Request methods require direct calls/)
+      await rejectCall(binary, 'unbound-res', /Response methods require direct calls/)
+    })
+  }
+  checkCollections('tests/fixtures/http-loopback.ts', [], [[], ['long']])
+  const noArcRejects: [string, RegExp][] = [
+    ["fetch('https://example.com')", /fetch requires ARC/],
+    ["new Response('hi').text()", /Promise and async require ARC/],
+    ["new Request('https://example.com').json()", /Promise and async require ARC/],
+    ["new Response('hi').bytes()", /Promise and async require ARC/],
+    ["new Headers().append('x', '1')", /mutation requires ARC/],
+    ["new Headers().set('x', '1')", /collection mutation requires ARC/],
+    ["new Headers().delete('x')", /collection mutation requires ARC/],
+    ["import http from 'node:http'; http.createServer()", /node:http requires ARC/],
+    ["import { request } from 'node:http'; request('http://127.0.0.1/')", /node:http requires ARC/],
+    ["import { get } from 'node:http'; get('http://127.0.0.1/')", /node:http requires ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-http.ts', code, { noArc: true }), pattern)
+  }
+  for (const code of [
+    'Headers()',
+    "Request('https://a.com')",
+    "Response('ok')",
+    'Response.unknown()',
+    "import { missing } from 'node:http'",
+    "const Response = {}; Response.redirect('https://a.com')",
+  ]) {
+    assert.throws(() => lower('invalid-http.ts', code), /invalid-http\.ts:\d+:\d+/)
   }
 }

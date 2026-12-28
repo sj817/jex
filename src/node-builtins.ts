@@ -156,6 +156,19 @@ function makeCryptoModule(): Exports {
   return root
 }
 
+function makeHttpModule(): Exports {
+  const arcMsg = 'node:http requires ARC'
+  const root: Exports = new Map([
+    ['STATUS_CODES', valBinding('http_STATUS_CODES')],
+    ['METHODS', valBinding('http_METHODS')],
+    ['createServer', fnBinding('http_createServer', 2, true, true, arcMsg)],
+    ['request', fnBinding('http_request', 3, true, true, arcMsg)],
+    ['get', fnBinding('http_get', 3, true, true, arcMsg)],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
+  return root
+}
+
 export function resolveBuiltinModule(spec: string): Exports | null {
   const name = spec.startsWith('node:') ? spec.slice(5) : spec
   if (name === 'path') return makePathModule()
@@ -165,6 +178,7 @@ export function resolveBuiltinModule(spec: string): Exports | null {
   if (name === 'process') return makeProcessModule()
   if (name === 'url') return makeUrlModule()
   if (name === 'crypto') return makeCryptoModule()
+  if (name === 'http') return makeHttpModule()
   return null
 }
 
