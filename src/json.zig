@@ -255,7 +255,7 @@ const JsonBuiltin = struct {
                 } else if (current.collection.class_id) |cid| {
                     if (findClassToJson(cid)) {
                         const key_v = String.adopt(allocator.dupe(u8, key) catch @panic("out of memory"));
-                        const next = Class.call(cid, current, "toJSON", &.{key_v});
+                        const next = Class.call("toJSON", cid, current, &.{key_v});
                         if (pending != null) {
                             next.drop();
                             return null;
@@ -443,7 +443,13 @@ const JsonBuiltin = struct {
                     .symbol => unreachable,
                     .map, .set, .weak_map, .weak_set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => self.writer.writeAll("{}") catch @panic("out of memory"),
                     .array => return self.writeArray(c),
-                    .object => return self.writeObject(c),
+                    .object => {
+                        if (isRawJsonObj(val)) {
+                            self.writer.writeAll(c.lookup("rawJSON").?.str.bytes) catch @panic("out of memory");
+                            return true;
+                        }
+                        return self.writeObject(c);
+                    },
                     .bytes => return if (comptime feat.binary) self.writeBytesObject(c.bytes.?.slice()) else unreachable,
                     .typed_array => return if (comptime feat.binary) self.writeTypedArrayObject(c.typed_array.?) else unreachable,
                 },
@@ -522,5 +528,47 @@ const JsonBuiltin = struct {
         if (Serializer.isOmitted(root)) return .undef;
         if (!ser.writeValue(root)) return .undef;
         return String.adopt(out_buf.toOwnedSlice() catch @panic("out of memory"));
+    }
+
+    fn isJsonSpace(b: u8) bool {
+        return b == ' ' or b == '\t' or b == '\r' or b == '\n';
+    }
+    fn isRawJsonObj(v: V) bool {
+        if (v != .collection or v.collection.kind != .object) return false;
+        const tag = v.collection.lookup("\x00tag") orelse return false;
+        return tag.* == .str and std.mem.eql(u8, tag.str.bytes, "RawJSON");
+    }
+    fn isRawJSON(args: []const V) V {
+        defer Builtins.release(args);
+        return boolean(isRawJsonObj(Builtins.arg(args, 0)));
+    }
+    fn rawJSON(args: []const V) V {
+        defer Builtins.release(args);
+        const a0 = Builtins.arg(args, 0);
+        if (comptime feat.symbol) if (a0 == .collection and a0.collection.kind == .symbol)
+            return Flow.throwError("TypeError", "Cannot convert a Symbol value to a string");
+        const ok_col = a0 != .collection or ((comptime feat.bigint) and a0.collection.kind == .bigint) or ((comptime feat.binary) and a0.collection.kind == .bytes);
+        if (a0 == .callable or !ok_col) return Flow.throwError("SyntaxError", "Invalid raw JSON");
+        const s_v = if (a0 == .str) a0.read() else NumberBuiltin.stringCall(&.{a0.read()});
+        const bytes = s_v.str.bytes;
+        if (bytes.len == 0 or isJsonSpace(bytes[0]) or isJsonSpace(bytes[bytes.len - 1])) {
+            s_v.drop();
+            return Flow.throwError("SyntaxError", "Invalid raw JSON");
+        }
+        const parsed = std.json.parseFromSlice(std.json.Value, allocator, bytes, .{ .parse_numbers = false }) catch |err| {
+            s_v.drop();
+            if (err == error.OutOfMemory) @panic("out of memory");
+            return Flow.throwError("SyntaxError", "Invalid raw JSON");
+        };
+        defer parsed.deinit();
+        if (parsed.value == .object or parsed.value == .array) {
+            s_v.drop();
+            return Flow.throwError("SyntaxError", "Invalid raw JSON");
+        }
+        const obj = Collection.make(false, &.{ str("\x00tag"), str("RawJSON"), str("\x00proto"), .nil, str("rawJSON"), s_v });
+        obj.collection.is_frozen = true;
+        obj.collection.is_sealed = true;
+        obj.collection.is_extensible = false;
+        return obj;
     }
 };

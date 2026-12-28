@@ -97,7 +97,22 @@ const Class = struct {
         }
         if (ctor) |m| m.code(.{ .receiver = receiver, .args = args }).drop() else Builtins.release(args);
     }
-    fn call(start: usize, receiver: V, name: []const u8, args: []const V) V {
+    fn call(comptime name: []const u8, start: usize, receiver: V, args: []const V) V {
+        defer receiver.drop();
+        const kind: Kind = if (receiver.collection.is_class) .static_method else .method;
+        var cursor: ?usize = start;
+        while (cursor) |slot| : (cursor = table[slot].parent) {
+            if (find(slot, kind, name)) |m| return m.code(.{ .receiver = receiver, .args = args });
+        }
+        if (comptime feat.events) if (!receiver.collection.is_class) {
+            if (receiver.collection.lookup("\x00ee")) |ee_sl| {
+                defer Builtins.release(args);
+                return NodeEvents.emitterSubMethod(name, receiver, ee_sl.*, args);
+            }
+        };
+        fail("unknown class method");
+    }
+    fn callDyn(start: usize, receiver: V, name: []const u8, args: []const V) V {
         defer receiver.drop();
         const kind: Kind = if (receiver.collection.is_class) .static_method else .method;
         var cursor: ?usize = start;
@@ -126,7 +141,7 @@ const Class = struct {
                 fields(target.slot, target.base, .fields);
                 return .undef;
             },
-            .parent_method => return call(table[target.slot].parent.?, target.base, target.key, args),
+            .parent_method => return callDyn(table[target.slot].parent.?, target.base, target.key, args),
         }
     }
     fn instance(value: V, constructor: V) V {

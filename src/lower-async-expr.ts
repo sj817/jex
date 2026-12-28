@@ -539,7 +539,9 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
       return lowerAsyncObject(ctx, n)
     case 'ClassExpression': {
       const isErrBase =
-        n.superClass && errorSubclasses.some((en) => ctx.env.builtin(n.superClass as Node, en))
+        n.superClass &&
+        (errorSubclasses.some((en) => ctx.env.builtin(n.superClass as Node, en)) ||
+          ctx.env.importedCtor(n.superClass, 'EventEmitter'))
       return lowerClassExpression(
         ctx.env,
         n,

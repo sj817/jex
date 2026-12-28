@@ -1,3 +1,4 @@
+import { baseObjectOps, cryptoAsymOps, procEventOps, procMoreOps } from './feature-tables.ts'
 import type { Compiled, IR } from './ir.ts'
 
 export type RuntimeFeatures = {
@@ -88,17 +89,7 @@ function markObjExtraOp(f: RuntimeFeatures, op: string): boolean {
     op === 'map_groupBy' ||
     op === 'regex_escape' ||
     op === 'string_raw' ||
-    (op.startsWith('object_') &&
-      ![
-        'object_keys',
-        'object_values',
-        'object_entries',
-        'object_fromEntries',
-        'object_assign',
-        'object_hasOwn',
-        'object_is',
-        'object_getOwnPropertySymbols',
-      ].includes(op))
+    (op.startsWith('object_') && !baseObjectOps.has(op))
   ) {
     f.obj_extra = true
     if (
@@ -195,12 +186,18 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
     }
   } else if (op.startsWith('url_') || op.startsWith('urlparams_')) {
     f.url = true
-    if (op === 'url_fileURLToPath' || op === 'url_pathToFileURL') f.fs_os = true
+    if (
+      op === 'url_fileURLToPath' ||
+      op === 'url_pathToFileURL' ||
+      op === 'url_fileURLToPathBuffer'
+    )
+      f.fs_os = true
     if (
       op === 'url_domainToASCII' ||
       op === 'url_domainToUnicode' ||
       op === 'url_format' ||
-      op === 'url_urlToHttpOptions'
+      op === 'url_urlToHttpOptions' ||
+      op === 'url_parse_legacy'
     )
       f.util_web = true
   } else if (
@@ -211,21 +208,16 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
     op === 'close_event_new' ||
     op.startsWith('abort_') ||
     op.startsWith('abortsignal_') ||
-    op === 'process_on' ||
-    op === 'process_addListener' ||
-    op === 'process_once' ||
-    op === 'process_prependListener' ||
-    op === 'process_prependOnceListener' ||
-    op === 'process_off' ||
-    op === 'process_removeListener' ||
-    op === 'process_removeAllListeners' ||
-    op === 'process_emit' ||
-    op === 'process_listenerCount' ||
-    op === 'process_listeners' ||
-    op === 'process_eventNames'
+    procEventOps.has(op)
   ) {
     f.events = true
-    if (op === 'events_addAbortListener' || op === 'events_on') f.symbol = true
+    if (
+      op === 'events_addAbortListener' ||
+      op === 'events_on' ||
+      op === 'events_errorMonitor' ||
+      op === 'events_captureRejectionSymbol'
+    )
+      f.symbol = true
   } else return false
   return true
 }
@@ -250,40 +242,9 @@ function markCryptoOp(f: RuntimeFeatures, op: string): boolean {
   ) {
     f.crypto = true
     f.async_rt = true
-  } else if (
-    op === 'crypto_generateKeyPairSync' ||
-    op === 'crypto_generateKeySync' ||
-    op === 'crypto_generateKeyPair' ||
-    op === 'crypto_generateKey' ||
-    op === 'crypto_createSecretKey' ||
-    op === 'crypto_createPublicKey' ||
-    op === 'crypto_createPrivateKey' ||
-    op === 'crypto_createSign' ||
-    op === 'crypto_createVerify' ||
-    op === 'crypto_randomFillSync' ||
-    op === 'crypto_getCurves' ||
-    op === 'crypto_sign' ||
-    op === 'crypto_verify' ||
-    op === 'crypto_diffieHellman' ||
-    op === 'crypto_createECDH' ||
-    op === 'crypto_ecdh_convertKey' ||
-    op === 'crypto_createDiffieHellman' ||
-    op === 'crypto_getDiffieHellman' ||
-    op === 'crypto_generatePrimeSync' ||
-    op === 'crypto_checkPrimeSync' ||
-    op === 'crypto_generatePrime' ||
-    op === 'crypto_checkPrime' ||
-    op === 'crypto_keyObject_from' ||
-    op === 'crypto_x509_new'
-  ) {
+  } else if (cryptoAsymOps.has(op)) {
     f.crypto_asym = true
-    if (
-      op === 'crypto_generatePrimeSync' ||
-      op === 'crypto_checkPrimeSync' ||
-      op === 'crypto_generatePrime' ||
-      op === 'crypto_checkPrime'
-    )
-      f.bigint = true
+    if (op.includes('Prime')) f.bigint = true
   } else f.crypto = true
   return true
 }
@@ -331,19 +292,7 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
       f.streams = true
       f.json = true
     }
-  } else if (
-    op === 'process_argv0' ||
-    op === 'process_execArgv' ||
-    op === 'process_ppid' ||
-    op === 'process_release' ||
-    op === 'process_features' ||
-    op === 'process_availableMemory' ||
-    op === 'process_constrainedMemory' ||
-    op === 'process_memoryUsage_rss' ||
-    op === 'process_emitWarning' ||
-    op === 'process_env_delete' ||
-    op === 'process_env_has'
-  ) {
+  } else if (procMoreOps.has(op)) {
     f.proc_more = true
   } else if (op.startsWith('tls_')) {
     f.tls = true
@@ -515,6 +464,9 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
     } else if (op === 'classError' || op === 'classExprError') {
       f.obj_extra = true
       f.lang_ops = true
+      const baseIr = op === 'classError' ? ir[2] : ir[3]
+      if (Array.isArray(baseIr) && baseIr[0] === 'str' && baseIr[1] === 'EventEmitter')
+        f.events = true
     } else if (
       op === '==' ||
       op === '!=' ||

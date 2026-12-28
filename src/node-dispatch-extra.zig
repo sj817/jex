@@ -87,6 +87,8 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "tp_setTimeout")) return TimersPromises.setTimeoutPromise(args);
             if (comptime eq(u8, name, "tp_setInterval")) return TimersPromises.setIntervalPromise(args);
             if (comptime eq(u8, name, "tp_setImmediate")) return TimersPromises.setImmediatePromise(args);
+            if (comptime eq(u8, name, "tp_scheduler_wait")) return TimersPromises.schedulerWait(args);
+            if (comptime eq(u8, name, "tp_scheduler_yield")) return TimersPromises.schedulerYield(args);
         }
         if (comptime feat.async_rt) {
             if (comptime eq(u8, name, "perf_timeOrigin")) {
@@ -132,6 +134,10 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "stream_finished_promise")) return StreamPipeline.finished(args, true);
             if (comptime eq(u8, name, "stream_compose")) return NodeStreamExtra.compose(args);
             if (comptime eq(u8, name, "stream_addAbortSignal")) return NodeStreamExtra.addAbortSignal(args);
+            if (comptime eq(u8, name, "stream_duplexPair")) return NodeStreamExtra.duplexPair(args);
+            if (comptime eq(u8, name, "stream_destroy")) return NodeStreamExtra.destroyStream(args);
+            if (comptime eq(u8, name, "stream_getDefaultHwm")) return NodeStreamExtra.getDefaultHighWaterMark(args);
+            if (comptime eq(u8, name, "stream_setDefaultHwm")) return NodeStreamExtra.setDefaultHighWaterMark(args);
             if (comptime feat.fs_os) {
                 if (comptime eq(u8, name, "fs_createReadStream")) return NodeStreamIo.fsCreateReadStream(args);
                 if (comptime eq(u8, name, "fs_createWriteStream")) return NodeStreamIo.fsCreateWriteStream(args);
@@ -217,6 +223,7 @@ const NodeDispatchExtra = struct {
                 if (comptime eq(u8, name, "sc_buffer")) return NodeStreamConsumers.consume(args, .buffer);
                 if (comptime eq(u8, name, "sc_arrayBuffer")) return NodeStreamConsumers.consume(args, .array_buffer);
                 if (comptime eq(u8, name, "sc_blob")) return NodeStreamConsumers.consume(args, .blob);
+                if (comptime eq(u8, name, "sc_bytes")) return NodeStreamConsumers.consume(args, .bytes);
             }
             if (comptime eq(u8, name, "dc_channel")) return NodeDiagChannel.channel(args);
             if (comptime eq(u8, name, "dc_hasSubscribers")) return NodeDiagChannel.hasSubscribers(args);
@@ -307,6 +314,7 @@ const NodeDispatchExtra = struct {
             Builtins.release(args);
             return num(256);
         }
+        if (comptime std.mem.startsWith(u8, name, "dns_err_")) return NodeDnsExtra.errorConst(name[8..], args);
         return null;
     }
 

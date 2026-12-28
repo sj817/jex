@@ -80,6 +80,18 @@ const EventEmitterObj = struct {
 const NodeEvents = struct {
     const eq = std.mem.eql;
     var next_pair_id: u64 = 1;
+    var default_max_listeners: usize = 10;
+
+    fn unwrapEmitterCol(v: V) ?*Collection {
+        if (v != .collection) return null;
+        if (v.collection.kind == .event_emitter) return v.collection;
+        if (v.collection.kind == .object) {
+            if (v.collection.lookup("\x00ee")) |sl| {
+                if (sl.* == .collection and sl.collection.kind == .event_emitter) return sl.collection;
+            }
+        }
+        return null;
+    }
 
     fn callBorrowed(cb: Callable, borrowed: []const V) V {
         if (borrowed.len <= 16) {
@@ -95,7 +107,9 @@ const NodeEvents = struct {
     fn emitterNew(args: []const V) V {
         if (!use_arc) fail("EventEmitter requires ARC");
         defer Builtins.release(args);
-        return Collection.makeEventEmitter(EventEmitterObj.create());
+        const ee = EventEmitterObj.create();
+        ee.max_listeners = default_max_listeners;
+        return Collection.makeEventEmitter(ee);
     }
     fn onceResolveFn(frame: Frame) V {
         const settled = frame.env[1].collection;
@@ -159,7 +173,9 @@ const NodeEvents = struct {
         defer Builtins.release(args);
         const p = Collection.makePromise();
         const tv = Builtins.arg(args, 0);
-        if (args.len < 2 or tv != .collection or (tv.collection.kind != .event_emitter and tv.collection.kind != .event_target and tv.collection.kind != .abort_signal))
+        const ee_col = unwrapEmitterCol(tv);
+        const is_target = tv == .collection and (tv.collection.kind == .event_target or tv.collection.kind == .abort_signal);
+        if (args.len < 2 or (ee_col == null and !is_target))
             return rejectTypePromise(p, "The \"emitter\" argument must be an EventEmitter or EventTarget");
         const settled = Collection.make(true, &.{boolean(false)});
         defer settled.drop();
@@ -172,8 +188,7 @@ const NodeEvents = struct {
         defer allocator.free(ev_name);
         const on_ev = Callable.make(onceResolveFn, 0, 0, &.{ p.read(), settled.read() });
         defer on_ev.drop();
-        const target_col = tv.collection;
-        if (target_col.kind == .event_emitter) {
+        if (ee_col) |target_col| {
             const ee = target_col.event_emitter.?;
             if (eq(u8, ev_name, "error")) {
                 ee.addListener(target_col, ev_name, on_ev, true, false, 0);
@@ -185,9 +200,9 @@ const NodeEvents = struct {
                 ee.addListener(target_col, ev_name, on_ev, true, false, pid);
                 ee.addListener(target_col, "error", on_err, true, false, pid);
             }
-        } else if (target_col.kind == .event_target) {
-            target_col.event_target.?.addEntry(target_col, ev_name, on_ev, true);
-        } else target_col.abort_signal.?.addListener(target_col, ev_name, on_ev, true);
+        } else if (tv.collection.kind == .event_target) {
+            tv.collection.event_target.?.addEntry(tv.collection, ev_name, on_ev, true);
+        } else tv.collection.abort_signal.?.addListener(tv.collection, ev_name, on_ev, true);
         return p;
     }
     fn emitterGetProperty(e: *const EventEmitterObj, name: []const u8) V {
@@ -300,6 +315,14 @@ const NodeEvents = struct {
         }
         if (comptime eq(u8, name, "getMaxListeners")) return Builtins.size(e.max_listeners);
         fail("unsupported EventEmitter method");
+    }
+    fn emitterSubMethod(comptime name: []const u8, outer_base: V, ee_v: V, args: []const V) V {
+        const res = emitterMethod(name, ee_v, args);
+        if (res == .collection and res.collection.id == ee_v.collection.id) {
+            res.drop();
+            return outer_base.read();
+        }
+        return res;
     }
 };
 

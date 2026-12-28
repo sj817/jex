@@ -1,4 +1,5 @@
 import type { Binding, BuiltinFnBinding, Exports } from './modules.ts'
+import { constantNames } from './node-constants-names.ts'
 
 function fn(
   op: string,
@@ -45,6 +46,10 @@ function makeStreamModule(): Exports {
     ['finished', fn('stream_finished', 3, true, true, 'node:stream requires ARC')],
     ['compose', fn('stream_compose', 64, true, true, 'node:stream requires ARC')],
     ['addAbortSignal', fn('stream_addAbortSignal', 2, true, true, 'node:stream requires ARC')],
+    ['duplexPair', fn('stream_duplexPair', 1, true, true, 'node:stream requires ARC')],
+    ['destroy', fn('stream_destroy', 2, true, true, 'node:stream requires ARC')],
+    ['getDefaultHighWaterMark', fn('stream_getDefaultHwm', 1, false)],
+    ['setDefaultHighWaterMark', fn('stream_setDefaultHwm', 2)],
     ['isErrored', fn('stream_isErrored', 1, false)],
     ['isReadable', fn('stream_isReadable', 1, false)],
     ['isWritable', fn('stream_isWritable', 1, false)],
@@ -88,6 +93,37 @@ function makeDgramModule(): Exports {
   return root
 }
 
+const dnsErrorCodes = [
+  'NODATA',
+  'FORMERR',
+  'SERVFAIL',
+  'NOTFOUND',
+  'NOTIMP',
+  'REFUSED',
+  'BADQUERY',
+  'BADNAME',
+  'BADFAMILY',
+  'BADRESP',
+  'CONNREFUSED',
+  'TIMEOUT',
+  'EOF',
+  'FILE',
+  'NOMEM',
+  'DESTRUCTION',
+  'BADSTR',
+  'BADFLAGS',
+  'NONAME',
+  'BADHINTS',
+  'NOTINITIALIZED',
+  'LOADIPHLPAPI',
+  'ADDRGETNETWORKPARAMS',
+  'CANCELLED',
+]
+
+function addDnsErrorCodes(root: Exports) {
+  for (const code of dnsErrorCodes) root.set(code, { kind: 'builtin_val', op: `dns_err_${code}` })
+}
+
 function makeDnsPromisesModule(): Exports {
   const root: Exports = new Map<string, Binding | null>([
     ['lookup', fn('dns_lookup_promise', 2, true, true, 'node:dns requires ARC')],
@@ -101,6 +137,7 @@ function makeDnsPromisesModule(): Exports {
     ['setDefaultResultOrder', fn('dns_setDefaultResultOrder', 1)],
     ['Resolver', { kind: 'builtin_ctor', name: 'DnsPromisesResolver' }],
   ])
+  addDnsErrorCodes(root)
   root.set('default', { kind: 'namespace', exports: root })
   return root
 }
@@ -123,6 +160,7 @@ function makeDnsModule(): Exports {
     ['ALL', { kind: 'builtin_val', op: 'dns_const_ALL' }],
     ['promises', { kind: 'namespace', exports: promises }],
   ])
+  addDnsErrorCodes(root)
   root.set('default', { kind: 'namespace', exports: root })
   return root
 }
@@ -214,6 +252,9 @@ function makeConsoleModule(): Exports {
     ['groupCollapsed', fn('console_groupCollapsed', 64, false)],
     ['groupEnd', fn('console_groupEnd', 0, false)],
     ['table', fn('console_table', 2, false)],
+    ['clear', fn('console_clear', 0, false)],
+    ['trace', fn('console_trace', 64, false)],
+    ['dirxml', fn('console_dirxml', 64, false)],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -244,6 +285,7 @@ function makeStreamConsumersModule(): Exports {
     ['buffer', fn('sc_buffer', 1, true, true, msg)],
     ['arrayBuffer', fn('sc_arrayBuffer', 1, true, true, msg)],
     ['blob', fn('sc_blob', 1, true, true, msg)],
+    ['bytes', fn('sc_bytes', 1, true, true, msg)],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -273,71 +315,6 @@ function makeAsyncHooksModule(): Exports {
   root.set('default', { kind: 'namespace', exports: root })
   return root
 }
-
-const constantNames = [
-  'F_OK',
-  'R_OK',
-  'W_OK',
-  'X_OK',
-  'O_RDONLY',
-  'O_WRONLY',
-  'O_RDWR',
-  'O_CREAT',
-  'O_EXCL',
-  'O_TRUNC',
-  'O_APPEND',
-  'COPYFILE_EXCL',
-  'COPYFILE_FICLONE',
-  'COPYFILE_FICLONE_FORCE',
-  'S_IFMT',
-  'S_IFREG',
-  'S_IFDIR',
-  'S_IFLNK',
-  'ENOENT',
-  'EACCES',
-  'EEXIST',
-  'EINVAL',
-  'EAGAIN',
-  'EPIPE',
-  'ECONNREFUSED',
-  'ETIMEDOUT',
-  'EADDRINUSE',
-  'ECONNRESET',
-  'EISDIR',
-  'ENOTDIR',
-  'ENOTEMPTY',
-  'EPERM',
-  'EBADF',
-  'EBUSY',
-  'EMFILE',
-  'ENOSPC',
-  'EROFS',
-  'SIGHUP',
-  'SIGINT',
-  'SIGQUIT',
-  'SIGILL',
-  'SIGABRT',
-  'SIGFPE',
-  'SIGKILL',
-  'SIGSEGV',
-  'SIGTERM',
-  'SIGBREAK',
-  'SIGWINCH',
-  'SSL_OP_NO_SSLv2',
-  'SSL_OP_NO_SSLv3',
-  'SSL_OP_NO_TLSv1',
-  'SSL_OP_NO_TLSv1_1',
-  'SSL_OP_NO_TLSv1_2',
-  'SSL_OP_NO_TLSv1_3',
-  'TLS1_VERSION',
-  'TLS1_1_VERSION',
-  'TLS1_2_VERSION',
-  'TLS1_3_VERSION',
-  'RSA_PKCS1_PADDING',
-  'RSA_NO_PADDING',
-  'RSA_PKCS1_OAEP_PADDING',
-  'RSA_PKCS1_PSS_PADDING',
-]
 
 function makeConstantsModule(): Exports {
   const root: Exports = new Map<string, Binding | null>()

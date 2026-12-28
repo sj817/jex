@@ -225,6 +225,7 @@ const BufferOps = struct {
         const slice = view.slice();
         if (intMethod(name, slice, args)) |res| return res;
         if (BufferExtra.extraMethod(name, base, slice, args)) |res| return res;
+        if (view.is_buffer) if (BufferVarInt.method(name, slice, args)) |res| return res;
         if (comptime eq(u8, name, "toString")) {
             if (!view.is_buffer) return joinBytes(slice, .undef);
             const enc = BufferBuiltin.parseEncoding(Builtins.arg(args, 0)) orelse
@@ -265,6 +266,29 @@ const BufferOps = struct {
         if (comptime eq(u8, name, "values")) return Collection.makeIterator(c, .values);
         if (comptime eq(u8, name, "entries")) return Collection.makeIterator(c, .entries);
         return mutatingMethod(name, base, view, slice, args);
+    }
+
+    fn writeBytes(slice: []u8, text: []const u8, off: usize, max_len: usize, enc: BufferEncoding) V {
+        const encoded = BufferBuiltin.encodeString(text, enc);
+        defer allocator.free(encoded);
+        var count = @min(encoded.len, @min(max_len, slice.len -| off));
+        if (enc == .utf8 and count < encoded.len) {
+            while (count > 0 and (encoded[count] & 0xC0) == 0x80) count -= 1;
+        } else if (enc == .utf16le) {
+            count -= count % 2;
+        }
+        if (count > 0) @memcpy(slice[off..][0..count], encoded[0..count]);
+        return Builtins.size(count);
+    }
+
+    fn writeEncoded(slice: []u8, args: []const V, enc: BufferEncoding) V {
+        if (!use_arc) fail("buffer mutation requires ARC");
+        const s_arg = Builtins.arg(args, 0);
+        if (s_arg != .str) return Flow.throwError("TypeError", "write argument must be a string");
+        const off = Builtins.position(Builtins.arg(args, 1), slice.len, 0, false);
+        const rem = slice.len -| off;
+        const max_len = if (args.len >= 3 and args[2] != .undef) Builtins.position(args[2], rem, rem, false) else rem;
+        return writeBytes(slice, s_arg.str.bytes, off, max_len, enc);
     }
 
     fn mutatingMethod(comptime name: []const u8, base: V, view: *ByteView, slice: []u8, args: []const V) V {
@@ -344,14 +368,7 @@ const BufferOps = struct {
             }
             const enc = BufferBuiltin.parseEncoding(enc_arg) orelse
                 return Flow.throwError("TypeError", "Unknown encoding");
-            const encoded = BufferBuiltin.encodeString(s_arg.str.bytes, enc);
-            defer allocator.free(encoded);
-            var count = @min(encoded.len, @min(max_len, slice.len -| off));
-            if (enc == .utf8 and count < encoded.len) {
-                while (count > 0 and (encoded[count] & 0xC0) == 0x80) count -= 1;
-            }
-            if (count > 0) @memcpy(slice[off..][0..count], encoded[0..count]);
-            return Builtins.size(count);
+            return writeBytes(slice, s_arg.str.bytes, off, max_len, enc);
         }
         fail("unsupported Buffer/Uint8Array method");
     }

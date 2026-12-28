@@ -225,8 +225,11 @@ const NodeDispatch = struct {
             if (comptime eq(u8, name, "url_domainToUnicode")) return UrlExtra.domainToUnicode(args);
             if (comptime eq(u8, name, "url_format")) return UrlExtra.format(args);
             if (comptime eq(u8, name, "url_urlToHttpOptions")) return UrlExtra.urlToHttpOptions(args);
+            if (comptime eq(u8, name, "url_parse_legacy")) return UrlExtra.parseLegacy(args);
+            if (comptime eq(u8, name, "url_resolve_legacy")) return UrlExtra.resolveLegacy(args);
             if (comptime feat.fs_os) {
                 if (comptime eq(u8, name, "url_fileURLToPath")) return UrlBuiltin.fileURLToPath(args);
+                if (comptime eq(u8, name, "url_fileURLToPathBuffer")) return UrlExtra.fileURLToPathBuffer(args);
                 if (comptime eq(u8, name, "url_pathToFileURL")) return UrlBuiltin.pathToFileURL(args);
             }
             if (comptime eq(u8, name, "urlparams_new")) return UrlParamsBuiltin.create(args);
@@ -327,6 +330,12 @@ const NodeDispatch = struct {
             if (comptime eq(u8, name, "events_on")) return NodeEventsExtra.onAsync(args);
             if (comptime eq(u8, name, "events_getEventListeners")) return NodeEventsExtra.getEventListeners(args);
             if (comptime eq(u8, name, "events_setMaxListeners")) return NodeEventsExtra.setMaxListeners(args);
+            if (comptime eq(u8, name, "events_getMaxListeners")) return NodeEventsExtra.getMaxListeners(args);
+            if (comptime eq(u8, name, "events_listenerCount_static")) return NodeEventsExtra.listenerCountStatic(args);
+            if (comptime eq(u8, name, "events_defaultMaxListeners")) return NodeEventsExtra.getDefaultMaxListeners(args);
+            if (comptime eq(u8, name, "events_errorMonitor")) return NodeEventsExtra.errorMonitor(args);
+            if (comptime eq(u8, name, "events_captureRejectionSymbol")) return NodeEventsExtra.captureRejectionSymbol(args);
+            if (comptime eq(u8, name, "events_captureRejections")) return NodeEventsExtra.captureRejectionsVal(args);
             if (comptime eq(u8, name, "events_addAbortListener")) return NodeEventsExtra.addAbortListener(args);
             if (comptime eq(u8, name, "event_new")) return WebEventsBuiltin.eventNew(args, false);
             if (comptime eq(u8, name, "custom_event_new")) return WebEventsBuiltin.eventNew(args, true);
@@ -365,6 +374,9 @@ const NodeDispatch = struct {
             if (comptime eq(u8, name, "console_group") or eq(u8, name, "console_groupCollapsed")) return ConsoleExtra.globalGroup(args);
             if (comptime eq(u8, name, "console_groupEnd")) return ConsoleExtra.globalGroupEnd(args);
             if (comptime eq(u8, name, "console_table")) return ConsoleExtra.globalTable(args);
+            if (comptime eq(u8, name, "console_clear")) return ConsoleExtra.globalClear(args);
+            if (comptime eq(u8, name, "console_trace")) return ConsoleExtra.globalTrace(args);
+            if (comptime eq(u8, name, "console_dirxml")) return ConsoleExtra.globalDirxml(args);
         }
         return null;
     }

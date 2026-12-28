@@ -76,7 +76,7 @@ export const mathCalls = new Set([
   'random',
 ])
 
-export const jsonCalls = new Set(['parse', 'stringify'])
+export const jsonCalls = new Set(['parse', 'stringify', 'rawJSON', 'isRawJSON'])
 export const objectCalls = new Set([
   'keys',
   'values',
@@ -92,6 +92,8 @@ export const objectCalls = new Set([
   'getOwnPropertyDescriptor',
   'getOwnPropertyDescriptors',
   'getOwnPropertySymbols',
+  'getPrototypeOf',
+  'setPrototypeOf',
   'freeze',
   'isFrozen',
   'seal',
@@ -113,6 +115,8 @@ export const reflectCalls = new Set([
   'construct',
   'defineProperty',
   'getOwnPropertyDescriptor',
+  'getPrototypeOf',
+  'setPrototypeOf',
   'isExtensible',
   'preventExtensions',
 ])
@@ -189,6 +193,9 @@ export const consoleCalls = new Set([
   'groupCollapsed',
   'groupEnd',
   'table',
+  'clear',
+  'trace',
+  'dirxml',
 ])
 export const globalCryptoCalls = new Set(['randomUUID', 'getRandomValues'])
 export const subtleCalls = new Set([
@@ -219,6 +226,8 @@ export const bufferCalls = new Set([
   'from',
   'concat',
   'isBuffer',
+  'isEncoding',
+  'of',
   'byteLength',
   'compare',
   'copyBytesFrom',

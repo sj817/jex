@@ -166,6 +166,10 @@ export function lowerBuiltinStaticMember(env: ScopeEnv, n: MemberExpression): IR
     if (prop === 'undefined') return ['undefined']
     if (prop === 'NaN' || prop === 'Infinity') return ['special', prop]
   }
+  if (env.builtin(obj, 'Buffer')) {
+    if (prop === 'poolSize') return ['builtin', 'buffer_poolSize']
+    env.unit.fail(n, `unsupported Buffer.${prop}`)
+  }
   if (prop === 'BYTES_PER_ELEMENT') {
     if (env.builtin(obj, 'Uint8Array')) return ['num', 1]
     for (const [name, , size] of typedArraySpecs) if (env.builtin(obj, name)) return ['num', size]
@@ -207,7 +211,10 @@ function lowerEs2025MemberCall(
     if (!reflectCalls.has(name)) env.unit.fail(n, `unsupported Reflect.${name}`)
     if (
       env.state.noArc &&
-      (name === 'set' || name === 'deleteProperty' || name === 'defineProperty')
+      (name === 'set' ||
+        name === 'deleteProperty' ||
+        name === 'defineProperty' ||
+        name === 'setPrototypeOf')
     )
       env.unit.fail(n, `Reflect.${name} requires ARC`)
     env.state.control = env.state.exceptions = true
@@ -231,6 +238,32 @@ function lowerEs2025MemberCall(
   return null
 }
 
+function lowerObjectStaticCall(env: ScopeEnv, n: CallExpression, name: string, args: IR[]): IR {
+  if (!objectCalls.has(name)) env.unit.fail(n, `unsupported Object.${name}`)
+  if (
+    env.state.noArc &&
+    name === 'assign' &&
+    !(n.arguments.length > 0 && n.arguments[0].type === 'ObjectExpression')
+  )
+    env.unit.fail(n, 'Object.assign mutation requires ARC')
+  if (
+    env.state.noArc &&
+    (name === 'defineProperty' || name === 'defineProperties' || name === 'setPrototypeOf')
+  )
+    env.unit.fail(n, `Object.${name} requires ARC`)
+  if (
+    name !== 'is' &&
+    name !== 'isFrozen' &&
+    name !== 'isSealed' &&
+    name !== 'isExtensible' &&
+    name !== 'freeze' &&
+    name !== 'seal' &&
+    name !== 'preventExtensions'
+  )
+    env.state.control = env.state.exceptions = true
+  return ['builtin', `object_${name}`, ...args]
+}
+
 export function lowerBuiltinMemberCall(
   env: ScopeEnv,
   n: CallExpression,
@@ -244,48 +277,7 @@ export function lowerBuiltinMemberCall(
   }
   const es2025 = lowerEs2025MemberCall(env, n, obj, name, args)
   if (es2025) return es2025
-  if (env.builtin(obj, 'Object')) {
-    if (!objectCalls.has(name)) env.unit.fail(n, `unsupported Object.${name}`)
-    if (
-      env.state.noArc &&
-      name === 'assign' &&
-      !(n.arguments.length > 0 && n.arguments[0].type === 'ObjectExpression')
-    )
-      env.unit.fail(n, 'Object.assign mutation requires ARC')
-    if (env.state.noArc && (name === 'defineProperty' || name === 'defineProperties'))
-      env.unit.fail(n, `Object.${name} requires ARC`)
-    if (
-      name !== 'is' &&
-      name !== 'isFrozen' &&
-      name !== 'isSealed' &&
-      name !== 'isExtensible' &&
-      name !== 'freeze' &&
-      name !== 'seal' &&
-      name !== 'preventExtensions'
-    )
-      env.state.control = env.state.exceptions = true
-    return ['builtin', `object_${name}`, ...args]
-  }
-  if (env.builtin(obj, 'Map')) {
-    if (!mapStaticCalls.has(name)) env.unit.fail(n, `unsupported Map.${name}`)
-    env.state.control = env.state.exceptions = true
-    return ['builtin', `map_${name}`, ...args]
-  }
-  if (env.builtin(obj, 'RegExp')) {
-    if (!regexStaticCalls.has(name)) env.unit.fail(n, `unsupported RegExp.${name}`)
-    env.state.control = env.state.exceptions = true
-    return ['builtin', `regex_${name}`, ...args]
-  }
-  if (env.builtin(obj, 'BigInt')) {
-    if (!bigintStaticCalls.has(name)) env.unit.fail(n, `unsupported BigInt.${name}`)
-    env.state.control = env.state.exceptions = true
-    return ['builtin', `bigint_${name}`, ...args]
-  }
-  if (env.builtin(obj, 'Symbol')) {
-    if (!symbolStaticCalls.has(name)) env.unit.fail(n, `unsupported Symbol.${name}`)
-    env.state.control = env.state.exceptions = true
-    return ['builtin', `symbol_${name}`, ...args]
-  }
+  if (env.builtin(obj, 'Object')) return lowerObjectStaticCall(env, n, name, args)
   if (env.builtin(obj, 'Array')) {
     if (!arrayCalls.has(name)) env.unit.fail(n, `unsupported Array.${name}`)
     if (name === 'isArray') return ['isArray', ...args]
@@ -321,6 +313,10 @@ export function lowerBuiltinMemberCall(
     return ['builtin', `crypto_${name}`, ...args]
   }
   const tables: [string, Set<string>, string, boolean, boolean][] = [
+    ['Map', mapStaticCalls, 'map_', true, false],
+    ['RegExp', regexStaticCalls, 'regex_', true, false],
+    ['BigInt', bigintStaticCalls, 'bigint_', true, false],
+    ['Symbol', symbolStaticCalls, 'symbol_', true, false],
     ['JSON', jsonCalls, 'json_', true, false],
     ['String', stringCalls, 'string_', name === 'fromCodePoint' || name === 'raw', false],
     ['Number', numberCalls, 'number_', false, false],

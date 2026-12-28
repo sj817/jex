@@ -1,6 +1,6 @@
 // Native node:stream/consumers, node:diagnostics_channel, and node:async_hooks (AsyncLocalStorage).
 const NodeStreamConsumers = struct {
-    const ConsumerKind = enum { text, json, buffer, array_buffer, blob };
+    const ConsumerKind = enum { text, json, buffer, array_buffer, blob, bytes };
 
     fn appendArr(arr: *Collection, item: V) void {
         const len = arr.items.len;
@@ -30,6 +30,7 @@ const NodeStreamConsumers = struct {
         switch (kind) {
             .text => PromiseBuiltin.resolvePromise(p, BufferBuiltin.decodeBytes(bytes, .utf8)),
             .buffer => PromiseBuiltin.resolvePromise(p, BufferBuiltin.makeFromRaw(allocator.dupe(u8, bytes) catch @panic("out of memory"), true)),
+            .bytes => PromiseBuiltin.resolvePromise(p, BufferBuiltin.makeFromRaw(allocator.dupe(u8, bytes) catch @panic("out of memory"), false)),
             .array_buffer => PromiseBuiltin.resolvePromise(p, Collection.makeArrayBuffer(ArrayBufferObj.wrap(ByteStorage.adopt(allocator.dupe(u8, bytes) catch @panic("out of memory"))))),
             .blob => {
                 const b = allocator.create(BlobObj) catch @panic("out of memory");

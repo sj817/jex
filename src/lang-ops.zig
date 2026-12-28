@@ -358,6 +358,11 @@ const LangOps = struct {
     }
 
     fn initBuiltinError(err_name: []const u8, receiver: V, args: []const V) void {
+        if (comptime feat.events) if (eq(u8, err_name, "EventEmitter")) {
+            if (!use_arc) fail("EventEmitter requires ARC");
+            defineOwn(receiver, str("\x00ee"), NodeEvents.emitterNew(args));
+            return;
+        };
         defer Builtins.release(args);
         receiver.collection.is_error = true;
         const is_agg = eq(u8, err_name, "AggregateError");

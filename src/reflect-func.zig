@@ -277,6 +277,33 @@ const ReflectOps = struct {
         if (comptime eq(u8, name, "construct")) return construct(args);
         if (comptime eq(u8, name, "defineProperty")) return defineProperty(args);
         if (comptime eq(u8, name, "getOwnPropertyDescriptor")) return getOwnPropertyDescriptor(args);
+        if (comptime eq(u8, name, "getPrototypeOf")) {
+            const target = Builtins.arg(args, 0);
+            if (!isObjectOrFn(target)) {
+                Builtins.release(args);
+                return Flow.throwError("TypeError", "Reflect.getPrototypeOf called on non-object");
+            }
+            return ObjectExtra.getPrototypeOf(args);
+        }
+        if (comptime eq(u8, name, "setPrototypeOf")) {
+            const target = Builtins.arg(args, 0);
+            const proto = Builtins.arg(args, 1);
+            if (!isObjectOrFn(target)) {
+                Builtins.release(args);
+                return Flow.throwError("TypeError", "Reflect.setPrototypeOf called on non-object");
+            }
+            if (proto != .nil and !isObjectOrFn(proto)) {
+                Builtins.release(args);
+                return Flow.throwError("TypeError", "Object prototype may only be an Object or null");
+            }
+            const res = ObjectExtra.setPrototypeOf(args);
+            res.drop();
+            if (pending != null) {
+                Flow.caught().drop();
+                return boolean(false);
+            }
+            return boolean(true);
+        }
         if (comptime eq(u8, name, "isExtensible") or eq(u8, name, "preventExtensions")) {
             defer Builtins.release(args);
             const target = Builtins.arg(args, 0);

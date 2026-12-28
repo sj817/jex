@@ -69,6 +69,11 @@ const ObjectExtra = struct {
         arr.items = allocator.realloc(arr.items, len + 1) catch @panic("out of memory");
         arr.items[len] = val;
     }
+    fn isCyclic(v: V, target: *Collection) bool {
+        const node = v.storage() orelse return false;
+        Collection.epoch += 1;
+        return node.reaches(target);
+    }
     fn writeProp(c: *Collection, k: V, value: V, frozen_msg: []const u8, ext_msg: []const u8) bool {
         const existing = c.lookup(k.str.bytes);
         if ((existing != null and c.is_frozen) or (existing == null and !c.is_extensible)) {
@@ -76,10 +81,7 @@ const ObjectExtra = struct {
             _ = Flow.throwError("TypeError", if (existing != null) frozen_msg else ext_msg);
             return false;
         }
-        if (value.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(c)) fail("cyclic reference");
-        }
+        if (isCyclic(value, c)) fail("cyclic reference");
         if (existing) |dest| dest.replace(value) else appendPair(c, k.read(), value);
         return true;
     }
@@ -149,13 +151,12 @@ const ObjectExtra = struct {
             defer allocator.free(order);
             for (order) |pos| {
                 const val = pc.items[pos + 1];
-                if (val.storage()) |node| {
-                    Collection.epoch += 1;
-                    if (node.reaches(res.collection)) continue;
-                }
+                if (isCyclic(val, res.collection)) continue;
                 appendPair(res.collection, pc.items[pos].read(), val.read());
             }
         }
+        if ((proto == .nil or proto == .collection or proto == .callable) and !isCyclic(proto, res.collection))
+            appendPair(res.collection, str("\x00proto"), proto.read());
         const props = Builtins.arg(args, 1);
         if (props == .undef) return res;
         if (props != .collection) {
@@ -328,6 +329,35 @@ const ObjectExtra = struct {
     }
     fn groupBy(args: []const V) V {
         return groupByImpl(args, false);
+    }
+    fn getPrototypeOf(args: []const V) V {
+        defer Builtins.release(args);
+        const v = Builtins.arg(args, 0);
+        if (v == .nil or v == .undef) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+        if (v == .collection and v.collection.kind == .object) {
+            if (v.collection.lookup("\x00proto")) |sl| return sl.read();
+            if (v.collection.class_id) |cid| {
+                const target: ?usize = if (v.collection.is_class) Class.table[cid].parent else cid;
+                if (comptime globals.len > 0) if (target) |tid| if (tid < globals.len) if (globals[tid]) |gv| return gv.read();
+            }
+        }
+        return Collection.make(false, &.{});
+    }
+    fn setPrototypeOf(args: []const V) V {
+        if (!use_arc) fail("Object.setPrototypeOf requires ARC");
+        defer Builtins.release(args);
+        const obj = Builtins.arg(args, 0);
+        const proto = Builtins.arg(args, 1);
+        if (obj == .nil or obj == .undef) return Flow.throwError("TypeError", "Object.setPrototypeOf called on null or undefined");
+        if (proto != .nil and !ReflectOps.isObjectOrFn(proto)) return Flow.throwError("TypeError", "Object prototype may only be an Object or null");
+        if (obj != .collection or obj.collection.kind != .object) return obj.read();
+        if (!obj.collection.is_extensible) {
+            if (obj.collection.lookup("\x00proto")) |sl| if (sl.same(proto)) return obj.read();
+            return Flow.throwError("TypeError", "Object is not extensible");
+        }
+        if (isCyclic(proto, obj.collection)) return Flow.throwError("TypeError", "Cyclic __proto__ value");
+        if (obj.collection.lookup("\x00proto")) |sl| sl.replace(proto.read()) else appendPair(obj.collection, str("\x00proto"), proto.read());
+        return obj.read();
     }
 };
 

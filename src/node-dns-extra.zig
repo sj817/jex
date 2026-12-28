@@ -273,4 +273,39 @@ const NodeDnsExtra = struct {
             str("cancel"),     Callable.make(resolverCancelFn, 0, 0, &.{}),
         });
     }
+
+    const dns_error_codes = .{
+        .{ "NODATA", "ENODATA" },
+        .{ "FORMERR", "EFORMERR" },
+        .{ "SERVFAIL", "ESERVFAIL" },
+        .{ "NOTFOUND", "ENOTFOUND" },
+        .{ "NOTIMP", "ENOTIMP" },
+        .{ "REFUSED", "EREFUSED" },
+        .{ "BADQUERY", "EBADQUERY" },
+        .{ "BADNAME", "EBADNAME" },
+        .{ "BADFAMILY", "EBADFAMILY" },
+        .{ "BADRESP", "EBADRESP" },
+        .{ "CONNREFUSED", "ECONNREFUSED" },
+        .{ "TIMEOUT", "ETIMEOUT" },
+        .{ "EOF", "EOF" },
+        .{ "FILE", "EFILE" },
+        .{ "NOMEM", "ENOMEM" },
+        .{ "DESTRUCTION", "EDESTRUCTION" },
+        .{ "BADSTR", "EBADSTR" },
+        .{ "BADFLAGS", "EBADFLAGS" },
+        .{ "NONAME", "ENONAME" },
+        .{ "BADHINTS", "EBADHINTS" },
+        .{ "NOTINITIALIZED", "ENOTINITIALIZED" },
+        .{ "LOADIPHLPAPI", "ELOADIPHLPAPI" },
+        .{ "ADDRGETNETWORKPARAMS", "EADDRGETNETWORKPARAMS" },
+        .{ "CANCELLED", "ECANCELLED" },
+    };
+
+    fn errorConst(comptime name: []const u8, args: []const V) V {
+        defer Builtins.release(args);
+        inline for (dns_error_codes) |pair| {
+            if (comptime eq(u8, name, pair[0])) return str(pair[1]);
+        }
+        @compileError("unsupported dns error constant");
+    }
 };

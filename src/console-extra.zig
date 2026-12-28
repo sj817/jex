@@ -118,6 +118,28 @@ const ConsoleExtra = struct {
         return .undef;
     }
 
+    fn globalClear(args: []const V) V {
+        defer Builtins.release(args);
+        return .undef;
+    }
+
+    fn globalTrace(args: []const V) V {
+        const txt = NodeUtil.format(args);
+        defer txt.drop();
+        if (txt.str.bytes.len == 0) {
+            writeIndented(true, group_depth, "Trace");
+            return .undef;
+        }
+        const line = String.concat("Trace: ", txt.str.bytes);
+        defer line.drop();
+        writeIndented(true, group_depth, line.str.bytes);
+        return .undef;
+    }
+
+    fn globalDirxml(args: []const V) V {
+        return WebGlobals.consoleLog(args, false);
+    }
+
     fn objCount(c: *ConsoleObj, args: []const V) V {
         const label = WebGlobals.timerLabel(Builtins.arg(args, 0));
         const copy = allocator.dupe(u8, label) catch @panic("out of memory");

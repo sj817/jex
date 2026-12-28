@@ -97,11 +97,11 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features) WriteError!void {
     try out.writeAll(@embedFile("collections.zig"));
     try out.writeAll(@embedFile("objects.zig"));
     try out.writeAll(@embedFile("process.zig"));
-    try out.writeAll(@embedFile("process-extra.zig"));
     if (f.proc_more) {
+        try out.writeAll(@embedFile("process-extra.zig"));
         try out.writeAll(@embedFile("process-more.zig"));
     } else {
-        try out.writeAll("const ProcessMore = struct {};\n");
+        try out.writeAll("const ProcessExtra = struct { var exit_code: ?u8 = null; };\nconst ProcessMore = struct {};\n");
     }
     try emitOptionalModules(out, f);
     if (hasNodeExtra(f)) {
@@ -161,6 +161,7 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("buffer.zig"));
         try out.writeAll(@embedFile("buffer-ops.zig"));
         try out.writeAll(@embedFile("buffer-extra.zig"));
+        try out.writeAll(@embedFile("buffer-varint.zig"));
         try out.writeAll(@embedFile("typed-arrays.zig"));
         try out.writeAll(@embedFile("binary-es2025.zig"));
         try out.writeAll(@embedFile("text-codec.zig"));
@@ -169,7 +170,7 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
         "const ByteView = opaque {};\nconst TextCodec = opaque {};\nconst ArrayBufferObj = opaque {};\n" ++
             "const TypedArrayObj = struct { const ElemKind = enum { int8, uint8_clamped, int16, uint16, int32, uint32, float16, float32, float64, bigint64, biguint64 }; };\n" ++
             "const DataViewObj = opaque {};\nconst BlobObj = opaque {};\nconst StringDecoderObj = opaque {};\n" ++
-            "const BufferBuiltin = struct {};\nconst BufferOps = struct {};\nconst BufferExtra = struct {};\nconst BigIntTypedArray = struct {};\nconst BinaryViews = struct {};\nconst ArrayBufferTransfer = struct {};\nconst ObjectUrlRegistry = struct {};\nconst BufferEs2025 = struct {};\n" ++
+            "const BufferBuiltin = struct {};\nconst BufferOps = struct {};\nconst BufferExtra = struct {};\nconst BufferVarInt = struct {};\nconst BigIntTypedArray = struct {};\nconst BinaryViews = struct {};\nconst ArrayBufferTransfer = struct {};\nconst ObjectUrlRegistry = struct {};\nconst BufferEs2025 = struct {};\n" ++
             "const TextCodecBuiltin = struct {};\nconst BlobBuiltin = struct {};\nconst StringDecoderBuiltin = struct {};\n",
     );
     if (f.v8) try out.writeAll(@embedFile("node-v8.zig")) else try out.writeAll("const NodeV8 = struct {};\n");

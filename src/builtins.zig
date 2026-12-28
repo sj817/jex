@@ -108,6 +108,8 @@ const Builtins = struct {
             if (comptime eq(u8, name, "object_getOwnPropertyNames")) return ObjectExtra.getOwnPropertyNames(args);
             if (comptime eq(u8, name, "object_getOwnPropertyDescriptor")) return ObjectExtra.getOwnPropertyDescriptor(args);
             if (comptime eq(u8, name, "object_getOwnPropertyDescriptors")) return Es2025Extra.getOwnPropertyDescriptors(args);
+            if (comptime eq(u8, name, "object_getPrototypeOf")) return ObjectExtra.getPrototypeOf(args);
+            if (comptime eq(u8, name, "object_setPrototypeOf")) return ObjectExtra.setPrototypeOf(args);
             if (comptime eq(u8, name, "dispose_check")) {
                 const is_a = arg(args, 1).truthy();
                 const val = arg(args, 0).read();
@@ -189,6 +191,8 @@ const Builtins = struct {
         if (comptime feat.json) {
             if (comptime eq(u8, name, "json_parse")) return JsonBuiltin.parse(args);
             if (comptime eq(u8, name, "json_stringify")) return JsonBuiltin.stringify(args);
+            if (comptime eq(u8, name, "json_rawJSON")) return JsonBuiltin.rawJSON(args);
+            if (comptime eq(u8, name, "json_isRawJSON")) return JsonBuiltin.isRawJSON(args);
         }
         if (comptime eq(u8, name, "object_keys")) return Objects.objectEnum(.keys, args);
         if (comptime eq(u8, name, "object_values")) return Objects.objectEnum(.values, args);
@@ -254,6 +258,12 @@ const Builtins = struct {
             if (comptime eq(u8, name, "buffer_from")) return BufferBuiltin.bufferFrom(args);
             if (comptime eq(u8, name, "buffer_concat")) return BufferOps.bufferConcat(args);
             if (comptime eq(u8, name, "buffer_isBuffer")) return BufferOps.isBuffer(args);
+            if (comptime eq(u8, name, "buffer_isEncoding")) return BufferVarInt.isEncoding(args);
+            if (comptime eq(u8, name, "buffer_of")) return BufferVarInt.bufOf(args);
+            if (comptime eq(u8, name, "buffer_poolSize")) {
+                release(args);
+                return num(BufferVarInt.pool_size);
+            }
             if (comptime eq(u8, name, "buffer_byteLength")) return BufferOps.byteLength(args);
             if (comptime eq(u8, name, "buffer_compare")) return BufferOps.bufferCompare(args);
         }
@@ -272,7 +282,7 @@ const Builtins = struct {
                 }
             }
             if (base.collection.class_id != null)
-                return Class.call(base.collection.class_id.?, base, name, args);
+                return Class.call(name, base.collection.class_id.?, base, args);
         }
         defer base.drop();
         defer release(args);

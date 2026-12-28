@@ -129,6 +129,16 @@ const TimersPromises = struct {
         defer Builtins.release(args);
         return schedulePromise(.undef, Builtins.arg(args, 0), Builtins.arg(args, 1), true);
     }
+    fn schedulerWait(args: []const V) V {
+        if (!use_arc) fail("timers require ARC");
+        defer Builtins.release(args);
+        return schedulePromise(Builtins.arg(args, 0), .undef, Builtins.arg(args, 1), false);
+    }
+    fn schedulerYield(args: []const V) V {
+        if (!use_arc) fail("timers require ARC");
+        defer Builtins.release(args);
+        return schedulePromise(.undef, .undef, .undef, true);
+    }
 
     fn makeAbortErr(reason: V) V {
         const err_v = if (reason != .undef)

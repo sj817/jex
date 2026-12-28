@@ -5,7 +5,9 @@ const NodeEventsExtra = struct {
     fn getEventListeners(args: []const V) V {
         defer Builtins.release(args);
         const tv = Builtins.arg(args, 0);
-        if (tv != .collection or (tv.collection.kind != .event_emitter and tv.collection.kind != .event_target and tv.collection.kind != .abort_signal)) {
+        const ee_col = NodeEvents.unwrapEmitterCol(tv);
+        const is_target = tv == .collection and (tv.collection.kind == .event_target or tv.collection.kind == .abort_signal);
+        if (ee_col == null and !is_target) {
             return RtHelpers.throwCodeError(
                 "TypeError",
                 "ERR_INVALID_ARG_TYPE",
@@ -16,29 +18,24 @@ const NodeEventsExtra = struct {
         defer allocator.free(ev_name);
         var out: std.ArrayList(V) = .empty;
         defer out.deinit(allocator);
-        switch (tv.collection.kind) {
-            .event_emitter => {
-                for (tv.collection.event_emitter.?.listeners.items) |item| {
-                    if (eq(u8, item.event, ev_name)) {
-                        out.append(allocator, item.fn_val.read()) catch @panic("out of memory");
-                    }
+        if (ee_col) |ec| {
+            for (ec.event_emitter.?.listeners.items) |item| {
+                if (eq(u8, item.event, ev_name)) {
+                    out.append(allocator, item.fn_val.read()) catch @panic("out of memory");
                 }
-            },
-            .event_target => {
-                for (tv.collection.event_target.?.entries.items) |item| {
-                    if (eq(u8, item.ev_type, ev_name)) {
-                        out.append(allocator, item.listener.read()) catch @panic("out of memory");
-                    }
+            }
+        } else if (tv.collection.kind == .event_target) {
+            for (tv.collection.event_target.?.entries.items) |item| {
+                if (eq(u8, item.ev_type, ev_name)) {
+                    out.append(allocator, item.listener.read()) catch @panic("out of memory");
                 }
-            },
-            .abort_signal => {
-                for (tv.collection.abort_signal.?.listeners.items) |item| {
-                    if (eq(u8, item.ev_type, ev_name)) {
-                        out.append(allocator, item.listener.read()) catch @panic("out of memory");
-                    }
+            }
+        } else {
+            for (tv.collection.abort_signal.?.listeners.items) |item| {
+                if (eq(u8, item.ev_type, ev_name)) {
+                    out.append(allocator, item.listener.read()) catch @panic("out of memory");
                 }
-            },
-            else => unreachable,
+            }
         }
         return Collection.make(true, out.items);
     }
@@ -60,27 +57,74 @@ const NodeEventsExtra = struct {
             std.math.maxInt(usize)
         else
             @intFromFloat(@trunc(@min(n_val, 9007199254740991.0)));
-        if (args.len > 1) {
-            for (args[1..]) |target| {
-                if (target != .collection) {
-                    return RtHelpers.throwCodeError(
-                        "TypeError",
-                        "ERR_INVALID_ARG_TYPE",
-                        "The \"eventTarget\" argument must be an instance of EventTarget or EventEmitter",
-                    );
-                }
-                switch (target.collection.kind) {
-                    .event_emitter => target.collection.event_emitter.?.max_listeners = max_val,
-                    .event_target, .abort_signal => {},
-                    else => return RtHelpers.throwCodeError(
-                        "TypeError",
-                        "ERR_INVALID_ARG_TYPE",
-                        "The \"eventTarget\" argument must be an instance of EventTarget or EventEmitter",
-                    ),
-                }
+        if (args.len <= 1) {
+            NodeEvents.default_max_listeners = max_val;
+            return .undef;
+        }
+        for (args[1..]) |target| {
+            if (NodeEvents.unwrapEmitterCol(target)) |ec| {
+                ec.event_emitter.?.max_listeners = max_val;
+            } else if (target == .collection and (target.collection.kind == .event_target or target.collection.kind == .abort_signal)) {
+                // EventTarget and AbortSignal do not cap listener counts.
+            } else {
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"eventTarget\" argument must be an instance of EventTarget or EventEmitter",
+                );
             }
         }
         return .undef;
+    }
+
+    fn getDefaultMaxListeners(args: []const V) V {
+        defer Builtins.release(args);
+        return Builtins.size(NodeEvents.default_max_listeners);
+    }
+
+    fn getMaxListeners(args: []const V) V {
+        defer Builtins.release(args);
+        const tv = Builtins.arg(args, 0);
+        if (NodeEvents.unwrapEmitterCol(tv)) |ec| {
+            return Builtins.size(ec.event_emitter.?.max_listeners);
+        }
+        if (tv == .collection and (tv.collection.kind == .event_target or tv.collection.kind == .abort_signal)) {
+            return Builtins.size(NodeEvents.default_max_listeners);
+        }
+        return RtHelpers.throwCodeError(
+            "TypeError",
+            "ERR_INVALID_ARG_TYPE",
+            "The \"emitter\" argument must be an instance of EventEmitter or EventTarget",
+        );
+    }
+
+    fn listenerCountStatic(args: []const V) V {
+        defer Builtins.release(args);
+        const ee_col = NodeEvents.unwrapEmitterCol(Builtins.arg(args, 0)) orelse {
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"emitter\" argument must be an instance of EventEmitter",
+            );
+        };
+        return NodeEvents.emitterMethod("listenerCount", .{ .collection = ee_col }, args[1..]);
+    }
+
+    fn errorMonitor(args: []const V) V {
+        defer Builtins.release(args);
+        if (comptime feat.symbol) return SymbolRuntime.makeWellKnown(91, "events.errorMonitor");
+        return str("events.errorMonitor");
+    }
+
+    fn captureRejectionSymbol(args: []const V) V {
+        defer Builtins.release(args);
+        if (comptime feat.symbol) return SymbolRuntime.forKey(&.{str("nodejs.rejection")});
+        return str("nodejs.rejection");
+    }
+
+    fn captureRejectionsVal(args: []const V) V {
+        defer Builtins.release(args);
+        return boolean(false);
     }
 
     fn disposeAbortThunk(frame: Frame) V {
@@ -397,7 +441,9 @@ const NodeEventsExtra = struct {
             if (!use_arc) fail("EventEmitter requires ARC");
             defer Builtins.release(args);
             const tv = Builtins.arg(args, 0);
-            if (tv != .collection or (tv.collection.kind != .event_emitter and tv.collection.kind != .event_target and tv.collection.kind != .abort_signal)) {
+            const ee_col = NodeEvents.unwrapEmitterCol(tv);
+            const is_target = tv == .collection and (tv.collection.kind == .event_target or tv.collection.kind == .abort_signal);
+            if (ee_col == null and !is_target) {
                 return RtHelpers.throwCodeError(
                     "TypeError",
                     "ERR_INVALID_ARG_TYPE",
@@ -434,7 +480,7 @@ const NodeEventsExtra = struct {
             defer on_err.drop();
             var on_abort: V = .undef;
             defer on_abort.drop();
-            const target_col = tv.collection;
+            const target_col = ee_col orelse tv.collection;
             switch (target_col.kind) {
                 .event_emitter => {
                     const ee = target_col.event_emitter.?;
@@ -456,10 +502,11 @@ const NodeEventsExtra = struct {
                 on_abort = Callable.make(onAbortThunk, 1, 0, &.{st.read()});
                 sc.abort_signal.?.addListener(sc, "abort", on_abort, true);
             }
+            const target_v: V = .{ .collection = target_col };
             const sig_v: V = if (sig_col) |sc| .{ .collection = sc } else .undef;
-            const next_fn = makeOnMethod(onNextThunk, 0, st, tv, ev_str, on_event, on_err, sig_v, on_abort);
-            const ret_fn = makeOnMethod(onReturnThunk, 1, st, tv, ev_str, on_event, on_err, sig_v, on_abort);
-            const throw_fn = makeOnMethod(onThrowThunk, 1, st, tv, ev_str, on_event, on_err, sig_v, on_abort);
+            const next_fn = makeOnMethod(onNextThunk, 0, st, target_v, ev_str, on_event, on_err, sig_v, on_abort);
+            const ret_fn = makeOnMethod(onReturnThunk, 1, st, target_v, ev_str, on_event, on_err, sig_v, on_abort);
+            const throw_fn = makeOnMethod(onThrowThunk, 1, st, target_v, ev_str, on_event, on_err, sig_v, on_abort);
             return makeOnIterObj(next_fn, ret_fn, throw_fn);
         }
     }

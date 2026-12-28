@@ -325,7 +325,12 @@ const Flow = struct {
     }
     fn isKind(comptime kind: Collection.Kind, value: V) V {
         defer value.drop();
-        return boolean(value == .collection and value.collection.kind == kind);
+        if (value != .collection) return boolean(false);
+        if (value.collection.kind == kind) return boolean(true);
+        if (comptime kind == .event_emitter and feat.events) {
+            if (value.collection.kind == .object and value.collection.lookup("\x00ee") != null) return boolean(true);
+        }
+        return boolean(false);
     }
     fn isBufferInstance(value: V) V {
         defer value.drop();

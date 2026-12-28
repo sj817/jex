@@ -319,6 +319,9 @@ function makeUrlModule(): Exports {
     ['domainToUnicode', fnBinding('url_domainToUnicode', 1, false)],
     ['format', fnBinding('url_format', 2)],
     ['urlToHttpOptions', fnBinding('url_urlToHttpOptions', 1)],
+    ['parse', fnBinding('url_parse_legacy', 2)],
+    ['resolve', fnBinding('url_resolve_legacy', 2)],
+    ['fileURLToPathBuffer', fnBinding('url_fileURLToPathBuffer', 1)],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root

@@ -12,11 +12,17 @@ function fn(
 }
 
 function makeEventsModule(): Exports {
-  const root: Exports = new Map([
+  const root: Exports = new Map<string, Binding | null>([
     ['once', fn('events_once', 2, true, true, 'EventEmitter requires ARC')],
     ['on', fn('events_on', 3, true, true, 'EventEmitter requires ARC')],
     ['getEventListeners', fn('events_getEventListeners', 2)],
     ['setMaxListeners', fn('events_setMaxListeners', 64)],
+    ['getMaxListeners', fn('events_getMaxListeners', 1)],
+    ['listenerCount', fn('events_listenerCount_static', 2)],
+    ['defaultMaxListeners', { kind: 'builtin_val', op: 'events_defaultMaxListeners' }],
+    ['errorMonitor', { kind: 'builtin_val', op: 'events_errorMonitor' }],
+    ['captureRejectionSymbol', { kind: 'builtin_val', op: 'events_captureRejectionSymbol' }],
+    ['captureRejections', { kind: 'builtin_val', op: 'events_captureRejections' }],
     [
       'addAbortListener',
       fn('events_addAbortListener', 2, true, true, 'events.addAbortListener requires ARC'),
@@ -250,10 +256,15 @@ function makeChildProcessModule(): Exports {
 }
 
 function makeTimersPromisesModule(): Exports {
+  const scheduler: Exports = new Map<string, Binding | null>([
+    ['wait', fn('tp_scheduler_wait', 2, true, true, 'timers require ARC')],
+    ['yield', fn('tp_scheduler_yield', 0, true, true, 'timers require ARC')],
+  ])
   const root: Exports = new Map<string, Binding | null>([
     ['setTimeout', fn('tp_setTimeout', 3, true, true, 'timers require ARC')],
     ['setInterval', fn('tp_setInterval', 3, true, true, 'timers require ARC')],
     ['setImmediate', fn('tp_setImmediate', 2, true, true, 'timers require ARC')],
+    ['scheduler', { kind: 'namespace', exports: scheduler }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root

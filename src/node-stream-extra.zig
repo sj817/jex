@@ -1,5 +1,50 @@
-// Extended native node:stream (addAbortSignal, compose) and node:readline ANSI cursor/clear helpers.
+// Extended native node:stream (addAbortSignal, compose, duplexPair, destroy, HWM) and node:readline ANSI helpers.
 const NodeStreamExtra = struct {
+    const PairSide = struct { col: *Collection, obj: *NodeStreamObj };
+    const PairSlot = struct { id: u64, sides: [2]?PairSide };
+
+    var default_hwm_bytes: usize = 16384;
+    var default_hwm_obj: usize = 16;
+    var next_pair_id: u64 = 1;
+    var pairs: std.ArrayList(PairSlot) = .empty;
+
+    fn getDefaultHighWaterMark(args: []const V) V {
+        defer Builtins.release(args);
+        return Builtins.size(if (Builtins.arg(args, 0).truthy()) default_hwm_obj else default_hwm_bytes);
+    }
+    fn setDefaultHighWaterMark(args: []const V) V {
+        defer Builtins.release(args);
+        const obj_mode = Builtins.arg(args, 0).truthy();
+        const val = Builtins.arg(args, 1);
+        if (val != .num or !std.math.isFinite(val.num) or val.num < 0.0 or @trunc(val.num) != val.num) {
+            return RtHelpers.throwCodeError("RangeError", "ERR_INVALID_ARG_VALUE", "The argument 'value' must be a non-negative integer");
+        }
+        const n: usize = @intFromFloat(@min(val.num, 9007199254740991.0));
+        if (obj_mode) default_hwm_obj = n else default_hwm_bytes = n;
+        return .undef;
+    }
+    fn destroyStream(args: []const V) V {
+        defer Builtins.release(args);
+        const s = Builtins.arg(args, 0);
+        if (s == .collection and s.collection.kind == .node_stream) {
+            const ns = s.collection.node_stream.?;
+            const err_v = Builtins.arg(args, 1);
+            if (err_v != .undef and err_v != .nil) {
+                NodeStream.destroyInternal(s.collection, err_v);
+            } else {
+                const rd_done = ns.role == .writable or ns.readable_ended;
+                const wr_done = ns.role == .readable or ns.writable_finished;
+                if (!ns.closed and !(rd_done and wr_done)) {
+                    const abort_err = NodeStream.makeCodeError("AbortError", "ABORT_ERR", "The operation was aborted");
+                    defer abort_err.drop();
+                    NodeStream.destroyInternal(s.collection, abort_err);
+                } else {
+                    NodeStream.destroyInternal(s.collection, .undef);
+                }
+            }
+        }
+        return s.read();
+    }
     fn onAbortSignalFn(frame: Frame) V {
         defer Builtins.release(frame.args);
         const flag = frame.env[0].collection;
@@ -287,6 +332,106 @@ const NodeStreamExtra = struct {
             return .undef;
         }
         return outer;
+    }
+
+    fn findPairIdx(pair_id: u64) ?usize {
+        for (pairs.items, 0..) |slot, i| if (slot.id == pair_id) return i;
+        return null;
+    }
+    fn dropEmptyPair(idx: usize) void {
+        if (pairs.items[idx].sides[0] != null or pairs.items[idx].sides[1] != null) return;
+        _ = pairs.swapRemove(idx);
+        if (pairs.items.len == 0) {
+            pairs.deinit(allocator);
+            pairs = .empty;
+        }
+    }
+    fn isLivePairStream(obj: *NodeStreamObj, pair_id: u64, is_a: bool) bool {
+        if (std.mem.indexOfScalar(*NodeStreamObj, StreamRuntime.all_streams.items, obj) == null) return false;
+        if (obj.write_hook != .callable or obj.write_hook.callable.code != &pairWriteHook) return false;
+        const env = obj.write_hook.callable.env orelse return false;
+        return env.items.len >= 2 and env.items[0] == .num and env.items[0].num == @as(f64, @floatFromInt(pair_id)) and env.items[1] == .boolean and env.items[1].boolean == is_a;
+    }
+    fn findLivePeer(pair_id: u64, is_a: bool) ?*Collection {
+        const idx = findPairIdx(pair_id) orelse return null;
+        const peer_i: usize = if (is_a) 1 else 0;
+        const peer = pairs.items[idx].sides[peer_i] orelse return null;
+        if (!isLivePairStream(peer.obj, pair_id, !is_a)) {
+            pairs.items[idx].sides[peer_i] = null;
+            dropEmptyPair(idx);
+            return null;
+        }
+        return peer.col;
+    }
+    fn pairWriteHook(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const cb = Builtins.arg(frame.args, 2);
+        if (findLivePeer(@intFromFloat(frame.env[0].num), frame.env[1].boolean)) |peer_col| {
+            const peer = peer_col.node_stream.?;
+            if (!peer.destroyed and !peer.push_eof and !peer.end_emitted) {
+                _ = NodeStream.pushInternal(peer_col, Builtins.arg(frame.args, 0), .undef);
+                if (pending != null) {
+                    const err = Flow.caught();
+                    if (cb == .callable) cb.callable.call(&.{err}).drop() else err.drop();
+                    return .undef;
+                }
+            }
+        }
+        if (cb == .callable) cb.callable.call(&.{}).drop();
+        return .undef;
+    }
+    fn pairFinalHook(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const cb = Builtins.arg(frame.args, 0);
+        if (findLivePeer(@intFromFloat(frame.env[0].num), frame.env[1].boolean)) |peer_col| {
+            const peer = peer_col.node_stream.?;
+            if (!peer.destroyed and !peer.push_eof and !peer.end_emitted) _ = NodeStream.pushInternal(peer_col, .nil, .undef);
+        }
+        if (cb == .callable) cb.callable.call(&.{}).drop();
+        return .undef;
+    }
+    fn pairCloseHook(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const idx = findPairIdx(@intFromFloat(frame.env[0].num)) orelse return .undef;
+        const side_i: usize = if (frame.env[1].boolean) 0 else 1;
+        pairs.items[idx].sides[side_i] = null;
+        dropEmptyPair(idx);
+        return .undef;
+    }
+    fn wirePairSide(col: *Collection, pair_id: u64, is_a: bool) void {
+        const s = col.node_stream.?;
+        const id_v = num(@floatFromInt(pair_id));
+        s.write_hook.replace(Callable.make(pairWriteHook, 3, 0, &.{ id_v, boolean(is_a) }));
+        s.final_hook.replace(Callable.make(pairFinalHook, 1, 0, &.{ id_v, boolean(is_a) }));
+        const on_close = Callable.make(pairCloseHook, 0, 0, &.{ id_v, boolean(is_a) });
+        defer on_close.drop();
+        s.addListener("close", on_close, true);
+    }
+    fn duplexPair(args: []const V) V {
+        if (!use_arc) fail("node:stream requires ARC");
+        defer Builtins.release(args);
+        const opt = Builtins.arg(args, 0);
+        const v1 = NodeStream.create(.duplex, &.{opt.read()});
+        if (pending != null) {
+            v1.drop();
+            return .undef;
+        }
+        const v2 = NodeStream.create(.duplex, &.{opt.read()});
+        if (pending != null) {
+            v1.drop();
+            v2.drop();
+            return .undef;
+        }
+        const pair_id = next_pair_id;
+        next_pair_id += 1;
+        const sides = [2]?PairSide{
+            .{ .col = v1.collection, .obj = v1.collection.node_stream.? },
+            .{ .col = v2.collection, .obj = v2.collection.node_stream.? },
+        };
+        pairs.append(allocator, .{ .id = pair_id, .sides = sides }) catch @panic("out of memory");
+        wirePairSide(v1.collection, pair_id, true);
+        wirePairSide(v2.collection, pair_id, false);
+        return Collection.make(true, &.{ v1, v2 });
     }
 };
 
