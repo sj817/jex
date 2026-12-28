@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -104,7 +105,15 @@ function main([cmd, file, ...options]: string[]) {
     const build = (input: string, output: string) =>
       run('zig', ['build-exe', input, '-O', 'ReleaseSmall', `-femit-bin=${output}`])
     const hit = existsSync(compiler)
-    if (!hit) build(src, compiler)
+    if (!hit) {
+      const staged = join(work, `gen${suffix}`)
+      build(src, staged)
+      try {
+        renameSync(staged, compiler)
+      } catch {
+        if (!existsSync(compiler)) copyFileSync(staged, compiler)
+      }
+    }
     const input = join(work, 'ir.json'),
       zig = join(work, 'app.zig')
     writeFileSync(input, JSON.stringify(ir))

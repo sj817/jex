@@ -1,24 +1,21 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import { lower } from '../src/frontend.ts'
+import type { RunnerHooks } from './runner.ts'
 
-export type StdlibHooks = {
-  compare: (file: string, ...inputs: string[][]) => void
-  checkCollections: (file: string, flags: string[], inputs: string[][]) => string
-  rejectCall: (binary: string, arg: string, reason: RegExp) => void
-}
-
-export function stdlibExtraTests({ compare, checkCollections, rejectCall }: StdlibHooks) {
+export function stdlibExtraTests(hooks: RunnerHooks) {
+  const { compare, checkCollections, rejectCall } = hooks
   compare('examples/text-stats.ts', [], ['  bob:75.25, eva:99.95  '])
   for (const flags of [[], ['--no-arc']]) {
-    const binary = checkCollections('tests/fixtures/stdlib-extra.ts', flags, [[], ['long']])
-    rejectCall(binary, 'surrogate-cp', /isolated UTF-16 surrogate/)
-    rejectCall(binary, 'empty-rr', /empty reduce/)
+    checkCollections('tests/fixtures/stdlib-extra.ts', flags, [[], ['long']], async (binary) => {
+      await rejectCall(binary, 'surrogate-cp', /isolated UTF-16 surrogate/)
+      await rejectCall(binary, 'empty-rr', /empty reduce/)
+    })
   }
-  const arrWrite = checkCollections('tests/fixtures/array-extra-write.ts', [], [[], ['long']])
-  for (const arg of ['unshift-cycle', 'splice-cycle', 'fill-cycle']) {
-    rejectCall(arrWrite, arg, /cyclic reference/)
-  }
+  checkCollections('tests/fixtures/array-extra-write.ts', [], [[], ['long']], async (arrWrite) => {
+    for (const arg of ['unshift-cycle', 'splice-cycle', 'fill-cycle']) {
+      await rejectCall(arrWrite, arg, /cyclic reference/)
+    }
+  })
   for (const call of [
     'a.reverse()',
     'a.sort()',
@@ -46,11 +43,13 @@ export function stdlibExtraTests({ compare, checkCollections, rejectCall }: Stdl
   }
   compare('examples/schedule.ts', [], ['2025-12-31T20:00:00.000Z'])
   for (const flags of [[], ['--no-arc']]) {
-    const binary = checkCollections('tests/fixtures/bitwise-date.ts', flags, [[], ['long']])
-    rejectCall(binary, 'unbound', /date methods require direct calls/)
+    checkCollections('tests/fixtures/bitwise-date.ts', flags, [[], ['long']], async (binary) => {
+      await rejectCall(binary, 'unbound', /date methods require direct calls/)
+    })
   }
-  const dateWrite = checkCollections('tests/fixtures/assign-date-write.ts', [], [[], ['long']])
-  rejectCall(dateWrite, 'assign-cycle', /cyclic reference/)
+  checkCollections('tests/fixtures/assign-date-write.ts', [], [[], ['long']], async (dateWrite) => {
+    await rejectCall(dateWrite, 'assign-cycle', /cyclic reference/)
+  })
   for (const call of ['d.setTime(0)', 'd.setUTCFullYear(2025)', 'd.setHours(1)']) {
     assert.throws(
       () => lower('noarc-date.ts', `const d = new Date(0); ${call}`, { noArc: true }),
@@ -61,30 +60,25 @@ export function stdlibExtraTests({ compare, checkCollections, rejectCall }: Stdl
     () => lower('noarc-logic.ts', 'const o = { a: null }; o.a ??= 1', { noArc: true }),
     /property writes require ARC/,
   )
-  regexTests({ compare, checkCollections, rejectCall })
+  regexTests(hooks)
+  asyncTests(hooks)
+  timersBufferTests(hooks)
 }
 
-function regexTests({ compare, checkCollections, rejectCall }: StdlibHooks) {
+function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {
   compare(
     'examples/regex.ts',
     [],
     ['[2026-05-01] ERROR user=zoe ms=500; [2026-05-01] INFO user=max ms=10'],
   )
   for (const flags of [[], ['--no-arc']]) {
-    const binary = checkCollections('tests/fixtures/regex.ts', flags, [[], ['long']])
-    rejectCall(binary, 'unbound', /regexp methods require direct calls/)
-    rejectCall(binary, 'flag-d', /unsupported RegExp flag/)
-    rejectCall(binary, 'lookbehind', /lookbehind and named capture groups/)
-    if (flags.includes('--no-arc')) rejectCall(binary, 'stateful', /stateful RegExp/)
-    const uncaught = spawnSync(binary, ['uncaught'], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 10000,
+    checkCollections('tests/fixtures/regex.ts', flags, [[], ['long']], async (binary) => {
+      await rejectCall(binary, 'unbound', /regexp methods require direct calls/)
+      await rejectCall(binary, 'flag-d', /unsupported RegExp flag/)
+      await rejectCall(binary, 'lookbehind', /lookbehind and named capture groups/)
+      if (flags.includes('--no-arc')) await rejectCall(binary, 'stateful', /stateful RegExp/)
+      await checkUncaught(binary, 'uncaught', /Uncaught SyntaxError:/)
     })
-    assert.equal(uncaught.status, 1, uncaught.stderr)
-    assert.match(uncaught.stderr, /Uncaught SyntaxError:/)
-    assert.match(uncaught.stderr, /live_bytes=0 /)
-    assert.match(uncaught.stderr, /JEX_COLLECTIONS created=(\d+) destroyed=\1 /)
   }
   checkCollections('tests/fixtures/regex-write.ts', [], [[], ['long']])
   assert.throws(
@@ -94,25 +88,17 @@ function regexTests({ compare, checkCollections, rejectCall }: StdlibHooks) {
   for (const code of ['const r = /a/d', 'const r = /a/v', 'const RegExp = {}; RegExp.unknown()']) {
     assert.throws(() => lower('invalid-re.ts', code), /invalid-re\.ts:\d+:\d+/)
   }
-  asyncTests({ compare, checkCollections, rejectCall })
 }
 
-function asyncTests({ compare, checkCollections, rejectCall }: StdlibHooks) {
+function asyncTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {
   compare('examples/async.ts', [], ['Zoe'])
-  const binary = checkCollections('tests/fixtures/promise.ts', [], [[], ['long']])
-  rejectCall(binary, 'unbound', /promise methods require direct calls/)
-  rejectCall(binary, 'self-await', /cyclic reference/)
-  for (const [arg, pattern] of [
-    ['uncaught-reject', /Uncaught Error: unhandled-boom/],
-    ['uncaught-async', /Uncaught Error: async-boom/],
-    ['uncaught-mt', /Uncaught Error: mt-boom/],
-  ] as const) {
-    const p = spawnSync(binary, [arg], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
-    assert.equal(p.status, 1, p.stderr)
-    assert.match(p.stderr, pattern)
-    assert.match(p.stderr, /live_bytes=0 /)
-    assert.match(p.stderr, /JEX_COLLECTIONS created=(\d+) destroyed=\1 /)
-  }
+  checkCollections('tests/fixtures/promise.ts', [], [[], ['long']], async (binary) => {
+    await rejectCall(binary, 'unbound', /promise methods require direct calls/)
+    await rejectCall(binary, 'self-await', /cyclic reference/)
+    await checkUncaught(binary, 'uncaught-reject', /Uncaught Error: unhandled-boom/)
+    await checkUncaught(binary, 'uncaught-async', /Uncaught Error: async-boom/)
+    await checkUncaught(binary, 'uncaught-mt', /Uncaught Error: mt-boom/)
+  })
   for (const code of [
     'new Promise(() => {})',
     'Promise.resolve(1)',
@@ -134,25 +120,18 @@ function asyncTests({ compare, checkCollections, rejectCall }: StdlibHooks) {
   ]) {
     assert.throws(() => lower('invalid-async.ts', code), /invalid-async\.ts:\d+:\d+/)
   }
-  timersBufferTests({ compare, checkCollections, rejectCall })
 }
 
-function timersBufferTests({ compare, checkCollections, rejectCall }: StdlibHooks) {
+function timersBufferTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {
   compare('examples/binary-timers.ts', [], ['Native Buffer 42'])
   for (const flags of [[], ['--no-arc']]) {
-    const binary = checkCollections('tests/fixtures/buffer.ts', flags, [[], ['long']])
-    rejectCall(binary, 'unbound', /buffer methods require direct calls/)
+    checkCollections('tests/fixtures/buffer.ts', flags, [[], ['long']], async (binary) => {
+      await rejectCall(binary, 'unbound', /buffer methods require direct calls/)
+    })
   }
-  const writer = checkCollections('tests/fixtures/buffer-timers-write.ts', [], [[], ['long']])
-  const uncaught = spawnSync(writer, ['uncaught-timer'], {
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: 10000,
+  checkCollections('tests/fixtures/buffer-timers-write.ts', [], [[], ['long']], async (writer) => {
+    await checkUncaught(writer, 'uncaught-timer', /Uncaught Error: timer-boom/)
   })
-  assert.equal(uncaught.status, 1, uncaught.stderr)
-  assert.match(uncaught.stderr, /Uncaught Error: timer-boom/)
-  assert.match(uncaught.stderr, /live_bytes=0 /)
-  assert.match(uncaught.stderr, /JEX_COLLECTIONS created=(\d+) destroyed=\1 /)
   for (const code of [
     'setTimeout(() => {}, 1)',
     'setInterval(() => {}, 1)',

@@ -1,49 +1,19 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { lower } from '../src/frontend.ts'
 import { moduleTests } from './modules.ts'
+import { cli, runOk, spawnAsync, TestRunner, win } from './runner.ts'
 import { stdlibExtraTests } from './stdlib.ts'
 
 const tempRoot = resolve(import.meta.dirname, '../.jex/tmp')
 mkdirSync(tempRoot, { recursive: true })
 const tmp = mkdtempSync(join(tempRoot, 'jex test '))
-const win = process.platform === 'win32'
-const cli = resolve(import.meta.dirname, '../jex.ts')
-function run(exe: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) {
-  const p = spawnSync(exe, args, { encoding: 'utf8', windowsHide: true, timeout: 240000, ...opts })
-  if (p.error) throw p.error
-  assert.equal(p.status, 0, p.stderr)
-  return p.stdout
-}
 
 try {
-  let cases = 0
-  function compare(file: string, ...inputs: string[][]) {
-    file = resolve(file)
-    const dir = join(tmp, `isolated ${cases}`)
-    mkdirSync(dir)
-    const exe = join(dir, win ? 'test.exe' : 'test')
-    run(process.execPath, [cli, 'build', file, '-o', exe])
-    assert.equal(readdirSync(dir).length, 1)
-    if (win) {
-      const bytes = readFileSync(exe)
-      assert.equal(bytes.toString('ascii', 0, 2), 'MZ')
-      const pe = bytes.readUInt32LE(60)
-      assert.equal(bytes.readUInt32LE(pe), 0x4550)
-      assert.doesNotMatch(bytes.toString('latin1'), /(?:node|v8|libnode)\.dll/i)
-    }
-    for (const args of inputs) {
-      const expected = run(process.execPath, [file, ...args])
-      const actual = run(exe, args, {
-        cwd: dir,
-        env: win ? { SystemRoot: process.env.SystemRoot, PATH: '' } : { PATH: '' },
-      })
-      assert.equal(actual, expected)
-      console.log('PASS', ++cases, JSON.stringify(actual.trim()))
-    }
-  }
+  const runner = new TestRunner(tmp)
+  const { compare, checkCollections, rejectCall, checkUncaught } = runner
+
   compare('examples/fib.ts', [])
   compare('examples/modern.ts', [])
   compare('examples/classes.ts', [])
@@ -51,12 +21,17 @@ try {
   compare('examples/data.ts', [], ['[{"name":"Jex","tag":"native"}]'])
   compare('tests/fixtures/control.ts', [])
   compare('examples/modules/index.ts', [])
-  moduleTests(tmp, (file, flags) => {
-    const exe = join(tmp, `alias${win ? '.exe' : ''}`)
-    run(process.execPath, [cli, 'build', file, ...flags, '--memory-stats', '-o', exe])
-    return run(exe, [])
-  })
   compare('examples/hello.js', [], ['世界'], ['Native 42'])
+
+  let modIdx = 0
+  runner.add(() =>
+    moduleTests(tmp, async (file, flags) => {
+      const exe = join(tmp, `alias-${modIdx++}${win ? '.exe' : ''}`)
+      await runOk(process.execPath, [cli, 'build', file, ...flags, '--memory-stats', '-o', exe])
+      return runOk(exe, [])
+    }),
+  )
+
   const test = join(tmp, 'values.ts')
   writeFileSync(
     test,
@@ -74,31 +49,46 @@ try {
   `,
   )
   compare(test, [])
+
   // Read counters from stderr so native stdout still has to match Node exactly.
   const memoryFile = resolve('examples/memory.ts')
   const runs = [['short'], ['long'], ['short', '世界'], ['short', '']]
-  const baseline = runs.map((args) => run(process.execPath, [memoryFile, ...args]))
+  const baselinePromise = Promise.all(
+    runs.map((args) => runOk(process.execPath, [memoryFile, ...args])),
+  )
   for (const mode of ['arc', 'no-arc']) {
-    const exe = join(tmp, mode + (win ? '.exe' : ''))
-    const flags = mode === 'arc' ? [] : ['--no-arc']
-    run(process.execPath, [cli, 'build', memoryFile, ...flags, '--memory-stats', '-o', exe])
-    for (const [idx, args] of runs.entries()) {
-      const p = spawnSync(exe, args, { encoding: 'utf8', windowsHide: true, timeout: 60000 })
-      assert.equal(p.status, 0, p.error?.message ?? p.stderr)
-      assert.equal(p.stdout, baseline[idx])
-      const stats =
-        /^JEX_MEMORY mode=(\S+) allocated=(\d+) freed=(\d+) live_bytes=(\d+) peak_bytes=(\d+)$/.exec(
-          p.stderr.trim(),
-        )
-      assert.ok(stats, p.stderr)
-      assert.equal(stats[1], mode)
-      assert.equal(stats[2], stats[3])
-      assert.equal(stats[4], '0')
-      assert.ok(Number(stats[2]) >= (idx === 1 ? 100000 : 1000))
-      assert.ok(Number(stats[5]) > 0 && Number(stats[5]) < 512, p.stderr)
-      console.log('PASS', ++cases, args, p.stderr.trim())
-    }
+    runner.add(async () => {
+      const baseline = await baselinePromise
+      const exe = join(tmp, mode + (win ? '.exe' : ''))
+      const flags = mode === 'arc' ? [] : ['--no-arc']
+      await runOk(process.execPath, [
+        cli,
+        'build',
+        memoryFile,
+        ...flags,
+        '--memory-stats',
+        '-o',
+        exe,
+      ])
+      for (const [idx, args] of runs.entries()) {
+        const p = await spawnAsync(exe, args, { timeout: 60000 })
+        assert.equal(p.status, 0, p.stderr)
+        assert.equal(p.stdout, baseline[idx])
+        const stats =
+          /^JEX_MEMORY mode=(\S+) allocated=(\d+) freed=(\d+) live_bytes=(\d+) peak_bytes=(\d+)$/.exec(
+            p.stderr.trim(),
+          )
+        assert.ok(stats, p.stderr)
+        assert.equal(stats[1], mode)
+        assert.equal(stats[2], stats[3])
+        assert.equal(stats[4], '0')
+        assert.ok(Number(stats[2]) >= (idx === 1 ? 100000 : 1000))
+        assert.ok(Number(stats[5]) > 0 && Number(stats[5]) < 512, p.stderr)
+        console.log('PASS', ++runner.cases, args, p.stderr.trim())
+      }
+    })
   }
+
   const collections = join(tmp, 'collections.ts')
   writeFileSync(
     collections,
@@ -121,64 +111,52 @@ try {
     console.log(make(3).rows[1].name, obj.rows === obj.rows, obj !== make(10))
   `,
   )
-  function checkCollections(file: string, flags: string[], inputs: string[][]) {
-    const exe = join(tmp, `collections${win ? '.exe' : ''}`)
-    run(process.execPath, [cli, 'build', file, ...flags, '--memory-stats', '-o', exe])
-    for (const args of inputs) {
-      const p = spawnSync(exe, args, { encoding: 'utf8', windowsHide: true, timeout: 60000 })
-      assert.equal(p.status, 0, p.error?.message ?? p.stderr)
-      assert.equal(p.stdout, run(process.execPath, [file, ...args]))
-      const stats = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) peak_live=(\d+)/.exec(p.stderr)
-      assert.ok(stats, p.stderr)
-      assert.equal(stats[1], stats[2])
-      assert.ok(Number(stats[3]) > 0 && Number(stats[3]) < 64, p.stderr)
-      console.log('PASS', ++cases, flags, args, stats[0])
-    }
-    return exe
-  }
   for (const flags of [[], ['--no-arc']]) checkCollections(collections, flags, [[], ['long']])
   for (const flags of [[], ['--no-arc']]) {
-    const binary = checkCollections('tests/fixtures/standard.ts', flags, [[], [''], ['  Jex  ']])
-    const lone = spawnSync(binary, ['😊'], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
-    assert.equal(lone.status, 2)
-    assert.match(lone.stderr, /isolated UTF-16 surrogate/)
+    checkCollections(
+      'tests/fixtures/standard.ts',
+      flags,
+      [[], [''], ['  Jex  ']],
+      async (binary) => {
+        await rejectCall(binary, '😊', /isolated UTF-16 surrogate/)
+      },
+    )
   }
-  const writer = checkCollections('tests/fixtures/array-write.ts', [], [[]])
-  const loop = spawnSync(writer, ['cycle'], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
-  assert.equal(loop.status, 2)
-  assert.match(loop.stderr, /cyclic reference/)
+  checkCollections('tests/fixtures/array-write.ts', [], [[]], async (writer) => {
+    await rejectCall(writer, 'cycle', /cyclic reference/)
+  })
   for (const method of ['push', 'pop']) {
     assert.throws(
       () => lower('mutation.ts', `const a=[]; a.${method}()`, { noArc: true }),
       /array mutation requires ARC/,
     )
   }
-  function rejectCall(binary: string, arg: string, reason: RegExp) {
-    const p = spawnSync(binary, [arg], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
-    assert.equal(p.status, 2, p.stderr)
-    assert.match(p.stderr, reason)
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/callbacks.ts', flags, [[], ['long']], async (binary) => {
+      await rejectCall(binary, 'empty', /empty reduce/)
+      await rejectCall(binary, 'bad', /array callback/)
+    })
   }
   for (const flags of [[], ['--no-arc']]) {
-    const binary = checkCollections('tests/fixtures/callbacks.ts', flags, [[], ['long']])
-    rejectCall(binary, 'empty', /empty reduce/)
-    rejectCall(binary, 'bad', /array callback/)
+    checkCollections('tests/fixtures/modern.ts', flags, [[], ['long']], async (modern) => {
+      await rejectCall(modern, 'bad', /expected iterable/)
+      await rejectCall(modern, 'null', /invalid destructuring source/)
+    })
   }
+  checkCollections('tests/fixtures/capture-write.ts', [], [[]], async (shared) => {
+    for (const arg of ['cycle', 'self']) await rejectCall(shared, arg, /cyclic reference/)
+  })
   for (const flags of [[], ['--no-arc']]) {
-    const modern = checkCollections('tests/fixtures/modern.ts', flags, [[], ['long']])
-    rejectCall(modern, 'bad', /expected iterable/)
-    rejectCall(modern, 'null', /invalid destructuring source/)
+    checkCollections('tests/fixtures/classes.ts', flags, [[], ['long']], async (classes) => {
+      await rejectCall(classes, 'bad', /expected class constructor/)
+      await rejectCall(classes, 'missing', /unknown class method/)
+      await rejectCall(classes, 'unbound', /class methods require direct calls/)
+      await rejectCall(classes, 'cycle', /cyclic reference/)
+    })
   }
-  const shared = checkCollections('tests/fixtures/capture-write.ts', [], [[]])
-  for (const arg of ['cycle', 'self']) rejectCall(shared, arg, /cyclic reference/)
-  for (const flags of [[], ['--no-arc']]) {
-    const classes = checkCollections('tests/fixtures/classes.ts', flags, [[], ['long']])
-    rejectCall(classes, 'bad', /expected class constructor/)
-    rejectCall(classes, 'missing', /unknown class method/)
-    rejectCall(classes, 'unbound', /class methods require direct calls/)
-    rejectCall(classes, 'cycle', /cyclic reference/)
-  }
-  const boxes = checkCollections('tests/fixtures/class-write.ts', [], [[]])
-  for (const arg of ['self', 'back']) rejectCall(boxes, arg, /cyclic reference/)
+  checkCollections('tests/fixtures/class-write.ts', [], [[]], async (boxes) => {
+    for (const arg of ['self', 'back']) await rejectCall(boxes, arg, /cyclic reference/)
+  })
   assert.throws(
     () => lower('box.ts', 'class Box {x=1; set(){this.x=2}}', { noArc: true }),
     /property writes require ARC/,
@@ -189,51 +167,39 @@ try {
     /shared mutable capture requires ARC/,
   )
   for (const flags of [[], ['--no-arc']]) {
-    const binary = checkCollections('tests/fixtures/exceptions.ts', flags, [[], ['long']])
-    const p = spawnSync(binary, ['uncaught'], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 10000,
+    checkCollections('tests/fixtures/exceptions.ts', flags, [[], ['long']], async (binary) => {
+      await checkUncaught(binary, 'uncaught', /Uncaught Error: bad9/)
     })
-    assert.equal(p.status, 1, p.stderr)
-    assert.match(p.stderr, /Uncaught Error: bad9/)
-    assert.match(p.stderr, /live_bytes=0 /)
-    assert.match(p.stderr, /JEX_COLLECTIONS created=(\d+) destroyed=\1 /)
   }
   for (const flags of [[], ['--no-arc']]) {
-    const binary = checkCollections('tests/fixtures/map-set.ts', flags, [[], ['long']])
-    rejectCall(binary, 'badcb', /collection callback/)
-    rejectCall(binary, 'thisarg', /thisArg/)
-    rejectCall(binary, 'unbound', /collection methods require direct calls/)
-    rejectCall(binary, 'surrogate', /isolated UTF-16 surrogate/)
-  }
-  const mapWrite = checkCollections('tests/fixtures/map-set-write.ts', [], [[], ['long']])
-  for (const arg of [
-    'map-val',
-    'map-key',
-    'map-deep',
-    'map-iter',
-    'map-back',
-    'set-self',
-    'set-deep',
-    'set-iter',
-    'assign-cycle',
-  ])
-    rejectCall(mapWrite, arg, /cyclic reference/)
-  rejectCall(mapWrite, 'bad-assign', /Object\.assign target/)
-  for (const flags of [[], ['--no-arc']]) {
-    const binary = checkCollections('tests/fixtures/json.ts', flags, [[], ['long']])
-    rejectCall(binary, 'reviver', /JSON\.parse reviver/)
-    rejectCall(binary, 'badinput', /JSON\.parse expects a string/)
-    const p = spawnSync(binary, ['uncaught'], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 10000,
+    checkCollections('tests/fixtures/map-set.ts', flags, [[], ['long']], async (binary) => {
+      await rejectCall(binary, 'badcb', /collection callback/)
+      await rejectCall(binary, 'thisarg', /thisArg/)
+      await rejectCall(binary, 'unbound', /collection methods require direct calls/)
+      await rejectCall(binary, 'surrogate', /isolated UTF-16 surrogate/)
     })
-    assert.equal(p.status, 1, p.stderr)
-    assert.match(p.stderr, /Uncaught SyntaxError:/)
-    assert.match(p.stderr, /live_bytes=0 /)
-    assert.match(p.stderr, /JEX_COLLECTIONS created=(\d+) destroyed=\1 /)
+  }
+  checkCollections('tests/fixtures/map-set-write.ts', [], [[], ['long']], async (mapWrite) => {
+    for (const arg of [
+      'map-val',
+      'map-key',
+      'map-deep',
+      'map-iter',
+      'map-back',
+      'set-self',
+      'set-deep',
+      'set-iter',
+      'assign-cycle',
+    ])
+      await rejectCall(mapWrite, arg, /cyclic reference/)
+    await rejectCall(mapWrite, 'bad-assign', /Object\.assign target/)
+  })
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/json.ts', flags, [[], ['long']], async (binary) => {
+      await rejectCall(binary, 'reviver', /JSON\.parse reviver/)
+      await rejectCall(binary, 'badinput', /JSON\.parse expects a string/)
+      await checkUncaught(binary, 'uncaught', /Uncaught SyntaxError:/)
+    })
   }
   for (const code of [
     'const m = new Map(); m.set("a", 1)',
@@ -272,10 +238,12 @@ try {
     }
     `,
   )
-  const noArcGuard = checkCollections(noArcIterFile, ['--no-arc'], [[]])
-  rejectCall(noArcGuard, 'set-add', /collection mutation requires ARC/)
-  rejectCall(noArcGuard, 'iter-bind', /iterator variable requires ARC/)
-  stdlibExtraTests({ compare, checkCollections, rejectCall })
+  checkCollections(noArcIterFile, ['--no-arc'], [[]], async (noArcGuard) => {
+    await rejectCall(noArcGuard, 'set-add', /collection mutation requires ARC/)
+    await rejectCall(noArcGuard, 'iter-bind', /iterator variable requires ARC/)
+  })
+  stdlibExtraTests(runner)
+
   const mutation = join(tmp, 'mutation.ts')
   const source = `
     function update(v: any) { v.name = "new" + 1 }
@@ -294,12 +262,12 @@ try {
   `
   writeFileSync(mutation, source)
   assert.throws(() => lower('mutation.ts', source, { noArc: true }), /property writes require ARC/)
-  const exe = checkCollections(mutation, [], [[]])
-  for (const arg of ['cycle', 'direct', 'bounds']) {
-    const p = spawnSync(exe, [arg], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
-    assert.equal(p.status, 2)
-    assert.match(p.stderr, arg === 'bounds' ? /existing property/ : /cyclic reference/)
-  }
+  checkCollections(mutation, [], [[]], async (exe) => {
+    for (const arg of ['cycle', 'direct', 'bounds']) {
+      await rejectCall(exe, arg, arg === 'bounds' ? /existing property/ : /cyclic reference/)
+    }
+  })
+
   const invalid = [
     'eval("1")',
     'new Function("return 1")',
@@ -350,6 +318,8 @@ try {
   for (const code of invalid) {
     assert.throws(() => lower('invalid.ts', code), /invalid\.ts:\d+:\d+/)
   }
+
+  await runner.runAll()
   console.log(
     'PASS',
     invalid.length + 22,

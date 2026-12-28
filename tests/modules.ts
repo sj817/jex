@@ -3,7 +3,10 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { lower } from '../src/frontend.ts'
 
-export function moduleTests(tmp: string, build: (file: string, flags: string[]) => string) {
+export async function moduleTests(
+  tmp: string,
+  build: (file: string, flags: string[]) => Promise<string>,
+) {
   const dir = join(tmp, 'module graph')
   mkdirSync(dir)
   function fixture(name: string, code: string) {
@@ -45,9 +48,8 @@ export function moduleTests(tmp: string, build: (file: string, flags: string[]) 
   assert.equal(ir.modules, 4)
   assert.equal(ir.removed, 1)
   assert.doesNotMatch(JSON.stringify(ir), /UNREACHABLE_JEX/)
-  for (const flags of [[], ['--no-arc']]) {
-    assert.equal(build(root, flags), 'init\n17 5 12 100 tag1\n')
-  }
+  const outputs = await Promise.all([build(root, []), build(root, ['--no-arc'])])
+  for (const out of outputs) assert.equal(out, 'init\n17 5 12 100 tag1\n')
   fixture('a.ts', "import './b.ts'")
   fixture('b.ts', "import './a.ts'")
   fixture('other.ts', 'export const price=5')
