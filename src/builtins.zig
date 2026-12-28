@@ -81,7 +81,32 @@ const Builtins = struct {
         const v = arg(args, 0);
         return boolean(v == .collection and v.collection.kind == .array);
     }
+    fn callCoreExtra(comptime name: []const u8, args: []const V) ?V {
+        inline for (.{ "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError", "EvalError" }) |en| {
+            if (comptime eq(u8, name, "error_new_" ++ en)) return ErrorExtra.makeSpecificError(en, args);
+        }
+        if (comptime eq(u8, name, "error_new_AggregateError")) return ErrorExtra.makeAggregateError(args);
+        if (comptime feat.weak) {
+            if (comptime eq(u8, name, "weakmap_new")) return WeakCollections.weakMapNew(args);
+            if (comptime eq(u8, name, "weakset_new")) return WeakCollections.weakSetNew(args);
+        }
+        if (comptime eq(u8, name, "object_create")) return ObjectExtra.create(args);
+        if (comptime eq(u8, name, "object_defineProperty")) return ObjectExtra.defineProperty(args);
+        if (comptime eq(u8, name, "object_getOwnPropertyNames")) return ObjectExtra.getOwnPropertyNames(args);
+        if (comptime eq(u8, name, "object_getOwnPropertyDescriptor")) return ObjectExtra.getOwnPropertyDescriptor(args);
+        if (comptime eq(u8, name, "object_freeze")) return ObjectExtra.freeze(args);
+        if (comptime eq(u8, name, "object_isFrozen")) return ObjectExtra.isFrozen(args);
+        if (comptime eq(u8, name, "object_seal")) return ObjectExtra.seal(args);
+        if (comptime eq(u8, name, "object_isSealed")) return ObjectExtra.isSealed(args);
+        if (comptime eq(u8, name, "object_preventExtensions")) return ObjectExtra.preventExtensions(args);
+        if (comptime eq(u8, name, "object_isExtensible")) return ObjectExtra.isExtensible(args);
+        if (comptime eq(u8, name, "object_groupBy")) return ObjectExtra.groupBy(args);
+        if (comptime eq(u8, name, "map_groupBy")) return SetExtra.mapGroupBy(args);
+        if (comptime eq(u8, name, "regex_escape")) return RegexEscape.escape(args);
+        return null;
+    }
     fn call(comptime name: []const u8, args: []const V) V {
+        if (callCoreExtra(name, args)) |res| return res;
         if (comptime eq(u8, name, "mapNew")) return Collections.mapNew(args);
         if (comptime eq(u8, name, "setNew")) return Collections.setNew(args);
         if (comptime feat.json) {
@@ -174,6 +199,8 @@ const Builtins = struct {
                 .array => array(name, base, base.collection, args),
                 .map => Collections.mapMethod(name, base, args),
                 .set => Collections.setMethod(name, base, args),
+                .weak_map => if (comptime feat.weak) WeakCollections.weakMapMethod(name, base, args) else unreachable,
+                .weak_set => if (comptime feat.weak) WeakCollections.weakSetMethod(name, base, args) else unreachable,
                 .iterator => Collections.iteratorMethod(name, base),
                 .date => if (comptime feat.date) DateBuiltin.method(name, base, args) else unreachable,
                 .regexp => if (comptime feat.regex) RegexBuiltin.method(name, base, args) else unreachable,
@@ -183,7 +210,7 @@ const Builtins = struct {
                 .search_params => if (comptime feat.url) UrlParamsBuiltin.method(name, base, args) else unreachable,
                 .text_codec => if (comptime feat.binary) TextCodecBuiltin.method(name, base, args) else unreachable,
                 .crypto_hash => if (comptime feat.crypto) NodeCrypto.method(name, base, args) else unreachable,
-                .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx => NodeDispatch.extendedMethod(name, base, args),
+                .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .mime_params => NodeDispatch.extendedMethod(name, base, args),
                 .async_frame => unreachable,
                 .object => fail("method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance"),
             };
@@ -296,6 +323,7 @@ const Builtins = struct {
             return String.adopt(buf.toOwnedSlice(allocator) catch @panic("out of memory"));
         }
         if (comptime eq(u8, name, "push")) {
+            if (a.is_frozen or !a.is_extensible) return Flow.throwError("TypeError", "Cannot add property, object is not extensible");
             for (args) |v| if (v.storage()) |node| {
                 Collection.epoch += 1;
                 if (node.reaches(a)) fail("cyclic reference");
@@ -308,6 +336,7 @@ const Builtins = struct {
         if (comptime eq(u8, name, "values")) return Collection.makeIterator(a, .values);
         if (comptime eq(u8, name, "entries")) return Collection.makeIterator(a, .entries);
         if (comptime eq(u8, name, "pop")) {
+            if (a.is_frozen or a.is_sealed) return Flow.throwError("TypeError", "Cannot delete property of frozen or sealed array");
             if (items.len == 0) return .undef;
             const last = items[items.len - 1];
             a.items = allocator.realloc(items, items.len - 1) catch @panic("out of memory");

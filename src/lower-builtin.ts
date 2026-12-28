@@ -11,10 +11,12 @@ import {
   consoleCalls,
   dateCalls,
   dateMutations,
+  errorSubclasses,
   eventMutations,
   globalCryptoCalls,
   type IR,
   jsonCalls,
+  mapStaticCalls,
   mathCalls,
   mathConstants,
   numberCalls,
@@ -22,6 +24,7 @@ import {
   objectCalls,
   perfCalls,
   promiseCalls,
+  regexStaticCalls,
   responseCalls,
   streamNetMethods,
   streamRoles,
@@ -42,6 +45,10 @@ export function lowerInstanceof(
   expr: (env: ScopeEnv, n: Node | null) => IR,
 ): IR {
   if (env.builtin(right, 'Error')) return ['isError', expr(env, left)]
+  for (const errName of errorSubclasses) {
+    if (errName !== 'Error' && env.builtin(right, errName))
+      return ['isErrorNamed', errName, expr(env, left)]
+  }
   if (env.builtin(right, 'DOMException')) return ['isDomException', expr(env, left)]
   for (const [name, kind] of builtinInstanceKinds) {
     if (env.builtin(right, name)) return ['isKind', kind, expr(env, left)]
@@ -65,6 +72,8 @@ export function lowerInstanceof(
   if (env.importedCtor(right, 'Console')) return ['isKind', 'console_obj', expr(env, left)]
   if (env.importedCtor(right, 'AsyncLocalStorage'))
     return ['isKind', 'async_local', expr(env, left)]
+  if (env.importedCtor(right, 'MIMEType')) return ['isKind', 'mime_type', expr(env, left)]
+  if (env.importedCtor(right, 'MIMEParams')) return ['isKind', 'mime_params', expr(env, left)]
   if (env.builtin(right, 'CryptoKey')) return ['isCryptoKey', expr(env, left)]
   for (const [name, role] of streamRoles) {
     if (env.importedCtor(right, name)) return ['isStream', role, expr(env, left)]
@@ -127,8 +136,29 @@ export function lowerBuiltinMemberCall(
       !(n.arguments.length > 0 && n.arguments[0].type === 'ObjectExpression')
     )
       env.unit.fail(n, 'Object.assign mutation requires ARC')
-    if (name !== 'is') env.state.control = env.state.exceptions = true
+    if (env.state.noArc && name === 'defineProperty')
+      env.unit.fail(n, 'Object.defineProperty requires ARC')
+    if (
+      name !== 'is' &&
+      name !== 'isFrozen' &&
+      name !== 'isSealed' &&
+      name !== 'isExtensible' &&
+      name !== 'freeze' &&
+      name !== 'seal' &&
+      name !== 'preventExtensions'
+    )
+      env.state.control = env.state.exceptions = true
     return ['builtin', `object_${name}`, ...args]
+  }
+  if (env.builtin(obj, 'Map')) {
+    if (!mapStaticCalls.has(name)) env.unit.fail(n, `unsupported Map.${name}`)
+    env.state.control = env.state.exceptions = true
+    return ['builtin', `map_${name}`, ...args]
+  }
+  if (env.builtin(obj, 'RegExp')) {
+    if (!regexStaticCalls.has(name)) env.unit.fail(n, `unsupported RegExp.${name}`)
+    env.state.control = env.state.exceptions = true
+    return ['builtin', `regex_${name}`, ...args]
   }
   if (env.builtin(obj, 'Array')) {
     if (!arrayCalls.has(name)) env.unit.fail(n, `unsupported Array.${name}`)

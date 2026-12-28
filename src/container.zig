@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj, crypto_key, crypto_sign, diag_channel, async_local, web_socket, message_channel, message_port, tls_socket, test_ctx };
+    const Kind = enum { array, object, map, set, weak_map, weak_set, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj, crypto_key, crypto_sign, diag_channel, async_local, web_socket, message_channel, message_port, tls_socket, test_ctx, fs_dir, fs_handle, mime_type, mime_params };
 
     kind: Kind,
     items: []V,
@@ -15,7 +15,12 @@ const Collection = struct {
     is_class: bool = false,
     is_error: bool = false,
     is_dom_exception: bool = false,
+    is_frozen: bool = false,
+    is_sealed: bool = false,
+    is_extensible: bool = true,
+    has_weak: bool = false,
     table: ?*MapTable = null,
+    weak_table: ?*WeakTable = null,
     iter: ?*IterState = null,
     time_ms: f64 = std.math.nan(f64),
     regex: ?*RegexObject = null,
@@ -63,6 +68,10 @@ const Collection = struct {
     message_port: ?*MessagePortObj = null,
     tls_socket: ?*TlsSocketObj = null,
     test_ctx: ?*TestCtxObj = null,
+    fs_dir: ?*FsDirObj = null,
+    fs_handle: ?*FsFileHandleObj = null,
+    mime_type: ?*MimeTypeObj = null,
+    mime_params: ?*MimeParamsObj = null,
     match_index: ?usize = null,
     match_input: ?V = null,
 
@@ -345,6 +354,11 @@ const Collection = struct {
                 defer arr.drop();
                 return makeIterator(arr.collection, .values);
             },
+            .mime_params => {
+                defer src.drop();
+                if (comptime !feat.util_web) unreachable;
+                return MimeParamsObj.method("entries", src, &.{});
+            },
             else => {
                 src.drop();
                 fail("expected iterable value");
@@ -405,6 +419,9 @@ const Collection = struct {
         copy.is_class = self.is_class;
         copy.is_error = self.is_error;
         copy.is_dom_exception = self.is_dom_exception;
+        copy.is_frozen = self.is_frozen;
+        copy.is_sealed = self.is_sealed;
+        copy.is_extensible = self.is_extensible;
         copy.match_index = self.match_index;
         if (self.match_input) |inp| copy.match_input = inp.read();
         for (self.items, 0..) |v, i| copy.items[i] = v.read();
@@ -415,6 +432,7 @@ const Collection = struct {
             self.refs -= 1;
             if (self.refs != 0) return;
         }
+        if (comptime feat.weak) if (self.has_weak) WeakRuntime.onObjectFreed(self.id);
         switch (self.kind) {
             .array, .object => {
                 if (self.match_input) |inp| inp.drop();
@@ -423,6 +441,9 @@ const Collection = struct {
             },
             .map, .set => {
                 if (self.table) |table| table.deinit();
+            },
+            .weak_map, .weak_set => {
+                if (comptime feat.weak) if (self.weak_table) |wt| wt.deinit();
             },
             .iterator => {
                 if (self.iter) |state| state.deinit();
@@ -452,7 +473,7 @@ const Collection = struct {
             .crypto_hash => {
                 if (comptime feat.crypto) if (self.crypto_hash) |h| h.deinit();
             },
-            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx => NodeDispatch.dropExtended(self),
+            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .mime_params => NodeDispatch.dropExtended(self),
         }
         allocator.destroy(self);
         if (report_memory) destroyed += 1;

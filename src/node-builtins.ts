@@ -79,6 +79,9 @@ function makeOsModule(): Exports {
     ['machine', fnBinding('os_machine', 0, false)],
     ['loadavg', fnBinding('os_loadavg', 0, false)],
     ['userInfo', fnBinding('os_userInfo', 1)],
+    ['networkInterfaces', fnBinding('os_networkInterfaces', 0, false)],
+    ['getPriority', fnBinding('os_getPriority', 1)],
+    ['setPriority', fnBinding('os_setPriority', 2)],
     ['constants', valBinding('os_constants')],
   ])
   root.set('default', { kind: 'namespace', exports: root })
@@ -107,6 +110,12 @@ function makeFsPromisesExports(): Exports {
     ['truncate', fnBinding('fsp_truncate', 2, true, true)],
     ['chmod', fnBinding('fsp_chmod', 2, true, true)],
     ['utimes', fnBinding('fsp_utimes', 3, true, true)],
+    ['open', fnBinding('fsp_open', 3, true, true)],
+    ['opendir', fnBinding('fsp_opendir', 2, true, true)],
+    ['cp', fnBinding('fsp_cp', 3, true, true)],
+    ['glob', fnBinding('fsp_glob', 2, true, true)],
+    ['link', fnBinding('fsp_link', 2, true, true)],
+    ['statfs', fnBinding('fsp_statfs', 2, true, true)],
     ['constants', valBinding('fs_constants')],
   ])
   root.set('default', { kind: 'namespace', exports: root })
@@ -137,6 +146,19 @@ function makeFsModule(): Exports {
     ['truncateSync', fnBinding('fs_truncateSync', 2)],
     ['chmodSync', fnBinding('fs_chmodSync', 2)],
     ['utimesSync', fnBinding('fs_utimesSync', 3)],
+    ['openSync', fnBinding('fs_openSync', 3)],
+    ['closeSync', fnBinding('fs_closeSync', 1)],
+    ['readSync', fnBinding('fs_readSync', 5, true, true, 'fs.readSync requires ARC')],
+    ['writeSync', fnBinding('fs_writeSync', 5)],
+    ['fstatSync', fnBinding('fs_fstatSync', 1)],
+    ['fsyncSync', fnBinding('fs_fsyncSync', 1)],
+    ['ftruncateSync', fnBinding('fs_ftruncateSync', 2)],
+    ['futimesSync', fnBinding('fs_futimesSync', 3)],
+    ['opendirSync', fnBinding('fs_opendirSync', 2, true, true, 'fs.opendirSync requires ARC')],
+    ['cpSync', fnBinding('fs_cpSync', 3)],
+    ['globSync', fnBinding('fs_globSync', 2)],
+    ['linkSync', fnBinding('fs_linkSync', 2)],
+    ['statfsSync', fnBinding('fs_statfsSync', 2)],
     [
       'createReadStream',
       fnBinding('fs_createReadStream', 2, true, true, 'node:stream requires ARC'),
@@ -153,8 +175,15 @@ function makeFsModule(): Exports {
 }
 
 function makeProcessModule(): Exports {
-  const stdout: Exports = new Map([['write', fnBinding('process_stdout_write', 1)]])
-  const stderr: Exports = new Map([['write', fnBinding('process_stderr_write', 1)]])
+  const stdin: Exports = new Map([['isTTY', valBinding('process_stdin_isTTY')]])
+  const stdout: Exports = new Map([
+    ['write', fnBinding('process_stdout_write', 1)],
+    ['isTTY', valBinding('process_stdout_isTTY')],
+  ])
+  const stderr: Exports = new Map([
+    ['write', fnBinding('process_stderr_write', 1)],
+    ['isTTY', valBinding('process_stderr_isTTY')],
+  ])
   const root: Exports = new Map([
     ['argv', valBinding('process_argv')],
     ['env', valBinding('process_env')],
@@ -165,6 +194,7 @@ function makeProcessModule(): Exports {
     ['versions', valBinding('process_versions')],
     ['execPath', valBinding('process_execPath')],
     ['title', valBinding('process_title')],
+    ['exitCode', valBinding('process_get_exitCode')],
     ['cwd', fnBinding('process_cwd', 0)],
     ['chdir', fnBinding('process_chdir', 1)],
     ['exit', fnBinding('process_exit', 1, false)],
@@ -172,6 +202,9 @@ function makeProcessModule(): Exports {
     ['uptime', fnBinding('process_uptime', 0, false)],
     ['hrtime', fnBinding('process_hrtime', 1)],
     ['memoryUsage', fnBinding('process_memoryUsage', 0, false)],
+    ['cpuUsage', fnBinding('process_cpuUsage', 1)],
+    ['resourceUsage', fnBinding('process_resourceUsage', 0, false)],
+    ['stdin', { kind: 'namespace', exports: stdin }],
     ['stdout', { kind: 'namespace', exports: stdout }],
     ['stderr', { kind: 'namespace', exports: stderr }],
   ])
@@ -352,8 +385,22 @@ export function lowerProcessMember(
     n.property.value >= 2
   )
     return ['argv', n.property.value - 1]
+  if (
+    obj.type === 'MemberExpression' &&
+    !obj.computed &&
+    obj.property.type === 'Identifier' &&
+    env.builtin(obj.object, 'process') &&
+    (obj.property.name === 'stdin' ||
+      obj.property.name === 'stdout' ||
+      obj.property.name === 'stderr') &&
+    !n.computed &&
+    n.property.type === 'Identifier' &&
+    n.property.name === 'isTTY'
+  )
+    return ['builtin', `process_${obj.property.name}_isTTY`]
   if (env.builtin(obj, 'process') && !n.computed && n.property.type === 'Identifier') {
     const prop = n.property.name
+    if (prop === 'exitCode') return ['builtin', 'process_get_exitCode']
     if (
       [
         'argv',
@@ -387,11 +434,11 @@ export function lowerProcessCall(
       env.state.control = env.state.exceptions = true
       return ['builtin', 'process_nextTick', ...evalArgs()]
     }
-    if (name === 'cwd' || name === 'chdir' || name === 'hrtime') {
+    if (name === 'cwd' || name === 'chdir' || name === 'hrtime' || name === 'cpuUsage') {
       env.state.control = env.state.exceptions = true
       return ['builtin', `process_${name}`, ...evalArgs()]
     }
-    if (name === 'exit' || name === 'uptime' || name === 'memoryUsage')
+    if (name === 'exit' || name === 'uptime' || name === 'memoryUsage' || name === 'resourceUsage')
       return ['builtin', `process_${name}`, ...evalArgs()]
     env.unit.fail(n, `unsupported process.${name}`)
   }

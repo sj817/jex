@@ -334,6 +334,10 @@ pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
         try e.put(if (is(op, "typeof")) "Flow.typeName(" else if (is(op, "void")) "Flow.ignore(" else if (is(op, "isError")) "Flow.isError(" else if (is(op, "isDomException")) "Flow.isDomException(" else if (is(op, "isEventTarget")) "Flow.isEventTarget(" else if (is(op, "isObjectInstance")) "Flow.isObjectInstance(" else if (is(op, "isBuffer")) "Flow.isBufferInstance(" else if (is(op, "isTextEncoder")) "Flow.isTextCodec(true," else if (is(op, "isTextDecoder")) "Flow.isTextCodec(false," else if (is(op, "isEvent")) "Flow.isEvent(false," else if (is(op, "isCustomEvent")) "Flow.isEvent(true," else if (is(op, "isBlob")) "Flow.isBlob(false," else if (is(op, "isFile")) "Flow.isBlob(true," else "Flow.makeError(");
         try e.emit(args[0]);
         try e.put(")");
+    } else if (is(op, "isErrorNamed")) {
+        try e.out.print("ErrorExtra.isErrorNamed(\"{s}\",", .{args[0].string});
+        try e.emit(args[1]);
+        try e.put(")");
     } else if (is(op, "isKind")) {
         try e.out.print("Flow.isKind(.{s},", .{args[0].string});
         try e.emit(args[1]);

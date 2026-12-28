@@ -248,6 +248,19 @@ const NodeDispatchExtra = struct {
                 copy.crypto_key = self.crypto_key.?.clone();
                 break :blk .{ .collection = copy };
             } else unreachable,
+            .mime_type => if (comptime feat.util_web) blk: {
+                const copy = Collection.create(.mime_type, 0, self.id);
+                copy.mime_type = self.mime_type.?.clone();
+                break :blk .{ .collection = copy };
+            } else unreachable,
+            .mime_params => if (comptime feat.util_web) blk: {
+                const copy = Collection.create(.mime_params, 0, self.id);
+                copy.mime_params = self.mime_params.?.clone();
+                break :blk .{ .collection = copy };
+            } else unreachable,
+            .weak_map, .weak_set => fail("WeakMap and WeakSet require ARC"),
+            .fs_dir => fail("fs.Dir requires ARC"),
+            .fs_handle => fail("FileHandle requires ARC"),
             .string_decoder => fail("StringDecoder requires ARC"),
             .child_process, .child_stream => fail("child_process.spawn requires ARC"),
             .node_stream => fail("node:stream requires ARC"),
@@ -295,6 +308,10 @@ const NodeDispatchExtra = struct {
             .message_port => if (comptime feat.mc) if (self.message_port) |mp| mp.deinit(),
             .tls_socket => if (comptime feat.tls) if (self.tls_socket) |ts| ts.deinit(),
             .test_ctx => if (comptime feat.test_rt) if (self.test_ctx) |tc| tc.deinit(),
+            .fs_dir => if (comptime feat.fs_os) if (self.fs_dir) |d| d.deinit(),
+            .fs_handle => if (comptime feat.fs_os) if (self.fs_handle) |h| h.deinit(),
+            .mime_type => if (comptime feat.util_web) if (self.mime_type) |m| m.deinit(),
+            .mime_params => if (comptime feat.util_web) if (self.mime_params) |p| p.deinit(),
             else => unreachable,
         }
     }
@@ -326,6 +343,10 @@ const NodeDispatchExtra = struct {
             .message_port => if (comptime feat.mc) MessageChannelBuiltin.portGetProperty(self.message_port.?, name) else unreachable,
             .tls_socket => if (comptime feat.tls) NodeTls.socketGetProperty(self.tls_socket.?, name) else unreachable,
             .test_ctx => if (comptime feat.test_rt) NodeTest.ctxGetProperty(self.test_ctx.?, name) else unreachable,
+            .fs_dir => if (comptime feat.fs_os) self.fs_dir.?.getProperty(name) else unreachable,
+            .fs_handle => if (comptime feat.fs_os) self.fs_handle.?.getProperty(name) else unreachable,
+            .mime_type => if (comptime feat.util_web) self.mime_type.?.getProperty(name) else unreachable,
+            .mime_params => if (comptime feat.util_web) self.mime_params.?.getProperty(name) else unreachable,
             else => null,
         };
     }
@@ -347,6 +368,7 @@ const NodeDispatchExtra = struct {
             .message_channel => if (comptime feat.mc) if (self.message_channel) |mc| mc.reaches(target) else false else false,
             .message_port => if (comptime feat.mc) if (self.message_port) |mp| mp.reaches(target) else false else false,
             .tls_socket => if (comptime feat.tls) if (self.tls_socket) |ts| ts.reaches(target) else false else false,
+            .mime_type => if (comptime feat.util_web) if (self.mime_type) |m| m.reaches(target) else false else false,
             else => false,
         };
     }
@@ -377,6 +399,10 @@ const NodeDispatchExtra = struct {
             .message_port => if (comptime feat.mc) MessageChannelBuiltin.portMethod(name, base, args) else unreachable,
             .tls_socket => if (comptime feat.tls) NodeTls.socketMethod(name, base, args) else unreachable,
             .test_ctx => if (comptime feat.test_rt) NodeTest.ctxMethod(name, base, args) else unreachable,
+            .fs_dir => if (comptime feat.fs_os) FsDirObj.method(name, base, args) else unreachable,
+            .fs_handle => if (comptime feat.fs_os) FsFileHandleObj.method(name, base, args) else unreachable,
+            .mime_type => if (comptime feat.util_web) MimeTypeObj.method(name, base, args) else unreachable,
+            .mime_params => if (comptime feat.util_web) MimeParamsObj.method(name, base, args) else unreachable,
             else => unreachable,
         };
     }

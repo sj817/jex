@@ -144,7 +144,7 @@ const Objects = struct {
                     out_items.append(allocator, item) catch @panic("out of memory");
                 }
             },
-            .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => {},
+            .map, .set, .weak_map, .weak_set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => {},
         }
         return Collection.make(true, out_items.items);
     }
@@ -183,34 +183,52 @@ const Objects = struct {
             if (src == .str) {
                 const s = Builtins.units(src.str.bytes);
                 defer allocator.free(s);
-                for (0..s.len) |i| dst.assignProp(indexKey(i), Builtins.fromUnits(s[i..][0..1]));
+                for (0..s.len) |i| {
+                    dst.assignProp(indexKey(i), Builtins.fromUnits(s[i..][0..1]));
+                    if (pending != null) return .undef;
+                }
                 continue;
             }
             if (src != .collection) continue;
             const sc = src.collection;
             switch (sc.kind) {
                 .array => {
-                    for (sc.items, 0..) |item, i| dst.assignProp(indexKey(i), item.read());
+                    for (sc.items, 0..) |item, i| {
+                        dst.assignProp(indexKey(i), item.read());
+                        if (pending != null) return .undef;
+                    }
                     if (sc.match_index) |idx| {
                         dst.assignProp(str("index"), num(@floatFromInt(idx)));
+                        if (pending != null) return .undef;
                         dst.assignProp(str("input"), if (sc.match_input) |iv| iv.read() else .undef);
+                        if (pending != null) return .undef;
                         dst.assignProp(str("groups"), .undef);
+                        if (pending != null) return .undef;
                     }
                 },
                 .object => {
                     if (sc.is_error or sc.id == dst.id) continue;
                     const order = ownIndices(sc.items);
                     defer allocator.free(order);
-                    for (order) |pos| dst.assignProp(sc.items[pos].read(), sc.items[pos + 1].read());
+                    for (order) |pos| {
+                        dst.assignProp(sc.items[pos].read(), sc.items[pos + 1].read());
+                        if (pending != null) return .undef;
+                    }
                 },
                 .bytes => if (comptime feat.binary) {
-                    for (sc.bytes.?.slice(), 0..) |b, i| dst.assignProp(indexKey(i), num(@floatFromInt(b)));
+                    for (sc.bytes.?.slice(), 0..) |b, i| {
+                        dst.assignProp(indexKey(i), num(@floatFromInt(b)));
+                        if (pending != null) return .undef;
+                    }
                 },
                 .typed_array => if (comptime feat.binary) {
                     const ta = sc.typed_array.?;
-                    for (0..ta.len) |i| dst.assignProp(indexKey(i), num(ta.getElem(i)));
+                    for (0..ta.len) |i| {
+                        dst.assignProp(indexKey(i), num(ta.getElem(i)));
+                        if (pending != null) return .undef;
+                    }
                 },
-                .map, .set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => {},
+                .map, .set, .weak_map, .weak_set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => {},
             }
         }
         return target.read();
@@ -237,7 +255,7 @@ const Objects = struct {
             .regexp => boolean(eq(u8, key, "lastIndex")),
             .bytes => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.bytes.?.len else false) else boolean(false),
             .typed_array => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.typed_array.?.len else false) else boolean(false),
-            .map, .set, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => boolean(false),
+            .map, .set, .weak_map, .weak_set, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data => boolean(false),
         };
     }
     fn objectIs(args: []const V) V {

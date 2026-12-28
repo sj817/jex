@@ -27,12 +27,26 @@ function logicalCondition(op: string, value: IR): IR {
   return ['lazy', '||', ['===', value, ['null']], ['===', value, ['undefined']]]
 }
 
+function isProcessExitCodeTarget(env: ScopeEnv, target: MemberExpression): boolean {
+  if (target.computed || target.property.type !== 'Identifier') return false
+  if (target.property.name !== 'exitCode') return false
+  if (env.builtin(target.object, 'process')) return true
+  const b = env.namespace(target)
+  return b?.kind === 'builtin_val' && b.op === 'process_get_exitCode'
+}
+
 function lowerMemberAssignment(
   env: ScopeEnv,
   target: MemberExpression,
   n: AssignmentExpression | UpdateExpression,
   expr: ExprLower,
 ): IR {
+  if (isProcessExitCodeTarget(env, target)) {
+    if (n.type !== 'AssignmentExpression' || n.operator !== '=')
+      env.unit.fail(n, 'process.exitCode only supports = assignment')
+    env.state.control = env.state.exceptions = true
+    return ['discard', ['builtin', 'process_set_exitCode', expr(env, n.right)]]
+  }
   if (env.namespace(target)) env.unit.fail(target, 'cannot write to a module namespace')
   if (target.property.type === 'PrivateIdentifier') env.unit.fail(target)
   if (target.object.type === 'MemberExpression' && isProcessEnvMember(env, target.object)) {
@@ -53,7 +67,7 @@ function lowerMemberAssignment(
     return ['stepField', expr(env, target.object), ['str', field], n.operator === '++', n.prefix]
   }
   if (n.operator === '=') {
-    if (field === 'href') env.state.control = env.state.exceptions = true
+    env.state.control = env.state.exceptions = true
     const key: IR = target.computed ? expr(env, target.property) : ['str', field ?? '']
     return ['write', expr(env, target.object), key, expr(env, n.right)]
   }

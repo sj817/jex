@@ -1,6 +1,7 @@
 import type { Compiled, IR } from './ir.ts'
 
 export type RuntimeFeatures = {
+  weak: boolean
   json: boolean
   date: boolean
   regex: boolean
@@ -30,6 +31,7 @@ export type RuntimeFeatures = {
 
 function emptyFeatures(): RuntimeFeatures {
   return {
+    weak: false,
     json: false,
     date: false,
     regex: false,
@@ -59,9 +61,10 @@ function emptyFeatures(): RuntimeFeatures {
 }
 
 function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
-  if (op.startsWith('json_')) f.json = true
+  if (op === 'weakmap_new' || op === 'weakset_new') f.weak = true
+  else if (op.startsWith('json_')) f.json = true
   else if (op.startsWith('date_')) f.date = true
-  else if (op.startsWith('regex_')) f.regex = true
+  else if (op.startsWith('regex_') && op !== 'regex_escape') f.regex = true
   else if (
     op.startsWith('promise_') ||
     op.startsWith('tp_') ||

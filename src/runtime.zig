@@ -465,6 +465,8 @@ pub fn main(init: std.process.Init) !void {
             }
         }
     }
+    if (comptime feat.fs_os) FsFdTable.cleanup();
+    if (comptime feat.weak) WeakRuntime.cleanup();
     const failed = pending != null;
     if (failed) Flow.report(Flow.caught());
     const exit_fail = failed or (if (comptime feat.test_rt) TestRuntime.hasFailure() else false);
@@ -474,4 +476,5 @@ pub fn main(init: std.process.Init) !void {
         if (allocated != freed or live_bytes != 0 or Collection.created != Collection.destroyed) std.process.exit(3);
     }
     if (exit_fail) std.process.exit(1);
+    if (ProcessExtra.exit_code) |code| if (code != 0) std.process.exit(code);
 }

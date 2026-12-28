@@ -397,6 +397,7 @@ const Collections = struct {
         fail("unsupported Map method");
     }
     fn setMethod(comptime name: []const u8, base: V, args: []const V) V {
+        if (SetExtra.setMethodExtra(name, base, args)) |res| return res;
         const c = base.collection;
         const table = c.table.?;
         if (comptime eq(u8, name, "add")) {

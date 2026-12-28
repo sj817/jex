@@ -13,6 +13,7 @@ import {
   builtinFunctionNames,
   builtinNewOps,
   callbackArity,
+  errorSubclasses,
   globalCalls,
   type IR,
   importedCtorNewOps,
@@ -39,10 +40,13 @@ export function lowerMember(env: ScopeEnv, n: MemberExpression): [IR, IR] {
   ]
 }
 
-function makeError(env: ScopeEnv, args: Node[], site: Node): IR {
-  if (args.length > 1 || args[0]?.type === 'SpreadElement')
-    env.unit.fail(site, 'Error accepts one message')
-  return ['errorObject', args.length ? lowerExpr(env, args[0]) : ['undefined']]
+function lowerErrorCtor(env: ScopeEnv, callee: Node, args: Node[]): IR | null {
+  for (const name of errorSubclasses) {
+    if (!env.builtin(callee, name)) continue
+    env.state.control = env.state.exceptions = true
+    return ['builtin', `error_new_${name}`, ...args.map((a) => lowerExpr(env, a))]
+  }
+  return null
 }
 
 function lowerChain(env: ScopeEnv, root: Node): IR {
@@ -89,11 +93,12 @@ function lowerFunctionExpr(env: ScopeEnv, n: ArrowFunctionExpression | OxcFuncti
 }
 
 function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
-  if (env.builtin(n.callee, 'Error')) return makeError(env, n.arguments, n)
+  const errCtor = lowerErrorCtor(env, n.callee, n.arguments)
+  if (errCtor) return errCtor
   const args = n.arguments.map((a) => lowerExpr(env, a))
   for (const [name, op, arcMsg] of importedCtorNewOps) {
     if (!env.importedCtor(n.callee, name)) continue
-    if (env.state.noArc) env.unit.fail(n, arcMsg)
+    if (arcMsg && env.state.noArc) env.unit.fail(n, arcMsg)
     env.state.control = env.state.exceptions = true
     return ['builtin', op, ...args]
   }
@@ -213,7 +218,8 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
 
 function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   const c = n.callee
-  if (env.builtin(c, 'Error')) return makeError(env, n.arguments, n)
+  const errCtor = lowerErrorCtor(env, c, n.arguments)
+  if (errCtor) return errCtor
   for (const [name] of importedCtorNewOps)
     if (env.importedCtor(c, name)) env.unit.fail(n, `${name} requires new`)
   for (const name of bareNewOnlyNames)

@@ -80,7 +80,30 @@ export const objectCalls = new Set([
   'assign',
   'hasOwn',
   'is',
+  'create',
+  'defineProperty',
+  'getOwnPropertyNames',
+  'getOwnPropertyDescriptor',
+  'freeze',
+  'isFrozen',
+  'seal',
+  'isSealed',
+  'preventExtensions',
+  'isExtensible',
+  'groupBy',
 ])
+export const mapStaticCalls = new Set(['groupBy'])
+export const regexStaticCalls = new Set(['escape'])
+export const errorSubclasses = [
+  'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'ReferenceError',
+  'URIError',
+  'EvalError',
+  'AggregateError',
+] as const
 export const arrayCalls = new Set(['isArray', 'from', 'of'])
 export const stringCalls = new Set(['fromCharCode', 'fromCodePoint'])
 export const dateCalls = new Set(['now', 'parse', 'UTC'])
@@ -201,6 +224,8 @@ export const throwingGlobalCalls = new Set([
 export const builtinNewOps: readonly (readonly [string, string, boolean, boolean, string?])[] = [
   ['Map', 'mapNew', false, false],
   ['Set', 'setNew', false, false],
+  ['WeakMap', 'weakmap_new', true, true, 'WeakMap requires ARC'],
+  ['WeakSet', 'weakset_new', true, true, 'WeakSet requires ARC'],
   ['Date', 'date_new', false, false],
   ['RegExp', 'regex_new', true, false],
   ['Promise', 'promise_new', true, true, 'Promise and async require ARC'],
@@ -241,6 +266,8 @@ export const builtinNewOps: readonly (readonly [string, string, boolean, boolean
 export const builtinInstanceKinds: readonly (readonly [string, string])[] = [
   ['Map', 'map'],
   ['Set', 'set'],
+  ['WeakMap', 'weak_map'],
+  ['WeakSet', 'weak_set'],
   ['Date', 'date'],
   ['RegExp', 'regexp'],
   ['Promise', 'promise'],
@@ -262,9 +289,18 @@ export const builtinInstanceKinds: readonly (readonly [string, string])[] = [
 ]
 export const builtinFunctionNames = new Set([
   'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'ReferenceError',
+  'URIError',
+  'EvalError',
+  'AggregateError',
   'Array',
   'Map',
   'Set',
+  'WeakMap',
+  'WeakSet',
   'Object',
   'Date',
   'RegExp',
@@ -332,6 +368,8 @@ export const builtinFunctionNames = new Set([
 export const bareNewOnlyNames = [
   'Map',
   'Set',
+  'WeakMap',
+  'WeakSet',
   'Date',
   'Promise',
   'Uint8Array',
@@ -372,7 +410,7 @@ export const bareNewOnlyNames = [
   'WebSocket',
 ] as const
 
-export const importedCtorNewOps: readonly (readonly [string, string, string])[] = [
+export const importedCtorNewOps: readonly (readonly [string, string, string | null])[] = [
   ['EventEmitter', 'events_emitter_new', 'EventEmitter requires ARC'],
   ['StringDecoder', 'string_decoder_new', 'StringDecoder requires ARC'],
   ['Readable', 'stream_readable_new', 'node:stream requires ARC'],
@@ -384,6 +422,7 @@ export const importedCtorNewOps: readonly (readonly [string, string, string])[] 
   ['Socket', 'net_socket_new', 'node:net requires ARC'],
   ['Console', 'console_obj_new', 'node:console requires ARC'],
   ['AsyncLocalStorage', 'als_new', 'node:async_hooks requires ARC'],
+  ['MIMEType', 'util_mimetype_new', null],
 ]
 
 export const streamRoles: readonly (readonly [string, string])[] = [

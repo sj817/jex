@@ -32,6 +32,7 @@ const CollectionOps = struct {
         }
         if (comptime feat.binary) if (self.kind == .text_codec) return TextCodecBuiltin.getProperty(self.text_codec.?, name);
         if (comptime feat.crypto) if (self.kind == .crypto_hash) return NodeCrypto.getProperty(self.crypto_hash.?, name);
+        if (comptime feat.weak) if (self.kind == .weak_map or self.kind == .weak_set) return WeakCollections.getProperty(name);
         if (NodeDispatch.getExtendedProperty(self, name)) |res| return res;
         if ((self.kind == .map or self.kind == .set) and std.mem.eql(u8, name, "size")) return num(@floatFromInt(self.table.?.count));
         if (self.lookup(name)) |slot| return slot.read();
@@ -92,13 +93,16 @@ const CollectionOps = struct {
                     if (row.value.storage()) |node| if (node.reaches(target)) return true;
                 }
             },
+            .weak_map, .weak_set => {
+                if (comptime feat.weak) if (self.weak_table) |wt| if (wt.reaches(target)) return true;
+            },
             .iterator => {
                 if (self.iter) |state| {
                     if (!state.done) if (state.target) |t| if (t.reaches(target)) return true;
                 }
             },
-            .date, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .crypto_key, .crypto_sign, .async_local, .test_ctx, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder => {},
-            .http_request, .http_response, .http_server, .http_incoming, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .console_obj, .diag_channel, .web_socket, .message_channel, .message_port, .tls_socket => if (NodeDispatch.reachesExtended(self, target)) return true,
+            .date, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .crypto_key, .crypto_sign, .async_local, .test_ctx, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .fs_dir, .fs_handle, .mime_params => {},
+            .http_request, .http_response, .http_server, .http_incoming, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .console_obj, .diag_channel, .web_socket, .message_channel, .message_port, .tls_socket, .mime_type => if (NodeDispatch.reachesExtended(self, target)) return true,
             .promise => {
                 if (comptime feat.async_rt) if (self.promise) |ps| {
                     if (ps.value.storage()) |node| if (node.reaches(target)) return true;
@@ -133,6 +137,7 @@ const CollectionOps = struct {
             return num(if (prefix) next else old);
         };
         if (base != .collection or base.collection.kind != .object) fail("expected object");
+        if (base.collection.is_frozen) return Flow.throwError("TypeError", "Cannot assign to read only property of object");
         const slot = base.collection.lookup(key.str.bytes) orelse fail("expected existing field");
         return V.step(slot, inc, prefix);
     }
@@ -187,31 +192,60 @@ const CollectionOps = struct {
             MessageChannelBuiltin.portSetProperty(base.collection, Collection.property(key, &buf), value);
             return;
         };
+        if (comptime feat.util_web) if (base == .collection and base.collection.kind == .mime_type) {
+            defer value.drop();
+            var buf: [64]u8 = undefined;
+            base.collection.mime_type.?.setProperty(Collection.property(key, &buf), value);
+            return;
+        };
         if (base != .collection or (base.collection.kind != .array and base.collection.kind != .object))
             fail("expected an array or plain object");
         const self = base.collection;
         var buf: [64]u8 = undefined;
-        const slot = self.lookup(Collection.property(key, &buf));
+        const prop_name = Collection.property(key, &buf);
+        const slot = self.lookup(prop_name);
+        if (self.is_frozen) {
+            value.drop();
+            _ = Flow.throwError("TypeError", "Cannot assign to read only property of object");
+            return;
+        }
         if (value.storage()) |node| {
             Collection.epoch += 1;
             if (node.reaches(self)) fail("cyclic reference");
         }
         if (slot) |dest| return dest.replace(value);
-        if (self.class_id == null or key != .str) fail("write requires an existing property or array index");
+        if (self.kind == .array) fail("write requires an existing property or array index");
+        if (!self.is_extensible) {
+            value.drop();
+            _ = Flow.throwError("TypeError", "Cannot add property, object is not extensible");
+            return;
+        }
+        const k = Objects.keyString(key);
         const len = self.items.len;
         self.items = allocator.realloc(self.items, len + 2) catch @panic("out of memory");
-        self.items[len] = key.read();
+        self.items[len] = k;
         self.items[len + 1] = value;
     }
 
     fn assignProp(self: *Collection, key: V, value: V) void {
         defer key.drop();
         if (self.kind != .object) fail("Object.assign target must be a plain object or instance");
+        const existing = self.lookup(key.str.bytes);
+        if (self.is_frozen) {
+            value.drop();
+            _ = Flow.throwError("TypeError", "Cannot assign to read only property of object");
+            return;
+        }
+        if (existing == null and !self.is_extensible) {
+            value.drop();
+            _ = Flow.throwError("TypeError", "Cannot add property, object is not extensible");
+            return;
+        }
         if (value.storage()) |node| {
             Collection.epoch += 1;
             if (node.reaches(self)) fail("cyclic reference");
         }
-        if (self.lookup(key.str.bytes)) |dest| return dest.replace(value);
+        if (existing) |dest| return dest.replace(value);
         const len = self.items.len;
         self.items = allocator.realloc(self.items, len + 2) catch @panic("out of memory");
         self.items[len] = key.read();

@@ -3,6 +3,7 @@ const Json = std.json.Value;
 const WriteError = std.Io.Writer.Error;
 
 pub const Features = struct {
+    weak: bool = false,
     json: bool = false,
     date: bool = false,
     regex: bool = false,
@@ -61,13 +62,16 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features) WriteError!void {
     try out.writeAll(@embedFile("array-extra.zig"));
     try out.writeAll(@embedFile("collections.zig"));
     try out.writeAll(@embedFile("objects.zig"));
+    try out.writeAll(@embedFile("object-extra.zig"));
     try out.writeAll(@embedFile("process.zig"));
+    try out.writeAll(@embedFile("process-extra.zig"));
     try emitOptionalModules(out, f);
     try out.writeAll(@embedFile("node-dispatch-extra.zig"));
     try out.writeAll(@embedFile("node-dispatch.zig"));
 }
 
 fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
+    if (f.weak) try out.writeAll(@embedFile("weak-collections.zig")) else try out.writeAll("const WeakTable = opaque {};\nconst WeakRuntime = struct {};\nconst WeakCollections = struct {};\n");
     if (f.json) try out.writeAll(@embedFile("json.zig")) else try out.writeAll("const JsonBuiltin = struct {};\n");
     if (f.date) {
         try out.writeAll(@embedFile("date-parse.zig"));
@@ -103,10 +107,17 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
     );
     if (f.fs_os) {
         try out.writeAll(@embedFile("node-os.zig"));
+        try out.writeAll(@embedFile("node-os-extra.zig"));
         try out.writeAll(@embedFile("node-path.zig"));
         try out.writeAll(@embedFile("node-fs.zig"));
         try out.writeAll(@embedFile("node-fs-extra.zig"));
-    } else try out.writeAll("const NodeOs = struct {};\nconst NodePath = struct {};\nconst NodeFs = struct {};\nconst NodeFsExtra = struct {};\n");
+        try out.writeAll(@embedFile("node-fs-fd.zig"));
+        try out.writeAll(@embedFile("node-fs-high.zig"));
+    } else try out.writeAll(
+        "const NodeOs = struct {};\nconst NodeOsExtra = struct {};\nconst NodePath = struct {};\n" ++
+            "const NodeFs = struct {};\nconst NodeFsExtra = struct {};\nconst FsFdTable = struct {};\n" ++
+            "const FsDirObj = opaque {};\nconst FsFileHandleObj = opaque {};\nconst NodeFsHigh = struct {};\n",
+    );
     if (f.url) {
         try out.writeAll(@embedFile("url-params.zig"));
         try out.writeAll(@embedFile("url.zig"));
@@ -194,8 +205,10 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("web-globals.zig"));
         try out.writeAll(@embedFile("node-tty-console-puny.zig"));
         try out.writeAll(@embedFile("node-util-extra.zig"));
+        try out.writeAll(@embedFile("node-util-more.zig"));
     } else try out.writeAll(
-        "const ConsoleObj = opaque {};\nconst NodeUtil = struct {};\nconst NodeUtilExtra = struct {};\nconst NodeAssert = struct {};\nconst NodeParseArgs = struct {};\n" ++
+        "const ConsoleObj = opaque {};\nconst MimeTypeObj = opaque {};\nconst MimeParamsObj = opaque {};\n" ++
+            "const NodeUtil = struct {};\nconst NodeUtilExtra = struct {};\nconst NodeUtilMore = struct {};\nconst NodeAssert = struct {};\nconst NodeParseArgs = struct {};\n" ++
             "const NodeQuerystring = struct {};\nconst WebGlobals = struct {};\nconst NodeTty = struct {};\nconst NodeConsole = struct {};\nconst NodePunycode = struct {};\n",
     );
     if (f.constants) try out.writeAll(@embedFile("node-constants.zig")) else try out.writeAll("const NodeConstants = struct {};\nconst DomExceptionBuiltin = struct {};\n");

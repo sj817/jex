@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { lower } from '../src/frontend.ts'
 import { cli, type RunnerHooks, runOk, spawnAsync, win } from './runner.ts'
@@ -357,6 +357,7 @@ export function runtimePruningAndExtraApiTests({
     assert.ok(fibText.split('\n').length < 6000, 'fib.zig should stay compact after pruning')
     assert.match(fibText, /const feat = struct \{/)
     assert.match(fibText, /const tls = false;/)
+    assert.match(fibText, /const weak = false;/)
     assert.match(fibText, /const fetch = false;/)
     assert.match(fibText, /const zlib = false;/)
     assert.doesNotMatch(fibText, /const TlsStream = struct/)
@@ -401,6 +402,16 @@ export function runtimePruningAndExtraApiTests({
     ["import fsp from 'node:fs/promises'; fsp.truncate('a', 0)", /Promise and async require ARC/],
     ["import fsp from 'node:fs/promises'; fsp.chmod('a', 0)", /Promise and async require ARC/],
     ["import fsp from 'node:fs/promises'; fsp.utimes('a', 0, 0)", /Promise and async require ARC/],
+    ['new WeakMap()', /WeakMap requires ARC/],
+    ['new WeakSet()', /WeakSet requires ARC/],
+    ["Object.defineProperty({}, 'a', { value: 1 })", /Object\.defineProperty requires ARC/],
+    ["import fs from 'node:fs'; fs.opendirSync('.')", /fs\.opendirSync requires ARC/],
+    ["import fs from 'node:fs'; fs.readSync(3, Buffer.alloc(4))", /fs\.readSync requires ARC/],
+    ["import fsp from 'node:fs/promises'; fsp.open('a')", /Promise and async require ARC/],
+    ["import fsp from 'node:fs/promises'; fsp.opendir('a')", /Promise and async require ARC/],
+    ["import fsp from 'node:fs/promises'; fsp.cp('a', 'b')", /Promise and async require ARC/],
+    ["import fsp from 'node:fs/promises'; fsp.link('a', 'b')", /Promise and async require ARC/],
+    ["import fsp from 'node:fs/promises'; fsp.statfs('a')", /Promise and async require ARC/],
   ]
   for (const [code, pattern] of noArcRejects) {
     assert.throws(() => lower('noarc-extra.ts', code, { noArc: true }), pattern)
@@ -413,8 +424,27 @@ export function runtimePruningAndExtraApiTests({
     "import { missing } from 'node:url'",
     "import { missing } from 'node:path'",
     "import { missing } from 'node:perf_hooks'",
+    'process.unknownProp',
+    'process.unknownMethod()',
   ]
   for (const code of invalid) {
     assert.throws(() => lower('invalid-extra.ts', code), /invalid-extra\.ts:\d+:\d+/)
   }
+
+  compare('examples/core-fs-extra.ts')
+  checkCollections('tests/fixtures/core-globals-27.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/core-globals-27-noarc.ts', flags, [[]])
+  }
+  checkCollections('tests/fixtures/fs-fd-high-27.ts', [], [[], ['long']])
+  add(async () => {
+    const exitFile = join(tmp, 'exitcode.ts')
+    writeFileSync(exitFile, 'process.exitCode = 7\nconsole.log("exiting", process.exitCode)\n')
+    const exe = join(tmp, `exitcode${win ? '.exe' : ''}`)
+    await runOk(process.execPath, [cli, 'build', exitFile, '-o', exe, '--memory-stats'])
+    const res = await spawnAsync(exe, [])
+    assert.equal(res.status, 7, `expected exit code 7, got ${res.status}: ${res.stderr}`)
+    assert.equal(res.stdout, 'exiting 7\n')
+    pass('process.exitCode native exit status 7')
+  })
 }

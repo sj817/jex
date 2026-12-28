@@ -11,8 +11,8 @@ const Iterator = struct {
         if (v == .str) return true;
         if (v != .collection) return false;
         return switch (v.collection.kind) {
-            .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers, .form_data => true,
-            .object, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream => false,
+            .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers, .form_data, .mime_params => true,
+            .object, .weak_map, .weak_set, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream => false,
         };
     }
     fn init(source: V) Iterator {
@@ -32,6 +32,13 @@ const Iterator = struct {
                 const arr = source.collection.form_data.?.makePairsArray(.entries);
                 if (owned) source.drop();
                 return .{ .source = arr, .owned = true };
+            }
+        }
+        if (comptime feat.util_web) {
+            if (source == .collection and source.collection.kind == .mime_params) {
+                const it_col = MimeParamsObj.method("entries", source, &.{});
+                if (owned) source.drop();
+                return .{ .source = it_col, .owned = true };
             }
         }
         var it = Iterator{ .source = source, .owned = owned };
@@ -101,8 +108,8 @@ const Iterator = struct {
                 return Collection.make(true, &.{ k, val });
             },
             .iterator => return c.iter.?.step(),
-            .headers, .form_data => unreachable,
-            .object, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream => fail("expected iterable value"),
+            .headers, .form_data, .mime_params => unreachable,
+            .object, .weak_map, .weak_set, .date, .regexp, .promise, .async_frame, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .tls_socket, .test_ctx, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream => fail("expected iterable value"),
         }
     }
 };

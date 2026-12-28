@@ -48,6 +48,25 @@ const NodeDispatch = struct {
         if (comptime eq(u8, name, "process_uptime")) return ProcessBuiltin.uptime(args);
         if (comptime eq(u8, name, "process_hrtime")) return ProcessBuiltin.hrtime(args);
         if (comptime eq(u8, name, "process_memoryUsage")) return ProcessBuiltin.memoryUsage(args);
+        if (comptime eq(u8, name, "process_get_exitCode")) {
+            Builtins.release(args);
+            return ProcessExtra.getExitCode();
+        }
+        if (comptime eq(u8, name, "process_set_exitCode")) return ProcessExtra.setExitCode(args);
+        if (comptime eq(u8, name, "process_cpuUsage")) return ProcessExtra.cpuUsage(args);
+        if (comptime eq(u8, name, "process_resourceUsage")) return ProcessExtra.resourceUsage(args);
+        if (comptime eq(u8, name, "process_stdin_isTTY")) {
+            Builtins.release(args);
+            return ProcessExtra.stdIsTty(0);
+        }
+        if (comptime eq(u8, name, "process_stdout_isTTY")) {
+            Builtins.release(args);
+            return ProcessExtra.stdIsTty(1);
+        }
+        if (comptime eq(u8, name, "process_stderr_isTTY")) {
+            Builtins.release(args);
+            return ProcessExtra.stdIsTty(2);
+        }
         if (comptime eq(u8, name, "process_stdout_write")) return ProcessBuiltin.writeStream(args, false);
         if (comptime eq(u8, name, "process_stderr_write")) return ProcessBuiltin.writeStream(args, true);
         if (comptime feat.fs_os) {
@@ -76,6 +95,9 @@ const NodeDispatch = struct {
             if (comptime eq(u8, name, "os_machine")) return NodeOs.machine(args);
             if (comptime eq(u8, name, "os_loadavg")) return NodeOs.loadavg(args);
             if (comptime eq(u8, name, "os_userInfo")) return NodeOs.userInfo(args);
+            if (comptime eq(u8, name, "os_networkInterfaces")) return NodeOsExtra.networkInterfaces(args);
+            if (comptime eq(u8, name, "os_getPriority")) return NodeOsExtra.getPriority(args);
+            if (comptime eq(u8, name, "os_setPriority")) return NodeOsExtra.setPriority(args);
         }
         return null;
     }
@@ -105,8 +127,34 @@ const NodeDispatch = struct {
         return null;
     }
 
+    fn callFsExtended(comptime name: []const u8, args: []const V) ?V {
+        if (comptime eq(u8, name, "fs_openSync")) return FsFdTable.openSync(args);
+        if (comptime eq(u8, name, "fs_closeSync")) return FsFdTable.closeSync(args);
+        if (comptime eq(u8, name, "fs_readSync")) return FsFdTable.readSync(args);
+        if (comptime eq(u8, name, "fs_writeSync")) return FsFdTable.writeSync(args);
+        if (comptime eq(u8, name, "fs_fstatSync")) return FsFdTable.fstatSync(args);
+        if (comptime eq(u8, name, "fs_fsyncSync")) return FsFdTable.fsyncSync(args);
+        if (comptime eq(u8, name, "fs_ftruncateSync")) return FsFdTable.ftruncateSync(args);
+        if (comptime eq(u8, name, "fs_futimesSync")) return FsFdTable.futimesSync(args);
+        if (comptime eq(u8, name, "fs_opendirSync")) return FsDirObj.opendirSync(args);
+        if (comptime eq(u8, name, "fs_cpSync")) return NodeFsHigh.cpSync(args);
+        if (comptime eq(u8, name, "fs_globSync")) return NodeFsHigh.globSync(args);
+        if (comptime eq(u8, name, "fs_linkSync")) return NodeFsHigh.linkSync(args);
+        if (comptime eq(u8, name, "fs_statfsSync")) return NodeFsHigh.statfsSync(args);
+        if (comptime feat.async_rt) {
+            if (comptime eq(u8, name, "fsp_open")) return FsFileHandleObj.fspOpen(args);
+            if (comptime eq(u8, name, "fsp_opendir")) return FsDirObj.fspOpendir(args);
+            if (comptime eq(u8, name, "fsp_cp")) return NodeFs.wrapAsync(NodeFsHigh.cpSync(args));
+            if (comptime eq(u8, name, "fsp_glob")) return NodeFs.wrapAsync(NodeFsHigh.globSync(args));
+            if (comptime eq(u8, name, "fsp_link")) return NodeFs.wrapAsync(NodeFsHigh.linkSync(args));
+            if (comptime eq(u8, name, "fsp_statfs")) return NodeFs.wrapAsync(NodeFsHigh.statfsSync(args));
+        }
+        return null;
+    }
+
     fn callFs(comptime name: []const u8, args: []const V) ?V {
         if (comptime !feat.fs_os) return null;
+        if (callFsExtended(name, args)) |res| return res;
         if (comptime eq(u8, name, "fs_readFileSync")) return NodeFs.readFileSync(args);
         if (comptime eq(u8, name, "fs_writeFileSync")) return NodeFs.writeFileSync(args);
         if (comptime eq(u8, name, "fs_appendFileSync")) return NodeFs.appendFileSync(args);
@@ -281,6 +329,12 @@ const NodeDispatch = struct {
         if (comptime eq(u8, name, "util_styleText")) return NodeUtilExtra.styleText(args);
         if (comptime eq(u8, name, "util_deprecate")) return NodeUtilExtra.deprecate(args);
         if (comptime eq(u8, name, "util_getSystemErrorName")) return NodeUtilExtra.getSystemErrorName(args);
+        if (comptime eq(u8, name, "util_getSystemErrorMessage")) return NodeUtilMore.getSystemErrorMessage(args);
+        if (comptime eq(u8, name, "util_getSystemErrorMap")) return NodeUtilMore.getSystemErrorMap(args);
+        if (comptime eq(u8, name, "util_formatWithOptions")) return NodeUtilMore.formatWithOptions(args);
+        if (comptime eq(u8, name, "util_toUSVString")) return NodeUtilMore.toUSVString(args);
+        if (comptime eq(u8, name, "util_parseEnv")) return NodeUtilMore.parseEnv(args);
+        if (comptime eq(u8, name, "util_mimetype_new")) return MimeTypeObj.create(args);
         if (comptime eq(u8, name, "util_parseArgs")) return NodeParseArgs.parseArgs(args);
         if (comptime eq(u8, name, "util_promisify")) return NodeUtil.promisify(args);
         if (comptime eq(u8, name, "util_callbackify")) return NodeUtil.callbackify(args);
