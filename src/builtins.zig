@@ -197,12 +197,7 @@ const Builtins = struct {
         if (comptime eq(u8, name, "array_from")) return Objects.arrayFrom(args);
         if (comptime eq(u8, name, "array_of")) return Objects.arrayOf(args);
         if (comptime eq(u8, name, "array_new")) return Objects.arrayNew(args);
-        if (comptime eq(u8, name, "proto_object")) return Objects.protoSentinel(0, args);
-        if (comptime eq(u8, name, "proto_array")) return Objects.protoSentinel(1, args);
-        if (comptime eq(u8, name, "proto_string")) return Objects.protoSentinel(2, args);
-        if (comptime eq(u8, name, "proto_number")) return Objects.protoSentinel(3, args);
-        if (comptime eq(u8, name, "proto_function")) return Objects.protoSentinel(4, args);
-        if (comptime eq(u8, name, "global_this_obj")) return Objects.protoSentinel(5, args);
+        if (Objects.protoBuiltin(name, args)) |pv| return pv;
         if (comptime eq(u8, name, "class_def_computed")) return Class.defineComputed(args);
         if (comptime eq(u8, name, "get_callable_member")) return CallableProps.getCallableMember(args);
         if (comptime eq(u8, name, "call_computed")) return CallableProps.callComputed(args);

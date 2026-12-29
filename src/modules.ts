@@ -1,5 +1,5 @@
-import { readFileSync, realpathSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { dirname, isAbsolute, resolve, sep } from 'node:path'
 import {
   type Directive,
   type ExportDefaultDeclaration,
@@ -13,14 +13,13 @@ import {
   type StringLiteral,
 } from 'oxc-parser'
 import { ResolverFactory } from 'oxc-resolver'
+import { detectCommonJs, isExplicitCjsExt, transformCommonJs } from './cjs-compat.ts'
 import {
   type CompatOverrideMap,
-  detectCommonJs,
-  isExplicitCjsExt,
-  loadCompatOverrides,
+  getBuiltinCompatDir,
+  loadLayeredCompatOverrides,
   resolveCompatRule,
-  transformCommonJs,
-} from './cjs-compat.ts'
+} from './compat-config.ts'
 import { rewriteCreateRequire } from './create-require.ts'
 import { collectVarDeclNames } from './lower-hoist.ts'
 import { isBuiltinSpecifier, resolveBuiltinModule } from './node-builtins.ts'
@@ -61,6 +60,8 @@ type ReexportRef = { site: Site; target: Exports; imported: string; exported: st
 type PendingImport = { node: ImportDeclaration; dep: Exports }
 type ModuleRecord = {
   file: string
+  originDir?: string
+  pkgDir?: string
   unit: Unit
   exports: Exports
   stars: Exports[]
@@ -71,11 +72,21 @@ type ModuleRecord = {
 type LinkerState = {
   resolver: ResolverFactory
   compat: CompatOverrideMap | null
+  builtinCompatDir: string
   records: Map<string, ModuleRecord>
   path: string[]
   order: ModuleRecord[]
   globals: number
   functions: number
+}
+export type LinkOptions = {
+  readonly builtinCompat?: boolean
+}
+type LoadMeta = {
+  isJsonSynth?: boolean
+  compatNote?: string
+  originDir?: string
+  pkgDir?: string
 }
 
 export function bindings(n: Node): Extract<Node, { type: 'Identifier' }>[] {
@@ -131,23 +142,56 @@ function esmParseName(file: string): string {
   return file.replace(/\.cjs$/i, '.mjs').replace(/\.cts$/i, '.mts')
 }
 
-function probeInstalledVersion(state: LinkerState, fromFile: string, spec: string): string | null {
-  if (spec.startsWith('.') || spec.startsWith('/') || isBuiltinSpecifier(spec)) return null
-  const res = state.resolver.resolveFileSync(fromFile, spec)
+function isBareSpecifier(spec: string): boolean {
+  return !spec.startsWith('.') && !spec.startsWith('/') && !isAbsolute(spec)
+}
+
+function isInsideDir(filePath: string, dirPath: string): boolean {
+  const norm = (p: string) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p))
+  const base = norm(dirPath)
+  return norm(filePath).startsWith(base.endsWith(sep) ? base : base + sep)
+}
+
+function resolveSpec(
+  state: LinkerState,
+  fromFile: string,
+  originDir: string | undefined,
+  pkgDir: string | undefined,
+  spec: string,
+) {
+  if (originDir && isBareSpecifier(spec)) {
+    const primary = state.resolver.sync(originDir, spec)
+    if (primary.path || primary.builtin || !pkgDir) return primary
+    return state.resolver.sync(pkgDir, spec)
+  }
+  return state.resolver.resolveFileSync(fromFile, spec)
+}
+
+function probeInstalledPackage(
+  state: LinkerState,
+  fromFile: string,
+  originDir: string | undefined,
+  pkgDir: string | undefined,
+  spec: string,
+): { version: string | null; dir: string } | null {
+  if (!isBareSpecifier(spec) || isBuiltinSpecifier(spec)) return null
+  const res = resolveSpec(state, fromFile, originDir, pkgDir, spec)
   if (!res.path) return null
-  return findNodeModulesPackage(res.path)?.version ?? null
+  return { version: findNodeModulesPackage(res.path)?.version ?? null, dir: dirname(res.path) }
 }
 
 function resolveDependency(state: LinkerState, rec: ModuleRecord, site: StringLiteral): Exports {
   const spec = site.value
-  const installedVer = state.compat ? probeInstalledVersion(state, rec.file, spec) : null
-  const compatRes = resolveCompatRule(state.compat, spec, installedVer)
+  const installed = state.compat
+    ? probeInstalledPackage(state, rec.file, rec.originDir, rec.pkgDir, spec)
+    : null
+  const compatRes = resolveCompatRule(state.compat, spec, installed?.version ?? null)
   const effective = compatRes.target ?? spec
   const builtin = resolveBuiltinModule(effective)
   if (builtin) return builtin
   if (isBuiltinSpecifier(effective))
     rec.unit.fail(site, `unsupported Node.js built-in module "${effective}"`)
-  const result = state.resolver.resolveFileSync(rec.file, effective)
+  const result = resolveSpec(state, rec.file, rec.originDir, rec.pkgDir, effective)
   if (!result.path || result.builtin) rec.unit.fail(site, `cannot resolve module "${spec}"`)
   const dest = realpathSync.native(result.path)
   const isJson = dest.toLowerCase().endsWith('.json')
@@ -156,6 +200,17 @@ function resolveDependency(state: LinkerState, rec: ModuleRecord, site: StringLi
   const cached = state.records.get(dest)
   if (cached) return cached.exports
   const raw = readFileSync(dest, 'utf8')
+  const inBuiltin = compatRes.builtin === true || isInsideDir(dest, state.builtinCompatDir)
+  const nextOrigin = compatRes.builtin
+    ? (rec.originDir ?? dirname(rec.file))
+    : inBuiltin
+      ? rec.originDir
+      : undefined
+  const nextPkg = compatRes.builtin
+    ? (installed?.dir ?? rec.pkgDir)
+    : inBuiltin
+      ? rec.pkgDir
+      : undefined
   if (isJson) {
     try {
       JSON.parse(raw)
@@ -165,15 +220,18 @@ function resolveDependency(state: LinkerState, rec: ModuleRecord, site: StringLi
         `invalid JSON module "${spec}": ${err instanceof Error ? err.message : String(err)}`,
       )
     }
-    return loadModule(
-      state,
-      dest,
-      `export default (${raw.trim()})\n`,
-      true,
-      compatRes.skippedReason,
-    )
+    return loadModule(state, dest, `export default (${raw.trim()})\n`, {
+      isJsonSynth: true,
+      compatNote: compatRes.skippedReason,
+      originDir: nextOrigin,
+      pkgDir: nextPkg,
+    })
   }
-  return loadModule(state, dest, raw, false, compatRes.skippedReason)
+  return loadModule(state, dest, raw, {
+    compatNote: compatRes.skippedReason,
+    originDir: nextOrigin,
+    pkgDir: nextPkg,
+  })
 }
 
 function declareStmt(state: LinkerState, rec: ModuleRecord, n: Stmt, publish = false) {
@@ -257,24 +315,21 @@ function registerNamedExport(state: LinkerState, rec: ModuleRecord, n: ExportNam
   }
 }
 
-function makeCanResolve(state: LinkerState, file: string) {
+function makeCanResolve(state: LinkerState, file: string, originDir?: string, pkgDir?: string) {
   return (spec: string) => {
-    const ver = state.compat ? probeInstalledVersion(state, file, spec) : null
+    const ver = state.compat
+      ? (probeInstalledPackage(state, file, originDir, pkgDir, spec)?.version ?? null)
+      : null
     const eff = resolveCompatRule(state.compat, spec, ver).target ?? spec
     if (resolveBuiltinModule(eff)) return true
     if (isBuiltinSpecifier(eff)) return false
-    const r = state.resolver.resolveFileSync(file, eff)
+    const r = resolveSpec(state, file, originDir, pkgDir, eff)
     return Boolean(r.path && !r.builtin)
   }
 }
 
-function loadModule(
-  state: LinkerState,
-  file: string,
-  code: string,
-  isJsonSynth = false,
-  compatNote?: string,
-): Exports {
+function loadModule(state: LinkerState, file: string, code: string, meta: LoadMeta = {}): Exports {
+  const { isJsonSynth = false, compatNote, originDir, pkgDir } = meta
   let curCode = code
   let cjsExports: string[] | undefined
   const importChain = [...state.path, file]
@@ -308,7 +363,8 @@ function loadModule(
       (s) => s.type.startsWith('Import') || s.type.startsWith('Export'),
     )
     if (detectCommonJs(ast.program) || (isExplicitCjsExt(file) && !hasEsm)) {
-      const res = transformCommonJs(file, curCode, ast.program, makeCanResolve(state, file))
+      const canRes = makeCanResolve(state, file, originDir, pkgDir)
+      const res = transformCommonJs(file, curCode, ast.program, canRes)
       curCode = res.code
       cjsExports = res.hasNamedExports
       ast = parseEsm(curCode)
@@ -320,6 +376,8 @@ function loadModule(
   }
   const rec: ModuleRecord = {
     file,
+    originDir,
+    pkgDir,
     unit: {
       file,
       fail,
@@ -486,8 +544,12 @@ function linkGraph(order: ModuleRecord[]) {
   }
 }
 
-export function link(entry: string, source?: string) {
+export function link(entry: string, source?: string, { builtinCompat = true }: LinkOptions = {}) {
   const root = source === undefined ? realpathSync.native(entry) : resolve(entry)
+  const rawCompatDir = getBuiltinCompatDir()
+  const builtinCompatDir = existsSync(rawCompatDir)
+    ? realpathSync.native(rawCompatDir)
+    : rawCompatDir
   const state: LinkerState = {
     resolver: new ResolverFactory({
       tsconfig: 'auto',
@@ -500,7 +562,8 @@ export function link(entry: string, source?: string) {
       conditionNames: ['node', 'import', 'require', 'default'],
       mainFields: ['module', 'main'],
     }),
-    compat: loadCompatOverrides(dirname(root)),
+    compat: loadLayeredCompatOverrides(dirname(root), builtinCompat),
+    builtinCompatDir,
     records: new Map(),
     path: [],
     order: [],

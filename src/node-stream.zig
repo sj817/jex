@@ -103,12 +103,16 @@ const NodeStreamObj = struct {
             if (req.chunk.storage()) |n| if (n.reaches(target)) return true;
             if (req.cb) |cb| if (cb.storage()) |n| if (n.reaches(target)) return true;
         }
-        for (self.pipe_dests.items) |dest| if (dest.reaches(target)) return true;
+        for (self.pipe_dests.items) |dest| if (dest.kind != .http_server_res and dest.reaches(target)) return true;
         for (self.listeners.items) |item| if (item.cb.storage()) |n| if (n.reaches(target)) return true;
         return false;
     }
+    fn insertListener(self: *NodeStreamObj, ev_name: []const u8, cb: V, once: bool, prepend: bool) void {
+        const item = Listener{ .ev = allocator.dupe(u8, ev_name) catch @panic("out of memory"), .cb = cb.read(), .once = once };
+        if (prepend) self.listeners.insert(allocator, 0, item) catch @panic("out of memory") else self.listeners.append(allocator, item) catch @panic("out of memory");
+    }
     fn addListener(self: *NodeStreamObj, ev_name: []const u8, cb: V, once: bool) void {
-        self.listeners.append(allocator, .{ .ev = allocator.dupe(u8, ev_name) catch @panic("out of memory"), .cb = cb.read(), .once = once }) catch @panic("out of memory");
+        self.insertListener(ev_name, cb, once, false);
     }
     fn dropListenerAt(self: *NodeStreamObj, idx: usize) void {
         const rem = self.listeners.orderedRemove(idx);
@@ -276,6 +280,17 @@ const NodeStream = struct {
         StreamRuntime.all_streams.append(allocator, s) catch @panic("out of memory");
         return Collection.makeNodeStream(s);
     }
+    fn callListener(cb: Callable, receiver: V, borrowed: []const V) V {
+        if (borrowed.len <= 16) {
+            var call_args: [16]V = undefined;
+            for (borrowed, 0..) |v, i| call_args[i] = v.read();
+            return cb.callWithReceiver(receiver, call_args[0..borrowed.len]);
+        }
+        const call_args = allocator.alloc(V, borrowed.len) catch @panic("out of memory");
+        defer allocator.free(call_args);
+        for (borrowed, 0..) |v, i| call_args[i] = v.read();
+        return cb.callWithReceiver(receiver, call_args);
+    }
     fn emitInternal(col: *Collection, ev_name: []const u8, borrowed_args: []const V) bool {
         const guard = col.read();
         defer guard.drop();
@@ -300,8 +315,9 @@ const NodeStream = struct {
             }
             return false;
         }
+        const recv = V{ .collection = col };
         for (snap.items) |cb| {
-            if (pending == null) NodeEvents.callBorrowed(cb.callable, borrowed_args).drop();
+            if (pending == null) callListener(cb.callable, recv, borrowed_args).drop();
             cb.drop();
         }
         return true;
@@ -313,7 +329,7 @@ const NodeStream = struct {
             return boolean(emitInternal(base.collection, ev_name, if (args.len > 1) args[1..] else &.{}));
         }
         const s = base.collection.node_stream.?;
-        const is_add = comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once");
+        const is_add = comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener");
         const is_rm = comptime eq(u8, name, "off") or eq(u8, name, "removeListener");
         if (comptime is_add or is_rm) {
             const cb = Builtins.arg(args, 1);
@@ -321,7 +337,9 @@ const NodeStream = struct {
             const ev_name = RtHelpers.toWebString(Builtins.arg(args, 0));
             defer allocator.free(ev_name);
             if (comptime is_add) {
-                s.addListener(ev_name, cb, comptime eq(u8, name, "once"));
+                const is_once = comptime eq(u8, name, "once") or eq(u8, name, "prependOnceListener");
+                const is_prep = comptime eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener");
+                s.insertListener(ev_name, cb, is_once, is_prep);
                 if (eq(u8, ev_name, "data") and s.isReadable() and !s.destroyed) {
                     s.flowing = true;
                     s.paused = false;
@@ -338,8 +356,27 @@ const NodeStream = struct {
             }
             return base.read();
         }
+        if (comptime eq(u8, name, "eventNames")) {
+            var out: std.ArrayList(V) = .empty;
+            defer out.deinit(allocator);
+            for (s.listeners.items) |item| {
+                var seen = false;
+                for (out.items) |ex| if (eq(u8, ex.str.bytes, item.ev)) {
+                    seen = true;
+                    break;
+                };
+                if (!seen) out.append(allocator, RtHelpers.makeStr(item.ev)) catch @panic("out of memory");
+            }
+            return Collection.make(true, out.items);
+        }
         const ev_name = RtHelpers.toWebString(Builtins.arg(args, 0));
         defer allocator.free(ev_name);
+        if (comptime eq(u8, name, "listeners") or eq(u8, name, "rawListeners")) {
+            var out: std.ArrayList(V) = .empty;
+            defer out.deinit(allocator);
+            for (s.listeners.items) |item| if (eq(u8, item.ev, ev_name)) out.append(allocator, item.cb.read()) catch @panic("out of memory");
+            return Collection.make(true, out.items);
+        }
         const filter_cb = if (args.len > 1 and args[1] == .callable) args[1] else null;
         var count: usize = 0;
         for (s.listeners.items) |item| if (eq(u8, item.ev, ev_name) and (filter_cb == null or V.same(item.cb, filter_cb.?))) {
@@ -427,7 +464,7 @@ const NodeStream = struct {
         const s = base.collection.node_stream.?;
         if (!s.isReadable()) return Flow.throwError("TypeError", "Stream is not readable");
         const dest = Builtins.arg(args, 0);
-        if (dest != .collection or dest.collection.kind != .node_stream or !dest.collection.node_stream.?.isWritable()) {
+        if (!NodeStreamIo.isPipeDest(dest)) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"dest\" argument must be a writable stream");
         }
         NodeStreamOps.pipeInternal(base.collection, dest.collection, optBool(Builtins.arg(args, 1), "end", true));
@@ -442,7 +479,7 @@ const NodeStream = struct {
             s.pipe_end_flags.deinit(allocator);
             s.pipe_end_flags = .empty;
             for (saved.items) |dest| {
-                _ = emitInternal(dest, "unpipe", &.{base});
+                NodeStreamIo.pipeEmitDest(dest, "unpipe", base.collection);
                 dest.drop();
             }
             saved.deinit(allocator);
@@ -452,7 +489,7 @@ const NodeStream = struct {
                 if (s.pipe_dests.items[i].id == target.collection.id) {
                     const dest = s.pipe_dests.orderedRemove(i);
                     if (i < s.pipe_end_flags.items.len) _ = s.pipe_end_flags.orderedRemove(i);
-                    _ = emitInternal(dest, "unpipe", &.{base});
+                    NodeStreamIo.pipeEmitDest(dest, "unpipe", base.collection);
                     dest.drop();
                 } else {
                     i += 1;
@@ -482,12 +519,7 @@ const NodeStream = struct {
         if (eq(u8, name, "destroyed")) return boolean(s.destroyed);
         if (eq(u8, name, "closed")) return boolean(s.closed);
         if (eq(u8, name, "errored")) return if (s.errored == .undef) .nil else s.errored.read();
-        const members = [_][]const u8{
-            "on",   "addListener", "once",  "off",    "removeListener", "removeAllListeners", "listenerCount", "emit",
-            "push", "read",        "pause", "resume", "pipe",           "unpipe",             "setEncoding",   "write",
-            "end",  "destroy",
-        };
-        for (members) |m| if (eq(u8, name, m)) fail("stream methods require direct calls");
+        if (NodeStreamIo.lookupMethodThunk(name)) |m| return m;
         return .undef;
     }
     fn scheduleDrain(col: *Collection) void {

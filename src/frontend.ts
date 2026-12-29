@@ -169,9 +169,18 @@ function pruneFunctions(
   return { functions, fnMeta, removed: nextId - ids.size }
 }
 
+export type LowerOptions = {
+  readonly noArc?: boolean
+  readonly builtinCompat?: boolean
+}
+
 // This bridge only handles syntax and names. Source identifiers never become Zig text.
-export function lower(file: string, source?: string, { noArc = false } = {}) {
-  const graph = link(file, source)
+export function lower(
+  file: string,
+  source?: string,
+  { noArc = false, builtinCompat = true }: LowerOptions = {},
+) {
+  const graph = link(file, source, { builtinCompat })
   const declared = collectDeclaredMethods(graph.units)
   const state: CompilerState = {
     noArc,

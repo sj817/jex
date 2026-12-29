@@ -65,11 +65,14 @@ async function main([cmd, file, ...options]: string[]) {
   if (cmd === 'clean' && file === undefined) return clean()
   const noArc = options.includes('--no-arc')
   const stats = options.includes('--memory-stats')
-  const [opt, out, ...extra] = options.filter((x) => x !== '--no-arc' && x !== '--memory-stats')
+  const builtinCompat = !options.includes('--no-builtin-compat')
+  const [opt, out, ...extra] = options.filter(
+    (x) => x !== '--no-arc' && x !== '--memory-stats' && x !== '--no-builtin-compat',
+  )
   if (cmd === '--version') return console.log(version)
   if (!cmd || cmd === '--help')
     return console.log(
-      'jex build <file.ts|file.js> [-o output] [--no-arc] [--memory-stats]\njex check <file> [--no-arc]\njex emit-zig <file> -o output.zig [--no-arc] [--memory-stats]\njex clean',
+      'jex build <file.ts|file.js> [-o output] [--no-arc] [--no-builtin-compat] [--memory-stats]\njex check <file> [--no-arc] [--no-builtin-compat]\njex emit-zig <file> -o output.zig [--no-arc] [--no-builtin-compat] [--memory-stats]\njex clean',
     )
   if (
     !['check', 'build', 'emit-zig'].includes(cmd) ||
@@ -80,7 +83,7 @@ async function main([cmd, file, ...options]: string[]) {
   )
     throw Error('invalid arguments, see --help')
   if (!/\.[cm]?[jt]s$/i.test(file)) throw Error('expected a JS or TS file')
-  const ir = lower(file, undefined, { noArc })
+  const ir = lower(file, undefined, { noArc, builtinCompat })
   const summary = `${ir.modules} modules, ${ir.removed} unused functions removed`
   if (cmd === 'check') return console.log(`Jex subset check passed: ${summary}`)
   const emit = cmd === 'emit-zig'

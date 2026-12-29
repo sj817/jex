@@ -29,6 +29,20 @@ const CollectionOps = struct {
         var buf: [64]u8 = undefined;
         const name = Collection.property(key, &buf);
         if (base == .str) return Builtins.stringProperty(base.str.bytes, name);
+        if (base == .nil or base == .undef) return Flow.throwError("TypeError", if (base == .nil) "Cannot read properties of null" else "Cannot read properties of undefined");
+        if (base == .num or base == .boolean) {
+            if (comptime feat.obj_extra) {
+                if (base == .num) {
+                    const np = Objects.protoSentinel(3, &.{});
+                    defer np.drop();
+                    if (np.collection.lookup(name)) |sl| return sl.read();
+                }
+                const op = Objects.protoSentinel(0, &.{});
+                defer op.drop();
+                if (op.collection.lookup(name)) |sl| return sl.read();
+            }
+            return .undef;
+        }
         if (base != .collection) fail("expected a string, array or plain object");
         const self = base.collection;
         if (comptime feat.symbol) if (self.kind == .symbol) return SymbolRuntime.getProperty(self.symbol.?, name);

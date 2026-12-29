@@ -256,3 +256,53 @@ export function stage21WebIdiomsTests({ compare, checkCollections, rejectCall }:
     await rejectCall(bin, 'self-fn-cycle', /cyclic reference/)
   })
 }
+
+export function stage22RouteATests({ tmp, add, pass, compare, checkCollections }: RunnerHooks) {
+  compare('examples/fullstack-api-50.ts')
+  checkCollections('tests/fixtures/route-a-compat-50.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/route-a-compat-50-noarc.ts', flags, [[], ['long']])
+  }
+
+  add(async () => {
+    // Verify built-in compat/ resolves debug & depd zero-config, user jex.compat.json overrides it,
+    // and --no-builtin-compat disables built-in compat cleanly.
+    const dir = join(tmp, 'builtin-compat-50')
+    const pkgDir = join(dir, 'node_modules', 'depd')
+    mkdirSync(pkgDir, { recursive: true })
+    writeFileSync(
+      join(pkgDir, 'package.json'),
+      JSON.stringify({ name: 'depd', version: '2.0.0', main: 'index.js' }),
+    )
+    writeFileSync(join(pkgDir, 'index.js'), 'module.exports = function () { return eval("bad") }\n')
+    const app = join(dir, 'app.ts')
+    writeFileSync(
+      app,
+      "import depd from 'depd'\nconst d = depd('demo')\nconsole.log(typeof d, d._namespace)\n",
+    )
+
+    // 1. Default: built-in compat/depd.ts handles it cleanly with 0 leaks
+    const exe1 = join(dir, `builtin${win ? '.exe' : ''}`)
+    await runOk(process.execPath, [cli, 'build', app, '--memory-stats', '-o', exe1])
+    assert.equal(await runOk(exe1, []), 'function demo\n')
+    pass('built-in compat/ zero-config override')
+
+    // 2. --no-builtin-compat disables built-in compat/ so the raw node_modules eval() rejects
+    assert.throws(() => lower(app, undefined, { builtinCompat: false }), /eval/)
+    pass('--no-builtin-compat opt-out')
+
+    // 3. User project jex.compat.json takes precedence over built-in compat/
+    writeFileSync(
+      join(dir, 'user-depd.ts'),
+      'export default function (ns: string) { const f = () => {}; f._namespace = "user:" + ns; return f }\n',
+    )
+    writeFileSync(
+      join(dir, 'jex.compat.json'),
+      JSON.stringify({ overrides: { depd: { target: './user-depd.ts', exact: true } } }),
+    )
+    const exe2 = join(dir, `user-override${win ? '.exe' : ''}`)
+    await runOk(process.execPath, [cli, 'build', app, '--memory-stats', '-o', exe2])
+    assert.equal(await runOk(exe2, []), 'function user:demo\n')
+    pass('user jex.compat.json overrides built-in compat/')
+  })
+}

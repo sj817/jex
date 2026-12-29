@@ -94,11 +94,7 @@ const NodeStreamOps = struct {
         for (saved_dests.items, 0..) |dest, idx| {
             defer dest.drop();
             const should_end = if (idx < saved_flags.items.len) saved_flags.items[idx] else true;
-            const ds = dest.node_stream.?;
-            if (should_end and pending == null and !ds.destroyed and !ds.writable_ended) {
-                endOp(dest, &.{}).drop();
-                _ = NodeStream.catchToDestroy(dest);
-            }
+            if (should_end and pending == null) NodeStreamIo.pipeEndDest(dest);
         }
         if (pending == null and (!s.isWritable() or s.finish_emitted)) NodeStream.scheduleClose(col);
     }
@@ -119,11 +115,8 @@ const NodeStreamOps = struct {
                 for (s.pipe_dests.items, 0..) |d, i| dest_snap[i] = d.read().collection;
                 defer for (dest_snap) |d| d.drop();
                 _ = NodeStream.emitInternal(col, "data", &.{chunk});
-                for (dest_snap) |dest| {
-                    const ds = dest.node_stream.?;
-                    if (pending != null or ds.destroyed or ds.writable_ended) continue;
-                    _ = writeChunk(dest, chunk, .undef, null);
-                    _ = NodeStream.catchToDestroy(dest);
+                if (!s.destroyed and pending == null) {
+                    for (dest_snap) |dest| NodeStreamIo.pipeWriteDest(col, dest, chunk);
                 }
             } else if (s.push_eof) {
                 emitReadableEnd(col);
@@ -133,14 +126,14 @@ const NodeStreamOps = struct {
     }
     fn pipeInternal(src_col: *Collection, dest_col: *Collection, end_on_eof: bool) void {
         const s = src_col.node_stream.?;
-        _ = NodeStream.emitInternal(dest_col, "pipe", &.{.{ .collection = src_col }});
+        NodeStreamIo.pipeEmitDest(dest_col, "pipe", src_col);
         if (pending != null) return;
-        s.pipe_dests.append(allocator, dest_col.read().collection) catch @panic("out of memory");
-        s.pipe_end_flags.append(allocator, end_on_eof) catch @panic("out of memory");
         if (s.readable_ended) {
-            if (end_on_eof and !dest_col.node_stream.?.writable_ended) endOp(dest_col, &.{}).drop();
+            if (end_on_eof) NodeStreamIo.pipeEndDest(dest_col);
             return;
         }
+        s.pipe_dests.append(allocator, dest_col.read().collection) catch @panic("out of memory");
+        s.pipe_end_flags.append(allocator, end_on_eof) catch @panic("out of memory");
         if (!s.destroyed) {
             s.flowing = true;
             s.paused = false;
@@ -305,7 +298,7 @@ const NodeStreamOps = struct {
         return col.read();
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        if (comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or eq(u8, name, "off") or eq(u8, name, "removeListener") or eq(u8, name, "removeAllListeners") or eq(u8, name, "listenerCount") or eq(u8, name, "emit")) return NodeStream.listenerOp(name, base, args);
+        if (comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener") or eq(u8, name, "off") or eq(u8, name, "removeListener") or eq(u8, name, "removeAllListeners") or eq(u8, name, "listenerCount") or eq(u8, name, "listeners") or eq(u8, name, "rawListeners") or eq(u8, name, "eventNames") or eq(u8, name, "emit")) return NodeStream.listenerOp(name, base, args);
         if (comptime eq(u8, name, "setEncoding")) {
             const s = base.collection.node_stream.?;
             const arg0 = Builtins.arg(args, 0);

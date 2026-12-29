@@ -17,6 +17,7 @@ const ProcessEvents = struct {
         exit_emitted = false;
         for (saved.items) |item| freeItem(item);
         saved.deinit(allocator);
+        NodeEventsExtra.cleanup();
     }
 
     fn on(args: []const V, once: bool, prepend: bool) V {

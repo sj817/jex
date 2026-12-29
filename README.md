@@ -1,6 +1,6 @@
 # Jex
 
-`JavaScript → Executable` · **`v0.1.0-alpha.49`** · Windows x64
+`JavaScript → Executable` · **`v0.1.0-alpha.50`** · Windows x64
 
 将 TypeScript / JavaScript 提前编译（AOT）为独立原生机器码可执行文件
 
@@ -22,6 +22,7 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 | --- | --- |
 | `node jex.ts build <file> [-o out]` | 编译入口及依赖模块为原生可执行文件 |
 | `node jex.ts build <file> --no-arc` | 禁用引用计数的无 ARC 模式编译 |
+| `node jex.ts build <file> --no-builtin-compat` | 禁用内置 `compat/` 社区兼容注册表 |
 | `node jex.ts build <file> --memory-stats` | 启用退出时内存与容器零泄漏统计 |
 | `node jex.ts check <file>` | 仅做前端语法与绑定检查 |
 | `node jex.ts emit-zig <file> -o out.zig` | 导出生成的 Zig 源码与裁剪后运行时 |
@@ -35,7 +36,7 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 | 能力 | 范围 |
 | --- | --- |
 | 语法与控制流 | TS 擦除、`let`/`const`/`var`/`using`、解构展开、模板字面量、`try`/`catch`/`finally` |
-| 模块与依赖 | ESM、`tsconfig` `paths`、`node_modules`、静态 CJS/JSON、循环导入、`jex.compat.json` |
+| 模块与依赖 | ESM、`tsconfig` `paths`、`node_modules`、静态 CJS/JSON、循环导入、内置 `compat/` 与 `jex.compat.json` |
 | 类与原型 | `class`、`#private`、`get`/`set`、`static {}`、计算与 Symbol 成员、ES5 构造、`{ __proto__ }` |
 | 函数与异步 | 词法闭包、自引用与互递归、`this`/`arguments`、`Promise`、`async`/`await`、生成器 |
 | 内存模式 | 默认 ARC 支持共享可变与环检测，`--no-arc` 禁用引用计数并限制同步只读子集 |
@@ -116,13 +117,14 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 
 > 当前尚未实施静态类型原生化、定长对象布局与 ARC 冗余消除优化，以下数据仅为功能兼容阶段实测，不代表最终性能
 
-16 包基准：**11/16** 零修改直编通过（提速 4.2x – 10.0x），**15/16** 编译为原生 EXE，加补丁 **13/16** 通过
+16 包基准：**11/16** 零修改直编通过，内置 `compat/` 零配置 **13/16** 通过，另含 55 模块 `qs` 零修改直编通过
 
-| Web 框架 | 版本 | 模式 | 模块 | 体积 | Node 24 | 原生 EXE | 提速 |
+| Web 框架 / 应用 | 版本 | 模式 | 模块 | 体积 | Node 24 | 原生 EXE | 提速 |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `hono` | 4.13.28 | 零修改直编 | 27 | 3.05 MB | 179.7 ms | 56.7 ms | 3.2x |
-| `polka` | 0.5.2 | 零修改直编 | 6 | 1.35 MB | 185.4 ms | 63.5 ms | 2.9x |
-| `express` | 5.3.0 | `jex.compat.json` | 58 | 3.90 MB | 375.0 ms | 153.7 ms | 2.4x |
+| `hono` | 4.13.28 | 零修改直编 | 27 | 3.22 MB | 231.1 ms | 108.8 ms | 2.1x |
+| `polka` | 0.5.2 | 零修改直编 | 6 | 1.68 MB | 185.4 ms | 63.5 ms | 2.9x |
+| `express` 全栈 | 5.3.0 | 内置 `compat/` 零配置 | 145 | 8.17 MB | 516.1 ms | 356.8 ms | 1.4x |
+| 原生 SQLite API | - | 零依赖原生 | 1 | 2.83 MB | 449.2 ms | 397.9 ms | 1.1x |
 
 ## 文档
 

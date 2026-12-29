@@ -57,7 +57,9 @@ function makeStreamModule(): Exports {
     ['isDisturbed', fn('stream_isDisturbed', 1, false)],
     ['promises', { kind: 'namespace', exports: promises }],
   ])
-  root.set('default', { kind: 'namespace', exports: root })
+  const streamCtor: Binding = { kind: 'builtin_ctor', name: 'Stream', exports: root }
+  root.set('Stream', streamCtor)
+  root.set('default', streamCtor)
   return root
 }
 

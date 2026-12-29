@@ -99,7 +99,7 @@ function checkSize(file: string, ext: string) {
   if (lineCount > maxFileLines) {
     failures.push(`${file} is ${lineCount} lines (max ${maxFileLines}); split by responsibility`)
   }
-  if (ext === '.ts') checkTsFunctions(file, content)
+  if (ext === '.ts' || ext === '.cjs') checkTsFunctions(file, content)
   else if (ext === '.zig') checkZigFunctions(file, content)
 }
 
@@ -113,8 +113,12 @@ function visit(dir: string) {
     const ext = extname(entry.name).toLowerCase()
     const area = file.split('/')[0]
     const sample = area === 'examples' || file.startsWith('tests/fixtures/')
+    const compat = area === 'compat'
     if (['.exe', '.obj', '.pdb', '.tmp', '.log', '.tsbuildinfo'].includes(ext)) {
       failures.push(`${file} belongs in .jex/tmp or dist`)
+    } else if (compat) {
+      if (ext === '.ts' || ext === '.cjs') checkSize(file, ext)
+      else if (ext !== '.json') failures.push(`${file} in compat/ must be .json, .ts, or .cjs`)
     } else if (
       !(sample && ['.js', '.mjs', '.cjs', '.mts', '.cts', '.tsx', '.jsx'].includes(ext)) &&
       [

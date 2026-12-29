@@ -234,7 +234,7 @@ export function lowerGlobalIdentValue(
     }
     return ['object', ...pairs]
   }
-  if (globalCalls.has(n.name)) return wrapGlobalCall(env, n, n.name)
+  if (globalCalls.has(n.name)) return bindCtorProtoIfKnown(n.name, wrapGlobalCall(env, n, n.name))
   if ((errorSubclasses as readonly string[]).includes(n.name)) {
     return wrapBuiltinFn(env, n, {
       kind: 'builtin_fn',
@@ -247,9 +247,17 @@ export function lowerGlobalIdentValue(
   const ctorSpec = builtinCtorValues.get(n.name)
   if (ctorSpec) {
     const [op, arity, throws, needsArc] = ctorSpec
-    return wrapBuiltinFn(env, n, { kind: 'builtin_fn', op, arity, throws, needsArc })
+    return bindCtorProtoIfKnown(
+      n.name,
+      wrapBuiltinFn(env, n, { kind: 'builtin_fn', op, arity, throws, needsArc }),
+    )
   }
   return null
+}
+
+function bindCtorProtoIfKnown(name: string, fnIr: IR): IR {
+  const protoOp = protoSentinelMap.get(name)
+  return protoOp ? ['builtin', 'proto_bind_ctor', fnIr, ['builtin', protoOp]] : fnIr
 }
 
 export function lowerGlobalThisProp(env: ScopeEnv, n: Node, prop: string): IR {
@@ -269,18 +277,20 @@ const protoSentinelSpecs: readonly [string, string][] = [
   ['Number', 'proto_number'],
   ['Function', 'proto_function'],
   ['Boolean', 'proto_object'],
-  ['RegExp', 'proto_object'],
-  ['Date', 'proto_object'],
-  ['Map', 'proto_object'],
-  ['Set', 'proto_object'],
-  ['WeakMap', 'proto_object'],
-  ['WeakSet', 'proto_object'],
+  ['RegExp', 'proto_regexp'],
+  ['Date', 'proto_date'],
+  ['Map', 'proto_map'],
+  ['Set', 'proto_set'],
+  ['WeakMap', 'proto_weakmap'],
+  ['WeakSet', 'proto_weakset'],
   ['BigInt', 'proto_object'],
   ['Symbol', 'proto_object'],
   ['Buffer', 'proto_object'],
   ['Uint8Array', 'proto_object'],
   ...typedArraySpecs.map(([name]): [string, string] => [name, 'proto_object']),
 ]
+
+const protoSentinelMap = new Map<string, string>(protoSentinelSpecs)
 
 export function lowerBuiltinStaticFnValue(
   env: ScopeEnv,
@@ -361,6 +371,8 @@ export function lowerBuiltinStaticFnValue(
     if (prop === 'prototype') return ['builtin', 'proto_object']
   }
   if (prop === 'prototype') {
+    if (env.importedCtor(obj, 'EventEmitter') || env.importedCtor(obj, 'Stream'))
+      return ['builtin', 'events_emitter_proto']
     for (const [ns, op] of protoSentinelSpecs) {
       if (env.builtin(obj, ns)) return ['builtin', op]
     }

@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { runWebBench } from './npm-bench-web.ts'
 
 type BenchCase = {
   readonly pkg: string
@@ -221,11 +222,12 @@ function summarizeError(raw: string): string {
 }
 
 function runCase(c: BenchCase, useCompat: boolean): BenchRow {
-  const workDir = useCompat ? join(benchDir, 'compat-run', c.pkg) : benchDir
+  const workDir = useCompat ? join(benchDir, 'compat', c.pkg) : benchDir
   mkdirSync(workDir, { recursive: true })
   const entry = join(workDir, `bench-${c.pkg.replaceAll('/', '_')}.ts`)
   writeFileSync(entry, c.entryCode)
 
+  const localCompatPath = join(workDir, 'jex.compat.json')
   if (useCompat && (c.compatShim || c.compatTarget)) {
     let target = c.compatTarget ?? ''
     if (c.compatShim) {
@@ -234,7 +236,7 @@ function runCase(c: BenchCase, useCompat: boolean): BenchRow {
       target = `./shim-${c.pkg}.ts`
     }
     writeFileSync(
-      join(workDir, 'jex.compat.json'),
+      localCompatPath,
       JSON.stringify(
         {
           overrides: {
@@ -250,6 +252,8 @@ function runCase(c: BenchCase, useCompat: boolean): BenchRow {
         2,
       ),
     )
+  } else if (useCompat && existsSync(localCompatPath)) {
+    rmSync(localCompatPath, { force: true })
   }
 
   const nodeRes = measureRun(process.execPath, [entry], workDir)
@@ -269,11 +273,9 @@ function runCase(c: BenchCase, useCompat: boolean): BenchRow {
   }
 
   const exe = join(workDir, `bench-${c.pkg.replaceAll('/', '_')}${win ? '.exe' : ''}`)
-  const buildRes = measureRun(
-    process.execPath,
-    [cliPath, 'build', entry, '--memory-stats', '-o', exe],
-    rootDir,
-  )
+  const buildArgs = [cliPath, 'build', entry, '--memory-stats', '-o', exe]
+  if (!useCompat) buildArgs.splice(3, 0, '--no-builtin-compat')
+  const buildRes = measureRun(process.execPath, buildArgs, rootDir)
   if (buildRes.status !== 0) {
     return {
       pkg: c.pkg,
@@ -354,8 +356,12 @@ function printMarkdown(rows: readonly BenchRow[]) {
   )
 }
 
-function main() {
+async function main() {
   const args = process.argv.slice(2)
+  if (args.includes('--web')) {
+    await runWebBench(rootDir, cliPath, args)
+    return
+  }
   const withCompat = args.includes('--compat')
   const filter = args.filter((a) => !a.startsWith('--'))
   const selected = filter.length ? CASES.filter((c) => filter.includes(c.pkg)) : CASES
@@ -363,10 +369,13 @@ function main() {
 
   const rows: BenchRow[] = []
   for (const c of selected) {
-    rows.push(runCase(c, false))
-    if (withCompat && (c.compatShim || c.compatTarget)) rows.push(runCase(c, true))
+    const nativeRow = runCase(c, false)
+    rows.push(nativeRow)
+    if (withCompat && (c.compatShim || c.compatTarget || nativeRow.status !== 'PASS')) {
+      rows.push(runCase(c, true))
+    }
   }
   printMarkdown(rows)
 }
 
-main()
+await main()

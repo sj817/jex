@@ -8,8 +8,12 @@ const NodeStreamIo = struct {
     const ReadOpts = struct { enc: ?BufferEncoding = null, start: u64 = 0, end_f: f64 = -1.0, chunk_size: usize = default_chunk_size };
     const WriteOpts = struct { enc: ?BufferEncoding = null, append: bool = false, exclusive: bool = false };
 
+    fn fsErrCode(err: anyerror) []const u8 {
+        if (err == error.NameTooLong) return "ENAMETOOLONG";
+        return NodeFs.errCode(err);
+    }
     fn makeFsError(err: anyerror, op: []const u8, path: []const u8) V {
-        const code = NodeFs.errCode(err);
+        const code = fsErrCode(err);
         const msg = std.fmt.allocPrint(allocator, "{s}: {s} '{s}'", .{ code, op, path }) catch @panic("out of memory");
         const value = Collection.make(false, &.{
             str("name"),    str("Error"),
@@ -121,6 +125,14 @@ const NodeStreamIo = struct {
     }
     fn openReadableFile(col: *Collection, st: *Collection, path: []const u8) ?std.Io.File {
         const file = std.Io.Dir.cwd().openFile(global_io, path, .{}) catch |err| {
+            if (err == error.AccessDenied) {
+                if (std.Io.Dir.cwd().statFile(global_io, path, .{})) |info| {
+                    if (info.kind == .directory) {
+                        failReadStream(col, st, error.IsDir, "read", path);
+                        return null;
+                    }
+                } else |_| {}
+            }
             failReadStream(col, st, err, "open", path);
             return null;
         };
@@ -197,9 +209,10 @@ const NodeStreamIo = struct {
         defer Builtins.release(args);
         const path_v = Builtins.arg(args, 0);
         if (path_v != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"path\" argument must be of type string");
-        const spec = parseReadOpts(Builtins.arg(args, 1)) orelse return .undef;
+        const opt_v = Builtins.arg(args, 1);
+        const spec = parseReadOpts(opt_v) orelse return .undef;
         const s = allocator.create(NodeStreamObj) catch @panic("out of memory");
-        s.* = .{ .role = .readable, .encoding = spec.enc };
+        s.* = .{ .role = .readable, .encoding = spec.enc, .emit_close = NodeStream.optBool(opt_v, "emitClose", true) };
         const st = Collection.make(true, &.{ path_v.read(), num(@floatFromInt(spec.start)), num(spec.end_f), num(@floatFromInt(spec.chunk_size)), boolean(false), boolean(false) });
         defer st.drop();
         s.read_hook = Callable.make(fsReadHook, 1, 0, &.{st.read()});
@@ -265,9 +278,10 @@ const NodeStreamIo = struct {
         defer Builtins.release(args);
         const path_v = Builtins.arg(args, 0);
         if (path_v != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"path\" argument must be of type string");
-        const spec = parseWriteOpts(Builtins.arg(args, 1)) orelse return .undef;
+        const opt_v = Builtins.arg(args, 1);
+        const spec = parseWriteOpts(opt_v) orelse return .undef;
         const s = allocator.create(NodeStreamObj) catch @panic("out of memory");
-        s.* = .{ .role = .writable, .encoding = spec.enc };
+        s.* = .{ .role = .writable, .encoding = spec.enc, .emit_close = NodeStream.optBool(opt_v, "emitClose", true) };
         const st = Collection.make(true, &.{ path_v.read(), boolean(spec.append), boolean(false), boolean(spec.exclusive) });
         defer st.drop();
         s.write_hook = Callable.make(fsWriteHook, 3, 0, &.{st.read()});
@@ -379,5 +393,99 @@ const NodeStreamIo = struct {
         s.flush_hook = Callable.make(zlibFlushFor(mode), 1, 0, &.{ chunks.read(), saved_opts.read() });
         StreamRuntime.all_streams.append(allocator, s) catch @panic("out of memory");
         return Collection.makeNodeStream(s);
+    }
+
+    const stream_methods = [_][]const u8{
+        "on",           "addListener",    "once",               "prependListener", "prependOnceListener",
+        "off",          "removeListener", "removeAllListeners", "listenerCount",   "listeners",
+        "rawListeners", "eventNames",     "emit",               "push",            "read",
+        "pause",        "resume",         "pipe",               "unpipe",          "setEncoding",
+        "write",        "end",            "destroy",
+    };
+
+    fn makeMethodThunk(comptime name: []const u8, comptime idx: usize) V {
+        const S = struct {
+            fn run(frame: Frame) V {
+                defer Builtins.release(frame.args);
+                if (frame.receiver != .collection or frame.receiver.collection.kind != .node_stream)
+                    return Flow.throwError("TypeError", "Stream method called on incompatible receiver");
+                return NodeStream.method(name, frame.receiver, frame.args);
+            }
+        };
+        return .{ .callable = .{ .code = S.run, .arity = 0, .named = 0x5354_0001 + idx, .env = null } };
+    }
+
+    fn lookupMethodThunk(name: []const u8) ?V {
+        inline for (stream_methods, 0..) |m, idx| {
+            if (eq(u8, name, m)) return makeMethodThunk(m, idx);
+        }
+        return null;
+    }
+
+    fn isPipeDest(v: V) bool {
+        if (v != .collection) return false;
+        if (v.collection.kind == .node_stream) return v.collection.node_stream.?.isWritable();
+        if (comptime feat.http_node) if (v.collection.kind == .http_server_res) return true;
+        return false;
+    }
+
+    fn pipeEmitDest(dest_col: *Collection, ev_name: []const u8, src_col: *Collection) void {
+        if (dest_col.kind == .node_stream) {
+            _ = NodeStream.emitInternal(dest_col, ev_name, &.{.{ .collection = src_col }});
+            return;
+        }
+        if (comptime feat.http_node) if (dest_col.kind == .http_server_res) {
+            const dest_v = V{ .collection = dest_col };
+            if (dest_col.props) |p| {
+                if (CallableProps.lookupMethodVal(dest_v, p, "emit")) |fv| {
+                    CallableProps.invokeVal(fv, dest_v.read(), &.{ str(ev_name), src_col.read() }).drop();
+                    return;
+                }
+            }
+            if (comptime @hasDecl(NodeHttpServer, "emitResEvent")) {
+                _ = NodeHttpServer.emitResEvent(dest_col, ev_name, &.{.{ .collection = src_col }});
+            }
+        };
+    }
+
+    fn pipeWriteDest(src_col: *Collection, dest_col: *Collection, chunk: V) void {
+        if (pending != null) return;
+        if (dest_col.kind == .node_stream) {
+            const ds = dest_col.node_stream.?;
+            if (ds.destroyed or ds.writable_ended) return;
+            _ = NodeStreamOps.writeChunk(dest_col, chunk, .undef, null);
+            _ = NodeStream.catchToDestroy(dest_col);
+            return;
+        }
+        if (comptime feat.http_node) if (dest_col.kind == .http_server_res) {
+            if (comptime @hasDecl(NodeHttpServer, "isResEnded")) {
+                if (NodeHttpServer.isResEnded(dest_col)) return;
+            } else if (dest_col.http_server_res.?.writable_ended) return;
+            const dest_v = V{ .collection = dest_col };
+            Builtins.method("write", dest_v.read(), &.{chunk.read()}).drop();
+            _ = NodeStream.catchToDestroy(src_col);
+        };
+    }
+
+    fn pipeEndDest(dest_col: *Collection) void {
+        if (pending != null) return;
+        if (dest_col.kind == .node_stream) {
+            const ds = dest_col.node_stream.?;
+            if (!ds.destroyed and !ds.writable_ended) {
+                NodeStreamOps.endOp(dest_col, &.{}).drop();
+                _ = NodeStream.catchToDestroy(dest_col);
+            }
+            return;
+        }
+        if (comptime feat.http_node) if (dest_col.kind == .http_server_res) {
+            const ended = if (comptime @hasDecl(NodeHttpServer, "isResEnded"))
+                NodeHttpServer.isResEnded(dest_col)
+            else
+                dest_col.http_server_res.?.writable_ended;
+            if (!ended) {
+                const dest_v = V{ .collection = dest_col };
+                Builtins.method("end", dest_v.read(), &.{}).drop();
+            }
+        };
     }
 };

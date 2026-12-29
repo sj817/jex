@@ -1,10 +1,18 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.49`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.50`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段五 · npm 生态与真实 Web 框架（`v0.1.0-alpha.44` – `v0.1.0-alpha.49`）
+## 阶段五 · npm 生态与真实 Web 框架（`v0.1.0-alpha.44` – `v0.1.0-alpha.50`）
+
+### `v0.1.0-alpha.50` — 2026-12-29
+
+- **内置社区兼容注册表（`compat/`）与零配置开箱体验**：内置 `compat/jex.compat.json` 及 8 个无环纯 ESM 适配层（`express`、`debug`、`depd`、`proxy-addr`、`dotenv`、`chalk`、`ee-first`、`on-finished`）；支持 `exact: true` 精确匹配、面向用户工程目录的 `originDir` 依赖解析、用户 `jex.compat.json` 优先覆盖，以及 `--no-builtin-compat` 开关。
+- **全栈 Express 5（145 模块）零配置原生跑通**：用户无需任何本地 `jex.compat.json` 即可直接编译运行完整 Express 5 应用——覆盖中间件、`GET /hello/:name?lang=zh&filter[role]=admin`（真实零修改 55 模块 `qs` 扩展解析）、`POST /echo`（真实 `express.json()` / `body-parser` / `raw-body` / `iconv-lite`）、`GET /static/hello.txt`（真实 `express.static()` / `serve-static` / `send` + `fs.createReadStream().pipe(res)`）、`express.Router()` 子路由与 `404`（`finalhandler`），100% Node 24 输出一致且 0 泄漏（`14093/14093` 集合，`live_bytes=0`，冷启动 356.8 ms vs Node 516.1 ms）。
+- **`qs`（55 模块）100% 零修改原生通过**：补齐内置可迭代对象 `Symbol.iterator` 计算调用、箱化变量自捕获闭包去环（`side-channel`）、`Object.getPrototypeOf` 原型哨兵统一、`RegExp`/`Date`/`Map`/`Set`/`WeakMap`/`WeakSet` 独立原型哨兵与动态构造器 `.prototype` 绑定、`null`/`undefined` 属性读取可捕获 `TypeError` 及原始值原型查找，`qs` 10/10 项解析/序列化/防原型污染用例与 Node 24 字节级一致且 0 泄漏（`2108/2108` 集合）。
+- **原生 `EventEmitter.prototype`、`Stream` 继承与 HTTP/文件流管道升级**：完整填充 15 个 `EventEmitter.prototype` 方法并支持 `.object` / `.callable` 懒挂载混入（`mixin(app, EventEmitter.prototype, false)`）；`node:stream` 导出 `Stream` 构造器、`util.inherits` 完整链接原型链、`materializeBuiltinCtor` 统一按 `importedCtorNewOps` 派发（如 `StringDecoder`）并为各内置构造器隔离函数 ID；打通 `NodeStream.pipe(http_server_res)`、`fs.stat` 回调完整 `Stats`（含 `Date` 类型 `mtime`）及 `HttpIncoming` / `HttpServerRes` 流式 Body 与事件语义。
+- **全栈原生示例与 `--web` 基准工具**：新增零依赖全栈 REST API 示例 `examples/fullstack-api-50.ts`（`node:http` + `node:sqlite` + `node:crypto` HMAC-SHA256 鉴权，0 泄漏）与 `scripts/npm-bench.ts --web`（自动化对照 Hono / Polka / 全栈 Express 5 / 原生 SQLite API 的冷启动、吞吐与内存统计）。
 
 ### `v0.1.0-alpha.49` — 2026-12-29
 

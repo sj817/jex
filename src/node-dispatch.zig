@@ -327,6 +327,7 @@ const NodeDispatch = struct {
     fn callEventsGlobals(comptime name: []const u8, args: []const V) ?V {
         if (comptime feat.events) {
             if (comptime eq(u8, name, "events_emitter_new")) return NodeEvents.emitterNew(args);
+            if (comptime eq(u8, name, "events_emitter_proto")) return NodeEventsExtra.emitterProto(args);
             if (comptime eq(u8, name, "events_once")) return NodeEvents.onceStatic(args);
             if (comptime eq(u8, name, "events_on")) return NodeEventsExtra.onAsync(args);
             if (comptime eq(u8, name, "events_getEventListeners")) return NodeEventsExtra.getEventListeners(args);

@@ -158,19 +158,48 @@ const CallableProps = struct {
         return lookupProtoSlot(p, name);
     }
 
-    fn detachOwnerClosure(self: *Collection, value: V) ?V {
-        if (!use_arc or self.kind != .object or value != .callable) return null;
-        const env = value.callable.env orelse return null;
-        if (env.refs != 1 or env.items.len == 0 or env.items.len > 64) return null;
-        var mask: u64 = 0;
-        for (env.items, 0..) |it, i| {
-            if (it == .collection and it.collection.id == self.id) {
-                mask |= (@as(u64, 1) << @intCast(i));
+    fn detachBoxedOwner(cell: *Collection, obj: *Collection) bool {
+        if (cell.kind != .array or cell.items.len != 1 or cell.items[0] != .undef or obj.kind != .object) return false;
+        var changed = false;
+        var i: usize = 1;
+        while (i < obj.items.len) : (i += 2) {
+            const prop = obj.items[i];
+            if (prop != .callable) continue;
+            const env = prop.callable.env orelse continue;
+            if (env.refs != 1 or env.items.len == 0) continue;
+            const lim = @min(env.items.len, 32);
+            var mask: u64 = 0;
+            for (env.items[0..lim], 0..) |it, j| {
+                if (it == .collection and it.collection.id == cell.id) mask |= (@as(u64, 1) << @as(u6, @intCast(j + 32)));
             }
+            if (mask == 0) continue;
+            for (env.items[0..lim], 0..) |*slot, j| {
+                if ((mask & (@as(u64, 1) << @as(u6, @intCast(j + 32)))) != 0) slot.replace(.undef);
+            }
+            env.owner_slots |= mask;
+            changed = true;
+        }
+        if (!changed) return false;
+        Collection.epoch += 1;
+        return !obj.reaches(cell);
+    }
+
+    fn detachOwnerClosure(self: *Collection, value: V) ?V {
+        if (!use_arc) return null;
+        if (self.kind == .array and self.items.len == 1 and value == .collection and value.collection.kind == .object) {
+            return if (detachBoxedOwner(self, value.collection)) value else null;
+        }
+        if (self.kind != .object or value != .callable) return null;
+        const env = value.callable.env orelse return null;
+        if (env.refs != 1 or env.items.len == 0) return null;
+        const lim = @min(env.items.len, 32);
+        var mask: u64 = 0;
+        for (env.items[0..lim], 0..) |it, i| {
+            if (it == .collection and it.collection.id == self.id) mask |= (@as(u64, 1) << @as(u6, @intCast(i)));
         }
         if (mask == 0) return null;
         for (env.items, 0..) |it, i| {
-            if ((mask & (@as(u64, 1) << @intCast(i))) != 0) continue;
+            if (i < 32 and (mask & (@as(u64, 1) << @as(u6, @intCast(i)))) != 0) continue;
             if (it.storage()) |n| {
                 Collection.epoch += 1;
                 if (n.reaches(self)) return null;
@@ -180,8 +209,8 @@ const CallableProps = struct {
             Collection.epoch += 1;
             if (p.reaches(self)) return null;
         }
-        for (env.items, 0..) |*slot, i| {
-            if ((mask & (@as(u64, 1) << @intCast(i))) != 0) slot.replace(.undef);
+        for (env.items[0..lim], 0..) |*slot, i| {
+            if ((mask & (@as(u64, 1) << @as(u6, @intCast(i)))) != 0) slot.replace(.undef);
         }
         env.owner_slots |= mask;
         return value;
@@ -192,8 +221,14 @@ const CallableProps = struct {
             const copy = Collection.make(true, &.{});
             copy.collection.items = allocator.alloc(V, env.items.len) catch @panic("out of memory");
             for (env.items, 0..) |it, i| {
-                const bit = @as(u64, 1) << @intCast(i);
-                copy.collection.items[i] = if (i < 64 and (env.owner_slots & bit) != 0) owner.read() else it.read();
+                const d_bit: u64 = if (i < 32) (@as(u64, 1) << @as(u6, @intCast(i))) else 0;
+                const b_bit: u64 = if (i < 32) (@as(u64, 1) << @as(u6, @intCast(i + 32))) else 0;
+                copy.collection.items[i] = if ((env.owner_slots & d_bit) != 0)
+                    owner.read()
+                else if ((env.owner_slots & b_bit) != 0)
+                    Collection.make(true, &.{owner.read()})
+                else
+                    it.read();
             }
             if (env.props) |p| copy.collection.props = p.read().collection;
             return .{ .callable = .{ .code = val.callable.code, .arity = val.callable.arity, .named = 0, .env = copy.collection, .fn_kind = val.callable.fn_kind } };
@@ -385,58 +420,6 @@ const CallableProps = struct {
         }
     }
 
-    fn applyAccessorDesc(c: *Collection, owner: ?*Collection, key: V, desc_v: V) ?bool {
-        const g_slot = desc_v.collection.lookup("get");
-        const s_slot = desc_v.collection.lookup("set");
-        if (g_slot == null and s_slot == null) return null;
-        if (c.is_frozen) {
-            _ = Flow.throwError("TypeError", "Cannot redefine property");
-            return false;
-        }
-        const kname = key.str.bytes;
-        const exists = LangOps.hasOwnPublic(c, kname);
-        if (!exists and !c.is_extensible) {
-            _ = Flow.throwError("TypeError", "Cannot define property, object is not extensible");
-            return false;
-        }
-        if (g_slot) |gs| if (gs.* != .undef) {
-            if (gs.* != .callable) {
-                _ = Flow.throwError("TypeError", "Getter must be a function");
-                return false;
-            }
-            if (gs.storage()) |n| {
-                Collection.epoch += 1;
-                if (n.reaches(c) or (owner != null and n.reaches(owner.?))) fail("cyclic reference");
-            }
-        };
-        if (s_slot) |ss| if (ss.* != .undef) {
-            if (ss.* != .callable) {
-                _ = Flow.throwError("TypeError", "Setter must be a function");
-                return false;
-            }
-            if (ss.storage()) |n| {
-                Collection.epoch += 1;
-                if (n.reaches(c) or (owner != null and n.reaches(owner.?))) fail("cyclic reference");
-            }
-        };
-        if (comptime feat.lang_ops) _ = LangOps.removeRawKey(c, kname);
-        if (g_slot) |gs| {
-            const gk = std.mem.concat(allocator, u8, &.{ "\x00g:", kname }) catch @panic("out of memory");
-            if (c.lookup(gk)) |dest| {
-                allocator.free(gk);
-                dest.replace(gs.read());
-            } else appendRaw(c, String.adopt(gk), gs.read());
-        }
-        if (s_slot) |ss| {
-            const sk = std.mem.concat(allocator, u8, &.{ "\x00s:", kname }) catch @panic("out of memory");
-            if (c.lookup(sk)) |dest| {
-                allocator.free(sk);
-                dest.replace(ss.read());
-            } else appendRaw(c, String.adopt(sk), ss.read());
-        }
-        return true;
-    }
-
     fn resolveMetaTarget(obj: V, create_if_missing: bool) ?struct { props: *Collection, owner: ?*Collection } {
         if (obj == .callable) {
             const p = if (create_if_missing) ensureProps(obj.callable) else (getProps(obj.callable) orelse return null);
@@ -499,6 +482,16 @@ const CallableProps = struct {
         const key = args[1];
         const rest = args[2..];
         defer key.drop();
+        if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol and key.collection.symbol.?.id == SymbolRuntime.ITERATOR_ID) {
+            const is_builtin_iter = base == .str or (base == .collection and switch (base.collection.kind) {
+                .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers, .form_data, .mime_params => true,
+                else => false,
+            });
+            if (is_builtin_iter) {
+                Builtins.release(rest);
+                return CollectionOps.makeForOf(base);
+            }
+        };
         var buf: [64]u8 = undefined;
         const name = Collection.property(key, &buf);
         if (comptime feat.http_web) if (base == .collection) {

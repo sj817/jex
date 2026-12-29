@@ -1,0 +1,400 @@
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+type WebAppSpec = {
+  readonly id: string
+  readonly label: string
+  readonly mode: string
+  readonly pkg?: string
+  readonly noBuiltinCompat: boolean
+  readonly benchPath: string
+  readonly entryPath?: string
+  readonly source?: string
+}
+
+type MemoryCheck = { readonly memOk: boolean; readonly colOk: boolean; readonly summary: string }
+
+const ZERO_METRICS = {
+  buildMs: 0,
+  exeKb: 0,
+  nodeColdMs: 0,
+  jexColdMs: 0,
+  nodeRps: 0,
+  jexRps: 0,
+  memory: '-',
+}
+
+type WebBenchRow = typeof ZERO_METRICS & {
+  readonly label: string
+  readonly mode: string
+  readonly status: 'PASS' | 'SKIPPED' | 'BUILD_OK_RUNTIME_LIMIT' | 'COMPILE_LIMIT'
+  readonly detail: string
+}
+
+type BenchCtx = { rootDir: string; cliPath: string; webDir: string; workDir: string }
+
+const win = process.platform === 'win32'
+const [COLD_RUNS, WARMUP_REQS, BENCH_REQS] = [3, 5, 100]
+
+const SHUTDOWN_HEAD = `const serveMode = process.argv[2] === '--serve'
+let resolveShutdown: (() => void) | null = null
+const shutdownSignal = serveMode ? new Promise<void>((r) => { resolveShutdown = r }) : null
+const fireShutdown = () => { if (!resolveShutdown) return; const d = resolveShutdown; resolveShutdown = null; d() }`
+
+function wrapServeFooter(srvExpr: string, selfTest: string): string {
+  return `const addr = ${srvExpr}.address() as { port: number }
+try {
+  if (serveMode && shutdownSignal) { console.log(\`READY \${addr.port}\`); await shutdownSignal; await new Promise<void>((r) => setTimeout(r, 10)) }
+  else { const base = \`http://127.0.0.1:\${addr.port}\`\n${selfTest} }
+} finally { await new Promise<void>((r) => ${srvExpr}.close(() => r())) }\n`
+}
+
+const HONO_SRC = `import http from 'node:http'
+import { Hono } from 'hono'
+${SHUTDOWN_HEAD}
+const app = new Hono()
+app.use('*', async (c, next) => { await next(); c.header('x-powered-by', 'jex-hono') })
+app.get('/hello/:name', (c) => c.json({ ok: true, greeting: \`hello \${c.req.param('name')}\`, lang: c.req.query('lang') ?? 'en' }))
+app.post('/echo', async (c) => c.json({ received: await c.req.json(), method: c.req.method }, 201))
+const readBody = (req: http.IncomingMessage) => new Promise<string>((resolve, reject) => {
+  const chunks: Buffer[] = []; req.on('data', (c: Buffer) => chunks.push(c))
+  req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8'))); req.on('error', reject)
+})
+const server = http.createServer(async (req, res) => {
+  const method = req.method ?? 'GET'
+  if (serveMode && method === 'POST' && req.url === '/__shutdown') {
+    res.writeHead(200, { 'content-type': 'application/json', connection: 'close' }); res.end('{"ok":true}'); fireShutdown(); return
+  }
+  const url = \`http://127.0.0.1\${req.url ?? '/'}\`
+  const hasBody = method !== 'GET' && method !== 'HEAD'
+  const ctIn = String(req.headers['content-type'] ?? 'application/json')
+  const webRes = await app.fetch(new Request(url, hasBody ? { method, headers: { 'content-type': ctIn }, body: await readBody(req) } : { method }))
+  res.statusCode = webRes.status
+  for (const h of ['x-powered-by', 'content-type']) { const v = webRes.headers.get(h); if (v) res.setHeader(h, v) }
+  res.end(await webRes.text())
+})
+await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
+${wrapServeFooter(
+  'server',
+  `    const r1 = await fetch(\`\${base}/hello/jex?lang=zh\`), r3 = await fetch(\`\${base}/missing\`)
+    const r2 = await fetch(\`\${base}/echo\`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ msg: 'native' }) })
+    console.log('H1:', r1.status, r1.headers.get('x-powered-by'), await r1.text())
+    console.log('H2:', r2.status, r2.headers.get('x-powered-by'), await r2.text())
+    console.log('H3:', r3.status, await r3.text())`,
+)}`
+
+const POLKA_SRC = `import polka from 'polka'
+${SHUTDOWN_HEAD}
+const app = polka()
+app.use((_req: any, res: any, next: any) => { res.setHeader('x-powered-by', 'jex-polka'); next() })
+app.get('/users/:id', (req: any, res: any) => {
+  res.setHeader('content-type', 'application/json')
+  res.end(JSON.stringify({ ok: true, id: req.params.id, role: req.query.role ?? 'guest' }))
+})
+if (serveMode) app.post('/__shutdown', (_req: any, res: any) => {
+  res.writeHead(200, { 'content-type': 'application/json', connection: 'close' }); res.end('{"ok":true}'); fireShutdown()
+})
+await new Promise<void>((r) => app.listen(0, '127.0.0.1', () => r()))
+const srv = (app as any).server
+${wrapServeFooter(
+  'srv',
+  `    const r1 = await fetch(\`\${base}/users/42?role=admin\`), r2 = await fetch(\`\${base}/missing\`)
+    console.log('P1:', r1.status, r1.headers.get('x-powered-by'), await r1.text())
+    console.log('P2:', r2.status, await r2.text())`,
+)}`
+
+const EXPRESS_SRC = `import path from 'node:path'
+import express from 'express'
+${SHUTDOWN_HEAD}
+const app = express()
+app.set('query parser', 'extended')
+app.use((_req: any, res: any, next: any) => { res.setHeader('x-powered-by', 'jex-express'); if (!serveMode) res.setHeader('connection', 'close'); next() })
+app.use(express.json())
+app.use('/static', express.static(path.join(import.meta.dirname, 'public')))
+app.get('/hello/:name', (req: any, res: any) => {
+  const filter = req.query.filter as { role?: string } | undefined
+  res.json({ ok: true, greeting: \`hello \${req.params.name}\`, lang: req.query.lang ?? 'en', role: filter?.role ?? 'none' })
+})
+app.post('/echo', (req: any, res: any) => { res.status(201).json({ echoed: req.body }) })
+const api = express.Router()
+api.get('/items', (_req: any, res: any) => { res.json({ items: ['alpha', 'beta'] }) })
+app.use('/api/v1', api)
+if (serveMode) app.post('/__shutdown', (_req: any, res: any) => {
+  res.setHeader('connection', 'close'); res.status(200).json({ ok: true }); fireShutdown()
+})
+let server: any; await new Promise<void>((r) => { server = app.listen(0, '127.0.0.1', () => r()) })
+${wrapServeFooter(
+  'server',
+  `    const r1 = await fetch(\`\${base}/hello/jex?lang=zh&filter[role]=admin\`)
+    const r2 = await fetch(\`\${base}/echo\`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ msg: 'native', n: 50 }) })
+    const r3 = await fetch(\`\${base}/static/hello.txt\`), r4 = await fetch(\`\${base}/api/v1/items\`), r5 = await fetch(\`\${base}/missing\`)
+    console.log('E1:', r1.status, r1.headers.get('x-powered-by'), await r1.text())
+    console.log('E2:', r2.status, r2.headers.get('x-powered-by'), await r2.text())
+    console.log('E3:', r3.status, (await r3.text()).trim()); console.log('E4:', r4.status, await r4.text()); console.log('E5:', r5.status)`,
+)}`
+
+function buildWebSpecs(rootDir: string): readonly WebAppSpec[] {
+  const rows: readonly (readonly [string, string, string, boolean, string, string?, string?])[] = [
+    ['hono', 'Hono', 'zero-mod', true, '/hello/bench?lang=en', 'hono', HONO_SRC],
+    ['polka', 'Polka', 'zero-mod', true, '/users/42?role=admin', 'polka', POLKA_SRC],
+    [
+      'express',
+      'Express 5',
+      'built-in compat',
+      false,
+      '/hello/bench?lang=zh&filter[role]=admin',
+      'express',
+      EXPRESS_SRC,
+    ],
+    ['fullstack', 'Full-Stack Native API', 'zero-dep native', true, '/items'],
+  ]
+  return rows.map(([id, label, mode, noBuiltinCompat, benchPath, pkg, source]) => ({
+    id,
+    label,
+    mode,
+    noBuiltinCompat,
+    benchPath,
+    pkg,
+    source,
+    entryPath: source ? undefined : join(rootDir, 'examples', 'fullstack-api-50.ts'),
+  }))
+}
+
+function makeRow(
+  spec: WebAppSpec,
+  status: WebBenchRow['status'],
+  detail: string,
+  extra: Partial<WebBenchRow> = {},
+): WebBenchRow {
+  return { label: spec.label, mode: spec.mode, status, ...ZERO_METRICS, detail, ...extra }
+}
+
+function median(nums: readonly number[]): number {
+  const s = [...nums].sort((a, b) => a - b)
+  const m = Math.floor(s.length / 2)
+  return s.length % 2 === 1 ? s[m] : (s[m - 1] + s[m]) / 2
+}
+
+function summarizeErr(raw: string): string {
+  const line = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.length > 0)
+  return line ? line.slice(0, 120) : 'unknown error'
+}
+
+function runTimed(cmd: string, args: readonly string[], cwd: string, timeout = 360000) {
+  const t0 = performance.now()
+  const r = spawnSync(cmd, [...args], { cwd, encoding: 'utf8', timeout })
+  return {
+    status: r.status ?? -1,
+    stdout: r.stdout ?? '',
+    stderr: r.stderr ?? '',
+    ms: performance.now() - t0,
+  }
+}
+
+function parseMem(stderr: string): MemoryCheck {
+  const memOk = stderr.includes('live_bytes=0 ')
+  const col = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) peak_live=(\d+)/.exec(stderr)
+  const colOk = !col || col[1] === col[2]
+  const summary = col ? `${memOk ? '0B' : 'LEAK'} (${col[1]}/${col[2]})` : memOk ? '0B' : 'LEAK'
+  return { memOk, colOk, summary }
+}
+
+function measureCold(
+  cmd: string,
+  args: readonly string[],
+  cwd: string,
+  expectedStdout: string | null,
+  checkMem: boolean,
+) {
+  const times: number[] = []
+  let stdout = ''
+  let mem: MemoryCheck = { memOk: true, colOk: true, summary: '-' }
+  for (let i = 0; i < COLD_RUNS; i++) {
+    const r = runTimed(cmd, args, cwd, 60000)
+    if (r.status !== 0)
+      return { ok: false, medianMs: 0, stdout: '', mem, error: summarizeErr(r.stderr || r.stdout) }
+    if (expectedStdout !== null && r.stdout !== expectedStdout)
+      return { ok: false, medianMs: 0, stdout: r.stdout, mem, error: 'stdout mismatch vs Node 24' }
+    if (i === 0) stdout = r.stdout
+    if (checkMem) {
+      mem = parseMem(r.stderr)
+      if (!mem.memOk || !mem.colOk)
+        return { ok: false, medianMs: 0, stdout, mem, error: `memory leak (${mem.summary})` }
+    }
+    times.push(r.ms)
+  }
+  return { ok: true, medianMs: median(times), stdout, mem, error: '' }
+}
+
+function waitReady(child: ChildProcess, getErr: () => string): Promise<number | string> {
+  return new Promise<number>((resolve, reject) => {
+    let outBuf = ''
+    const timer = setTimeout(() => reject(new Error('server start timeout')), 15000)
+    child.stdout?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => {
+      outBuf += chunk
+      const m = /READY (\d+)/.exec(outBuf)
+      if (m) {
+        clearTimeout(timer)
+        resolve(Number(m[1]))
+      }
+    })
+    child.once('exit', (code) => {
+      clearTimeout(timer)
+      reject(new Error(`server exited early (${code}): ${summarizeErr(getErr())}`))
+    })
+  }).catch((err: unknown) => {
+    child.kill()
+    return err instanceof Error ? err.message : String(err)
+  })
+}
+
+function waitChildExit(child: ChildProcess): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      child.kill()
+      resolve()
+    }, 3000)
+    child.once('exit', () => {
+      clearTimeout(timer)
+      resolve()
+    })
+  })
+}
+
+async function measureThroughput(
+  cmd: string,
+  args: readonly string[],
+  cwd: string,
+  benchPath: string,
+) {
+  const child = spawn(cmd, [...args, '--serve'], { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+  let errBuf = ''
+  child.stderr.setEncoding('utf8')
+  child.stderr.on('data', (chunk: string) => {
+    errBuf += chunk
+  })
+  const port = await waitReady(child, () => errBuf)
+  if (typeof port === 'string') return { ok: false, rps: 0, error: port }
+
+  const base = `http://127.0.0.1:${port}`
+  const hit = async (n: number, label: string) => {
+    for (let i = 0; i < n; i++) {
+      const r = await fetch(`${base}${benchPath}`)
+      await r.text()
+      if (r.status !== 200) throw new Error(`${label} status ${r.status}`)
+    }
+  }
+  try {
+    await hit(WARMUP_REQS, 'warmup')
+    const t0 = performance.now()
+    await hit(BENCH_REQS, 'bench')
+    return { ok: true, rps: BENCH_REQS / ((performance.now() - t0) / 1000), error: '' }
+  } catch (err: unknown) {
+    return { ok: false, rps: 0, error: err instanceof Error ? err.message : String(err) }
+  } finally {
+    await fetch(`${base}/__shutdown`, { method: 'POST', headers: { connection: 'close' } }).catch(
+      () => {},
+    )
+    await waitChildExit(child)
+  }
+}
+
+async function runWebApp(spec: WebAppSpec, ctx: BenchCtx): Promise<WebBenchRow> {
+  if (spec.pkg && !existsSync(join(ctx.webDir, 'node_modules', spec.pkg)))
+    return makeRow(spec, 'SKIPPED', `missing ${spec.pkg} in .jex/cache/npm-web/`)
+
+  const entry = spec.entryPath ?? join(ctx.workDir, `${spec.id}-bench.ts`)
+  if (spec.source) writeFileSync(entry, spec.source)
+  const runCwd = spec.entryPath ? ctx.rootDir : ctx.workDir
+
+  const nodeCold = measureCold(process.execPath, [entry], runCwd, null, false)
+  if (!nodeCold.ok) return makeRow(spec, 'COMPILE_LIMIT', `Node baseline failed: ${nodeCold.error}`)
+
+  const exe = join(ctx.workDir, `${spec.id}-bench${win ? '.exe' : ''}`)
+  const buildArgs = [ctx.cliPath, 'build', entry, '--memory-stats', '-o', exe]
+  if (spec.noBuiltinCompat) buildArgs.splice(3, 0, '--no-builtin-compat')
+  const buildRes = runTimed(process.execPath, buildArgs, ctx.rootDir)
+  if (buildRes.status !== 0)
+    return makeRow(spec, 'COMPILE_LIMIT', summarizeErr(buildRes.stderr || buildRes.stdout), {
+      buildMs: buildRes.ms,
+      nodeColdMs: nodeCold.medianMs,
+    })
+
+  const exeKb = Math.round(statSync(exe).size / 1024)
+  const jexCold = measureCold(exe, [], runCwd, nodeCold.stdout, true)
+  if (!jexCold.ok)
+    return makeRow(spec, 'BUILD_OK_RUNTIME_LIMIT', jexCold.error, {
+      buildMs: buildRes.ms,
+      exeKb,
+      nodeColdMs: nodeCold.medianMs,
+      memory: jexCold.mem.summary,
+    })
+
+  const nodeTp = await measureThroughput(process.execPath, [entry], runCwd, spec.benchPath)
+  const jexTp = await measureThroughput(exe, [], runCwd, spec.benchPath)
+  const tpOk = nodeTp.ok && jexTp.ok
+  return makeRow(
+    spec,
+    tpOk ? 'PASS' : 'BUILD_OK_RUNTIME_LIMIT',
+    tpOk ? '100% Node 24 parity, 0 leaks' : `throughput failed: ${jexTp.error || nodeTp.error}`,
+    {
+      buildMs: buildRes.ms,
+      exeKb,
+      nodeColdMs: nodeCold.medianMs,
+      jexColdMs: jexCold.medianMs,
+      nodeRps: nodeTp.rps,
+      jexRps: jexTp.rps,
+      memory: jexCold.mem.summary,
+    },
+  )
+}
+
+function printWebMarkdown(rows: readonly WebBenchRow[]) {
+  const hdr =
+    '| App | Mode | Status | Build (ms) | Binary (KB) | Node Cold (ms) | Jex Cold (ms) | Node req/s | Jex req/s | Memory | Notes |'
+  console.log(`\n${hdr}`)
+  console.log('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |')
+  const fmt = (n: number, d = 1) => (n > 0 ? n.toFixed(d) : '-')
+  for (const r of rows) {
+    const size = r.exeKb > 0 ? String(r.exeKb) : '-'
+    console.log(
+      `| ${r.label} | ${r.mode} | **${r.status}** | ${fmt(r.buildMs, 0)} | ${size} | ${fmt(r.nodeColdMs)} | ${fmt(r.jexColdMs)} | ${fmt(r.nodeRps, 0)} | ${fmt(r.jexRps, 0)} | ${r.memory} | ${r.detail} |`,
+    )
+  }
+  const pass = rows.filter((r) => r.status === 'PASS').length
+  console.log(
+    `\nWeb summary: ${pass}/${rows.length} HTTP apps passed Node 24 parity, 0-leak ARC, cold start (median of ${COLD_RUNS}) & ${BENCH_REQS}-req throughput.`,
+  )
+}
+
+export async function runWebBench(rootDir: string, cliPath: string, args: readonly string[]) {
+  const webDir = join(rootDir, '.jex', 'cache', 'npm-web')
+  const workDir = join(webDir, 'bench')
+  mkdirSync(join(workDir, 'public'), { recursive: true })
+  writeFileSync(join(workDir, 'public', 'hello.txt'), 'hello-from-express-static\n')
+
+  const filter = args.filter((a) => !a.startsWith('--'))
+  const specs = buildWebSpecs(rootDir)
+  const selected = filter.length ? specs.filter((s) => filter.includes(s.id)) : specs
+  const missing = selected
+    .map((s) => s.pkg)
+    .filter((p): p is string => p !== undefined)
+    .filter((p) => !existsSync(join(webDir, 'node_modules', p)))
+  if (missing.length > 0) {
+    console.log(`Missing web packages in .jex/cache/npm-web/: ${missing.join(', ')}`)
+    console.log('Install into the isolated cache (does NOT modify repo package.json):')
+    console.log(
+      `  npm --prefix .jex/cache/npm-web install --no-audit --no-fund ${missing.join(' ')}`,
+    )
+  }
+
+  const ctx: BenchCtx = { rootDir, cliPath, webDir, workDir }
+  const rows: WebBenchRow[] = []
+  for (const spec of selected) rows.push(await runWebApp(spec, ctx))
+  printWebMarkdown(rows)
+}

@@ -505,7 +505,7 @@ const Objects = struct {
         }
         return Collection.make(true, out_items.items);
     }
-    var proto_sentinels: [6]?*Collection = .{ null, null, null, null, null, null };
+    var proto_sentinels: [12]?*Collection = .{null} ** 12;
     fn protoSentinel(comptime idx: usize, args: []const V) V {
         defer Builtins.release(args);
         if (proto_sentinels[idx] == null) {
@@ -514,6 +514,18 @@ const Objects = struct {
             proto_sentinels[idx] = v.collection;
         }
         return (V{ .collection = proto_sentinels[idx].? }).read();
+    }
+    fn protoBuiltin(comptime name: []const u8, args: []const V) ?V {
+        const names = .{
+            "proto_object",   "proto_array",     "proto_string",  "proto_number",
+            "proto_function", "global_this_obj", "proto_regexp",  "proto_date",
+            "proto_map",      "proto_set",       "proto_weakmap", "proto_weakset",
+        };
+        inline for (names, 0..) |pn, idx| {
+            if (comptime std.mem.eql(u8, name, pn)) return protoSentinel(idx, args);
+        }
+        if (comptime feat.obj_extra and std.mem.eql(u8, name, "proto_bind_ctor")) return Es2025Extra.bindCtorProto(args);
+        return null;
     }
     fn cleanup() void {
         if (comptime feat.obj_extra) Es2025Extra.cleanupWeakCtors();

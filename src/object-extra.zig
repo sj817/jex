@@ -102,7 +102,7 @@ const ObjectExtra = struct {
             _ = Flow.throwError("TypeError", "Property description must be an object");
             return false;
         }
-        if (CallableProps.applyAccessorDesc(c, owner, key, desc_v)) |ok| return ok;
+        if (Es2025Extra.applyAccessorDesc(c, owner, key, desc_v)) |ok| return ok;
         const val_slot = desc_v.collection.lookup("value");
         if (c.lookup(key.str.bytes) != null and val_slot == null) {
             if (c.is_frozen) {
@@ -229,7 +229,7 @@ const ObjectExtra = struct {
                 if (key.len > 0 and key[0] == 0) break :blk .undef;
                 if (c.lookup(key)) |slot| {
                     const is_enum = !LangOps.isErrorHiddenKey(c, key);
-                    break :blk makeDescriptor(slot.read(), wr, is_enum, cfg);
+                    break :blk makeDescriptor(CallableProps.rehydrateOwner(slot.*, obj), wr, is_enum, cfg);
                 }
                 const g = LangOps.lookupAccessor(c, "\x00g:", key);
                 const s = LangOps.lookupAccessor(c, "\x00s:", key);
@@ -350,12 +350,28 @@ const ObjectExtra = struct {
             if (t.props.lookup("\x00proto")) |sl| return sl.read();
         }
         if (v == .collection and v.collection.kind == .object) {
+            if (Objects.proto_sentinels[0]) |op| if (v.collection.id == op.id) return .nil;
             if (v.collection.class_id) |cid| {
                 const target: ?usize = if (v.collection.is_class) Class.table[cid].parent else cid;
                 if (comptime globals.len > 0) if (target) |tid| if (tid < globals.len) if (globals[tid]) |gv| return gv.read();
             }
         }
-        return Collection.make(false, &.{});
+        if (v == .callable) return Objects.protoSentinel(4, &.{});
+        if (v == .str) return Objects.protoSentinel(2, &.{});
+        if (v == .num) return Objects.protoSentinel(3, &.{});
+        if (v == .collection) {
+            if (v.collection.kind == .array) return Objects.protoSentinel(1, &.{});
+            if (comptime Objects.proto_sentinels.len >= 12) switch (v.collection.kind) {
+                .regexp => return Objects.protoSentinel(6, &.{}),
+                .date => return Objects.protoSentinel(7, &.{}),
+                .map => return Objects.protoSentinel(8, &.{}),
+                .set => return Objects.protoSentinel(9, &.{}),
+                .weak_map => return Objects.protoSentinel(10, &.{}),
+                .weak_set => return Objects.protoSentinel(11, &.{}),
+                else => {},
+            };
+        }
+        return Objects.protoSentinel(0, &.{});
     }
     fn setPrototypeOf(args: []const V) V {
         if (!use_arc) fail("Object.setPrototypeOf requires ARC");

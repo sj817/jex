@@ -510,4 +510,79 @@ const NodeEventsExtra = struct {
             return makeOnIterObj(next_fn, ret_fn, throw_fn);
         }
     }
+
+    var emitter_proto: ?*Collection = null;
+
+    fn attachEmitterOn(obj: *Collection) *Collection {
+        if (obj.lookup("\x00ee")) |sl| {
+            if (sl.* == .collection and sl.collection.kind == .event_emitter) return sl.collection;
+        }
+        if (!use_arc) fail("EventEmitter requires ARC");
+        const ee = EventEmitterObj.create();
+        ee.max_listeners = NodeEvents.default_max_listeners;
+        const ee_v = Collection.makeEventEmitter(ee);
+        CallableProps.appendRaw(obj, str("\x00ee"), ee_v);
+        return ee_v.collection;
+    }
+
+    fn ensureEmitterCol(v: V) ?*Collection {
+        if (v == .collection) {
+            if (v.collection.kind == .event_emitter) return v.collection;
+            if (v.collection.kind == .object) return attachEmitterOn(v.collection);
+            return null;
+        }
+        if (v == .callable) return attachEmitterOn(CallableProps.ensureProps(v.callable));
+        return null;
+    }
+
+    fn makeProtoMethod(comptime name: []const u8, arity: usize) V {
+        const S = struct {
+            fn run(frame: Frame) V {
+                defer Builtins.release(frame.args);
+                const ee_col = ensureEmitterCol(frame.receiver) orelse
+                    return Flow.throwError("TypeError", "EventEmitter method called on incompatible receiver");
+                return NodeEvents.emitterSubMethod(name, frame.receiver, .{ .collection = ee_col }, frame.args);
+            }
+        };
+        return .{ .callable = .{ .code = S.run, .arity = arity, .named = 0, .env = null } };
+    }
+
+    fn ensureEmitterProto() *Collection {
+        if (emitter_proto) |p| return p;
+        const col = Collection.make(false, &.{}).collection;
+        const on_fn = makeProtoMethod("on", 2);
+        const off_fn = makeProtoMethod("off", 2);
+        CallableProps.appendRaw(col, str("on"), on_fn);
+        CallableProps.appendRaw(col, str("addListener"), on_fn.read());
+        CallableProps.appendRaw(col, str("off"), off_fn);
+        CallableProps.appendRaw(col, str("removeListener"), off_fn.read());
+        inline for (.{
+            .{ "once", 2 },               .{ "prependListener", 2 }, .{ "prependOnceListener", 2 },
+            .{ "removeAllListeners", 1 }, .{ "emit", 1 },            .{ "listeners", 1 },
+            .{ "rawListeners", 1 },       .{ "listenerCount", 1 },   .{ "eventNames", 0 },
+            .{ "setMaxListeners", 1 },    .{ "getMaxListeners", 0 },
+        }) |spec| {
+            CallableProps.appendRaw(col, str(spec[0]), makeProtoMethod(spec[0], spec[1]));
+        }
+        emitter_proto = col;
+        return col;
+    }
+
+    fn emitterProto(args: []const V) V {
+        defer Builtins.release(args);
+        return (V{ .collection = ensureEmitterProto() }).read();
+    }
+
+    fn lookupProtoMethod(name: []const u8) V {
+        const col = ensureEmitterProto();
+        if (col.lookup(name)) |sl| return sl.read();
+        return .undef;
+    }
+
+    fn cleanup() void {
+        if (emitter_proto) |p| {
+            emitter_proto = null;
+            p.drop();
+        }
+    }
 };

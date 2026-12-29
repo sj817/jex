@@ -1,11 +1,14 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export type CompatOverrideRule = {
   readonly target: string
+  readonly exact?: boolean
   readonly versions?: string
   readonly platforms?: readonly string[]
   readonly notes?: string
+  readonly builtin?: boolean
 }
 
 export type CompatConfig = {
@@ -19,6 +22,7 @@ export type CompatOverrideMap = {
 
 export type CompatResolution = {
   readonly target: string | null
+  readonly builtin?: boolean
   readonly skippedReason?: string
 }
 
@@ -102,15 +106,22 @@ function parseRule(
   rootDir: string,
   spec: string,
   raw: unknown,
+  builtin: boolean,
   bad: (m: string) => never,
 ): CompatOverrideRule {
+  const tag = builtin ? { builtin: true as const } : {}
   if (typeof raw === 'string') {
     if (!raw) bad(`override for "${spec}" must be a non-empty string`)
-    return { target: resolveTarget(rootDir, raw) }
+    return { target: resolveTarget(rootDir, raw), ...tag }
   }
   if (!isObj(raw)) bad(`override for "${spec}" must be a non-empty string or object`)
   if (typeof raw.target !== 'string' || !raw.target)
     bad(`override for "${spec}" requires a non-empty "target" string`)
+  let exact: boolean | undefined
+  if (raw.exact !== undefined) {
+    if (typeof raw.exact !== 'boolean') bad(`override for "${spec}" "exact" must be a boolean`)
+    exact = raw.exact
+  }
   let versions: string | undefined
   if (raw.versions !== undefined) {
     if (typeof raw.versions !== 'string' || !raw.versions.trim())
@@ -131,12 +142,10 @@ function parseRule(
     if (typeof raw.notes !== 'string') bad(`override for "${spec}" "notes" must be a string`)
     notes = raw.notes
   }
-  return { target: resolveTarget(rootDir, raw.target), versions, platforms, notes }
+  return { target: resolveTarget(rootDir, raw.target), exact, versions, platforms, notes, ...tag }
 }
 
-export function loadCompatOverrides(startDir: string): CompatOverrideMap | null {
-  const cfgPath = findUpwardFile(startDir, 'jex.compat.json')
-  if (!cfgPath) return null
+function loadCompatFile(cfgPath: string, builtin: boolean): CompatOverrideMap {
   function bad(m: string): never {
     throw new Error(`invalid jex.compat.json at ${cfgPath}: ${m}`)
   }
@@ -153,20 +162,55 @@ export function loadCompatOverrides(startDir: string): CompatOverrideMap | null 
   if (!isObj(parsed.overrides)) throw bad('"overrides" must be an object')
   for (const [spec, raw] of Object.entries(parsed.overrides)) {
     if (!spec) throw bad('override key must be a non-empty string')
-    packages.set(spec, parseRule(rootDir, spec, raw, bad))
+    packages.set(spec, parseRule(rootDir, spec, raw, builtin, bad))
   }
   return { rootDir, packages }
 }
 
+export function getBuiltinCompatDir(): string {
+  return resolve(dirname(fileURLToPath(import.meta.url)), '..', 'compat')
+}
+
+export function loadBuiltinCompatOverrides(): CompatOverrideMap | null {
+  const cfgPath = join(getBuiltinCompatDir(), 'jex.compat.json')
+  try {
+    if (!existsSync(cfgPath) || !statSync(cfgPath).isFile()) return null
+  } catch {
+    return null
+  }
+  return loadCompatFile(cfgPath, true)
+}
+
+export function loadCompatOverrides(startDir: string): CompatOverrideMap | null {
+  const cfgPath = findUpwardFile(startDir, 'jex.compat.json')
+  return cfgPath ? loadCompatFile(cfgPath, false) : null
+}
+
+export function loadLayeredCompatOverrides(
+  startDir: string,
+  useBuiltin: boolean,
+): CompatOverrideMap | null {
+  const userCfg = loadCompatOverrides(startDir)
+  const builtinCfg = useBuiltin ? loadBuiltinCompatOverrides() : null
+  if (!userCfg) return builtinCfg
+  if (!builtinCfg) return userCfg
+  const packages = new Map<string, CompatOverrideRule>(builtinCfg.packages)
+  for (const [spec, rule] of userCfg.packages) {
+    packages.set(spec, rule)
+  }
+  return { rootDir: userCfg.rootDir, packages }
+}
+
 function lookupRule(cfg: CompatOverrideMap, spec: string): CompatOverrideRule | undefined {
-  let hit = cfg.packages.get(spec)
-  for (let cut = spec.lastIndexOf('/'); hit === undefined && cut > 0; ) {
+  const direct = cfg.packages.get(spec)
+  if (direct !== undefined) return direct
+  for (let cut = spec.lastIndexOf('/'); cut > 0; cut = spec.lastIndexOf('/', cut - 1)) {
     const prefix = spec.slice(0, cut)
     if (prefix.startsWith('@') && !prefix.includes('/')) break
-    hit = cfg.packages.get(prefix)
-    cut = spec.lastIndexOf('/', cut - 1)
+    const hit = cfg.packages.get(prefix)
+    if (hit !== undefined && !hit.exact) return hit
   }
-  return hit
+  return undefined
 }
 
 export function resolveCompatRule(
@@ -194,7 +238,7 @@ export function resolveCompatRule(
       skippedReason: `override for "${spec}" targets versions "${rule.versions}" (installed: ${installedVersion})`,
     }
   }
-  return { target: rule.target }
+  return { target: rule.target, builtin: rule.builtin }
 }
 
 export function resolveCompatOverride(

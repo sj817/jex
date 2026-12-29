@@ -1,8 +1,8 @@
 # Jex npm 生态兼容性与实测基准
 
-> 测试环境：Windows x64 · Node.js v24.22.1 · Zig 0.16.0 · Jex `v0.1.0-alpha.49`
+> 测试环境：Windows x64 · Node.js v24.22.1 · Zig 0.16.0 · Jex `v0.1.0-alpha.50`
 >
-> 复现命令：`node scripts/npm-bench.ts --compat`（所有测试包均隔离安装于 `.jex/cache/npm-bench/`，不会修改仓库 `package.json` 或 `node_modules/`）
+> 复现命令：`node scripts/npm-bench.ts --compat`（16 包矩阵）与 `node scripts/npm-bench.ts --web`（Web 框架与全栈 API 基准；所有测试包均隔离安装于 `.jex/cache/`，不会修改仓库 `package.json` 或 `node_modules/`）
 
 ## 一、16 个真实主流 npm 包实测矩阵
 
@@ -35,16 +35,16 @@
 - **15/16** 主流 npm 包 **零错误通过前端与 Zig 原生机器码编译**（包括 96 模块的 `zod@4.6.7`、47 模块的 `semver@7.8.6`、8 模块的 `commander@15.1.0`），仅余 1 个为上游包自身 ESM 死代码笔误。
 - 配合 `jex.compat.json` v2 补丁后共 **13/16** 包端到端原生运行通过且 0 泄漏。
 
-## 二、经典 Web 框架端到端真实 HTTP 实测
+## 二、经典 Web 框架与全栈应用端到端实测
 
-除上述 16 个通用库外，我们在隔离工作区 `.jex/cache/npm-web/` 对三个经典 Node.js / Web 框架构建了包含**中间件、路径参数、Query 解析、JSON / 文本响应、404 处理与真实本地 TCP `http.createServer` + `fetch` 请求**的完整应用，并与 Node 24 逐字节比对：
+除上述 16 个通用库（及 55 模块 `qs` 100% 零修改 10/10 项原生通过、0 泄漏）外，我们在隔离工作区 `.jex/cache/npm-web/` 通过 `node scripts/npm-bench.ts --web` 对三个经典 Web 框架及零依赖原生全栈 SQLite API 进行了真实本地 TCP `http.createServer` + `fetch` 端到端实测（与 Node 24 逐字节比对 stdout，冷启动取 3 次中位数，另测 100 次连续请求吞吐与 `--memory-stats` 零泄漏校验）：
 
-| 框架 | 版本 | 模式 | 模块数 | 产物体积 | Node 24 (ms) | 原生 EXE (ms) | 提速 | 内存/集合统计 | 验证内容 |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| **`hono`** | 4.13.28 | **零修改直编** | 27 | 3.05 MB | 179.7 | **56.7** | **3.2x** | 237/237 allocs · 793/793 cols · `live_bytes=0` | 中间件、`GET /hello/:name?lang=zh`、`POST /echo` JSON、`404`、真实 TCP HTTP 服务 |
-| **`polka`** | 0.5.2 | **零修改直编** | 6 | 1.35 MB | 185.4 | **63.5** | **2.9x** | 59/59 allocs · 136/136 cols · `live_bytes=0` | `trouter` + `@polka/url`、中间件、`GET /users/:id?role=admin`、`404`、真实 TCP HTTP 服务 |
-| **`express`** | 5.3.0 | `jex.compat.json` ARC 适配（保留 58 个真实核心模块） | 58 | 3.90 MB | 375.0 | **153.7** | **2.4x** | 8214/8214 allocs · 9236/9236 cols · `live_bytes=0` | 真实 `express/lib/{application,request,response,utils}`、`router`、`path-to-regexp`、`finalhandler`、`send`、`http-errors`、`etag`、`fresh`、`accepts`、`type-is`、`cookie`、`mime-types`、`statuses`、`once`；中间件、`GET /hello/:name` `res.json`、`GET /text` `res.status(201).send`、真实 404 |
-| `express` | 5.3.0 | 零修改直编 | 150 | 8.6 MB | 375.0 | - | - | - | 全部 150 模块零错误编译为原生 EXE；运行期因 Express 显式双向环（`app <-> app.request/response`、`req.res <-> res.req`）、`debug.debug = debug`、`ipaddr.js` 原型自含实例环及 `depd` V8 专属 `Error.prepareStackTrace` 触发保护退出 |
+| 框架 / 应用 | 版本 | 模式 | 模块数 | 产物体积 | Node 24 冷启动 | 原生 EXE 冷启动 | 内存/集合统计 | 验证内容 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
+| **`hono`** | 4.13.28 | **零修改直编**（`--no-builtin-compat`） | 27 | 3.22 MB | 231.1 ms | **108.8 ms** | 761/761 cols · `live_bytes=0` | 中间件、`GET /hello/:name?lang=zh`、`POST /echo` JSON、`404` |
+| **`polka`** | 0.5.2 | **零修改直编**（`--no-builtin-compat`） | 6 | 1.68 MB | 185.4 ms | **63.5 ms** | 137/137 cols · `live_bytes=0` | `trouter` + `@polka/url`、中间件、`GET /users/:id?role=admin`、`404` |
+| **`express` 全栈** | 5.3.0 | **内置 `compat/` 零配置** | 145 | 8.17 MB | 516.1 ms | **356.8 ms** | 14093/14093 cols · `live_bytes=0` | 真实 `express/lib/*`、`router`、零修改 55 模块 `qs` 扩展解析、`express.json()`（`body-parser` + `raw-body` + `iconv-lite`）、`express.static()`（`serve-static` + `send` + `fs.createReadStream().pipe(res)`）、`express.Router()`、`finalhandler` 404 |
+| **原生全栈 SQLite API** | - | 零依赖原生（`examples/fullstack-api-50.ts`） | 1 | 2.83 MB | 449.2 ms | **397.9 ms** | 338/338 cols · `live_bytes=0` | `node:http` + `node:sqlite` + `node:crypto` HMAC-SHA256 Bearer 鉴权与完整 CRUD |
 
 ## 三、已支持与明确边界分类
 
@@ -68,9 +68,14 @@
   hint: add an override for "fast-xml-parser" in jex.compat.json to supply a compatible shim
 ```
 
-## 五、使用 `jex.compat.json` v2 社区兼容补丁
+## 五、内置 `compat/` 注册表与 `jex.compat.json` v2 社区兼容补丁
 
-在项目目录（编译器自入口目录向上查找）创建 `jex.compat.json`，同时支持 v1 简洁字符串映射与 v2 结构化规则（版本范围、平台过滤、说明）：
+Jex 自 `v0.1.0-alpha.50` 起内置社区兼容注册表（位于仓库根目录 `compat/jex.compat.json`），默认作为低优先级回退层自动生效（用户无需任何配置即可直接 `jex build express-app.ts`）；使用 `--no-builtin-compat` 可禁用内置注册表，或在项目目录中提供自定义 `jex.compat.json` 覆盖内置规则（用户规则优先级始终高于内置规则）：
+
+- 内置覆盖清单：`express`（`exact: true`，仅替换顶层引导器，保留真实子路径与全部中间件生态）、`debug`、`depd`、`proxy-addr`、`dotenv`、`chalk`、`ee-first`、`on-finished`。
+- 支持 `exact: true`（仅精确匹配包名而不吞噬子路径导入，如 `express/lib/application`）与 `originDir` 解析（内置补丁内导入的裸包名自动回溯至用户工程的 `node_modules/`）。
+
+在项目目录（编译器自入口目录向上查找）创建 `jex.compat.json`，同时支持 v1 简洁字符串映射与 v2 结构化规则（版本范围、平台过滤、精确匹配、说明）：
 
 ```json
 {

@@ -83,6 +83,13 @@ const NodeEvents = struct {
     var default_max_listeners: usize = 10;
 
     fn unwrapEmitterCol(v: V) ?*Collection {
+        if (v == .callable) {
+            const p = CallableProps.getProps(v.callable) orelse return null;
+            if (p.lookup("\x00ee")) |sl| {
+                if (sl.* == .collection and sl.collection.kind == .event_emitter) return sl.collection;
+            }
+            return null;
+        }
         if (v != .collection) return null;
         if (v.collection.kind == .event_emitter) return v.collection;
         if (v.collection.kind == .object) {
@@ -93,16 +100,19 @@ const NodeEvents = struct {
         return null;
     }
 
-    fn callBorrowed(cb: Callable, borrowed: []const V) V {
+    fn callBorrowedWithReceiver(cb: Callable, receiver: V, borrowed: []const V) V {
         if (borrowed.len <= 16) {
             var call_args: [16]V = undefined;
             for (borrowed, 0..) |v, i| call_args[i] = v.read();
-            return cb.call(call_args[0..borrowed.len]);
+            return cb.callWithReceiver(receiver, call_args[0..borrowed.len]);
         }
         const call_args = allocator.alloc(V, borrowed.len) catch @panic("out of memory");
         defer allocator.free(call_args);
         for (borrowed, 0..) |v, i| call_args[i] = v.read();
-        return cb.call(call_args);
+        return cb.callWithReceiver(receiver, call_args);
+    }
+    fn callBorrowed(cb: Callable, borrowed: []const V) V {
+        return callBorrowedWithReceiver(cb, .undef, borrowed);
     }
     fn emitterNew(args: []const V) V {
         if (!use_arc) fail("EventEmitter requires ARC");
@@ -207,11 +217,11 @@ const NodeEvents = struct {
     }
     fn emitterGetProperty(e: *const EventEmitterObj, name: []const u8) V {
         _ = e;
-        const members = [_][]const u8{ "on", "addListener", "once", "prependListener", "prependOnceListener", "off", "removeListener", "removeAllListeners", "emit", "listenerCount", "eventNames", "listeners", "rawListeners", "setMaxListeners", "getMaxListeners" };
-        for (members) |m| if (eq(u8, name, m)) fail("EventEmitter methods require direct calls");
-        return .undef;
+        return NodeEventsExtra.lookupProtoMethod(name);
     }
-    fn emitEvent(e: *EventEmitterObj, args: []const V) V {
+    fn emitEvent(e: *EventEmitterObj, receiver: V, args: []const V) V {
+        const guard = receiver.read();
+        defer guard.drop();
         const ev_name = RtHelpers.toWebString(Builtins.arg(args, 0));
         defer allocator.free(ev_name);
         var snap: std.ArrayList(V) = .empty;
@@ -242,7 +252,7 @@ const NodeEvents = struct {
         }
         const emit_args = if (args.len > 1) args[1..] else &.{};
         for (snap.items) |cb| {
-            if (pending == null) callBorrowed(cb.callable, emit_args).drop();
+            if (pending == null) callBorrowedWithReceiver(cb.callable, receiver, emit_args).drop();
             cb.drop();
         }
         return boolean(true);
@@ -292,7 +302,7 @@ const NodeEvents = struct {
             }
             return base.read();
         }
-        if (comptime eq(u8, name, "emit")) return emitEvent(e, args);
+        if (comptime eq(u8, name, "emit")) return emitEvent(e, base, args);
         if (comptime eq(u8, name, "listenerCount")) {
             const ev_name = RtHelpers.toWebString(Builtins.arg(args, 0));
             defer allocator.free(ev_name);
@@ -317,6 +327,7 @@ const NodeEvents = struct {
         fail("unsupported EventEmitter method");
     }
     fn emitterSubMethod(comptime name: []const u8, outer_base: V, ee_v: V, args: []const V) V {
+        if (comptime eq(u8, name, "emit")) return emitEvent(ee_v.collection.event_emitter.?, outer_base, args);
         const res = emitterMethod(name, ee_v, args);
         if (res == .collection and res.collection.id == ee_v.collection.id) {
             res.drop();

@@ -35,6 +35,27 @@ const NodeUtil39 = struct {
         if (!super_ok) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"superCtor\" argument must be of type function");
         }
+        if (use_arc and ctor == .callable) {
+            const cp = CallableProps.ensureProps(ctor.callable);
+            var forms_cycle = false;
+            if (super_ctor.storage()) |node| {
+                Collection.epoch += 1;
+                forms_cycle = node.reaches(cp) or (if (ctor.callable.env) |ev| node.reaches(ev) else false);
+            }
+            if (!forms_cycle) Collection.define(.{ .collection = cp }, str("super_"), super_ctor.read());
+            const c_proto = CallableProps.ensurePrototype(ctor.callable);
+            defer c_proto.drop();
+            const s_proto = if (super_ctor == .callable) CallableProps.getProp(super_ctor, str("prototype")) else Collection.getBorrowed(super_ctor, str("prototype"));
+            defer s_proto.drop();
+            if (c_proto == .collection and c_proto.collection.kind == .object and (s_proto == .collection or s_proto == .callable)) {
+                var proto_cycle = false;
+                if (s_proto.storage()) |sn| {
+                    Collection.epoch += 1;
+                    proto_cycle = sn.reaches(c_proto.collection);
+                }
+                if (!proto_cycle) Collection.define(c_proto, str("\x00proto"), s_proto.read());
+            }
+        }
         if (use_arc and ctor == .collection and ctor.collection.kind == .object) {
             var forms_cycle = false;
             if (super_ctor.storage()) |node| {

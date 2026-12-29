@@ -1,8 +1,24 @@
 import type { CallExpression, MemberExpression, Node } from 'oxc-parser'
 import { callbackArity, type IR } from './ir.ts'
+import { importedCtorNewOps } from './ir-tables.ts'
 import type { Exports } from './modules.ts'
 import { resolveBuiltinModule, wrapBuiltinFn } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
+
+const importedCtorNewOpMap = new Map<string, readonly [string, string | null]>(
+  importedCtorNewOps.map(([name, op, arcMsg]) => [name, [op, arcMsg]]),
+)
+
+function makeUniqueCtorFn(env: ScopeEnv, name: string): IR {
+  const key = `ctor_${name}`
+  let id = env.state.builtinWrappers.get(key)
+  if (id === undefined) {
+    id = ++env.state.nextId
+    env.state.all[id] = [0, 0, [['return', ['builtin', 'noop_ctor', ['spread', ['rest', 0]]]]]]
+    env.state.builtinWrappers.set(key, id)
+  }
+  return ['named', id, 0]
+}
 
 export function materializeBuiltinCtor(env: ScopeEnv, site: Node, name: string): IR {
   if (name === 'Buffer') {
@@ -33,13 +49,49 @@ export function materializeBuiltinCtor(env: ScopeEnv, site: Node, name: string):
     bufFns.push(['str', 'prototype'], ['builtin', 'proto_object'])
     return ['object', ...bufFns]
   }
-  return wrapBuiltinFn(env, site, {
-    kind: 'builtin_fn',
-    op: name === 'EventEmitter' ? 'events_emitter_new' : 'noop_ctor',
-    arity: 0,
-    throws: name === 'EventEmitter',
-    needsArc: name === 'EventEmitter',
-  })
+  if (name === 'EventEmitter' || name === 'Stream') {
+    const isStream = name === 'Stream'
+    const ctorFn = isStream
+      ? makeUniqueCtorFn(env, 'Stream')
+      : wrapBuiltinFn(env, site, {
+          kind: 'builtin_fn',
+          op: 'events_emitter_new',
+          arity: 0,
+          throws: true,
+          needsArc: true,
+          arcMsg: 'EventEmitter requires ARC',
+        })
+    const key = isStream ? 'stream_ctor_init' : 'events_emitter_ctor_init'
+    let initId = env.state.builtinWrappers.get(key)
+    if (initId === undefined) {
+      initId = ++env.state.nextId
+      env.state.all[initId] = [
+        0,
+        1,
+        [
+          ['init', 0, ctorFn],
+          ['write', ['local', 0], ['str', 'prototype'], ['builtin', 'events_emitter_proto']],
+          ['return', ['local', 0]],
+        ],
+      ]
+      env.state.builtinWrappers.set(key, initId)
+    }
+    return ['call', initId]
+  }
+  const ctorSpec = importedCtorNewOpMap.get(name)
+  if (ctorSpec) {
+    const [op, arcMsg] = ctorSpec
+    if (arcMsg && env.state.noArc) return makeUniqueCtorFn(env, name)
+    return wrapBuiltinFn(env, site, {
+      kind: 'builtin_fn',
+      op,
+      arity: 1,
+      throws: true,
+      needsArc: arcMsg !== null,
+      arcMsg: arcMsg ?? undefined,
+    })
+  }
+  return makeUniqueCtorFn(env, name)
 }
 
 export function materializeNamespace(

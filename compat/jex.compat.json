@@ -1,0 +1,39 @@
+{
+  "overrides": {
+    "express": {
+      "target": "./express.ts",
+      "exact": true,
+      "notes": "Built-in acyclic Express 5 bootstrapper keeping real router, application, request, response, body-parser, serve-static, and finalhandler"
+    },
+    "debug": {
+      "target": "./debug.ts",
+      "notes": "Built-in acyclic debug shim avoiding createDebug.debug = createDebug self-reference cycle"
+    },
+    "depd": {
+      "target": "./depd.ts",
+      "notes": "Built-in depd shim replacing V8-specific Error.prepareStackTrace CallSite API"
+    },
+    "ee-first": {
+      "target": "./ee-first.ts",
+      "exact": true,
+      "notes": "Built-in acyclic ee-first DAG shim for ARC"
+    },
+    "on-finished": {
+      "target": "./on-finished.ts",
+      "exact": true,
+      "notes": "Built-in acyclic on-finished shim using stateless receiver callbacks for body-parser, send, and finalhandler under ARC"
+    },
+    "proxy-addr": {
+      "target": "./proxy-addr.ts",
+      "notes": "Built-in proxy-addr shim avoiding ipaddr.js prototype-instance cycle"
+    },
+    "dotenv": {
+      "target": "./dotenv.ts",
+      "notes": "Built-in acyclic ESM dotenv shim replacing esbuild __commonJS wrapper cycle"
+    },
+    "chalk": {
+      "target": "./chalk.ts",
+      "notes": "Built-in acyclic chainable ANSI chalk shim replacing Function.prototype cached builder cycle"
+    }
+  }
+}

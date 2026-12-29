@@ -4,10 +4,41 @@ const NodeHttpAgent = struct {
 
     var global_http_agent: V = .undef;
     var global_https_agent: V = .undef;
+    var shared_socket: V = .undef;
 
     fn destroyFn(frame: Frame) V {
         defer Builtins.release(frame.args);
         return .undef;
+    }
+
+    fn socketNoopSelf(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        return frame.receiver.read();
+    }
+
+    fn buildSharedSocket() V {
+        const noop = V{ .callable = .{ .code = socketNoopSelf, .arity = 2, .named = 0, .env = null } };
+        const d_fn = V{ .callable = .{ .code = destroyFn, .arity = 0, .named = 0, .env = null } };
+        return Collection.make(false, &.{
+            str("remoteAddress"),  str("127.0.0.1"),
+            str("remoteFamily"),   str("IPv4"),
+            str("encrypted"),      boolean(false),
+            str("readable"),       boolean(true),
+            str("writable"),       boolean(true),
+            str("destroyed"),      boolean(false),
+            str("on"),             noop,
+            str("addListener"),    noop,
+            str("once"),           noop,
+            str("off"),            noop,
+            str("removeListener"), noop,
+            str("destroy"),        d_fn,
+        });
+    }
+
+    fn getSharedSocket() V {
+        if (!use_arc) return buildSharedSocket();
+        if (shared_socket == .undef) shared_socket = buildSharedSocket();
+        return shared_socket.read();
     }
 
     fn getNameFn(frame: Frame) V {
@@ -216,5 +247,343 @@ const NodeHttpAgent = struct {
             global_https_agent.drop();
             global_https_agent = .undef;
         }
+        if (shared_socket != .undef) {
+            shared_socket.drop();
+            shared_socket = .undef;
+        }
+    }
+
+    fn incomingEventIdx(ev: []const u8) ?usize {
+        inline for (.{ "data", "end", "close", "error", "aborted" }, 0..) |nm, i| {
+            if (eq(u8, ev, nm)) return i;
+        }
+        return null;
+    }
+
+    fn resEventIdx(ev: []const u8) ?usize {
+        inline for (.{ "finish", "close", "drain", "pipe", "error" }, 0..) |nm, i| {
+            if (eq(u8, ev, nm)) return i;
+        }
+        return null;
+    }
+
+    fn emitListWithReceiver(list: *NetEventList, receiver: V, borrowed: []const V) bool {
+        if (list.items.items.len == 0) return false;
+        const guard = receiver.read();
+        defer guard.drop();
+        var snap: std.ArrayList(V) = .empty;
+        defer RtHelpers.dropList(&snap);
+        var i: usize = 0;
+        while (i < list.items.items.len) {
+            const it = list.items.items[i];
+            snap.append(allocator, it.cb.read()) catch @panic("out of memory");
+            if (it.once) list.items.orderedRemove(i).cb.drop() else i += 1;
+        }
+        for (snap.items) |cb| {
+            if (pending != null) break;
+            if (borrowed.len <= 8) {
+                var owned: [8]V = undefined;
+                for (borrowed, 0..) |v, j| owned[j] = v.read();
+                cb.callable.callWithReceiver(receiver, owned[0..borrowed.len]).drop();
+            } else {
+                const owned = allocator.alloc(V, borrowed.len) catch @panic("out of memory");
+                defer allocator.free(owned);
+                for (borrowed, 0..) |v, j| owned[j] = v.read();
+                cb.callable.callWithReceiver(receiver, owned).drop();
+            }
+            if (comptime feat.async_rt) if (pending == null) Microtasks.drainTick();
+        }
+        return true;
+    }
+
+    fn listToArray(list: *const NetEventList) V {
+        const len = list.items.items.len;
+        const arr = Collection.make(true, &.{});
+        if (len > 0) {
+            arr.collection.items = allocator.alloc(V, len) catch @panic("out of memory");
+            for (list.items.items, 0..) |it, i| arr.collection.items[i] = it.cb.read();
+        }
+        return arr;
+    }
+
+    fn listCount(list: *const NetEventList, filter: ?V) usize {
+        var count: usize = 0;
+        for (list.items.items) |it| {
+            if (filter == null or V.same(it.cb, filter.?)) count += 1;
+        }
+        return count;
+    }
+
+    fn addListEntry(list: *NetEventList, cb: V, once_flag: bool, prepend: bool) void {
+        if (prepend) {
+            list.items.insert(allocator, 0, .{ .cb = cb.read(), .once = once_flag }) catch @panic("out of memory");
+        } else {
+            list.add(cb, once_flag);
+        }
+    }
+
+    fn flushIncomingThunk(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        if (frame.env.len == 0 or frame.env[0] != .collection or frame.env[0].collection.kind != .http_incoming) return .undef;
+        const inc = frame.env[0].collection.http_incoming.?;
+        inc.flush_scheduled = false;
+        if (!inc.delivered and !inc.destroyed and !inc.paused) flushIncoming(inc, frame.env[0]);
+        return .undef;
+    }
+
+    fn scheduleIncomingFlush(inc: *HttpIncoming, base: V) void {
+        if (inc.flush_scheduled or inc.delivered or inc.destroyed or inc.paused) return;
+        inc.flush_scheduled = true;
+        const thunk = Callable.make(flushIncomingThunk, 0, 0, &.{base.read()});
+        defer thunk.drop();
+        RtHelpers.scheduleCallback(thunk, null);
+    }
+
+    fn flushIncoming(self: *HttpIncoming, receiver: V) void {
+        if (self.delivered or self.destroyed or self.paused) return;
+        self.delivered = true;
+        self.flush_scheduled = false;
+        if (self.body.len > 0 and self.listeners[0].items.items.len > 0) {
+            const chunk: V = if (self.encoding) |enc|
+                BufferBuiltin.decodeBytes(self.body, enc)
+            else
+                BufferBuiltin.makeFromRaw(allocator.dupe(u8, self.body) catch @panic("out of memory"), true);
+            defer chunk.drop();
+            _ = emitListWithReceiver(&self.listeners[0], receiver, &.{chunk});
+        }
+        if (pending == null) _ = emitListWithReceiver(&self.listeners[1], receiver, &.{});
+        if (pending == null) _ = emitListWithReceiver(&self.listeners[2], receiver, &.{});
+        self.clearListeners();
+    }
+
+    fn appendBodyChunk(body: *std.ArrayList(u8), chunk: V, enc_arg: V) bool {
+        if (chunk == .collection and (chunk.collection.kind == .typed_array or chunk.collection.kind == .data_view)) {
+            if (BinaryViews.extractBytes(chunk)) |bytes| {
+                body.appendSlice(allocator, bytes) catch @panic("out of memory");
+                return true;
+            }
+        }
+        return RtHelpers.appendChunk(body, chunk, enc_arg);
+    }
+
+    fn emitResEvent(res_col: *Collection, ev_name: []const u8, borrowed_args: []const V) bool {
+        const res = res_col.http_server_res.?;
+        if (resEventIdx(ev_name)) |idx| {
+            const ran = emitListWithReceiver(&res.listeners[idx], .{ .collection = res_col }, borrowed_args);
+            if (!ran and idx == 4) {
+                pending = if (borrowed_args.len > 0 and borrowed_args[0] != .undef)
+                    borrowed_args[0].read()
+                else
+                    Flow.makeNamedError("Error", str("Unhandled error"));
+            }
+            return ran;
+        }
+        return false;
+    }
+
+    fn incomingMethodFn(comptime name: []const u8, arity: usize) V {
+        const S = struct {
+            fn run(frame: Frame) V {
+                defer Builtins.release(frame.args);
+                if (frame.receiver != .collection or frame.receiver.collection.kind != .http_incoming)
+                    return Flow.throwError("TypeError", "Illegal invocation");
+                return incomingMethod(name, frame.receiver, frame.args);
+            }
+        };
+        return .{ .callable = .{ .code = S.run, .arity = arity, .named = 0, .env = null } };
+    }
+
+    fn resMethodFn(comptime name: []const u8, arity: usize) V {
+        const S = struct {
+            fn run(frame: Frame) V {
+                defer Builtins.release(frame.args);
+                if (frame.receiver != .collection or frame.receiver.collection.kind != .http_server_res)
+                    return Flow.throwError("TypeError", "Illegal invocation");
+                return NodeHttpServer.resMethod(name, frame.receiver, frame.args);
+            }
+        };
+        return .{ .callable = .{ .code = S.run, .arity = arity, .named = 0, .env = null } };
+    }
+
+    fn incomingGetProperty(inc: *const HttpIncoming, name: []const u8) V {
+        if (eq(u8, name, "method")) return if (inc.status_code != null) .nil else RtHelpers.makeStr(inc.method);
+        if (eq(u8, name, "url")) return if (inc.status_code != null) str("") else RtHelpers.makeStr(inc.url);
+        if (eq(u8, name, "httpVersion")) return if (inc.http_version.len > 0) RtHelpers.makeStr(inc.http_version) else str("1.1");
+        if (eq(u8, name, "httpVersionMajor")) return num(1);
+        if (eq(u8, name, "httpVersionMinor")) return num(if (eq(u8, inc.http_version, "1.0")) 0 else 1);
+        if (eq(u8, name, "headers")) return inc.headers_obj.read();
+        if (eq(u8, name, "statusCode")) return if (inc.status_code) |c| num(@floatFromInt(c)) else .nil;
+        if (eq(u8, name, "statusMessage")) return if (inc.status_message) |sm| RtHelpers.makeStr(sm) else .nil;
+        if (eq(u8, name, "readable")) return boolean(!inc.delivered and !inc.destroyed);
+        if (eq(u8, name, "readableEnded") or eq(u8, name, "complete")) return boolean(inc.delivered);
+        if (eq(u8, name, "destroyed")) return boolean(inc.destroyed);
+        if (eq(u8, name, "aborted") or eq(u8, name, "upgrade")) return boolean(false);
+        if (eq(u8, name, "socket") or eq(u8, name, "connection")) return getSharedSocket();
+        inline for (.{
+            .{ "on", 2 },            .{ "addListener", 2 },    .{ "once", 2 },               .{ "prependListener", 2 }, .{ "prependOnceListener", 2 },
+            .{ "off", 2 },           .{ "removeListener", 2 }, .{ "removeAllListeners", 1 }, .{ "emit", 1 },            .{ "listeners", 1 },
+            .{ "listenerCount", 1 }, .{ "pause", 0 },          .{ "resume", 0 },             .{ "destroy", 0 },         .{ "unpipe", 1 },
+            .{ "setEncoding", 1 },   .{ "pipe", 2 },
+        }) |spec| {
+            if (eq(u8, name, spec[0])) return incomingMethodFn(spec[0], spec[1]);
+        }
+        return .undef;
+    }
+
+    fn dispatchEventList(comptime name: []const u8, comptime is_res: bool, base: V, lists: *[5]NetEventList, args: []const V) V {
+        const lookup = if (is_res) resEventIdx else incomingEventIdx;
+        const is_add = comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener");
+        if (comptime is_add or eq(u8, name, "off") or eq(u8, name, "removeListener")) {
+            const ev = Builtins.arg(args, 0);
+            const cb = Builtins.arg(args, 1);
+            if (ev != .str or cb != .callable) return Flow.throwError("TypeError", "Event listener requires event name and callback");
+            if (lookup(ev.str.bytes)) |idx| {
+                if (comptime is_add) {
+                    const once_f = comptime eq(u8, name, "once") or eq(u8, name, "prependOnceListener");
+                    const prep_f = comptime eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener");
+                    if (comptime is_res) {
+                        const res = base.collection.http_server_res.?;
+                        if (!res.writable_finished or (idx != 0 and idx != 1)) addListEntry(&lists[idx], cb, once_f, prep_f);
+                    } else {
+                        const inc = base.collection.http_incoming.?;
+                        if (!inc.delivered and !inc.destroyed) {
+                            addListEntry(&lists[idx], cb, once_f, prep_f);
+                            if (idx == 0) {
+                                inc.paused = false;
+                                inc.resumed = true;
+                            }
+                            if ((idx == 0 or idx == 1) and !inc.in_dispatch and !inc.paused) scheduleIncomingFlush(inc, base);
+                        }
+                    }
+                } else lists[idx].remove(cb);
+            }
+            return base.read();
+        }
+        if (comptime eq(u8, name, "removeAllListeners")) {
+            if (args.len == 0 or args[0] == .undef) NetEventList.clearAll(lists) else if (args[0] == .str) {
+                if (lookup(args[0].str.bytes)) |idx| lists[idx].clear();
+            }
+            return base.read();
+        }
+        if (comptime eq(u8, name, "listeners")) {
+            const ev = Builtins.arg(args, 0);
+            if (ev == .str) if (lookup(ev.str.bytes)) |idx| return listToArray(&lists[idx]);
+            return Collection.make(true, &.{});
+        }
+        if (comptime eq(u8, name, "listenerCount")) {
+            const ev = Builtins.arg(args, 0);
+            const flt = if (args.len > 1 and args[1] == .callable) args[1] else null;
+            if (ev == .str) if (lookup(ev.str.bytes)) |idx| return Builtins.size(listCount(&lists[idx], flt));
+            return num(0);
+        }
+        if (comptime eq(u8, name, "emit")) {
+            const ev = Builtins.arg(args, 0);
+            if (ev == .str) {
+                const rest = if (args.len > 1) args[1..] else &.{};
+                if (comptime is_res) return boolean(emitResEvent(base.collection, ev.str.bytes, rest));
+                if (lookup(ev.str.bytes)) |idx| {
+                    const ran = emitListWithReceiver(&lists[idx], base, rest);
+                    if (!ran and idx == 3) pending = if (rest.len > 0 and rest[0] != .undef) rest[0].read() else Flow.makeNamedError("Error", str("Unhandled error"));
+                    return boolean(ran);
+                }
+            }
+            return boolean(false);
+        }
+        fail(if (is_res) "unsupported http.ServerResponse method" else "unsupported http.IncomingMessage method");
+    }
+
+    fn incomingMethod(comptime name: []const u8, base: V, args: []const V) V {
+        const inc = base.collection.http_incoming.?;
+        if (comptime eq(u8, name, "unpipe")) return base.read();
+        if (comptime eq(u8, name, "pause")) {
+            inc.paused = true;
+            return base.read();
+        }
+        if (comptime eq(u8, name, "resume")) {
+            inc.paused = false;
+            inc.resumed = true;
+            if (!inc.delivered and !inc.destroyed and !inc.in_dispatch) scheduleIncomingFlush(inc, base);
+            return base.read();
+        }
+        if (comptime eq(u8, name, "destroy")) {
+            if (!inc.destroyed) {
+                inc.destroyed = true;
+                inc.delivered = true;
+                _ = emitListWithReceiver(&inc.listeners[2], base, &.{});
+                inc.clearListeners();
+            }
+            return base.read();
+        }
+        if (comptime eq(u8, name, "setEncoding")) {
+            const enc = BufferBuiltin.parseEncoding(Builtins.arg(args, 0)) orelse
+                return Flow.throwError("TypeError", "Unknown encoding");
+            inc.encoding = enc;
+            return base.read();
+        }
+        if (comptime eq(u8, name, "pipe")) {
+            const dest = Builtins.arg(args, 0);
+            if (comptime feat.streams) if (dest == .collection and dest.collection.kind == .node_stream and !inc.delivered and !inc.destroyed) {
+                inc.delivered = true;
+                if (inc.body.len > 0) {
+                    const chunk = BufferBuiltin.makeFromRaw(allocator.dupe(u8, inc.body) catch @panic("out of memory"), true);
+                    defer chunk.drop();
+                    _ = NodeStreamOps.writeChunk(dest.collection, chunk, .undef, null);
+                }
+                if (pending == null) NodeStreamOps.endOp(dest.collection, &.{}).drop();
+            };
+            return dest.read();
+        }
+        return dispatchEventList(name, false, base, &inc.listeners, args);
+    }
+
+    fn resGetProperty(res: *const HttpServerRes, name: []const u8) V {
+        if (eq(u8, name, "statusCode")) return num(@floatFromInt(res.status_code));
+        if (eq(u8, name, "statusMessage")) return if (res.status_message.len > 0) RtHelpers.makeStr(res.status_message) else str(NodeHttpServer.statusPhrase(res.status_code));
+        if (eq(u8, name, "headersSent")) return boolean(res.headers_sent);
+        if (eq(u8, name, "writableEnded")) return boolean(res.writable_ended);
+        if (eq(u8, name, "finished") or eq(u8, name, "writableFinished")) return boolean(res.writable_finished);
+        if (eq(u8, name, "writable")) return boolean(!res.writable_ended and !res.destroyed);
+        if (eq(u8, name, "destroyed")) return boolean(res.destroyed);
+        if (eq(u8, name, "socket") or eq(u8, name, "connection")) return getSharedSocket();
+        inline for (.{
+            .{ "write", 3 },         .{ "end", 3 },            .{ "setHeader", 2 },          .{ "getHeader", 1 },       .{ "hasHeader", 1 },
+            .{ "removeHeader", 1 },  .{ "getHeaders", 0 },     .{ "getHeaderNames", 0 },     .{ "writeHead", 3 },       .{ "flushHeaders", 0 },
+            .{ "on", 2 },            .{ "addListener", 2 },    .{ "once", 2 },               .{ "prependListener", 2 }, .{ "prependOnceListener", 2 },
+            .{ "off", 2 },           .{ "removeListener", 2 }, .{ "removeAllListeners", 1 }, .{ "emit", 1 },            .{ "listeners", 1 },
+            .{ "listenerCount", 1 }, .{ "destroy", 0 },
+        }) |spec| {
+            if (eq(u8, name, spec[0])) return resMethodFn(spec[0], spec[1]);
+        }
+        return .undef;
+    }
+
+    fn resHeaderNames(res: *const HttpServerRes) V {
+        const arr = Collection.make(true, &.{});
+        if (res.headers.items.len > 0) {
+            arr.collection.items = allocator.alloc(V, res.headers.items.len) catch @panic("out of memory");
+            for (res.headers.items, 0..) |h, i| {
+                const low = allocator.alloc(u8, h.name.len) catch @panic("out of memory");
+                for (h.name, 0..) |c, j| low[j] = std.ascii.toLower(c);
+                arr.collection.items[i] = String.adopt(low);
+            }
+        }
+        return arr;
+    }
+
+    fn resExtraMethod(comptime name: []const u8, base: V, res: *HttpServerRes, args: []const V) V {
+        if (comptime eq(u8, name, "destroy")) {
+            if (!res.destroyed) {
+                res.destroyed = true;
+                if (res.exchange) |ex| {
+                    if (!res.writable_ended) ex.abort();
+                    res.exchange = null;
+                    ex.release();
+                }
+                _ = emitListWithReceiver(&res.listeners[1], base, &.{});
+                res.clearListeners();
+            }
+            return base.read();
+        }
+        return dispatchEventList(name, true, base, &res.listeners, args);
     }
 };

@@ -48,6 +48,9 @@ function markObjExtraOp(f: RuntimeFeatures, op: string): boolean {
     )
       f.lang_ops = true
     if (op === 'reflect_ownKeys') f.symbol = true
+    if (op === 'proto_regexp') f.regex = true
+    if (op === 'proto_date') f.date = true
+    if (op === 'proto_weakmap' || op === 'proto_weakset') f.weak = true
     if (op === 'dispose_async' || op === 'adstack_new') f.async_rt = true
     return true
   }

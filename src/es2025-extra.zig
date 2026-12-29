@@ -278,6 +278,17 @@ const Es2025Extra = struct {
         return Collection.make(false, &.{});
     }
 
+    fn bindCtorProto(args: []const V) V {
+        defer Builtins.release(args);
+        const fn_v = Builtins.arg(args, 0);
+        const proto = Builtins.arg(args, 1);
+        if (fn_v == .callable) {
+            const p = CallableProps.ensureProps(fn_v.callable);
+            if (p.lookup("prototype") == null) CallableProps.appendRaw(p, str("prototype"), proto.read());
+        }
+        return fn_v.read();
+    }
+
     fn protoMethod(comptime name: []const u8) V {
         const S = struct {
             fn run(frame: Frame) V {
@@ -303,28 +314,142 @@ const Es2025Extra = struct {
         return frame.receiver.read();
     }
 
+    fn applyAccessorDesc(c: *Collection, owner: ?*Collection, key: V, desc_v: V) ?bool {
+        const g_slot = desc_v.collection.lookup("get");
+        const s_slot = desc_v.collection.lookup("set");
+        if (g_slot == null and s_slot == null) return null;
+        if (c.is_frozen) {
+            _ = Flow.throwError("TypeError", "Cannot redefine property");
+            return false;
+        }
+        const kname = key.str.bytes;
+        if (!LangOps.hasOwnPublic(c, kname) and !c.is_extensible) {
+            _ = Flow.throwError("TypeError", "Cannot define property, object is not extensible");
+            return false;
+        }
+        inline for (.{ .{ g_slot, "Getter must be a function" }, .{ s_slot, "Setter must be a function" } }) |pair| {
+            if (pair[0]) |sl| if (sl.* != .undef) {
+                if (sl.* != .callable) {
+                    _ = Flow.throwError("TypeError", pair[1]);
+                    return false;
+                }
+                if (sl.storage()) |n| {
+                    Collection.epoch += 1;
+                    if (n.reaches(c) or (owner != null and n.reaches(owner.?))) fail("cyclic reference");
+                }
+            };
+        }
+        if (comptime feat.lang_ops) _ = LangOps.removeRawKey(c, kname);
+        inline for (.{ .{ g_slot, "\x00g:" }, .{ s_slot, "\x00s:" } }) |pair| {
+            if (pair[0]) |sl| {
+                const ak = std.mem.concat(allocator, u8, &.{ pair[1], kname }) catch @panic("out of memory");
+                if (c.lookup(ak)) |dest| {
+                    allocator.free(ak);
+                    dest.replace(sl.read());
+                } else CallableProps.appendRaw(c, String.adopt(ak), sl.read());
+            }
+        }
+        return true;
+    }
+
+    fn objCtor(frame: Frame) V {
+        return objectCall(frame.args);
+    }
+
+    fn objProtoGet(frame: Frame) V {
+        Builtins.release(frame.args);
+        return ObjectExtra.getPrototypeOf(&.{frame.receiver.read()});
+    }
+
+    fn objProtoSet(frame: Frame) V {
+        const proto = Builtins.arg(frame.args, 0).read();
+        Builtins.release(frame.args);
+        const res = ObjectExtra.setPrototypeOf(&.{ frame.receiver.read(), proto });
+        res.drop();
+        return .undef;
+    }
+
+    fn objIsPrototypeOf(frame: Frame) V {
+        const v = Builtins.arg(frame.args, 0);
+        defer Builtins.release(frame.args);
+        if (frame.receiver == .nil or frame.receiver == .undef) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+        if ((v != .collection and v != .callable) or frame.receiver != .collection) return boolean(false);
+        const target_id = frame.receiver.collection.id;
+        var cur = ObjectExtra.getPrototypeOf(&.{v.read()});
+        var depth: usize = 0;
+        while (cur == .collection and depth < 32) : (depth += 1) {
+            if (cur.collection.id == target_id) {
+                cur.drop();
+                return boolean(true);
+            }
+            cur = ObjectExtra.getPrototypeOf(&.{cur});
+        }
+        cur.drop();
+        return boolean(false);
+    }
+
+    fn arrToString(frame: Frame) V {
+        Builtins.release(frame.args);
+        if (frame.receiver == .collection and frame.receiver.collection.kind == .array) {
+            return Builtins.array("join", frame.receiver, frame.receiver.collection, &.{});
+        }
+        return ObjectProtoOps.toStringCall(&.{frame.receiver.read()});
+    }
+
+    fn tableSizeGetter(comptime kind: Collection.Kind, comptime err_msg: []const u8) *const fn (Frame) V {
+        const S = struct {
+            fn run(frame: Frame) V {
+                Builtins.release(frame.args);
+                if (frame.receiver == .collection and frame.receiver.collection.kind == kind) {
+                    return num(@floatFromInt(frame.receiver.collection.table.?.count));
+                }
+                return Flow.throwError("TypeError", err_msg);
+            }
+        };
+        return S.run;
+    }
+
     fn populateProto(comptime idx: usize, col: *Collection) void {
         if (comptime idx == 0) {
-            CallableProps.appendRaw(col, str("toString"), .{ .callable = .{ .code = objToString, .arity = 0, .named = 0, .env = null } });
-            CallableProps.appendRaw(col, str("hasOwnProperty"), .{ .callable = .{ .code = objHasOwn, .arity = 1, .named = 0, .env = null } });
-            CallableProps.appendRaw(col, str("valueOf"), .{ .callable = .{ .code = objValueOf, .arity = 0, .named = 0, .env = null } });
-            CallableProps.appendRaw(col, str("propertyIsEnumerable"), .{ .callable = .{ .code = objHasOwn, .arity = 1, .named = 0, .env = null } });
+            inline for (.{
+                .{ "toString", objToString, 0 },
+                .{ "toLocaleString", objToString, 0 },
+                .{ "hasOwnProperty", objHasOwn, 1 },
+                .{ "valueOf", objValueOf, 0 },
+                .{ "propertyIsEnumerable", objHasOwn, 1 },
+                .{ "isPrototypeOf", objIsPrototypeOf, 1 },
+                .{ "constructor", objCtor, 1 },
+                .{ "\x00g:__proto__", objProtoGet, 0 },
+                .{ "\x00s:__proto__", objProtoSet, 1 },
+            }) |e| CallableProps.appendRaw(col, str(e[0]), .{ .callable = .{ .code = e[1], .arity = e[2], .named = 0, .env = null } });
         } else if (comptime idx == 1) {
-            inline for (.{ "slice", "flat", "flatMap", "concat", "push", "pop", "shift", "unshift", "splice", "join", "indexOf", "lastIndexOf", "includes", "forEach", "map", "filter", "some", "every", "reduce", "reduceRight", "find", "findIndex", "reverse", "sort", "fill", "at" }) |m| {
+            inline for (.{ "slice", "flat", "flatMap", "concat", "push", "pop", "shift", "unshift", "splice", "join", "indexOf", "lastIndexOf", "includes", "forEach", "map", "filter", "some", "every", "reduce", "reduceRight", "find", "findIndex", "reverse", "sort", "fill", "at", "keys", "values", "entries" }) |m| {
                 CallableProps.appendRaw(col, str(m), protoMethod(m));
             }
+            CallableProps.appendRaw(col, str("toString"), .{ .callable = .{ .code = arrToString, .arity = 0, .named = 0, .env = null } });
         } else if (comptime idx == 2) {
-            inline for (.{ "slice", "split", "trim", "toLowerCase", "toUpperCase", "indexOf", "lastIndexOf", "replace", "replaceAll", "charAt", "charCodeAt", "substr", "substring", "startsWith", "endsWith", "includes", "toString", "valueOf" }) |m| {
+            inline for (.{ "slice", "split", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "indexOf", "lastIndexOf", "replace", "replaceAll", "charAt", "charCodeAt", "codePointAt", "substr", "substring", "startsWith", "endsWith", "includes", "padStart", "padEnd", "repeat", "concat", "at", "toString", "valueOf" }) |m| {
                 CallableProps.appendRaw(col, str(m), protoMethod(m));
             }
+            if (comptime feat.regex) inline for (.{ "match", "search", "matchAll" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
         } else if (comptime idx == 3) {
-            inline for (.{ "toString", "toFixed" }) |m| {
-                CallableProps.appendRaw(col, str(m), protoMethod(m));
-            }
+            inline for (.{ "toString", "toFixed" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
         } else if (comptime idx == 4) {
-            inline for (.{ "call", "apply", "bind", "toString" }) |m| {
-                CallableProps.appendRaw(col, str(m), protoMethod(m));
-            }
+            inline for (.{ "call", "apply", "bind", "toString" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+        } else if (comptime idx == 6) {
+            if (comptime feat.regex) inline for (.{ "exec", "test", "toString" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+        } else if (comptime idx == 7) {
+            if (comptime feat.date) inline for (.{ "toISOString", "getTime", "valueOf", "toString", "toJSON", "toUTCString" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+        } else if (comptime idx == 8) {
+            inline for (.{ "get", "set", "has", "delete", "clear", "forEach", "keys", "values", "entries" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+            CallableProps.appendRaw(col, str("\x00g:size"), .{ .callable = .{ .code = tableSizeGetter(.map, "Method get Map.prototype.size called on incompatible receiver"), .arity = 0, .named = 0, .env = null } });
+        } else if (comptime idx == 9) {
+            inline for (.{ "add", "has", "delete", "clear", "forEach", "keys", "values", "entries" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+            CallableProps.appendRaw(col, str("\x00g:size"), .{ .callable = .{ .code = tableSizeGetter(.set, "Method get Set.prototype.size called on incompatible receiver"), .arity = 0, .named = 0, .env = null } });
+        } else if (comptime idx == 10) {
+            if (comptime feat.weak) inline for (.{ "get", "set", "has", "delete" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+        } else if (comptime idx == 11) {
+            if (comptime feat.weak) inline for (.{ "add", "has", "delete" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
         }
     }
 
