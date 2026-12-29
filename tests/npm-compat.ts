@@ -306,3 +306,11 @@ export function stage22RouteATests({ tmp, add, pass, compare, checkCollections }
     pass('user jex.compat.json overrides built-in compat/')
   })
 }
+
+export function stage23RouteBAndGreenTests({ compare, checkCollections }: RunnerHooks) {
+  compare('examples/perf-native-51.ts')
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/perf-native-51.ts', flags, [[], ['long']])
+  }
+  checkCollections('tests/fixtures/green-wave1-51.ts', [], [[], ['long']])
+}

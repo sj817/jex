@@ -22,6 +22,8 @@ const ZERO_METRICS = {
   jexColdMs: 0,
   nodeRps: 0,
   jexRps: 0,
+  nodeConcRps: 0,
+  jexConcRps: 0,
   memory: '-',
 }
 
@@ -32,10 +34,17 @@ type WebBenchRow = typeof ZERO_METRICS & {
   readonly detail: string
 }
 
-type BenchCtx = { rootDir: string; cliPath: string; webDir: string; workDir: string }
+type BenchCtx = {
+  rootDir: string
+  cliPath: string
+  webDir: string
+  workDir: string
+  fast: boolean
+}
 
 const win = process.platform === 'win32'
-const [COLD_RUNS, WARMUP_REQS, BENCH_REQS] = [3, 5, 100]
+const [COLD_RUNS, WARMUP_REQS, BENCH_REQS, CONC_WORKERS, CONC_PER_WORKER] = [3, 20, 300, 10, 30]
+const CONC_REQS = CONC_WORKERS * CONC_PER_WORKER
 
 const SHUTDOWN_HEAD = `const serveMode = process.argv[2] === '--serve'
 let resolveShutdown: (() => void) | null = null
@@ -72,6 +81,7 @@ const server = http.createServer(async (req, res) => {
   const webRes = await app.fetch(new Request(url, hasBody ? { method, headers: { 'content-type': ctIn }, body: await readBody(req) } : { method }))
   res.statusCode = webRes.status
   for (const h of ['x-powered-by', 'content-type']) { const v = webRes.headers.get(h); if (v) res.setHeader(h, v) }
+  if (!serveMode) res.setHeader('connection', 'close')
   res.end(await webRes.text())
 })
 await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
@@ -87,7 +97,7 @@ ${wrapServeFooter(
 const POLKA_SRC = `import polka from 'polka'
 ${SHUTDOWN_HEAD}
 const app = polka()
-app.use((_req: any, res: any, next: any) => { res.setHeader('x-powered-by', 'jex-polka'); next() })
+app.use((_req: any, res: any, next: any) => { res.setHeader('x-powered-by', 'jex-polka'); if (!serveMode) res.setHeader('connection', 'close'); next() })
 app.get('/users/:id', (req: any, res: any) => {
   res.setHeader('content-type', 'application/json')
   res.end(JSON.stringify({ ok: true, id: req.params.id, role: req.query.role ?? 'guest' }))
@@ -279,7 +289,7 @@ async function measureThroughput(
     errBuf += chunk
   })
   const port = await waitReady(child, () => errBuf)
-  if (typeof port === 'string') return { ok: false, rps: 0, error: port }
+  if (typeof port === 'string') return { ok: false, rps: 0, concRps: 0, error: port }
 
   const base = `http://127.0.0.1:${port}`
   const hit = async (n: number, label: string) => {
@@ -293,9 +303,20 @@ async function measureThroughput(
     await hit(WARMUP_REQS, 'warmup')
     const t0 = performance.now()
     await hit(BENCH_REQS, 'bench')
-    return { ok: true, rps: BENCH_REQS / ((performance.now() - t0) / 1000), error: '' }
+    const rps = BENCH_REQS / ((performance.now() - t0) / 1000)
+    const t1 = performance.now()
+    await Promise.all(
+      Array.from({ length: CONC_WORKERS }, () => hit(CONC_PER_WORKER, 'bench-conc')),
+    )
+    const concRps = CONC_REQS / ((performance.now() - t1) / 1000)
+    return { ok: true, rps, concRps, error: '' }
   } catch (err: unknown) {
-    return { ok: false, rps: 0, error: err instanceof Error ? err.message : String(err) }
+    return {
+      ok: false,
+      rps: 0,
+      concRps: 0,
+      error: err instanceof Error ? err.message : String(err),
+    }
   } finally {
     await fetch(`${base}/__shutdown`, { method: 'POST', headers: { connection: 'close' } }).catch(
       () => {},
@@ -315,9 +336,10 @@ async function runWebApp(spec: WebAppSpec, ctx: BenchCtx): Promise<WebBenchRow> 
   const nodeCold = measureCold(process.execPath, [entry], runCwd, null, false)
   if (!nodeCold.ok) return makeRow(spec, 'COMPILE_LIMIT', `Node baseline failed: ${nodeCold.error}`)
 
-  const exe = join(ctx.workDir, `${spec.id}-bench${win ? '.exe' : ''}`)
+  const exe = join(ctx.workDir, `${spec.id}-bench${ctx.fast ? '-fast' : ''}${win ? '.exe' : ''}`)
   const buildArgs = [ctx.cliPath, 'build', entry, '--memory-stats', '-o', exe]
   if (spec.noBuiltinCompat) buildArgs.splice(3, 0, '--no-builtin-compat')
+  if (ctx.fast) buildArgs.splice(3, 0, '--fast')
   const buildRes = runTimed(process.execPath, buildArgs, ctx.rootDir)
   if (buildRes.status !== 0)
     return makeRow(spec, 'COMPILE_LIMIT', summarizeErr(buildRes.stderr || buildRes.stdout), {
@@ -349,26 +371,31 @@ async function runWebApp(spec: WebAppSpec, ctx: BenchCtx): Promise<WebBenchRow> 
       jexColdMs: jexCold.medianMs,
       nodeRps: nodeTp.rps,
       jexRps: jexTp.rps,
+      nodeConcRps: nodeTp.concRps,
+      jexConcRps: jexTp.concRps,
       memory: jexCold.mem.summary,
     },
   )
 }
 
-function printWebMarkdown(rows: readonly WebBenchRow[]) {
+function printWebMarkdown(rows: readonly WebBenchRow[], fast: boolean) {
   const hdr =
-    '| App | Mode | Status | Build (ms) | Binary (KB) | Node Cold (ms) | Jex Cold (ms) | Node req/s | Jex req/s | Memory | Notes |'
+    '| App | Mode | Status | Build (ms) | Binary (KB) | Node Cold (ms) | Jex Cold (ms) | Seq req/s (Node/Jex) | Conc req/s (Node/Jex) | Memory | Notes |'
   console.log(`\n${hdr}`)
   console.log('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |')
   const fmt = (n: number, d = 1) => (n > 0 ? n.toFixed(d) : '-')
   for (const r of rows) {
     const size = r.exeKb > 0 ? String(r.exeKb) : '-'
+    const seq = `${fmt(r.nodeRps, 0)} / ${fmt(r.jexRps, 0)}`
+    const conc = `${fmt(r.nodeConcRps, 0)} / ${fmt(r.jexConcRps, 0)}`
     console.log(
-      `| ${r.label} | ${r.mode} | **${r.status}** | ${fmt(r.buildMs, 0)} | ${size} | ${fmt(r.nodeColdMs)} | ${fmt(r.jexColdMs)} | ${fmt(r.nodeRps, 0)} | ${fmt(r.jexRps, 0)} | ${r.memory} | ${r.detail} |`,
+      `| ${r.label} | ${r.mode} | **${r.status}** | ${fmt(r.buildMs, 0)} | ${size} | ${fmt(r.nodeColdMs)} | ${fmt(r.jexColdMs)} | ${seq} | ${conc} | ${r.memory} | ${r.detail} |`,
     )
   }
   const pass = rows.filter((r) => r.status === 'PASS').length
+  const profile = fast ? 'ReleaseFast (--fast)' : 'ReleaseSmall'
   console.log(
-    `\nWeb summary: ${pass}/${rows.length} HTTP apps passed Node 24 parity, 0-leak ARC, cold start (median of ${COLD_RUNS}) & ${BENCH_REQS}-req throughput.`,
+    `\nWeb summary (${profile}): ${pass}/${rows.length} HTTP apps passed Node 24 parity, 0-leak ARC, cold start (median of ${COLD_RUNS}), ${BENCH_REQS}-req seq & ${CONC_WORKERS}x${CONC_PER_WORKER} conc throughput.`,
   )
 }
 
@@ -378,6 +405,7 @@ export async function runWebBench(rootDir: string, cliPath: string, args: readon
   mkdirSync(join(workDir, 'public'), { recursive: true })
   writeFileSync(join(workDir, 'public', 'hello.txt'), 'hello-from-express-static\n')
 
+  const fast = args.includes('--fast')
   const filter = args.filter((a) => !a.startsWith('--'))
   const specs = buildWebSpecs(rootDir)
   const selected = filter.length ? specs.filter((s) => filter.includes(s.id)) : specs
@@ -393,8 +421,8 @@ export async function runWebBench(rootDir: string, cliPath: string, args: readon
     )
   }
 
-  const ctx: BenchCtx = { rootDir, cliPath, webDir, workDir }
+  const ctx: BenchCtx = { rootDir, cliPath, webDir, workDir, fast }
   const rows: WebBenchRow[] = []
   for (const spec of selected) rows.push(await runWebApp(spec, ctx))
-  printWebMarkdown(rows)
+  printWebMarkdown(rows, fast)
 }

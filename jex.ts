@@ -65,20 +65,23 @@ async function main([cmd, file, ...options]: string[]) {
   if (cmd === 'clean' && file === undefined) return clean()
   const noArc = options.includes('--no-arc')
   const stats = options.includes('--memory-stats')
+  const fast = options.includes('--fast')
   const builtinCompat = !options.includes('--no-builtin-compat')
   const [opt, out, ...extra] = options.filter(
-    (x) => x !== '--no-arc' && x !== '--memory-stats' && x !== '--no-builtin-compat',
+    (x) =>
+      x !== '--no-arc' && x !== '--memory-stats' && x !== '--fast' && x !== '--no-builtin-compat',
   )
   if (cmd === '--version') return console.log(version)
   if (!cmd || cmd === '--help')
     return console.log(
-      'jex build <file.ts|file.js> [-o output] [--no-arc] [--no-builtin-compat] [--memory-stats]\njex check <file> [--no-arc] [--no-builtin-compat]\njex emit-zig <file> -o output.zig [--no-arc] [--no-builtin-compat] [--memory-stats]\njex clean',
+      'jex build <file.ts|file.js> [-o output] [--fast] [--no-arc] [--no-builtin-compat] [--memory-stats]\njex check <file> [--no-arc] [--no-builtin-compat]\njex emit-zig <file> -o output.zig [--no-arc] [--no-builtin-compat] [--memory-stats]\njex clean',
     )
   if (
     !['check', 'build', 'emit-zig'].includes(cmd) ||
     !file ||
     extra.length ||
     (cmd === 'check' && stats) ||
+    (cmd !== 'build' && fast) ||
     (opt !== undefined && (opt !== '-o' || !out || cmd === 'check'))
   )
     throw Error('invalid arguments, see --help')
@@ -109,6 +112,7 @@ async function main([cmd, file, ...options]: string[]) {
     const build = (
       input: string,
       output: string,
+      optMode: 'ReleaseSmall' | 'ReleaseFast' = 'ReleaseSmall',
       extraLibs: string[] = [],
       linkFlags: string[] = [],
     ) => {
@@ -116,7 +120,7 @@ async function main([cmd, file, ...options]: string[]) {
         'build-exe',
         input,
         '-O',
-        'ReleaseSmall',
+        optMode,
         `-femit-bin=${output}`,
         ...extraLibs,
         ...linkFlags,
@@ -143,7 +147,7 @@ async function main([cmd, file, ...options]: string[]) {
     else {
       const depLink = await ensureNativeDeps(cache, tmp, ir.features)
       const native = join(work, `app${suffix}`)
-      build(zig, native, depLink.libs, depLink.linkFlags)
+      build(zig, native, fast ? 'ReleaseFast' : 'ReleaseSmall', depLink.libs, depLink.linkFlags)
       copyFileSync(native, dst)
     }
     console.log(`Jex ${version} → ${dst}`)

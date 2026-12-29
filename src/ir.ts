@@ -63,6 +63,14 @@ export type CompileOptions = {
   isGenerator?: boolean
 }
 export type FnMeta = [string, string, number]
+export type NativeMeta = {
+  /** Sorted fn IDs (id >= 1) with a pure raw-f64 fast path `jex_num_<id>(p0: f64, ...) f64` */
+  readonly numFns: number[]
+  /** Per-function (len === functions.length): sorted local slots always holding f64 */
+  readonly numSlots: number[][]
+  /** Per-function (len === functions.length): sorted local slots holding non-heap primitives */
+  readonly primSlots: number[][]
+}
 export type CompilerState = {
   noArc: boolean
   control: boolean

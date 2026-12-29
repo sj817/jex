@@ -2,6 +2,73 @@
 const RegexBuiltin = struct {
     const eq = std.mem.eql;
 
+    fn parseFlags(raw: []const u8) ?struct { flags: RegexFlags, str: []u8 } {
+        var f: RegexFlags = .{};
+        for (raw) |c| {
+            const slot: *bool = switch (c) {
+                'd' => &f.has_indices,
+                'g' => &f.global,
+                'i' => &f.ignore_case,
+                'm' => &f.multiline,
+                's' => &f.dot_all,
+                'u' => &f.unicode,
+                'v' => &f.unicode_sets,
+                'y' => &f.sticky,
+                else => return null,
+            };
+            if (slot.*) return null;
+            slot.* = true;
+        }
+        if (f.unicode and f.unicode_sets) return null;
+        const pairs = .{ .{ f.has_indices, 'd' }, .{ f.global, 'g' }, .{ f.ignore_case, 'i' }, .{ f.multiline, 'm' }, .{ f.dot_all, 's' }, .{ f.unicode, 'u' }, .{ f.unicode_sets, 'v' }, .{ f.sticky, 'y' } };
+        var buf: [8]u8 = undefined;
+        var len: usize = 0;
+        inline for (pairs) |pair| {
+            if (pair[0]) {
+                buf[len] = pair[1];
+                len += 1;
+            }
+        }
+        return .{ .flags = f, .str = allocator.dupe(u8, buf[0..len]) catch @panic("out of memory") };
+    }
+
+    fn escapeSource(raw: []const u8, unicode_sets: bool) []u8 {
+        if (raw.len == 0) return allocator.dupe(u8, "(?:)") catch @panic("out of memory");
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+        var cls_depth: usize = 0;
+        var i: usize = 0;
+        while (i < raw.len) : (i += 1) {
+            const c = raw[i];
+            if (c == '\\' and i + 1 < raw.len) {
+                out.append(allocator, '\\') catch @panic("out of memory");
+                i += 1;
+                const next = raw[i];
+                if (next == '\n') out.append(allocator, 'n') catch @panic("out of memory") else if (next == '\r') out.append(allocator, 'r') catch @panic("out of memory") else out.append(allocator, next) catch @panic("out of memory");
+                continue;
+            }
+            if (c == '[' and (unicode_sets or cls_depth == 0)) cls_depth += 1 else if (c == ']' and cls_depth > 0) cls_depth -= 1;
+            if (c == '/' and cls_depth == 0) {
+                out.appendSlice(allocator, "\\/") catch @panic("out of memory");
+            } else if (c == '\n') {
+                out.appendSlice(allocator, "\\n") catch @panic("out of memory");
+            } else if (c == '\r') {
+                out.appendSlice(allocator, "\\r") catch @panic("out of memory");
+            } else {
+                out.append(allocator, c) catch @panic("out of memory");
+            }
+        }
+        return out.toOwnedSlice(allocator) catch @panic("out of memory");
+    }
+
+    fn compileOrThrow(pat: []const u8, flags: []const u8) V {
+        const obj = RegexParser.compileResult(pat, flags) catch |err| switch (err) {
+            error.InvalidFlags => return Flow.throwError("SyntaxError", "Invalid flags supplied to RegExp constructor"),
+            error.InvalidPattern => return Flow.throwError("SyntaxError", "Invalid regular expression"),
+        };
+        return Collection.makeRegex(obj);
+    }
+
     fn create(args: []const V, is_new: bool) V {
         defer Builtins.release(args);
         const first = Builtins.arg(args, 0);
@@ -12,17 +79,13 @@ const RegexBuiltin = struct {
             if (second == .undef) return Collection.makeRegex(orig.clone());
             var fbuf: [64]u8 = undefined;
             const flags = Builtins.asText(second, &fbuf);
-            const obj = RegexParser.compile(orig.source, flags) orelse
-                return Flow.throwError("SyntaxError", "Invalid regular expression");
-            return Collection.makeRegex(obj);
+            return compileOrThrow(orig.source, flags);
         }
         var pbuf: [64]u8 = undefined;
         var fbuf: [64]u8 = undefined;
         const pat: []const u8 = if (first == .undef) "" else Builtins.asText(first, &pbuf);
         const flags: []const u8 = if (second == .undef) "" else Builtins.asText(second, &fbuf);
-        const obj = RegexParser.compile(pat, flags) orelse
-            return Flow.throwError("SyntaxError", "Invalid regular expression");
-        return Collection.makeRegex(obj);
+        return compileOrThrow(pat, flags);
     }
 
     fn buildGroupsObject(re: *const RegexObject, input_u16: []const u16, m: RegexVm.Match) V {
@@ -36,6 +99,35 @@ const RegexBuiltin = struct {
         return Collection.make(false, pack.values.items);
     }
 
+    fn makeIndexPair(start: usize, end: usize) V {
+        return Collection.make(true, &.{ Builtins.size(start), Builtins.size(end) });
+    }
+
+    fn buildIndicesArray(m: RegexVm.Match) V {
+        var pack: Pack = .{};
+        defer pack.free();
+        pack.add(makeIndexPair(m.start, m.end));
+        var gpack: Pack = .{};
+        defer gpack.free();
+        const has_named = m.re.has_named_groups;
+        if (has_named) {
+            gpack.add(str("\x00proto"));
+            gpack.add(V.nil);
+        }
+        for (m.groups, 0..) |g, i| {
+            const pair: V = if (g) |sp| makeIndexPair(sp.start, sp.end) else .undef;
+            pack.add(pair);
+            if (has_named) if (m.re.group_names[i]) |name| {
+                gpack.add(RtHelpers.makeStr(name));
+                gpack.add(pair.read());
+            };
+        }
+        const idx_arr = Collection.make(true, pack.values.items);
+        const idx_groups: V = if (has_named) Collection.make(false, gpack.values.items) else .undef;
+        idx_arr.collection.props = Collection.make(false, &.{ str("groups"), idx_groups }).collection;
+        return idx_arr;
+    }
+
     fn buildMatchArray(input_v: V, input_u16: []const u16, m: RegexVm.Match) V {
         var pack: Pack = .{};
         defer pack.free();
@@ -47,6 +139,9 @@ const RegexBuiltin = struct {
         arr.collection.match_index = m.start;
         arr.collection.match_input = input_v.read();
         arr.collection.match_groups = if (m.re.has_named_groups) buildGroupsObject(m.re, input_u16, m) else null;
+        if (m.re.flags.has_indices) {
+            arr.collection.props = Collection.make(false, &.{ str("indices"), buildIndicesArray(m) }).collection;
+        }
         return arr;
     }
 
@@ -94,11 +189,13 @@ const RegexBuiltin = struct {
     fn getProperty(re: *const RegexObject, name: []const u8) V {
         if (eq(u8, name, "source")) return String.adopt(allocator.dupe(u8, re.source) catch @panic("out of memory"));
         if (eq(u8, name, "flags")) return String.adopt(allocator.dupe(u8, re.flags_str) catch @panic("out of memory"));
+        if (eq(u8, name, "hasIndices")) return boolean(re.flags.has_indices);
         if (eq(u8, name, "global")) return boolean(re.flags.global);
         if (eq(u8, name, "ignoreCase")) return boolean(re.flags.ignore_case);
         if (eq(u8, name, "multiline")) return boolean(re.flags.multiline);
         if (eq(u8, name, "dotAll")) return boolean(re.flags.dot_all);
         if (eq(u8, name, "unicode")) return boolean(re.flags.unicode);
+        if (eq(u8, name, "unicodeSets")) return boolean(re.flags.unicode_sets);
         if (eq(u8, name, "sticky")) return boolean(re.flags.sticky);
         if (eq(u8, name, "lastIndex")) return num(re.last_index);
         if (eq(u8, name, "test") or eq(u8, name, "exec")) fail("regexp methods require direct calls");
@@ -167,7 +264,7 @@ const RegexBuiltin = struct {
             const m = RegexVm.execAt(re, s, pos, re.flags.sticky) orelse break;
             defer m.deinit();
             pack.add(Builtins.fromUnits(s[m.start..m.end]));
-            pos = if (m.end == m.start) advanceIndex(s, m.end, re.flags.unicode) else m.end;
+            pos = if (m.end == m.start) advanceIndex(s, m.end, re.flags.isUnicode()) else m.end;
         }
         if (pack.values.items.len == 0) return V.nil;
         return Collection.make(true, pack.values.items);
@@ -301,7 +398,7 @@ const RegexBuiltin = struct {
             out.appendSlice(allocator, s[last_end..m.start]) catch @panic("out of memory");
             if (!applyRegexReplace(&out, base, s, m, rep_arg, rep_units)) return .undef;
             last_end = m.end;
-            pos = if (m.end == m.start) advanceIndex(s, m.end, re.flags.unicode) else m.end;
+            pos = if (m.end == m.start) advanceIndex(s, m.end, re.flags.isUnicode()) else m.end;
         }
         out.appendSlice(allocator, s[last_end..]) catch @panic("out of memory");
         return Builtins.fromUnits(out.items);
@@ -325,7 +422,7 @@ const RegexBuiltin = struct {
             defer m.deinit();
             if (m.start == s.len) break;
             if (m.end == last_end and m.start == last_end) {
-                pos = advanceIndex(s, m.end, re.flags.unicode);
+                pos = advanceIndex(s, m.end, re.flags.isUnicode());
                 continue;
             }
             fields.append(allocator, Builtins.fromUnits(s[last_end..m.start])) catch @panic("out of memory");
@@ -335,9 +432,128 @@ const RegexBuiltin = struct {
                 if (fields.items.len == limit) return Collection.make(true, fields.items);
             }
             last_end = m.end;
-            pos = if (m.end == m.start) advanceIndex(s, m.end, re.flags.unicode) else m.end;
+            pos = if (m.end == m.start) advanceIndex(s, m.end, re.flags.isUnicode()) else m.end;
         }
         fields.append(allocator, Builtins.fromUnits(s[last_end..])) catch @panic("out of memory");
         return Collection.make(true, fields.items);
+    }
+};
+
+// Unicode character property and ES2024 string property tables for \p{...} / \P{...}.
+const RegexProps = struct {
+    const eq = std.mem.eql;
+
+    fn appendScriptProp(prop: []const u8, out: *std.ArrayList(CharRange)) bool {
+        const sc: []const CharRange = if (eq(u8, prop, "Latin") or eq(u8, prop, "Latn"))
+            &.{ .{ .lo = 'A', .hi = 'Z' }, .{ .lo = 'a', .hi = 'z' }, .{ .lo = 0x00C0, .hi = 0x00D6 }, .{ .lo = 0x00D8, .hi = 0x00F6 }, .{ .lo = 0x00F8, .hi = 0x024F } }
+        else if (eq(u8, prop, "Greek") or eq(u8, prop, "Grek"))
+            &.{.{ .lo = 0x0370, .hi = 0x03FF }}
+        else if (eq(u8, prop, "Cyrillic") or eq(u8, prop, "Cyrl"))
+            &.{.{ .lo = 0x0400, .hi = 0x052F }}
+        else if (eq(u8, prop, "Han") or eq(u8, prop, "Hani"))
+            &.{.{ .lo = 0x4E00, .hi = 0x9FFF }}
+        else if (eq(u8, prop, "Hiragana") or eq(u8, prop, "Hira"))
+            &.{.{ .lo = 0x3041, .hi = 0x3096 }}
+        else if (eq(u8, prop, "Katakana") or eq(u8, prop, "Kana"))
+            &.{.{ .lo = 0x30A1, .hi = 0x30FA }}
+        else if (eq(u8, prop, "Hangul") or eq(u8, prop, "Hang"))
+            &.{.{ .lo = 0xAC00, .hi = 0xD7A3 }}
+        else
+            return false;
+        out.appendSlice(allocator, sc) catch @panic("out of memory");
+        return true;
+    }
+
+    fn appendPropRanges(name: []const u8, out: *std.ArrayList(CharRange)) bool {
+        for ([_][]const u8{ "sc=", "Script=", "scx=", "Script_Extensions=" }) |pfx| {
+            if (std.mem.startsWith(u8, name, pfx)) return appendScriptProp(name[pfx.len..], out);
+        }
+        const prop = if (std.mem.startsWith(u8, name, "gc="))
+            name[3..]
+        else if (std.mem.startsWith(u8, name, "General_Category="))
+            name[17..]
+        else
+            name;
+        const id_start: []const CharRange = &.{
+            .{ .lo = 'A', .hi = 'Z' },       .{ .lo = 'a', .hi = 'z' },
+            .{ .lo = 0x00AA, .hi = 0x00AA }, .{ .lo = 0x00B5, .hi = 0x00B5 },
+            .{ .lo = 0x00BA, .hi = 0x00BA }, .{ .lo = 0x00C0, .hi = 0x00D6 },
+            .{ .lo = 0x00D8, .hi = 0x00F6 }, .{ .lo = 0x00F8, .hi = 0x02C1 },
+            .{ .lo = 0x0370, .hi = 0x0377 }, .{ .lo = 0x0386, .hi = 0x03FF },
+            .{ .lo = 0x0400, .hi = 0x052F }, .{ .lo = 0x3041, .hi = 0x3096 },
+            .{ .lo = 0x30A1, .hi = 0x30FA }, .{ .lo = 0x4E00, .hi = 0x9FFF },
+            .{ .lo = 0xAC00, .hi = 0xD7A3 },
+        };
+        const id_extra: []const CharRange = &.{
+            .{ .lo = '0', .hi = '9' },       .{ .lo = '_', .hi = '_' },
+            .{ .lo = 0x0300, .hi = 0x036F }, .{ .lo = 0x200C, .hi = 0x200D },
+        };
+        const slices: []const CharRange = if (eq(u8, prop, "Any"))
+            &.{.{ .lo = 0x00, .hi = RegexSet.max_cp }}
+        else if (eq(u8, prop, "ASCII"))
+            &.{.{ .lo = 0x00, .hi = 0x7F }}
+        else if (eq(u8, prop, "ASCII_Hex_Digit") or eq(u8, prop, "AHex") or eq(u8, prop, "Hex_Digit") or eq(u8, prop, "Hex"))
+            &.{ .{ .lo = '0', .hi = '9' }, .{ .lo = 'A', .hi = 'F' }, .{ .lo = 'a', .hi = 'f' } }
+        else if (eq(u8, prop, "White_Space") or eq(u8, prop, "space") or eq(u8, prop, "Z") or eq(u8, prop, "Separator"))
+            &.{
+                .{ .lo = 0x09, .hi = 0x0D },     .{ .lo = 0x20, .hi = 0x20 },
+                .{ .lo = 0xA0, .hi = 0xA0 },     .{ .lo = 0x1680, .hi = 0x1680 },
+                .{ .lo = 0x2000, .hi = 0x200A }, .{ .lo = 0x2028, .hi = 0x2029 },
+                .{ .lo = 0x202F, .hi = 0x202F }, .{ .lo = 0x205F, .hi = 0x205F },
+                .{ .lo = 0x3000, .hi = 0x3000 }, .{ .lo = 0xFEFF, .hi = 0xFEFF },
+            }
+        else if (eq(u8, prop, "Lu") or eq(u8, prop, "Uppercase_Letter") or eq(u8, prop, "Uppercase") or eq(u8, prop, "Upper"))
+            &.{ .{ .lo = 'A', .hi = 'Z' }, .{ .lo = 0x00C0, .hi = 0x00D6 }, .{ .lo = 0x00D8, .hi = 0x00DE } }
+        else if (eq(u8, prop, "Ll") or eq(u8, prop, "Lowercase_Letter") or eq(u8, prop, "Lowercase") or eq(u8, prop, "Lower"))
+            &.{ .{ .lo = 'a', .hi = 'z' }, .{ .lo = 0x00DF, .hi = 0x00F6 }, .{ .lo = 0x00F8, .hi = 0x00FF } }
+        else if (eq(u8, prop, "N") or eq(u8, prop, "Number") or eq(u8, prop, "Nd") or eq(u8, prop, "Decimal_Number"))
+            &.{.{ .lo = '0', .hi = '9' }}
+        else if (eq(u8, prop, "P") or eq(u8, prop, "Punctuation"))
+            &.{
+                .{ .lo = 0x21, .hi = 0x23 },     .{ .lo = 0x25, .hi = 0x2A },
+                .{ .lo = 0x2C, .hi = 0x2F },     .{ .lo = 0x3A, .hi = 0x3B },
+                .{ .lo = 0x3F, .hi = 0x40 },     .{ .lo = 0x5B, .hi = 0x5D },
+                .{ .lo = 0x5F, .hi = 0x5F },     .{ .lo = 0x7B, .hi = 0x7B },
+                .{ .lo = 0x7D, .hi = 0x7D },     .{ .lo = 0x2010, .hi = 0x2027 },
+                .{ .lo = 0x3001, .hi = 0x3003 }, .{ .lo = 0x3008, .hi = 0x3011 },
+            }
+        else if (eq(u8, prop, "S") or eq(u8, prop, "Symbol"))
+            &.{
+                .{ .lo = '$', .hi = '$' },       .{ .lo = '+', .hi = '+' },
+                .{ .lo = '<', .hi = '>' },       .{ .lo = '^', .hi = '^' },
+                .{ .lo = '`', .hi = '`' },       .{ .lo = '|', .hi = '|' },
+                .{ .lo = '~', .hi = '~' },       .{ .lo = 0x00A2, .hi = 0x00A6 },
+                .{ .lo = 0x20A0, .hi = 0x20CF },
+            }
+        else if (eq(u8, prop, "Emoji"))
+            &.{ .{ .lo = 0x231A, .hi = 0x231B }, .{ .lo = 0x2600, .hi = 0x27BF }, .{ .lo = 0x1F300, .hi = 0x1FAFF } }
+        else if (eq(u8, prop, "L") or eq(u8, prop, "Letter") or eq(u8, prop, "Alphabetic") or eq(u8, prop, "Alpha") or eq(u8, prop, "ID_Start") or eq(u8, prop, "IDS") or eq(u8, prop, "XID_Start"))
+            id_start
+        else if (eq(u8, prop, "ID_Continue") or eq(u8, prop, "IDC") or eq(u8, prop, "XID_Continue")) {
+            out.appendSlice(allocator, id_start) catch @panic("out of memory");
+            out.appendSlice(allocator, id_extra) catch @panic("out of memory");
+            return true;
+        } else return false;
+        out.appendSlice(allocator, slices) catch @panic("out of memory");
+        return true;
+    }
+
+    fn appendStringProp(name: []const u8, out: *RegexSet.ClassSet, ignore_case: bool) bool {
+        const is_keycap = eq(u8, name, "Emoji_Keycap_Sequence");
+        const is_basic = eq(u8, name, "Basic_Emoji") or eq(u8, name, "RGI_Emoji");
+        const is_other = eq(u8, name, "RGI_Emoji_Modifier_Sequence") or eq(u8, name, "RGI_Emoji_Flag_Sequence") or eq(u8, name, "RGI_Emoji_Tag_Sequence") or eq(u8, name, "RGI_Emoji_ZWJ_Sequence");
+        if (!is_keycap and !is_basic and !is_other) return false;
+        out.may_contain_strings = true;
+        if (is_keycap or eq(u8, name, "RGI_Emoji")) {
+            for ([_]u16{ '#', '*', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' }) |ch| {
+                RegexSet.addStrUnique(&out.strings, &.{ ch, 0xFE0F, 0x20E3 }, ignore_case);
+            }
+        }
+        if (is_basic) {
+            out.chars.appendSlice(allocator, &.{ .{ .lo = 0x231A, .hi = 0x231B }, .{ .lo = 0x2600, .hi = 0x27BF }, .{ .lo = 0x1F300, .hi = 0x1FAFF } }) catch @panic("out of memory");
+            RegexSet.addStrUnique(&out.strings, &.{ 0x2764, 0xFE0F }, ignore_case);
+            RegexSet.normalizeRanges(&out.chars);
+        }
+        return true;
     }
 };

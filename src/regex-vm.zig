@@ -23,39 +23,54 @@ const RegexVm = struct {
 
     const max_steps: usize = 500_000;
 
-    fn foldChar(u: u16, ignore_case: bool) u16 {
+    fn foldChar(u: u16, ignore_case: bool, unicode: bool) u16 {
         if (!ignore_case) return u;
         if (u >= 'A' and u <= 'Z') return u + 32;
+        if ((u >= 0x00C0 and u <= 0x00D6) or (u >= 0x00D8 and u <= 0x00DE)) return u + 32;
+        if (unicode) {
+            if (u == 0x017F) return 's';
+            if (u == 0x212A) return 'k';
+        }
         return u;
     }
-    fn isLineTerminator(u: u16) bool {
-        return u == '\n' or u == '\r' or u == 0x2028 or u == 0x2029;
+    fn isLineTerminator(cp: u32) bool {
+        return cp == '\n' or cp == '\r' or cp == 0x2028 or cp == 0x2029;
     }
-    fn isWordChar(u: u16) bool {
-        return (u >= 'a' and u <= 'z') or (u >= 'A' and u <= 'Z') or (u >= '0' and u <= '9') or u == '_';
+    fn isWordChar(cp: u32) bool {
+        return (cp >= 'a' and cp <= 'z') or (cp >= 'A' and cp <= 'Z') or (cp >= '0' and cp <= '9') or cp == '_';
     }
-    fn matchShorthand(kind: Shorthand, u: u16) bool {
+    fn matchShorthand(kind: Shorthand, cp: u32) bool {
+        if (cp > 0xFFFF) return kind == .not_digit or kind == .not_word or kind == .not_space;
+        const u: u16 = @intCast(cp);
         return switch (kind) {
             .digit => u >= '0' and u <= '9',
             .not_digit => !(u >= '0' and u <= '9'),
-            .word => isWordChar(u),
-            .not_word => !isWordChar(u),
+            .word => isWordChar(cp),
+            .not_word => !isWordChar(cp),
             .space => NumberBuiltin.isSpaceUnit(u),
             .not_space => !NumberBuiltin.isSpaceUnit(u),
         };
     }
-    fn matchClass(self: *const RegexVm, cls_idx: usize, u: u16) bool {
+    fn altFold(cp: u32) ?u32 {
+        if (cp >= 'a' and cp <= 'z') return cp - 32;
+        if (cp >= 'A' and cp <= 'Z') return cp + 32;
+        if ((cp >= 0xE0 and cp <= 0xF6) or (cp >= 0xF8 and cp <= 0xFE)) return cp - 32;
+        if ((cp >= 0xC0 and cp <= 0xD6) or (cp >= 0xD8 and cp <= 0xDE)) return cp + 32;
+        return null;
+    }
+    fn matchClass(self: *const RegexVm, cls_idx: usize, cp: u32) bool {
         const cls = self.re.classes[cls_idx];
-        var hit = (cls.digit and matchShorthand(.digit, u)) or
-            (cls.not_digit and matchShorthand(.not_digit, u)) or
-            (cls.word and matchShorthand(.word, u)) or
-            (cls.not_word and matchShorthand(.not_word, u)) or
-            (cls.space and matchShorthand(.space, u)) or
-            (cls.not_space and matchShorthand(.not_space, u));
+        if (cls.exact) return RegexSet.contains(cls.ranges, cp);
+        var hit = (cls.digit and matchShorthand(.digit, cp)) or
+            (cls.not_digit and matchShorthand(.not_digit, cp)) or
+            (cls.word and matchShorthand(.word, cp)) or
+            (cls.not_word and matchShorthand(.not_word, cp)) or
+            (cls.space and matchShorthand(.space, cp)) or
+            (cls.not_space and matchShorthand(.not_space, cp));
         if (!hit) {
-            const alt: ?u16 = if (!self.re.flags.ignore_case) null else if (u >= 'a' and u <= 'z') u - 32 else if (u >= 'A' and u <= 'Z') u + 32 else null;
+            const alt: ?u32 = if (self.re.flags.ignore_case) altFold(cp) else null;
             for (cls.ranges) |r| {
-                if ((u >= r.lo and u <= r.hi) or (alt != null and alt.? >= r.lo and alt.? <= r.hi)) {
+                if ((cp >= r.lo and cp <= r.hi) or (alt != null and alt.? >= r.lo and alt.? <= r.hi)) {
                     hit = true;
                     break;
                 }
@@ -109,35 +124,41 @@ const RegexVm = struct {
     }
 
     fn stepChar(self: *const RegexVm, ch: u16, pos: *usize) bool {
+        const uni = self.re.flags.isUnicode();
         if (self.backward) {
             if (pos.* == 0) return false;
-            if (foldChar(self.input[pos.* - 1], self.re.flags.ignore_case) != foldChar(ch, self.re.flags.ignore_case)) return false;
+            if (foldChar(self.input[pos.* - 1], self.re.flags.ignore_case, uni) != foldChar(ch, self.re.flags.ignore_case, uni)) return false;
             pos.* -= 1;
             return true;
         }
         if (pos.* >= self.input.len) return false;
-        if (foldChar(self.input[pos.*], self.re.flags.ignore_case) != foldChar(ch, self.re.flags.ignore_case)) return false;
+        if (foldChar(self.input[pos.*], self.re.flags.ignore_case, uni) != foldChar(ch, self.re.flags.ignore_case, uni)) return false;
         pos.* += 1;
         return true;
     }
 
     fn stepUnit(self: *const RegexVm, inst: RegInst, pos: *usize) bool {
+        const uni = self.re.flags.isUnicode();
         const idx = if (self.backward) blk: {
             if (pos.* == 0) return false;
-            break :blk RegexBuiltin.retreatIndex(self.input, pos.*, self.re.flags.unicode);
+            break :blk RegexBuiltin.retreatIndex(self.input, pos.*, uni);
         } else blk: {
             if (pos.* >= self.input.len) return false;
             break :blk pos.*;
         };
         const u = self.input[idx];
+        const cp: u32 = if (uni and idx + 1 < self.input.len and u >= 0xD800 and u <= 0xDBFF and self.input[idx + 1] >= 0xDC00 and self.input[idx + 1] <= 0xDFFF)
+            0x10000 + ((@as(u32, u - 0xD800) << 10) | @as(u32, self.input[idx + 1] - 0xDC00))
+        else
+            @as(u32, u);
         const ok = switch (inst) {
-            .any => self.re.flags.dot_all or !isLineTerminator(u),
-            .shorthand => |sh| matchShorthand(sh, u),
-            .class => |cls_idx| self.matchClass(cls_idx, u),
+            .any => self.re.flags.dot_all or !isLineTerminator(cp),
+            .shorthand => |sh| matchShorthand(sh, cp),
+            .class => |cls_idx| self.matchClass(cls_idx, cp),
             else => unreachable,
         };
         if (!ok) return false;
-        pos.* = if (self.backward) idx else RegexBuiltin.advanceIndex(self.input, idx, self.re.flags.unicode);
+        pos.* = if (self.backward) idx else RegexBuiltin.advanceIndex(self.input, idx, uni);
         return true;
     }
 
@@ -146,18 +167,19 @@ const RegexVm = struct {
         const ge = self.ends[gid - 1];
         if (gs == null or ge == null) return true;
         const slice = self.input[gs.?..ge.?];
+        const uni = self.re.flags.isUnicode();
         if (self.backward) {
             if (pos.* < slice.len) return false;
             const start_cmp = pos.* - slice.len;
             for (slice, 0..) |ch, k| {
-                if (foldChar(self.input[start_cmp + k], self.re.flags.ignore_case) != foldChar(ch, self.re.flags.ignore_case)) return false;
+                if (foldChar(self.input[start_cmp + k], self.re.flags.ignore_case, uni) != foldChar(ch, self.re.flags.ignore_case, uni)) return false;
             }
             pos.* = start_cmp;
             return true;
         }
         if (pos.* + slice.len > self.input.len) return false;
         for (slice, 0..) |ch, k| {
-            if (foldChar(self.input[pos.* + k], self.re.flags.ignore_case) != foldChar(ch, self.re.flags.ignore_case)) return false;
+            if (foldChar(self.input[pos.* + k], self.re.flags.ignore_case, uni) != foldChar(ch, self.re.flags.ignore_case, uni)) return false;
         }
         pos.* += slice.len;
         return true;
@@ -295,8 +317,216 @@ const RegexVm = struct {
             }
             if (anchored) return null;
             if (pos == input.len) break;
-            pos = RegexBuiltin.advanceIndex(input, pos, re.flags.unicode);
+            pos = RegexBuiltin.advanceIndex(input, pos, re.flags.isUnicode());
         }
         return null;
+    }
+};
+
+// ES2024 UnicodeSets (v-flag) character/string set algebra and Unicode property tables.
+const RegexSet = struct {
+    const max_cp: u32 = 0x10FFFF;
+
+    const ClassSet = struct {
+        chars: std.ArrayList(CharRange) = .empty,
+        strings: std.ArrayList([]u16) = .empty,
+        may_contain_strings: bool = false,
+
+        fn deinit(self: *ClassSet) void {
+            self.chars.deinit(allocator);
+            for (self.strings.items) |s| allocator.free(s);
+            self.strings.deinit(allocator);
+        }
+    };
+
+    fn contains(ranges: []const CharRange, cp: u32) bool {
+        var lo: usize = 0;
+        var hi: usize = ranges.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            const r = ranges[mid];
+            if (cp < r.lo) {
+                hi = mid;
+            } else if (cp > r.hi) {
+                lo = mid + 1;
+            } else {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    fn lessRange(_: void, a: CharRange, b: CharRange) bool {
+        return if (a.lo != b.lo) a.lo < b.lo else a.hi < b.hi;
+    }
+
+    fn normalizeRanges(list: *std.ArrayList(CharRange)) void {
+        if (list.items.len <= 1) return;
+        std.mem.sort(CharRange, list.items, {}, lessRange);
+        var write: usize = 0;
+        for (list.items[1..]) |r| {
+            if (r.lo <= list.items[write].hi + 1) {
+                if (r.hi > list.items[write].hi) list.items[write].hi = r.hi;
+            } else {
+                write += 1;
+                list.items[write] = r;
+            }
+        }
+        list.items.len = write + 1;
+    }
+
+    fn complementRanges(sorted: []const CharRange) []CharRange {
+        var out: std.ArrayList(CharRange) = .empty;
+        var cursor: u32 = 0;
+        for (sorted) |r| {
+            if (r.lo > cursor) out.append(allocator, .{ .lo = cursor, .hi = r.lo - 1 }) catch @panic("out of memory");
+            if (r.hi >= max_cp) return out.toOwnedSlice(allocator) catch @panic("out of memory");
+            cursor = r.hi + 1;
+        }
+        if (cursor <= max_cp) out.append(allocator, .{ .lo = cursor, .hi = max_cp }) catch @panic("out of memory");
+        return out.toOwnedSlice(allocator) catch @panic("out of memory");
+    }
+
+    fn intersectRanges(a: []const CharRange, b: []const CharRange) []CharRange {
+        var out: std.ArrayList(CharRange) = .empty;
+        var i: usize = 0;
+        var j: usize = 0;
+        while (i < a.len and j < b.len) {
+            const lo = @max(a[i].lo, b[j].lo);
+            const hi = @min(a[i].hi, b[j].hi);
+            if (lo <= hi) out.append(allocator, .{ .lo = lo, .hi = hi }) catch @panic("out of memory");
+            if (a[i].hi < b[j].hi) i += 1 else j += 1;
+        }
+        return out.toOwnedSlice(allocator) catch @panic("out of memory");
+    }
+
+    fn subtractRanges(a: []const CharRange, b: []const CharRange) []CharRange {
+        const inv = complementRanges(b);
+        defer allocator.free(inv);
+        return intersectRanges(a, inv);
+    }
+
+    fn addFoldMirror(list: *std.ArrayList(CharRange), orig: []const CharRange, src_lo: u32, src_hi: u32, dst_lo: u32) void {
+        for (orig) |r| {
+            const lo = @max(r.lo, src_lo);
+            const hi = @min(r.hi, src_hi);
+            if (lo <= hi) {
+                list.append(allocator, .{ .lo = dst_lo + (lo - src_lo), .hi = dst_lo + (hi - src_lo) }) catch @panic("out of memory");
+            }
+        }
+    }
+
+    fn caseFoldRanges(list: *std.ArrayList(CharRange)) void {
+        normalizeRanges(list);
+        if (list.items.len == 0) return;
+        const orig = allocator.dupe(CharRange, list.items) catch @panic("out of memory");
+        defer allocator.free(orig);
+        addFoldMirror(list, orig, 'A', 'Z', 'a');
+        addFoldMirror(list, orig, 'a', 'z', 'A');
+        addFoldMirror(list, orig, 0x00C0, 0x00D6, 0x00E0);
+        addFoldMirror(list, orig, 0x00E0, 0x00F6, 0x00C0);
+        addFoldMirror(list, orig, 0x00D8, 0x00DE, 0x00F8);
+        addFoldMirror(list, orig, 0x00F8, 0x00FE, 0x00D8);
+        if (contains(orig, 's') or contains(orig, 'S') or contains(orig, 0x017F)) {
+            for ([_]u32{ 's', 'S', 0x017F }) |cp| list.append(allocator, .{ .lo = cp, .hi = cp }) catch @panic("out of memory");
+        }
+        if (contains(orig, 'k') or contains(orig, 'K') or contains(orig, 0x212A)) {
+            for ([_]u32{ 'k', 'K', 0x212A }) |cp| list.append(allocator, .{ .lo = cp, .hi = cp }) catch @panic("out of memory");
+        }
+        normalizeRanges(list);
+    }
+
+    fn foldStrEql(a: []const u16, b: []const u16, ignore_case: bool) bool {
+        if (a.len != b.len) return false;
+        for (a, b) |ca, cb| {
+            if (RegexVm.foldChar(ca, ignore_case, true) != RegexVm.foldChar(cb, ignore_case, true)) return false;
+        }
+        return true;
+    }
+
+    fn addStrUnique(list: *std.ArrayList([]u16), s: []const u16, ignore_case: bool) void {
+        for (list.items) |prev| if (foldStrEql(prev, s, ignore_case)) return;
+        list.append(allocator, allocator.dupe(u16, s) catch @panic("out of memory")) catch @panic("out of memory");
+    }
+
+    fn replaceChars(dst: *ClassSet, owned: []CharRange) void {
+        dst.chars.deinit(allocator);
+        dst.chars = .empty;
+        dst.chars.appendSlice(allocator, owned) catch @panic("out of memory");
+        allocator.free(owned);
+    }
+
+    fn unionInto(dst: *ClassSet, rhs: *const ClassSet, ignore_case: bool) void {
+        dst.may_contain_strings = dst.may_contain_strings or rhs.may_contain_strings;
+        dst.chars.appendSlice(allocator, rhs.chars.items) catch @panic("out of memory");
+        normalizeRanges(&dst.chars);
+        for (rhs.strings.items) |s| addStrUnique(&dst.strings, s, ignore_case);
+    }
+
+    fn intersectInto(dst: *ClassSet, rhs: *const ClassSet, ignore_case: bool) void {
+        dst.may_contain_strings = dst.may_contain_strings and rhs.may_contain_strings;
+        replaceChars(dst, intersectRanges(dst.chars.items, rhs.chars.items));
+        var write: usize = 0;
+        for (dst.strings.items) |s| {
+            var keep = false;
+            for (rhs.strings.items) |t| if (foldStrEql(s, t, ignore_case)) {
+                keep = true;
+                break;
+            };
+            if (keep) {
+                dst.strings.items[write] = s;
+                write += 1;
+            } else allocator.free(s);
+        }
+        dst.strings.items.len = write;
+    }
+
+    fn subtractInto(dst: *ClassSet, rhs: *const ClassSet, ignore_case: bool) void {
+        replaceChars(dst, subtractRanges(dst.chars.items, rhs.chars.items));
+        var write: usize = 0;
+        for (dst.strings.items) |s| {
+            var drop = false;
+            for (rhs.strings.items) |t| if (foldStrEql(s, t, ignore_case)) {
+                drop = true;
+                break;
+            };
+            if (drop) {
+                allocator.free(s);
+            } else {
+                dst.strings.items[write] = s;
+                write += 1;
+            }
+        }
+        dst.strings.items.len = write;
+    }
+
+    fn negateInPlace(dst: *ClassSet) RegexParser.ParseErr!void {
+        if (dst.may_contain_strings) return error.InvalidPattern;
+        replaceChars(dst, complementRanges(dst.chars.items));
+    }
+
+    fn shorthandRanges(esc: u16, ignore_case: bool) []CharRange {
+        const ws: []const CharRange = &.{
+            .{ .lo = 0x09, .hi = 0x0D },     .{ .lo = 0x20, .hi = 0x20 },
+            .{ .lo = 0xA0, .hi = 0xA0 },     .{ .lo = 0x1680, .hi = 0x1680 },
+            .{ .lo = 0x2000, .hi = 0x200A }, .{ .lo = 0x2028, .hi = 0x2029 },
+            .{ .lo = 0x202F, .hi = 0x202F }, .{ .lo = 0x205F, .hi = 0x205F },
+            .{ .lo = 0x3000, .hi = 0x3000 }, .{ .lo = 0xFEFF, .hi = 0xFEFF },
+        };
+        const base: []const CharRange = switch (esc) {
+            'd', 'D' => &.{.{ .lo = '0', .hi = '9' }},
+            'w', 'W' => &.{ .{ .lo = '0', .hi = '9' }, .{ .lo = 'A', .hi = 'Z' }, .{ .lo = '_', .hi = '_' }, .{ .lo = 'a', .hi = 'z' } },
+            's', 'S' => ws,
+            else => unreachable,
+        };
+        var list: std.ArrayList(CharRange) = .empty;
+        list.appendSlice(allocator, base) catch @panic("out of memory");
+        if (ignore_case) caseFoldRanges(&list) else normalizeRanges(&list);
+        if (esc == 'D' or esc == 'W' or esc == 'S') {
+            const inv = complementRanges(list.items);
+            list.deinit(allocator);
+            return inv;
+        }
+        return list.toOwnedSlice(allocator) catch @panic("out of memory");
     }
 };

@@ -72,9 +72,6 @@ const HttpIncoming = struct {
     fn flushStreamEvents(self: *HttpIncoming) void {
         if (self.hasFlowTrigger() and !self.paused) NodeHttpAgent.flushIncoming(self, .undef);
     }
-    fn flushWithReceiver(self: *HttpIncoming, receiver: V) void {
-        NodeHttpAgent.flushIncoming(self, receiver);
-    }
 };
 
 const HttpServerRes = struct {
@@ -127,8 +124,20 @@ const HttpServer = struct {
     const max_body_bytes: usize = 64 * 1024 * 1024;
     const ConnSlot = struct {
         thread: std.Thread = undefined,
+        stream: std.Io.net.Stream = undefined,
         done: std.atomic.Value(bool) = .init(false),
+        stream_closed: std.atomic.Value(bool) = .init(false),
+        shutdown_sent: bool = false,
         active_ex: ?*PendingExchange = null,
+
+        fn shutdownStream(self: *ConnSlot) void {
+            if (self.shutdown_sent or self.stream_closed.load(.acquire)) return;
+            self.shutdown_sent = true;
+            self.stream.shutdown(global_io, .both) catch {};
+        }
+        fn closeStreamOnce(self: *ConnSlot) void {
+            if (!self.stream_closed.swap(true, .acq_rel)) self.stream.close(global_io);
+        }
     };
 
     request_listeners: std.ArrayList(V) = .empty,
@@ -167,17 +176,28 @@ const HttpServer = struct {
             self.net_server = null;
         }
     }
+    fn closeIdleKeepAlive(self: *HttpServer) void {
+        self.queue_mutex.lockUncancelable(global_io);
+        for (self.conn_slots.items) |slot| if (slot.active_ex == null) slot.shutdownStream();
+        self.queue_mutex.unlock(global_io);
+    }
     fn reapConns(self: *HttpServer, force: bool) bool {
         var slots: std.ArrayList(*ConnSlot) = .empty;
         defer slots.deinit(work_alloc);
         self.queue_mutex.lockUncancelable(global_io);
+        const stopping = self.stopping.load(.acquire);
         var i: usize = 0;
         while (i < self.conn_slots.items.len) {
-            if (force or self.conn_slots.items[i].done.load(.acquire)) {
-                const slot = self.conn_slots.swapRemove(i);
-                if (force) if (slot.active_ex) |ex| ex.abort();
+            const slot = self.conn_slots.items[i];
+            if (force or slot.done.load(.acquire)) {
+                _ = self.conn_slots.swapRemove(i);
+                if (force) {
+                    if (slot.active_ex) |ex| ex.abort();
+                    slot.shutdownStream();
+                }
                 slots.append(work_alloc, slot) catch @panic("out of memory");
             } else {
+                if (stopping and slot.active_ex == null) slot.shutdownStream();
                 i += 1;
             }
         }
@@ -185,6 +205,7 @@ const HttpServer = struct {
         self.queue_mutex.unlock(global_io);
         for (slots.items) |slot| {
             slot.thread.join();
+            slot.closeStreamOnce();
             work_alloc.destroy(slot);
         }
         return idle;
@@ -223,9 +244,9 @@ const HttpServer = struct {
                 stream.close(global_io);
                 continue;
             };
-            slot.* = .{};
+            slot.* = .{ .stream = stream };
             srv.queue_mutex.lockUncancelable(global_io);
-            const spawned = if (!srv.stopping.load(.acquire)) std.Thread.spawn(.{}, connWorker, .{ srv, slot, stream }) catch null else null;
+            const spawned = if (!srv.stopping.load(.acquire)) std.Thread.spawn(.{}, connWorker, .{ srv, slot }) catch null else null;
             if (spawned) |t| {
                 slot.thread = t;
                 srv.conn_slots.append(work_alloc, slot) catch @panic("out of memory");
@@ -236,69 +257,98 @@ const HttpServer = struct {
             srv.queue_mutex.unlock(global_io);
         }
     }
-    fn writeResponse(w: *std.Io.Writer, ex: *const PendingExchange, is_head: bool) void {
+    fn hasConnToken(value: []const u8, token: []const u8) bool {
+        var it = std.mem.splitScalar(u8, value, ',');
+        while (it.next()) |part| if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, part, " \t"), token)) return true;
+        return false;
+    }
+    fn responseSetsConnectionClose(headers: []const HttpHeaderPair) bool {
+        for (headers) |h| if (std.ascii.eqlIgnoreCase(h.name, "connection") and hasConnToken(h.value, "close")) return true;
+        return false;
+    }
+    fn writeResponse(w: *std.Io.Writer, ex: *const PendingExchange, is_head: bool, keep_alive: bool) bool {
         const phrase = if (ex.status_message.len > 0) ex.status_message else NodeHttpServer.statusPhrase(ex.status_code);
-        w.print("HTTP/1.1 {d} {s}\r\n", .{ ex.status_code, phrase }) catch return;
+        w.print("HTTP/1.1 {d} {s}\r\n", .{ ex.status_code, phrase }) catch return false;
         var flags: [3]bool = .{ false, false, false };
         for (ex.res_headers.items) |h| {
             inline for (.{ "content-length", "transfer-encoding", "connection" }, 0..) |nm, k| flags[k] = flags[k] or std.ascii.eqlIgnoreCase(h.name, nm);
             var vecs: [4][]const u8 = .{ h.name, ": ", h.value, "\r\n" };
-            w.writeVecAll(&vecs) catch return;
+            w.writeVecAll(&vecs) catch return false;
         }
         const no_body = (ex.status_code >= 100 and ex.status_code < 200) or ex.status_code == 204 or ex.status_code == 304;
-        if (!flags[0] and !flags[1] and !no_body) w.print("Content-Length: {d}\r\n", .{ex.res_body.len}) catch return;
-        if (!flags[2]) w.writeAll("Connection: close\r\n") catch return;
-        w.writeAll("\r\n") catch return;
-        if (!is_head and !no_body and ex.res_body.len > 0) w.writeAll(ex.res_body) catch return;
-        w.flush() catch return;
+        if (!flags[0] and !flags[1] and !no_body) w.print("Content-Length: {d}\r\n", .{ex.res_body.len}) catch return false;
+        if (!flags[2]) w.writeAll(if (keep_alive) "Connection: keep-alive\r\n" else "Connection: close\r\n") catch return false;
+        w.writeAll("\r\n") catch return false;
+        if (!is_head and !no_body and ex.res_body.len > 0) w.writeAll(ex.res_body) catch return false;
+        w.flush() catch return false;
+        return true;
     }
-    fn connWorker(srv: *HttpServer, slot: *ConnSlot, stream: std.Io.net.Stream) void {
-        defer slot.done.store(true, .release);
-        defer stream.close(global_io);
-        var read_buf: [16384]u8 = undefined;
-        var write_buf: [8192]u8 = undefined;
-        var sr = stream.reader(global_io, &read_buf);
-        var sw = stream.writer(global_io, &write_buf);
-        var http_srv = std.http.Server.init(&sr.interface, &sw.interface);
-        var req = http_srv.receiveHead() catch return;
-        const ex = work_alloc.create(PendingExchange) catch @panic("out of memory");
-        ex.* = .{};
-        defer ex.release();
-        defer ex.worker_done.store(true, .release);
-        const U = NodeHttpClient;
-        ex.method = U.dupeBytes(work_alloc, @tagName(req.head.method));
-        ex.url = U.dupeBytes(work_alloc, req.head.target);
-        ex.http_version = U.dupeBytes(work_alloc, if (req.head.version == .@"HTTP/1.0") "1.0" else "1.1");
-        var hit = req.iterateHeaders();
-        while (hit.next()) |h| ex.req_headers.append(work_alloc, .{ .name = U.dupeBytes(work_alloc, h.name), .value = U.dupeBytes(work_alloc, h.value) }) catch @panic("out of memory");
-        const is_head = req.head.method == .HEAD;
-        if (req.head.expect != null) {
-            req.writeExpectContinue() catch return;
-            sw.interface.flush() catch return;
-        }
-        if (req.head.transfer_encoding == .chunked or (req.head.content_length orelse 0) > 0) {
-            var body_buf: [4096]u8 = undefined;
-            ex.req_body = http_srv.reader.bodyReader(&body_buf, req.head.transfer_encoding, req.head.content_length).allocRemaining(work_alloc, .limited(max_body_bytes)) catch return;
-        }
-        srv.queue_mutex.lockUncancelable(global_io);
-        if (srv.stopping.load(.acquire)) {
-            srv.queue_mutex.unlock(global_io);
-            return;
-        }
-        slot.active_ex = ex;
-        ex.refs.store(2, .release);
-        srv.incoming_queue.append(work_alloc, ex) catch @panic("out of memory");
-        srv.queue_mutex.unlock(global_io);
+    fn connWorker(srv: *HttpServer, slot: *ConnSlot) void {
         defer {
             srv.queue_mutex.lockUncancelable(global_io);
-            slot.active_ex = null;
+            slot.closeStreamOnce();
+            slot.done.store(true, .release);
             srv.queue_mutex.unlock(global_io);
+            if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
         }
-        ex.mutex.lockUncancelable(global_io);
-        while (!ex.res_ready and !ex.aborted) ex.cond.waitUncancelable(global_io, &ex.mutex);
-        const ready = ex.res_ready and !ex.aborted;
-        ex.mutex.unlock(global_io);
-        if (ready) writeResponse(&sw.interface, ex, is_head);
+        var read_buf: [16384]u8 = undefined;
+        var write_buf: [8192]u8 = undefined;
+        var sr = slot.stream.reader(global_io, &read_buf);
+        var sw = slot.stream.writer(global_io, &write_buf);
+        var http_srv = std.http.Server.init(&sr.interface, &sw.interface);
+        const U = NodeHttpClient;
+        while (!srv.stopping.load(.acquire)) {
+            var req = http_srv.receiveHead() catch break;
+            const ex = work_alloc.create(PendingExchange) catch @panic("out of memory");
+            ex.* = .{};
+            defer ex.release();
+            defer ex.worker_done.store(true, .release);
+            ex.method = U.dupeBytes(work_alloc, @tagName(req.head.method));
+            ex.url = U.dupeBytes(work_alloc, req.head.target);
+            ex.http_version = U.dupeBytes(work_alloc, if (req.head.version == .@"HTTP/1.0") "1.0" else "1.1");
+            var saw_close = false;
+            var saw_keep = false;
+            var hit = req.iterateHeaders();
+            while (hit.next()) |h| {
+                if (std.ascii.eqlIgnoreCase(h.name, "connection")) {
+                    if (hasConnToken(h.value, "close")) saw_close = true;
+                    if (hasConnToken(h.value, "keep-alive")) saw_keep = true;
+                }
+                ex.req_headers.append(work_alloc, .{ .name = U.dupeBytes(work_alloc, h.name), .value = U.dupeBytes(work_alloc, h.value) }) catch @panic("out of memory");
+            }
+            const client_keep = if (saw_close) false else if (req.head.version == .@"HTTP/1.0") saw_keep else req.head.keep_alive;
+            const is_head = req.head.method == .HEAD;
+            if (req.head.expect != null) {
+                req.writeExpectContinue() catch break;
+                sw.interface.flush() catch break;
+            }
+            if (req.head.transfer_encoding == .chunked or (req.head.content_length orelse 0) > 0) {
+                var body_buf: [4096]u8 = undefined;
+                ex.req_body = http_srv.reader.bodyReader(&body_buf, req.head.transfer_encoding, req.head.content_length).allocRemaining(work_alloc, .limited(max_body_bytes)) catch break;
+            } else http_srv.reader.state = .ready;
+            srv.queue_mutex.lockUncancelable(global_io);
+            if (srv.stopping.load(.acquire)) {
+                srv.queue_mutex.unlock(global_io);
+                break;
+            }
+            slot.active_ex = ex;
+            ex.refs.store(2, .release);
+            srv.incoming_queue.append(work_alloc, ex) catch @panic("out of memory");
+            srv.queue_mutex.unlock(global_io);
+            if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
+            defer {
+                srv.queue_mutex.lockUncancelable(global_io);
+                slot.active_ex = null;
+                srv.queue_mutex.unlock(global_io);
+            }
+            ex.mutex.lockUncancelable(global_io);
+            while (!ex.res_ready and !ex.aborted) ex.cond.waitUncancelable(global_io, &ex.mutex);
+            const ready = ex.res_ready and !ex.aborted;
+            ex.mutex.unlock(global_io);
+            if (!ready) break;
+            const keep_alive = client_keep and !srv.stopping.load(.acquire) and !responseSetsConnectionClose(ex.res_headers.items);
+            if (!writeResponse(&sw.interface, ex, is_head, keep_alive) or !keep_alive) break;
+        }
     }
 };
 
@@ -330,7 +380,7 @@ const HttpServerRuntime = struct {
         if (pending != null) {
             inc.clearListeners();
         } else if (inc.hasFlowTrigger() and !inc.paused) {
-            inc.flushWithReceiver(inc_v);
+            NodeHttpAgent.flushIncoming(inc, inc_v);
         }
     }
     fn poll() bool {
@@ -439,7 +489,9 @@ const NodeHttpServer = struct {
             srv.listening = false;
             srv.closed = true;
             srv.stopAccept();
+            srv.closeIdleKeepAlive();
             if (Builtins.arg(args, 0) == .callable) if (std.mem.indexOfScalar(*Collection, HttpServerRuntime.active_servers.items, base.collection) != null) srv.close_listeners.append(allocator, args[0].read()) catch @panic("out of memory") else RtHelpers.scheduleCallback(args[0], null);
+            if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
             return base.read();
         }
         if (comptime eq(u8, name, "address")) return if (!srv.listening) .nil else Collection.make(false, &.{ str("address"), RtHelpers.makeStr(srv.bound_host), str("family"), str(if (srv.bound_addr == .ip4) "IPv4" else "IPv6"), str("port"), num(@floatFromInt(srv.bound_port)) });
@@ -453,29 +505,15 @@ const NodeHttpServer = struct {
         if (comptime eq(u8, name, "off") or eq(u8, name, "removeListener")) return base.read();
         fail("unsupported http.Server method");
     }
-    fn incomingGetProperty(inc: *const HttpIncoming, name: []const u8) V {
-        return NodeHttpAgent.incomingGetProperty(inc, name);
-    }
-    fn incomingMethod(comptime name: []const u8, base: V, args: []const V) V {
-        return NodeHttpAgent.incomingMethod(name, base, args);
-    }
-    fn incomingSetProperty(inc: *HttpIncoming, name: []const u8, value: V) bool {
-        if (eq(u8, name, "url")) {
-            RtHelpers.adoptStr(&inc.url, RtHelpers.toWebString(value));
-            return true;
-        }
-        if (eq(u8, name, "method")) {
-            RtHelpers.adoptStr(&inc.method, RtHelpers.toWebString(value));
-            return true;
-        }
-        return false;
-    }
+    const incomingGetProperty = NodeHttpAgent.incomingGetProperty;
+    const incomingMethod = NodeHttpAgent.incomingMethod;
+    const incomingSetProperty = NodeHttpAgent.incomingSetProperty;
+    const emitResEvent = NodeHttpAgent.emitResEvent;
+    const resGetProperty = NodeHttpAgent.resGetProperty;
+    const resSetProperty = NodeHttpAgent.resSetProperty;
     fn isResEnded(res_col: *const Collection) bool {
         const res = res_col.http_server_res.?;
         return res.writable_ended or res.destroyed;
-    }
-    fn emitResEvent(res_col: *Collection, ev_name: []const u8, borrowed_args: []const V) bool {
-        return NodeHttpAgent.emitResEvent(res_col, ev_name, borrowed_args);
     }
     fn writeChunk(res_col: *Collection, chunk: V, enc_arg: V) bool {
         const res = res_col.http_server_res.?;
@@ -500,21 +538,6 @@ const NodeHttpServer = struct {
         if (cb) |f| RtHelpers.scheduleCallback(f, null);
         if (pending == null) _ = NodeHttpAgent.emitListWithReceiver(&res.listeners[1], base, &.{});
         res.clearListeners();
-    }
-    fn resGetProperty(res: *const HttpServerRes, name: []const u8) V {
-        return NodeHttpAgent.resGetProperty(res, name);
-    }
-    fn resSetProperty(res: *HttpServerRes, name: []const u8, value: V) bool {
-        if (eq(u8, name, "statusCode")) {
-            const n = NumberBuiltin.toNumber(value);
-            if (!std.math.isFinite(n) or n < 100 or n > 999) _ = RtHelpers.throwCodeError("RangeError", "ERR_HTTP_INVALID_STATUS_CODE", "Invalid status code") else res.status_code = @intFromFloat(@trunc(n));
-            return true;
-        }
-        if (eq(u8, name, "statusMessage")) {
-            RtHelpers.adoptStr(&res.status_message, RtHelpers.toWebString(value));
-            return true;
-        }
-        return false;
     }
     fn resMethod(comptime name: []const u8, base: V, args: []const V) V {
         const res = base.collection.http_server_res.?;

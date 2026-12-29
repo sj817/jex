@@ -9,17 +9,13 @@ const TeeState = struct {
     refs: usize = 2,
 
     fn clearRefs(self: *TeeState) void {
-        const rc = self.reader_col;
-        const cp = self.cancel_p;
-        const r0 = self.reasons[0];
-        const r1 = self.reasons[1];
+        const cols = [_]?*Collection{ self.reader_col, self.cancel_p };
+        const rs = self.reasons;
         self.reader_col = null;
         self.cancel_p = null;
         self.reasons = .{ .undef, .undef };
-        if (rc) |c| c.drop();
-        if (cp) |c| c.drop();
-        r0.drop();
-        r1.drop();
+        for (cols) |c_opt| if (c_opt) |c| c.drop();
+        for (rs) |r| r.drop();
     }
     fn release(self: *TeeState) void {
         self.refs -= 1;
@@ -35,16 +31,24 @@ const TeeState = struct {
 };
 
 const WebStreamObj = struct {
-    const Kind = enum { readable, writable, transform, compression, decompression, reader, writer, r_ctrl, w_ctrl, t_ctrl };
+    const Kind = enum { readable, writable, transform, compression, decompression, reader, writer, r_ctrl, w_ctrl, t_ctrl, byob_req };
     const State = enum { readable, closed, errored };
     const WriteReq = struct { chunk: V, promise: *Collection, is_close: bool };
+    const ByobReq = struct { view: V, promise: *Collection, is_auto: bool = false };
 
     kind: Kind,
     r_state: State = .readable,
+    r_is_bytes: bool = false,
+    is_byob: bool = false,
+    byob_responded: bool = false,
+    r_auto_alloc: usize = 0,
     r_queue: std.ArrayList(V) = .empty,
     r_read_reqs: std.ArrayList(*Collection) = .empty,
+    r_byob_reqs: std.ArrayList(ByobReq) = .empty,
     r_closed_p: ?*Collection = null,
     r_error: V = .undef,
+    byob_view: V = .undef,
+    byob_promise: ?*Collection = null,
     r_locked: bool = false,
     r_pull_fn: V = .undef,
     r_cancel_fn: V = .undef,
@@ -75,17 +79,22 @@ const WebStreamObj = struct {
         WebStreamRuntime.all_ws.append(allocator, ws) catch @panic("out of memory");
         return ws;
     }
+    fn dropReqList(list: anytype) void {
+        var saved = list.*;
+        list.* = .empty;
+        for (saved.items) |req| {
+            if (@hasField(@TypeOf(req), "view")) req.view.drop() else req.chunk.drop();
+            req.promise.drop();
+        }
+        saved.deinit(allocator);
+    }
     fn clearCallbacks(self: *WebStreamObj) void {
-        var saved_rq = self.r_queue;
         var saved_reqs = self.r_read_reqs;
-        var saved_wq = self.w_queue;
-        self.r_queue = .empty;
         self.r_read_reqs = .empty;
-        self.w_queue = .empty;
-        const singles = [_]V{ self.r_error, self.r_pull_fn, self.r_cancel_fn, self.w_error, self.w_write_fn, self.w_close_fn, self.w_abort_fn };
-        inline for (.{ &self.r_error, &self.r_pull_fn, &self.r_cancel_fn, &self.w_error, &self.w_write_fn, &self.w_close_fn, &self.w_abort_fn }) |slot| slot.* = .undef;
-        const cols = [_]?*Collection{ self.r_closed_p, self.w_closed_p, self.t_readable, self.t_writable, self.owner };
-        inline for (.{ &self.r_closed_p, &self.w_closed_p, &self.t_readable, &self.t_writable, &self.owner }) |slot| slot.* = null;
+        const singles = [_]V{ self.r_error, self.r_pull_fn, self.r_cancel_fn, self.w_error, self.w_write_fn, self.w_close_fn, self.w_abort_fn, self.byob_view };
+        inline for (.{ &self.r_error, &self.r_pull_fn, &self.r_cancel_fn, &self.w_error, &self.w_write_fn, &self.w_close_fn, &self.w_abort_fn, &self.byob_view }) |slot| slot.* = .undef;
+        const cols = [_]?*Collection{ self.r_closed_p, self.w_closed_p, self.t_readable, self.t_writable, self.owner, self.byob_promise };
+        inline for (.{ &self.r_closed_p, &self.w_closed_p, &self.t_readable, &self.t_writable, &self.owner, &self.byob_promise }) |slot| slot.* = null;
         const saved_tee = self.tee;
         const idx = self.tee_idx;
         self.tee = null;
@@ -94,14 +103,11 @@ const WebStreamObj = struct {
             if (t.branch_col[0] == null and t.branch_col[1] == null) t.clearRefs();
             t.release();
         }
-        RtHelpers.dropList(&saved_rq);
+        RtHelpers.clearVLists(.{&self.r_queue});
         for (saved_reqs.items) |p| p.drop();
         saved_reqs.deinit(allocator);
-        for (saved_wq.items) |req| {
-            req.chunk.drop();
-            req.promise.drop();
-        }
-        saved_wq.deinit(allocator);
+        dropReqList(&self.r_byob_reqs);
+        dropReqList(&self.w_queue);
         for (singles) |v| v.drop();
         for (cols) |c_opt| if (c_opt) |c| c.drop();
     }
@@ -111,14 +117,11 @@ const WebStreamObj = struct {
         allocator.destroy(self);
     }
     fn reaches(self: *const WebStreamObj, target: *Collection) bool {
-        const singles = [_]V{ self.r_error, self.r_pull_fn, self.r_cancel_fn, self.w_error, self.w_write_fn, self.w_close_fn, self.w_abort_fn };
-        for (singles) |v| if (v.storage()) |n| if (n.reaches(target)) return true;
-        const cols = [_]?*Collection{ self.t_readable, self.t_writable, self.owner };
-        for (cols) |c_opt| if (c_opt) |c| if (c.reaches(target)) return true;
-        for (self.r_queue.items) |v| if (v.storage()) |n| if (n.reaches(target)) return true;
-        for (self.w_queue.items) |req| {
-            if (req.chunk.storage()) |n| if (n.reaches(target)) return true;
-        }
+        const singles = [_]V{ self.r_error, self.r_pull_fn, self.r_cancel_fn, self.w_error, self.w_write_fn, self.w_close_fn, self.w_abort_fn, self.byob_view };
+        if (RtHelpers.reachesLists(.{ singles[0..], self.r_queue.items }, target)) return true;
+        for ([_]?*Collection{ self.t_readable, self.t_writable, self.owner, self.byob_promise }) |c_opt| if (c_opt) |c| if (c.reaches(target)) return true;
+        for (self.r_byob_reqs.items) |req| if (req.view.storage()) |n| if (n.reaches(target)) return true;
+        for (self.w_queue.items) |req| if (req.chunk.storage()) |n| if (n.reaches(target)) return true;
         return if (self.tee) |t| t.reaches(target) else false;
     }
 };
@@ -145,6 +148,24 @@ const WebStreams = struct {
     fn makeReadResult(val: V, done: bool) V {
         return Collection.make(false, &.{ str("value"), val, str("done"), boolean(done) });
     }
+    fn resolvedRead(val: V, done: bool) V {
+        const p = Collection.makePromise();
+        PromiseBuiltin.resolvePromise(p.collection, makeReadResult(val, done));
+        return p;
+    }
+    fn dropUndef(v: V) V {
+        v.drop();
+        return .undef;
+    }
+    fn callAsyncHook(hook_fn: V, reason: V) V {
+        if (hook_fn != .callable) return resolvedUndef();
+        const res = hook_fn.callable.call(&.{reason.read()});
+        if (pending != null) {
+            res.drop();
+            return rejectedPromise(Flow.caught());
+        }
+        return wrapVoidPromise(res);
+    }
     fn resolvedUndef() V {
         const p = Collection.makePromise();
         PromiseBuiltin.resolvePromise(p.collection, .undef);
@@ -167,6 +188,65 @@ const WebStreams = struct {
         slot.* = null;
         if (err_opt) |e| rejectHandled(cp, e.read()) else PromiseBuiltin.resolvePromise(cp, .undef);
         cp.drop();
+    }
+    fn viewMutSlice(v: V) ?[]u8 {
+        if (v != .collection) return null;
+        return switch (v.collection.kind) {
+            .bytes => v.collection.bytes.?.slice(),
+            .typed_array => v.collection.typed_array.?.byteSlice(),
+            .data_view => v.collection.data_view.?.slice(),
+            else => null,
+        };
+    }
+    fn viewElemSize(v: V) usize {
+        return if (v == .collection and v.collection.kind == .typed_array) TypedArrayObj.elemSize(v.collection.typed_array.?.elem_kind) else 1;
+    }
+    fn makeSubView(v: V, byte_len: usize) V {
+        return switch (v.collection.kind) {
+            .bytes => Collection.makeBytes(v.collection.bytes.?.subview(0, byte_len)),
+            .typed_array => Collection.makeTypedArray(v.collection.typed_array.?.subview(0, byte_len / viewElemSize(v))),
+            .data_view => Collection.makeDataView(DataViewObj.initObj(v.collection.data_view.?.storage.retain(), v.collection.data_view.?.byte_offset, v.collection.data_view.?.logical_offset, byte_len)),
+            else => unreachable,
+        };
+    }
+    fn queueByteLen(rs: *const WebStreamObj) usize {
+        var total: usize = 0;
+        for (rs.r_queue.items) |item| if (viewMutSlice(item)) |s| {
+            total += s.len;
+        };
+        return total;
+    }
+    fn drainBytesInto(rs: *WebStreamObj, dst: []u8) usize {
+        var copied: usize = 0;
+        while (copied < dst.len and rs.r_queue.items.len > 0) {
+            const src = viewMutSlice(rs.r_queue.items[0]).?;
+            const take = @min(src.len, dst.len - copied);
+            @memcpy(dst[copied..][0..take], src[0..take]);
+            copied += take;
+            if (take == src.len) rs.r_queue.orderedRemove(0).drop() else rs.r_queue.items[0].replace(BufferBuiltin.makeFromRaw(allocator.dupe(u8, src[take..]) catch @panic("out of memory"), false));
+        }
+        return copied;
+    }
+    fn settleByobReqs(list: *std.ArrayList(WebStreamObj.ByobReq), err_opt: ?V, is_cancel: bool) void {
+        var reqs = list.*;
+        list.* = .empty;
+        for (reqs.items) |req| {
+            if (err_opt) |e| PromiseBuiltin.rejectPromise(req.promise, e.read()) else PromiseBuiltin.resolvePromise(req.promise, makeReadResult(if (is_cancel or req.is_auto) V.undef else makeSubView(req.view, 0), true));
+            req.view.drop();
+            req.promise.drop();
+        }
+        reqs.deinit(allocator);
+    }
+    fn makeByobReq(rs_col: *Collection) V {
+        const rs = rs_col.web_stream.?;
+        if (!rs.r_is_bytes) return .undef;
+        if (rs.r_byob_reqs.items.len == 0) return .nil;
+        const head = rs.r_byob_reqs.items[0];
+        const obj = WebStreamObj.create(.byob_req);
+        obj.owner = rs_col.read().collection;
+        obj.byob_view = head.view.read();
+        obj.byob_promise = head.promise.read().collection;
+        return Collection.makeWebStream(obj);
     }
     fn settleReadReqs(list: *std.ArrayList(*Collection), err_opt: ?V) void {
         var reqs = list.*;
@@ -269,20 +349,29 @@ const WebStreams = struct {
     fn readableNew(args: []const V) V {
         if (!use_arc) fail("Web Streams require ARC");
         defer Builtins.release(args);
-        const hooks = extractHooks(Builtins.arg(args, 0), &.{ "start", "pull", "cancel" }, "Underlying source must be an object") orelse return .undef;
+        const src = Builtins.arg(args, 0);
+        const hooks = extractHooks(src, &.{ "start", "pull", "cancel" }, "Underlying source must be an object") orelse return .undef;
+        var is_bytes = false;
+        var auto_alloc: usize = 0;
+        if (src == .collection and src.collection.kind == .object) {
+            if (src.collection.lookup("type")) |sl| if (sl.* != .undef) {
+                if (sl.* == .str and eq(u8, sl.str.bytes, "bytes")) is_bytes = true else return Flow.throwError("RangeError", "Invalid ReadableStream type");
+            };
+            if (is_bytes) if (src.collection.lookup("autoAllocateChunkSize")) |sl| if (sl.* != .undef) {
+                if (sl.* != .num or !std.math.isFinite(sl.num) or sl.num < 1.0 or @trunc(sl.num) != sl.num) return Flow.throwError("RangeError", "autoAllocateChunkSize must be a positive integer");
+                auto_alloc = @intFromFloat(@min(sl.num, @as(f64, @floatFromInt(BufferBuiltin.max_bytes))));
+            };
+        }
         const rs = WebStreamObj.create(.readable);
+        rs.r_is_bytes = is_bytes;
+        rs.r_auto_alloc = auto_alloc;
         if (hooks[1] == .callable) rs.r_pull_fn = hooks[1].read();
         if (hooks[2] == .callable) rs.r_cancel_fn = hooks[2].read();
         const rs_v = Collection.makeWebStream(rs);
-        switch (runStartHook(hooks[0], .r_ctrl, rs_v.collection, &.{rs_v})) {
-            .threw => {
-                rs_v.drop();
-                return .undef;
-            },
-            .async_pending => return rs_v,
-            .sync_ok => {},
-        }
-        if (rs.r_pull_fn == .callable and rs.r_state == .readable and !rs.r_close_requested and rs.r_queue.items.len == 0) {
+        const st = runStartHook(hooks[0], .r_ctrl, rs_v.collection, &.{rs_v});
+        if (st == .threw) return dropUndef(rs_v);
+        if (st == .async_pending) return rs_v;
+        if (!rs.r_is_bytes and rs.r_pull_fn == .callable and rs.r_state == .readable and !rs.r_close_requested and rs.r_queue.items.len == 0) {
             Microtasks.enqueue(.{ .callback = Callable.make(startOkFn, 0, 0, &.{rs_v.read()}) });
         } else rs.r_started = true;
         return rs_v;
@@ -296,14 +385,9 @@ const WebStreams = struct {
         if (hooks[2] == .callable) ws.w_close_fn = hooks[2].read();
         if (hooks[3] == .callable) ws.w_abort_fn = hooks[3].read();
         const ws_v = Collection.makeWebStream(ws);
-        switch (runStartHook(hooks[0], .w_ctrl, ws_v.collection, &.{ws_v})) {
-            .threw => {
-                ws_v.drop();
-                return .undef;
-            },
-            .async_pending => return ws_v,
-            .sync_ok => ws.w_started = true,
-        }
+        const st = runStartHook(hooks[0], .w_ctrl, ws_v.collection, &.{ws_v});
+        if (st == .threw) return dropUndef(ws_v);
+        if (st == .sync_ok) ws.w_started = true;
         return ws_v;
     }
     fn transformNew(args: []const V) V {
@@ -319,16 +403,11 @@ const WebStreams = struct {
         ts.t_readable = rs_v.collection;
         ts.t_writable = ws_v.collection;
         const ts_v = Collection.makeWebStream(ts);
-        switch (runStartHook(hooks[0], .t_ctrl, rs_v.collection, &.{ rs_v, ws_v })) {
-            .threw => {
-                ts_v.drop();
-                return .undef;
-            },
-            .async_pending => return ts_v,
-            .sync_ok => {
-                rs.r_started = true;
-                ws.w_started = true;
-            },
+        const st = runStartHook(hooks[0], .t_ctrl, rs_v.collection, &.{ rs_v, ws_v });
+        if (st == .threw) return dropUndef(ts_v);
+        if (st == .sync_ok) {
+            rs.r_started = true;
+            ws.w_started = true;
         }
         return ts_v;
     }
@@ -342,11 +421,12 @@ const WebStreams = struct {
         } else rs.r_state = .closed;
         return Collection.makeWebStream(rs);
     }
-    fn finishCloseReadable(rs: *WebStreamObj) void {
+    fn finishCloseReadable(rs: *WebStreamObj, is_cancel: bool) void {
         if (rs.r_state != .readable) return;
         rs.r_state = .closed;
         rs.r_close_requested = true;
         settleReadReqs(&rs.r_read_reqs, null);
+        settleByobReqs(&rs.r_byob_reqs, null, is_cancel);
         settleClosedSlot(&rs.r_closed_p, null);
         rs.r_pull_fn.replace(.undef);
         rs.r_cancel_fn.replace(.undef);
@@ -354,7 +434,11 @@ const WebStreams = struct {
     fn requestCloseReadable(rs: *WebStreamObj) void {
         if (rs.r_state != .readable or rs.r_close_requested) return;
         rs.r_close_requested = true;
-        if (rs.r_queue.items.len == 0) finishCloseReadable(rs);
+        if (rs.r_queue.items.len == 0) finishCloseReadable(rs, false) else if (rs.r_byob_reqs.items.len > 0) {
+            const err = Flow.makeNamedError("TypeError", str("Insufficient bytes to fill view"));
+            defer err.drop();
+            errorReadable(rs, err);
+        }
     }
     fn errorReadable(rs: *WebStreamObj, reason: V) void {
         if (rs.r_state != .readable) return;
@@ -364,9 +448,31 @@ const WebStreams = struct {
         rs.r_queue = .empty;
         RtHelpers.dropList(&saved_q);
         settleReadReqs(&rs.r_read_reqs, reason);
+        settleByobReqs(&rs.r_byob_reqs, reason, false);
         settleClosedSlot(&rs.r_closed_p, reason);
         rs.r_pull_fn.replace(.undef);
         rs.r_cancel_fn.replace(.undef);
+    }
+    fn enqueueBytes(rs: *WebStreamObj, raw: []const u8) void {
+        const owned = BufferBuiltin.makeFromRaw(allocator.dupe(u8, raw) catch @panic("out of memory"), false);
+        if (rs.r_byob_reqs.items.len == 0 and rs.r_queue.items.len == 0 and rs.r_read_reqs.items.len > 0) {
+            const p = rs.r_read_reqs.orderedRemove(0);
+            defer p.drop();
+            return PromiseBuiltin.resolvePromise(p, makeReadResult(owned, false));
+        }
+        rs.r_queue.append(allocator, owned) catch @panic("out of memory");
+        while (rs.r_byob_reqs.items.len > 0 and rs.r_queue.items.len > 0) {
+            const head = rs.r_byob_reqs.items[0];
+            const dst = viewMutSlice(head.view).?;
+            const es = viewElemSize(head.view);
+            const take = (@min(queueByteLen(rs), dst.len) / es) * es;
+            if (take == 0) break;
+            _ = rs.r_byob_reqs.orderedRemove(0);
+            _ = drainBytesInto(rs, dst[0..take]);
+            PromiseBuiltin.resolvePromise(head.promise, makeReadResult(makeSubView(head.view, take), false));
+            head.view.drop();
+            head.promise.drop();
+        }
     }
     fn enqueueChunk(rs: *WebStreamObj, chunk: V) void {
         if (rs.r_read_reqs.items.len > 0) {
@@ -399,7 +505,8 @@ const WebStreams = struct {
         const rs = rs_col.web_stream.?;
         if (rs.tee) |t| return WebStreamOps.teePull(t);
         if (!rs.r_started or rs.r_state != .readable or rs.r_close_requested or rs.r_pull_fn != .callable) return;
-        if (rs.r_read_reqs.items.len == 0 and rs.r_queue.items.len > 0) return;
+        const has_reqs = rs.r_read_reqs.items.len > 0 or rs.r_byob_reqs.items.len > 0;
+        if (!has_reqs and (rs.r_is_bytes or rs.r_queue.items.len > 0)) return;
         if (rs.r_pulling) {
             rs.r_pull_again = true;
             return;
@@ -428,10 +535,10 @@ const WebStreams = struct {
             callPullIfNeeded(rs_col);
         }
     }
-    fn desiredSize(state: WebStreamObj.State, closing: bool, q_len: usize) V {
+    fn desiredSize(state: WebStreamObj.State, closing: bool, q_len: usize, is_bytes: bool) V {
         if (state == .errored) return V.nil;
         if (state == .closed or closing) return num(0);
-        return num(1.0 - @as(f64, @floatFromInt(q_len)));
+        return num((if (is_bytes) @as(f64, 0.0) else 1.0) - @as(f64, @floatFromInt(q_len)));
     }
     fn writerReadyPromise(writer: *const WebStreamObj) V {
         const owner = writer.owner orelse return rejectType("Writer lock was released");
@@ -448,22 +555,23 @@ const WebStreams = struct {
             .readable => if (eq(u8, name, "locked")) boolean(ws.r_locked) else guardMembers(name, &.{ "getReader", "cancel", "pipeTo", "pipeThrough", "tee" }, "ReadableStream methods require direct calls"),
             .writable => if (eq(u8, name, "locked")) boolean(ws.w_locked) else guardMembers(name, &.{ "getWriter", "abort", "close" }, "WritableStream methods require direct calls"),
             .transform, .compression, .decompression => if (eq(u8, name, "readable")) ws.t_readable.?.read() else if (eq(u8, name, "writable")) ws.t_writable.?.read() else .undef,
-            .reader => if (eq(u8, name, "closed")) ws.r_closed_p.?.read() else guardMembers(name, &.{ "read", "cancel", "releaseLock" }, "ReadableStreamDefaultReader methods require direct calls"),
-            .writer => if (eq(u8, name, "closed")) ws.w_closed_p.?.read() else if (eq(u8, name, "ready")) writerReadyPromise(ws) else if (eq(u8, name, "desiredSize")) (if (ws.owner) |o| desiredSize(o.web_stream.?.w_state, o.web_stream.?.w_closing, o.web_stream.?.w_queue.items.len) else Flow.throwError("TypeError", "Writer lock was released")) else guardMembers(name, &.{ "write", "close", "abort", "releaseLock" }, "WritableStreamDefaultWriter methods require direct calls"),
-            .r_ctrl => if (eq(u8, name, "desiredSize")) (if (ws.owner) |o| desiredSize(o.web_stream.?.r_state, o.web_stream.?.r_close_requested, o.web_stream.?.r_queue.items.len) else V.nil) else guardMembers(name, &.{ "enqueue", "close", "error" }, "ReadableStreamDefaultController methods require direct calls"),
-            .t_ctrl => if (eq(u8, name, "desiredSize")) (if (ws.owner) |o| desiredSize(o.web_stream.?.r_state, o.web_stream.?.r_close_requested, o.web_stream.?.r_queue.items.len) else V.nil) else guardMembers(name, &.{ "enqueue", "error", "terminate" }, "TransformStreamDefaultController methods require direct calls"),
+            .reader => if (eq(u8, name, "closed")) ws.r_closed_p.?.read() else guardMembers(name, &.{ "read", "cancel", "releaseLock" }, "ReadableStreamReader methods require direct calls"),
+            .writer => if (eq(u8, name, "closed")) ws.w_closed_p.?.read() else if (eq(u8, name, "ready")) writerReadyPromise(ws) else if (eq(u8, name, "desiredSize")) (if (ws.owner) |o| desiredSize(o.web_stream.?.w_state, o.web_stream.?.w_closing, o.web_stream.?.w_queue.items.len, false) else Flow.throwError("TypeError", "Writer lock was released")) else guardMembers(name, &.{ "write", "close", "abort", "releaseLock" }, "WritableStreamDefaultWriter methods require direct calls"),
+            .r_ctrl => if (eq(u8, name, "desiredSize")) (if (ws.owner) |o| desiredSize(o.web_stream.?.r_state, o.web_stream.?.r_close_requested, if (o.web_stream.?.r_is_bytes) queueByteLen(o.web_stream.?) else o.web_stream.?.r_queue.items.len, o.web_stream.?.r_is_bytes) else V.nil) else if (eq(u8, name, "byobRequest")) (if (ws.owner) |o| makeByobReq(o) else V.nil) else guardMembers(name, &.{ "enqueue", "close", "error" }, "ReadableStreamController methods require direct calls"),
+            .t_ctrl => if (eq(u8, name, "desiredSize")) (if (ws.owner) |o| desiredSize(o.web_stream.?.r_state, o.web_stream.?.r_close_requested, o.web_stream.?.r_queue.items.len, false) else V.nil) else guardMembers(name, &.{ "enqueue", "error", "terminate" }, "TransformStreamDefaultController methods require direct calls"),
             .w_ctrl => guardMembers(name, &.{"error"}, "WritableStreamDefaultController methods require direct calls"),
+            .byob_req => if (eq(u8, name, "view")) (if (ws.byob_view == .undef) V.nil else ws.byob_view.read()) else guardMembers(name, &.{ "respond", "respondWithNewView" }, "ReadableStreamBYOBRequest methods require direct calls"),
         };
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         const col = base.collection;
         const ws = col.web_stream.?;
-        if (comptime eq(u8, name, "getReader")) return WebStreamOps.acquireLock(col, false);
+        if (comptime eq(u8, name, "getReader")) return WebStreamOps.acquireReader(col, Builtins.arg(args, 0));
         if (comptime eq(u8, name, "getWriter")) return WebStreamOps.acquireLock(col, true);
         if (comptime eq(u8, name, "pipeThrough")) return WebStreamOps.pipeThrough(col, args);
         if (comptime eq(u8, name, "pipeTo")) return WebStreamOps.pipeTo(col, args);
         if (comptime eq(u8, name, "tee")) return WebStreamOps.tee(col);
-        if (comptime eq(u8, name, "read")) return WebStreamOps.readerRead(col);
+        if (comptime eq(u8, name, "read")) return WebStreamOps.readerReadWithView(col, Builtins.arg(args, 0));
         if (comptime eq(u8, name, "write")) return WebStreamOps.writerWrite(col, Builtins.arg(args, 0));
         if (comptime eq(u8, name, "enqueue")) return WebStreamOps.ctrlEnqueue(ws, Builtins.arg(args, 0));
         if (comptime eq(u8, name, "terminate")) return WebStreamOps.ctrlTerminate(ws);
@@ -472,6 +580,8 @@ const WebStreams = struct {
         if (comptime eq(u8, name, "close")) return WebStreamOps.closeDispatch(col);
         if (comptime eq(u8, name, "abort")) return WebStreamOps.abortDispatch(col, Builtins.arg(args, 0));
         if (comptime eq(u8, name, "releaseLock")) return WebStreamOps.releaseLock(ws);
+        if (comptime eq(u8, name, "respond")) return WebStreamOps.byobRespondOp(ws, Builtins.arg(args, 0), false);
+        if (comptime eq(u8, name, "respondWithNewView")) return WebStreamOps.byobRespondOp(ws, Builtins.arg(args, 0), true);
         fail("unsupported WebStream method");
     }
 };

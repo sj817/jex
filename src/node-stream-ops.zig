@@ -140,6 +140,15 @@ const NodeStreamOps = struct {
             NodeStream.scheduleDrain(src_col);
         }
     }
+    fn scheduleUserCbs(user_cb: V, err_opt: ?V) void {
+        if (user_cb == .callable) {
+            StreamRuntime.scheduleCb(user_cb, if (err_opt) |e| e.read() else null);
+        } else if (user_cb == .collection and user_cb.collection.kind == .array) {
+            for (user_cb.collection.items) |item| if (item == .callable) {
+                StreamRuntime.scheduleCb(item, if (err_opt) |e| e.read() else null);
+            };
+        }
+    }
     fn hookCallbackFn(frame: Frame) V {
         defer Builtins.release(frame.args);
         const st = frame.env[0].collection;
@@ -158,7 +167,7 @@ const NodeStreamOps = struct {
         const err_v = Builtins.arg(frame.args, 0);
         if (err_v != .undef and err_v != .nil) {
             NodeStream.destroyInternal(col, err_v);
-            if (user_cb != .undef) StreamRuntime.scheduleCb(user_cb, err_v.read());
+            scheduleUserCbs(user_cb, err_v);
             return .undef;
         }
         if (st.items[3].boolean) {
@@ -169,13 +178,13 @@ const NodeStreamOps = struct {
                     const perr = Flow.caught();
                     defer perr.drop();
                     NodeStream.destroyInternal(col, perr);
-                    if (user_cb != .undef) StreamRuntime.scheduleCb(user_cb, perr.read());
+                    scheduleUserCbs(user_cb, perr);
                     return .undef;
                 }
             }
         }
         if (is_fin) completeWritableFinish(col) else {
-            if (user_cb != .undef) StreamRuntime.scheduleCb(user_cb, null);
+            scheduleUserCbs(user_cb, null);
             pumpWriteQueue(col);
         }
         return .undef;
@@ -208,18 +217,53 @@ const NodeStreamOps = struct {
         }
         if (req.cb) |cb| StreamRuntime.scheduleCb(cb, null);
     }
+    fn dispatchWritev(col: *Collection) void {
+        const s = col.node_stream.?;
+        var batch = s.write_queue;
+        s.write_queue = .empty;
+        defer batch.deinit(allocator);
+        const items = allocator.alloc(V, batch.items.len) catch @panic("out of memory");
+        defer allocator.free(items);
+        var cbs: std.ArrayList(V) = .empty;
+        defer cbs.deinit(allocator);
+        for (batch.items, 0..) |req, idx| {
+            items[idx] = Collection.make(false, &.{ str("chunk"), req.chunk, str("encoding"), str(NodeStream.encName(req.enc)) });
+            if (req.cb) |cb| cbs.append(allocator, cb) catch @panic("out of memory");
+        }
+        const entries = Collection.make(true, items);
+        const cb_arr = if (cbs.items.len > 0) Collection.make(true, cbs.items) else V.undef;
+        s.pending_writes += 1;
+        const st = Collection.make(true, &.{ boolean(false), col.read(), cb_arr, boolean(false), boolean(false) });
+        defer st.drop();
+        const next_fn = Callable.make(hookCallbackFn, 2, 0, &.{st.read()});
+        NodeStream.callHook(s.writev_hook.callable, col, &.{ entries, next_fn }).drop();
+        if (pending != null and cancelHookState(st.collection) and s.pending_writes > 0) s.pending_writes -= 1;
+    }
     fn pumpWriteQueue(col: *Collection) void {
         const s = col.node_stream.?;
         if (s.in_write_pump) return;
         s.in_write_pump = true;
         defer s.in_write_pump = false;
         while (s.pending_writes == 0 and s.write_queue.items.len > 0 and !s.destroyed and pending == null) {
-            dispatchWriteReq(col, s.write_queue.orderedRemove(0));
+            const can_wv = (s.role == .writable or s.role == .duplex) and s.writev_hook == .callable;
+            if (can_wv and (s.write_queue.items.len > 1 or s.write_hook != .callable)) {
+                dispatchWritev(col);
+            } else {
+                dispatchWriteReq(col, s.write_queue.orderedRemove(0));
+            }
         }
-        if (s.writable_ended and s.pending_writes == 0 and s.write_queue.items.len == 0 and !s.finalizing and !s.destroyed and pending == null) {
+        if (s.writable_ended and s.corked == 0 and s.cork_queue.items.len == 0 and s.pending_writes == 0 and s.write_queue.items.len == 0 and !s.finalizing and !s.destroyed and pending == null) {
             s.finalizing = true;
             StreamRuntime.scheduleCol(.finalize_writable, col);
         }
+    }
+    fn flushCork(col: *Collection) void {
+        const s = col.node_stream.?;
+        if (s.cork_queue.items.len > 0) {
+            s.write_queue.appendSlice(allocator, s.cork_queue.items) catch @panic("out of memory");
+            s.cork_queue.clearRetainingCapacity();
+        }
+        pumpWriteQueue(col);
     }
     fn reportWriteErr(col: *Collection, cb: ?V, code: []const u8, msg: []const u8) V {
         const s = col.node_stream.?;
@@ -243,9 +287,14 @@ const NodeStreamOps = struct {
             .{ .val = chunk.read(), .enc = .utf8 }
         else
             NodeStream.toBufferChunk(chunk, enc_arg) orelse return .undef;
-        s.write_queue.append(allocator, .{ .chunk = owned.val, .enc = owned.enc, .cb = if (cb) |f| f.read() else null }) catch @panic("out of memory");
-        pumpWriteQueue(col);
-        return boolean(pending == null and !s.destroyed);
+        const req = NodeStreamObj.WriteReq{ .chunk = owned.val, .enc = owned.enc, .cb = if (cb) |f| f.read() else null };
+        if (s.corked > 0) {
+            s.cork_queue.append(allocator, req) catch @panic("out of memory");
+        } else {
+            s.write_queue.append(allocator, req) catch @panic("out of memory");
+            pumpWriteQueue(col);
+        }
+        return boolean(pending == null and !s.destroyed and s.writableBufferedLen() < s.writable_hwm);
     }
     fn completeWritableFinish(col: *Collection) void {
         const s = col.node_stream.?;
@@ -294,7 +343,12 @@ const NodeStreamOps = struct {
         }
         s.writable_ended = true;
         if (w.cb) |cb| s.addListener("finish", cb, true);
-        pumpWriteQueue(col);
+        if (s.corked > 0 or s.cork_queue.items.len > 0) {
+            s.corked = 0;
+            flushCork(col);
+        } else {
+            pumpWriteQueue(col);
+        }
         return col.read();
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
@@ -320,6 +374,21 @@ const NodeStreamOps = struct {
         if (comptime eq(u8, name, "write")) {
             const w = RtHelpers.parseWriteArgs(args, false);
             return writeChunk(base.collection, w.chunk, w.enc, w.cb);
+        }
+        if (comptime eq(u8, name, "cork")) {
+            const s = base.collection.node_stream.?;
+            if (!s.isWritable()) return Flow.throwError("TypeError", "Stream is not writable");
+            s.corked += 1;
+            return .undef;
+        }
+        if (comptime eq(u8, name, "uncork")) {
+            const s = base.collection.node_stream.?;
+            if (!s.isWritable()) return Flow.throwError("TypeError", "Stream is not writable");
+            if (s.corked > 0) {
+                s.corked -= 1;
+                if (s.corked == 0) flushCork(base.collection);
+            }
+            return .undef;
         }
         if (comptime eq(u8, name, "end")) return endOp(base.collection, args);
         if (comptime eq(u8, name, "destroy")) {

@@ -221,7 +221,10 @@ const HttpClientRuntime = struct {
         }
     }
     fn clientWorker(job: *ClientJob) void {
-        defer job.done.store(true, .release);
+        defer {
+            job.done.store(true, .release);
+            if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
+        }
         const U = NodeHttpClient;
         const uri = std.Uri.parse(job.url) catch |err| return setJobErr(job, err);
         if (comptime feat.tls) {

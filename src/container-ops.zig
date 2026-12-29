@@ -58,6 +58,7 @@ const CollectionOps = struct {
                 if (std.mem.eql(u8, name, "input")) return if (self.match_input) |inp| inp.read() else .undef;
                 if (std.mem.eql(u8, name, "groups")) return if (self.match_groups) |grp| grp.read() else .undef;
             }
+            if (self.props) |p| if (p.lookup(name)) |slot| return slot.read();
         }
         if (self.kind == .regexp) {
             if (comptime !feat.regex) unreachable;

@@ -96,31 +96,30 @@ const NodeHttpAgent = struct {
         return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
     }
 
-    fn buildAgent(
+    const AgentOpts = struct {
         is_https: bool,
-        keep_alive: bool,
-        keep_alive_msecs: f64,
-        max_sockets: f64,
-        max_total_sockets: f64,
-        max_free_sockets: f64,
-        scheduling: []const u8,
-        default_port: f64,
-        custom_proto: ?[]const u8,
-    ) V {
-        const proto_v = if (custom_proto) |p|
-            RtHelpers.makeStr(p)
-        else
-            str(if (is_https) "https:" else "http:");
+        keep_alive: bool = false,
+        keep_alive_msecs: f64 = 1000.0,
+        max_sockets: f64 = std.math.inf(f64),
+        max_total_sockets: f64 = std.math.inf(f64),
+        max_free_sockets: f64 = 256.0,
+        scheduling: []const u8 = "lifo",
+        default_port: f64 = 80.0,
+        custom_proto: ?[]const u8 = null,
+    };
+
+    fn buildAgent(o: AgentOpts) V {
+        const proto_v = if (o.custom_proto) |p| RtHelpers.makeStr(p) else str(if (o.is_https) "https:" else "http:");
         return Collection.make(false, &.{
-            str("\x00tag"),         str(if (is_https) "HttpsAgent" else "HttpAgent"),
-            str("keepAlive"),       boolean(keep_alive),
-            str("keepAliveMsecs"),  num(keep_alive_msecs),
-            str("maxSockets"),      num(max_sockets),
-            str("maxTotalSockets"), num(max_total_sockets),
-            str("maxFreeSockets"),  num(max_free_sockets),
-            str("scheduling"),      str(scheduling),
+            str("\x00tag"),         str(if (o.is_https) "HttpsAgent" else "HttpAgent"),
+            str("keepAlive"),       boolean(o.keep_alive),
+            str("keepAliveMsecs"),  num(o.keep_alive_msecs),
+            str("maxSockets"),      num(o.max_sockets),
+            str("maxTotalSockets"), num(o.max_total_sockets),
+            str("maxFreeSockets"),  num(o.max_free_sockets),
+            str("scheduling"),      str(o.scheduling),
             str("protocol"),        proto_v,
-            str("defaultPort"),     num(default_port),
+            str("defaultPort"),     num(o.default_port),
             str("sockets"),         Collection.make(false, &.{}),
             str("freeSockets"),     Collection.make(false, &.{}),
             str("requests"),        Collection.make(false, &.{}),
@@ -139,71 +138,36 @@ const NodeHttpAgent = struct {
 
     fn newAgent(is_https: bool, args: []const V) V {
         defer Builtins.release(args);
-        var keep_alive = false;
-        var keep_alive_msecs: f64 = 1000.0;
-        var max_sockets: f64 = std.math.inf(f64);
-        var max_total_sockets: f64 = std.math.inf(f64);
-        var max_free_sockets: f64 = 256.0;
-        var scheduling: []const u8 = "lifo";
-        var default_port: f64 = if (is_https) 443.0 else 80.0;
-        var custom_proto: ?[]const u8 = null;
+        var o: AgentOpts = .{ .is_https = is_https, .default_port = if (is_https) 443.0 else 80.0 };
         const opts_v = Builtins.arg(args, 0);
         if (opts_v == .collection and opts_v.collection.kind == .object) {
             const obj = opts_v.collection;
-            if (obj.lookup("keepAlive")) |sl| {
-                if (sl.* != .undef) keep_alive = sl.truthy();
-            }
-            keep_alive_msecs = readNumOpt(obj, "keepAliveMsecs", keep_alive_msecs, true);
-            max_sockets = readNumOpt(obj, "maxSockets", max_sockets, true);
-            max_total_sockets = readNumOpt(obj, "maxTotalSockets", max_total_sockets, false);
-            max_free_sockets = readNumOpt(obj, "maxFreeSockets", max_free_sockets, true);
-            if (obj.lookup("scheduling")) |sl| {
-                if (sl.* != .undef) {
-                    if (sl.* == .str and eq(u8, sl.str.bytes, "fifo")) {
-                        scheduling = "fifo";
-                    } else if (sl.* == .str and eq(u8, sl.str.bytes, "lifo")) {
-                        scheduling = "lifo";
-                    } else {
-                        return RtHelpers.throwCodeError(
-                            "TypeError",
-                            "ERR_INVALID_ARG_VALUE",
-                            "The property 'options.scheduling' must be one of 'fifo' or 'lifo'",
-                        );
-                    }
+            if (obj.lookup("keepAlive")) |sl| if (sl.* != .undef) {
+                o.keep_alive = sl.truthy();
+            };
+            o.keep_alive_msecs = readNumOpt(obj, "keepAliveMsecs", o.keep_alive_msecs, true);
+            o.max_sockets = readNumOpt(obj, "maxSockets", o.max_sockets, true);
+            o.max_total_sockets = readNumOpt(obj, "maxTotalSockets", o.max_total_sockets, false);
+            o.max_free_sockets = readNumOpt(obj, "maxFreeSockets", o.max_free_sockets, true);
+            if (obj.lookup("scheduling")) |sl| if (sl.* != .undef) {
+                if (sl.* == .str and (eq(u8, sl.str.bytes, "fifo") or eq(u8, sl.str.bytes, "lifo"))) {
+                    o.scheduling = if (eq(u8, sl.str.bytes, "fifo")) "fifo" else "lifo";
+                } else {
+                    return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The property 'options.scheduling' must be one of 'fifo' or 'lifo'");
                 }
-            }
-            if (obj.lookup("defaultPort")) |sl| {
-                if (sl.* == .num and std.math.isFinite(sl.num)) default_port = sl.num;
-            }
-            if (obj.lookup("protocol")) |sl| {
-                if (sl.* == .str and sl.str.bytes.len > 0) custom_proto = sl.str.bytes;
-            }
+            };
+            if (obj.lookup("defaultPort")) |sl| if (sl.* == .num and std.math.isFinite(sl.num)) {
+                o.default_port = sl.num;
+            };
+            if (obj.lookup("protocol")) |sl| if (sl.* == .str and sl.str.bytes.len > 0) {
+                o.custom_proto = sl.str.bytes;
+            };
         }
-        return buildAgent(
-            is_https,
-            keep_alive,
-            keep_alive_msecs,
-            max_sockets,
-            max_total_sockets,
-            max_free_sockets,
-            scheduling,
-            default_port,
-            custom_proto,
-        );
+        return buildAgent(o);
     }
 
     fn makeDefaultGlobalAgent(is_https: bool) V {
-        return buildAgent(
-            is_https,
-            true,
-            1000.0,
-            std.math.inf(f64),
-            std.math.inf(f64),
-            256.0,
-            "lifo",
-            if (is_https) 443.0 else 80.0,
-            null,
-        );
+        return buildAgent(.{ .is_https = is_https, .keep_alive = true, .default_port = if (is_https) 443.0 else 80.0 });
     }
 
     fn globalAgent(is_https: bool) V {
@@ -568,6 +532,31 @@ const NodeHttpAgent = struct {
             }
         }
         return arr;
+    }
+
+    fn incomingSetProperty(inc: *HttpIncoming, name: []const u8, value: V) bool {
+        if (eq(u8, name, "url")) {
+            RtHelpers.adoptStr(&inc.url, RtHelpers.toWebString(value));
+            return true;
+        }
+        if (eq(u8, name, "method")) {
+            RtHelpers.adoptStr(&inc.method, RtHelpers.toWebString(value));
+            return true;
+        }
+        return false;
+    }
+
+    fn resSetProperty(res: *HttpServerRes, name: []const u8, value: V) bool {
+        if (eq(u8, name, "statusCode")) {
+            const n = NumberBuiltin.toNumber(value);
+            if (!std.math.isFinite(n) or n < 100 or n > 999) _ = RtHelpers.throwCodeError("RangeError", "ERR_HTTP_INVALID_STATUS_CODE", "Invalid status code") else res.status_code = @intFromFloat(@trunc(n));
+            return true;
+        }
+        if (eq(u8, name, "statusMessage")) {
+            RtHelpers.adoptStr(&res.status_message, RtHelpers.toWebString(value));
+            return true;
+        }
+        return false;
     }
 
     fn resExtraMethod(comptime name: []const u8, base: V, res: *HttpServerRes, args: []const V) V {

@@ -1,6 +1,7 @@
 const std = @import("std");
 const ops = @import("codegen-ops.zig");
 const async_gen = @import("codegen-async.zig");
+const native = @import("codegen-native.zig");
 const rt_gen = @import("codegen-rt.zig");
 const Json = std.json.Value;
 const S = []const u8;
@@ -60,6 +61,27 @@ const Emitter = struct {
     has_proxy: bool = false,
     async_mode: bool = false,
     zone: usize = 0,
+    native_meta: native.NativeMeta = .{},
+    cur_fn_id: usize = 0,
+    unbox_locals: bool = true,
+
+    pub fn isNumFn(self: *const Emitter, id: usize) bool {
+        if (self.async_mode or id == 0 or id >= self.funcs.len) return false;
+        if (self.funcs[id].array.items.len >= 4) return false;
+        return self.native_meta.hasNumFn(id);
+    }
+    pub fn fnArity(self: *const Emitter, id: usize) usize {
+        if (id >= self.funcs.len) return 0;
+        return @intCast(at(self.funcs[id], 0).integer);
+    }
+    pub fn isNumSlot(self: *const Emitter, slot: usize) bool {
+        if (self.async_mode or !self.unbox_locals) return false;
+        return self.native_meta.hasNumSlot(self.cur_fn_id, slot);
+    }
+    pub fn isPrimSlot(self: *const Emitter, slot: usize) bool {
+        if (self.async_mode or !self.unbox_locals) return false;
+        return self.native_meta.hasPrimSlot(self.cur_fn_id, slot);
+    }
 
     pub fn fnKindTag(self: *const Emitter, id: usize) S {
         if (id >= self.funcs.len) return "normal";
@@ -80,9 +102,14 @@ const Emitter = struct {
         if (self.has_symbol and (is(op, "+") or is(op, "object"))) return true;
         return false;
     }
+    fn canThrowNode(self: *const Emitter, n: Json) bool {
+        if (!self.async_mode and (native.isProvablyNum(self, n) or native.isProvablyBool(self, n))) return false;
+        return self.canThrowOp(tag(n));
+    }
     fn containsThrowing(self: *const Emitter, items: []const Json) bool {
         for (items) |item| {
             if (item != .array) continue;
+            if (!self.async_mode and (native.isProvablyNum(self, item) or native.isProvablyBool(self, item))) continue;
             const op = tag(item);
             if (self.canThrowOp(op) or is(op, "write") or is(op, "setPriv") or is(op, "define") or is(op, "defineOwn") or self.containsThrowing(item.array.items[1..])) return true;
         }
@@ -121,7 +148,7 @@ const Emitter = struct {
             try self.out.print("if(flow.abrupt()) break :exit{d};\n", .{self.zone});
         }
     }
-    fn loopBody(self: *Emitter, body: Json, labels: []const Json) WriteError!void {
+    pub fn loopBody(self: *Emitter, body: Json, labels: []const Json) WriteError!void {
         if (!self.control) return self.emit(body);
         try self.region(body);
         try self.put("if(flow.kind==.stop){if(flow.label==0");
@@ -131,9 +158,14 @@ const Emitter = struct {
         try self.put("){flow.kind=.normal;flow.label=0;}else break;}\n");
         try self.propagate();
     }
+    pub fn emitCond(self: *Emitter, cond: Json) WriteError!void {
+        if (!self.async_mode and native.isFastCond(self, cond)) return native.emitFastCond(self, cond);
+        try self.put("V.truth(");
+        try self.emit(cond);
+        try self.put(")");
+    }
     pub fn emit(self: *Emitter, n: Json) WriteError!void {
-        const op = tag(n);
-        if (self.exceptions and self.canThrowOp(op)) {
+        if (self.exceptions and self.canThrowNode(n)) {
             try self.put("(Flow.checked(");
             try self.inner(n);
             try self.out.print(") orelse break :exit{d})", .{self.zone});
@@ -206,6 +238,7 @@ const Emitter = struct {
             for (args) |s| try self.emit(s);
             try self.put("}\n");
         } else if (is(op, "discard")) {
+            if (!self.async_mode and try native.tryEmitDiscard(self, args[0])) return true;
             try self.put("V.drop(");
             try self.emit(args[0]);
             try self.put(");\n");
@@ -224,23 +257,23 @@ const Emitter = struct {
             const core_len = if (has_lbl) args.len - 1 else args.len;
             try self.put("while(true){\n");
             if (is(op, "while")) {
-                try self.put("if(!V.truth(");
-                try self.emit(args[0]);
-                try self.put(")) break;\n");
+                try self.put("if(!");
+                try self.emitCond(args[0]);
+                try self.put(") break;\n");
             }
             try self.loopBody(args[1], labels);
             if (core_len == 3) try self.emit(args[2]);
             if (is(op, "do")) {
-                try self.put("if(!V.truth(");
-                try self.emit(args[0]);
-                try self.put(")) break;\n");
+                try self.put("if(!");
+                try self.emitCond(args[0]);
+                try self.put(") break;\n");
             }
             try self.put("}\n");
             if (self.control) try self.propagate();
         } else if (is(op, "if")) {
-            try self.put("if (V.truth(");
-            try self.emit(args[0]);
-            try self.put(")) ");
+            try self.put("if (");
+            try self.emitCond(args[0]);
+            try self.put(") ");
             try self.emit(args[1]);
             if (args.len == 3) {
                 try self.put("else ");
@@ -252,18 +285,32 @@ const Emitter = struct {
     // A function record holds its arity, total local slot count and statement list.
     fn function(self: *Emitter, n: Json, id: usize) WriteError!void {
         if (n.array.items.len >= 4) return async_gen.emitAsyncFunction(self, n, id);
+        self.cur_fn_id = id;
         const arity: usize = @intCast(at(n, 0).integer);
-        const slots = at(n, 1).integer;
+        const slots: usize = @intCast(at(n, 1).integer);
+        const is_num_fn = self.isNumFn(id);
+        if (is_num_fn) try native.emitNumFunction(self, n, id);
         if (id == 0) try self.put("\nfn entry(") else try self.out.print("\nfn jex_fn_{d}(", .{id});
         if (id != 0) try self.put("frame: Frame");
         try self.put(") V {\n");
+        if (is_num_fn) {
+            try native.emitFastGuard(self, arity, id);
+            if (arity == 0) return self.put("}\n");
+        }
+        const prev_unbox = self.unbox_locals;
+        if (is_num_fn) self.unbox_locals = false;
+        defer self.unbox_locals = prev_unbox;
         if (self.exceptions) try self.out.print("CallStack.push({d}); defer CallStack.pop();\n", .{id});
         if (id != 0) {
             if (self.exceptions and arity > 0) try self.put("var consumed:usize=0; defer frame.releaseExtra(consumed);\n") else try self.out.print("defer frame.releaseExtra({d});\n", .{arity});
         }
-        if (slots > 0) {
-            try self.out.print("var vars: [{d}]V = undefined;\n", .{slots});
+        var has_v_slot = false;
+        for (0..slots) |s| {
+            if (self.isNumSlot(s)) {
+                try self.out.print("var n_{d}: f64 = 0.0; _ = &n_{d};\n", .{ s, s });
+            } else has_v_slot = true;
         }
+        if (has_v_slot) try self.out.print("var vars: [{d}]V = undefined; _ = &vars;\n", .{slots});
         const body = at(n, 2).array.items;
         if (self.control) try self.put("var flow:Flow=.{}; _=&flow;\n");
         const previous = if (self.control) try self.beginZone() else 0;
@@ -295,6 +342,7 @@ pub fn main(init: std.process.Init) !void {
         .has_symbol = features.symbol,
         .has_accessors = if (ir.object.get("hasAccessors")) |v| v.bool else false,
         .has_proxy = features.proxy,
+        .native_meta = native.NativeMeta.fromJson(ir),
     };
     try rt_gen.emitRuntime(&buffer.writer, features, emitter.exceptions);
     if (emitter.exceptions) {
@@ -313,6 +361,7 @@ pub fn main(init: std.process.Init) !void {
     try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });
     const slots = ir.object.get("globals").?.integer;
     try emitter.out.print("var globals: [{d}]?V = @splat(null);\n", .{slots});
+    try native.emitHelpers(&buffer.writer);
     for (ir.object.get("functions").?.array.items, 0..) |n, i| try emitter.function(n, i);
     try dir.writeFile(init.io, .{ .sub_path = args[2], .data = buffer.written() });
 }

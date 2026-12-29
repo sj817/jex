@@ -400,7 +400,7 @@ const NodeStreamIo = struct {
         "off",          "removeListener", "removeAllListeners", "listenerCount",   "listeners",
         "rawListeners", "eventNames",     "emit",               "push",            "read",
         "pause",        "resume",         "pipe",               "unpipe",          "setEncoding",
-        "write",        "end",            "destroy",
+        "write",        "end",            "destroy",            "cork",            "uncork",
     };
 
     fn makeMethodThunk(comptime name: []const u8, comptime idx: usize) V {

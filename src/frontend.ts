@@ -16,6 +16,7 @@ import { hoistFunctionVars } from './lower-hoist.ts'
 import { lowerBind, lowerSequence } from './lower-stmt.ts'
 import { bindings, link, type Stmt, type Unit } from './modules.ts'
 import { ScopeEnv } from './scope.ts'
+import { analyzeNativeTypes } from './type-infer.ts'
 
 function emitClassHomeInits(env: ScopeEnv, code: IR[]) {
   if (!env.home) return
@@ -237,11 +238,16 @@ export function lower(
     state.nextId,
   )
   const features = collectFeatures(functions)
+  const nativeMeta = analyzeNativeTypes(functions, {
+    hasBigInt: features.bigint,
+    hasSymbol: features.symbol,
+  })
   const needsEx = state.exceptions || features.bigint || features.symbol
   return {
     functions,
     fnMeta,
     features,
+    nativeMeta,
     control: state.control || needsEx,
     exceptions: needsEx,
     hasAccessors: state.hasAccessors,

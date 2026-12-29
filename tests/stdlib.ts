@@ -36,6 +36,7 @@ import {
   stage20FnPropsProtoTests,
   stage21WebIdiomsTests,
   stage22RouteATests,
+  stage23RouteBAndGreenTests,
 } from './npm-compat.ts'
 import { type RunnerHooks, spawnAsync } from './runner.ts'
 
@@ -132,6 +133,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   stage20FnPropsProtoTests(hooks)
   stage21WebIdiomsTests(hooks)
   stage22RouteATests(hooks)
+  stage23RouteBAndGreenTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {
@@ -143,7 +145,6 @@ function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: Ru
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/regex.ts', flags, [[], ['long']], async (binary) => {
       await rejectCall(binary, 'unbound', /regexp methods require direct calls/)
-      await rejectCall(binary, 'flag-d', /unsupported RegExp flag/)
       if (flags.includes('--no-arc')) await rejectCall(binary, 'stateful', /stateful RegExp/)
       await checkUncaught(binary, 'uncaught', /Uncaught SyntaxError:/)
     })
@@ -153,7 +154,7 @@ function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: Ru
     () => lower('noarc-re.ts', 'const r = /a/g; r.lastIndex = 1', { noArc: true }),
     /property writes require ARC/,
   )
-  for (const code of ['const r = /a/d', 'const r = /a/v', 'const RegExp = {}; RegExp.unknown()']) {
+  for (const code of ['const RegExp = {}; RegExp.unknown()']) {
     assert.throws(() => lower('invalid-re.ts', code), /invalid-re\.ts:\d+:\d+/)
   }
 }

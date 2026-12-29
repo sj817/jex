@@ -1,4 +1,5 @@
 const std = @import("std");
+const native = @import("codegen-native.zig");
 const Json = std.json.Value;
 const S = []const u8;
 const WriteError = std.Io.Writer.Error;
@@ -221,7 +222,7 @@ pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!
         try e.put(").*, ");
         try e.emit(args[1]);
         try e.put(")");
-    } else if (is(op, "get") and (is(tag(args[0]), "local") or is(tag(args[0]), "env"))) {
+    } else if (is(op, "get") and (is(tag(args[0]), "env") or (is(tag(args[0]), "local") and !e.isNumSlot(@intCast(at(args[0], 1).integer))))) {
         const is_env = is(tag(args[0]), "env");
         try e.put(if (is_env) (if (e.async_mode) "Collection.getBorrowed(af.env[" else "Collection.getBorrowed(frame.env[") else (if (e.async_mode) "Collection.getBorrowed(af.slots[" else "Collection.getBorrowed(vars["));
         try e.index(at(args[0], 1));
@@ -249,6 +250,7 @@ pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!
 }
 
 pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
+    if (!e.async_mode and try native.tryEmitCall(e, op, args)) return true;
     if (is(op, "math") or is(op, "method") or is(op, "isArray") or is(op, "builtin")) {
         const method = is(op, "method");
         const test_array = is(op, "isArray");
@@ -323,6 +325,7 @@ pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
 }
 
 fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
+    if (!e.async_mode and try native.tryEmitSlotOp(e, op, args)) return true;
     if (is(op, "parameter")) {
         if (e.exceptions) try e.out.print("frame.take(&consumed,{d})", .{args[0].integer}) else try e.out.print("Builtins.arg(frame.args,{d})", .{args[0].integer});
     } else if (is(op, "rest")) {
@@ -408,6 +411,7 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
 
 pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!void {
     if (try emitSlotAndLiteral(e, op, args)) return;
+    if (!e.async_mode and try native.tryEmitExpr(e, op, args)) return;
     if (is(op, "typeof") or is(op, "void") or is(op, "errorObject") or is(op, "isError") or is(op, "isDomException") or is(op, "isEventTarget") or is(op, "isObjectInstance") or is(op, "isBuffer") or is(op, "isTextEncoder") or is(op, "isTextDecoder") or is(op, "isEvent") or is(op, "isCustomEvent") or is(op, "isBlob") or is(op, "isFile")) {
         try e.put(if (is(op, "typeof")) "Flow.typeName(" else if (is(op, "void")) "Flow.ignore(" else if (is(op, "isError")) "Flow.isError(" else if (is(op, "isDomException")) "Flow.isDomException(" else if (is(op, "isEventTarget")) "Flow.isEventTarget(" else if (is(op, "isObjectInstance")) "Flow.isObjectInstance(" else if (is(op, "isBuffer")) "Flow.isBufferInstance(" else if (is(op, "isTextEncoder")) "Flow.isTextCodec(true," else if (is(op, "isTextDecoder")) "Flow.isTextCodec(false," else if (is(op, "isEvent")) "Flow.isEvent(false," else if (is(op, "isCustomEvent")) "Flow.isEvent(true," else if (is(op, "isBlob")) "Flow.isBlob(false," else if (is(op, "isFile")) "Flow.isBlob(true," else "Flow.makeError(");
         try e.emit(args[0]);
@@ -471,9 +475,9 @@ pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
             try e.put("; }");
         }
     } else if (is(op, "?:")) {
-        try e.put("(if (V.truth(");
-        try e.emit(args[0]);
-        try e.put(")) ");
+        try e.put("(if (");
+        try e.emitCond(args[0]);
+        try e.put(") ");
         try e.emit(args[1]);
         try e.put(" else ");
         try e.emit(args[2]);

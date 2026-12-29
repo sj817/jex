@@ -9,6 +9,8 @@ const DgramSocketObj = struct {
     bound: bool = false,
     closed: bool = false,
     emit_listening: bool = false,
+    recv_buf_size: u32 = 65536,
+    send_buf_size: u32 = 65536,
     bound_addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) },
     socket: ?std.Io.net.Socket = null,
     recv_thread: ?std.Thread = null,
@@ -177,6 +179,130 @@ const DgramRuntime = struct {
     }
 };
 
+const DgramSockOpt = struct {
+    const builtin = @import("builtin");
+    const IpMreq = extern struct { multiaddr: [4]u8, iface: [4]u8 };
+    const Ipv6Mreq = extern struct { multiaddr: [16]u8, iface: u32 };
+    const win = builtin.os.tag == .windows;
+    const is_linux = builtin.os.tag == .linux;
+    const sol_socket: i32 = if (win) std.os.windows.ws2_32.SOL.SOCKET else std.posix.SOL.SOCKET;
+    const so_broadcast: u32 = if (win) std.os.windows.ws2_32.SO.BROADCAST else std.posix.SO.BROADCAST;
+    const so_rcvbuf: u32 = if (win) std.os.windows.ws2_32.SO.RCVBUF else std.posix.SO.RCVBUF;
+    const so_sndbuf: u32 = if (win) std.os.windows.ws2_32.SO.SNDBUF else std.posix.SO.SNDBUF;
+    const ipproto_ip: i32 = if (win) std.os.windows.ws2_32.IPPROTO.IP else std.posix.IPPROTO.IP;
+    const ipproto_ipv6: i32 = if (win) 41 else std.posix.IPPROTO.IPV6;
+    const ip_ttl: u32 = if (win) 4 else std.posix.IP.TTL;
+    const ip_mcast_if: u32 = if (win) 9 else std.posix.IP.MULTICAST_IF;
+    const ip_mcast_ttl: u32 = if (win) 10 else std.posix.IP.MULTICAST_TTL;
+    const ip_mcast_loop: u32 = if (win) 11 else std.posix.IP.MULTICAST_LOOP;
+    const ip_add_m: u32 = if (win) 12 else std.posix.IP.ADD_MEMBERSHIP;
+    const ip_drop_m: u32 = if (win) 13 else std.posix.IP.DROP_MEMBERSHIP;
+    const ipv6_hops: u32 = if (win) 4 else std.posix.IPV6.UNICAST_HOPS;
+    const ipv6_mcast_if: u32 = if (win) 9 else std.posix.IPV6.MULTICAST_IF;
+    const ipv6_mcast_hops: u32 = if (win) 10 else std.posix.IPV6.MULTICAST_HOPS;
+    const ipv6_mcast_loop: u32 = if (win) 11 else std.posix.IPV6.MULTICAST_LOOP;
+    const ipv6_add_m: u32 = if (win) 12 else if (@hasDecl(std.posix.IPV6, "ADD_MEMBERSHIP")) std.posix.IPV6.ADD_MEMBERSHIP else std.posix.IPV6.JOIN_GROUP;
+    const ipv6_drop_m: u32 = if (win) 13 else if (@hasDecl(std.posix.IPV6, "DROP_MEMBERSHIP")) std.posix.IPV6.DROP_MEMBERSHIP else std.posix.IPV6.LEAVE_GROUP;
+
+    fn mapStatus(status: anytype) []const u8 {
+        if (comptime win) {
+            return switch (status) {
+                .ACCESS_DENIED => "EACCES",
+                .INSUFFICIENT_RESOURCES => "ENOMEM",
+                .INVALID_ADDRESS, .ADDRESS_NOT_ASSOCIATED => "EADDRNOTAVAIL",
+                .NOT_SUPPORTED => "ENOPROTOOPT",
+                else => "EINVAL",
+            };
+        } else {
+            return switch (status) {
+                .ACCES, .PERM => "EACCES",
+                .BADF, .NOTSOCK => "EBADF",
+                .NOMEM, .NOBUFS => "ENOMEM",
+                .ADDRNOTAVAIL => "EADDRNOTAVAIL",
+                .NODEV => "ENODEV",
+                .NOPROTOOPT => "ENOPROTOOPT",
+                else => "EINVAL",
+            };
+        }
+    }
+    fn setRaw(handle: std.Io.net.Socket.Handle, level: i32, optname: u32, bytes: []const u8) ?[]const u8 {
+        if (comptime win) {
+            const info = std.os.windows.AFD.SOCKOPT_INFO{
+                .mode = .set,
+                .level = level,
+                .optname = optname,
+                .optval = @ptrCast(bytes.ptr),
+                .optlen = bytes.len,
+            };
+            const ctl: std.Io.Operation.DeviceIoControl = .{
+                .file = .{ .handle = handle, .flags = .{ .nonblocking = true } },
+                .code = std.os.windows.IOCTL.AFD.SOCKOPT,
+                .in = std.mem.asBytes(&info),
+            };
+            const res = global_io.operate(.{ .device_io_control = ctl }) catch return "EINVAL";
+            return if (res.device_io_control.u.Status == .SUCCESS) null else mapStatus(res.device_io_control.u.Status);
+        } else {
+            const e = std.posix.errno(std.posix.system.setsockopt(handle, level, optname, bytes.ptr, @intCast(bytes.len)));
+            return if (e == .SUCCESS) null else mapStatus(e);
+        }
+    }
+    fn setU32(handle: std.Io.net.Socket.Handle, level: i32, optname: u32, val: u32) ?[]const u8 {
+        const v: u32 = val;
+        return setRaw(handle, level, optname, std.mem.asBytes(&v));
+    }
+    fn setIpMcastByteOrInt(handle: std.Io.net.Socket.Handle, optname: u32, val: u8) ?[]const u8 {
+        if (comptime win or is_linux) return setU32(handle, ipproto_ip, optname, val);
+        return setRaw(handle, ipproto_ip, optname, std.mem.asBytes(&val));
+    }
+    fn setBufSize(ds: *DgramSocketObj, handle: std.Io.net.Socket.Handle, is_recv: bool, size: u32) ?[]const u8 {
+        if (comptime win) {
+            if (is_recv) ds.recv_buf_size = size else ds.send_buf_size = size;
+            if (ds.recv_thread != null) return null;
+            var info = std.os.windows.AFD.INFORMATION{
+                .InformationType = if (is_recv) .RECEIVE_WINDOW_SIZE else .SEND_WINDOW_SIZE,
+                .Information = .{ .Ulong = size },
+            };
+            const ctl: std.Io.Operation.DeviceIoControl = .{
+                .file = .{ .handle = handle, .flags = .{ .nonblocking = true } },
+                .code = std.os.windows.IOCTL.AFD.SET_INFORMATION,
+                .in = std.mem.asBytes(&info),
+            };
+            const res = global_io.operate(.{ .device_io_control = ctl }) catch return null;
+            return if (res.device_io_control.u.Status == .SUCCESS) null else mapStatus(res.device_io_control.u.Status);
+        } else {
+            return setU32(handle, sol_socket, if (is_recv) so_rcvbuf else so_sndbuf, size);
+        }
+    }
+    fn getBufSize(ds: *const DgramSocketObj, handle: std.Io.net.Socket.Handle, is_recv: bool, err_code: *[]const u8) ?u32 {
+        if (comptime win) {
+            if (ds.recv_thread != null) return if (is_recv) ds.recv_buf_size else ds.send_buf_size;
+            var info = std.os.windows.AFD.INFORMATION{
+                .InformationType = if (is_recv) .RECEIVE_WINDOW_SIZE else .SEND_WINDOW_SIZE,
+                .Information = .{ .Ulong = 0 },
+            };
+            const ctl: std.Io.Operation.DeviceIoControl = .{
+                .file = .{ .handle = handle, .flags = .{ .nonblocking = true } },
+                .code = std.os.windows.IOCTL.AFD.GET_INFORMATION,
+                .in = std.mem.asBytes(&info),
+                .out = std.mem.asBytes(&info),
+            };
+            const res = global_io.operate(.{ .device_io_control = ctl }) catch return if (is_recv) ds.recv_buf_size else ds.send_buf_size;
+            if (res.device_io_control.u.Status != .SUCCESS) return if (is_recv) ds.recv_buf_size else ds.send_buf_size;
+            return if (info.Information.Ulong > 0) info.Information.Ulong else if (is_recv) ds.recv_buf_size else ds.send_buf_size;
+        } else {
+            const opt = if (is_recv) so_rcvbuf else so_sndbuf;
+            var val: i32 = 0;
+            var len: std.posix.socklen_t = @sizeOf(i32);
+            const e = std.posix.errno(std.posix.system.getsockopt(handle, sol_socket, opt, @ptrCast(&val), &len));
+            if (e != .SUCCESS) {
+                err_code.* = mapStatus(e);
+                return null;
+            }
+            return if (val < 0) 0 else @intCast(val);
+        }
+    }
+};
+
 const NodeDgram = struct {
     const eq = std.mem.eql;
 
@@ -201,7 +327,7 @@ const NodeDgram = struct {
     }
     fn getProperty(ds: *const DgramSocketObj, name: []const u8) V {
         _ = ds;
-        for ([_][]const u8{ "bind", "address", "send", "close", "on", "once", "off", "removeListener" }) |m| if (eq(u8, name, m)) fail("dgram.Socket methods require direct calls");
+        for ([_][]const u8{ "bind", "address", "send", "close", "on", "once", "off", "removeListener", "setBroadcast", "setTTL", "setMulticastTTL", "setMulticastLoopback", "setMulticastInterface", "addMembership", "dropMembership", "getRecvBufferSize", "setRecvBufferSize", "getSendBufferSize", "setSendBufferSize" }) |m| if (eq(u8, name, m)) fail("dgram.Socket methods require direct calls");
         return .undef;
     }
     fn bindSocket(base: V, port: u16, host_opt: ?[]const u8, cb: ?V) bool {
@@ -302,11 +428,137 @@ const NodeDgram = struct {
         if (cb) |f| DgramRuntime.schedule(f, .nil, num(@floatFromInt(slice.len)), 2);
         return .undef;
     }
+    fn requireRunningHandle(ds: *const DgramSocketObj) ?std.Io.net.Socket.Handle {
+        if (!ds.bound or ds.closed or ds.socket == null) {
+            _ = RtHelpers.throwCodeError("Error", "ERR_SOCKET_DGRAM_NOT_RUNNING", "Not running");
+            return null;
+        }
+        return ds.socket.?.handle;
+    }
+    fn throwSockErr(code: []const u8, syscall: []const u8) V {
+        var msg_buf: [96]u8 = undefined;
+        const msg = std.fmt.bufPrint(&msg_buf, "{s} {s}", .{ syscall, code }) catch syscall;
+        pending = makeNetErr(code, syscall, msg);
+        return .undef;
+    }
+    fn parseTtl(v: V, min_v: u8, max_v: u8) ?u8 {
+        if (v != .num) {
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"ttl\" argument must be of type number");
+            return null;
+        }
+        if (!std.math.isFinite(v.num) or v.num < @as(f64, @floatFromInt(min_v)) or v.num > @as(f64, @floatFromInt(max_v))) {
+            _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "TTL must be within valid range");
+            return null;
+        }
+        return @intFromFloat(@trunc(v.num));
+    }
+    fn parseIp4Opt(s: []const u8, syscall: []const u8) ?[4]u8 {
+        if (s.len == 0) return .{ 0, 0, 0, 0 };
+        const parsed = std.Io.net.Ip4Address.parse(s, 0) catch {
+            _ = throwSockErr("EINVAL", syscall);
+            return null;
+        };
+        return parsed.bytes;
+    }
+    fn parseIp6Scope(s: []const u8) ?u32 {
+        if (s.len == 0 or eq(u8, s, "::") or eq(u8, s, "::%0")) return 0;
+        if (std.mem.indexOfScalar(u8, s, '%')) |pos| return std.fmt.parseInt(u32, s[pos + 1 ..], 10) catch null;
+        return if (std.Io.net.Ip6Address.parse(s, 0)) |_| @as(u32, 0) else |_| null;
+    }
+    fn handleSetTtl(ds: *DgramSocketObj, args: []const V, comptime is_mcast: bool) V {
+        const syscall = if (is_mcast) "setMulticastTTL" else "setTTL";
+        const ttl = parseTtl(Builtins.arg(args, 0), if (is_mcast) 0 else 1, 255) orelse return .undef;
+        const handle = requireRunningHandle(ds) orelse return .undef;
+        const err = if (ds.family == .ip4)
+            (if (is_mcast) DgramSockOpt.setIpMcastByteOrInt(handle, DgramSockOpt.ip_mcast_ttl, ttl) else DgramSockOpt.setU32(handle, DgramSockOpt.ipproto_ip, DgramSockOpt.ip_ttl, ttl))
+        else
+            DgramSockOpt.setU32(handle, DgramSockOpt.ipproto_ipv6, if (is_mcast) DgramSockOpt.ipv6_mcast_hops else DgramSockOpt.ipv6_hops, ttl);
+        if (err) |code| return throwSockErr(code, syscall);
+        return num(@floatFromInt(ttl));
+    }
+    fn handleMulticastIface(ds: *DgramSocketObj, args: []const V) V {
+        const iface_v = Builtins.arg(args, 0);
+        if (iface_v != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"multicastInterface\" argument must be of type string");
+        const handle = requireRunningHandle(ds) orelse return .undef;
+        if (ds.family == .ip4) {
+            const iface = parseIp4Opt(iface_v.str.bytes, "setMulticastInterface") orelse return .undef;
+            if (DgramSockOpt.setRaw(handle, DgramSockOpt.ipproto_ip, DgramSockOpt.ip_mcast_if, &iface)) |code| return throwSockErr(code, "setMulticastInterface");
+        } else {
+            const idx = parseIp6Scope(iface_v.str.bytes) orelse return throwSockErr("EINVAL", "setMulticastInterface");
+            if (DgramSockOpt.setU32(handle, DgramSockOpt.ipproto_ipv6, DgramSockOpt.ipv6_mcast_if, idx)) |code| return throwSockErr(code, "setMulticastInterface");
+        }
+        return .undef;
+    }
+    fn handleMembership(ds: *DgramSocketObj, args: []const V, comptime is_add: bool) V {
+        const syscall = if (is_add) "addMembership" else "dropMembership";
+        const addr_v = Builtins.arg(args, 0);
+        if (addr_v == .undef or addr_v == .nil) return RtHelpers.throwCodeError("TypeError", "ERR_MISSING_ARGS", "Multicast address must be specified");
+        if (addr_v != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"multicastAddress\" argument must be of type string");
+        const iface_v = Builtins.arg(args, 1);
+        if (iface_v != .undef and iface_v != .nil and iface_v != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"multicastInterface\" argument must be of type string");
+        const handle = requireRunningHandle(ds) orelse return .undef;
+        if (ds.family == .ip4) {
+            const mcast = std.Io.net.Ip4Address.parse(addr_v.str.bytes, 0) catch return throwSockErr("EINVAL", syscall);
+            if ((mcast.bytes[0] & 0xF0) != 0xE0) return throwSockErr("EINVAL", syscall);
+            const iface = if (iface_v == .str) (parseIp4Opt(iface_v.str.bytes, syscall) orelse return .undef) else [4]u8{ 0, 0, 0, 0 };
+            const mreq = DgramSockOpt.IpMreq{ .multiaddr = mcast.bytes, .iface = iface };
+            const opt = if (is_add) DgramSockOpt.ip_add_m else DgramSockOpt.ip_drop_m;
+            if (DgramSockOpt.setRaw(handle, DgramSockOpt.ipproto_ip, opt, std.mem.asBytes(&mreq))) |code| return throwSockErr(code, syscall);
+        } else {
+            const mcast = std.Io.net.Ip6Address.parse(addr_v.str.bytes, 0) catch return throwSockErr("EINVAL", syscall);
+            if (mcast.bytes[0] != 0xFF) return throwSockErr("EINVAL", syscall);
+            const idx = if (iface_v == .str) (parseIp6Scope(iface_v.str.bytes) orelse return throwSockErr("EINVAL", syscall)) else @as(u32, 0);
+            const mreq6 = DgramSockOpt.Ipv6Mreq{ .multiaddr = mcast.bytes, .iface = idx };
+            const opt = if (is_add) DgramSockOpt.ipv6_add_m else DgramSockOpt.ipv6_drop_m;
+            if (DgramSockOpt.setRaw(handle, DgramSockOpt.ipproto_ipv6, opt, std.mem.asBytes(&mreq6))) |code| return throwSockErr(code, syscall);
+        }
+        return .undef;
+    }
+    fn handleBufSize(ds: *DgramSocketObj, args: []const V, comptime is_recv: bool, comptime is_set: bool) V {
+        const syscall = if (is_set) (if (is_recv) "setRecvBufferSize" else "setSendBufferSize") else (if (is_recv) "getRecvBufferSize" else "getSendBufferSize");
+        if (comptime is_set) {
+            const sz_v = Builtins.arg(args, 0);
+            if (sz_v != .num) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"size\" argument must be of type number");
+            if (!std.math.isFinite(sz_v.num) or sz_v.num < 1 or sz_v.num > 2147483647) return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "Buffer size is out of range");
+            const handle = requireRunningHandle(ds) orelse return .undef;
+            if (DgramSockOpt.setBufSize(ds, handle, is_recv, @intFromFloat(@trunc(sz_v.num)))) |code| return throwSockErr(code, syscall);
+            return .undef;
+        }
+        const handle = requireRunningHandle(ds) orelse return .undef;
+        var code: []const u8 = "EINVAL";
+        const sz = DgramSockOpt.getBufSize(ds, handle, is_recv, &code) orelse return throwSockErr(code, syscall);
+        return num(@floatFromInt(sz));
+    }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         const ds = base.collection.dgram_socket.?;
         if (comptime eq(u8, name, "bind")) return handleBind(base, args);
         if (comptime eq(u8, name, "address")) return if (!ds.bound or ds.closed) RtHelpers.throwCodeError("Error", "EBADF", "getsockname EBADF") else makeAddrObj(ds.bound_addr);
         if (comptime eq(u8, name, "send")) return handleSend(base, args);
+        if (comptime eq(u8, name, "setBroadcast")) {
+            const handle = requireRunningHandle(ds) orelse return .undef;
+            const on: u32 = if (Builtins.arg(args, 0).truthy()) 1 else 0;
+            if (DgramSockOpt.setU32(handle, DgramSockOpt.sol_socket, DgramSockOpt.so_broadcast, on)) |code| return throwSockErr(code, "setBroadcast");
+            return .undef;
+        }
+        if (comptime eq(u8, name, "setTTL")) return handleSetTtl(ds, args, false);
+        if (comptime eq(u8, name, "setMulticastTTL")) return handleSetTtl(ds, args, true);
+        if (comptime eq(u8, name, "setMulticastLoopback")) {
+            const handle = requireRunningHandle(ds) orelse return .undef;
+            const on = Builtins.arg(args, 0).truthy();
+            const err = if (ds.family == .ip4)
+                DgramSockOpt.setIpMcastByteOrInt(handle, DgramSockOpt.ip_mcast_loop, @intFromBool(on))
+            else
+                DgramSockOpt.setU32(handle, DgramSockOpt.ipproto_ipv6, DgramSockOpt.ipv6_mcast_loop, @intFromBool(on));
+            if (err) |code| return throwSockErr(code, "setMulticastLoopback");
+            return boolean(on);
+        }
+        if (comptime eq(u8, name, "setMulticastInterface")) return handleMulticastIface(ds, args);
+        if (comptime eq(u8, name, "addMembership")) return handleMembership(ds, args, true);
+        if (comptime eq(u8, name, "dropMembership")) return handleMembership(ds, args, false);
+        if (comptime eq(u8, name, "getRecvBufferSize")) return handleBufSize(ds, args, true, false);
+        if (comptime eq(u8, name, "setRecvBufferSize")) return handleBufSize(ds, args, true, true);
+        if (comptime eq(u8, name, "getSendBufferSize")) return handleBufSize(ds, args, false, false);
+        if (comptime eq(u8, name, "setSendBufferSize")) return handleBufSize(ds, args, false, true);
         if (comptime eq(u8, name, "close")) {
             if (!ds.closed) {
                 ds.closed = true;

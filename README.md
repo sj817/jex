@@ -1,6 +1,6 @@
 # Jex
 
-`JavaScript → Executable` · **`v0.1.0-alpha.50`** · Windows x64
+`JavaScript → Executable` · **`v0.1.0-alpha.51`** · Windows x64
 
 将 TypeScript / JavaScript 提前编译（AOT）为独立原生机器码可执行文件
 
@@ -21,6 +21,7 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 | 命令 | 用途 |
 | --- | --- |
 | `node jex.ts build <file> [-o out]` | 编译入口及依赖模块为原生可执行文件 |
+| `node jex.ts build <file> --fast` | 启用 `-O ReleaseFast` 最高性能编译档位 |
 | `node jex.ts build <file> --no-arc` | 禁用引用计数的无 ARC 模式编译 |
 | `node jex.ts build <file> --no-builtin-compat` | 禁用内置 `compat/` 社区兼容注册表 |
 | `node jex.ts build <file> --memory-stats` | 启用退出时内存与容器零泄漏统计 |
@@ -68,19 +69,19 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 | `node:perf_hooks` | ✅ | |
 | `node:diagnostics_channel` | ✅ | |
 | `node:v8` | ✅ | |
+| `node:events` | ✅ | |
+| `node:dgram` | ✅ | |
 | `node:fs` / `promises` | 🟡 | `--no-arc` 缺异步、流、`watch` 与部分 FD 读取 |
 | `node:process` | 🟡 | 缺 `binding()`、`dlopen()` |
 | `node:child_process` | 🟡 | 缺 `detached`、句柄传递、多 FD `stdio` |
 | `node:worker_threads` | 🟡 | 缺 `new Worker()`、`transferList` |
 | `node:async_hooks` | 🟡 | 缺 `AsyncResource`、`createHook()` |
-| `node:stream` / `web` | 🟡 | 缺精细背压、`cork()`/`uncork()`、BYOB reader |
-| `node:events` | 🟡 | 缺 `Symbol` 事件名、`newListener`/`removeListener` |
+| `node:stream` / `web` | 🟡 | 缺精细背压 |
 | `node:timers` | 🟡 | 缺 `Timeout` 方法（`.ref()`/`.unref()`） |
-| `node:http` | 🟡 | 缺连接池复用与流式上传 |
+| `node:http` | 🟡 | 客户端缺连接池复用与流式上传 |
 | `node:http2` | 🟡 | 缺 Server Push |
 | `node:net` | 🟡 | 缺 Unix Domain Socket |
-| `node:dgram` | 🟡 | 缺组播与广播 |
-| `node:crypto` | 🟡 | 缺 WebCrypto RSA、`parsePKCS12` |
+| `node:crypto` | 🟡 | 缺 `parsePKCS12` |
 | `node:sqlite` | 🟡 | 仅 `node:` 前缀，缺 `backup()`、Session、自定义函数 |
 | `node:module` | 🟡 | 缺 `Module._extensions`、动态 `createRequire`、Loader 钩子 |
 | `node:tty` | 🟡 | 缺 `ReadStream`、`WriteStream` |
@@ -97,13 +98,12 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 
 | API | 兼容情况 | 备注 |
 | --- | :---: | --- |
-| `Object`、`Array`、`String`、`Number`、`Math`、`BigInt`、`Symbol`、`Date`、`JSON` | ✅ | |
+| `Object`、`Array`、`String`、`Number`、`Math`、`BigInt`、`Symbol`、`Date`、`JSON`、`RegExp` | ✅ | |
 | `Map`、`Set`、`WeakMap`、`WeakSet`、`Proxy`、`Reflect`、`Iterator`、`DisposableStack` | ✅ | |
 | `ArrayBuffer`、`DataView`、12 种 `TypedArray`、`Buffer`、`TextEncoder`/`TextDecoder`、`atob`/`btoa` | ✅ | |
 | `fetch`、`Headers`/`Request`/`Response`、`FormData`、`Blob`/`File`、`URL`/`URLPattern`、`WebSocket`、Web Streams | ✅ | |
 | `Promise`、`queueMicrotask`、定时器、`Event`/`EventTarget`、`AbortController`、`MessageChannel`/`BroadcastChannel` | ✅ | |
 | `Intl`、`crypto.subtle`、`performance`、`console`、`process`、`structuredClone`、`globalThis`、`navigator` | ✅ | |
-| `RegExp` | 🟡 | 缺 `d`/`v` 标志 |
 | `Error`（9 种标准子类） | 🟡 | 缺 V8 专属 `Error.prepareStackTrace` `CallSite` |
 | `eval` / `new Function` | ❌ | 依赖运行期动态编译，Jex 不嵌入 JS 引擎 |
 | 动态 `require()` / `import()` | ❌ | 模块依赖需在构建期静态解析与链接 |
@@ -115,16 +115,22 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 
 ## 实测基准
 
-> 当前尚未实施静态类型原生化、定长对象布局与 ARC 冗余消除优化，以下数据仅为功能兼容阶段实测，不代表最终性能
+> 当前已完成首期原生 `f64` 与事件循环唤醒优化，尚未实施定长对象布局与全量 ARC 冗余消除，以下数据不代表最终性能
 
 16 包基准：**11/16** 零修改直编通过，内置 `compat/` 零配置 **13/16** 通过，另含 55 模块 `qs` 零修改直编通过
 
-| Web 框架 / 应用 | 版本 | 模式 | 模块 | 体积 | Node 24 | 原生 EXE | 提速 |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `hono` | 4.13.28 | 零修改直编 | 27 | 3.22 MB | 231.1 ms | 108.8 ms | 2.1x |
-| `polka` | 0.5.2 | 零修改直编 | 6 | 1.68 MB | 185.4 ms | 63.5 ms | 2.9x |
-| `express` 全栈 | 5.3.0 | 内置 `compat/` 零配置 | 145 | 8.17 MB | 516.1 ms | 356.8 ms | 1.4x |
-| 原生 SQLite API | - | 零依赖原生 | 1 | 2.83 MB | 449.2 ms | 397.9 ms | 1.1x |
+| 计算基准（`--fast`） | Node 24 计算 | Jex 计算 | 提速 | 端到端（Node / Jex） |
+| --- | ---: | ---: | ---: | ---: |
+| `fib(38)` | 516.8 ms | 163.3 ms | 3.2x | 1825.6 ms / 197.3 ms |
+| `mandelbrot (400×400)` | 18.8 ms | 6.6 ms | 2.9x | 417.3 ms / 19.7 ms |
+| `sum_loop (50M)` | 65.1 ms | 42.7 ms | 1.5x | 428.3 ms / 72.6 ms |
+
+| Web 框架 / 应用 | 模式 | 体积 | Node 冷启动 | Jex 冷启动 | 顺序 req/s（Node / Jex） | 并发 req/s（Node / Jex） |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `polka@0.5.2` | 零修改 `--fast` | 3.20 MB | 292.9 ms | 23.9 ms | 2468 / 5008 | 3368 / 9924 |
+| `hono@4.13.28` | 零修改 `--fast` | 6.05 MB | 281.4 ms | 57.9 ms | 1110 / 1955 | 1881 / 2433 |
+| `express@5.3.0` 全栈 | 内置 `compat/` | 8.11 MB | 316.6 ms | 98.2 ms | 2542 / 1316 | 5535 / 1492 |
+| 原生 SQLite API | 零依赖 `--fast` | 4.20 MB | 844.2 ms | 276.7 ms | 125 / 127 | 201 / 593 |
 
 ## 文档
 

@@ -511,6 +511,7 @@ const FetchBuiltin = struct {
         FetchRuntime.mutex.lockUncancelable(global_io);
         job.done = true;
         FetchRuntime.mutex.unlock(global_io);
+        if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
     }
     fn fetch(args: []const V) V {
         if (!use_arc) fail("fetch requires ARC");

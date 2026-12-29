@@ -38,6 +38,27 @@ const EventLoop = struct {
     var next_imm_id: u64 = 1;
     var timers: std.ArrayList(TimerEntry) = .empty;
     var immediates: std.ArrayList(ImmediateEntry) = .empty;
+    // 0 = idle, 1 = waiting in futexWaitTimeout, 2 = wake pending
+    var wake_state: std.atomic.Value(u32) = .init(0);
+
+    fn wake() void {
+        if (wake_state.swap(2, .seq_cst) == 1) {
+            global_io.futexWake(u32, &wake_state.raw, 1);
+        }
+    }
+
+    fn waitForWork(max_ns: i64) void {
+        if (max_ns <= 0) return;
+        if (wake_state.cmpxchgStrong(0, 1, .seq_cst, .acquire) != null) {
+            _ = wake_state.swap(0, .seq_cst);
+            return;
+        }
+        const timeout: std.Io.Timeout = .{
+            .duration = .{ .raw = .fromNanoseconds(max_ns), .clock = .awake },
+        };
+        global_io.futexWaitTimeout(u32, &wake_state.raw, 1, timeout) catch {};
+        _ = wake_state.swap(0, .seq_cst);
+    }
 
     fn initClock() void {
         start_ns = monotonicNs();
@@ -162,10 +183,12 @@ const EventLoop = struct {
         return best;
     }
 
-    fn runTimersPhase() void {
+    fn runTimersPhase() bool {
+        var did_run = false;
         const now = monotonicNs();
         while (pending == null) {
             const idx = pickDueTimer(now) orelse break;
+            did_run = true;
             const timer = timers.items[idx];
             const cb = timer.callback.read();
             const call_args = copyArgs(timer.args);
@@ -186,9 +209,11 @@ const EventLoop = struct {
             if (pending != null) break;
             Microtasks.drainTick();
         }
+        return did_run;
     }
 
-    fn runImmediatesPhase() void {
+    fn runImmediatesPhase() bool {
+        var did_run = false;
         const count = immediates.items.len;
         var ran: usize = 0;
         while (ran < count and pending == null) : (ran += 1) {
@@ -197,6 +222,7 @@ const EventLoop = struct {
                 item.deinit();
                 continue;
             }
+            did_run = true;
             const cb = item.callback;
             const call_args = item.args;
             const snap = item.als_ctx;
@@ -211,6 +237,7 @@ const EventLoop = struct {
             if (pending != null) break;
             Microtasks.drainTick();
         }
+        return did_run;
     }
 
     fn nextWaitNs() ?i96 {
@@ -224,13 +251,8 @@ const EventLoop = struct {
         return if (diff > 0) diff else 0;
     }
 
-    fn hasNetworkWork() bool {
-        if (RtHelpers.hasPendingCalls()) return true;
-        if (comptime feat.fetch) if (FetchRuntime.hasActive()) return true;
-        if (comptime feat.http_node) {
-            if (HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive()) return true;
-            if (comptime feat.tls and feat.mbedtls) if (NodeHttpsServer.hasPending()) return true;
-        }
+    fn hasPollingNetworkWork() bool {
+        if (comptime feat.http_node and feat.tls and feat.mbedtls) if (NodeHttpsServer.hasPending()) return true;
         if (comptime feat.child_proc) if (ChildProcessRuntime.hasActive()) return true;
         if (comptime feat.cp_ipc) if (NodeCpIpc.hasPending()) return true;
         if (comptime feat.streams) if (StreamRuntime.hasActive() or WebStreamRuntime.hasActive()) return true;
@@ -244,6 +266,15 @@ const EventLoop = struct {
         if (comptime feat.http2) if (NodeHttp2.hasPending()) return true;
         if (comptime feat.test_rt) if (TestRuntime.hasActive()) return true;
         return false;
+    }
+
+    fn hasNetworkWork() bool {
+        if (RtHelpers.hasPendingCalls()) return true;
+        if (comptime feat.fetch) if (FetchRuntime.hasActive()) return true;
+        if (comptime feat.http_node) {
+            if (HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive()) return true;
+        }
+        return hasPollingNetworkWork();
     }
 
     fn pollNetwork() bool {
@@ -315,25 +346,23 @@ const EventLoop = struct {
                 Microtasks.drainTick();
                 continue;
             }
+            if (wake_state.load(.monotonic) != 0) _ = wake_state.swap(0, .seq_cst);
             if (pollNetwork()) {
                 if (pending != null) break;
                 Microtasks.drainTick();
                 continue;
             }
-            runTimersPhase();
+            const ran_timers = runTimersPhase();
             if (pending != null) break;
-            runImmediatesPhase();
+            const ran_imms = runImmediatesPhase();
             if (pending != null) break;
             purgeCancelled();
-            if (Microtasks.hasPending() or immediates.items.len > 0) continue;
+            if (ran_timers or ran_imms or Microtasks.hasPending() or immediates.items.len > 0 or RtHelpers.hasPendingCalls()) continue;
+            const wait_cap: i96 = if (hasPollingNetworkWork()) 250 * std.time.ns_per_us else 50 * std.time.ns_per_ms;
             if (nextWaitNs()) |wait_ns| {
-                if (wait_ns > 0) {
-                    const cap: i96 = if (hasNetworkWork()) 250 * std.time.ns_per_us else 100 * std.time.ns_per_ms;
-                    const dur: i64 = @intCast(@min(wait_ns, cap));
-                    global_io.sleep(.{ .nanoseconds = dur }, .awake) catch {};
-                }
+                if (wait_ns > 0) waitForWork(@intCast(@min(wait_ns, wait_cap)));
             } else if (hasNetworkWork()) {
-                global_io.sleep(.{ .nanoseconds = 250 * std.time.ns_per_us }, .awake) catch {};
+                waitForWork(@intCast(wait_cap));
             }
         }
         cleanup();
@@ -389,5 +418,6 @@ const EventLoop = struct {
         for (immediates.items) |im| im.deinit();
         immediates.deinit(allocator);
         immediates = .empty;
+        wake_state.store(0, .seq_cst);
     }
 };

@@ -204,7 +204,7 @@ const IterState = struct {
             };
             defer m.deinit();
             self.cursor = if (m.end == m.start)
-                RegexBuiltin.advanceIndex(self.input_u16, m.end, re.flags.unicode)
+                RegexBuiltin.advanceIndex(self.input_u16, m.end, re.flags.isUnicode())
             else
                 m.end;
             return RegexBuiltin.buildMatchArray(self.input_v, self.input_u16, m);

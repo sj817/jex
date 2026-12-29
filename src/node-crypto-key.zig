@@ -541,8 +541,7 @@ const NodeCryptoAsym = struct {
             .ml_kem_512 => Collection.make(false, &.{ str("name"), str("ML-KEM-512") }),
             .ml_kem_768 => Collection.make(false, &.{ str("name"), str("ML-KEM-768") }),
             .ml_kem_1024 => Collection.make(false, &.{ str("name"), str("ML-KEM-1024") }),
-            .rsa => Collection.make(false, &.{ str("name"), str("RSASSA-PKCS1-v1_5") }),
-            .rsa_pss => Collection.make(false, &.{ str("name"), str("RSA-PSS") }),
+            .rsa, .rsa_pss => WebCryptoExtra.rsaWebAlgorithm(k),
         };
     }
 

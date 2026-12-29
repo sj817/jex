@@ -1,4 +1,4 @@
-// Native WebCrypto SubtleCrypto implementation (digest, key mgmt, HMAC, Ed25519, AES, HKDF, PBKDF2).
+// Native WebCrypto SubtleCrypto implementation (digest, key mgmt, HMAC, Ed25519, EC, RSA, AES, KDF).
 const WebCryptoSubtle = struct {
     const eq = std.mem.eql;
     const K = CryptoKeyObj;
@@ -67,6 +67,7 @@ const WebCryptoSubtle = struct {
         const alg_v = Builtins.arg(args, 0);
         const ext = Builtins.arg(args, 1).truthy();
         const usages = K.parseUsages(Builtins.arg(args, 2)) orelse return rejectType("Invalid keyUsages");
+        if (WebCryptoExtra.parseRsaAlgo(alg_v)) |rk| return WebCryptoExtra.rsaGenerateKey(alg_v, rk, ext, usages);
         const kind = K.parseAlgoKind(alg_v) orelse return rejectDom("NotSupportedError", "Unrecognized algorithm");
         switch (kind) {
             .hmac => {
@@ -197,6 +198,7 @@ const WebCryptoSubtle = struct {
         const alg_v = Builtins.arg(args, 2);
         const ext = Builtins.arg(args, 3).truthy();
         const usages = K.parseUsages(Builtins.arg(args, 4)) orelse return rejectType("Invalid keyUsages");
+        if (WebCryptoExtra.parseRsaAlgo(alg_v)) |rk| return WebCryptoExtra.rsaImportKey(fmt_v.str.bytes, data_v, alg_v, rk, ext, usages);
         const kind = K.parseAlgoKind(alg_v) orelse return rejectDom("NotSupportedError", "Unrecognized algorithm");
         const fmt = fmt_v.str.bytes;
         if (NodeCryptoEc.isEcOrX25519(kind)) return NodeCryptoEc.subtleImportKey(fmt, data_v, alg_v, kind, ext, usages);
@@ -237,6 +239,7 @@ const WebCryptoSubtle = struct {
         const k = getWebKey(Builtins.arg(args, 1)) orelse return rejectType("The \"key\" argument must be a CryptoKey");
         if (!k.extractable) return rejectDom("InvalidAccessError", "key is not extractable");
         const fmt = fmt_v.str.bytes;
+        if (WebCryptoExtra.isRsaKey(k)) return WebCryptoExtra.rsaExportKey(fmt, k);
         if (NodeCryptoEc.isEcOrX25519(k.algo)) return NodeCryptoEc.subtleExportKey(fmt, k);
         if (eq(u8, fmt, "jwk")) return exportJwk(k);
         if (eq(u8, fmt, "raw")) {
@@ -266,6 +269,7 @@ const WebCryptoSubtle = struct {
         if (!use_arc) fail("WebCrypto subtle requires ARC");
         defer Builtins.release(args);
         const alg_v = Builtins.arg(args, 0);
+        if (WebCryptoExtra.parseRsaAlgo(alg_v)) |rk| return WebCryptoExtra.rsaSign(alg_v, rk, Builtins.arg(args, 1), Builtins.arg(args, 2));
         const kind = K.parseAlgoKind(alg_v) orelse return rejectDom("NotSupportedError", "Unrecognized sign algorithm");
         const k = getWebKey(Builtins.arg(args, 1)) orelse return rejectType("The \"key\" argument must be a CryptoKey");
         const is_ec = kind == .ecdsa_p256;
@@ -290,6 +294,7 @@ const WebCryptoSubtle = struct {
         if (!use_arc) fail("WebCrypto subtle requires ARC");
         defer Builtins.release(args);
         const alg_v = Builtins.arg(args, 0);
+        if (WebCryptoExtra.parseRsaAlgo(alg_v)) |rk| return WebCryptoExtra.rsaVerify(alg_v, rk, Builtins.arg(args, 1), Builtins.arg(args, 2), Builtins.arg(args, 3));
         const kind = K.parseAlgoKind(alg_v) orelse return rejectDom("NotSupportedError", "Unrecognized verify algorithm");
         const k = getWebKey(Builtins.arg(args, 1)) orelse return rejectType("The \"key\" argument must be a CryptoKey");
         const is_ec = kind == .ecdsa_p256;
@@ -426,6 +431,7 @@ const WebCryptoSubtle = struct {
         if (!use_arc) fail("WebCrypto subtle requires ARC");
         defer Builtins.release(args);
         const alg_v = Builtins.arg(args, 0);
+        if (WebCryptoExtra.parseRsaAlgo(alg_v)) |rk| return WebCryptoExtra.rsaCrypt(alg_v, rk, Builtins.arg(args, 1), Builtins.arg(args, 2), is_dec);
         const kind = K.parseAlgoKind(alg_v) orelse return rejectDom("NotSupportedError", "Unrecognized cipher algorithm");
         const k = getWebKey(Builtins.arg(args, 1)) orelse return rejectType("The \"key\" argument must be a CryptoKey");
         const req = if (is_dec) K.USE_DECRYPT else K.USE_ENCRYPT;

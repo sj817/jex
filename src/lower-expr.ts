@@ -338,7 +338,6 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
     case 'Literal':
       if ('regex' in n && n.regex) {
         if (!n.regex.pattern.isWellFormed()) env.unit.fail(n, 'invalid RegExp literal')
-        if (/[dv]/.test(n.regex.flags)) env.unit.fail(n, 'unsupported RegExp flag')
         env.state.control = env.state.exceptions = true
         return ['builtin', 'regex_new', ['str', n.regex.pattern], ['str', n.regex.flags]]
       }

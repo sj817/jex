@@ -12,6 +12,8 @@ const NodeCryptoRsa = struct {
     const RsaSignOpt = struct { is_pss: bool, salt_len: c_int };
     const RsaCryptOpt = struct { padding: c_int, oaep_md_id: c_int, label: []const u8 };
     const CryptMode = enum { pub_enc, priv_dec, priv_enc, pub_dec };
+    pub const RsaKeyPairRaw = struct { spki: []u8, pkcs8: []u8, bits: u16, exp: u64 };
+    pub const RsaParsedKey = struct { der: []u8, bits: u16, exp: u64 };
 
     extern "c" fn jex_mb_free(p: ?*anyopaque) void;
     extern "c" fn jex_rsa_keygen(bits: c_int, exponent: c_int, pkcs8_out: *?[*]u8, pkcs8_len: *usize, spki_out: *?[*]u8, spki_len: *usize) c_int;
@@ -27,6 +29,13 @@ const NodeCryptoRsa = struct {
 
     fn mbFree(ptr: ?[*]u8) void {
         if (ptr) |p| jex_mb_free(@ptrCast(p));
+    }
+
+    fn mbFreeZero(ptr: ?[*]u8, len: usize, zero: bool) void {
+        if (ptr) |p| {
+            if (zero and len > 0) std.crypto.secureZero(u8, p[0..len]);
+            jex_mb_free(@ptrCast(p));
+        }
     }
 
     fn cPtr(bytes: []const u8) [*]const u8 {
@@ -196,7 +205,7 @@ const NodeCryptoRsa = struct {
     fn exportDer(der: []const u8, is_priv: bool, is_pkcs1: bool, is_pem: bool) V {
         var out_ptr: ?[*]u8 = null;
         var out_len: usize = 0;
-        defer mbFree(out_ptr);
+        defer mbFreeZero(out_ptr, out_len, is_priv);
         const rc = jex_rsa_export(cPtr(der), der.len, if (is_priv) 1 else 0, if (is_pkcs1) 1 else 0, if (is_pem) 1 else 0, &out_ptr, &out_len);
         if (rc != 0 or out_ptr == null) return Flow.throwError("Error", "RSA key export failed");
         const dup = allocator.dupe(u8, out_ptr.?[0..out_len]) catch @panic("out of memory");
@@ -252,7 +261,7 @@ const NodeCryptoRsa = struct {
         var pkcs8_len: usize = 0;
         var spki_ptr: ?[*]u8 = null;
         var spki_len: usize = 0;
-        defer mbFree(pkcs8_ptr);
+        defer mbFreeZero(pkcs8_ptr, pkcs8_len, true);
         defer mbFree(spki_ptr);
         const rc = jex_rsa_keygen(bits, @intCast(exp_u), &pkcs8_ptr, &pkcs8_len, &spki_ptr, &spki_len);
         if (rc != 0 or pkcs8_ptr == null or spki_ptr == null) return Flow.throwError("Error", "RSA key generation failed");
@@ -296,23 +305,28 @@ const NodeCryptoRsa = struct {
         return .{ .is_pss = is_pss, .salt_len = salt_len };
     }
 
-    pub fn signBytes(hash_algo: CryptoHasher.Algo, data: []const u8, key_v: V, key_algo: CryptoKeyObj.AlgoKind, priv_der: []const u8) ?[]u8 {
-        const md_id = mdIdForAlgo(hash_algo) orelse {
-            _ = NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Unsupported digest algorithm for RSA");
-            return null;
-        };
-        const opt = parseSignOpt(key_v, key_algo) orelse return null;
+    pub fn signRaw(hash_algo: CryptoHasher.Algo, data: []const u8, priv_der: []const u8, is_pss: bool, salt_len: c_int) ?[]u8 {
+        const md_id = mdIdForAlgo(hash_algo) orelse return null;
         var digest: [64]u8 = undefined;
         const dlen = hashData(hash_algo, data, &digest);
         var sig_ptr: ?[*]u8 = null;
         var sig_len: usize = 0;
         defer mbFree(sig_ptr);
-        const rc = jex_rsa_sign(cPtr(priv_der), priv_der.len, md_id, if (opt.is_pss) 1 else 0, opt.salt_len, &digest, dlen, &sig_ptr, &sig_len);
-        if (rc != 0 or sig_ptr == null) {
-            _ = Flow.throwError("Error", "RSA signing failed");
+        const rc = jex_rsa_sign(cPtr(priv_der), priv_der.len, md_id, if (is_pss) 1 else 0, salt_len, &digest, dlen, &sig_ptr, &sig_len);
+        if (rc != 0 or sig_ptr == null) return null;
+        return allocator.dupe(u8, sig_ptr.?[0..sig_len]) catch @panic("out of memory");
+    }
+
+    pub fn signBytes(hash_algo: CryptoHasher.Algo, data: []const u8, key_v: V, key_algo: CryptoKeyObj.AlgoKind, priv_der: []const u8) ?[]u8 {
+        if (mdIdForAlgo(hash_algo) == null) {
+            _ = NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Unsupported digest algorithm for RSA");
             return null;
         }
-        return allocator.dupe(u8, sig_ptr.?[0..sig_len]) catch @panic("out of memory");
+        const opt = parseSignOpt(key_v, key_algo) orelse return null;
+        return signRaw(hash_algo, data, priv_der, opt.is_pss, opt.salt_len) orelse {
+            _ = Flow.throwError("Error", "RSA signing failed");
+            return null;
+        };
     }
 
     pub fn verifyRaw(hash_algo: CryptoHasher.Algo, data: []const u8, der: []const u8, is_priv: bool, is_pss: bool, salt_len: c_int, sig: []const u8) bool {
@@ -413,7 +427,7 @@ const NodeCryptoRsa = struct {
             }
             var out_ptr: ?[*]u8 = null;
             var out_len: usize = 0;
-            defer mbFree(out_ptr);
+            defer mbFreeZero(out_ptr, out_len, is_priv_key);
             const rc: c_int = switch (mode) {
                 .pub_enc => jex_rsa_pub_encrypt(cPtr(dec.raw), dec.raw.len, 0, opt.padding, opt.oaep_md_id, cPtr(opt.label), opt.label.len, cPtr(data), data.len, &out_ptr, &out_len),
                 .priv_dec => jex_rsa_priv_decrypt(cPtr(dec.raw), dec.raw.len, opt.padding, opt.oaep_md_id, cPtr(opt.label), opt.label.len, cPtr(data), data.len, &out_ptr, &out_len),
@@ -446,5 +460,63 @@ const NodeCryptoRsa = struct {
 
     pub fn publicDecrypt(args: []const V) V {
         return runCrypt(args, .pub_dec);
+    }
+
+    pub fn keygenRaw(bits: c_int, exp: u64) ?RsaKeyPairRaw {
+        var pkcs8_ptr: ?[*]u8 = null;
+        var pkcs8_len: usize = 0;
+        var spki_ptr: ?[*]u8 = null;
+        var spki_len: usize = 0;
+        defer mbFreeZero(pkcs8_ptr, pkcs8_len, true);
+        defer mbFree(spki_ptr);
+        const rc = jex_rsa_keygen(bits, @intCast(exp), &pkcs8_ptr, &pkcs8_len, &spki_ptr, &spki_len);
+        if (rc != 0 or pkcs8_ptr == null or spki_ptr == null) return null;
+        return .{
+            .spki = allocator.dupe(u8, spki_ptr.?[0..spki_len]) catch @panic("out of memory"),
+            .pkcs8 = allocator.dupe(u8, pkcs8_ptr.?[0..pkcs8_len]) catch @panic("out of memory"),
+            .bits = @intCast(bits),
+            .exp = exp,
+        };
+    }
+
+    pub fn parseDerRaw(der: []const u8, is_priv: bool) ?RsaParsedKey {
+        if (der.len == 0) return null;
+        var out_ptr: ?[*]u8 = null;
+        var out_len: usize = 0;
+        var bits: c_int = 0;
+        var exp: u64 = 65537;
+        defer mbFreeZero(out_ptr, out_len, is_priv);
+        const rc = if (is_priv)
+            jex_rsa_parse_priv(der.ptr, der.len, 0, &out_ptr, &out_len, null, null, &bits, &exp)
+        else
+            jex_rsa_parse_pub(der.ptr, der.len, 0, &out_ptr, &out_len, &bits, &exp);
+        if (rc != 0 or out_ptr == null or bits <= 0 or bits > 65535) return null;
+        return .{
+            .der = allocator.dupe(u8, out_ptr.?[0..out_len]) catch @panic("out of memory"),
+            .bits = @intCast(bits),
+            .exp = exp,
+        };
+    }
+
+    pub fn exportPkcs1Raw(der: []const u8, is_priv: bool) ?[]u8 {
+        var out_ptr: ?[*]u8 = null;
+        var out_len: usize = 0;
+        defer mbFreeZero(out_ptr, out_len, is_priv);
+        const rc = jex_rsa_export(cPtr(der), der.len, if (is_priv) 1 else 0, 1, 0, &out_ptr, &out_len);
+        if (rc != 0 or out_ptr == null) return null;
+        return allocator.dupe(u8, out_ptr.?[0..out_len]) catch @panic("out of memory");
+    }
+
+    pub fn oaepCryptRaw(der: []const u8, hash_algo: CryptoHasher.Algo, label: []const u8, data: []const u8, comptime is_dec: bool) ?[]u8 {
+        const md_id = mdIdForAlgo(hash_algo) orelse return null;
+        var out_ptr: ?[*]u8 = null;
+        var out_len: usize = 0;
+        defer mbFreeZero(out_ptr, out_len, is_dec);
+        const rc = if (is_dec)
+            jex_rsa_priv_decrypt(cPtr(der), der.len, RSA_PKCS1_OAEP_PADDING, md_id, cPtr(label), label.len, cPtr(data), data.len, &out_ptr, &out_len)
+        else
+            jex_rsa_pub_encrypt(cPtr(der), der.len, 0, RSA_PKCS1_OAEP_PADDING, md_id, cPtr(label), label.len, cPtr(data), data.len, &out_ptr, &out_len);
+        if (rc != 0 or out_ptr == null) return null;
+        return allocator.dupe(u8, out_ptr.?[0..out_len]) catch @panic("out of memory");
     }
 };

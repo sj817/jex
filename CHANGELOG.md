@@ -1,6 +1,27 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.50`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.51`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+
+---
+
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` –）
+
+### `v0.1.0-alpha.51` — 2026-12-29
+
+- **事件循环零延迟唤醒与 HTTP/1.1 Keep-Alive 吞吐突破**：
+  - 将 `EventLoop`（`src/timers.zig`）从固定 `250us` 轮询休眠（Windows 计时器粒度 15.625 ms）升级为原子状态 + `futexWaitTimeout` / `futexWake` 即时唤醒，联动 `HttpServer`、`fetch` 与 `http.request`。
+  - 重构 `HttpServer.connWorker`（`src/node-http-server.zig`）支持 HTTP/1.1 持久 Keep-Alive 复用与 `server.close()` 毫秒级空闲连接断开（~1.3 ms，无 5 秒挂起）。
+  - 实测吞吐全面反超 Node 24（全部 0 泄漏）：`polka` 达 **5008 req/s 顺序（2.03x）/ 9924 req/s 并发（2.95x）**、冷启动 23.9 ms（12.3x）；`hono` 达 **1955 req/s 顺序（1.76x）/ 2433 req/s 并发（1.29x）**、冷启动 57.9 ms（4.86x）；原生 SQLite+Crypto API 达 **593 req/s 并发（2.95x）**；145 模块全栈 `express` 达 **1316 req/s 顺序 / 1492 req/s 并发**（较 alpha.50 提速 24.5x）、冷启动 98.2 ms（3.22x）。
+- **静态类型推断、原生 `f64` 机器码特化与 `--fast` 档位（ROADMAP 远期优化首期落地）**：
+  - 新增 `src/type-infer.ts` 4 点值格静态分析（`numFns` 最大不动点纯数值函数检测 + 函数内 `numSlots` 未装箱 `f64` 局部槽位 + `primSlots` 原始值 ARC 冗余消除）。
+  - 新增 `src/codegen-native.zig` 直出纯原生 `f64` 寄存器函数 `jex_num_<id>`（无 `V` 装箱、无 `Frame`、无 `CallStack`、无 ARC）及常规函数内零装箱数值循环；动态 `jex_fn_<id>` 保留 `.num` 快速守卫与完整 JS 语义回退（保证 `add('a','b')==='ab'`、`-0`、`NaN`、`Math.round(-0.5)` 等边界 100% 准确）；新增 `jex build --fast`（`-O ReleaseFast`）与 `scripts/perf-bench.ts`。
+  - 计算实测全面超越 V8 JIT（全部 0 泄漏）：`fib(38)` **163.3 ms vs Node 516.8 ms（3.17x，端到端 9.25x）**、`mandelbrot (400×400)` **6.6 ms vs 18.8 ms（2.85x，端到端 21.2x）**、`sum_loop (50M)` **42.7 ms vs 65.1 ms（1.52x，端到端 5.9x）**。
+- **核心内置 API 第 1 波补齐（多项 🟡 翻绿 ✅）**：
+  - **`node:events` ✅**：完整支持 `Symbol` 事件名（含 `eventNames()` 原样返回）、`'newListener'` / `'removeListener'` 生命周期元事件与 `events.errorMonitor`。
+  - **`RegExp` ✅**：完整实现 ES2022 `d` 标志（`hasIndices`、`match.indices`、`match.indices.groups`）与 ES2024 `v` 标志（`unicodeSets`、`&&` 交集、`--` 差集、嵌套字符类、`\q{...}` 字符串析取、`Basic_Emoji`/`RGI_Emoji` 字符串属性及 `/vi` 大小写折叠集合代数）。
+  - **`node:crypto` WebCrypto RSA**：复用静态链接 Mbed-TLS，补全 `crypto.subtle` 下 `RSASSA-PKCS1-v1_5`、`RSA-PSS`（`saltLength`）与 `RSA-OAEP`（`label` + `wrapKey`/`unwrapKey`）的 `generateKey`/`importKey`/`exportKey`（`spki`/`pkcs8`/`jwk`）与加解密/验签。
+  - **`node:dgram` ✅**：原生实现 11 个 UDP 广播/组播/收发缓冲方法（`setBroadcast`、`setTTL`、`setMulticastTTL`、`setMulticastLoopback`、`setMulticastInterface`、`addMembership`、`dropMembership`、`get/setRecvBufferSize`、`get/setSendBufferSize`，覆盖 Windows AFD 与 POSIX）。
+  - **`node:stream` & `node:stream/web`**：补齐 `Writable` `cork()`/`uncork()`/`writev`/`writableCorked` 与 Web Streams `ReadableStream({ type: 'bytes' })` / `getReader({ mode: 'byob' })` / `controller.byobRequest`。
 
 ---
 

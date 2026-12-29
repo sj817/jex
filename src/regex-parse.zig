@@ -1,17 +1,24 @@
 // Native ECMAScript RegExp pattern parser & bytecode compiler (UTF-16 code units).
 const RegexFlags = struct {
+    has_indices: bool = false,
     global: bool = false,
     ignore_case: bool = false,
     multiline: bool = false,
     dot_all: bool = false,
     unicode: bool = false,
+    unicode_sets: bool = false,
     sticky: bool = false,
+
+    fn isUnicode(self: RegexFlags) bool {
+        return self.unicode or self.unicode_sets;
+    }
 };
 
 const Shorthand = enum { digit, not_digit, word, not_word, space, not_space };
-const CharRange = struct { lo: u16, hi: u16 };
+const CharRange = struct { lo: u32, hi: u32 };
 const CharClass = struct {
     negated: bool = false,
+    exact: bool = false,
     ranges: []CharRange = &.{},
     digit: bool = false,
     not_digit: bool = false,
@@ -108,6 +115,7 @@ const RegexParser = struct {
     classes: std.ArrayList(CharClass) = .empty,
 
     const ParseErr = error{InvalidPattern};
+    const CompileErr = error{ InvalidFlags, InvalidPattern };
 
     fn deinitOnError(self: *RegexParser) void {
         self.code.deinit(allocator);
@@ -120,27 +128,18 @@ const RegexParser = struct {
         self.code.append(allocator, inst) catch @panic("out of memory");
         return idx;
     }
-    fn hexVal(u: u16) ?u16 {
-        if (u >= '0' and u <= '9') return u - '0';
-        if (u >= 'a' and u <= 'f') return u - 'a' + 10;
-        if (u >= 'A' and u <= 'F') return u - 'A' + 10;
-        return null;
-    }
-    fn parseHex(self: *RegexParser, count: usize) ?u16 {
-        if (self.pos + count > self.pat.len) return null;
-        var val: u16 = 0;
-        for (self.pat[self.pos..][0..count]) |c| {
-            const d = hexVal(c) orelse return null;
-            val = (val << 4) | d;
-        }
-        self.pos += count;
-        return val;
-    }
 
-    fn parseClassAtom(self: *RegexParser, cls: *CharClass, ranges: *std.ArrayList(CharRange)) ParseErr!?u16 {
+    fn parseClassAtom(self: *RegexParser, cls: *CharClass, ranges: *std.ArrayList(CharRange)) ParseErr!?u32 {
         const c = self.pat[self.pos];
         self.pos += 1;
-        if (c != '\\') return c;
+        if (c != '\\') {
+            if (self.flags.isUnicode() and c >= 0xD800 and c <= 0xDBFF and self.pos < self.pat.len and self.pat[self.pos] >= 0xDC00 and self.pat[self.pos] <= 0xDFFF) {
+                const lo = self.pat[self.pos];
+                self.pos += 1;
+                return 0x10000 + ((@as(u32, c - 0xD800) << 10) | @as(u32, lo - 0xDC00));
+            }
+            return c;
+        }
         if (self.pos >= self.pat.len) return error.InvalidPattern;
         const esc = self.pat[self.pos];
         self.pos += 1;
@@ -169,9 +168,19 @@ const RegexParser = struct {
                 cls.not_space = true;
                 return null;
             },
-            'p' => {
-                if (!self.flags.unicode) return 'p';
-                try RegexExt.parseUnicodeProp(self.pat, &self.pos, ranges);
+            'p', 'P' => {
+                if (!self.flags.isUnicode()) return esc;
+                var prop: std.ArrayList(CharRange) = .empty;
+                defer prop.deinit(allocator);
+                try RegexExt.parseUnicodeProp(self.pat, &self.pos, &prop);
+                if (esc == 'P') {
+                    RegexSet.normalizeRanges(&prop);
+                    const inv = RegexSet.complementRanges(prop.items);
+                    defer allocator.free(inv);
+                    ranges.appendSlice(allocator, inv) catch @panic("out of memory");
+                } else {
+                    ranges.appendSlice(allocator, prop.items) catch @panic("out of memory");
+                }
                 return null;
             },
             'b' => return 0x08,
@@ -181,8 +190,13 @@ const RegexParser = struct {
             'f' => return 0x0C,
             'v' => return 0x0B,
             '0' => return 0,
-            'x' => return self.parseHex(2) orelse 'x',
-            'u' => return self.parseHex(4) orelse 'u',
+            'x' => return RegexExt.parseHex(self.pat, &self.pos, 2) orelse 'x',
+            'u' => {
+                if (self.flags.isUnicode() and self.pos < self.pat.len and self.pat[self.pos] == '{') {
+                    return try RegexExt.parseBracedUnicode(self.pat, &self.pos);
+                }
+                return RegexExt.parseHex(self.pat, &self.pos, 4) orelse 'u';
+            },
             else => return esc,
         }
     }
@@ -231,45 +245,25 @@ const RegexParser = struct {
             't' => _ = self.emit(.{ .char = '\t' }),
             'f' => _ = self.emit(.{ .char = 0x0C }),
             'v' => _ = self.emit(.{ .char = 0x0B }),
-            'x' => _ = self.emit(.{ .char = self.parseHex(2) orelse 'x' }),
+            'x' => _ = self.emit(.{ .char = RegexExt.parseHex(self.pat, &self.pos, 2) orelse 'x' }),
             'u' => {
-                if (self.flags.unicode and self.pos < self.pat.len and self.pat[self.pos] == '{') {
-                    self.pos += 1;
-                    var cp: u32 = 0;
-                    const start = self.pos;
-                    while (self.pos < self.pat.len and self.pat[self.pos] != '}') : (self.pos += 1) {
-                        const d = hexVal(self.pat[self.pos]) orelse return error.InvalidPattern;
-                        cp = (cp << 4) | d;
-                        if (cp > 0x10FFFF) return error.InvalidPattern;
-                    }
-                    if (self.pos == start or self.pos >= self.pat.len) return error.InvalidPattern;
-                    self.pos += 1;
-                    if (cp <= 0xFFFF) {
-                        _ = self.emit(.{ .char = @intCast(cp) });
-                    } else {
-                        const hi: u16 = @intCast(((cp - 0x10000) >> 10) + 0xD800);
-                        const lo: u16 = @intCast(((cp - 0x10000) & 0x3FF) + 0xDC00);
-                        if (self.backward) {
-                            _ = self.emit(.{ .char = lo });
-                            _ = self.emit(.{ .char = hi });
-                        } else {
-                            _ = self.emit(.{ .char = hi });
-                            _ = self.emit(.{ .char = lo });
-                        }
-                    }
+                if (self.flags.isUnicode() and self.pos < self.pat.len and self.pat[self.pos] == '{') {
+                    RegexExt.emitCodePoint(self, try RegexExt.parseBracedUnicode(self.pat, &self.pos));
                 } else {
-                    _ = self.emit(.{ .char = self.parseHex(4) orelse 'u' });
+                    _ = self.emit(.{ .char = RegexExt.parseHex(self.pat, &self.pos, 4) orelse 'u' });
                 }
             },
             'k' => {
-                if (self.has_named_groups or self.flags.unicode) {
+                if (self.has_named_groups or self.flags.isUnicode()) {
                     const gid = try RegexExt.parseBackrefName(self.pat, &self.pos, self.group_names);
                     _ = self.emit(.{ .backref = gid });
                 } else {
                     _ = self.emit(.{ .char = 'k' });
                 }
             },
-            'p', 'P' => if (self.flags.unicode) {
+            'p', 'P' => if (self.flags.unicode_sets) {
+                try RegexVClass.parseAndEmitProp(self, c == 'P');
+            } else if (self.flags.unicode) {
                 var ranges: std.ArrayList(CharRange) = .empty;
                 errdefer ranges.deinit(allocator);
                 try RegexExt.parseUnicodeProp(self.pat, &self.pos, &ranges);
@@ -282,6 +276,10 @@ const RegexParser = struct {
             } else {
                 _ = self.emit(.{ .char = c });
             },
+            'q' => {
+                if (self.flags.unicode_sets) return error.InvalidPattern;
+                _ = self.emit(.{ .char = 'q' });
+            },
             '0' => _ = self.emit(.{ .char = 0 }),
             '1'...'9' => {
                 var num_val: usize = c - '0';
@@ -293,7 +291,7 @@ const RegexParser = struct {
                 }
                 if (num_val <= self.total_caps) {
                     _ = self.emit(.{ .backref = num_val });
-                } else if (self.flags.unicode) {
+                } else if (self.flags.isUnicode()) {
                     return error.InvalidPattern;
                 } else {
                     _ = self.emit(.{ .char = c });
@@ -461,7 +459,13 @@ const RegexParser = struct {
             quantifiable = try self.parseGroup();
         } else if (c == '[') {
             self.pos += 1;
-            _ = self.emit(.{ .class = try self.parseClass() });
+            if (self.flags.unicode_sets) {
+                try RegexVClass.parseAndEmit(self);
+            } else {
+                _ = self.emit(.{ .class = try self.parseClass() });
+            }
+        } else if (c == ']' and self.flags.unicode_sets) {
+            return error.InvalidPattern;
         } else if (c == '.') {
             self.pos += 1;
             _ = self.emit(.any);
@@ -471,7 +475,13 @@ const RegexParser = struct {
             if (self.code.items.len > atom_start and self.code.items[atom_start] == .word_boundary) quantifiable = false;
         } else {
             self.pos += 1;
-            _ = self.emit(.{ .char = c });
+            if (self.flags.isUnicode() and c >= 0xD800 and c <= 0xDBFF and self.pos < self.pat.len and self.pat[self.pos] >= 0xDC00 and self.pat[self.pos] <= 0xDFFF) {
+                const lo = self.pat[self.pos];
+                self.pos += 1;
+                RegexExt.emitCodePoint(self, 0x10000 + ((@as(u32, c - 0xD800) << 10) | @as(u32, lo - 0xDC00)));
+            } else {
+                _ = self.emit(.{ .char = c });
+            }
         }
         if (quantifiable) try self.applyQuantifier(atom_start, cap_before);
     }
@@ -516,7 +526,7 @@ const RegexParser = struct {
         defer branch_jmps.deinit(allocator);
         while (true) {
             const split_pc = self.code.items.len;
-            if (!RegexExt.hasNextBranch(self.pat, self.pos)) {
+            if (!RegexExt.hasNextBranch(self.pat, self.pos, self.flags.unicode_sets)) {
                 try self.parseSequence();
                 break;
             }
@@ -532,13 +542,13 @@ const RegexParser = struct {
         for (branch_jmps.items) |j| self.code.items[j].jmp = end_pc;
     }
 
-    fn compile(pattern_utf8: []const u8, flags_utf8: []const u8) ?*RegexObject {
-        const parsed_flags = RegexExt.parseFlags(flags_utf8) orelse return null;
+    fn compileResult(pattern_utf8: []const u8, flags_utf8: []const u8) CompileErr!*RegexObject {
+        const parsed_flags = RegexBuiltin.parseFlags(flags_utf8) orelse return error.InvalidFlags;
         const pat_u16 = Builtins.units(pattern_utf8);
         defer allocator.free(pat_u16);
-        const scanned = RegexExt.scanGroups(pat_u16) catch {
+        const scanned = RegexExt.scanGroups(pat_u16, parsed_flags.flags.unicode_sets) catch {
             allocator.free(parsed_flags.str);
-            return null;
+            return error.InvalidPattern;
         };
         var p = RegexParser{
             .pat = pat_u16,
@@ -550,17 +560,17 @@ const RegexParser = struct {
         p.parseAlternation() catch {
             allocator.free(parsed_flags.str);
             p.deinitOnError();
-            return null;
+            return error.InvalidPattern;
         };
         if (p.pos != p.pat.len) {
             allocator.free(parsed_flags.str);
             p.deinitOnError();
-            return null;
+            return error.InvalidPattern;
         }
         _ = p.emit(.match);
         const obj = allocator.create(RegexObject) catch @panic("out of memory");
         obj.* = .{
-            .source = RegexExt.escapeSource(pattern_utf8),
+            .source = RegexBuiltin.escapeSource(pattern_utf8, parsed_flags.flags.unicode_sets),
             .flags_str = parsed_flags.str,
             .flags = parsed_flags.flags,
             .code = p.code.toOwnedSlice(allocator) catch @panic("out of memory"),
@@ -571,5 +581,9 @@ const RegexParser = struct {
             .has_named_groups = p.has_named_groups,
         };
         return obj;
+    }
+
+    fn compile(pattern_utf8: []const u8, flags_utf8: []const u8) ?*RegexObject {
+        return compileResult(pattern_utf8, flags_utf8) catch null;
     }
 };

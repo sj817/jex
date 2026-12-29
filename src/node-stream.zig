@@ -12,8 +12,12 @@ const NodeStreamObj = struct {
     emit_close: bool = true,
     read_queue: std.ArrayList(V) = .empty,
     write_queue: std.ArrayList(WriteReq) = .empty,
+    cork_queue: std.ArrayList(WriteReq) = .empty,
+    corked: u32 = 0,
+    writable_hwm: usize = 16384,
     read_hook: V = .undef,
     write_hook: V = .undef,
+    writev_hook: V = .undef,
     final_hook: V = .undef,
     transform_hook: V = .undef,
     flush_hook: V = .undef,
@@ -53,35 +57,59 @@ const NodeStreamObj = struct {
             .passthrough => self.role == .passthrough,
         };
     }
+    fn dropWriteReqs(list: *std.ArrayList(WriteReq)) void {
+        var saved = list.*;
+        list.* = .empty;
+        for (saved.items) |req| {
+            req.chunk.drop();
+            if (req.cb) |cb| cb.drop();
+        }
+        saved.deinit(allocator);
+    }
+    fn reachesWriteReqs(reqs: []const WriteReq, target: *Collection) bool {
+        for (reqs) |req| {
+            if (req.chunk.storage()) |n| if (n.reaches(target)) return true;
+            if (req.cb) |cb| if (cb.storage()) |n| if (n.reaches(target)) return true;
+        }
+        return false;
+    }
+    fn writableBufferedLen(self: *const NodeStreamObj) usize {
+        if (self.writable_object_mode) return self.write_queue.items.len + self.cork_queue.items.len;
+        var total: usize = 0;
+        inline for (.{ self.write_queue.items, self.cork_queue.items }) |reqs| {
+            for (reqs) |req| if (req.chunk == .collection and req.chunk.collection.kind == .bytes) {
+                total += req.chunk.collection.bytes.?.len;
+            };
+        }
+        return total;
+    }
     fn dropPendingData(self: *NodeStreamObj) void {
         var saved_read = self.read_queue;
-        var saved_write = self.write_queue;
         var saved_pipes = self.pipe_dests;
         self.read_queue = .empty;
-        self.write_queue = .empty;
         self.pipe_dests = .empty;
         self.pipe_end_flags.deinit(allocator);
         self.pipe_end_flags = .empty;
         RtHelpers.dropList(&saved_read);
-        for (saved_write.items) |req| {
-            req.chunk.drop();
-            if (req.cb) |cb| cb.drop();
-        }
-        saved_write.deinit(allocator);
+        dropWriteReqs(&self.write_queue);
+        dropWriteReqs(&self.cork_queue);
         for (saved_pipes.items) |dest| dest.drop();
         saved_pipes.deinit(allocator);
     }
-    fn clearListenersAndHooks(self: *NodeStreamObj) void {
-        var saved_listeners = self.listeners;
-        self.listeners = .empty;
-        const hooks = [_]V{ self.read_hook, self.write_hook, self.final_hook, self.transform_hook, self.flush_hook };
-        inline for (.{ &self.read_hook, &self.write_hook, &self.final_hook, &self.transform_hook, &self.flush_hook }) |p| p.* = .undef;
-        self.dropPendingData();
-        for (saved_listeners.items) |item| {
+    fn dropListeners(list: *std.ArrayList(Listener)) void {
+        var saved = list.*;
+        list.* = .empty;
+        for (saved.items) |item| {
             allocator.free(item.ev);
             item.cb.drop();
         }
-        saved_listeners.deinit(allocator);
+        saved.deinit(allocator);
+    }
+    fn clearListenersAndHooks(self: *NodeStreamObj) void {
+        const hooks = [_]V{ self.read_hook, self.write_hook, self.writev_hook, self.final_hook, self.transform_hook, self.flush_hook };
+        inline for (.{ &self.read_hook, &self.write_hook, &self.writev_hook, &self.final_hook, &self.transform_hook, &self.flush_hook }) |p| p.* = .undef;
+        self.dropPendingData();
+        dropListeners(&self.listeners);
         for (hooks) |h| h.drop();
     }
     fn clearCallbacks(self: *NodeStreamObj) void {
@@ -96,13 +124,9 @@ const NodeStreamObj = struct {
         allocator.destroy(self);
     }
     fn reaches(self: *const NodeStreamObj, target: *Collection) bool {
-        const singles = [_]V{ self.errored, self.read_hook, self.write_hook, self.final_hook, self.transform_hook, self.flush_hook };
-        for (singles) |v| if (v.storage()) |n| if (n.reaches(target)) return true;
-        for (self.read_queue.items) |v| if (v.storage()) |n| if (n.reaches(target)) return true;
-        for (self.write_queue.items) |req| {
-            if (req.chunk.storage()) |n| if (n.reaches(target)) return true;
-            if (req.cb) |cb| if (cb.storage()) |n| if (n.reaches(target)) return true;
-        }
+        const singles = [_]V{ self.errored, self.read_hook, self.write_hook, self.writev_hook, self.final_hook, self.transform_hook, self.flush_hook };
+        if (RtHelpers.reachesLists(.{ singles[0..], self.read_queue.items }, target)) return true;
+        if (reachesWriteReqs(self.write_queue.items, target) or reachesWriteReqs(self.cork_queue.items, target)) return true;
         for (self.pipe_dests.items) |dest| if (dest.kind != .http_server_res and dest.reaches(target)) return true;
         for (self.listeners.items) |item| if (item.cb.storage()) |n| if (n.reaches(target)) return true;
         return false;
@@ -139,13 +163,7 @@ const NodeStreamObj = struct {
             }
             return;
         }
-        var saved = self.listeners;
-        self.listeners = .empty;
-        for (saved.items) |item| {
-            allocator.free(item.ev);
-            item.cb.drop();
-        }
-        saved.deinit(allocator);
+        dropListeners(&self.listeners);
     }
     fn hasListener(self: *const NodeStreamObj, ev_name: []const u8) bool {
         for (self.listeners.items) |item| if (std.mem.eql(u8, item.ev, ev_name)) return true;
@@ -215,15 +233,23 @@ const NodeStream = struct {
         if (s.role == .readable) s.object_mode = s.readable_object_mode;
         if (s.role == .writable) s.object_mode = s.writable_object_mode;
         s.emit_close = optBool(opt, "emitClose", true);
+        s.writable_hwm = if (s.writable_object_mode) NodeStreamExtra.default_hwm_obj else NodeStreamExtra.default_hwm_bytes;
         if (opt != .collection or opt.collection.kind != .object) return true;
         const obj = opt.collection;
+        if (obj.lookup("writableHighWaterMark") orelse obj.lookup("highWaterMark")) |sl| if (sl.* != .undef) {
+            if (sl.* != .num or !std.math.isFinite(sl.num) or sl.num < 0.0) {
+                _ = RtHelpers.throwCodeError("RangeError", "ERR_INVALID_ARG_VALUE", "Invalid highWaterMark value");
+                return false;
+            }
+            s.writable_hwm = @intFromFloat(@trunc(@min(sl.num, 9007199254740991.0)));
+        };
         if (obj.lookup("encoding")) |sl| if (sl.* != .undef and sl.* != .nil) {
             s.encoding = BufferBuiltin.parseEncoding(sl.*) orelse {
                 _ = RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
                 return false;
             };
         };
-        inline for (.{ .{ "read", &s.read_hook }, .{ "write", &s.write_hook }, .{ "final", &s.final_hook }, .{ "transform", &s.transform_hook }, .{ "flush", &s.flush_hook } }) |pair| {
+        inline for (.{ .{ "read", &s.read_hook }, .{ "write", &s.write_hook }, .{ "writev", &s.writev_hook }, .{ "final", &s.final_hook }, .{ "transform", &s.transform_hook }, .{ "flush", &s.flush_hook } }) |pair| {
             if (obj.lookup(pair[0])) |sl| if (sl.* == .callable) {
                 pair[1].* = sl.read();
             };
@@ -516,6 +542,9 @@ const NodeStream = struct {
         if (eq(u8, name, "writableEnded")) return boolean(s.writable_ended);
         if (eq(u8, name, "writableFinished")) return boolean(s.writable_finished);
         if (eq(u8, name, "writableObjectMode")) return boolean(s.writable_object_mode);
+        if (eq(u8, name, "writableCorked")) return num(@floatFromInt(s.corked));
+        if (eq(u8, name, "writableLength")) return Builtins.size(s.writableBufferedLen());
+        if (eq(u8, name, "writableHighWaterMark")) return Builtins.size(s.writable_hwm);
         if (eq(u8, name, "destroyed")) return boolean(s.destroyed);
         if (eq(u8, name, "closed")) return boolean(s.closed);
         if (eq(u8, name, "errored")) return if (s.errored == .undef) .nil else s.errored.read();
