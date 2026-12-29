@@ -165,6 +165,7 @@ const TestRuntime = struct {
     }
     fn finishNode(node: *TestNode) void {
         node.phase = .done;
+        const is_ef = NodeTestPro.finalizeNodeChecks(node);
         const failed = node.f.body_failed or node.f.child_failed;
         const is_case = node.kind == .test_case;
         if (is_case) stats[0] += 1;
@@ -179,7 +180,8 @@ const TestRuntime = struct {
         } else {
             const is_skip = node.skip_mode == .skip;
             if (is_case) stats[if (is_skip) 3 else 1] += 1;
-            writeStatus(node.depth, true, node.name, if (is_skip) " # SKIP" else "", if (is_skip) node.skip_msg else "");
+            const tag: []const u8 = if (is_skip) " # SKIP" else if (is_ef) " # EXPECTED FAILURE" else "";
+            writeStatus(node.depth, true, node.name, tag, if (is_skip) node.skip_msg else "");
         }
         const p_opt = node.promise_col;
         node.promise_col = null;
@@ -221,10 +223,26 @@ const TestRuntime = struct {
         node.idx = 0;
         node.phase = next;
     }
+    fn resolveFiltered(node: *TestNode) void {
+        node.phase = .done;
+        for (node.children.items) |ch| resolveFiltered(ch);
+        node.releaseRefs();
+        if (node.promise_col) |p| {
+            node.promise_col = null;
+            PromiseBuiltin.resolvePromise(p, .undef);
+            p.drop();
+        }
+    }
+    fn skipFilteredNode(node: *TestNode) void {
+        _ = exec_stack.pop();
+        resolveFiltered(node);
+        if (node.parent == null) node.deinit();
+        if (pending == null) Microtasks.drainTick();
+    }
     fn stepNode(node: *TestNode) bool {
         const is_suite = node.kind == .suite;
         switch (node.phase) {
-            .init => if (node.skip_mode == .skip or (is_suite and (node.skip_mode == .todo or node.f.body_failed))) finishNode(node) else enterPhase(node, if (is_suite) .run_before else .run_before_each, false),
+            .init => if (!NodeTestPro.shouldRunNode(node)) skipFilteredNode(node) else if (node.skip_mode == .skip or (is_suite and (node.skip_mode == .todo or node.f.body_failed))) finishNode(node) else enterPhase(node, if (is_suite) .run_before else .run_before_each, false),
             .run_before, .run_before_each => {
                 if (node.f.hook_pending) return false;
                 const list = if (is_suite) node.hooks[0].items else node.hook_stack.items;
@@ -296,7 +314,7 @@ const TestRuntime = struct {
 
 const NodeTest = struct {
     const eq = std.mem.eql;
-    const TestSpec = struct { name: []const u8 = "<anonymous>", fn_val: V = .undef, skip_mode: TestNode.SkipMode = .none, skip_msg: []const u8 = "" };
+    const TestSpec = struct { name: []const u8 = "<anonymous>", fn_val: V = .undef, skip_mode: TestNode.SkipMode = .none, skip_msg: []const u8 = "", is_only: bool = false, expect_failure: bool = false };
 
     fn parseArgs(args: []const V, default_mode: TestNode.SkipMode) TestSpec {
         var spec = TestSpec{};
@@ -319,15 +337,19 @@ const NodeTest = struct {
                 if (s.* == .str or (s.* != .undef and s.* != .nil and s.truthy())) spec.skip_mode = p[1];
             };
         };
+        spec.is_only = NodeTestPro.parseOptFlag(opts, "only");
+        spec.expect_failure = NodeTestPro.parseOptFlag(opts, "expectFailure");
         if (spec.skip_mode == .none and default_mode != .none) spec.skip_mode = default_mode;
         return spec;
     }
-    fn enqueueNode(kind: TestNode.Kind, args: []const V, default_mode: TestNode.SkipMode, explicit_parent: ?*TestNode) V {
+    fn enqueueNode(kind: TestNode.Kind, args: []const V, default_mode: TestNode.SkipMode, explicit_parent: ?*TestNode, force_only: bool, force_ef: bool) V {
         const spec = parseArgs(args, default_mode);
         const p_v = Collection.makePromise();
         const node = allocator.create(TestNode) catch @panic("out of memory");
         const id = TestRuntime.next_id;
         TestRuntime.next_id += 1;
+        if (force_only or spec.is_only) NodeTestPro.markOnly(id);
+        if (force_ef or spec.expect_failure) NodeTestPro.markExpectFailure(id);
         const parent: ?*TestNode = explicit_parent orelse if (TestRuntime.register_stack.items.len > 0) TestRuntime.register_stack.items[TestRuntime.register_stack.items.len - 1] else null;
         node.* = .{ .id = id, .kind = kind, .name = RtHelpers.dupeBytes(allocator, spec.name), .fn_val = if (spec.fn_val == .callable) spec.fn_val.read() else .undef, .skip_mode = spec.skip_mode, .skip_msg = RtHelpers.dupeBytes(allocator, spec.skip_msg), .promise_col = p_v.read().collection, .parent = parent, .depth = if (parent) |par| par.depth + 1 else 0 };
         if (kind == .suite and node.skip_mode == .none and node.fn_val == .callable) {
@@ -346,16 +368,31 @@ const NodeTest = struct {
         if (parent) |par| par.children.append(allocator, node) catch @panic("out of memory") else TestRuntime.top_queue.append(allocator, node) catch @panic("out of memory");
         return p_v;
     }
-    fn registerTest(args: []const V, kind: TestNode.Kind, mode: TestNode.SkipMode) V {
+    fn registerTestEx(args: []const V, kind: TestNode.Kind, mode: TestNode.SkipMode, force_only: bool, force_ef: bool) V {
         if (!use_arc) fail("node:test requires ARC");
         defer Builtins.release(args);
-        return enqueueNode(kind, args, mode, null);
+        return enqueueNode(kind, args, mode, null, force_only, force_ef);
+    }
+    fn registerTest(args: []const V, kind: TestNode.Kind, mode: TestNode.SkipMode) V {
+        return registerTestEx(args, kind, mode, false, false);
     }
     fn testFn(args: []const V) V {
         return registerTest(args, .test_case, .none);
     }
+    fn testOnly(args: []const V) V {
+        return registerTestEx(args, .test_case, .none, true, false);
+    }
+    fn testExpectFailure(args: []const V) V {
+        return registerTestEx(args, .test_case, .none, false, true);
+    }
     fn describeFn(args: []const V) V {
         return registerTest(args, .suite, .none);
+    }
+    fn describeOnly(args: []const V) V {
+        return registerTestEx(args, .suite, .none, true, false);
+    }
+    fn describeExpectFailure(args: []const V) V {
+        return registerTestEx(args, .suite, .none, false, true);
     }
     fn registerHook(args: []const V, slot: usize) V {
         if (!use_arc) fail("node:test requires ARC");
@@ -381,7 +418,8 @@ const NodeTest = struct {
     fn ctxGetProperty(tc: *const TestCtxObj, name: []const u8) V {
         if (eq(u8, name, "name")) return RtHelpers.makeStr(tc.name);
         if (eq(u8, name, "mock")) return NodeTestMock.makeTrackerObj();
-        for ([_][]const u8{ "test", "skip", "todo", "diagnostic" }) |m| if (eq(u8, name, m)) fail("TestContext methods require direct calls");
+        if (eq(u8, name, "assert")) return NodeTestPro.makeAssertObj(tc.name);
+        for ([_][]const u8{ "test", "skip", "todo", "diagnostic", "plan" }) |m| if (eq(u8, name, m)) fail("TestContext methods require direct calls");
         return .undef;
     }
     fn ctxMethod(comptime name: []const u8, base: V, args: []const V) V {
@@ -392,8 +430,11 @@ const NodeTest = struct {
                 PromiseBuiltin.rejectPromise(p.collection, Flow.makeNamedError("Error", str("Cannot create subtest after parent test has completed")));
                 return p;
             };
-            return enqueueNode(.test_case, args, .none, owner);
+            const p = enqueueNode(.test_case, args, .none, owner, false, false);
+            NodeTestPro.recordAssertion(owner.id);
+            return p;
         }
+        if (comptime eq(u8, name, "plan")) return NodeTestPro.planMethod(tc, args);
         if (comptime eq(u8, name, "skip") or eq(u8, name, "todo")) {
             if (tc.owner) |owner| {
                 const a0 = Builtins.arg(args, 0);

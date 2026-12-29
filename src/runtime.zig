@@ -76,6 +76,7 @@ const Callable = struct {
     }
     fn invoke(value: V, args: []const V) V {
         defer value.drop();
+        if (comptime feat.proxy) if (ProxyOps.isProxy(value)) return ProxyOps.trapApply(value, .undef, args);
         if (value != .callable) fail("expected callable value");
         return value.callable.call(args);
     }
@@ -306,6 +307,7 @@ const Flow = struct {
             .collection => |obj| blk: {
                 if (comptime feat.bigint) if (obj.kind == .bigint) break :blk "bigint";
                 if (comptime feat.symbol) if (obj.kind == .symbol) break :blk "symbol";
+                if (comptime feat.proxy) if (obj.kind == .proxy) break :blk if (obj.proxy.?.is_callable) "function" else "object";
                 break :blk if (obj.is_class) "function" else "object";
             },
             .callable => "function",
@@ -570,21 +572,17 @@ pub fn main(init: std.process.Init) !void {
         };
         if (comptime feat.events) if (pending == null) ProcessEvents.emitExit(ProcessExtra.exit_code orelse 0);
     }
-    if (comptime feat.proc_more) ProcessExtra39.cleanup();
-    if (comptime feat.async_rt) PerfHist.cleanup();
-    if (comptime feat.http_node) NodeHttpAgent.cleanup();
-    if (comptime feat.net or feat.mc) NodeNetWt39.cleanup();
-    if (comptime feat.sqlite) NodeSqlite.cleanup();
-    if (comptime feat.brotli) NodeZlibBrotli.cleanup();
-    if (comptime feat.events) ProcessEvents.cleanup();
-    if (comptime feat.binary) ObjectUrlRegistry.cleanup();
-    if (comptime feat.fs_os) {
-        NodeFs37.cleanup();
-        FsFdTable.cleanup();
+    inline for (.{
+        .{ feat.proc_more, ProcessExtra39 }, .{ feat.async_rt, PerfHist },
+        .{ feat.http_node, NodeHttpAgent },  .{ feat.net or feat.mc, NodeNetWt39 },
+        .{ feat.sqlite, NodeSqlite },        .{ feat.brotli, NodeZlibBrotli },
+        .{ feat.events, ProcessEvents },     .{ feat.binary, ObjectUrlRegistry },
+        .{ feat.fs_os, NodeFs37 },           .{ feat.fs_os, FsFdTable },
+        .{ feat.proxy, ProxyOps },           .{ feat.weak, WeakRuntime },
+        .{ feat.symbol, SymbolRuntime },     .{ feat.util_web, ConsoleExtra },
+    }) |entry_c| {
+        if (comptime entry_c[0]) entry_c[1].cleanup();
     }
-    if (comptime feat.weak) WeakRuntime.cleanup();
-    if (comptime feat.symbol) SymbolRuntime.cleanup();
-    if (comptime feat.util_web) ConsoleExtra.cleanup();
     const failed = pending != null;
     if (failed) Flow.report(Flow.caught());
     const exit_fail = failed or (if (comptime feat.test_rt) TestRuntime.hasFailure() else false);

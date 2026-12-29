@@ -232,6 +232,7 @@ const EventLoop = struct {
             if (comptime feat.tls and feat.mbedtls) if (NodeHttpsServer.hasPending()) return true;
         }
         if (comptime feat.child_proc) if (ChildProcessRuntime.hasActive()) return true;
+        if (comptime feat.cp_ipc) if (NodeCpIpc.hasPending()) return true;
         if (comptime feat.streams) if (StreamRuntime.hasActive() or WebStreamRuntime.hasActive()) return true;
         if (comptime feat.net) if (NetRuntime.hasActive() or DgramRuntime.hasActive() or DnsRuntime.hasActive() or DnsRecordRuntime.hasActive()) return true;
         if (comptime feat.ws) if (WebSocketRuntime.hasActive()) return true;
@@ -258,6 +259,9 @@ const EventLoop = struct {
             };
         }
         if (comptime feat.child_proc) if (pending == null and ChildProcessRuntime.poll()) {
+            did = true;
+        };
+        if (comptime feat.cp_ipc) if (pending == null and NodeCpIpc.pump()) {
             did = true;
         };
         if (comptime feat.streams) {
@@ -346,6 +350,7 @@ const EventLoop = struct {
             if (comptime feat.tls and feat.mbedtls) NodeHttpsServer.cleanup();
         }
         if (comptime feat.child_proc) ChildProcessRuntime.cleanup();
+        if (comptime feat.cp_ipc) NodeCpIpc.cleanup();
         if (comptime feat.streams) {
             StreamRuntime.cleanup();
             ReadlineRuntime.cleanup();
@@ -371,6 +376,7 @@ const EventLoop = struct {
         if (comptime feat.test_rt) {
             TestRuntime.cleanup();
             NodeTestMock.cleanup();
+            NodeTestPro.cleanup();
         }
         if (comptime feat.als_diag) {
             DiagChannelRuntime.cleanup();

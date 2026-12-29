@@ -125,6 +125,7 @@ const Class = struct {
         switch (target.kind) {
             .construct => {
                 defer target.base.drop();
+                if (comptime feat.proxy) if (ProxyOps.isProxy(target.base)) return ProxyOps.trapConstruct(target.base, args, target.base);
                 const slot = idOf(target.base);
                 const receiver = Collection.make(false, &.{});
                 receiver.collection.class_id = slot;

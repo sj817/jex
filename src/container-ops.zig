@@ -2,6 +2,7 @@
 const CollectionOps = struct {
     fn getBorrowed(base: V, key: V) V {
         defer key.drop();
+        if (comptime feat.proxy) if (ProxyOps.isProxy(base)) return ProxyOps.trapGet(base, key, base);
         if (comptime feat.symbol) {
             if (key == .collection and key.collection.kind == .symbol) {
                 const sid = key.collection.symbol.?.id;
@@ -137,6 +138,9 @@ const CollectionOps = struct {
             .weak_map, .weak_set => {
                 if (comptime feat.weak) if (self.weak_table) |wt| if (wt.reaches(target)) return true;
             },
+            .proxy => {
+                if (comptime feat.proxy) if (self.proxy) |p| if (p.reaches(target)) return true;
+            },
             .iterator => {
                 if (self.iter) |state| {
                     if (!state.done) if (state.target) |t| if (t.reaches(target)) return true;
@@ -176,6 +180,7 @@ const CollectionOps = struct {
     fn stepField(base: V, key: V, inc: bool, prefix: bool) V {
         defer base.drop();
         defer key.drop();
+        if (comptime feat.proxy) if (ProxyOps.isProxy(base)) return ProxyHooks.stepFieldProxy(base, key, inc, prefix);
         if (comptime feat.regex) if (base == .collection and base.collection.kind == .regexp and std.mem.eql(u8, key.str.bytes, "lastIndex")) {
             const old = base.collection.regex.?.last_index;
             const next = if (inc) old + 1 else old - 1;
@@ -229,14 +234,17 @@ const CollectionOps = struct {
         return false;
     }
 
-    fn define(base: V, key: V, value: V) void {
-        defer key.drop();
+    fn tryDefineSpecial(base: V, key: V, value: V) bool {
+        if (comptime feat.proxy) if (ProxyOps.isProxy(base)) {
+            ProxyHooks.defineProxy(base, key, value);
+            return true;
+        };
         if (comptime feat.regex) if (base == .collection and base.collection.kind == .regexp) {
             defer value.drop();
             var buf: [64]u8 = undefined;
             if (!std.mem.eql(u8, Collection.property(key, &buf), "lastIndex")) fail("write requires lastIndex on RegExp");
             base.collection.regex.?.last_index = NumberBuiltin.toNumber(value);
-            return;
+            return true;
         };
         if (comptime feat.binary) {
             if (base == .collection and base.collection.kind == .bytes) {
@@ -246,53 +254,59 @@ const CollectionOps = struct {
                     const s = base.collection.bytes.?.slice();
                     if (idx < s.len) s[idx] = BufferBuiltin.toByte(value);
                 }
-                return;
+                return true;
             }
             if (base == .collection and base.collection.kind == .typed_array) {
                 defer value.drop();
                 var buf: [64]u8 = undefined;
                 BinaryViews.taSetProperty(base.collection.typed_array.?, Collection.property(key, &buf), value);
-                return;
+                return true;
             }
         }
         if (comptime feat.url) if (base == .collection and base.collection.kind == .url) {
             defer value.drop();
             var buf: [64]u8 = undefined;
             UrlBuiltin.setProperty(base.collection.url.?, Collection.property(key, &buf), value);
-            return;
+            return true;
         };
         if (comptime feat.http_node) if (base == .collection and base.collection.kind == .http_server_res) {
             defer value.drop();
             var buf: [64]u8 = undefined;
             NodeHttpServer.resSetProperty(base.collection.http_server_res.?, Collection.property(key, &buf), value);
-            return;
+            return true;
         };
         if (comptime feat.ws) if (base == .collection and base.collection.kind == .web_socket) {
             defer value.drop();
             var buf: [64]u8 = undefined;
             WebSocketBuiltin.setProperty(base.collection, Collection.property(key, &buf), value);
-            return;
+            return true;
         };
         if (comptime feat.mc) {
             if (base == .collection and base.collection.kind == .message_port) {
                 defer value.drop();
                 var buf: [64]u8 = undefined;
                 MessageChannelBuiltin.portSetProperty(base.collection, Collection.property(key, &buf), value);
-                return;
+                return true;
             }
             if (base == .collection and base.collection.kind == .broadcast_channel) {
                 defer value.drop();
                 var buf: [64]u8 = undefined;
                 BroadcastChannelBuiltin.setProperty(base.collection, Collection.property(key, &buf), value);
-                return;
+                return true;
             }
         }
         if (comptime feat.util_web) if (base == .collection and base.collection.kind == .mime_type) {
             defer value.drop();
             var buf: [64]u8 = undefined;
             base.collection.mime_type.?.setProperty(Collection.property(key, &buf), value);
-            return;
+            return true;
         };
+        return false;
+    }
+
+    fn define(base: V, key: V, value: V) void {
+        defer key.drop();
+        if (tryDefineSpecial(base, key, value)) return;
         if (base != .collection or (base.collection.kind != .array and base.collection.kind != .object))
             fail("expected an array or plain object");
         const self = base.collection;
@@ -349,6 +363,7 @@ const CollectionOps = struct {
 
     fn assignProp(self: *Collection, key: V, value: V) void {
         defer key.drop();
+        if (comptime feat.proxy) if (self.kind == .proxy) return ProxyHooks.defineProxy(.{ .collection = self }, key, value);
         if (self.kind != .object) fail("Object.assign target must be a plain object or instance");
         const is_sym = if (comptime feat.symbol) key == .collection and key.collection.kind == .symbol else false;
         const existing = if (is_sym) self.lookupSymbol(key.collection.symbol.?.id) else self.lookup(key.str.bytes);

@@ -194,6 +194,11 @@ const ObjectExtra = struct {
             .regexp => pack.add(str("lastIndex")),
             .bytes => if (comptime feat.binary) for (0..c.bytes.?.len) |i| pack.add(Objects.indexKey(i)),
             .typed_array => if (comptime feat.binary) for (0..c.typed_array.?.len) |i| pack.add(Objects.indexKey(i)),
+            .proxy => if (comptime feat.proxy) {
+                const keys = ProxyOps.trapOwnKeys(obj) orelse return .undef;
+                defer allocator.free(keys);
+                for (keys) |kv| if (kv == .str) pack.add(kv) else kv.drop();
+            },
             else => {},
         }
         return Collection.make(true, pack.values.items);
@@ -205,6 +210,7 @@ const ObjectExtra = struct {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
         if (obj == .nil or obj == .undef) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+        if (comptime feat.proxy) if (ProxyOps.isProxy(obj)) return if (obj.collection.proxy.?.checkRevoked()) getOwnPropertyDescriptor(&.{ obj.collection.proxy.?.target.read(), Builtins.arg(args, 1).read() }) else .undef;
         var buf: [64]u8 = undefined;
         const key = Collection.property(Builtins.arg(args, 1), &buf);
         if (obj == .str) {
@@ -335,6 +341,7 @@ const ObjectExtra = struct {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
         if (v == .nil or v == .undef) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+        if (comptime feat.proxy) if (ProxyOps.isProxy(v)) return ProxyOps.trapGetPrototypeOf(v);
         if (v == .collection and v.collection.kind == .object) {
             if (v.collection.lookup("\x00proto")) |sl| return sl.read();
             if (v.collection.class_id) |cid| {
@@ -351,6 +358,10 @@ const ObjectExtra = struct {
         const proto = Builtins.arg(args, 1);
         if (obj == .nil or obj == .undef) return Flow.throwError("TypeError", "Object.setPrototypeOf called on null or undefined");
         if (proto != .nil and !ReflectOps.isObjectOrFn(proto)) return Flow.throwError("TypeError", "Object prototype may only be an Object or null");
+        if (comptime feat.proxy) if (ProxyOps.isProxy(obj)) {
+            if (ProxyOps.trapSetPrototypeOf(obj, proto)) return obj.read();
+            return if (pending != null) .undef else Flow.throwError("TypeError", "'setPrototypeOf' on proxy: trap returned falsish");
+        };
         if (obj != .collection or obj.collection.kind != .object) return obj.read();
         if (!obj.collection.is_extensible) {
             if (obj.collection.lookup("\x00proto")) |sl| if (sl.same(proto)) return obj.read();

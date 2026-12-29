@@ -144,6 +144,22 @@ const SymbolRuntime = struct {
         if (obj == .nil or obj == .undef) {
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         }
+        if (comptime feat.proxy) if (ProxyOps.isProxy(obj)) {
+            const keys = ProxyOps.trapOwnKeys(obj);
+            if (pending != null) {
+                keys.drop();
+                return .undef;
+            }
+            defer keys.drop();
+            var out_p: std.ArrayList(V) = .empty;
+            defer out_p.deinit(allocator);
+            for (keys.collection.items) |k| {
+                if (k == .collection and k.collection.kind == .symbol) {
+                    out_p.append(allocator, k.read()) catch @panic("out of memory");
+                }
+            }
+            return Collection.make(true, out_p.items);
+        };
         if (obj != .collection or obj.collection.kind != .object) {
             return Collection.make(true, &.{});
         }

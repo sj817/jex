@@ -110,7 +110,6 @@ const Objects = struct {
         const text = Collection.property(v, &buf);
         return String.adopt(allocator.dupe(u8, text) catch @panic("out of memory"));
     }
-
     fn objectEnum(comptime mode: IterMode, args: []const V) V {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
@@ -210,6 +209,7 @@ const Objects = struct {
                     out_items.append(allocator, item) catch @panic("out of memory");
                 }
             },
+            .proxy => if (comptime feat.proxy) if (!ProxyHooks.proxyEnum(mode, obj, &out_items)) return .undef,
             .map, .set, .weak_map, .weak_set, .bigint, .symbol, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => {},
         }
         return Collection.make(true, out_items.items);
@@ -217,22 +217,37 @@ const Objects = struct {
     fn objectFromEntries(args: []const V) V {
         defer Builtins.release(args);
         const src = Builtins.arg(args, 0);
-        if (!Iterator.canIterate(src))
+        if (!Iterator.canIterate(src)) {
+            if (pending != null) return .undef;
             return Flow.throwError("TypeError", "Object.fromEntries input is not iterable");
+        }
         var pack: Pack = .{};
         defer pack.free();
         var iter = Iterator.initBorrowed(src);
         defer iter.deinit();
         while (iter.next()) |pair| {
             defer pair.drop();
-            if (pair != .collection or (pair.collection.kind != .array and pair.collection.kind != .object)) {
+            if (pair != .collection or (pair.collection.kind != .array and pair.collection.kind != .object and !((comptime feat.proxy) and pair.collection.kind == .proxy))) {
                 Builtins.release(pack.values.items);
                 return Flow.throwError("TypeError", "Iterator value is not an entry object");
             }
             const raw_key = Collection.getBorrowed(pair, num(0));
             defer raw_key.drop();
+            if (pending != null) {
+                Builtins.release(pack.values.items);
+                return .undef;
+            }
             const val = Collection.getBorrowed(pair, num(1));
+            if (pending != null) {
+                val.drop();
+                Builtins.release(pack.values.items);
+                return .undef;
+            }
             pack.field(keyString(raw_key), val);
+        }
+        if (pending != null) {
+            Builtins.release(pack.values.items);
+            return .undef;
         }
         return Collection.make(false, pack.values.items);
     }
@@ -241,7 +256,7 @@ const Objects = struct {
         const target = Builtins.arg(args, 0);
         if (target == .nil or target == .undef)
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
-        if (target != .collection or target.collection.kind != .object)
+        if (target != .collection or (target.collection.kind != .object and !((comptime feat.proxy) and target.collection.kind == .proxy)))
             fail("Object.assign target must be a plain object or instance");
         const dst = target.collection;
         for (args[1..]) |src| {
@@ -312,6 +327,7 @@ const Objects = struct {
                         if (pending != null) return .undef;
                     }
                 },
+                .proxy => if (comptime feat.proxy) if (!ProxyHooks.assignFromProxy(dst, src)) return .undef,
                 .map, .set, .weak_map, .weak_set, .bigint, .symbol, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => {},
             }
         }
@@ -323,6 +339,11 @@ const Objects = struct {
         if (obj == .nil or obj == .undef)
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         const key_v = Builtins.arg(args, 1);
+        if (comptime feat.proxy) if (ProxyOps.isProxy(obj)) {
+            const p = obj.collection.proxy.?;
+            if (!p.checkRevoked()) return .undef;
+            return objectHasOwn(&.{ p.target.read(), key_v.read() });
+        };
         if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
             return boolean(obj == .collection and obj.collection.kind == .object and obj.collection.lookupSymbol(key_v.collection.symbol.?.id) != null);
         };
@@ -343,7 +364,7 @@ const Objects = struct {
             .regexp => boolean(eq(u8, key, "lastIndex")),
             .bytes => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.bytes.?.len else false) else boolean(false),
             .typed_array => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.typed_array.?.len else false) else boolean(false),
-            .map, .set, .weak_map, .weak_set, .bigint, .symbol, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => boolean(false),
+            .map, .set, .weak_map, .weak_set, .bigint, .symbol, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .proxy, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => boolean(false),
         };
     }
     fn objectIs(args: []const V) V {
@@ -392,13 +413,25 @@ const Objects = struct {
             while (iter.next()) |item| : (idx += 1) {
                 if (!appendMapped(&out_items, item, idx, map_fn)) return .undef;
             }
-        } else if (src == .collection and src.collection.kind == .object) {
+            if (pending != null) {
+                Builtins.release(out_items.items);
+                return .undef;
+            }
+        } else if (pending != null) {
+            return .undef;
+        } else if (src == .collection and (src.collection.kind == .object or ((comptime feat.proxy) and src.collection.kind == .proxy))) {
             const len_v = Collection.getBorrowed(src, str("length"));
             defer len_v.drop();
+            if (pending != null) return .undef;
             const raw = if (len_v == .undef) 0.0 else Builtins.integer(len_v);
             const len: usize = if (raw <= 0 or !std.math.isFinite(raw)) 0 else @intFromFloat(@min(raw, 4294967295.0));
             for (0..len) |i| {
                 const item = Collection.getBorrowed(src, Builtins.size(i));
+                if (pending != null) {
+                    item.drop();
+                    Builtins.release(out_items.items);
+                    return .undef;
+                }
                 if (!appendMapped(&out_items, item, i, map_fn)) return .undef;
             }
         }

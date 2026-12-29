@@ -47,6 +47,7 @@ function markObjExtraOp(f: RuntimeFeatures, op: string): boolean {
 
 function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
   if (op === 'weakmap_new' || op === 'weakset_new') f.weak = true
+  else if (op === 'proxy_new' || op === 'proxy_revocable') f.proxy = true
   else if (markObjExtraOp(f, op)) return true
   else if (op === 'global_BigInt' || op.startsWith('bigint_') || op === 'process_hrtime_bigint')
     f.bigint = true
@@ -204,6 +205,14 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
     f.symbol = true
     f.lang_ops = true
     f.bigint = true
+  } else if (
+    op === 'cp_fork' ||
+    op === 'process_send' ||
+    op === 'process_get_send' ||
+    op === 'process_connected' ||
+    op === 'process_disconnect'
+  ) {
+    f.cp_ipc = true
   } else if (op.startsWith('cp_')) {
     f.child_proc = true
   } else if (
@@ -264,6 +273,9 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
     f.mc = true
   } else if (op.startsWith('test_')) {
     f.test_rt = true
+    if (op === 'test_rep_spec') f.streams = true
+    if (op === 'test_snapshot_setDefaultSerializers' || op === 'test_snapshot_setResolvePath')
+      f.fs_os = true
   } else if (op === 'constants_all' || op === 'dom_exception_new') {
     f.constants = true
   } else if (op.startsWith('mod_')) {
@@ -396,6 +408,13 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
     else if (op === 'builtin' && typeof ir[1] === 'string') {
       if (ir[1] === 'forin_keys') f.lang_ops = true
       else markBuiltinOp(f, ir[1])
+      if (
+        (ir[1] === 'process_on' || ir[1] === 'process_once' || ir[1] === 'process_addListener') &&
+        Array.isArray(ir[2]) &&
+        ir[2][0] === 'str' &&
+        (ir[2][1] === 'message' || ir[2][1] === 'disconnect')
+      )
+        f.cp_ipc = true
       if (
         ir[1] === 'crypto_randomBytes' &&
         (ir.length >= 4 || (ir.length === 3 && Array.isArray(ir[2]) && ir[2][0] === 'spread'))

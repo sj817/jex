@@ -40,6 +40,8 @@ pub const Features = struct {
     brotli: bool = false,
     mbedtls: bool = false,
     http2: bool = false,
+    proxy: bool = false,
+    cp_ipc: bool = false,
 
     pub fn fromJson(ir: Json) Features {
         var f = Features{};
@@ -115,7 +117,7 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool) WriteError
         try out.writeAll("const ProcessExtra = struct { var exit_code: ?u8 = null; };\nconst ProcessMore = struct {};\nconst ProcessExtra39 = struct { fn cleanup() void {} fn tryHandleUncaught(_: V) bool { return false; } };\n");
     }
     try emitOptionalModules(out, f);
-    if (hasNodeExtra(f) or f.proc_more or f.intl or f.sqlite or f.brotli or f.mbedtls or f.http2 or has_stack) {
+    if (hasNodeExtra(f) or f.proc_more or f.intl or f.sqlite or f.brotli or f.mbedtls or f.http2 or f.cp_ipc or has_stack) {
         try out.writeAll(@embedFile("node-dispatch-39.zig"));
     } else {
         try out.writeAll("const NodeDispatch39 = struct { fn call(comptime _: []const u8, _: []const V) ?V { return null; } };\n");
@@ -148,6 +150,10 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("number-fmt.zig"));
     } else try out.writeAll("const ErrorExtra = struct {};\nconst ObjectExtra = struct {};\nconst SetExtra = struct {};\nconst RegexEscape = struct {};\nconst Es2025Extra = struct {};\nconst IteratorHelpers = struct {};\nconst DisposableStackOps = struct {};\nconst ReflectOps = struct {};\nconst FuncProtoOps = struct {};\nconst ObjectProtoOps = struct {};\nconst LegacyGlobals = struct {};\nconst NavigatorOps = struct {};\nconst NumberFmt = struct {};\n");
     if (f.weak) try out.writeAll(@embedFile("weak-collections.zig")) else try out.writeAll("const WeakTable = opaque {};\nconst WeakRuntime = struct {};\nconst WeakCollections = struct {};\n");
+    if (f.proxy) {
+        try out.writeAll(@embedFile("proxy.zig"));
+        try out.writeAll(@embedFile("proxy-hooks.zig"));
+    } else try out.writeAll("const ProxyObj = opaque {};\nconst ProxyOps = struct { fn isProxy(_: V) bool { return false; } fn cleanup() void {} };\nconst ProxyHooks = struct {};\n");
     if (f.bigint) try out.writeAll(@embedFile("bigint.zig")) else try out.writeAll("const BigIntObj = opaque {};\nconst BigIntBuiltin = struct {};\n");
     if (f.symbol) try out.writeAll(@embedFile("symbol.zig")) else try out.writeAll("const SymbolObj = opaque {};\nconst SymbolRuntime = struct {};\n");
     if (f.json) try out.writeAll(@embedFile("json.zig")) else try out.writeAll("const JsonBuiltin = struct {};\n");
@@ -286,6 +292,9 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("node-child-process.zig"));
         try out.writeAll(@embedFile("node-cp-async.zig"));
     } else try out.writeAll("const ChildProcessObj = opaque {};\nconst ChildStreamObj = opaque {};\nconst NodeChildProcess = struct {};\nconst ChildProcessRuntime = struct {};\nconst NodeCpAsync = struct {};\n");
+    if (f.cp_ipc) {
+        try out.writeAll(@embedFile("node-cp-ipc.zig"));
+    } else try out.writeAll("const NodeCpIpc = struct { fn ensureChildIpc() void {} fn processHasChannel() bool { return false; } fn pump() bool { return false; } fn hasPending() bool { return false; } fn cleanup() void {} };\n");
     if (f.net) {
         try out.writeAll(@embedFile("node-net.zig"));
         try out.writeAll(@embedFile("node-dgram.zig"));
@@ -319,6 +328,10 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
             "const NodeStreamExtra = struct {};\nconst NodeReadlineExtra = struct {};\n" ++
             "const WebStreams = struct {};\nconst WebStreamOps = struct {};\nconst WebStreamRuntime = struct {};\nconst StreamWebInterop = struct {};\n",
     );
+    try emitExtraModules(out, f);
+}
+
+fn emitExtraModules(out: *std.Io.Writer, f: Features) WriteError!void {
     if (f.streams or f.events) try out.writeAll(@embedFile("web-extras.zig")) else try out.writeAll("const WebExtras = struct {};\n");
     if (f.http_node or f.util_web or f.als_diag or f.async_rt) try out.writeAll(@embedFile("node-extra-35.zig")) else try out.writeAll("const HttpValidation = struct {};\nconst UtilAborted = struct {};\nconst TracingChannelOps = struct {};\nconst PerfObserverOps = struct { fn notify(_: V) void {} fn cleanup() void {} };\n");
     if (f.als_diag) {
@@ -360,5 +373,6 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
     if (f.test_rt) {
         try out.writeAll(@embedFile("node-test.zig"));
         try out.writeAll(@embedFile("node-test-mock.zig"));
-    } else try out.writeAll("const TestCtxObj = opaque {};\nconst TestMockObj = opaque {};\nconst NodeTest = struct {};\nconst TestRuntime = struct {};\nconst NodeTestMock = struct {};\n");
+        try out.writeAll(@embedFile("node-test-pro.zig"));
+    } else try out.writeAll("const TestCtxObj = opaque {};\nconst TestMockObj = opaque {};\nconst NodeTest = struct {};\nconst TestRuntime = struct {};\nconst NodeTestMock = struct {};\nconst NodeTestPro = struct {};\n");
 }

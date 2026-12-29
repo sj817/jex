@@ -18,8 +18,20 @@ const Iterator = struct {
         return switch (v.collection.kind) {
             .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers, .form_data, .mime_params => true,
             .async_frame => if (comptime feat.async_rt) v.collection.async_frame.?.gen_mode == .sync_gen else false,
+            .proxy => if (comptime feat.proxy) ProxyHooks.canIterateProxy(v) else false,
             .object, .weak_map, .weak_set, .bigint, .symbol, .date, .regexp, .promise, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream => false,
         };
+    }
+    fn wrapIterObj(iter_obj: V) Iterator {
+        if (iter_obj == .collection and (iter_obj.collection.kind == .iterator or ((comptime feat.async_rt) and iter_obj.collection.kind == .async_frame and iter_obj.collection.async_frame.?.gen_mode == .sync_gen)))
+            return .{ .source = iter_obj, .owned = true };
+        if (iter_obj == .collection and iter_obj.collection.kind == .object) {
+            if (iter_obj.collection.lookup("next")) |nslot| if (nslot.* == .callable)
+                return .{ .source = iter_obj, .owned = true, .custom_next = nslot.callable };
+        }
+        iter_obj.drop();
+        _ = Flow.throwError("TypeError", "Symbol.iterator did not return an iterator");
+        return .{ .source = .undef, .owned = false };
     }
     fn init(source: V) Iterator {
         return initMode(source, true);
@@ -28,6 +40,7 @@ const Iterator = struct {
         return initMode(source, false);
     }
     fn initMode(source: V, owned: bool) Iterator {
+        if (comptime feat.proxy) if (ProxyOps.isProxy(source)) return ProxyHooks.initProxy(source, owned);
         if (comptime feat.http_web) {
             if (source == .collection and source.collection.kind == .headers) {
                 const arr = source.collection.headers.?.makePairsArray(.entries);
@@ -57,15 +70,7 @@ const Iterator = struct {
                             iter_obj.drop();
                             return .{ .source = .undef, .owned = false };
                         }
-                        if (iter_obj == .collection and (iter_obj.collection.kind == .iterator or (comptime feat.async_rt) and iter_obj.collection.kind == .async_frame and iter_obj.collection.async_frame.?.gen_mode == .sync_gen))
-                            return .{ .source = iter_obj, .owned = true };
-                        if (iter_obj == .collection and iter_obj.collection.kind == .object) {
-                            if (iter_obj.collection.lookup("next")) |nslot| if (nslot.* == .callable)
-                                return .{ .source = iter_obj, .owned = true, .custom_next = nslot.callable };
-                        }
-                        iter_obj.drop();
-                        _ = Flow.throwError("TypeError", "Symbol.iterator did not return an iterator");
-                        return .{ .source = .undef, .owned = false };
+                        return wrapIterObj(iter_obj);
                     }
                 }
             }
@@ -87,12 +92,13 @@ const Iterator = struct {
     fn next(self: *Iterator) ?V {
         if (pending != null) return null;
         if (self.custom_next) |nf| {
-            const step_v = nf.call(&.{});
+            const step_v = nf.callWithReceiver(self.source, &.{});
             if (pending != null) {
                 step_v.drop();
                 return null;
             }
             defer step_v.drop();
+            if (comptime feat.proxy) if (ProxyOps.isProxy(step_v)) return ProxyHooks.nextStepProxy(step_v);
             if (step_v != .collection or step_v.collection.kind != .object) {
                 _ = Flow.throwError("TypeError", "Iterator result is not an object");
                 return null;
@@ -155,6 +161,7 @@ const Iterator = struct {
             },
             .iterator => return c.iter.?.step(),
             .async_frame => return if (comptime feat.async_rt) GeneratorOps.iterNextStep(v) else fail("expected iterable value"),
+            .proxy => return if (comptime feat.proxy) ProxyHooks.nextArrayProxy(self, v) else fail("expected iterable value"),
             .headers, .form_data, .mime_params => unreachable,
             .object, .weak_map, .weak_set, .bigint, .symbol, .date, .regexp, .promise, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream => fail("expected iterable value"),
         }
@@ -172,6 +179,10 @@ const Pack = struct {
         self.values.append(allocator, v) catch @panic("out of memory");
     }
     fn expand(self: *Pack, v: V) void {
+        if (pending != null) {
+            v.drop();
+            return;
+        }
         var iter = Iterator.init(v);
         defer iter.deinit();
         while (iter.next()) |item| self.add(item);
@@ -200,7 +211,8 @@ const Pack = struct {
     }
     fn merge(self: *Pack, v: V, excluded: []const V) void {
         defer v.drop();
-        if (v == .nil or v == .undef) return;
+        if (pending != null or v == .nil or v == .undef) return;
+        if (comptime feat.proxy) if (ProxyOps.isProxy(v)) return ProxyHooks.mergeProxy(self, v, excluded);
         if (v != .collection or v.collection.kind != .object) fail("expected plain object spread");
         const c = v.collection;
         const keys = Objects.ownVisibleKeys(c, c.is_error);
@@ -231,6 +243,10 @@ const Pack = struct {
         var pack: Pack = .{};
         defer pack.free();
         pack.merge(v, keys);
+        if (pending != null) {
+            Builtins.release(pack.values.items);
+            return .undef;
+        }
         return Collection.make(false, pack.values.items);
     }
     fn rest(args: []const V, start: usize) V {
@@ -242,15 +258,27 @@ const Pack = struct {
     fn pattern(v: V, array: bool) V {
         if (array) {
             if (v == .collection and v.collection.kind == .array) return v;
+            if (comptime feat.proxy) if (ProxyOps.isProxy(v) and !v.collection.proxy.?.checkRevoked()) {
+                v.drop();
+                return .undef;
+            };
             if (Iterator.canIterate(v)) {
                 var pack: Pack = .{};
                 defer pack.free();
                 pack.expand(v);
+                if (pending != null) {
+                    Builtins.release(pack.values.items);
+                    return .undef;
+                }
                 return Collection.make(true, pack.values.items);
+            }
+            if (pending != null) {
+                v.drop();
+                return .undef;
             }
             fail("invalid destructuring source");
         }
-        if (v == .collection and (v.collection.kind == .object or v.collection.kind == .map or v.collection.kind == .set or v.collection.kind == .regexp or v.collection.kind == .bytes or v.collection.kind == .url or v.collection.kind == .search_params or v.collection.kind == .text_codec or v.collection.kind == .http_request or v.collection.kind == .http_response or v.collection.kind == .http_server or v.collection.kind == .http_incoming or v.collection.kind == .http_server_res or v.collection.kind == .web_event or v.collection.kind == .abort_signal or v.collection.kind == .abort_controller or v.collection.kind == .array_buffer or v.collection.kind == .typed_array or v.collection.kind == .data_view or v.collection.kind == .blob or v.collection.kind == .string_decoder or v.collection.kind == .child_process or v.collection.kind == .node_stream or v.collection.kind == .net_server or v.collection.kind == .net_socket or v.collection.kind == .net_sockaddr or v.collection.kind == .net_blocklist or v.collection.kind == .dgram_socket or v.collection.kind == .readline or v.collection.kind == .web_stream or v.collection.kind == .form_data or v.collection.kind == .x509_cert or v.collection.kind == .broadcast_channel or v.collection.kind == .message_channel or v.collection.kind == .message_port or v.collection.kind == .crypto_key or v.collection.kind == .tls_socket or v.collection.kind == .fs_dir or v.collection.kind == .fs_handle or v.collection.kind == .mime_type or v.collection.kind == .mime_params or (v.collection.kind == .array and v.collection.match_index != null)))
+        if (v == .collection and (v.collection.kind == .object or v.collection.kind == .proxy or v.collection.kind == .map or v.collection.kind == .set or v.collection.kind == .regexp or v.collection.kind == .bytes or v.collection.kind == .url or v.collection.kind == .search_params or v.collection.kind == .text_codec or v.collection.kind == .http_request or v.collection.kind == .http_response or v.collection.kind == .http_server or v.collection.kind == .http_incoming or v.collection.kind == .http_server_res or v.collection.kind == .web_event or v.collection.kind == .abort_signal or v.collection.kind == .abort_controller or v.collection.kind == .array_buffer or v.collection.kind == .typed_array or v.collection.kind == .data_view or v.collection.kind == .blob or v.collection.kind == .string_decoder or v.collection.kind == .child_process or v.collection.kind == .node_stream or v.collection.kind == .net_server or v.collection.kind == .net_socket or v.collection.kind == .net_sockaddr or v.collection.kind == .net_blocklist or v.collection.kind == .dgram_socket or v.collection.kind == .readline or v.collection.kind == .web_stream or v.collection.kind == .form_data or v.collection.kind == .x509_cert or v.collection.kind == .broadcast_channel or v.collection.kind == .message_channel or v.collection.kind == .message_port or v.collection.kind == .crypto_key or v.collection.kind == .tls_socket or v.collection.kind == .fs_dir or v.collection.kind == .fs_handle or v.collection.kind == .mime_type or v.collection.kind == .mime_params or (v.collection.kind == .array and v.collection.match_index != null)))
             return v;
         fail("invalid destructuring source");
     }

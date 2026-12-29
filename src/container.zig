@@ -4,7 +4,7 @@
 // A no-ARC copy retains the source identity for strict equality. The frontend
 // rejects shared writes in that mode, so copies can never diverge.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, weak_map, weak_set, bigint, symbol, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, net_blocklist, net_sockaddr, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj, crypto_key, crypto_sign, crypto_ecdh, crypto_dh, x509_cert, diag_channel, async_local, web_socket, message_channel, message_port, broadcast_channel, tls_socket, test_ctx, test_mock, fs_dir, fs_handle, mime_type, mime_params };
+    const Kind = enum { array, object, map, set, weak_map, weak_set, bigint, symbol, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, net_blocklist, net_sockaddr, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj, crypto_key, crypto_sign, crypto_ecdh, crypto_dh, x509_cert, diag_channel, async_local, web_socket, message_channel, message_port, broadcast_channel, tls_socket, test_ctx, test_mock, fs_dir, fs_handle, mime_type, mime_params, proxy };
 
     kind: Kind,
     items: []V,
@@ -81,6 +81,7 @@ const Collection = struct {
     fs_handle: ?*FsFileHandleObj = null,
     mime_type: ?*MimeTypeObj = null,
     mime_params: ?*MimeParamsObj = null,
+    proxy: ?*ProxyObj = null,
     match_index: ?usize = null,
     match_input: ?V = null,
     match_groups: ?V = null,
@@ -327,6 +328,9 @@ const Collection = struct {
     fn makeTestCtx(tc: *TestCtxObj) V {
         return makePtr(.test_ctx, "test_ctx", tc);
     }
+    fn makeProxy(p: *ProxyObj) V {
+        return makePtr(.proxy, "proxy", p);
+    }
     fn makeForOf(src: V) V {
         if (src == .str) {
             next_id += 1;
@@ -388,6 +392,10 @@ const Collection = struct {
                 src.drop();
                 fail("expected iterable value");
             },
+            .proxy => if (comptime feat.proxy) return ProxyHooks.makeForOfProxy(src) else {
+                src.drop();
+                fail("expected iterable value");
+            },
             else => {
                 src.drop();
                 fail("expected iterable value");
@@ -402,6 +410,7 @@ const Collection = struct {
         if (self.kind == .iterator) fail("iterator variable requires ARC");
         if (self.kind == .promise or self.kind == .async_frame) fail("Promise and async require ARC");
         if (self.kind == .crypto_hash) fail("stateful crypto Hash/Hmac requires ARC");
+        if (self.kind == .proxy) fail("Proxy requires ARC");
         if (self.kind == .url) {
             if (comptime !feat.url) unreachable;
             const copy = create(.url, 0, self.id);
@@ -524,6 +533,7 @@ const Collection = struct {
             .crypto_hash => {
                 if (comptime feat.crypto) if (self.crypto_hash) |h| h.deinit();
             },
+            .proxy => if (comptime feat.proxy) if (self.proxy) |p| p.deinit(),
             .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params => NodeDispatch.dropExtended(self),
         }
         allocator.destroy(self);

@@ -26,6 +26,7 @@ import {
   stage12SysIntlDnsTests,
   stage13SqliteBrotliTests,
   stage14RsaTlsHttp2Tests,
+  stage15IpcTestProxyTests,
 } from './node-stdlib-stages.ts'
 import { type RunnerHooks, spawnAsync } from './runner.ts'
 
@@ -114,6 +115,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   stage12SysIntlDnsTests(hooks)
   stage13SqliteBrotliTests(hooks)
   stage14RsaTlsHttp2Tests(hooks)
+  stage15IpcTestProxyTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {

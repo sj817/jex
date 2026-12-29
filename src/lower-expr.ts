@@ -357,8 +357,10 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   const c = n.callee
   const errCtor = lowerErrorCtor(env, c, n.arguments)
   if (errCtor) return errCtor
-  for (const [name] of importedCtorNewOps)
+  for (const [name] of importedCtorNewOps) {
+    if (name === 'TestSpecReporter') continue
     if (env.importedCtor(c, name)) env.unit.fail(n, `${name} requires new`)
+  }
   for (const name of bareNewOnlyNames)
     if (env.builtin(c, name)) env.unit.fail(n, `${name} requires new`)
   if (env.builtin(c, 'Buffer')) env.unit.fail(n, 'use Buffer.from or Buffer.alloc')
@@ -423,7 +425,12 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
         ? env.unit.names.get(c.name)
         : undefined
   const args = n.arguments.map((a) => lowerExpr(env, a))
-  const bfn = fn?.kind === 'builtin_fn' ? fn : fn?.kind === 'namespace' ? fn.call : undefined
+  const bfn =
+    fn?.kind === 'builtin_fn'
+      ? fn
+      : fn?.kind === 'namespace' || fn?.kind === 'builtin_ctor'
+        ? fn.call
+        : undefined
   if (bfn) {
     if (bfn.needsArc && env.state.noArc)
       env.unit.fail(n, bfn.arcMsg ?? 'Promise and async require ARC')

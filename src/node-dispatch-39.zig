@@ -140,10 +140,41 @@ const NodeDispatch39 = struct {
         return null;
     }
 
+    fn procSendThunk(frame: Frame) V {
+        if (comptime !feat.cp_ipc) unreachable;
+        return NodeCpIpc.processSend(frame.args);
+    }
+
+    fn callTestAndIpc(comptime name: []const u8, args: []const V) ?V {
+        if (comptime feat.test_rt) {
+            if (comptime eq(u8, name, "test_run_only")) return NodeTest.testOnly(args);
+            if (comptime eq(u8, name, "test_describe_only")) return NodeTest.describeOnly(args);
+            if (comptime eq(u8, name, "test_run_expectFailure")) return NodeTest.testExpectFailure(args);
+            if (comptime eq(u8, name, "test_describe_expectFailure")) return NodeTest.describeExpectFailure(args);
+            if (comptime eq(u8, name, "test_snapshot_setDefaultSerializers")) return NodeTestPro.setDefaultSnapshotSerializers(args);
+            if (comptime eq(u8, name, "test_snapshot_setResolvePath")) return NodeTestPro.setResolveSnapshotPath(args);
+            if (comptime eq(u8, name, "test_rep_tap")) return NodeTestPro.tapReporter(args);
+            if (comptime eq(u8, name, "test_rep_spec")) return NodeTestPro.specReporter(args);
+            if (comptime eq(u8, name, "test_rep_dot")) return NodeTestPro.dotReporter(args);
+        }
+        if (comptime feat.cp_ipc) {
+            if (comptime eq(u8, name, "cp_fork")) return NodeCpIpc.fork(args);
+            if (comptime eq(u8, name, "process_send")) return NodeCpIpc.processSend(args);
+            if (comptime eq(u8, name, "process_connected")) return NodeCpIpc.processConnected(args);
+            if (comptime eq(u8, name, "process_disconnect")) return NodeCpIpc.processDisconnect(args);
+            if (comptime eq(u8, name, "process_get_send")) {
+                Builtins.release(args);
+                return if (NodeCpIpc.processHasChannel()) Callable.make(procSendThunk, 1, 0x464b_0099, &.{}) else .undef;
+            }
+        }
+        return null;
+    }
+
     fn call(comptime name: []const u8, args: []const V) ?V {
         if (callFs(name, args)) |res| return res;
         if (callProcUtilPerf(name, args)) |res| return res;
         if (callDnsRecords(name, args)) |res| return res;
+        if (callTestAndIpc(name, args)) |res| return res;
         if (comptime feat.intl) {
             if (comptime eq(u8, name, "intl_getCanonicalLocales")) return IntlBuiltin.getCanonicalLocales(args);
             if (comptime eq(u8, name, "intl_supportedValuesOf")) return IntlBuiltin.supportedValuesOf(args);

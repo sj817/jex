@@ -69,6 +69,8 @@ export function lowerProcessMember(
   if (env.builtin(obj, 'process') && !n.computed && n.property.type === 'Identifier') {
     const prop = n.property.name
     if (prop === 'exitCode') return ['builtin', 'process_get_exitCode']
+    if (prop === 'connected') return ['builtin', 'process_connected']
+    if (prop === 'send') return ['builtin', 'process_get_send']
     if (
       [
         'argv',
@@ -161,6 +163,11 @@ export function lowerProcessCall(
       name === 'hasUncaughtExceptionCaptureCallback'
     )
       return ['builtin', `process_${name}`, ...evalArgs()]
+    if (name === 'send' || name === 'disconnect') {
+      if (env.state.noArc) env.unit.fail(n, `process.${name} requires ARC`)
+      env.state.control = env.state.exceptions = true
+      return ['builtin', `process_${name}`, ...evalArgs()]
+    }
     if (procEvents.has(name)) {
       if (env.state.noArc) env.unit.fail(n, 'process events require ARC')
       env.state.control = env.state.exceptions = true

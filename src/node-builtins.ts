@@ -281,6 +281,12 @@ function makeProcessModule(): Exports {
     ['execPath', valBinding('process_execPath')],
     ['title', valBinding('process_title')],
     ['exitCode', valBinding('process_get_exitCode')],
+    ['connected', valBinding('process_connected')],
+    ['send', fnBinding('process_send', 2, true, true, 'process.send requires ARC')],
+    [
+      'disconnect',
+      fnBinding('process_disconnect', 0, true, true, 'process.disconnect requires ARC'),
+    ],
     ['cwd', fnBinding('process_cwd', 0)],
     ['chdir', fnBinding('process_chdir', 1)],
     ['exit', fnBinding('process_exit', 1, false)],
@@ -517,7 +523,8 @@ function makeHttpModule(): Exports {
 }
 
 export function resolveBuiltinModule(spec: string): Exports | null {
-  if (spec === 'node:test' || spec === 'node:sqlite') return resolveExtraBuiltinModule(spec)
+  if (spec === 'node:test' || spec === 'node:test/reporters' || spec === 'node:sqlite')
+    return resolveExtraBuiltinModule(spec)
   const name = spec.startsWith('node:') ? spec.slice(5) : spec
   if (name === 'path') return makePathModule()
   if (name === 'path/posix') return makePathSubModule('posix_')

@@ -296,6 +296,7 @@ export const builtinNewOps: readonly (readonly [string, string, boolean, boolean
   ['Set', 'setNew', false, false],
   ['WeakMap', 'weakmap_new', true, true, 'WeakMap requires ARC'],
   ['WeakSet', 'weakset_new', true, true, 'WeakSet requires ARC'],
+  ['Proxy', 'proxy_new', true, true, 'Proxy requires ARC'],
   ['Date', 'date_new', false, false],
   ['RegExp', 'regex_new', true, false],
   ['Promise', 'promise_new', true, true, 'Promise and async require ARC'],
@@ -387,6 +388,7 @@ export const builtinFunctionNames = new Set([
   'Set',
   'WeakMap',
   'WeakSet',
+  'Proxy',
   'Object',
   'Date',
   'RegExp',
@@ -475,6 +477,7 @@ export const bareNewOnlyNames = [
   'Set',
   'WeakMap',
   'WeakSet',
+  'Proxy',
   'Promise',
   'Uint8Array',
   'ArrayBuffer',
@@ -560,6 +563,7 @@ export const importedCtorNewOps: readonly (readonly [string, string, string | nu
   ['HttpsAgent', 'https_agent_new', null],
   ['TlsServer', 'tls_createServer', 'node:tls requires ARC'],
   ['HttpsServer', 'https_createServer', 'node:https requires ARC'],
+  ['TestSpecReporter', 'test_rep_spec', 'node:test requires ARC'],
   ['DatabaseSync', 'sqlite_database_new', null],
 ]
 

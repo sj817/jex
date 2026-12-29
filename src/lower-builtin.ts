@@ -278,6 +278,12 @@ function lowerEs2025MemberCall(
     env.state.control = env.state.exceptions = true
     return ['builtin', `iter_${name}`, ...args]
   }
+  if (env.builtin(obj, 'Proxy')) {
+    if (name !== 'revocable') env.unit.fail(n, `unsupported Proxy.${name}`)
+    if (env.state.noArc) env.unit.fail(n, 'Proxy requires ARC')
+    env.state.control = env.state.exceptions = true
+    return ['builtin', 'proxy_revocable', ...args]
+  }
   if ((env.builtin(obj, 'globalThis') || env.builtin(obj, 'global')) && globalCalls.has(name)) {
     if (name === 'queueMicrotask' && env.state.noArc)
       env.unit.fail(n, 'Promise and async require ARC')

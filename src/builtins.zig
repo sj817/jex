@@ -79,6 +79,7 @@ const Builtins = struct {
     fn isArray(args: []const V) V {
         defer release(args);
         const v = arg(args, 0);
+        if (comptime feat.proxy) if (ProxyOps.isProxy(v)) return ProxyOps.isArray(v);
         return boolean(v == .collection and v.collection.kind == .array);
     }
     fn templateObj(args: []const V) V {
@@ -150,6 +151,10 @@ const Builtins = struct {
             if (comptime eq(u8, name, "object_groupBy")) return ObjectExtra.groupBy(args);
             if (comptime eq(u8, name, "map_groupBy")) return SetExtra.mapGroupBy(args);
             if (comptime eq(u8, name, "regex_escape")) return RegexEscape.escape(args);
+        }
+        if (comptime feat.proxy) {
+            if (comptime eq(u8, name, "proxy_new")) return ProxyOps.newProxy(args);
+            if (comptime eq(u8, name, "proxy_revocable")) return ProxyOps.revocable(args);
         }
         if (comptime feat.weak) {
             if (comptime eq(u8, name, "weakmap_new")) return WeakCollections.weakMapNew(args);
@@ -272,6 +277,7 @@ const Builtins = struct {
         fail("unknown built-in call");
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
+        if (comptime feat.proxy) if (ProxyOps.isProxy(base)) return ProxyHooks.callProxyMethod(name, base, args);
         if (base == .collection and base.collection.kind == .object) {
             if (base.collection.lookup(name)) |slot| {
                 if (slot.* == .callable) {
@@ -280,6 +286,12 @@ const Builtins = struct {
                     defer fn_val.drop();
                     return fn_val.callable.callWithReceiver(base, args);
                 }
+                if (comptime feat.proxy) if (ProxyOps.isProxy(slot.*)) {
+                    defer base.drop();
+                    const fn_val = slot.read();
+                    defer fn_val.drop();
+                    return ProxyOps.trapApply(fn_val, base, args);
+                };
             }
             if (base.collection.class_id != null)
                 return Class.call(name, base.collection.class_id.?, base, args);
@@ -336,6 +348,7 @@ const Builtins = struct {
                     };
                     break :blk GeneratorOps.method(name, base, args);
                 } else unreachable,
+                .proxy => unreachable,
                 .object => blk: {
                     if (comptime feat.obj_extra) if (IteratorHelpers.isHelperObj(base.collection)) {
                         if (IteratorHelpers.method(name, base, args)) |res| break :blk res;

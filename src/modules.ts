@@ -30,7 +30,7 @@ export type Binding =
   | { kind: 'namespace'; exports: Exports; call?: BuiltinFnBinding }
   | BuiltinFnBinding
   | { kind: 'builtin_val'; op: string; prop?: string }
-  | { kind: 'builtin_ctor'; name: string; exports?: Exports }
+  | { kind: 'builtin_ctor'; name: string; exports?: Exports; call?: BuiltinFnBinding }
 export type Exports = Map<string, Binding | null>
 type Site = { start?: number; type?: string }
 export type Unit = {

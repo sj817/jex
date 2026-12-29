@@ -57,6 +57,7 @@ const Emitter = struct {
     has_bigint: bool = false,
     has_symbol: bool = false,
     has_accessors: bool = false,
+    has_proxy: bool = false,
     async_mode: bool = false,
     zone: usize = 0,
 
@@ -74,6 +75,7 @@ const Emitter = struct {
     fn canThrowOp(self: *const Emitter, op: S) bool {
         if (canThrow(op)) return true;
         if (self.has_accessors and (is(op, "get") or is(op, "stepField"))) return true;
+        if (self.has_proxy and (is(op, "get") or is(op, "stepField") or is(op, "isArray") or is(op, "object") or is(op, "array") or is(op, "omit") or is(op, "asArray"))) return true;
         if (self.has_bigint and (isArithOrRel(op) or is(op, "neg") or is(op, "pos") or is(op, "~"))) return true;
         if (self.has_symbol and (is(op, "+") or is(op, "object"))) return true;
         return false;
@@ -292,6 +294,7 @@ pub fn main(init: std.process.Init) !void {
         .has_bigint = features.bigint,
         .has_symbol = features.symbol,
         .has_accessors = if (ir.object.get("hasAccessors")) |v| v.bool else false,
+        .has_proxy = features.proxy,
     };
     try rt_gen.emitRuntime(&buffer.writer, features, emitter.exceptions);
     if (emitter.exceptions) {

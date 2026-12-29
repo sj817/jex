@@ -202,6 +202,7 @@ const JsonBuiltin = struct {
             self.stack.deinit(allocator);
         }
         fn isOmitted(v: V) bool {
+            if (comptime feat.proxy) if (v == .collection and v.collection.kind == .proxy and v.collection.proxy.?.is_callable) return true;
             return v == .undef or v == .callable or (v == .collection and (v.collection.is_class or v.collection.kind == .symbol));
         }
         fn writeIndent(self: *Serializer) void {
@@ -358,31 +359,30 @@ const JsonBuiltin = struct {
             self.writer.writeByte('}') catch @panic("out of memory");
             return true;
         }
+        fn allowsKey(self: *const Serializer, key: []const u8) bool {
+            const allow = self.property_list orelse return true;
+            for (allow) |a| if (std.mem.eql(u8, a, key)) return true;
+            return false;
+        }
+        fn writeIndexedField(self: *Serializer, i: usize, raw: V, wrote_any: *bool) bool {
+            var kbuf: [32]u8 = undefined;
+            const key = std.fmt.bufPrint(&kbuf, "{d}", .{i}) catch unreachable;
+            if (!self.allowsKey(key)) return true;
+            const prop = self.prepareValue(key, raw) orelse return false;
+            defer prop.drop();
+            if (isOmitted(prop)) return true;
+            if (wrote_any.*) self.writer.writeByte(',') catch @panic("out of memory");
+            wrote_any.* = true;
+            self.writeIndent();
+            std.json.Stringify.encodeJsonString(key, .{}, self.writer) catch @panic("out of memory");
+            self.writer.writeAll(if (self.gap.len > 0) ": " else ":") catch @panic("out of memory");
+            return self.writeValue(prop);
+        }
         fn writeBytesObject(self: *Serializer, slice: []const u8) bool {
             self.writer.writeByte('{') catch @panic("out of memory");
             self.indent_depth += 1;
             var wrote_any = false;
-            for (slice, 0..) |b, i| {
-                var kbuf: [32]u8 = undefined;
-                const key = std.fmt.bufPrint(&kbuf, "{d}", .{i}) catch unreachable;
-                if (self.property_list) |allow| {
-                    var found = false;
-                    for (allow) |a| if (std.mem.eql(u8, a, key)) {
-                        found = true;
-                        break;
-                    };
-                    if (!found) continue;
-                }
-                const prop = self.prepareValue(key, num(@floatFromInt(b))) orelse return false;
-                defer prop.drop();
-                if (isOmitted(prop)) continue;
-                if (wrote_any) self.writer.writeByte(',') catch @panic("out of memory");
-                wrote_any = true;
-                self.writeIndent();
-                std.json.Stringify.encodeJsonString(key, .{}, self.writer) catch @panic("out of memory");
-                self.writer.writeAll(if (self.gap.len > 0) ": " else ":") catch @panic("out of memory");
-                if (!self.writeValue(prop)) return false;
-            }
+            for (slice, 0..) |b, i| if (!self.writeIndexedField(i, num(@floatFromInt(b)), &wrote_any)) return false;
             self.indent_depth -= 1;
             if (wrote_any) self.writeIndent();
             self.writer.writeByte('}') catch @panic("out of memory");
@@ -393,32 +393,56 @@ const JsonBuiltin = struct {
             self.indent_depth += 1;
             var wrote_any = false;
             for (0..ta.len) |i| {
-                var kbuf: [32]u8 = undefined;
-                const key = std.fmt.bufPrint(&kbuf, "{d}", .{i}) catch unreachable;
-                if (self.property_list) |allow| {
-                    var found = false;
-                    for (allow) |a| if (std.mem.eql(u8, a, key)) {
-                        found = true;
-                        break;
-                    };
-                    if (!found) continue;
-                }
                 const elem = if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, i) else num(ta.getElem(i));
                 defer elem.drop();
-                const prop = self.prepareValue(key, elem) orelse return false;
-                defer prop.drop();
-                if (isOmitted(prop)) continue;
-                if (wrote_any) self.writer.writeByte(',') catch @panic("out of memory");
-                wrote_any = true;
-                self.writeIndent();
-                std.json.Stringify.encodeJsonString(key, .{}, self.writer) catch @panic("out of memory");
-                self.writer.writeAll(if (self.gap.len > 0) ": " else ":") catch @panic("out of memory");
-                if (!self.writeValue(prop)) return false;
+                if (!self.writeIndexedField(i, elem, &wrote_any)) return false;
             }
             self.indent_depth -= 1;
             if (wrote_any) self.writeIndent();
             self.writer.writeByte('}') catch @panic("out of memory");
             return true;
+        }
+        fn writeProxy(self: *Serializer, val: V) bool {
+            if (!self.pushAncestor(val.collection.id)) return false;
+            defer _ = self.stack.pop();
+            const is_arr = ProxyOps.isArray(val);
+            if (pending != null) return false;
+            if (is_arr == .boolean and is_arr.boolean) {
+                const lv = ProxyOps.trapGet(val, str("length"), val);
+                defer lv.drop();
+                if (pending != null) return false;
+                const n: usize = if (lv == .num and std.math.isFinite(lv.num) and lv.num > 0) @intFromFloat(@trunc(lv.num)) else 0;
+                const items = allocator.alloc(V, n) catch @panic("out of memory");
+                defer allocator.free(items);
+                for (0..n) |i| {
+                    items[i] = ProxyOps.trapGet(val, num(@floatFromInt(i)), val);
+                    if (pending != null) {
+                        Builtins.release(items[0 .. i + 1]);
+                        return false;
+                    }
+                }
+                const tmp = Collection.make(true, items);
+                defer tmp.drop();
+                return self.writeArray(tmp.collection);
+            }
+            const kv = Objects.objectEnum(.keys, &.{val.read()});
+            defer kv.drop();
+            if (pending != null) return false;
+            const pairs = allocator.alloc(V, kv.collection.items.len * 2) catch @panic("out of memory");
+            defer allocator.free(pairs);
+            for (kv.collection.items, 0..) |k, i| {
+                const v = ProxyOps.trapGet(val, k, val);
+                if (pending != null) {
+                    v.drop();
+                    Builtins.release(pairs[0 .. i * 2]);
+                    return false;
+                }
+                pairs[i * 2] = k.read();
+                pairs[i * 2 + 1] = v;
+            }
+            const tmp = Collection.make(false, pairs);
+            defer tmp.drop();
+            return self.writeObject(tmp.collection);
         }
         fn writeValue(self: *Serializer, val: V) bool {
             switch (val) {
@@ -450,6 +474,7 @@ const JsonBuiltin = struct {
                         }
                         return self.writeObject(c);
                     },
+                    .proxy => return if (comptime feat.proxy) self.writeProxy(val) else unreachable,
                     .bytes => return if (comptime feat.binary) self.writeBytesObject(c.bytes.?.slice()) else unreachable,
                     .typed_array => return if (comptime feat.binary) self.writeTypedArrayObject(c.typed_array.?) else unreachable,
                 },

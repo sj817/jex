@@ -270,6 +270,7 @@ function makeChildProcessModule(): Exports {
     ['spawn', fn('cp_spawn', 3, true, true, 'child_process.spawn requires ARC')],
     ['exec', fn('cp_exec', 3, true, true, 'child_process.exec requires ARC')],
     ['execFile', fn('cp_execFile', 4, true, true, 'child_process.execFile requires ARC')],
+    ['fork', fn('cp_fork', 3, true, true, 'child_process.fork requires ARC')],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root

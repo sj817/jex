@@ -158,6 +158,12 @@ const LangOps = struct {
         }
         if (base != .collection) return boolean(true);
         const self = base.collection;
+        if (comptime feat.proxy) if (self.kind == .proxy) {
+            if (!ProxyOps.trapDeleteProperty(base, key)) {
+                return if (pending != null) .undef else Flow.throwError("TypeError", "'deleteProperty' on proxy: trap returned falsish");
+            }
+            return boolean(true);
+        };
         if (self.kind == .array) {
             var buf: [64]u8 = undefined;
             const k = Collection.property(key, &buf);
@@ -194,6 +200,10 @@ const LangOps = struct {
         if (base != .collection and base != .callable) {
             return Flow.throwError("TypeError", "Cannot use 'in' operator to search in non-object");
         }
+        if (comptime feat.proxy) if (ProxyOps.isProxy(base)) {
+            const found = ProxyOps.trapHas(base, key);
+            return if (pending != null) .undef else boolean(found);
+        };
         if (base == .collection) {
             const k = base.collection.kind;
             if ((comptime feat.bigint) and k == .bigint) return Flow.throwError("TypeError", "Cannot use 'in' operator to search in bigint");

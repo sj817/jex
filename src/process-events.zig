@@ -28,8 +28,9 @@ const ProcessEvents = struct {
         if (args[1] != .callable) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
         }
+        const ev_name = args[0].str.bytes;
         const item = Listener{
-            .event = allocator.dupe(u8, args[0].str.bytes) catch @panic("out of memory"),
+            .event = allocator.dupe(u8, ev_name) catch @panic("out of memory"),
             .cb = args[1].read(),
             .once = once,
         };
@@ -37,6 +38,9 @@ const ProcessEvents = struct {
             list.insert(allocator, 0, item) catch @panic("out of memory");
         } else {
             list.append(allocator, item) catch @panic("out of memory");
+        }
+        if (comptime feat.cp_ipc) {
+            if (eq(u8, ev_name, "message") or eq(u8, ev_name, "disconnect")) NodeCpIpc.ensureChildIpc();
         }
         return .undef;
     }

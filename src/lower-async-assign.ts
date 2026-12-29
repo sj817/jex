@@ -1,10 +1,44 @@
-import type { AssignmentExpression, Node } from 'oxc-parser'
-import type { IR } from './ir.ts'
+import type { AssignmentExpression, NewExpression, Node } from 'oxc-parser'
+import { errorSubclasses, type IR } from './ir.ts'
+import { builtinNewOps, importedCtorNewOps, intlCtors } from './ir-tables.ts'
 import type { AsyncCtx } from './lower-async-expr.ts'
-import { containsAwait, lowerAsyncExpr, spill } from './lower-async-expr.ts'
+import { containsAwait, lowerArgList, lowerAsyncExpr, spill } from './lower-async-expr.ts'
 import { lowerExpr } from './lower-expr.ts'
 import { lowerBind } from './lower-stmt.ts'
 import { isProcessEnvMember } from './node-builtins.ts'
+
+export function lowerAsyncNew(ctx: AsyncCtx, n: NewExpression): IR {
+  const { env } = ctx
+  for (const errName of errorSubclasses) {
+    if (env.builtin(n.callee, errName))
+      return ['builtin', `error_new_${errName}`, ...lowerArgList(ctx, n.arguments)]
+  }
+  if (
+    n.callee.type === 'MemberExpression' &&
+    !n.callee.computed &&
+    n.callee.property.type === 'Identifier' &&
+    env.builtin(n.callee.object, 'Intl')
+  ) {
+    const op = intlCtors.get(n.callee.property.name)
+    if (!op) env.unit.fail(n, `unsupported new Intl.${n.callee.property.name}`)
+    return ['builtin', op as string, ...lowerArgList(ctx, n.arguments)]
+  }
+  for (const [name, op] of importedCtorNewOps) {
+    if (env.importedCtor(n.callee, name)) return ['builtin', op, ...lowerArgList(ctx, n.arguments)]
+  }
+  for (const [name, op] of builtinNewOps) {
+    if (env.builtin(n.callee, name)) return ['builtin', op, ...lowerArgList(ctx, n.arguments)]
+  }
+  if (env.builtin(n.callee, 'Buffer'))
+    env.unit.fail(n, 'use Buffer.from or Buffer.alloc instead of new Buffer')
+  const rawC = lowerAsyncExpr(ctx, n.callee)
+  const callee = n.arguments.some((a) => containsAwait(a)) ? spill(ctx, rawC) : rawC
+  return [
+    'invoke',
+    ['target', 'construct', 0, callee, ['str', '']],
+    ...lowerArgList(ctx, n.arguments),
+  ]
+}
 
 export function lowerAsyncAssign(ctx: AsyncCtx, n: AssignmentExpression): void {
   const { env } = ctx

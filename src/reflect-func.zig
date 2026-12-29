@@ -51,6 +51,7 @@ const ReflectOps = struct {
         const target = Builtins.arg(args, 0);
         if (!isObjectOrFn(target)) return Flow.throwError("TypeError", "Reflect.get called on non-object");
         const prop = Builtins.arg(args, 1);
+        if (comptime feat.proxy) if (ProxyOps.isProxy(target)) return ProxyOps.trapGet(target, prop, if (args.len >= 3) args[2] else target);
         const is_sym = if (comptime feat.symbol) prop == .collection and prop.collection.kind == .symbol else false;
         if (target == .callable) {
             if (is_sym) return .undef;
@@ -123,6 +124,10 @@ const ReflectOps = struct {
         if (!use_arc) fail("Reflect.set requires ARC");
         const prop = Builtins.arg(args, 1);
         const val = Builtins.arg(args, 2);
+        if (comptime feat.proxy) if (ProxyOps.isProxy(target)) {
+            const ok = ProxyOps.trapSet(target, prop, val, if (args.len >= 4) args[3] else target);
+            return if (pending != null) .undef else boolean(ok);
+        };
         if (target.collection.kind == .object) return setObject(target, prop, val, if (args.len >= 4) args[3] else target);
         if (target.collection.kind == .array) return setArray(target.collection, prop, val);
         if (target.collection.is_frozen) return boolean(false);
@@ -135,6 +140,10 @@ const ReflectOps = struct {
         const target = Builtins.arg(args, 0);
         if (!isObjectOrFn(target)) return Flow.throwError("TypeError", "Reflect.has called on non-object");
         const prop = Builtins.arg(args, 1);
+        if (comptime feat.proxy) if (ProxyOps.isProxy(target)) {
+            const ok = ProxyOps.trapHas(target, prop);
+            return if (pending != null) .undef else boolean(ok);
+        };
         if (comptime feat.lang_ops) return LangOps.hasProp(prop.read(), target.read());
         if (comptime feat.symbol) if (prop == .collection and prop.collection.kind == .symbol) {
             return boolean(target == .collection and target.collection.kind == .object and target.collection.lookupSymbol(prop.collection.symbol.?.id) != null);
@@ -150,6 +159,10 @@ const ReflectOps = struct {
         const target = Builtins.arg(args, 0);
         if (!isObjectTarget(target)) return Flow.throwError("TypeError", "Reflect.deleteProperty called on non-object");
         if (!use_arc) fail("Reflect.deleteProperty requires ARC");
+        if (comptime feat.proxy) if (ProxyOps.isProxy(target)) {
+            const ok = ProxyOps.trapDeleteProperty(target, Builtins.arg(args, 1));
+            return if (pending != null) .undef else boolean(ok);
+        };
         if (comptime !feat.lang_ops) return boolean(!target.collection.is_frozen and !target.collection.is_sealed);
         const res = LangOps.deleteProp(target.read(), Builtins.arg(args, 1).read());
         if (pending != null) {
@@ -163,6 +176,11 @@ const ReflectOps = struct {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
         if (!isObjectOrFn(target)) return Flow.throwError("TypeError", "Reflect.ownKeys called on non-object");
+        if (comptime feat.proxy) if (ProxyOps.isProxy(target)) {
+            const keys = ProxyOps.trapOwnKeys(target) orelse return .undef;
+            defer allocator.free(keys);
+            return Collection.make(true, keys);
+        };
         if (target == .callable) return Collection.make(true, &.{ str("length"), str("name") });
         const c = target.collection;
         var pack: Pack = .{};
@@ -194,6 +212,12 @@ const ReflectOps = struct {
     fn apply(args: []const V) V {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
+        if (comptime feat.proxy) if (ProxyOps.isProxy(target)) {
+            if (!target.collection.proxy.?.is_callable) return Flow.throwError("TypeError", "Reflect.apply target is not callable");
+            const owned = createListFromArrayLike(Builtins.arg(args, 2)) orelse return .undef;
+            defer allocator.free(owned);
+            return ProxyOps.trapApply(target, Builtins.arg(args, 1), owned);
+        };
         if (target != .callable) return Flow.throwError("TypeError", "Reflect.apply target is not callable");
         const owned = createListFromArrayLike(Builtins.arg(args, 2)) orelse return .undef;
         defer allocator.free(owned);
@@ -202,6 +226,14 @@ const ReflectOps = struct {
     fn construct(args: []const V) V {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
+        if (comptime feat.proxy) if (ProxyOps.isProxy(target)) {
+            const new_target = if (args.len >= 3) args[2] else target;
+            if (!target.collection.proxy.?.is_constructible) return Flow.throwError("TypeError", "Reflect.construct target is not a constructor");
+            if (args.len >= 3 and !ProxyOps.isConstructibleTarget(new_target)) return Flow.throwError("TypeError", "Reflect.construct newTarget is not a constructor");
+            const owned = createListFromArrayLike(Builtins.arg(args, 1)) orelse return .undef;
+            defer allocator.free(owned);
+            return ProxyOps.trapConstruct(target, owned, new_target);
+        };
         if (target != .collection or !target.collection.is_class) return Flow.throwError("TypeError", "Reflect.construct requires a class constructor");
         const owned = createListFromArrayLike(Builtins.arg(args, 1)) orelse return .undef;
         defer allocator.free(owned);
@@ -283,6 +315,10 @@ const ReflectOps = struct {
                 Builtins.release(args);
                 return Flow.throwError("TypeError", "Reflect.getPrototypeOf called on non-object");
             }
+            if (comptime feat.proxy) if (ProxyOps.isProxy(target)) {
+                defer Builtins.release(args);
+                return ProxyOps.trapGetPrototypeOf(target);
+            };
             return ObjectExtra.getPrototypeOf(args);
         }
         if (comptime eq(u8, name, "setPrototypeOf")) {
@@ -296,6 +332,11 @@ const ReflectOps = struct {
                 Builtins.release(args);
                 return Flow.throwError("TypeError", "Object prototype may only be an Object or null");
             }
+            if (comptime feat.proxy) if (ProxyOps.isProxy(target)) {
+                defer Builtins.release(args);
+                const ok = ProxyOps.trapSetPrototypeOf(target, proto);
+                return if (pending != null) .undef else boolean(ok);
+            };
             const res = ObjectExtra.setPrototypeOf(args);
             res.drop();
             if (pending != null) {
@@ -410,12 +451,30 @@ const ObjectProtoOps = struct {
             .message_port => "MessagePort",
             .broadcast_channel => "BroadcastChannel",
             .crypto_key => "CryptoKey",
+            .proxy => if (comptime feat.proxy) (if (c.proxy.?.is_callable) "Function" else "Object") else "Object",
             else => "Object",
         };
     }
+    fn proxyToString(v: V) V {
+        if (comptime feat.proxy) {
+            const is_arr = ProxyOps.isArray(v);
+            if (pending != null) return .undef;
+            const fallback: []const u8 = if (is_arr.truthy()) "Array" else if (v.collection.proxy.?.is_callable) "Function" else "Object";
+            if (comptime feat.symbol) {
+                const sym = SymbolRuntime.makeWellKnown(SymbolRuntime.TO_STRING_TAG_ID, "Symbol.toStringTag");
+                defer sym.drop();
+                const tag_v = ProxyOps.trapGet(v, sym, v);
+                defer tag_v.drop();
+                if (pending != null) return .undef;
+                if (tag_v == .str) return String.adopt(std.mem.concat(allocator, u8, &.{ "[object ", tag_v.str.bytes, "]" }) catch @panic("out of memory"));
+            }
+            return String.adopt(std.mem.concat(allocator, u8, &.{ "[object ", fallback, "]" }) catch @panic("out of memory"));
+        } else unreachable;
+    }
     fn toStringCall(args: []const V) V {
         defer Builtins.release(args);
-        return switch (Builtins.arg(args, 0)) {
+        const arg0 = Builtins.arg(args, 0);
+        return switch (arg0) {
             .undef => str("[object Undefined]"),
             .nil => str("[object Null]"),
             .boolean => str("[object Boolean]"),
@@ -427,7 +486,10 @@ const ObjectProtoOps = struct {
                 .gen_fn => str("[object GeneratorFunction]"),
                 .async_gen_fn => str("[object AsyncGeneratorFunction]"),
             },
-            .collection => |c| String.adopt(std.mem.concat(allocator, u8, &.{ "[object ", collectionTag(c), "]" }) catch @panic("out of memory")),
+            .collection => |c| blk: {
+                if (comptime feat.proxy) if (c.kind == .proxy) break :blk proxyToString(arg0);
+                break :blk String.adopt(std.mem.concat(allocator, u8, &.{ "[object ", collectionTag(c), "]" }) catch @panic("out of memory"));
+            },
         };
     }
     fn hasOwnCall(args: []const V) V {

@@ -425,6 +425,8 @@ function makeTestModule(): Exports {
     exports: new Map([
       ['skip', fn('test_run_skip', 3, true, true, msg)],
       ['todo', fn('test_run_todo', 3, true, true, msg)],
+      ['only', fn('test_run_only', 3, true, true, msg)],
+      ['expectFailure', fn('test_run_expectFailure', 3, true, true, msg)],
     ]),
   }
   const descNs: Binding = {
@@ -433,6 +435,8 @@ function makeTestModule(): Exports {
     exports: new Map([
       ['skip', fn('test_describe_skip', 3, true, true, msg)],
       ['todo', fn('test_describe_todo', 3, true, true, msg)],
+      ['only', fn('test_describe_only', 3, true, true, msg)],
+      ['expectFailure', fn('test_describe_expectFailure', 3, true, true, msg)],
     ]),
   }
   const root: Exports = new Map<string, Binding | null>([
@@ -442,10 +446,25 @@ function makeTestModule(): Exports {
     ['suite', descNs],
     ['skip', fn('test_run_skip', 3, true, true, msg)],
     ['todo', fn('test_run_todo', 3, true, true, msg)],
+    ['only', fn('test_run_only', 3, true, true, msg)],
+    ['expectFailure', fn('test_run_expectFailure', 3, true, true, msg)],
     ['before', fn('test_before', 1, true, true, msg)],
     ['after', fn('test_after', 1, true, true, msg)],
     ['beforeEach', fn('test_beforeEach', 1, true, true, msg)],
     ['afterEach', fn('test_afterEach', 1, true, true, msg)],
+    [
+      'snapshot',
+      {
+        kind: 'namespace',
+        exports: new Map<string, Binding | null>([
+          [
+            'setDefaultSnapshotSerializers',
+            fn('test_snapshot_setDefaultSerializers', 1, true, true, msg),
+          ],
+          ['setResolveSnapshotPath', fn('test_snapshot_setResolvePath', 1, true, true, msg)],
+        ]),
+      },
+    ],
     [
       'mock',
       {
@@ -460,6 +479,18 @@ function makeTestModule(): Exports {
     ],
   ])
   root.set('default', { kind: 'namespace', exports: root, call: testCall })
+  return root
+}
+
+function makeTestReportersModule(): Exports {
+  const msg = 'node:test requires ARC'
+  const specFn = fn('test_rep_spec', 1, true, true, msg)
+  const root: Exports = new Map<string, Binding | null>([
+    ['tap', fn('test_rep_tap', 1, true, true, msg)],
+    ['dot', fn('test_rep_dot', 1, true, true, msg)],
+    ['spec', { kind: 'builtin_ctor', name: 'TestSpecReporter', call: specFn }],
+  ])
+  root.set('default', { kind: 'namespace', exports: root })
   return root
 }
 
@@ -509,6 +540,7 @@ export function resolveNetBuiltinModule(name: string): Exports | null {
   if (name === 'tls') return makeTlsModule()
   if (name === 'v8') return makeV8Module()
   if (name === 'node:test') return makeTestModule()
+  if (name === 'node:test/reporters') return makeTestReportersModule()
   if (name === 'node:sqlite') return makeSqliteModule()
   return null
 }

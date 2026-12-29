@@ -1,11 +1,10 @@
-import type { CallExpression, MemberExpression, NewExpression, Node } from 'oxc-parser'
+import type { CallExpression, MemberExpression, Node } from 'oxc-parser'
 import {
   abortSignalCalls,
   arrayBufferCalls,
   arrayCalls,
   bareNewOnlyNames,
   bufferCalls,
-  builtinNewOps,
   consoleCalls,
   dateCalls,
   errorSubclasses,
@@ -14,7 +13,6 @@ import {
   globalCryptoCalls,
   type IR,
   importedCtorNewOps,
-  intlCtors,
   iteratorStaticCalls,
   jsonCalls,
   mathCalls,
@@ -32,7 +30,7 @@ import {
   uint8Calls,
   urlCalls,
 } from './ir.ts'
-import { lowerAsyncObject } from './lower-async-assign.ts'
+import { lowerAsyncNew, lowerAsyncObject } from './lower-async-assign.ts'
 import { lowerInstanceof, lowerTaggedTemplate } from './lower-builtin.ts'
 import { lowerClassExpression } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
@@ -138,7 +136,7 @@ export function spill(ctx: AsyncCtx, expr: IR): IR {
   return ['local', slot]
 }
 
-function lowerArgList(ctx: AsyncCtx, nodes: Node[]): IR[] {
+export function lowerArgList(ctx: AsyncCtx, nodes: Node[]): IR[] {
   const hasAfter = nodes.map((_, i) => nodes.slice(i + 1).some((x) => containsAwait(x)))
   const out: IR[] = []
   for (const [i, arg] of nodes.entries()) {
@@ -258,12 +256,15 @@ function lowerAsyncMemberCall(
     if (!iteratorStaticCalls.has(name)) env.unit.fail(n, `unsupported Iterator.${name}`)
     return ['builtin', `iter_${name}`, ...lowerArgList(ctx, n.arguments)]
   }
+  if (env.builtin(c.object, 'Proxy')) {
+    if (name !== 'revocable') env.unit.fail(n, `unsupported Proxy.${name}`)
+    return ['builtin', 'proxy_revocable', ...lowerArgList(ctx, n.arguments)]
+  }
   if (
     (env.builtin(c.object, 'globalThis') || env.builtin(c.object, 'global')) &&
     globalCalls.has(name)
-  ) {
+  )
     return ['builtin', `global_${name}`, ...lowerArgList(ctx, n.arguments)]
-  }
   const builtins: [string, Set<string>, string][] = [
     ['Math', mathCalls, 'math'],
     ['JSON', jsonCalls, 'json_'],
@@ -319,7 +320,8 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
       return ['builtin', `error_new_${errName}`, ...lowerArgList(ctx, n.arguments)]
   }
   for (const [name] of importedCtorNewOps)
-    if (env.importedCtor(c, name)) env.unit.fail(n, `${name} requires new`)
+    if (name !== 'TestSpecReporter' && env.importedCtor(c, name))
+      env.unit.fail(n, `${name} requires new`)
   for (const name of bareNewOnlyNames)
     if (env.builtin(c, name)) env.unit.fail(n, `${name} requires new`)
   if (env.builtin(c, 'Buffer')) env.unit.fail(n, 'use Buffer.from or Buffer.alloc')
@@ -371,45 +373,17 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
       : c.type === 'Identifier' && !env.lookup(c.name)
         ? env.unit.names.get(c.name)
         : undefined
-  const bfn = fn?.kind === 'builtin_fn' ? fn : fn?.kind === 'namespace' ? fn.call : undefined
+  const bfn =
+    fn?.kind === 'builtin_fn'
+      ? fn
+      : fn?.kind === 'namespace' || fn?.kind === 'builtin_ctor'
+        ? fn.call
+        : undefined
   if (bfn) return ['builtin', bfn.op, ...lowerArgList(ctx, n.arguments)]
   if (fn?.kind === 'fn') return ['call', fn.id, ...lowerArgList(ctx, n.arguments)]
   const rawCallee = lowerAsyncExpr(ctx, c)
   const callee = n.arguments.some((a) => containsAwait(a)) ? spill(ctx, rawCallee) : rawCallee
   return ['invoke', callee, ...lowerArgList(ctx, n.arguments)]
-}
-
-function lowerAsyncNew(ctx: AsyncCtx, n: NewExpression): IR {
-  const { env } = ctx
-  for (const errName of errorSubclasses) {
-    if (env.builtin(n.callee, errName))
-      return ['builtin', `error_new_${errName}`, ...lowerArgList(ctx, n.arguments)]
-  }
-  if (
-    n.callee.type === 'MemberExpression' &&
-    !n.callee.computed &&
-    n.callee.property.type === 'Identifier' &&
-    env.builtin(n.callee.object, 'Intl')
-  ) {
-    const op = intlCtors.get(n.callee.property.name)
-    if (!op) env.unit.fail(n, `unsupported new Intl.${n.callee.property.name}`)
-    return ['builtin', op as string, ...lowerArgList(ctx, n.arguments)]
-  }
-  for (const [name, op] of importedCtorNewOps) {
-    if (env.importedCtor(n.callee, name)) return ['builtin', op, ...lowerArgList(ctx, n.arguments)]
-  }
-  for (const [name, op] of builtinNewOps) {
-    if (env.builtin(n.callee, name)) return ['builtin', op, ...lowerArgList(ctx, n.arguments)]
-  }
-  if (env.builtin(n.callee, 'Buffer'))
-    env.unit.fail(n, 'use Buffer.from or Buffer.alloc instead of new Buffer')
-  const rawC = lowerAsyncExpr(ctx, n.callee)
-  const callee = n.arguments.some((a) => containsAwait(a)) ? spill(ctx, rawC) : rawC
-  return [
-    'invoke',
-    ['target', 'construct', 0, callee, ['str', '']],
-    ...lowerArgList(ctx, n.arguments),
-  ]
 }
 
 function lowerAsyncChain(ctx: AsyncCtx, root: Node): IR {

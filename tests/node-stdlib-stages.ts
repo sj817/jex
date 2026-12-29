@@ -215,3 +215,94 @@ export function stage14RsaTlsHttp2Tests({ compare, checkCollections }: RunnerHoo
     checkCollections('tests/fixtures/rsa-noarc-42.ts', flags, [[], ['long']])
   }
 }
+
+function stage15RejectTests() {
+  const noArcRejects: [string, RegExp][] = [
+    ['new Proxy({}, {})', /Proxy requires ARC/],
+    ['Proxy.revocable({}, {})', /Proxy requires ARC/],
+    ['import { fork } from "node:child_process"; fork("a.js")', /child_process\.fork requires ARC/],
+    ['process.send(1)', /process\.send requires ARC/],
+    ['process.disconnect()', /process\.disconnect requires ARC/],
+    ['import test from "node:test"; test.only("a", () => {})', /node:test requires ARC/],
+    ['import { tap } from "node:test/reporters"; tap([])', /node:test requires ARC/],
+    ['import { dot } from "node:test/reporters"; dot([])', /node:test requires ARC/],
+    ['import { spec } from "node:test/reporters"; new spec()', /node:test requires ARC/],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-43.ts', code, { noArc: true }), pattern)
+  }
+
+  const invalid = [
+    'Proxy({}, {})',
+    'Proxy.unknown()',
+    'import { missing } from "node:test/reporters"',
+    'import "test/reporters"',
+  ]
+  for (const code of invalid) {
+    assert.throws(() => lower('invalid-43.ts', code), /invalid-43\.ts:\d+:\d+/)
+  }
+}
+
+export function stage15IpcTestProxyTests({
+  tmp,
+  add,
+  pass,
+  compare,
+  checkCollections,
+}: RunnerHooks) {
+  stage15RejectTests()
+  compare('examples/ipc-test-proxy-43.ts', [])
+  checkCollections('tests/fixtures/ipc-test-proxy-43.ts', [], [[], ['long']])
+  add(async () => {
+    const file = 'tests/fixtures/test-pro-43.ts'
+    const exe = join(tmp, `test-pro-43${win ? '.exe' : ''}`)
+    const snap = join(tmp, 'test-pro-43.snap')
+    await runOk(process.execPath, [cli, 'build', file, '--memory-stats', '-o', exe])
+    const traceLine = (s: string) => s.split(/\r?\n/).find((l) => l.startsWith('TRACE:'))
+    const assertClean = (stderr: string) => {
+      const m = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) peak_live=(\d+)/.exec(stderr)
+      assert.ok(m && m[1] === m[2] && Number(m[3]) < 64, stderr)
+      assert.match(stderr, /live_bytes=0 /)
+      return m[0]
+    }
+    const [nodePass, jexUpd] = await Promise.all([
+      spawnAsync(process.execPath, [file, 'pass'], { timeout: 60000 }),
+      spawnAsync(exe, ['pass', snap, '--test-update-snapshots'], { timeout: 60000 }),
+    ])
+    assert.equal(nodePass.status, 0, nodePass.stderr)
+    assert.equal(jexUpd.status, 0, jexUpd.stderr)
+    assert.equal(traceLine(jexUpd.stdout), traceLine(nodePass.stdout))
+    assert.match(jexUpd.stdout, /# tests 4\b/)
+    assert.match(jexUpd.stdout, /# pass 4\b/)
+    assert.match(jexUpd.stdout, /# fail 0\b/)
+    assertClean(jexUpd.stderr)
+
+    const jexSnap = await spawnAsync(exe, ['pass', snap], { timeout: 60000 })
+    assert.equal(jexSnap.status, 0, jexSnap.stderr)
+    assert.equal(traceLine(jexSnap.stdout), traceLine(nodePass.stdout))
+    pass(`node:test pro pass+snapshot ${assertClean(jexSnap.stderr)}`)
+
+    const [nodeOnly, jexOnly] = await Promise.all([
+      spawnAsync(process.execPath, [file, 'only'], { timeout: 60000 }),
+      spawnAsync(exe, ['only'], { timeout: 60000 }),
+    ])
+    assert.equal(nodeOnly.status, 0, nodeOnly.stderr)
+    assert.equal(jexOnly.status, 0, jexOnly.stderr)
+    assert.equal(traceLine(jexOnly.stdout), traceLine(nodeOnly.stdout))
+    assert.match(jexOnly.stdout, /# tests 2\b/)
+    assert.match(jexOnly.stdout, /# pass 2\b/)
+    pass(`node:test pro only ${assertClean(jexOnly.stderr)}`)
+
+    const [nodeFail, jexFail] = await Promise.all([
+      spawnAsync(process.execPath, [file, 'fail'], { timeout: 60000 }),
+      spawnAsync(exe, ['fail'], { timeout: 60000 }),
+    ])
+    assert.equal(nodeFail.status, 1, nodeFail.stderr)
+    assert.equal(jexFail.status, 1, jexFail.stderr)
+    assert.equal(traceLine(jexFail.stdout), traceLine(nodeFail.stdout))
+    assert.match(jexFail.stdout, /plan expected 2 assertions but received 1/)
+    assert.match(jexFail.stdout, /test was expected to fail but passed/)
+    assert.match(jexFail.stdout, /# fail 2\b/)
+    pass(`node:test pro fail ${assertClean(jexFail.stderr)}`)
+  })
+}

@@ -253,8 +253,9 @@ const NodeUtilTypesExtra = struct {
         if (comptime eq(u8, name, "isCryptoKey")) {
             return if (comptime feat.crypto_asym) v == .collection and v.collection.kind == .crypto_key and v.collection.crypto_key.?.is_web_key else false;
         }
+        if (comptime eq(u8, name, "isProxy")) return if (comptime feat.proxy) ProxyOps.isProxy(v) else false;
         if (comptime eq(u8, name, "isArgumentsObject") or eq(u8, name, "isExternal") or eq(u8, name, "isModuleNamespaceObject") or
-            eq(u8, name, "isProxy") or eq(u8, name, "isSharedArrayBuffer"))
+            eq(u8, name, "isSharedArrayBuffer"))
         {
             return false;
         }

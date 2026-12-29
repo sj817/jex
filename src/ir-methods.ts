@@ -284,6 +284,8 @@ export const streamNetMethods = new Set([
   'request',
   'respond',
   'goaway',
+  'plan',
+  'revoke',
 ])
 export const throwingMethods = new Set([
   ...bufferReadMethods,

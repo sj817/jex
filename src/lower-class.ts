@@ -47,6 +47,30 @@ function walkNodeForMethods(node: unknown, classMethods: Set<string>, objectMeth
   }
 }
 
+const testAssertMethods = [
+  'ok',
+  'equal',
+  'notEqual',
+  'strictEqual',
+  'notStrictEqual',
+  'deepEqual',
+  'notDeepEqual',
+  'deepStrictEqual',
+  'notDeepStrictEqual',
+  'partialDeepStrictEqual',
+  'throws',
+  'doesNotThrow',
+  'rejects',
+  'doesNotReject',
+  'match',
+  'doesNotMatch',
+  'fail',
+  'ifError',
+  'snapshot',
+  'fileSnapshot',
+  'plan',
+]
+
 function hasSqliteBinding(names: Unit['names']): boolean {
   for (const b of names.values()) {
     if (b.kind === 'builtin_ctor' && (b.name === 'DatabaseSync' || b.name === 'StatementSync'))
@@ -56,11 +80,20 @@ function hasSqliteBinding(names: Unit['names']): boolean {
   return false
 }
 
+function hasTestBinding(names: Unit['names']): boolean {
+  for (const b of names.values()) {
+    if (b.kind === 'builtin_fn' && b.op.startsWith('test_')) return true
+    if (b.kind === 'namespace' && b.call?.op.startsWith('test_')) return true
+  }
+  return false
+}
+
 export function collectDeclaredMethods(units: Unit[]) {
   const classMethods = new Set<string>()
   const objectMethods = new Set<string>()
   for (const module of units) {
     if (hasSqliteBinding(module.names)) objectMethods.add('all')
+    if (hasTestBinding(module.names)) for (const m of testAssertMethods) objectMethods.add(m)
     for (const stmt of module.body) walkNodeForMethods(stmt, classMethods, objectMethods)
     for (const fn of module.functions) walkNodeForMethods(fn.n, classMethods, objectMethods)
   }
