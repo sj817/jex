@@ -14,7 +14,9 @@ const ArrayBufferObj = struct {
         return wrap(ByteStorage.alloc(len));
     }
     fn fromStorage(st: *ByteStorage) *ArrayBufferObj {
-        return wrap(st.retain());
+        const ab = wrap(st.retain());
+        ab.detached = st.detached;
+        return ab;
     }
     fn deinit(self: *ArrayBufferObj) void {
         self.storage.release();
@@ -285,9 +287,10 @@ const BinaryViews = struct {
         return Collection.makeTypedArray(ta);
     }
     fn taGetProperty(ta: *const TypedArrayObj, name: []const u8) V {
-        if (eq(u8, name, "length")) return Builtins.size(ta.len);
-        if (eq(u8, name, "byteLength")) return Builtins.size(ta.byteLen());
-        if (eq(u8, name, "byteOffset")) return Builtins.size(ta.logical_offset);
+        const det = ta.storage.detached;
+        if (eq(u8, name, "length")) return Builtins.size(if (det) 0 else ta.len);
+        if (eq(u8, name, "byteLength")) return Builtins.size(if (det) 0 else ta.byteLen());
+        if (eq(u8, name, "byteOffset")) return Builtins.size(if (det) 0 else ta.logical_offset);
         if (eq(u8, name, "BYTES_PER_ELEMENT")) return Builtins.size(TypedArrayObj.elemSize(ta.elem_kind));
         if (eq(u8, name, "buffer")) return Collection.makeArrayBuffer(ArrayBufferObj.fromStorage(ta.storage));
         if (Objects.arrayIndex(name)) |idx| {
@@ -550,9 +553,10 @@ const BinaryViews = struct {
         return Collection.makeDataView(DataViewObj.initObj(vs.st, vs.off, byte_off, byte_len));
     }
     fn dvGetProperty(dv: *const DataViewObj, name: []const u8) V {
+        const det = dv.storage.detached;
         if (eq(u8, name, "buffer")) return Collection.makeArrayBuffer(ArrayBufferObj.fromStorage(dv.storage));
-        if (eq(u8, name, "byteLength")) return Builtins.size(dv.byte_len);
-        if (eq(u8, name, "byteOffset")) return Builtins.size(dv.logical_offset);
+        if (eq(u8, name, "byteLength")) return Builtins.size(if (det) 0 else dv.byte_len);
+        if (eq(u8, name, "byteOffset")) return Builtins.size(if (det) 0 else dv.logical_offset);
         if (name.len > 3 and (eq(u8, name[0..3], "get") or eq(u8, name[0..3], "set"))) {
             for (dv_suffixes) |suf| if (eq(u8, name[3..], suf)) fail("DataView methods require direct calls");
             if (eq(u8, name[3..], "BigInt64") or eq(u8, name[3..], "BigUint64")) fail("DataView methods require direct calls");

@@ -123,6 +123,8 @@ export function lowerInstanceof(
     'TtyReadStream',
     'TtyWriteStream',
     'NodeModule',
+    'SourceMap',
+    'Worker',
     'LegacyUrl',
   ]) {
     if (env.importedCtor(right, tag)) return ['isTagged', tag, expr(env, left)]

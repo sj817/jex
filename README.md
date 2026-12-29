@@ -1,6 +1,6 @@
 # Jex
 
-`JavaScript → Executable` · **`v0.1.0-alpha.53`** · Windows x64
+`JavaScript → Executable` · **`v0.1.0-alpha.54`** · Windows x64
 
 将 TypeScript / JavaScript 提前编译（AOT）为独立原生机器码可执行文件
 
@@ -81,11 +81,11 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 | `node:http2` | ✅ | |
 | `node:crypto` | ✅ | |
 | `node:test` / `reporters` | ✅ | |
-| `node:fs` / `promises` | 🟡 | `--no-arc` 缺异步、流、`watch` 与部分 FD 读取 |
-| `node:process` | 🟡 | 缺 `binding()`、`dlopen()` |
-| `node:child_process` | 🟡 | 缺句柄传递 |
-| `node:worker_threads` | 🟡 | 缺 `new Worker()`、`transferList` |
-| `node:module` | 🟡 | 缺 `Module._extensions`、动态 `createRequire`、Loader 钩子 |
+| `node:fs` / `promises` | ✅ | |
+| `node:process` | ✅ | |
+| `node:child_process` | ✅ | |
+| `node:worker_threads` | ✅ | |
+| `node:module` | ✅ | |
 | `node:cluster` | ❌ | 依赖多进程句柄共享，与单进程原生 AOT 模型冲突 |
 | `node:vm` | ❌ | 依赖运行期动态执行，Jex 不嵌入 JS 引擎 |
 | `node:inspector` | ❌ | 依赖 V8 调试协议，Jex 不依赖 V8 |
@@ -106,8 +106,8 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 | `Intl`、`crypto.subtle`、`performance`、`console`、`process`、`structuredClone`、`globalThis`、`navigator` | ✅ | |
 | `Error`（9 种标准子类、`Error.prepareStackTrace` `CallSite`） | ✅ | |
 | `eval` / `new Function` | ❌ | 依赖运行期动态编译，Jex 不嵌入 JS 引擎 |
-| 动态 `require()` / `import()` | ❌ | 模块依赖需在构建期静态解析与链接 |
-| 原生 `.node` 插件 | ❌ | 依赖 V8/N-API 动态加载，与静态产物模型冲突 |
+| 动态 JS 执行式 `require()` / `import()` | ❌ | 静态 AOT 编译不嵌入 JS 引擎，运行时 `createRequire` 支持内置/JSON/自定义扩展与 N-API `.node` |
+| V8 C++ 原生插件 | ❌ | 依赖 V8 内部 C++ ABI，原生插件请使用 N-API `.node`（`process.dlopen` 已支持） |
 | `SharedArrayBuffer` / `Atomics` | ❌ | 依赖多线程共享内存，当前为单线程运行时 |
 | `WeakRef` / `FinalizationRegistry` | ❌ | 依赖追踪式 GC 终结语义，Jex 不使用追踪式 GC |
 | ARC 强引用闭环 | ❌ | 无追踪式 GC，触发环检测拒绝，可用 `jex.compat.json` 解环 |

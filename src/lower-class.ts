@@ -96,10 +96,12 @@ function walkNodeForMethods(
     n.type === 'CallExpression' &&
     n.callee.type === 'MemberExpression' &&
     !n.callee.computed &&
-    n.callee.object.type === 'Identifier' &&
     n.callee.property.type === 'Identifier'
   ) {
-    const obj = n.callee.object.name
+    let rawObj: Node = n.callee.object
+    while (rawObj.type === 'ParenthesizedExpression' || rawObj.type === 'TSAsExpression')
+      rawObj = rawObj.expression
+    const obj = rawObj.type === 'Identifier' ? rawObj.name : ''
     const prop = n.callee.property.name
     if (obj === 'Object' && prop === 'defineProperty') {
       if (n.arguments[1]?.type === 'Literal' && typeof n.arguments[1].value === 'string')
@@ -108,7 +110,8 @@ function walkNodeForMethods(
     } else if (
       (obj === 'Object' &&
         (prop === 'defineProperties' || prop === 'assign' || prop === 'setPrototypeOf')) ||
-      (obj === 'Reflect' && (prop === 'set' || prop === 'defineProperty'))
+      (obj === 'Reflect' && (prop === 'set' || prop === 'defineProperty')) ||
+      (obj === 'process' && (prop === 'binding' || prop === 'dlopen'))
     ) {
       flags.dynamic = true
     }

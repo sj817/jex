@@ -257,6 +257,12 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "bc_new")) return BroadcastChannelBuiltin.create(args);
             if (comptime eq(u8, name, "wt_isMainThread")) return MessageChannelBuiltin.wtIsMainThread(args);
             if (comptime eq(u8, name, "wt_threadId")) return MessageChannelBuiltin.wtThreadId(args);
+            if (comptime eq(u8, name, "wt_worker_new")) return WorkerBuiltin.newWorker(args);
+            if (comptime eq(u8, name, "wt_workerData")) return NodeNetWt39.workerData(args);
+            if (comptime eq(u8, name, "wt_parentPort")) return NodeNetWt39.parentPort(args);
+            if (comptime eq(u8, name, "wt_resourceLimits")) return NodeNetWt39.resourceLimits(args);
+            if (comptime eq(u8, name, "wt_SHARE_ENV")) return NodeNetWt39.shareEnvSymbol(args);
+            if (comptime eq(u8, name, "wt_workerEntryName")) return NodeNetWt39.workerEntryName(args);
         }
         if (comptime feat.tls) {
             if (comptime eq(u8, name, "tls_connect")) return NodeTls.connect(args);

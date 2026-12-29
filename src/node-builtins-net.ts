@@ -268,11 +268,28 @@ function makeHttp2Module(): Exports {
 }
 
 function makeModuleBuiltin(): Exports {
+  const smCtor: Binding = { kind: 'builtin_ctor', name: 'SourceMap' }
   const root: Exports = new Map<string, Binding | null>([
     ['builtinModules', { kind: 'builtin_val', op: 'mod_builtinModules' }],
     ['isBuiltin', fn('mod_isBuiltin', 1, false)],
     ['findPackageJSON', fn('mod_findPackageJSON', 2)],
-    ['createRequire', fn('mod_createRequire', 1)],
+    ['createRequire', fn('mod_createRequire', 1, true, true, 'runtime createRequire requires ARC')],
+    ['_extensions', { kind: 'builtin_val', op: 'mod_extensions' }],
+    ['_cache', { kind: 'builtin_val', op: 'mod_cache' }],
+    ['wrapper', { kind: 'builtin_val', op: 'mod_wrapper' }],
+    ['wrap', fn('mod_wrap', 1, false)],
+    ['_nodeModulePaths', fn('mod_nodeModulePaths', 1)],
+    ['_resolveFilename', fn('mod_resolveFilename', 4)],
+    ['syncBuiltinESMExports', fn('mod_syncBuiltinESMExports', 0, false)],
+    ['constants', { kind: 'builtin_val', op: 'mod_constants' }],
+    ['enableCompileCache', fn('mod_enableCompileCache', 1)],
+    ['getCompileCacheDir', fn('mod_getCompileCacheDir', 0, false)],
+    ['flushCompileCache', fn('mod_flushCompileCache', 0, false)],
+    ['findSourceMap', fn('mod_findSourceMap', 1, false)],
+    ['SourceMap', smCtor],
+    ['stripTypeScriptTypes', fn('mod_stripTypeScriptTypes', 2)],
+    ['registerHooks', fn('mod_registerHooks', 1, true, true, 'module.registerHooks requires ARC')],
+    ['register', fn('mod_register', 3)],
   ])
   const ctor: Binding = { kind: 'builtin_ctor', name: 'NodeModule', exports: root }
   root.set('Module', ctor)
@@ -394,6 +411,11 @@ function makeWorkerThreadsModule(): Exports {
   const root: Exports = new Map<string, Binding | null>([
     ['isMainThread', { kind: 'builtin_val', op: 'wt_isMainThread' }],
     ['threadId', { kind: 'builtin_val', op: 'wt_threadId' }],
+    ['Worker', { kind: 'builtin_ctor', name: 'Worker' }],
+    ['workerData', { kind: 'builtin_val', op: 'wt_workerData' }],
+    ['parentPort', { kind: 'builtin_val', op: 'wt_parentPort' }],
+    ['resourceLimits', { kind: 'builtin_val', op: 'wt_resourceLimits' }],
+    ['SHARE_ENV', { kind: 'builtin_val', op: 'wt_SHARE_ENV' }],
     ['MessageChannel', { kind: 'builtin_ctor', name: 'MessageChannel' }],
     ['MessagePort', { kind: 'builtin_ctor', name: 'MessagePort' }],
     ['BroadcastChannel', { kind: 'builtin_ctor', name: 'BroadcastChannel' }],

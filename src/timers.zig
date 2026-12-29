@@ -399,7 +399,7 @@ const EventLoop = struct {
         if (comptime feat.streams) if (StreamRuntime.hasActive() or WebStreamRuntime.hasActive()) return true;
         if (comptime feat.net) if (NetRuntime.hasActive() or DgramRuntime.hasActive() or DnsRuntime.hasActive() or DnsRecordRuntime.hasActive()) return true;
         if (comptime feat.ws) if (WebSocketRuntime.hasActive()) return true;
-        if (comptime feat.mc) if (MessageChannelRuntime.hasActive() or BroadcastRuntime.hasActive()) return true;
+        if (comptime feat.mc) if (MessageChannelRuntime.hasActive() or BroadcastRuntime.hasActive() or WorkerBuiltin.hasActive()) return true;
         if (comptime feat.tls) {
             if (TlsRuntime.hasActive()) return true;
             if (comptime feat.mbedtls) if (NodeTlsServer.hasPending()) return true;
@@ -449,9 +449,10 @@ const EventLoop = struct {
         if (comptime feat.ws) if (pending == null and WebSocketRuntime.poll()) {
             did = true;
         };
-        if (comptime feat.mc) if (pending == null and MessageChannelRuntime.poll()) {
-            did = true;
-        };
+        if (comptime feat.mc) {
+            if (pending == null and WorkerBuiltin.poll()) did = true;
+            if (pending == null and MessageChannelRuntime.poll()) did = true;
+        }
         if (comptime feat.tls) {
             if (pending == null and TlsRuntime.poll()) did = true;
             if (comptime feat.mbedtls) if (pending == null and NodeTlsServer.pump()) {
@@ -534,6 +535,7 @@ const EventLoop = struct {
         }
         if (comptime feat.ws) WebSocketRuntime.cleanup();
         if (comptime feat.mc) {
+            WorkerBuiltin.cleanup();
             MessageChannelRuntime.cleanup();
             BroadcastRuntime.cleanup();
         }

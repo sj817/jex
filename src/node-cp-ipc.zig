@@ -4,13 +4,13 @@ const NodeCpIpc = struct {
     const work_alloc = std.heap.smp_allocator;
     const is_windows = @import("builtin").os.tag == .windows;
     const has_posix_pid = !is_windows and @import("builtin").os.tag != .wasi;
-    const max_frame_len: u32 = 16 * 1024 * 1024;
+    pub const max_frame_len: u32 = 16 * 1024 * 1024;
     const PipeHandle = if (is_windows) std.os.windows.HANDLE else std.posix.fd_t;
     const cp_ev_names = [_][]const u8{ "message", "disconnect", "exit", "close", "error" };
     const sig_rows = .{ .{ "SIGHUP", 1.0, .HUP }, .{ "SIGINT", 2.0, .INT }, .{ "SIGQUIT", 3.0, .QUIT }, .{ "SIGABRT", 6.0, .ABRT }, .{ "SIGKILL", 9.0, .KILL } };
-    const RawEv = struct { kind: enum { message, disconnect }, data: []u8 = &.{} };
+    const RawEv = struct { kind: enum { message, disconnect }, has_handle: bool = false, data: []u8 = &.{} };
     const ChildAct = enum { connected, killed, exit_code, signal_code, send, disconnect, kill, ref, unref, on, once, off, remove_all, listener_count };
-    const StateFlags = packed struct { active: bool = true, referenced: bool = true, connected: bool = false, disc_emitted: bool = false, pending_disc: bool = false, killed: bool = false, checked: bool = false, has_channel: bool = false };
+    pub const StateFlags = packed struct { active: bool = true, referenced: bool = true, connected: bool = false, disc_emitted: bool = false, pending_disc: bool = false, killed: bool = false, checked: bool = false, has_channel: bool = false };
     const ForkState = struct { id: u64, pid: i64 = 0, f: StateFlags = .{}, exit_code: ?i64 = null, signal_code: ?[]const u8 = null, core: ?*ParentCore = null, listeners: [cp_ev_names.len]NetEventList = @splat(.{}) };
     const ForkSpec = struct { argv: std.ArrayList([]const u8) = .empty, owned: std.ArrayList([]u8) = .empty, cwd: std.process.Child.Cwd = .inherit, custom_env: ?std.process.Environ.Map = null, silent: bool = false };
     const WinApi = if (is_windows) struct {
@@ -22,11 +22,12 @@ const NodeCpIpc = struct {
         extern "kernel32" fn WriteFile(hFile: PipeHandle, lpBuf: [*]const u8, nLen: u32, lpWritten: *u32, lpOvl: ?*anyopaque) callconv(.winapi) i32;
         extern "kernel32" fn CloseHandle(hObj: PipeHandle) callconv(.winapi) i32;
         extern "kernel32" fn GetProcessId(hProc: PipeHandle) callconv(.winapi) u32;
+        extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
         extern "kernel32" fn TerminateProcess(hProc: PipeHandle, uExitCode: u32) callconv(.winapi) i32;
         extern "kernel32" fn DuplicateHandle(sP: PipeHandle, sH: PipeHandle, tP: PipeHandle, tH: *PipeHandle, acc: u32, inh: i32, opt: u32) callconv(.winapi) i32;
         extern "kernel32" fn Sleep(dwMs: u32) callconv(.winapi) void;
     } else struct {};
-    const IpcPipe = struct {
+    pub const IpcPipe = struct {
         in_h: ?PipeHandle = null,
         out_h: ?PipeHandle = null,
         w_mtx: std.Io.Mutex = .init,
@@ -40,19 +41,22 @@ const NodeCpIpc = struct {
             defer self.ev_mtx.unlock(global_io);
             self.evs.append(work_alloc, ev) catch @panic("out of memory");
             self.ready.store(true, .release);
+            if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
         }
         fn readLoop(self: *IpcPipe, close_in_after: bool) void {
             const rh = self.in_h orelse return;
             var hdr: [4]u8 = undefined;
             while (!self.stopping.load(.acquire) and readExact(rh, &hdr, &self.stopping)) {
-                const n = std.mem.readInt(u32, &hdr, .little);
+                const raw_hdr = std.mem.readInt(u32, &hdr, .little);
+                const has_handle = (raw_hdr & 0x8000_0000) != 0;
+                const n = raw_hdr & 0x7fff_ffff;
                 if (n == 0 or n > max_frame_len) break;
                 const buf = work_alloc.alloc(u8, n) catch @panic("out of memory");
                 if (!readExact(rh, buf, &self.stopping)) {
                     work_alloc.free(buf);
                     break;
                 }
-                self.pushEv(.{ .kind = .message, .data = buf });
+                self.pushEv(.{ .kind = .message, .has_handle = has_handle, .data = buf });
             }
             if (close_in_after) closeOpt(&self.in_h);
             if (!self.stopping.load(.acquire)) self.pushEv(.{ .kind = .disconnect });
@@ -71,7 +75,10 @@ const NodeCpIpc = struct {
             closeOpt(&self.in_h);
             self.closeOut();
             if (!free_evs) return;
-            for (self.evs.items) |ev| RtHelpers.freeBytes(work_alloc, ev.data);
+            for (self.evs.items) |ev| {
+                if (ev.has_handle) NodeCpHandle.discardRawHandle(ev.data);
+                RtHelpers.freeBytes(work_alloc, ev.data);
+            }
             self.evs.deinit(work_alloc);
         }
     };
@@ -100,7 +107,10 @@ const NodeCpIpc = struct {
             };
         }
         fn workerMain(self: *ParentCore) void {
-            defer self.done.store(true, .release);
+            defer {
+                self.done.store(true, .release);
+                if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
+            }
             self.pipe.readLoop(true);
             if (self.child) |*ch| {
                 const term = ch.wait(global_io) catch std.process.Child.Term{ .unknown = 1 };
@@ -127,6 +137,7 @@ const NodeCpIpc = struct {
     var next_id: u64 = 1;
     var child_f: StateFlags = .{};
     var child_pipe: IpcPipe = .{};
+    var child_ppid: u32 = 0;
 
     fn meth(code: *const fn (Frame) V, arity: usize, id: usize) V {
         return Callable.make(code, arity, id, &.{});
@@ -164,10 +175,11 @@ const NodeCpIpc = struct {
         const val = std.fmt.parseInt(usize, raw, 10) catch return null;
         return if (val == 0) null else if (comptime is_windows) @ptrFromInt(val) else if (val <= std.math.maxInt(i32)) @intCast(val) else null;
     }
-    fn writeFrame(h: PipeHandle, payload: []const u8) bool {
+    pub fn writeFrame(h: PipeHandle, prefix: []const u8, payload: []const u8, has_handle: bool) bool {
         var hdr: [4]u8 = undefined;
-        std.mem.writeInt(u32, &hdr, @intCast(payload.len), .little);
-        for ([2][]const u8{ &hdr, payload }) |part| {
+        const total: u32 = @intCast(prefix.len + payload.len);
+        std.mem.writeInt(u32, &hdr, if (has_handle) (total | 0x8000_0000) else total, .little);
+        for ([3][]const u8{ &hdr, prefix, payload }) |part| {
             var off: usize = 0;
             while (off < part.len) {
                 if (comptime is_windows) {
@@ -211,7 +223,7 @@ const NodeCpIpc = struct {
         }
         return true;
     }
-    fn makeCodeErr(code: []const u8, msg: []const u8) V {
+    pub fn makeCodeErr(code: []const u8, msg: []const u8) V {
         const err_v = Collection.make(false, &.{ str("name"), str("Error"), str("message"), RtHelpers.makeStr(msg), str("code"), str(code) });
         err_v.collection.is_error = true;
         return err_v;
@@ -219,22 +231,7 @@ const NodeCpIpc = struct {
     fn emitProcessEv(ev_name: []const u8, ev_args: []const V) void {
         _ = if (comptime feat.events) ProcessEvents.emitSlice(ev_name, ev_args) else .{ ev_name, ev_args };
     }
-    fn sendViaPipe(args: []const V, f: *StateFlags, pipe: *IpcPipe) V {
-        if (!f.connected) return RtHelpers.throwCodeError("Error", "ERR_IPC_CHANNEL_CLOSED", "Channel closed");
-        if (args.len == 0 or args[0] == .undef) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"message\" argument must be specified");
-        if (comptime !feat.json) fail("child_process IPC requires JSON runtime");
-        const json_v = JsonBuiltin.stringify(&.{args[0].read()});
-        defer json_v.drop();
-        if (pending != null) return .undef;
-        if (json_v != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"message\" argument cannot be serialized");
-        if (json_v.str.bytes.len > max_frame_len) return Flow.throwError("RangeError", "IPC message exceeds maximum frame size");
-        var cb: ?V = null;
-        for (args[1..]) |av| {
-            if (av == .callable and cb == null) cb = av;
-        }
-        pipe.w_mtx.lockUncancelable(global_io);
-        const ok = if (pipe.out_h) |h| writeFrame(h, json_v.str.bytes) else false;
-        pipe.w_mtx.unlock(global_io);
+    pub fn finishSend(ok: bool, f: *StateFlags, cb: ?V) V {
         if (!ok) {
             f.connected = false;
             const fn_v = cb orelse return RtHelpers.throwCodeError("Error", "ERR_IPC_CHANNEL_CLOSED", "Channel closed");
@@ -245,6 +242,22 @@ const NodeCpIpc = struct {
         }
         if (cb) |fn_v| RtHelpers.scheduleCallback(fn_v, V.nil);
         return boolean(true);
+    }
+    fn sendViaPipe(args: []const V, f: *StateFlags, pipe: *IpcPipe, target_pid: u32, target_proc: if (is_windows) ?PipeHandle else void) V {
+        if (!f.connected) return RtHelpers.throwCodeError("Error", "ERR_IPC_CHANNEL_CLOSED", "Channel closed");
+        if (args.len == 0 or args[0] == .undef) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"message\" argument must be specified");
+        const opts = NodeCpHandle.parseSendArgs(args[1..]) orelse return .undef;
+        if (comptime !feat.json) fail("child_process IPC requires JSON runtime");
+        const json_v = JsonBuiltin.stringify(&.{args[0].read()});
+        defer json_v.drop();
+        if (pending != null) return .undef;
+        if (json_v != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"message\" argument cannot be serialized");
+        if (opts.handle != null) return NodeCpHandle.sendHandle(pipe, f, json_v.str.bytes, opts, target_pid, target_proc);
+        if (json_v.str.bytes.len > max_frame_len) return Flow.throwError("RangeError", "IPC message exceeds maximum frame size");
+        pipe.w_mtx.lockUncancelable(global_io);
+        const ok = if (pipe.out_h) |h| writeFrame(h, &.{}, json_v.str.bytes, false) else false;
+        pipe.w_mtx.unlock(global_io);
+        return finishSend(ok, f, opts.cb);
     }
     fn ChildOp(comptime act: ChildAct) *const fn (Frame) V {
         return &struct {
@@ -282,7 +295,7 @@ const NodeCpIpc = struct {
                         if (st.core) |c| c.terminate(sn);
                         return boolean(true);
                     },
-                    .send => return if (st.core) |c| sendViaPipe(frame.args, &st.f, &c.pipe) else RtHelpers.throwCodeError("Error", "ERR_IPC_CHANNEL_CLOSED", "Channel closed"),
+                    .send => return if (st.core) |c| sendViaPipe(frame.args, &st.f, &c.pipe, if (st.pid > 0) @intCast(st.pid) else 0, if (comptime is_windows) c.kill_handle else {}) else RtHelpers.throwCodeError("Error", "ERR_IPC_CHANNEL_CLOSED", "Channel closed"),
                     .remove_all => {
                         const a0 = Builtins.arg(frame.args, 0);
                         if (a0 == .undef or a0 == .nil) NetEventList.clearAll(&st.listeners) else if (a0 == .str) for (cp_ev_names, 0..) |nm, i| if (eq(u8, a0.str.bytes, nm)) st.listeners[i].clear();
@@ -387,6 +400,10 @@ const NodeCpIpc = struct {
         defer env_map.deinit();
         var bufs: [2][32]u8 = undefined;
         inline for (.{ .{ "JEX_IPC_IN", p2c[0], 0 }, .{ "JEX_IPC_OUT", c2p[1], 1 } }) |p| env_map.put(p[0], std.fmt.bufPrint(&bufs[p[2]], "{d}", .{if (comptime is_windows) @intFromPtr(p[1]) else p[1]}) catch unreachable) catch @panic("out of memory");
+        if (comptime is_windows) {
+            var ppid_buf: [32]u8 = undefined;
+            env_map.put("JEX_IPC_PPID", std.fmt.bufPrint(&ppid_buf, "{d}", .{WinApi.GetCurrentProcessId()}) catch unreachable) catch @panic("out of memory");
+        }
         const stdio: std.process.SpawnOptions.StdIo = if (spec.silent) .ignore else .inherit;
         const core = work_alloc.create(ParentCore) catch @panic("out of memory");
         core.* = .{};
@@ -429,6 +446,10 @@ const NodeCpIpc = struct {
         inline for (.{ in_h, out_h }) |h| clearInherit(h);
         _ = ProcessBuiltin.environ_map.orderedRemove("JEX_IPC_IN");
         _ = ProcessBuiltin.environ_map.orderedRemove("JEX_IPC_OUT");
+        if (ProcessBuiltin.environ_map.get("JEX_IPC_PPID")) |raw_ppid| {
+            child_ppid = std.fmt.parseInt(u32, raw_ppid, 10) catch 0;
+            _ = ProcessBuiltin.environ_map.orderedRemove("JEX_IPC_PPID");
+        }
         child_pipe.thread = std.Thread.spawn(.{}, IpcPipe.readLoop, .{ &child_pipe, false }) catch @panic("thread spawn failed");
     }
     pub fn processConnected(args: []const V) V {
@@ -439,7 +460,7 @@ const NodeCpIpc = struct {
     pub fn processSend(args: []const V) V {
         defer Builtins.release(args);
         ensureChildIpc();
-        return if (!child_f.has_channel) RtHelpers.throwCodeError("TypeError", "ERR_IPC_CHANNEL_CLOSED", "process.send is not a function") else sendViaPipe(args, &child_f, &child_pipe);
+        return if (!child_f.has_channel) RtHelpers.throwCodeError("TypeError", "ERR_IPC_CHANNEL_CLOSED", "process.send is not a function") else sendViaPipe(args, &child_f, &child_pipe, child_ppid, if (comptime is_windows) null else {});
     }
     pub fn processDisconnect(args: []const V) V {
         defer Builtins.release(args);
@@ -459,6 +480,9 @@ const NodeCpIpc = struct {
         if (parent_opt) |st| st.listeners[1].emit(&.{}) else emitProcessEv("disconnect", &.{});
         return true;
     }
+    fn emitMsg(parent_opt: ?*ForkState, ev_args: []const V) void {
+        if (parent_opt) |st| st.listeners[0].emit(ev_args) else emitProcessEv("message", ev_args);
+    }
     fn drainPipeEvs(pipe: *IpcPipe, f: *StateFlags, parent_opt: ?*ForkState) bool {
         pipe.ev_mtx.lockUncancelable(global_io);
         var batch = pipe.evs;
@@ -468,12 +492,24 @@ const NodeCpIpc = struct {
         defer batch.deinit(work_alloc);
         for (batch.items) |ev| {
             defer RtHelpers.freeBytes(work_alloc, ev.data);
-            if (pending != null) continue;
+            if (pending != null) {
+                if (ev.has_handle) NodeCpHandle.discardRawHandle(ev.data);
+                continue;
+            }
             if (ev.kind == .message) {
                 if (comptime !feat.json) fail("child_process IPC requires JSON runtime");
-                const msg_v = JsonBuiltin.parse(&.{RtHelpers.makeStr(ev.data)});
-                defer msg_v.drop();
-                if (pending == null) if (parent_opt) |st| st.listeners[0].emit(&.{msg_v}) else emitProcessEv("message", &.{msg_v});
+                if (ev.has_handle) {
+                    if (NodeCpHandle.decodeAndAdopt(ev.data)) |ad| {
+                        defer ad.msg.drop();
+                        defer ad.handle.drop();
+                        if (pending == null) emitMsg(parent_opt, &.{ ad.msg, ad.handle });
+                        NodeCpHandle.startAdopted(ad.handle);
+                    }
+                } else {
+                    const msg_v = JsonBuiltin.parse(&.{RtHelpers.makeStr(ev.data)});
+                    defer msg_v.drop();
+                    if (pending == null) emitMsg(parent_opt, &.{msg_v});
+                }
             } else {
                 f.connected = false;
                 if (parent_opt == null) child_pipe.stopAll(false);
@@ -541,6 +577,7 @@ const NodeCpIpc = struct {
         children = .empty;
         next_id = 1;
         child_f = .{};
+        child_ppid = 0;
         child_pipe.stopAll(true);
         child_pipe = .{};
     }

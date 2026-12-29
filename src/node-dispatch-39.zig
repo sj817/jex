@@ -54,6 +54,14 @@ const NodeDispatch39 = struct {
                 return .undef;
             }
         }
+        if (comptime feat.process_binding) {
+            if (comptime eq(u8, name, "process_binding")) return NodeProcessBinding.binding(args);
+            if (comptime eq(u8, name, "process_sourceMapsEnabled")) return NodeProcessBinding.sourceMapsEnabled(args);
+            if (comptime eq(u8, name, "process_setSourceMapsEnabled")) return NodeProcessBinding.setSourceMapsEnabled(args);
+        }
+        if (comptime feat.napi) {
+            if (comptime eq(u8, name, "process_dlopen")) return NodeNapi.dlopen(args);
+        }
         if (comptime feat.util_web) {
             if (comptime eq(u8, name, "util_isArray")) return NodeUtil39.isArray(args);
             if (comptime eq(u8, name, "util_inherits")) return NodeUtil39.inherits(args);
@@ -217,10 +225,7 @@ const NodeDispatch39 = struct {
                 if (comptime eq(u8, name, "zlib_createBrotliDecompress")) return NodeZlibBrotli.createDecompress(args);
             }
         }
-        if (comptime feat.mod_builtin) {
-            if (comptime eq(u8, name, "mod_findPackageJSON")) return NodeModuleExtra.findPackageJSON(args);
-            if (comptime eq(u8, name, "mod_module_new")) return NodeModuleExtra.newModule(args);
-        }
+        if (comptime feat.mod_builtin) if (NodeModuleHooks.dispatch(name, args)) |res| return res;
         return callNetHttpCrypto(name, args);
     }
 };

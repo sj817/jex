@@ -571,6 +571,8 @@ export const importedCtorNewOps: readonly (readonly [string, string, string | nu
   ['TestSpecReporter', 'test_rep_spec', 'node:test requires ARC'],
   ['DatabaseSync', 'sqlite_database_new', null],
   ['NodeModule', 'mod_module_new', null],
+  ['SourceMap', 'mod_sourcemap_new', null],
+  ['Worker', 'wt_worker_new', 'worker_threads.Worker requires ARC'],
   ['LegacyUrl', 'url_legacy_new', null],
 ]
 

@@ -40,6 +40,8 @@ export type RuntimeFeatures = {
   http2: boolean
   proxy: boolean
   cp_ipc: boolean
+  process_binding: boolean
+  napi: boolean
 }
 
 export function emptyFeatures(): RuntimeFeatures {
@@ -85,6 +87,8 @@ export function emptyFeatures(): RuntimeFeatures {
     http2: false,
     proxy: false,
     cp_ipc: false,
+    process_binding: false,
+    napi: false,
   }
 }
 
@@ -156,6 +160,15 @@ export function closeFeatures(f: RuntimeFeatures): RuntimeFeatures {
   if (f.proxy) {
     f.obj_extra = true
     f.lang_ops = true
+  }
+  if (f.napi) {
+    f.binary = true
+    f.lang_ops = true
+  }
+  if (f.mod_builtin) {
+    f.json = true
+    f.fs_os = true
+    f.url = true
   }
   if (f.cp_ipc) {
     f.lang_ops = true

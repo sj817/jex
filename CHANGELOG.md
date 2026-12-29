@@ -1,10 +1,19 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.53`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.54`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.53`）
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.54`）
+
+### `v0.1.0-alpha.54` — 2026-12-29
+
+- **核心内置 API 第 4 波收官（全部 38 项已实现 Node.js 内置模块 100% ✅，零 🟡 清零）**：
+  - **`node:child_process` ✅**（`src/node-cp-handle.zig`、`src/node-cp-ipc.zig`、`src/node-net.zig`）：实现 `child.send(msg, sendHandle, opts?, cb?)` 与 `process.send()` 双向原生句柄传递（支持 `net.Socket` 与 `net.Server`，Windows 采用原生 `\Device\Afd\Endpoint` 内核句柄复制 `DuplicateHandle` 并支持 TCP IPv4/IPv6 与 Unix Domain Socket，完整支持 `{ keepOpen }` 默认关闭与失败回滚）。
+  - **`node:worker_threads` ✅**（`src/node-worker.zig`、`src/node-worker-wire.zig`、`src/message-channel.zig`、`src/node-net-wt-39.zig`、`src/buffer.zig`、`src/typed-arrays.zig`、`src/web-globals.zig`）：实现完整 `transferList`（`ArrayBuffer` 真实 detach 零拷贝语义、`MessagePort` 同线程与跨 Worker 转移、`structuredClone(v, { transfer })`、`markAsUntransferable` 校验）及单二进制隔离原生 `new Worker()`（`workerData`/`parentPort`/`resourceLimits`/`SHARE_ENV`/`stdout`/`stderr`/`terminate()`/`'online'`/`'message'`/`'error'`/`'exit'`，明确拒绝 `eval: true`）。
+  - **`node:module` ✅**（`src/node-module-extra.zig`、`src/node-module-hooks.zig`、`src/create-require.ts`）：实现 `Module._extensions`（`.js`/`.json`/`.node` 与用户自定义扩展）、`Module._cache`、`Module.wrap`/`wrapper`/`_nodeModulePaths`/`_resolveFilename`/`syncBuiltinESMExports`/编译缓存/`SourceMap`/`stripTypeScriptTypes`，以及运行时 `createRequire`（支持内置模块、`.json`、自定义扩展与 N-API `.node`）和 Node 24 同步 `registerHooks({ resolve, load })` / `register()`。
+  - **`node:process` ✅**（`src/node-process-binding.zig`、`src/node-napi.zig`、`src/native-deps.ts`）：实现 `process.binding()` 15 项内置绑定（`constants`/`uv` 41 项 errno 与 `errname`/`getErrorMap`/`config`/`util`/`os`/`fs`/`buffer`/`natives`/`tty_wrap`/`cares_wrap` 等）、`sourceMapsEnabled`/`setSourceMapsEnabled`，以及基于真实 44 符号 N-API v8 C ABI 宿主（`LoadLibraryW`/`dlopen` + `-rdynamic` + 零泄漏 Handle Scope）的 `process.dlopen()`。
+  - **`node:fs` / `promises` ✅**（`src/node-fs-handle-extra.zig`、`src/node-fs-fd.zig`、`src/node-fs-watch.zig`、`src/node-fs.zig`、`src/es2025-extra.zig`）：补齐 `FileHandle` 全部方法（`readv`/`writev`/`utimes`/`appendFile`/`createReadStream`/`createWriteStream`/`readableWebStream`/`readLines`/`[Symbol.asyncDispose]`）、`fs.Dir` 异步迭代与 Disposables、`fs.watch` / `fsp.watch` `{ recursive: true }` 以及 `statSync`/`lstatSync`/`fstatSync` `{ throwIfNoEntry: false }` 与 `{ bigint: true }`（`BigIntStats`）。
 
 ### `v0.1.0-alpha.53` — 2026-12-29
 

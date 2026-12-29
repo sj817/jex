@@ -417,3 +417,98 @@ export function stage25Wave3GreenTests({ tmp, add, pass, checkCollections }: Run
     pass(`Wave-3 node:test timeout ${m2[0]}`)
   })
 }
+
+const demoNapiC = `
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+static void* get_sym(const char* name) { return (void*)GetProcAddress(GetModuleHandleA(NULL), name); }
+#define EXPORT __declspec(dllexport)
+#else
+#include <dlfcn.h>
+static void* get_sym(const char* name) { return dlsym(RTLD_DEFAULT, name); }
+#define EXPORT __attribute__((visibility("default")))
+#endif
+typedef void* napi_env;
+typedef void* napi_value;
+typedef void* napi_callback_info;
+typedef int napi_status;
+typedef napi_value (*napi_callback)(napi_env, napi_callback_info);
+static napi_status (*p_get_cb_info)(napi_env, napi_callback_info, size_t*, napi_value*, napi_value*, void**);
+static napi_status (*p_get_int32)(napi_env, napi_value, int32_t*);
+static napi_status (*p_create_int32)(napi_env, int32_t, napi_value*);
+static napi_status (*p_get_str)(napi_env, napi_value, char*, size_t, size_t*);
+static napi_status (*p_create_str)(napi_env, const char*, size_t, napi_value*);
+static napi_status (*p_get_buf)(napi_env, napi_value, void**, size_t*);
+static napi_status (*p_create_fn)(napi_env, const char*, size_t, napi_callback, void*, napi_value*);
+static napi_status (*p_set_prop)(napi_env, napi_value, const char*, napi_value);
+static napi_value fn_add(napi_env env, napi_callback_info info) {
+  size_t argc = 2; napi_value argv[2]; p_get_cb_info(env, info, &argc, argv, NULL, NULL);
+  int32_t a = 0, b = 0; p_get_int32(env, argv[0], &a); p_get_int32(env, argv[1], &b);
+  napi_value out = NULL; p_create_int32(env, a + b, &out); return out;
+}
+static napi_value fn_greet(napi_env env, napi_callback_info info) {
+  size_t argc = 1; napi_value argv[1]; p_get_cb_info(env, info, &argc, argv, NULL, NULL);
+  char name[64]; size_t len = 0; p_get_str(env, argv[0], name, sizeof(name), &len);
+  char buf[96] = "hello "; memcpy(buf + 6, name, len); buf[6 + len] = 0;
+  napi_value out = NULL; p_create_str(env, buf, 6 + len, &out); return out;
+}
+static napi_value fn_sum_buf(napi_env env, napi_callback_info info) {
+  size_t argc = 1; napi_value argv[1]; p_get_cb_info(env, info, &argc, argv, NULL, NULL);
+  void* data = NULL; size_t len = 0; p_get_buf(env, argv[0], &data, &len);
+  int32_t sum = 0; for (size_t i = 0; i < len; i++) sum += ((uint8_t*)data)[i];
+  napi_value out = NULL; p_create_int32(env, sum, &out); return out;
+}
+EXPORT napi_value napi_register_module_v1(napi_env env, napi_value exports) {
+  p_get_cb_info = get_sym("napi_get_cb_info"); p_get_int32 = get_sym("napi_get_value_int32");
+  p_create_int32 = get_sym("napi_create_int32"); p_get_str = get_sym("napi_get_value_string_utf8");
+  p_create_str = get_sym("napi_create_string_utf8"); p_get_buf = get_sym("napi_get_buffer_info");
+  p_create_fn = get_sym("napi_create_function"); p_set_prop = get_sym("napi_set_named_property");
+  napi_value f1, f2, f3;
+  p_create_fn(env, "add", 3, fn_add, NULL, &f1); p_set_prop(env, exports, "add", f1);
+  p_create_fn(env, "greet", 5, fn_greet, NULL, &f2); p_set_prop(env, exports, "greet", f2);
+  p_create_fn(env, "sumBuf", 6, fn_sum_buf, NULL, &f3); p_set_prop(env, exports, "sumBuf", f3);
+  return exports;
+}
+`
+
+export function stage26Wave4GreenTests({ tmp, add, pass, checkCollections }: RunnerHooks) {
+  checkCollections('tests/fixtures/green-wave4-54.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/green-wave4-54-noarc.ts', flags, [[], ['long']])
+  }
+  add(async () => {
+    const file = 'tests/fixtures/green-wave4-54-handle.ts'
+    const exe = join(tmp, `wave4-handle${win ? '.exe' : ''}`)
+    const addonC = join(tmp, 'wave4-napi.c')
+    const addonNode = join(tmp, 'wave4-napi.node')
+    writeFileSync(addonC, demoNapiC)
+    await Promise.all([
+      runOk('zig', ['cc', '-shared', '-O2', addonC, '-o', addonNode]),
+      runOk(process.execPath, [cli, 'build', file, '--memory-stats', '-o', exe]),
+    ])
+    for (const [label, args] of [
+      ['handle passing', []],
+      ['N-API dlopen', ['dlopen', addonNode]],
+    ] as const) {
+      const [nr, jr] = await Promise.all([
+        spawnAsync(process.execPath, [file, ...args], { timeout: 30000 }),
+        spawnAsync(exe, [...args], { timeout: 30000 }),
+      ])
+      assert.equal(nr.status, 0, nr.stderr)
+      assert.equal(jr.status, 0, jr.stderr)
+      assert.equal(jr.stdout, nr.stdout)
+      for (const m of jr.stderr.matchAll(/allocated=(\d+) freed=(\d+) live_bytes=(\d+)/g)) {
+        assert.equal(m[1], m[2], jr.stderr)
+        assert.equal(m[3], '0', jr.stderr)
+      }
+      for (const m of jr.stderr.matchAll(/created=(\d+) destroyed=(\d+) peak_live=(\d+)/g)) {
+        assert.equal(m[1], m[2], jr.stderr)
+        assert.ok(Number(m[3]) < 64, jr.stderr)
+      }
+      pass(`Wave-4 ${label}`)
+    }
+  })
+}

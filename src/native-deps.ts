@@ -275,5 +275,9 @@ export async function ensureNativeDeps(
       for (const fl of spec.winLibs ?? []) flags.add(fl)
     }
   }
+  if (f.napi) {
+    flags.add('-rdynamic')
+    if (process.platform !== 'win32') flags.add('-lc')
+  }
   return { libs, linkFlags: [...flags] }
 }

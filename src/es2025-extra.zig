@@ -222,10 +222,15 @@ const Es2025Extra = struct {
         return null;
     }
 
+    fn disposeTarget(val: V) ?*Collection {
+        if (val != .collection) return null;
+        return if (val.collection.kind == .object) val.collection else val.collection.props;
+    }
+
     fn checkDisposable(val: V, is_async: bool) V {
         if (val == .nil or val == .undef) return val;
-        if (val == .collection and val.collection.kind == .object) {
-            if (findDisposeMethod(val.collection, is_async) != null) return val;
+        if (disposeTarget(val)) |target| {
+            if (findDisposeMethod(target, is_async) != null) return val;
         }
         val.drop();
         return Flow.throwError("TypeError", "Object is not disposable");
@@ -233,8 +238,8 @@ const Es2025Extra = struct {
 
     fn disposeSync(val: V) void {
         if (val == .nil or val == .undef) return;
-        if (val == .collection and val.collection.kind == .object) {
-            if (findDisposeMethod(val.collection, false)) |cb| {
+        if (disposeTarget(val)) |target| {
+            if (findDisposeMethod(target, false)) |cb| {
                 cb.callWithReceiver(val, &.{}).drop();
             }
         }
@@ -243,8 +248,8 @@ const Es2025Extra = struct {
     fn disposeAsync(val: V) V {
         if (comptime !feat.async_rt) unreachable;
         if (val == .nil or val == .undef) return PromiseBuiltin.resolveValue(.undef);
-        if (val == .collection and val.collection.kind == .object) {
-            if (findDisposeMethod(val.collection, true)) |cb| {
+        if (disposeTarget(val)) |target| {
+            if (findDisposeMethod(target, true)) |cb| {
                 const r = cb.callWithReceiver(val, &.{});
                 if (pending != null) {
                     r.drop();

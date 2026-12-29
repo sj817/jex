@@ -204,7 +204,6 @@ const Builtins = struct {
         inline for (.{
             .{ "global_Function_disabled", "EvalError", "Dynamic code generation is disabled in Jex AOT" },
             .{ "global_addEventListener_stub", "ReferenceError", "addEventListener is not defined" },
-            .{ "process_binding_stub", "Error", "process.binding is not supported in Jex" },
         }) |st| if (comptime eq(u8, name, st[0])) {
             release(args);
             return Flow.throwError(st[1], st[2]);

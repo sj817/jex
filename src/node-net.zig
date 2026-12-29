@@ -230,7 +230,7 @@ const NetSocketObj = struct {
         const s = sock.stream orelse return;
         var rbuf: [8192]u8 = undefined;
         if (comptime @import("builtin").os.tag == .windows) {
-            if (sock.f.is_unix) return readUnixStreamWindows(sock, s, &rbuf);
+            if (sock.f.is_unix or comptime feat.cp_ipc) return readUnixStreamWindows(sock, s, &rbuf);
         }
         var sr = s.reader(global_io, &rbuf);
         while (!sock.stopping.load(.acquire)) {

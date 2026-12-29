@@ -1,6 +1,7 @@
 // Native Uint8Array and Node-compatible Buffer backing storage, views and codecs.
 const ByteStorage = struct {
     data: []u8,
+    detached: bool = false,
     refs: if (use_arc) usize else void = if (use_arc) 1 else {},
 
     fn alloc(len: usize) *ByteStorage {
@@ -40,6 +41,7 @@ const ByteView = struct {
     is_buffer: bool,
 
     fn slice(self: *const ByteView) []u8 {
+        if (self.storage.detached or self.offset > self.storage.data.len or self.len > self.storage.data.len - self.offset) return &.{};
         return self.storage.data[self.offset..][0..self.len];
     }
     fn cloneCopy(self: *const ByteView) *ByteView {
@@ -367,12 +369,13 @@ const BufferBuiltin = struct {
     }
 
     fn getProperty(view: *const ByteView, name: []const u8) V {
-        if (eq(u8, name, "length") or eq(u8, name, "byteLength")) return Builtins.size(view.len);
-        if (eq(u8, name, "byteOffset")) return Builtins.size(view.logical_offset);
+        if (eq(u8, name, "length") or eq(u8, name, "byteLength")) return Builtins.size(view.slice().len);
+        if (eq(u8, name, "byteOffset")) return Builtins.size(if (view.storage.detached) 0 else view.logical_offset);
         if (eq(u8, name, "BYTES_PER_ELEMENT")) return num(1);
         if (eq(u8, name, "buffer")) return Collection.makeArrayBuffer(ArrayBufferObj.fromStorage(view.storage));
         if (Objects.arrayIndex(name)) |idx| {
-            return if (idx < view.len) num(@floatFromInt(view.slice()[idx])) else .undef;
+            const s = view.slice();
+            return if (idx < s.len) num(@floatFromInt(s[idx])) else .undef;
         }
         const members = [_][]const u8{
             "subarray",     "slice",         "fill",          "set",           "copy",

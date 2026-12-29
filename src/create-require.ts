@@ -1,4 +1,4 @@
-import { dirname, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   type CallExpression,
@@ -10,18 +10,17 @@ import {
 } from 'oxc-parser'
 
 type Edit = { start: number; end: number; text: string }
+type ReqCandidate = { baseFile: string; stmt: VariableDeclaration; callCount: number; ok: boolean }
 
 const IDENT_RE = /^[$_A-Za-z][$_A-Za-z0-9]*$/
 const LEAF_RE = /^(?:Identifier|BreakStatement|ContinueStatement|MetaProperty)$/
 const ESM_STMT_RE = /^(?:Import|Export(?:Named|Default|All))Declaration$/
+const URL_SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/
+const WIN_DRIVE_RE = /^[A-Za-z]:[\\/]/
+const STATIC_EXT_RE = /^\.(?:[cm]?[jt]s|tsx|json)$/i
 
 const isNode = (v: unknown): v is Node =>
   v !== null && typeof v === 'object' && typeof (v as { type?: unknown }).type === 'string'
-
-function failAt(file: string, source: string, offset: number, msg: string): never {
-  const lines = source.slice(0, offset).split('\n')
-  throw new Error(`${file}:${lines.length}:${lines[lines.length - 1].length + 1}  ${msg}`)
-}
 
 function unwrap(expr: Expression): Expression {
   let cur = expr
@@ -37,7 +36,7 @@ function staticStr(n: Node | null | undefined): string | null {
   return null
 }
 
-function resolveBaseArg(arg: Expression, file: string, source: string): string {
+function tryResolveBaseArg(arg: Expression, file: string): string | null {
   const u = unwrap(arg)
   if (
     u.type === 'MemberExpression' &&
@@ -50,22 +49,36 @@ function resolveBaseArg(arg: Expression, file: string, source: string): string {
   )
     return file
   const s = staticStr(u)
-  if (s !== null) {
-    if (s.startsWith('file:')) {
-      try {
-        return fileURLToPath(s)
-      } catch (err) {
-        failAt(file, source, u.start, err instanceof Error ? err.message : String(err))
-      }
+  if (s === null) return null
+  if (s.startsWith('file:')) {
+    try {
+      return fileURLToPath(s)
+    } catch {
+      return null
     }
-    return resolve(dirname(file), s)
   }
-  failAt(
-    file,
-    source,
-    u.start,
-    'createRequire() requires import.meta.url, import.meta.filename, or a static path/file URL',
-  )
+  return isAbsolute(s) ? resolve(s) : null
+}
+
+function isStaticBundleableSpec(spec: string): boolean {
+  if (!spec) return false
+  if (spec.startsWith('node:')) return true
+  if (URL_SCHEME_RE.test(spec) && !WIN_DRIVE_RE.test(spec)) return false
+  const slash = Math.max(spec.lastIndexOf('/'), spec.lastIndexOf('\\'))
+  const lastSeg = spec.slice(slash + 1)
+  if (lastSeg.toLowerCase().endsWith('.node')) return false
+  const isPath =
+    spec === '.' ||
+    spec === '..' ||
+    spec.startsWith('./') ||
+    spec.startsWith('../') ||
+    spec.startsWith('/') ||
+    WIN_DRIVE_RE.test(spec)
+  if (!isPath) return true
+  const dot = lastSeg.lastIndexOf('.')
+  if (dot <= 0) return true
+  if (/\.d\.[cm]?ts$/i.test(lastSeg)) return false
+  return STATIC_EXT_RE.test(lastSeg.slice(dot))
 }
 
 function resolveReqSpec(spec: string, file: string, baseFile: string): string {
@@ -144,11 +157,113 @@ function isCreateRequireCall(
   return null
 }
 
+function usesRuntimeModuleFeatures(ast: Program): boolean {
+  let found = false
+  const visit = (n: Node | null | undefined): void => {
+    if (!n || found) return
+    if (n.type === 'ImportDeclaration' && n.importKind !== 'type') {
+      if (n.source.value === 'node:module' || n.source.value === 'module') {
+        for (const s of n.specifiers) {
+          if (s.type !== 'ImportSpecifier' || s.importKind === 'type') continue
+          const imp = s.imported.type === 'Literal' ? s.imported.value : s.imported.name
+          if (imp === 'registerHooks' || imp === '_extensions' || imp === '_cache') {
+            found = true
+            return
+          }
+        }
+      }
+      return
+    }
+    if (n.type === 'MemberExpression') {
+      const k =
+        !n.computed && n.property.type === 'Identifier'
+          ? n.property.name
+          : n.computed
+            ? staticStr(n.property)
+            : null
+      if (k === '_extensions' || k === '_cache' || k === 'registerHooks') {
+        found = true
+        return
+      }
+    }
+    if (n.type.startsWith('TS')) return
+    const rec = n as unknown as Record<string, unknown>
+    for (const key of visitorKeys[n.type] ?? []) {
+      const c = rec[key]
+      for (const x of Array.isArray(c) ? c : [c]) if (isNode(x)) visit(x)
+    }
+  }
+  for (const stmt of ast.body) visit(stmt)
+  return found
+}
+
+function walkChildren(
+  n: Node,
+  scopes: Set<string>[],
+  pat: boolean,
+  cb: (child: Node, scopes: Set<string>[], childPat: boolean) => void,
+): void {
+  if (n.type.startsWith('TS') || LEAF_RE.test(n.type) || ESM_STMT_RE.test(n.type)) return
+  const inP = pat || n.type === 'ObjectPattern' || n.type === 'ArrayPattern'
+  const added = scopeNames(n)
+  if (added) scopes.push(added)
+  const rec = n as unknown as Record<string, unknown>
+  const uncomp = 'computed' in n && !n.computed
+  for (const k of visitorKeys[n.type] ?? []) {
+    if (k === 'label' || ((k === 'property' || k === 'key') && uncomp)) continue
+    if (k === 'id' && n.type !== 'VariableDeclarator') continue
+    const cPat =
+      /^(?:params|param|id)$/.test(k) ||
+      (k === 'left' && n.type === 'AssignmentPattern') ||
+      (inP && k !== 'key' && k !== 'right' && n.type !== 'MemberExpression')
+    const c = rec[k]
+    for (const x of Array.isArray(c) ? c : [c]) if (isNode(x)) cb(x, scopes, cPat)
+  }
+  if (added) scopes.pop()
+}
+
+function filterStaticCandidates(
+  ast: Program,
+  cands: Map<string, ReqCandidate>,
+  declStmts: ReadonlySet<Node>,
+): Map<string, ReqCandidate> {
+  const scan = (n: Node, scopes: Set<string>[], pat: boolean): void => {
+    if (declStmts.has(n)) return
+    if (!pat && n.type === 'CallExpression' && n.callee.type === 'Identifier') {
+      const calleeName = n.callee.name
+      const cand = cands.get(calleeName)
+      if (cand && !scopes.some((s) => s.has(calleeName))) {
+        const rawSpec = !n.optional && n.arguments.length === 1 ? staticStr(n.arguments[0]) : null
+        if (rawSpec !== null && isStaticBundleableSpec(rawSpec)) {
+          cand.callCount++
+          return
+        }
+        cand.ok = false
+        for (const a of n.arguments) if (isNode(a)) scan(a, scopes, false)
+        return
+      }
+    }
+    if (!pat && n.type === 'Identifier') {
+      const cand = cands.get(n.name)
+      if (cand && !scopes.some((s) => s.has(n.name))) {
+        cand.ok = false
+        return
+      }
+    }
+    walkChildren(n, scopes, pat, scan)
+  }
+  for (const stmt of ast.body) scan(stmt, [], false)
+  const out = new Map<string, ReqCandidate>()
+  for (const [name, cand] of cands) {
+    if (cand.ok && cand.callCount > 0) out.set(name, cand)
+  }
+  return out
+}
+
 function tryTopReqImport(
   stmt: VariableDeclaration,
   reqVars: ReadonlyMap<string, string>,
   file: string,
-  source: string,
 ): string | null {
   const lines: string[] = []
   for (const d of stmt.declarations) {
@@ -158,8 +273,7 @@ function tryTopReqImport(
     const baseFile = reqVars.get(init.callee.name)
     if (!baseFile) return null
     const rawSpec = init.arguments.length === 1 ? staticStr(init.arguments[0]) : null
-    if (rawSpec === null)
-      failAt(file, source, init.start, 'dynamic createRequire() call is not supported')
+    if (rawSpec === null) return null
     const q = JSON.stringify(resolveReqSpec(rawSpec, file, baseFile))
     if (d.id.type === 'Identifier') lines.push(`import ${d.id.name} from ${q};`)
     else if (d.id.type === 'ObjectPattern') {
@@ -190,7 +304,7 @@ function applyEdits(source: string, edits: Edit[]): string {
   return out + source.slice(pos)
 }
 
-export function rewriteCreateRequire(file: string, source: string, ast: Program): string | null {
+function collectModuleImports(ast: Program): { crFns: Set<string>; modObjs: Set<string> } {
   const crFns = new Set<string>()
   const modObjs = new Set<string>()
   for (const stmt of ast.body) {
@@ -207,25 +321,41 @@ export function rewriteCreateRequire(file: string, source: string, ast: Program)
       }
     }
   }
-  if (!crFns.size && !modObjs.size) return null
+  return { crFns, modObjs }
+}
 
-  const reqVars = new Map<string, string>()
-  const skip = new Set<Node>()
-  const edits: Edit[] = []
+export function rewriteCreateRequire(file: string, source: string, ast: Program): string | null {
+  const { crFns, modObjs } = collectModuleImports(ast)
+  if ((!crFns.size && !modObjs.size) || usesRuntimeModuleFeatures(ast)) return null
+
+  const cands = new Map<string, ReqCandidate>()
+  const declStmts = new Set<Node>()
   for (const stmt of ast.body) {
     if (stmt.type !== 'VariableDeclaration' || stmt.declarations.length !== 1) continue
     const d = stmt.declarations[0]
     if (d.id.type !== 'Identifier' || !d.init) continue
     const call = isCreateRequireCall(d.init, crFns, modObjs)
-    if (!call) continue
-    if (call.arguments.length !== 1)
-      failAt(file, source, call.start, 'createRequire() requires exactly 1 argument')
-    const baseFile = resolveBaseArg(call.arguments[0] as Expression, file, source)
-    reqVars.set(d.id.name, baseFile)
-    skip.add(stmt)
-    edits.push({ start: stmt.start, end: stmt.end, text: '' })
+    if (call?.arguments.length !== 1) continue
+    const arg0 = call.arguments[0]
+    if (arg0.type === 'SpreadElement') continue
+    const baseFile = tryResolveBaseArg(arg0, file)
+    if (!baseFile) continue
+    cands.set(d.id.name, { baseFile, stmt, callCount: 0, ok: true })
+    declStmts.add(stmt)
   }
-  if (!reqVars.size) return null
+  if (!cands.size) return null
+
+  const eligible = filterStaticCandidates(ast, cands, declStmts)
+  if (!eligible.size) return null
+
+  const reqVars = new Map<string, string>()
+  const skip = new Set<Node>()
+  const edits: Edit[] = []
+  for (const [name, cand] of eligible) {
+    reqVars.set(name, cand.baseFile)
+    skip.add(cand.stmt)
+    edits.push({ start: cand.stmt.start, end: cand.stmt.end, text: '' })
+  }
 
   const hdr: string[] = []
   const reqMap = new Map<string, string>()
@@ -243,50 +373,30 @@ export function rewriteCreateRequire(file: string, source: string, ast: Program)
 
   for (const stmt of ast.body) {
     if (skip.has(stmt) || stmt.type !== 'VariableDeclaration') continue
-    const text = tryTopReqImport(stmt, reqVars, file, source)
+    const text = tryTopReqImport(stmt, reqVars, file)
     if (text) {
       edits.push({ start: stmt.start, end: stmt.end, text })
       skip.add(stmt)
     }
   }
 
-  const walk = (n: Node | null | undefined, scopes: Set<string>[], pat = false): void => {
-    if (!n || skip.has(n)) return
+  const rewrite = (n: Node, scopes: Set<string>[], pat: boolean): void => {
+    if (skip.has(n)) return
     if (!pat && n.type === 'CallExpression' && !n.optional && n.callee.type === 'Identifier') {
       const name = n.callee.name
       if (reqVars.has(name) && !scopes.some((s) => s.has(name))) {
-        const rawSpec = n.arguments.length === 1 ? staticStr(n.arguments[0]) : null
-        if (rawSpec === null)
-          failAt(file, source, n.start, 'dynamic createRequire() call is not supported')
-        const resolved = resolveReqSpec(rawSpec, file, reqVars.get(name) as string)
-        edits.push({ start: n.start, end: n.end, text: hoist(resolved) })
-        return
+        const rawSpec = staticStr(n.arguments[0])
+        if (rawSpec !== null) {
+          const resolved = resolveReqSpec(rawSpec, file, reqVars.get(name) as string)
+          edits.push({ start: n.start, end: n.end, text: hoist(resolved) })
+          return
+        }
       }
     }
-    if (!pat && n.type === 'Identifier' && reqVars.has(n.name)) {
-      if (!scopes.some((s) => s.has(n.name)))
-        failAt(file, source, n.start, 'createRequire() function must be called directly')
-    }
-    if (n.type.startsWith('TS') || LEAF_RE.test(n.type) || ESM_STMT_RE.test(n.type)) return
-    const inP = pat || n.type === 'ObjectPattern' || n.type === 'ArrayPattern'
-    const added = scopeNames(n)
-    if (added) scopes.push(added)
-    const rec = n as unknown as Record<string, unknown>
-    const uncomp = 'computed' in n && !n.computed
-    for (const k of visitorKeys[n.type] ?? []) {
-      if (k === 'label' || ((k === 'property' || k === 'key') && uncomp)) continue
-      if (k === 'id' && n.type !== 'VariableDeclarator') continue
-      const cPat =
-        /^(?:params|param|id)$/.test(k) ||
-        (k === 'left' && n.type === 'AssignmentPattern') ||
-        (inP && k !== 'key' && k !== 'right' && n.type !== 'MemberExpression')
-      const c = rec[k]
-      for (const x of Array.isArray(c) ? c : [c]) if (isNode(x)) walk(x, scopes, cPat)
-    }
-    if (added) scopes.pop()
+    walkChildren(n, scopes, pat, rewrite)
   }
 
-  for (const stmt of ast.body) walk(stmt, [])
+  for (const stmt of ast.body) rewrite(stmt, [], false)
   if (hdr.length) {
     let pos = ast.hashbang?.end ?? 0
     if (pos && source[pos] === '\r') pos++

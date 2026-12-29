@@ -43,7 +43,58 @@ const NodeFsWatch = struct {
         const txt = std.fmt.allocPrint(allocator, "{d}:{d}:{d}", .{ st.mtime.nanoseconds, st.ctime.nanoseconds, st.size }) catch @panic("out of memory");
         return String.adopt(txt);
     }
-    fn snapshotDir(path: []const u8) ?V {
+    fn snapshotDirRecursive(root_path: []const u8, rel_prefix: []const u8, pack: *Pack, depth: usize) bool {
+        if (depth > 64) return true;
+        const SubDir = struct { name: []u8, rel: []u8 };
+        var subdirs: std.ArrayList(SubDir) = .empty;
+        defer {
+            for (subdirs.items) |sd| {
+                allocator.free(sd.name);
+                allocator.free(sd.rel);
+            }
+            subdirs.deinit(allocator);
+        }
+        const sep: []const u8 = if (NodePath.native_win) "\\" else "/";
+        {
+            var dir = std.Io.Dir.cwd().openDir(global_io, root_path, .{ .iterate = true }) catch return depth > 0;
+            defer dir.close(global_io);
+            var it = dir.iterate();
+            while (it.next(global_io) catch null) |item| {
+                const st = dir.statFile(global_io, item.name, .{ .follow_symlinks = false }) catch continue;
+                const rel = if (rel_prefix.len == 0)
+                    allocator.dupe(u8, item.name) catch @panic("out of memory")
+                else
+                    std.mem.concat(allocator, u8, &.{ rel_prefix, sep, item.name }) catch @panic("out of memory");
+                if (st.kind == .directory) {
+                    pack.add(RtHelpers.makeStr(rel));
+                    pack.add(str("dir"));
+                    subdirs.append(allocator, .{
+                        .name = allocator.dupe(u8, item.name) catch @panic("out of memory"),
+                        .rel = rel,
+                    }) catch @panic("out of memory");
+                } else {
+                    pack.add(String.adopt(rel));
+                    pack.add(formatStatSig(st));
+                }
+            }
+        }
+        for (subdirs.items) |sd| {
+            const child_path = NodeFsHigh.joinChildPath(root_path, sd.name, sep[0]);
+            defer allocator.free(child_path);
+            _ = snapshotDirRecursive(child_path, sd.rel, pack, depth + 1);
+        }
+        return true;
+    }
+    fn snapshotDir(path: []const u8, recursive: bool) ?V {
+        if (recursive) {
+            var pack: Pack = .{};
+            defer pack.free();
+            if (!snapshotDirRecursive(path, "", &pack, 0)) {
+                Builtins.release(pack.values.items);
+                return null;
+            }
+            return Collection.make(true, pack.values.items);
+        }
         var dir = std.Io.Dir.cwd().openDir(global_io, path, .{ .iterate = true }) catch return null;
         defer dir.close(global_io);
         var pack: Pack = .{};
@@ -136,7 +187,7 @@ const NodeFsWatch = struct {
             }
             return .undef;
         }
-        const next_v = snapshotDir(path) orelse return .undef;
+        const next_v = snapshotDir(path, st.items[15].boolean) orelse return .undef;
         const old_v = st.items[3];
         st.items[3] = next_v;
         defer old_v.drop();
@@ -232,7 +283,7 @@ const NodeFsWatch = struct {
         defer Builtins.release(frame.args);
         return frame.receiver.read();
     }
-    const ParsedOpts = struct { as_buf: bool = false, sig_col: ?*Collection = null, aborted: bool = false, reason: V = .undef };
+    const ParsedOpts = struct { as_buf: bool = false, recursive: bool = false, sig_col: ?*Collection = null, aborted: bool = false, reason: V = .undef };
     fn parseOpts(opt: V) ?ParsedOpts {
         var res: ParsedOpts = .{};
         if (opt == .undef or opt == .nil) return res;
@@ -246,6 +297,9 @@ const NodeFsWatch = struct {
         }
         if (opt.collection.lookup("encoding")) |es| {
             if (es.* == .str) res.as_buf = std.ascii.eqlIgnoreCase(es.str.bytes, "buffer");
+        }
+        if (opt.collection.lookup("recursive")) |rs| {
+            if (rs.* != .undef) res.recursive = rs.truthy();
         }
         if (comptime feat.events) {
             if (opt.collection.lookup("signal")) |ss| {
@@ -264,14 +318,14 @@ const NodeFsWatch = struct {
         }
         return res;
     }
-    fn makeState(path: []const u8, fst: anytype, is_promise: bool, as_buf: bool) V {
+    fn makeState(path: []const u8, fst: anytype, is_promise: bool, as_buf: bool, recursive: bool) V {
         const is_dir = fst.kind == .directory;
         const file_sig: V = if (is_dir) .undef else formatStatSig(fst);
-        const dir_snap: V = if (is_dir) (snapshotDir(path) orelse Collection.make(true, &.{})) else .undef;
+        const dir_snap: V = if (is_dir) (snapshotDir(path, recursive) orelse Collection.make(true, &.{})) else .undef;
         return Collection.make(true, &.{
             RtHelpers.makeStr(path),     boolean(is_dir),             file_sig,                    dir_snap, boolean(false), num(0),          boolean(is_promise),
             Collection.make(true, &.{}), Collection.make(true, &.{}), Collection.make(true, &.{}), .undef,   boolean(false), boolean(as_buf), .undef,
-            .undef,
+            .undef,                      boolean(recursive),
         });
     }
     fn makeWatcherObj(id: u64) V {
@@ -298,7 +352,7 @@ const NodeFsWatch = struct {
         if (opts.aborted) return makeWatcherObj(0);
         const id = next_id;
         next_id += 1;
-        const st = makeState(path, fst, false, opts.as_buf);
+        const st = makeState(path, fst, false, opts.as_buf, opts.recursive);
         defer st.drop();
         if (listener_v == .callable) {
             const list = st.collection.items[7].collection;
@@ -404,13 +458,13 @@ const NodeFsWatch = struct {
             const st = Collection.make(true, &.{
                 str(""),                     boolean(false),              .undef,                      .undef,                    boolean(true), num(0),               boolean(true),
                 Collection.make(true, &.{}), Collection.make(true, &.{}), Collection.make(true, &.{}), makeAbortErr(opts.reason), boolean(true), boolean(opts.as_buf), .undef,
-                .undef,
+                .undef,                      boolean(opts.recursive),
             });
             defer st.drop();
             return makeAsyncIterObj(Callable.make(promiseNext, 0, 0, &.{st.read()}), Callable.make(promiseReturn, 1, 0, &.{ st.read(), .undef, .undef }));
         }
         const fst = std.Io.Dir.cwd().statFile(global_io, path, .{}) catch |err| return NodeFs.throwFsError(err, "watch", path);
-        const st = makeState(path, fst, true, opts.as_buf);
+        const st = makeState(path, fst, true, opts.as_buf, opts.recursive);
         defer st.drop();
         var on_abort_v: V = .undef;
         defer on_abort_v.drop();

@@ -242,14 +242,11 @@ const FsFdTable = struct {
         _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"buffer\" argument must be a string, Buffer, TypedArray, or DataView");
         return null;
     }
-    fn fstatFd(fd: i32) V {
+    fn fstatFd(fd: i32, opt_v: V) V {
+        const opts = NodeFs.parseStatOpts(opt_v) orelse return .undef;
         const ent = getEntry(fd, "fstat", false, false) orelse return .undef;
         const st = ent.file.stat(global_io) catch |err| return NodeFs.throwFsError(err, "fstat", "");
-        const m = NodeFs.makeKindMethods(st.kind);
-        const mtime_ms: f64 = @floatFromInt(st.mtime.toMilliseconds());
-        const ctime_ms: f64 = @floatFromInt(st.ctime.toMilliseconds());
-        const atime_ms: f64 = if (st.atime) |at| @floatFromInt(at.toMilliseconds()) else mtime_ms;
-        return Collection.make(false, &.{ str("\x00tag"), str("FsStats"), str("size"), num(@floatFromInt(st.size)), str("mtimeMs"), num(mtime_ms), str("atimeMs"), num(atime_ms), str("ctimeMs"), num(ctime_ms), str("isFile"), m.is_file, str("isDirectory"), m.is_dir, str("isSymbolicLink"), m.is_link });
+        return NodeFs.buildStats(st, opts.want_bigint);
     }
     fn fsyncFd(fd: i32) V {
         const ent = getEntry(fd, "fsync", false, false) orelse return .undef;
@@ -296,7 +293,7 @@ const FsFdTable = struct {
     }
     fn fstatSync(args: []const V) V {
         defer Builtins.release(args);
-        return if (requireFd(Builtins.arg(args, 0), "fstat")) |fd| fstatFd(fd) else .undef;
+        return if (requireFd(Builtins.arg(args, 0), "fstat")) |fd| fstatFd(fd, Builtins.arg(args, 1)) else .undef;
     }
     fn fsyncSync(args: []const V) V {
         defer Builtins.release(args);
@@ -344,7 +341,9 @@ const FsDirObj = struct {
             obj.names.append(allocator, allocator.dupe(u8, item.name) catch @panic("out of memory")) catch @panic("out of memory");
             obj.kinds.append(allocator, item.kind) catch @panic("out of memory");
         }
-        return Collection.makePtr(.fs_dir, "fs_dir", obj);
+        const col_v = Collection.makePtr(.fs_dir, "fs_dir", obj);
+        if (comptime feat.symbol) FsHandleExtra.attachDirSymbols(col_v.collection);
+        return col_v;
     }
     fn fspOpendir(args: []const V) V {
         if (comptime !feat.async_rt) fail("Promise and async require async runtime");
@@ -360,8 +359,9 @@ const FsDirObj = struct {
         if (self.cursor >= self.names.items.len) return V.nil;
         const idx = self.cursor;
         self.cursor += 1;
-        const m = NodeFs.makeKindMethods(self.kinds.items[idx]);
-        return Collection.make(false, &.{ str("\x00tag"), str("FsDirent"), str("name"), RtHelpers.makeStr(self.names.items[idx]), str("parentPath"), RtHelpers.makeStr(self.path), str("path"), RtHelpers.makeStr(self.path), str("isFile"), m.is_file, str("isDirectory"), m.is_dir, str("isSymbolicLink"), m.is_link });
+        const kind = self.kinds.items[idx];
+        const m = NodeFs.makeKindMethods(kind);
+        return Collection.make(false, &.{ str("\x00tag"), str("FsDirent"), str("name"), RtHelpers.makeStr(self.names.items[idx]), str("parentPath"), RtHelpers.makeStr(self.path), str("path"), RtHelpers.makeStr(self.path), str("isFile"), m.is_file, str("isDirectory"), m.is_dir, str("isSymbolicLink"), m.is_link, str("isBlockDevice"), NodeFs.boolMethod(kind == .block_device), str("isCharacterDevice"), NodeFs.boolMethod(kind == .character_device), str("isFIFO"), NodeFs.boolMethod(kind == .named_pipe), str("isSocket"), NodeFs.boolMethod(kind == .unix_domain_socket) });
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         _ = args;
@@ -387,11 +387,14 @@ const FsFileHandleObj = struct {
     fd: i32,
     closed: bool = false,
 
-    fn deinit(self: *FsFileHandleObj) void {
+    fn closeHandle(self: *FsFileHandleObj) void {
         if (!self.closed) {
             _ = FsFdTable.closeFd(self.fd);
             self.closed = true;
         }
+    }
+    fn deinit(self: *FsFileHandleObj) void {
+        self.closeHandle();
         allocator.destroy(self);
     }
     fn fspOpen(args: []const V) V {
@@ -401,11 +404,13 @@ const FsFileHandleObj = struct {
         const fd = FsFdTable.openInternal(path, Builtins.arg(args, 1)) orelse return NodeFs.wrapAsync(.undef);
         const obj = allocator.create(FsFileHandleObj) catch @panic("out of memory");
         obj.* = .{ .fd = fd };
-        return NodeFs.wrapAsync(Collection.makePtr(.fs_handle, "fs_handle", obj));
+        const col_v = Collection.makePtr(.fs_handle, "fs_handle", obj);
+        if (comptime feat.symbol) FsHandleExtra.attachHandleSymbols(col_v.collection);
+        return NodeFs.wrapAsync(col_v);
     }
     fn getProperty(self: *FsFileHandleObj, name: []const u8) V {
         if (eq(u8, name, "fd")) return num(@floatFromInt(if (self.closed) -1 else self.fd));
-        for ([_][]const u8{ "read", "write", "readFile", "writeFile", "stat", "truncate", "sync", "close" }) |m| if (eq(u8, name, m)) fail("FileHandle methods require direct calls");
+        if (FsHandleExtra.isHandleMethodName(name)) fail("FileHandle methods require direct calls");
         return .undef;
     }
     fn readHandle(self: *FsFileHandleObj, args: []const V) V {
@@ -488,18 +493,15 @@ const FsFileHandleObj = struct {
         if (comptime eq(u8, name, "write")) return NodeFs.wrapAsync(writeHandle(self, args));
         if (comptime eq(u8, name, "readFile")) return NodeFs.wrapAsync(readFileHandle(self, args));
         if (comptime eq(u8, name, "writeFile")) return NodeFs.wrapAsync(writeFileHandle(self, args));
-        if (comptime eq(u8, name, "stat")) return NodeFs.wrapAsync(if (self.closed) FsFdTable.throwEbadf("fstat") else FsFdTable.fstatFd(self.fd));
+        if (comptime eq(u8, name, "stat")) return NodeFs.wrapAsync(if (self.closed) FsFdTable.throwEbadf("fstat") else FsFdTable.fstatFd(self.fd, Builtins.arg(args, 0)));
         if (comptime eq(u8, name, "truncate")) return NodeFs.wrapAsync(if (self.closed) FsFdTable.throwEbadf("ftruncate") else FsFdTable.ftruncateFd(self.fd, Builtins.arg(args, 0)));
         if (comptime eq(u8, name, "sync") or eq(u8, name, "datasync")) return NodeFs.wrapAsync(if (self.closed) FsFdTable.throwEbadf("fsync") else FsFdTable.fsyncFd(self.fd));
         if (comptime eq(u8, name, "chmod")) return NodeFs.wrapAsync(if (self.closed) FsFdTable.throwEbadf("fchmod") else NodeFs39.fchmodSync(&.{ num(@floatFromInt(self.fd)), Builtins.arg(args, 0).read() }));
         if (comptime eq(u8, name, "chown")) return NodeFs.wrapAsync(if (self.closed) FsFdTable.throwEbadf("fchown") else NodeFs39.fchownSync(&.{ num(@floatFromInt(self.fd)), Builtins.arg(args, 0).read(), Builtins.arg(args, 1).read() }));
         if (comptime eq(u8, name, "close")) {
-            if (!self.closed) {
-                _ = FsFdTable.closeFd(self.fd);
-                self.closed = true;
-            }
+            self.closeHandle();
             return NodeFs.wrapAsync(.undef);
         }
-        fail("unsupported FileHandle method");
+        return FsHandleExtra.handleMethod(name, base, self, args);
     }
 };

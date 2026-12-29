@@ -205,11 +205,6 @@ export function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
         ? fn.call
         : undefined
   if (bfn) {
-    if (bfn.op === 'mod_createRequire')
-      env.unit.fail(
-        n,
-        'createRequire() requires a top-level variable with import.meta.url, import.meta.filename, or a static path/file URL',
-      )
     if (bfn.needsArc && env.state.noArc)
       env.unit.fail(n, bfn.arcMsg ?? 'Promise and async require ARC')
     if (bfn.throws) env.state.control = env.state.exceptions = true

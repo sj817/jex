@@ -548,6 +548,7 @@ pub fn main(init: std.process.Init) !void {
     allocator = init.gpa;
     global_io = init.io;
     ProcessBuiltin.init(init.environ_map);
+    if (comptime feat.mc) WorkerBuiltin.initWorkerSide();
     if (comptime feat.async_rt) {
         EventLoop.initClock();
         PerfHooks.init();
@@ -575,18 +576,15 @@ pub fn main(init: std.process.Init) !void {
         if (comptime feat.events) if (pending == null) ProcessEvents.emitExit(ProcessExtra.exit_code orelse 0);
     }
     inline for (.{
-        .{ feat.proc_more, ProcessExtra39 },   .{ feat.async_rt, PerfHist },        .{ feat.http_node, NodeHttpAgent },
-        .{ feat.net or feat.mc, NodeNetWt39 }, .{ feat.sqlite, NodeSqlite },        .{ feat.brotli, NodeZlibBrotli },
-        .{ feat.events, ProcessEvents },       .{ feat.binary, ObjectUrlRegistry }, .{ feat.fs_os, NodeFs37 },
-        .{ feat.fs_os, FsFdTable },            .{ feat.proxy, ProxyOps },           .{ feat.weak, WeakRuntime },
-        .{ feat.symbol, SymbolRuntime },       .{ feat.util_web, ConsoleExtra },    .{ feat.util_web, NodeTtyStreams },
-        .{ feat.als_diag, AsyncHooksRuntime }, .{ true, CallStack },                .{ true, Objects },
-        .{ true, CallableProps },
-    }) |entry_c| {
-        if (comptime entry_c[0]) entry_c[1].cleanup();
-    }
+        .{ feat.proc_more, ProcessExtra39 }, .{ feat.process_binding, NodeProcessBinding }, .{ feat.napi, NodeNapi },               .{ feat.async_rt, PerfHist },
+        .{ feat.http_node, NodeHttpAgent },  .{ feat.net or feat.mc, NodeNetWt39 },         .{ feat.sqlite, NodeSqlite },           .{ feat.brotli, NodeZlibBrotli },
+        .{ feat.events, ProcessEvents },     .{ feat.binary, ObjectUrlRegistry },           .{ feat.fs_os, NodeFs37 },              .{ feat.fs_os, FsFdTable },
+        .{ feat.proxy, ProxyOps },           .{ feat.weak, WeakRuntime },                   .{ feat.symbol, SymbolRuntime },        .{ feat.util_web, ConsoleExtra },
+        .{ feat.util_web, NodeTtyStreams },  .{ feat.als_diag, AsyncHooksRuntime },         .{ feat.mod_builtin, NodeModuleHooks }, .{ true, CallStack },
+        .{ true, Objects },                  .{ true, CallableProps },
+    }) |entry_c| if (comptime entry_c[0]) entry_c[1].cleanup();
     const failed = pending != null;
-    if (failed) Flow.report(Flow.caught());
+    if (failed) if (comptime feat.mc) (if (WorkerBuiltin.isMainThread()) Flow.report(Flow.caught()) else Flow.caught().drop()) else Flow.report(Flow.caught());
     const exit_fail = failed or (if (comptime feat.test_rt) TestRuntime.hasFailure() else false);
     if (report_memory) {
         std.debug.print("JEX_MEMORY mode={s} allocated={d} freed={d} live_bytes={d} peak_bytes={d}\n", .{ if (use_arc) "arc" else "no-arc", allocated, freed, live_bytes, peak_bytes });

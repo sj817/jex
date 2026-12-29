@@ -44,6 +44,8 @@ pub const Features = struct {
     http2: bool = false,
     proxy: bool = false,
     cp_ipc: bool = false,
+    process_binding: bool = false,
+    napi: bool = false,
 
     pub fn fromJson(ir: Json) Features {
         var f = Features{};
@@ -67,7 +69,7 @@ fn hasNodeExtra(f: Features) bool {
 
 fn hasNodeDispatch(f: Features, has_stack: bool) bool {
     return f.proc_base or f.bigint or f.url or hasNodeExtra(f) or f.proc_more or f.intl or
-        f.sqlite or f.brotli or f.mbedtls or f.http2 or f.cp_ipc or has_stack;
+        f.sqlite or f.brotli or f.mbedtls or f.http2 or f.cp_ipc or f.process_binding or f.napi or has_stack;
 }
 
 pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool) WriteError!void {
@@ -133,7 +135,7 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool) WriteError
         try out.writeAll("const ProcessExtra = struct { var exit_code: ?u8 = null; };\nconst ProcessMore = struct {};\nconst ProcessExtra39 = struct { fn cleanup() void {} fn tryHandleUncaught(_: V) bool { return false; } };\n");
     }
     try emitOptionalModules(out, f);
-    if (hasNodeExtra(f) or f.proc_more or f.intl or f.sqlite or f.brotli or f.mbedtls or f.http2 or f.cp_ipc or has_stack) {
+    if (hasNodeExtra(f) or f.proc_more or f.intl or f.sqlite or f.brotli or f.mbedtls or f.http2 or f.cp_ipc or f.process_binding or f.napi or has_stack) {
         try out.writeAll(@embedFile("node-dispatch-39.zig"));
     } else {
         try out.writeAll("const NodeDispatch39 = struct { fn call(comptime _: []const u8, _: []const V) ?V { return null; } };\n");
@@ -238,6 +240,7 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("node-fs.zig"));
         try out.writeAll(@embedFile("node-fs-extra.zig"));
         try out.writeAll(@embedFile("node-fs-fd.zig"));
+        try out.writeAll(@embedFile("node-fs-handle-extra.zig"));
         try out.writeAll(@embedFile("node-fs-high.zig"));
         try out.writeAll(@embedFile("node-fs-extra37.zig"));
         try out.writeAll(@embedFile("node-fs-extra39.zig"));
@@ -248,7 +251,7 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
     } else try out.writeAll(
         "const NodeOs = struct {};\nconst NodeOsExtra = struct {};\nconst NodePath = struct {};\n" ++
             "const NodeFs = struct {};\nconst NodeFsExtra = struct {};\nconst FsFdTable = struct {};\n" ++
-            "const FsDirObj = opaque {};\nconst FsFileHandleObj = opaque {};\nconst NodeFsHigh = struct {};\nconst NodeFs37 = struct { fn cleanup() void {} };\nconst NodeFs39 = struct {};\nconst NodeFsCb = struct {};\nconst NodeFsWatch = struct {};\n",
+            "const FsDirObj = opaque {};\nconst FsFileHandleObj = opaque {};\nconst FsHandleExtra = struct {};\nconst NodeFsHigh = struct {};\nconst NodeFs37 = struct { fn cleanup() void {} };\nconst NodeFs39 = struct {};\nconst NodeFsCb = struct {};\nconst NodeFsWatch = struct {};\n",
     );
     if (f.url) {
         try out.writeAll(@embedFile("url-params.zig"));
@@ -309,7 +312,10 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
             "const NodeHttpServer = struct {};\nconst HttpServerRuntime = struct {};\nconst NodeHttpClient = struct {};\nconst HttpClientRuntime = struct {};\nconst NodeHttpAgent = struct { fn isHttpClassInstance(_: []const u8, _: V) bool { return false; } fn cleanup() void {} };\n",
     );
     if (f.http_node or f.mod_builtin) try out.writeAll(@embedFile("node-https-mod.zig")) else try out.writeAll("const NodeHttpsMod = struct {};\n");
-    if (f.mod_builtin) try out.writeAll(@embedFile("node-module-extra.zig")) else try out.writeAll("const NodeModuleExtra = struct {};\n");
+    if (f.mod_builtin) {
+        try out.writeAll(@embedFile("node-module-extra.zig"));
+        try out.writeAll(@embedFile("node-module-hooks.zig"));
+    } else try out.writeAll("const NodeModuleExtra = struct {};\nconst NodeModuleHooks = struct { fn cleanup() void {} };\n");
     if (f.zlib) {
         try out.writeAll(@embedFile("node-zlib.zig"));
         try out.writeAll(@embedFile("node-zlib-extra.zig"));
@@ -328,6 +334,7 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
     } else try out.writeAll("const ChildProcessObj = opaque {};\nconst ChildStreamObj = opaque {};\nconst NodeChildProcess = struct {};\nconst ChildProcessRuntime = struct {};\nconst NodeCpAsync = struct {};\n");
     if (f.cp_ipc) {
         try out.writeAll(@embedFile("node-cp-ipc.zig"));
+        try out.writeAll(@embedFile("node-cp-handle.zig"));
     } else try out.writeAll("const NodeCpIpc = struct { fn ensureChildIpc() void {} fn processHasChannel() bool { return false; } fn pump() bool { return false; } fn hasPending() bool { return false; } fn cleanup() void {} };\n");
     if (f.net) {
         try out.writeAll(@embedFile("node-net.zig"));
@@ -340,7 +347,7 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
     } else try out.writeAll(
         "const NetServerObj = opaque {};\nconst NetSocketObj = opaque {};\nconst DgramSocketObj = opaque {};\n" ++
             "const NetSocketAddrObj = opaque {};\nconst NetBlockListObj = opaque {};\n" ++
-            "const NodeNet = struct {};\nconst NetRuntime = struct {};\nconst NodeDgram = struct {};\n" ++
+            "const NodeNet = struct {};\nconst NetRuntime = struct {};\nconst NetUnix = struct {};\nfn netWakeLoop() void {}\nfn wakeLoopbackAddr(_: std.Io.net.IpAddress) std.Io.net.IpAddress { unreachable; }\nconst NodeDgram = struct {};\n" ++
             "const DgramRuntime = struct {};\nconst NodeDns = struct {};\nconst DnsRuntime = struct {};\nconst NodeDnsExtra = struct {};\nconst DnsWire = struct {};\nconst DnsRecordRuntime = struct {};\nconst NodeDnsRecords = struct {};\n",
     );
     if (f.net or f.mc) try out.writeAll(@embedFile("node-net-wt-39.zig")) else try out.writeAll("const NodeNetWt39 = struct { fn isMarkedAsUncloneable(_: V) bool { return false; } fn cleanup() void {} };\n");
@@ -358,7 +365,7 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
         "const NodeStreamObj = struct { const Role = enum { readable, writable, duplex, transform, passthrough }; };\n" ++
             "const ReadlineObj = opaque {};\n" ++
             "const WebStreamObj = struct { const Kind = enum { readable, writable, transform, compression, decompression }; };\n" ++
-            "const NodeStream = struct {};\nconst NodeStreamOps = struct {};\nconst StreamPipeline = struct {};\nconst StreamRuntime = struct {};\n" ++
+            "const NodeStream = struct {};\nconst NodeStreamOps = struct {};\nconst StreamBp = struct {};\nconst StreamPipeline = struct {};\nconst StreamRuntime = struct {};\n" ++
             "const NodeStreamIo = struct {};\nconst NodeReadline = struct {};\nconst ReadlineRuntime = struct {};\n" ++
             "const NodeStreamExtra = struct {};\nconst NodeReadlineExtra = struct {};\n" ++
             "const WebStreams = struct {};\nconst WebStreamOps = struct {};\nconst WebStreamRuntime = struct {};\nconst StreamWebInterop = struct {};\n",
@@ -395,10 +402,19 @@ fn emitExtraModules(out: *std.Io.Writer, f: Features) WriteError!void {
             "const NodeQuerystring = struct {};\nconst WebGlobals = struct {};\nconst ConsoleExtra = struct { const group_depth: usize = 0; fn cleanup() void {} };\nconst NodeTty = struct {};\nconst NodeTtyStreams = struct { fn cleanup() void {} };\nconst NodeConsole = struct {};\nconst NodePunycode = struct {};\n",
     );
     if (f.constants) try out.writeAll(@embedFile("node-constants.zig")) else try out.writeAll("const NodeConstants = struct {};\nconst DomExceptionBuiltin = struct {};\n");
+    if (f.mc or f.util_web) try out.writeAll(@embedFile("node-worker-wire.zig")) else try out.writeAll("const NodeWorkerWire = struct {};\n");
     if (f.mc) {
         try out.writeAll(@embedFile("message-channel.zig"));
+        try out.writeAll(@embedFile("node-worker.zig"));
         try out.writeAll(@embedFile("broadcast-channel.zig"));
-    } else try out.writeAll("const MessageChannelObj = opaque {};\nconst MessagePortObj = opaque {};\nconst BroadcastChannelObj = opaque {};\nconst MessageChannelBuiltin = struct {};\nconst MessageChannelRuntime = struct {};\nconst BroadcastRuntime = struct {};\nconst BroadcastChannelBuiltin = struct {};\n");
+    } else try out.writeAll(
+        "const MessageChannelObj = opaque {};\nconst MessagePortObj = opaque {};\nconst BroadcastChannelObj = opaque {};\n" ++
+            "const MessageChannelBuiltin = struct {};\nconst MessageChannelRuntime = struct {};\nconst WorkerPortBridge = struct {};\n" ++
+            "const WorkerBuiltin = struct { fn initWorkerSide() void {} fn isMainThread() bool { return true; } fn onUncaughtError(_: V) void {} fn poll() bool { return false; } fn hasActive() bool { return false; } fn cleanup() void {} fn isWorker(_: V) bool { return false; } };\n" ++
+            "const BroadcastRuntime = struct {};\nconst BroadcastChannelBuiltin = struct {};\n",
+    );
+    if (f.process_binding) try out.writeAll(@embedFile("node-process-binding.zig")) else try out.writeAll("const NodeProcessBinding = struct { fn cleanup() void {} };\n");
+    if (f.napi) try out.writeAll(@embedFile("node-napi.zig")) else try out.writeAll("const NodeNapi = struct { fn cleanup() void {} };\n");
     if (f.tls) try out.writeAll(@embedFile("node-tls.zig")) else try out.writeAll("const TlsStream = opaque {};\nconst TlsSocketObj = opaque {};\nconst NodeTls = struct {};\nconst TlsRuntime = struct {};\n");
     if (f.tls and f.mbedtls) try out.writeAll(@embedFile("node-tls-server.zig")) else try out.writeAll("const NodeTlsServer = struct { fn pump() bool { return false; } fn hasPending() bool { return false; } fn cleanup() void {} };\n");
     if (f.http_node and f.tls and f.mbedtls) try out.writeAll(@embedFile("node-https-server.zig")) else try out.writeAll("const NodeHttpsServer = struct { fn pump() bool { return false; } fn hasPending() bool { return false; } fn cleanup() void {} };\n");

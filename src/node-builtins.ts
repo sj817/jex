@@ -317,6 +317,10 @@ function makeProcessModule(): Exports {
     ['kill', fnBinding('process_kill', 2)],
     ['umask', fnBinding('process_umask', 1)],
     ['abort', fnBinding('process_abort', 0, false)],
+    ['binding', fnBinding('process_binding', 1)],
+    ['dlopen', fnBinding('process_dlopen', 3, true, true, 'process.dlopen requires ARC')],
+    ['sourceMapsEnabled', valBinding('process_sourceMapsEnabled')],
+    ['setSourceMapsEnabled', fnBinding('process_setSourceMapsEnabled', 2)],
     ['getActiveResourcesInfo', fnBinding('process_getActiveResourcesInfo', 0, false)],
     [
       'setUncaughtExceptionCaptureCallback',
@@ -568,11 +572,6 @@ export function wrapBuiltinFn(
   site: Node,
   b: Extract<Binding, { kind: 'builtin_fn' }>,
 ): IR {
-  if (b.op === 'mod_createRequire')
-    env.unit.fail(
-      site,
-      'createRequire() requires a top-level variable with import.meta.url, import.meta.filename, or a static path/file URL',
-    )
   if (b.needsArc && env.state.noArc)
     env.unit.fail(site, b.arcMsg ?? 'Promise and async require ARC')
   if (b.throws) env.state.control = env.state.exceptions = true

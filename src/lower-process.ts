@@ -110,7 +110,6 @@ export function materializeNamespace(
   for (const [k, b] of exports) {
     if (!b || k === 'default') continue
     if (b.kind === 'builtin_fn') {
-      if (b.op === 'mod_createRequire') continue
       if (b.needsArc && env.state.noArc) continue
       env.state.objectMethods.add(k)
       entries.push(['str', k], wrapBuiltinFn(env, site, b))
@@ -211,14 +210,19 @@ export function lowerProcessMember(
         'kill',
         'umask',
         'abort',
+        'binding',
+        'dlopen',
+        'setSourceMapsEnabled',
       ].includes(prop)
     ) {
       return wrapBuiltinFn(env, n, {
         kind: 'builtin_fn',
         op: `process_${prop}`,
-        arity: prop === 'cwd' || prop === 'uptime' || prop === 'abort' ? 0 : 1,
+        arity:
+          prop === 'cwd' || prop === 'uptime' || prop === 'abort' ? 0 : prop === 'dlopen' ? 2 : 1,
         throws: true,
-        needsArc: prop === 'nextTick',
+        needsArc: prop === 'nextTick' || prop === 'dlopen',
+        arcMsg: prop === 'dlopen' ? 'process.dlopen requires ARC' : undefined,
       })
     }
     if (
@@ -238,6 +242,7 @@ export function lowerProcessMember(
         'execPath',
         'title',
         'allowedNodeEnvironmentFlags',
+        'sourceMapsEnabled',
       ].includes(prop)
     )
       return ['builtin', `process_${prop}`]
@@ -296,7 +301,8 @@ export function lowerProcessCall(
       name === 'emitWarning' ||
       name === 'loadEnvFile' ||
       name === 'kill' ||
-      name === 'umask'
+      name === 'umask' ||
+      name === 'setSourceMapsEnabled'
     ) {
       env.state.control = env.state.exceptions = true
       return ['builtin', `process_${name}`, ...evalArgs()]
@@ -325,7 +331,12 @@ export function lowerProcessCall(
     }
     if (name === 'binding') {
       env.state.control = env.state.exceptions = true
-      return ['builtin', 'process_binding_stub', ...evalArgs()]
+      return ['builtin', 'process_binding', ...evalArgs()]
+    }
+    if (name === 'dlopen') {
+      if (env.state.noArc) env.unit.fail(n, 'process.dlopen requires ARC')
+      env.state.control = env.state.exceptions = true
+      return ['builtin', 'process_dlopen', ...evalArgs()]
     }
     env.unit.fail(n, `unsupported process.${name}`)
   }

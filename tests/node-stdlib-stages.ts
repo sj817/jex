@@ -310,13 +310,28 @@ export function stage15IpcTestProxyTests({
 function stage16RejectTests(tmp: string) {
   const invalid = [
     'import Module from "node:module"; Module("a")',
-    'import { createRequire } from "node:module"; const x = "a"; createRequire(x)',
-    'import { createRequire } from "node:module"; const req = createRequire(import.meta.url); const s = "node:path"; req(s)',
-    'import { createRequire } from "node:module"; const req = createRequire(import.meta.url); const f = req; console.log(f)',
     'import "nonexistent-npm-pkg-44"',
   ]
   for (const code of invalid) {
     assert.throws(() => lower('invalid-44.ts', code), /invalid-44\.ts:\d+:\d+/)
+  }
+  const noArcRejects: [string, RegExp][] = [
+    [
+      'import { createRequire } from "node:module"; const x = "a"; createRequire(x)',
+      /runtime createRequire requires ARC/,
+    ],
+    [
+      'import { registerHooks } from "node:module"; registerHooks({})',
+      /module\.registerHooks requires ARC/,
+    ],
+    ['process.dlopen({}, "a.node")', /process\.dlopen requires ARC/],
+    [
+      'import { Worker } from "node:worker_threads"; new Worker("w.js")',
+      /worker_threads\.Worker requires ARC/,
+    ],
+  ]
+  for (const [code, pattern] of noArcRejects) {
+    assert.throws(() => lower('noarc-54.ts', code, { noArc: true }), pattern)
   }
 
   const badCjsDir = join(tmp, 'bad-cjs-44')
