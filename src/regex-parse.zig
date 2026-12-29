@@ -137,7 +137,7 @@ const RegexParser = struct {
         return val;
     }
 
-    fn parseClassAtom(self: *RegexParser, cls: *CharClass) ParseErr!?u16 {
+    fn parseClassAtom(self: *RegexParser, cls: *CharClass, ranges: *std.ArrayList(CharRange)) ParseErr!?u16 {
         const c = self.pat[self.pos];
         self.pos += 1;
         if (c != '\\') return c;
@@ -169,6 +169,11 @@ const RegexParser = struct {
                 cls.not_space = true;
                 return null;
             },
+            'p' => {
+                if (!self.flags.unicode) return 'p';
+                try RegexExt.parseUnicodeProp(self.pat, &self.pos, ranges);
+                return null;
+            },
             'b' => return 0x08,
             'n' => return '\n',
             'r' => return '\r',
@@ -190,10 +195,10 @@ const RegexParser = struct {
             self.pos += 1;
         }
         while (self.pos < self.pat.len and self.pat[self.pos] != ']') {
-            const first = try self.parseClassAtom(&cls);
+            const first = try self.parseClassAtom(&cls, &ranges);
             if (first != null and self.pos + 1 < self.pat.len and self.pat[self.pos] == '-' and self.pat[self.pos + 1] != ']') {
                 self.pos += 1;
-                const second = try self.parseClassAtom(&cls) orelse return error.InvalidPattern;
+                const second = try self.parseClassAtom(&cls, &ranges) orelse return error.InvalidPattern;
                 if (first.? > second) return error.InvalidPattern;
                 ranges.append(allocator, .{ .lo = first.?, .hi = second }) catch @panic("out of memory");
             } else if (first) |ch| {
@@ -264,7 +269,17 @@ const RegexParser = struct {
                     _ = self.emit(.{ .char = 'k' });
                 }
             },
-            'p', 'P' => if (self.flags.unicode) fail("unicode property escapes are not supported") else {
+            'p', 'P' => if (self.flags.unicode) {
+                var ranges: std.ArrayList(CharRange) = .empty;
+                errdefer ranges.deinit(allocator);
+                try RegexExt.parseUnicodeProp(self.pat, &self.pos, &ranges);
+                const idx = self.classes.items.len;
+                self.classes.append(allocator, .{
+                    .negated = c == 'P',
+                    .ranges = ranges.toOwnedSlice(allocator) catch @panic("out of memory"),
+                }) catch @panic("out of memory");
+                _ = self.emit(.{ .class = idx });
+            } else {
                 _ = self.emit(.{ .char = c });
             },
             '0' => _ = self.emit(.{ .char = 0 }),

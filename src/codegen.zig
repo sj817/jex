@@ -84,7 +84,7 @@ const Emitter = struct {
         for (items) |item| {
             if (item != .array) continue;
             const op = tag(item);
-            if (self.canThrowOp(op) or self.containsThrowing(item.array.items[1..])) return true;
+            if (self.canThrowOp(op) or is(op, "write") or is(op, "setPriv") or is(op, "define") or is(op, "defineOwn") or self.containsThrowing(item.array.items[1..])) return true;
         }
         return false;
     }

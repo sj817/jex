@@ -30,7 +30,12 @@ import {
   uint8Calls,
   urlCalls,
 } from './ir.ts'
-import { lowerAsyncNew, lowerAsyncObject } from './lower-async-assign.ts'
+import {
+  lowerAsyncAssign,
+  lowerAsyncEffect,
+  lowerAsyncNew,
+  lowerAsyncObject,
+} from './lower-async-assign.ts'
 import { lowerInstanceof, lowerTaggedTemplate } from './lower-builtin.ts'
 import { lowerClassExpression } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
@@ -38,7 +43,7 @@ import { lowerYieldExpr, nodeHasSuspend } from './lower-gen.ts'
 import { isProcessEnvMember, lowerProcessCall } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
 
-export { lowerAsyncAssign } from './lower-async-assign.ts'
+export { lowerAsyncAssign, lowerAsyncEffect } from './lower-async-assign.ts'
 
 export type AsyncState = [number, number, IR[]]
 export type HandlerFrame = { pc: number; errSlot: number }
@@ -326,6 +331,7 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
     if (env.builtin(c, name)) env.unit.fail(n, `${name} requires new`)
   if (env.builtin(c, 'Buffer')) env.unit.fail(n, 'use Buffer.from or Buffer.alloc')
   if (env.builtin(c, 'RegExp')) return ['builtin', 'regex_call', ...lowerArgList(ctx, n.arguments)]
+  if (env.builtin(c, 'Array')) return ['builtin', 'array_new', ...lowerArgList(ctx, n.arguments)]
   if (c.type === 'Identifier' && env.builtin(c, c.name) && globalCalls.has(c.name))
     return ['builtin', `global_${c.name}`, ...lowerArgList(ctx, n.arguments)]
   if (c.type === 'MemberExpression' && c.object.type === 'Super') {
@@ -447,6 +453,30 @@ function lowerAsyncBinary(ctx: AsyncCtx, n: Extract<Node, { type: 'BinaryExpress
   return [n.operator, left, lowerAsyncExpr(ctx, n.right)]
 }
 
+function lowerAsyncUnary(ctx: AsyncCtx, n: Extract<Node, { type: 'UnaryExpression' }>): IR {
+  if (n.operator === 'typeof') return ['typeof', lowerAsyncExpr(ctx, n.argument)]
+  if (n.operator === 'void') return ['void', lowerAsyncExpr(ctx, n.argument)]
+  if (n.operator === 'delete') {
+    const arg = n.argument
+    if (arg.type === 'Identifier') ctx.env.unit.fail(n, 'delete of unqualified identifier')
+    if (arg.type === 'MemberExpression') {
+      if (arg.property.type === 'PrivateIdentifier')
+        ctx.env.unit.fail(n, 'cannot delete private member')
+      const rawO = lowerAsyncExpr(ctx, arg.object)
+      const obj = arg.computed && containsAwait(arg.property) ? spill(ctx, rawO) : rawO
+      const key: IR = arg.computed ? lowerAsyncExpr(ctx, arg.property) : ['str', arg.property.name]
+      if (arg.object.type === 'MemberExpression' && isProcessEnvMember(ctx.env, arg.object))
+        return ['builtin', 'process_env_delete', key]
+      return ['delete', obj, key]
+    }
+    return ['lazy', '??', ['void', lowerAsyncExpr(ctx, arg)], ['bool', true]]
+  }
+  if (!['!', '-', '+', '~'].includes(n.operator))
+    ctx.env.unit.fail(n, `unsupported unary ${n.operator}`)
+  const op = n.operator === '-' ? 'neg' : n.operator === '+' ? 'pos' : n.operator
+  return [op, lowerAsyncExpr(ctx, n.argument)]
+}
+
 export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
   if (!n) throw Error('missing expression')
   const rep = ctx.env.replacements.get(n)
@@ -471,31 +501,8 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
     case 'TSTypeAssertion':
     case 'ParenthesizedExpression':
       return lowerAsyncExpr(ctx, n.expression)
-    case 'UnaryExpression': {
-      if (n.operator === 'typeof') return ['typeof', lowerAsyncExpr(ctx, n.argument)]
-      if (n.operator === 'void') return ['void', lowerAsyncExpr(ctx, n.argument)]
-      if (n.operator === 'delete') {
-        const arg = n.argument
-        if (arg.type === 'Identifier') ctx.env.unit.fail(n, 'delete of unqualified identifier')
-        if (arg.type === 'MemberExpression') {
-          if (arg.property.type === 'PrivateIdentifier')
-            ctx.env.unit.fail(n, 'cannot delete private member')
-          const rawO = lowerAsyncExpr(ctx, arg.object)
-          const obj = arg.computed && containsAwait(arg.property) ? spill(ctx, rawO) : rawO
-          const key: IR = arg.computed
-            ? lowerAsyncExpr(ctx, arg.property)
-            : ['str', arg.property.name]
-          if (arg.object.type === 'MemberExpression' && isProcessEnvMember(ctx.env, arg.object))
-            return ['builtin', 'process_env_delete', key]
-          return ['delete', obj, key]
-        }
-        return ['lazy', '??', ['void', lowerAsyncExpr(ctx, arg)], ['bool', true]]
-      }
-      if (!['!', '-', '+', '~'].includes(n.operator))
-        ctx.env.unit.fail(n, `unsupported unary ${n.operator}`)
-      const op = n.operator === '-' ? 'neg' : n.operator === '+' ? 'pos' : n.operator
-      return [op, lowerAsyncExpr(ctx, n.argument)]
-    }
+    case 'UnaryExpression':
+      return lowerAsyncUnary(ctx, n)
     case 'BinaryExpression':
       return lowerAsyncBinary(ctx, n)
     case 'LogicalExpression':
@@ -506,6 +513,13 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
       return lowerAsyncChain(ctx, n.expression)
     case 'CallExpression':
       return lowerAsyncCall(ctx, n)
+    case 'AssignmentExpression':
+      return lowerAsyncAssign(ctx, n)
+    case 'SequenceExpression': {
+      if (!n.expressions.length) return ['undefined']
+      for (const sub of n.expressions.slice(0, -1)) lowerAsyncEffect(ctx, sub)
+      return lowerAsyncExpr(ctx, n.expressions[n.expressions.length - 1])
+    }
     case 'NewExpression':
       return lowerAsyncNew(ctx, n)
     case 'MemberExpression': {

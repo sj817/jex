@@ -292,6 +292,7 @@ export const throwingGlobalCalls = new Set([
   'structuredClone',
 ])
 export const builtinNewOps: readonly (readonly [string, string, boolean, boolean, string?])[] = [
+  ['Array', 'array_new', true, false],
   ['Map', 'mapNew', false, false],
   ['Set', 'setNew', false, false],
   ['WeakMap', 'weakmap_new', true, true, 'WeakMap requires ARC'],

@@ -15,6 +15,29 @@ export function privateMangle(slot: number, name: string): string {
   return `\x00#s${slot}:${name}`
 }
 
+function maybeCallableExpr(n: Node | null | undefined): boolean {
+  if (!n) return false
+  if (
+    n.type === 'ParenthesizedExpression' ||
+    n.type === 'TSAsExpression' ||
+    n.type === 'TSSatisfiesExpression' ||
+    n.type === 'TSNonNullExpression' ||
+    n.type === 'TSTypeAssertion'
+  ) {
+    return maybeCallableExpr(n.expression)
+  }
+  return ![
+    'Literal',
+    'TemplateLiteral',
+    'UnaryExpression',
+    'UpdateExpression',
+    'ArrayExpression',
+    'ObjectExpression',
+    'NewExpression',
+    'ClassExpression',
+  ].includes(n.type)
+}
+
 function walkNodeForMethods(node: unknown, classMethods: Set<string>, objectMethods: Set<string>) {
   if (!node || typeof node !== 'object') return
   if (Array.isArray(node)) {
@@ -26,21 +49,33 @@ function walkNodeForMethods(node: unknown, classMethods: Set<string>, objectMeth
     for (const m of n.body.body) {
       if (m.type === 'MethodDefinition' && !m.computed && m.key.type === 'Identifier') {
         if (m.kind === 'method') classMethods.add(m.key.name)
+      } else if (
+        m.type === 'PropertyDefinition' &&
+        !m.computed &&
+        m.key.type === 'Identifier' &&
+        maybeCallableExpr(m.value)
+      ) {
+        objectMethods.add(m.key.name)
       }
     }
   } else if (n.type === 'ObjectExpression') {
     for (const p of n.properties) {
       if (p.type !== 'Property' || p.computed || p.kind !== 'init') continue
-      if (
-        p.method ||
-        p.value.type === 'ArrowFunctionExpression' ||
-        p.value.type === 'FunctionExpression'
-      ) {
+      if (p.method || maybeCallableExpr(p.value)) {
         const key =
           p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null
         if (typeof key === 'string') objectMethods.add(key)
       }
     }
+  } else if (
+    n.type === 'AssignmentExpression' &&
+    n.operator === '=' &&
+    n.left.type === 'MemberExpression' &&
+    !n.left.computed &&
+    n.left.property.type === 'Identifier' &&
+    maybeCallableExpr(n.right)
+  ) {
+    objectMethods.add(n.left.property.name)
   }
   for (const val of Object.values(n)) {
     if (val && typeof val === 'object') walkNodeForMethods(val, classMethods, objectMethods)

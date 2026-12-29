@@ -205,6 +205,14 @@ export const procMoreOps = new Set([
   'process_setUncaughtExceptionCaptureCallback',
   'process_hasUncaughtExceptionCaptureCallback',
   'process_allowedNodeEnvironmentFlags',
+  'process_object',
+  'process_stdout_columns',
+  'process_stdout_rows',
+  'process_stdout_hasColors',
+  'process_stderr_columns',
+  'process_stderr_rows',
+  'process_stderr_hasColors',
+  'process_defaultApp',
 ])
 
 export const procEventOps = new Set([

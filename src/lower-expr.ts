@@ -1,5 +1,4 @@
 import type {
-  ArrowFunctionExpression,
   CallExpression,
   MemberExpression,
   NewExpression,
@@ -23,7 +22,7 @@ import {
   throwingMethods,
   timerCalls,
 } from './ir.ts'
-import { lowerAssignment } from './lower-assign.ts'
+import { lowerAssignment, lowerAssignmentExpr } from './lower-assign.ts'
 import {
   checkNoArcMethod,
   lowerBuiltinMemberCall,
@@ -34,10 +33,13 @@ import {
   lowerTaggedTemplate,
 } from './lower-builtin.ts'
 import { lowerClassExpression } from './lower-class.ts'
+import { lowerBind } from './lower-stmt.ts'
+import { lowerFunctionExpr, lowerGlobalIdentValue } from './lower-values.ts'
 import {
   isProcessEnvMember,
   lowerProcessCall,
   lowerProcessMember,
+  materializeNamespace,
   wrapBuiltinFn,
 } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
@@ -78,38 +80,6 @@ function lowerChain(env: ScopeEnv, root: Node): IR {
     return ['guard', slot, value, result]
   }
   return next(0)
-}
-
-function lowerFunctionExpr(
-  env: ScopeEnv,
-  n: ArrowFunctionExpression | OxcFunction,
-  hasThis = false,
-): IR {
-  if (n.id || !n.body || (n.type === 'ArrowFunctionExpression' && n.generator))
-    env.unit.fail(n, 'expected an anonymous function')
-  if (n.async && env.state.noArc) env.unit.fail(n, 'Promise and async require ARC')
-  if (n.generator && env.state.noArc) env.unit.fail(n, 'generators require ARC')
-  const id = ++env.state.nextId
-  env.state.fnMeta[id] = ['', env.unit.file, env.unit.lineOf(n.start)]
-  const captures: IR[] = []
-  env.state.all[id] = env.state.compile(
-    env.unit,
-    n.params,
-    n.body.type === 'BlockStatement' ? n.body.body : n.body,
-    {
-      outer:
-        n.type === 'ArrowFunctionExpression'
-          ? (name) => env.lookup(name)
-          : (name) => (name === '#this' ? undefined : env.lookup(name)),
-      captures,
-      privates: env.privates,
-      classSelfs: env.classSelfs,
-      hasThis: hasThis || n.type === 'FunctionExpression',
-      isAsync: n.async,
-      isGenerator: n.generator,
-    },
-  )
-  return ['closure', id, callbackArity(n.params), ...captures]
 }
 
 function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
@@ -371,6 +341,10 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   if (env.builtin(c, 'Date')) {
     return ['builtin', 'date_call', ...n.arguments.map((a) => lowerExpr(env, a))]
   }
+  if (env.builtin(c, 'Array')) {
+    env.state.control = env.state.exceptions = true
+    return ['builtin', 'array_new', ...n.arguments.map((a) => lowerExpr(env, a))]
+  }
   if (c.type === 'Identifier' && env.builtin(c, c.name) && globalCalls.has(c.name)) {
     if (c.name === 'queueMicrotask' && env.state.noArc)
       env.unit.fail(n, 'Promise and async require ARC')
@@ -450,6 +424,30 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   return ['call', fn.id, ...args]
 }
 
+function lowerIdentifier(env: ScopeEnv, n: Extract<Node, { type: 'Identifier' }>): IR {
+  const ref = env.lookup(n.name)
+  if (ref?.pending) env.unit.fail(n, 'binding used before initialization')
+  if (ref) return env.load(ref)
+  const selfSlot = env.classSelfs.get(n.name)
+  if (selfSlot !== undefined) return ['global', selfSlot]
+  const binding = env.unit.names.get(n.name)
+  if (binding?.kind === 'fn') return ['named', binding.id, callbackArity(binding.n.params)]
+  if (binding?.kind === 'value') return ['global', binding.id]
+  if (binding?.kind === 'builtin_fn') return wrapBuiltinFn(env, n, binding)
+  if (binding?.kind === 'builtin_val')
+    return binding.prop
+      ? ['get', ['builtin', binding.op], ['str', binding.prop]]
+      : ['builtin', binding.op]
+  if (binding?.kind === 'namespace') return materializeNamespace(env, n, binding.exports)
+  if (n.name === 'undefined' && !binding) return ['undefined']
+  if (!binding && (n.name === 'NaN' || n.name === 'Infinity')) return ['special', n.name]
+  if (!binding) {
+    const gv = lowerGlobalIdentValue(env, n)
+    if (gv) return gv
+  }
+  return env.unit.fail(n, `unknown binding ${n.name}`)
+}
+
 export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
   if (!n) throw Error('missing expression')
   const replacement = env.replacements.get(n)
@@ -510,24 +508,21 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
       return env.unit.fail(n, 'unsupported literal')
     case 'UpdateExpression':
       return lowerAssignment(env, n, lowerExpr)
-    case 'Identifier': {
-      const ref = env.lookup(n.name)
-      if (ref?.pending) env.unit.fail(n, 'binding used before initialization')
-      if (ref) return env.load(ref)
-      const selfSlot = env.classSelfs.get(n.name)
-      if (selfSlot !== undefined) return ['global', selfSlot]
-      const binding = env.unit.names.get(n.name)
-      if (binding?.kind === 'fn') return ['named', binding.id, callbackArity(binding.n.params)]
-      if (binding?.kind === 'value') return ['global', binding.id]
-      if (binding?.kind === 'builtin_fn') return wrapBuiltinFn(env, n, binding)
-      if (binding?.kind === 'builtin_val')
-        return binding.prop
-          ? ['get', ['builtin', binding.op], ['str', binding.prop]]
-          : ['builtin', binding.op]
-      if (n.name === 'undefined' && !binding) return ['undefined']
-      if (!binding && (n.name === 'NaN' || n.name === 'Infinity')) return ['special', n.name]
-      return env.unit.fail(n, `unknown binding ${n.name}`)
+    case 'AssignmentExpression':
+      return lowerAssignmentExpr(env, n, lowerExpr, lowerBind)
+    case 'SequenceExpression': {
+      const exprs = n.expressions
+      if (!exprs.length) return ['undefined']
+      if (exprs.length === 1) return lowerExpr(env, exprs[0])
+      const effects: IR[] = exprs.slice(0, -1).map((e) => {
+        const inner = e.type === 'ParenthesizedExpression' ? e.expression : e
+        if (inner.type === 'AssignmentExpression') return lowerAssignment(env, inner, lowerExpr)
+        return ['discard', lowerExpr(env, inner)]
+      })
+      return ['seq', ...effects, lowerExpr(env, exprs[exprs.length - 1])]
     }
+    case 'Identifier':
+      return lowerIdentifier(env, n)
     case 'TSAsExpression':
     case 'TSSatisfiesExpression':
     case 'TSNonNullExpression':

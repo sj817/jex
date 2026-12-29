@@ -580,6 +580,7 @@ pub fn main(init: std.process.Init) !void {
         .{ feat.fs_os, NodeFs37 },           .{ feat.fs_os, FsFdTable },
         .{ feat.proxy, ProxyOps },           .{ feat.weak, WeakRuntime },
         .{ feat.symbol, SymbolRuntime },     .{ feat.util_web, ConsoleExtra },
+        .{ true, Objects },
     }) |entry_c| {
         if (comptime entry_c[0]) entry_c[1].cleanup();
     }

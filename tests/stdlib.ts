@@ -29,6 +29,7 @@ import {
   stage15IpcTestProxyTests,
   stage16ModuleNpmTests,
 } from './node-stdlib-stages.ts'
+import { stage17NpmIdiomsTests } from './npm-compat.ts'
 import { type RunnerHooks, spawnAsync } from './runner.ts'
 
 export function stdlibExtraTests(hooks: RunnerHooks) {
@@ -118,6 +119,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   stage14RsaTlsHttp2Tests(hooks)
   stage15IpcTestProxyTests(hooks)
   stage16ModuleNpmTests(hooks)
+  stage17NpmIdiomsTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {

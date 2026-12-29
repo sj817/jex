@@ -4,7 +4,12 @@ import type { Binding, BuiltinFnBinding, Exports } from './modules.ts'
 import { resolveExtraBuiltinModule } from './node-builtins-extra.ts'
 import type { ScopeEnv } from './scope.ts'
 
-export { isProcessEnvMember, lowerProcessCall, lowerProcessMember } from './lower-process.ts'
+export {
+  isProcessEnvMember,
+  lowerProcessCall,
+  lowerProcessMember,
+  materializeNamespace,
+} from './lower-process.ts'
 
 function fnBinding(
   op: string,
@@ -260,10 +265,16 @@ function makeProcessModule(): Exports {
   const stdout: Exports = new Map([
     ['write', fnBinding('process_stdout_write', 1)],
     ['isTTY', valBinding('process_stdout_isTTY')],
+    ['columns', valBinding('process_stdout_columns')],
+    ['rows', valBinding('process_stdout_rows')],
+    ['hasColors', fnBinding('process_stdout_hasColors', 0, false)],
   ])
   const stderr: Exports = new Map([
     ['write', fnBinding('process_stderr_write', 1)],
     ['isTTY', valBinding('process_stderr_isTTY')],
+    ['columns', valBinding('process_stderr_columns')],
+    ['rows', valBinding('process_stderr_rows')],
+    ['hasColors', fnBinding('process_stderr_hasColors', 0, false)],
   ])
   const root: Exports = new Map([
     ['argv', valBinding('process_argv')],
@@ -280,6 +291,7 @@ function makeProcessModule(): Exports {
     ['features', valBinding('process_features')],
     ['execPath', valBinding('process_execPath')],
     ['title', valBinding('process_title')],
+    ['defaultApp', valBinding('process_defaultApp')],
     ['exitCode', valBinding('process_get_exitCode')],
     ['connected', valBinding('process_connected')],
     ['send', fnBinding('process_send', 2, true, true, 'process.send requires ARC')],

@@ -437,4 +437,41 @@ const Objects = struct {
         }
         return Collection.make(true, out_items.items);
     }
+    var proto_sentinels: [5]?*Collection = .{ null, null, null, null, null };
+    fn protoSentinel(comptime idx: usize, args: []const V) V {
+        defer Builtins.release(args);
+        if (proto_sentinels[idx] == null) {
+            const v = Collection.make(false, &.{});
+            proto_sentinels[idx] = v.collection;
+        }
+        return (V{ .collection = proto_sentinels[idx].? }).read();
+    }
+    fn cleanup() void {
+        for (&proto_sentinels) |*slot| {
+            if (slot.*) |c| {
+                slot.* = null;
+                c.drop();
+            }
+        }
+    }
+    fn arrayNew(args: []const V) V {
+        defer Builtins.release(args);
+        if (args.len == 0) return Collection.make(true, &.{});
+        if (args.len == 1 and args[0] == .num) {
+            const n = args[0].num;
+            if (!std.math.isFinite(n) or n < 0 or n > 4294967295.0 or @trunc(n) != n)
+                return Flow.throwError("RangeError", "Invalid array length");
+            const len: usize = @intFromFloat(n);
+            const arr = Collection.make(true, &.{});
+            if (len > 0) {
+                arr.collection.items = allocator.alloc(V, len) catch @panic("out of memory");
+                @memset(arr.collection.items, .undef);
+            }
+            return arr;
+        }
+        var pack: Pack = .{};
+        defer pack.free();
+        for (args) |item| pack.add(item.read());
+        return Collection.make(true, pack.values.items);
+    }
 };

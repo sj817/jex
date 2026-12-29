@@ -54,6 +54,7 @@ import {
   webSocketConstants,
   webStreamKinds,
 } from './ir.ts'
+import { lowerBuiltinStaticFnValue, lowerGlobalThisProp } from './lower-values.ts'
 import type { ScopeEnv } from './scope.ts'
 
 export function lowerInstanceof(
@@ -164,6 +165,8 @@ export function lowerBuiltinStaticMember(env: ScopeEnv, n: MemberExpression): IR
     return ['num', value]
   }
   if (env.builtin(obj, 'Number')) {
+    const fnVal = lowerBuiltinStaticFnValue(env, n, obj, prop)
+    if (fnVal) return fnVal
     const value = numberConstants.get(prop)
     if (value === undefined) env.unit.fail(n, 'unsupported Number member')
     if (value === 'NaN' || value === 'Infinity') return ['special', value]
@@ -192,8 +195,7 @@ export function lowerBuiltinStaticMember(env: ScopeEnv, n: MemberExpression): IR
     env.unit.fail(n, `unsupported navigator.${prop}`)
   }
   if (env.builtin(obj, 'globalThis') || env.builtin(obj, 'global')) {
-    if (prop === 'undefined') return ['undefined']
-    if (prop === 'NaN' || prop === 'Infinity') return ['special', prop]
+    return lowerGlobalThisProp(env, n, prop)
   }
   if (env.builtin(obj, 'Error')) {
     if (prop === 'stackTraceLimit') {
@@ -210,6 +212,8 @@ export function lowerBuiltinStaticMember(env: ScopeEnv, n: MemberExpression): IR
     if (env.builtin(obj, 'Uint8Array')) return ['num', 1]
     for (const [name, , size] of typedArraySpecs) if (env.builtin(obj, name)) return ['num', size]
   }
+  const fnVal = lowerBuiltinStaticFnValue(env, n, obj, prop)
+  if (fnVal) return fnVal
   return null
 }
 

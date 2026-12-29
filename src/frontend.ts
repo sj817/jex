@@ -48,6 +48,7 @@ function compileFunction(
     options.hasThis,
     options.noReturn,
     options.classSelfs,
+    options.selfFn,
   )
   for (const p of realParams) env.reserve(p)
   const code: IR[] = realParams.flatMap((p, i) =>
@@ -102,6 +103,13 @@ function compileFunction(
   }
   if (Array.isArray(restBody)) code.push(...lowerSequence(env, restBody))
   else code.push(['return', lowerExpr(env, restBody)])
+  if (env.selfSlot && options.selfFn) {
+    code.unshift([
+      'init',
+      env.selfSlot.slot,
+      ['selfClosure', options.selfFn.id, options.selfFn.arity],
+    ])
+  }
   env.runFixups()
   return [fixed, env.count, code]
 }
@@ -117,7 +125,7 @@ function pruneFunctions(
   const fnMeta: FnMeta[] = [entryMeta]
   const ids = new Map<number, number>()
   function rewrite(ir: IR) {
-    if (['call', 'named', 'closure'].includes(ir[0]) && typeof ir[1] === 'number') {
+    if (['call', 'named', 'closure', 'selfClosure'].includes(ir[0]) && typeof ir[1] === 'number') {
       const old = ir[1]
       const id = ids.get(old) ?? functions.length
       if (!ids.has(old)) {

@@ -460,4 +460,87 @@ const ProcessExtra39 = struct {
         }
         return set_v;
     }
+
+    fn stdColumns(fd: i32, args: []const V) V {
+        defer Builtins.release(args);
+        const tty = ProcessExtra.stdIsTty(fd);
+        return if (tty == .boolean and tty.boolean) num(80) else .undef;
+    }
+
+    fn stdRows(fd: i32, args: []const V) V {
+        defer Builtins.release(args);
+        const tty = ProcessExtra.stdIsTty(fd);
+        return if (tty == .boolean and tty.boolean) num(24) else .undef;
+    }
+
+    fn stdHasColors(fd: i32, args: []const V) V {
+        defer Builtins.release(args);
+        const tty = ProcessExtra.stdIsTty(fd);
+        return boolean(tty == .boolean and tty.boolean);
+    }
+
+    fn procThunk(comptime kind: u8) *const fn (Frame) V {
+        return struct {
+            fn call(frame: Frame) V {
+                return switch (kind) {
+                    0 => ProcessBuiltin.cwd(frame.args),
+                    1 => ProcessBuiltin.exit(frame.args),
+                    2 => ProcessBuiltin.uptime(frame.args),
+                    3 => ProcessBuiltin.hrtime(frame.args),
+                    4 => ProcessBuiltin.memoryUsage(frame.args),
+                    5 => ProcessBuiltin.writeStream(frame.args, false),
+                    6 => ProcessBuiltin.writeStream(frame.args, true),
+                    7 => stdHasColors(1, frame.args),
+                    8 => stdHasColors(2, frame.args),
+                    else => unreachable,
+                };
+            }
+        }.call;
+    }
+
+    fn makeProcessObject(args: []const V) V {
+        defer Builtins.release(args);
+        const out_tty = ProcessExtra.stdIsTty(1);
+        const err_tty = ProcessExtra.stdIsTty(2);
+        const stdout_obj = Collection.make(false, &.{
+            str("isTTY"),     out_tty,
+            str("columns"),   stdColumns(1, &.{}),
+            str("rows"),      stdRows(1, &.{}),
+            str("hasColors"), if (out_tty == .boolean and out_tty.boolean) Callable.make(procThunk(7), 0, 0x5052_0007, &.{}) else .undef,
+            str("write"),     Callable.make(procThunk(5), 1, 0x5052_0005, &.{}),
+        });
+        const stderr_obj = Collection.make(false, &.{
+            str("isTTY"),     err_tty,
+            str("columns"),   stdColumns(2, &.{}),
+            str("rows"),      stdRows(2, &.{}),
+            str("hasColors"), if (err_tty == .boolean and err_tty.boolean) Callable.make(procThunk(8), 0, 0x5052_0008, &.{}) else .undef,
+            str("write"),     Callable.make(procThunk(6), 1, 0x5052_0006, &.{}),
+        });
+        const stdin_obj = Collection.make(false, &.{ str("isTTY"), ProcessExtra.stdIsTty(0) });
+        return Collection.make(false, &.{
+            str("argv"),        ProcessBuiltin.getArgv(),
+            str("argv0"),       ProcessMore.argv0(&.{}),
+            str("execArgv"),    ProcessMore.execArgv(&.{}),
+            str("env"),         ProcessBuiltin.getEnvObject(),
+            str("platform"),    str(ProcessBuiltin.platformName()),
+            str("arch"),        str(ProcessBuiltin.archName()),
+            str("pid"),         ProcessBuiltin.getPid(),
+            str("ppid"),        ProcessMore.ppid(&.{}),
+            str("version"),     ProcessBuiltin.getVersion(),
+            str("versions"),    ProcessBuiltin.getVersions(),
+            str("release"),     ProcessMore.release(&.{}),
+            str("features"),    ProcessMore.features(&.{}),
+            str("execPath"),    ProcessBuiltin.getExecPath(),
+            str("title"),       ProcessBuiltin.getTitle(),
+            str("exitCode"),    if (ProcessExtra.exit_code) |c| num(@floatFromInt(c)) else .undef,
+            str("stdout"),      stdout_obj,
+            str("stderr"),      stderr_obj,
+            str("stdin"),       stdin_obj,
+            str("cwd"),         Callable.make(procThunk(0), 0, 0x5052_0000, &.{}),
+            str("exit"),        Callable.make(procThunk(1), 1, 0x5052_0001, &.{}),
+            str("uptime"),      Callable.make(procThunk(2), 0, 0x5052_0002, &.{}),
+            str("hrtime"),      Callable.make(procThunk(3), 1, 0x5052_0003, &.{}),
+            str("memoryUsage"), Callable.make(procThunk(4), 0, 0x5052_0004, &.{}),
+        });
+    }
 };

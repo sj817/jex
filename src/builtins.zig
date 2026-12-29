@@ -208,6 +208,12 @@ const Builtins = struct {
         if (comptime eq(u8, name, "object_is")) return Objects.objectIs(args);
         if (comptime eq(u8, name, "array_from")) return Objects.arrayFrom(args);
         if (comptime eq(u8, name, "array_of")) return Objects.arrayOf(args);
+        if (comptime eq(u8, name, "array_new")) return Objects.arrayNew(args);
+        if (comptime eq(u8, name, "proto_object")) return Objects.protoSentinel(0, args);
+        if (comptime eq(u8, name, "proto_array")) return Objects.protoSentinel(1, args);
+        if (comptime eq(u8, name, "proto_string")) return Objects.protoSentinel(2, args);
+        if (comptime eq(u8, name, "proto_number")) return Objects.protoSentinel(3, args);
+        if (comptime eq(u8, name, "proto_function")) return Objects.protoSentinel(4, args);
         if (comptime eq(u8, name, "template_obj")) return templateObj(args);
         if (comptime eq(u8, name, "string_fromCharCode")) return StringExtra.fromCharCode(args);
         if (comptime eq(u8, name, "string_fromCodePoint")) return StringExtra.fromCodePoint(args);
@@ -298,6 +304,7 @@ const Builtins = struct {
         }
         defer base.drop();
         defer release(args);
+        if (comptime eq(u8, name, "hasOwnProperty")) return Objects.objectHasOwn(&.{ base.read(), arg(args, 0).read() });
         if (base == .str) {
             if (comptime feat.intl) {
                 if (comptime eq(u8, name, "normalize")) return IntlBuiltin.stringNormalize(base, args);

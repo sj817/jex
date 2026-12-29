@@ -37,6 +37,7 @@ export type ClassScope = {
   staticItems?: (Field | StaticBlock)[]
   privates?: PrivateScope
 }
+export type SelfFn = { name: string; id: number; arity: number }
 export type CompileOptions = {
   top?: boolean
   outer?: (name: string) => Slot | undefined
@@ -44,6 +45,7 @@ export type CompileOptions = {
   home?: ClassScope
   privates?: PrivateScope
   classSelfs?: Map<string, number>
+  selfFn?: SelfFn
   hasThis?: boolean
   noReturn?: boolean
   isAsync?: boolean

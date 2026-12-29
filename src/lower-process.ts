@@ -1,10 +1,21 @@
 import type { CallExpression, MemberExpression, Node } from 'oxc-parser'
-import type { IR } from './ir.ts'
+import { callbackArity, type IR } from './ir.ts'
 import type { Exports } from './modules.ts'
 import { resolveBuiltinModule, wrapBuiltinFn } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
 
-function materializeModule(env: ScopeEnv, site: Node, exports: Exports): IR {
+export function materializeNamespace(
+  env: ScopeEnv,
+  site: Node,
+  exports: Exports,
+  seen = new Set<Exports>(),
+): IR {
+  const argvBinding = exports.get('argv')
+  if (argvBinding?.kind === 'builtin_val' && argvBinding.op === 'process_argv') {
+    return ['builtin', 'process_object']
+  }
+  if (seen.has(exports)) return ['object']
+  seen.add(exports)
   const entries: IR[] = []
   for (const [k, b] of exports) {
     if (!b || k === 'default') continue
@@ -16,6 +27,13 @@ function materializeModule(env: ScopeEnv, site: Node, exports: Exports): IR {
     } else if (b.kind === 'builtin_val') {
       const valIr: IR = b.prop ? ['get', ['builtin', b.op], ['str', b.prop]] : ['builtin', b.op]
       entries.push(['str', k], valIr)
+    } else if (b.kind === 'fn') {
+      env.state.objectMethods.add(k)
+      entries.push(['str', k], ['named', b.id, callbackArity(b.n.params)])
+    } else if (b.kind === 'value') {
+      entries.push(['str', k], ['global', b.id])
+    } else if (b.kind === 'namespace') {
+      entries.push(['str', k], materializeNamespace(env, site, b.exports, seen))
     }
   }
   return ['object', ...entries]
@@ -64,12 +82,15 @@ export function lowerProcessMember(
       obj.property.name === 'stderr') &&
     !n.computed &&
     n.property.type === 'Identifier' &&
-    n.property.name === 'isTTY'
+    (n.property.name === 'isTTY' ||
+      ((obj.property.name === 'stdout' || obj.property.name === 'stderr') &&
+        (n.property.name === 'columns' || n.property.name === 'rows')))
   )
-    return ['builtin', `process_${obj.property.name}_isTTY`]
+    return ['builtin', `process_${obj.property.name}_${n.property.name}`]
   if (env.builtin(obj, 'process') && !n.computed && n.property.type === 'Identifier') {
     const prop = n.property.name
     if (prop === 'exitCode') return ['builtin', 'process_get_exitCode']
+    if (prop === 'defaultApp') return ['undefined']
     if (prop === 'connected') return ['builtin', 'process_connected']
     if (prop === 'send') return ['builtin', 'process_get_send']
     if (
@@ -132,7 +153,7 @@ export function lowerProcessCall(
         env.unit.fail(n, 'process.getBuiltinModule requires a static module specifier string')
       const mod = resolveBuiltinModule(arg0.value)
       if (!mod) return ['undefined']
-      return materializeModule(env, n, mod)
+      return materializeNamespace(env, n, mod)
     }
     if (name === 'setUncaughtExceptionCaptureCallback') {
       if (env.state.noArc) env.unit.fail(n, 'process uncaught capture requires ARC')
@@ -192,8 +213,9 @@ export function lowerProcessCall(
       return ['builtin', 'process_memoryUsage_rss', ...evalArgs()]
     }
     if (sub === 'stdout' || sub === 'stderr') {
-      if (name !== 'write') env.unit.fail(n, `unsupported process.${sub}.${name}`)
-      return ['builtin', `process_${sub}_write`, ...evalArgs()]
+      if (name !== 'write' && name !== 'hasColors')
+        env.unit.fail(n, `unsupported process.${sub}.${name}`)
+      return ['builtin', `process_${sub}_${name}`, ...evalArgs()]
     }
   }
   return null

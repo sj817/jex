@@ -7,6 +7,7 @@ import {
   type PrivateInfo,
   type PrivateScope,
   rawSlot,
+  type SelfFn,
   type Slot,
 } from './ir.ts'
 import { type Binding, bindings, type Unit } from './modules.ts'
@@ -20,6 +21,8 @@ export class ScopeEnv {
   home?: ClassScope
   privates?: PrivateScope
   classSelfs: Map<string, number>
+  selfFn?: SelfFn
+  selfSlot?: Local
   noReturn: boolean
   scopes: Map<string, Slot>[]
   captured: Map<string, Local>
@@ -42,6 +45,7 @@ export class ScopeEnv {
     hasThis = false,
     noReturn = false,
     classSelfs?: Map<string, number>,
+    selfFn?: SelfFn,
   ) {
     this.state = state
     this.unit = unit
@@ -51,6 +55,7 @@ export class ScopeEnv {
     this.home = home
     this.privates = privates ?? home?.privates
     this.classSelfs = classSelfs ?? new Map()
+    this.selfFn = selfFn
     this.noReturn = noReturn
     this.scopes = [new Map()]
     this.captured = new Map()
@@ -103,10 +108,24 @@ export class ScopeEnv {
     return result
   }
 
-  lookup(name: string): Slot | undefined {
+  lookup(name: string, fromOuter = false): Slot | undefined {
     if (name === '#this' && !this.ready) this.unit.fail(this.unit.body[0], 'this before super()')
     const local = this.scopes.findLast((s) => s.has(name))?.get(name) ?? this.captured.get(name)
-    if (local) return local
+    if (local) {
+      if (fromOuter && this.top && local.pending && this.unit.names.get(name)?.kind === 'value')
+        return undefined
+      return local
+    }
+    if (this.selfFn && name === this.selfFn.name) {
+      if (!this.selfSlot) {
+        this.selfSlot = {
+          slot: this.allocSlot(),
+          constant: true,
+          state: { captured: false, written: false },
+        }
+      }
+      return this.selfSlot
+    }
     const parent = this.outer?.(name)
     if (!parent || parent.pending) return parent
     parent.state.captured = true
@@ -129,21 +148,31 @@ export class ScopeEnv {
   }
 
   builtin(n: Node, name: string): boolean {
-    if (n.type === 'Identifier') {
-      if (this.lookup(n.name)) return false
-      const b = this.unit.names.get(n.name)
-      if (b?.kind === 'builtin_ctor') return b.name === name
-      return n.name === name && !b
+    let cur = n
+    while (
+      cur.type === 'ParenthesizedExpression' ||
+      cur.type === 'TSAsExpression' ||
+      cur.type === 'TSSatisfiesExpression' ||
+      cur.type === 'TSNonNullExpression' ||
+      cur.type === 'TSTypeAssertion'
+    ) {
+      cur = cur.expression
     }
-    if (n.type === 'MemberExpression') {
+    if (cur.type === 'Identifier') {
+      if (this.lookup(cur.name)) return false
+      const b = this.unit.names.get(cur.name)
+      if (b?.kind === 'builtin_ctor') return b.name === name
+      return cur.name === name && !b
+    }
+    if (cur.type === 'MemberExpression') {
       if (
-        !n.computed &&
-        n.property.type === 'Identifier' &&
-        n.property.name === name &&
-        (this.builtin(n.object, 'globalThis') || this.builtin(n.object, 'global'))
+        !cur.computed &&
+        cur.property.type === 'Identifier' &&
+        cur.property.name === name &&
+        (this.builtin(cur.object, 'globalThis') || this.builtin(cur.object, 'global'))
       )
         return true
-      const b = this.namespace(n)
+      const b = this.namespace(cur)
       return b?.kind === 'builtin_ctor' && b.name === name
     }
     return false
@@ -163,11 +192,7 @@ export class ScopeEnv {
   }
 
   declare(n: Node, constant: boolean): Local {
-    if (
-      n.type !== 'Identifier' ||
-      ('optional' in n && n.optional) ||
-      ('decorators' in n && n.decorators?.length)
-    )
+    if (n.type !== 'Identifier' || ('decorators' in n && n.decorators?.length))
       this.unit.fail(n, 'expected a plain identifier')
     if (this.current().has(n.name)) this.unit.fail(n, `duplicate binding ${n.name}`)
     const slot = this.allocSlot()

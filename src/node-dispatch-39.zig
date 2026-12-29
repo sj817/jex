@@ -40,6 +40,17 @@ const NodeDispatch39 = struct {
             if (comptime eq(u8, name, "process_setUncaughtExceptionCaptureCallback")) return ProcessExtra39.setUncaughtExceptionCaptureCallback(args);
             if (comptime eq(u8, name, "process_hasUncaughtExceptionCaptureCallback")) return ProcessExtra39.hasUncaughtExceptionCaptureCallback(args);
             if (comptime eq(u8, name, "process_allowedNodeEnvironmentFlags")) return ProcessExtra39.allowedNodeEnvironmentFlags(args);
+            if (comptime eq(u8, name, "process_object")) return ProcessExtra39.makeProcessObject(args);
+            if (comptime eq(u8, name, "process_stdout_columns")) return ProcessExtra39.stdColumns(1, args);
+            if (comptime eq(u8, name, "process_stdout_rows")) return ProcessExtra39.stdRows(1, args);
+            if (comptime eq(u8, name, "process_stdout_hasColors")) return ProcessExtra39.stdHasColors(1, args);
+            if (comptime eq(u8, name, "process_stderr_columns")) return ProcessExtra39.stdColumns(2, args);
+            if (comptime eq(u8, name, "process_stderr_rows")) return ProcessExtra39.stdRows(2, args);
+            if (comptime eq(u8, name, "process_stderr_hasColors")) return ProcessExtra39.stdHasColors(2, args);
+            if (comptime eq(u8, name, "process_defaultApp")) {
+                Builtins.release(args);
+                return .undef;
+            }
         }
         if (comptime feat.util_web) {
             if (comptime eq(u8, name, "util_isArray")) return NodeUtil39.isArray(args);

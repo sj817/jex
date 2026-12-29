@@ -74,6 +74,12 @@ const RtHelpers = struct {
             if (comptime feat.async_rt) if (pending == null) Microtasks.drainTick();
         }
     }
+    fn cloneClosure(code: *const fn (Frame) V, arity: usize, env_slice: []const V, kind: Callable.FnKind) V {
+        const vals = allocator.alloc(V, env_slice.len) catch @panic("out of memory");
+        defer allocator.free(vals);
+        for (env_slice, 0..) |v, i| vals[i] = v.read();
+        return Callable.makeKind(code, arity, 0, vals, kind);
+    }
 
     fn throwCodeError(name: []const u8, code: []const u8, msg: []const u8) V {
         const value = Collection.make(false, &.{

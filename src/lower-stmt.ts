@@ -12,6 +12,7 @@ import type { IR } from './ir.ts'
 import { lowerAssignment } from './lower-assign.ts'
 import { lowerClassDeclaration } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
+import { emitNestedFnDecl, type NestedFnPlan, prepareNestedFunctions } from './lower-values.ts'
 import type { Stmt } from './modules.ts'
 import type { ScopeEnv } from './scope.ts'
 
@@ -71,6 +72,8 @@ export function lowerBind(
 
 function lowerEffect(env: ScopeEnv, n: Node): IR {
   if (n.type === 'ParenthesizedExpression') return lowerEffect(env, n.expression)
+  if (n.type === 'SequenceExpression')
+    return ['block', ...n.expressions.map((e) => lowerEffect(env, e))]
   if (
     n.type === 'AssignmentExpression' &&
     n.operator === '=' &&
@@ -363,13 +366,47 @@ function lowerSyncUsing(env: ScopeEnv, decl: VariableDeclaration, idx: number, r
   return [...initStmts, ['tryDispose', valIr, ['block', ...tail]]]
 }
 
-function lowerSeqItems(env: ScopeEnv, nodes: Stmt[]): IR[] {
+function lowerSeqItems(
+  env: ScopeEnv,
+  nodes: Stmt[],
+  plan: NestedFnPlan | null = null,
+  offset = 0,
+): IR[] {
   const out: IR[] = []
   for (let i = 0; i < nodes.length; i++) {
+    const absIdx = offset + i
+    const pendingFns = plan?.before.get(absIdx)
+    if (pendingFns && plan) {
+      for (const fn of pendingFns) {
+        out.push(
+          ...emitNestedFnDecl(env, fn, plan, (id, val, isConst) =>
+            lowerBind(env, id, val, isConst ? 'const' : 'let'),
+          ),
+        )
+      }
+    }
     const n = nodes[i]
+    if (n.type === 'FunctionDeclaration') continue
     if (n.type === 'VariableDeclaration' && (n.kind === 'using' || n.kind === 'await using')) {
       out.push(...lowerSyncUsing(env, n, 0, nodes.slice(i + 1)))
       break
+    }
+    if (
+      n.type === 'VariableDeclaration' &&
+      (n.kind === 'let' || n.kind === 'const') &&
+      plan?.hoistedVars.size &&
+      n.declarations.some((d) => d.id.type === 'Identifier' && plan.hoistedVars.has(d.id.name))
+    ) {
+      const bindKind = n.kind === 'const' ? 'const' : 'let'
+      for (const d of n.declarations) {
+        const val = d.init ? lowerExpr(env, d.init) : (['undefined'] as IR)
+        if (d.id.type === 'Identifier' && plan.hoistedVars.has(d.id.name)) {
+          out.push(env.storeBinding(d.id, val))
+        } else {
+          out.push(...lowerBind(env, d.id, val, bindKind))
+        }
+      }
+      continue
     }
     out.push(...lowerStatement(env, n))
   }
@@ -377,9 +414,6 @@ function lowerSeqItems(env: ScopeEnv, nodes: Stmt[]): IR[] {
 }
 
 export function lowerSequence(env: ScopeEnv, nodes: Stmt[]): IR[] {
-  for (const n of nodes)
-    if (n.type === 'VariableDeclaration') {
-      for (const d of n.declarations) env.reserve(d.id)
-    }
-  return lowerSeqItems(env, nodes)
+  const { plan, pre } = prepareNestedFunctions(env, nodes, lowerBind)
+  return [...pre, ...lowerSeqItems(env, nodes, plan, 0)]
 }

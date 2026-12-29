@@ -404,6 +404,7 @@ export const throwingMethods = new Set([
   'setAllowBareNamedParameters',
   'setAllowUnknownNamedParameters',
   'setReturnArrays',
+  'hasOwnProperty',
 ])
 
 const nonThrowingMethods = [

@@ -283,6 +283,9 @@ pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
             try e.emit(arg);
         }
         if (custom) try e.out.print("}}, .{s})", .{fk}) else try e.put("})");
+    } else if (is(op, "selfClosure")) {
+        const fk = e.fnKindTag(@intCast(args[0].integer));
+        try e.out.print("RtHelpers.cloneClosure(jex_fn_{d}, {d}, {s}.env, .{s})", .{ args[0].integer, args[1].integer, if (e.async_mode) "af" else "frame", fk });
     } else if (is(op, "invoke")) {
         try e.put(if (is(tag(args[0]), "target")) "Class.invoke(" else "Callable.invoke(");
         try e.emit(args[0]);
@@ -426,6 +429,12 @@ pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
         try e.put("Flow.isCryptoKey(");
         try e.emit(args[0]);
         try e.put(")");
+    } else if (is(op, "seq")) {
+        try e.out.print("seq{d}: {{ ", .{id});
+        for (args[0 .. args.len - 1]) |s| try e.emit(s);
+        try e.out.print("break :seq{d} ", .{id});
+        try e.emit(args[args.len - 1]);
+        try e.put("; }");
     } else if (is(op, "lazy")) {
         const kind = args[0].string;
         try e.out.print("lazy{d}: {{ const lhs{d}: V = ", .{ id, id });
