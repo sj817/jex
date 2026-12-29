@@ -1,0 +1,237 @@
+# 变更日志（Changelog）
+
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.49`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+
+---
+
+## 阶段五 · npm 生态与真实 Web 框架（`v0.1.0-alpha.44` – `v0.1.0-alpha.49`）
+
+### `v0.1.0-alpha.49` — 2026-12-29
+
+- **npm 零修改覆盖扩充与 Web 框架原生运行**：16 包实测矩阵零修改端到端通过数提升至 **11/16**（15/16 零错误编译为原生 EXE），配合 `jex.compat.json` v2 共 13/16 通过。
+- **三大经典 Web 框架真实 HTTP 实测**：`hono@4.13.28`（27 模块）与 `polka@0.5.2`（6 模块）零修改直编跑通真实本地 TCP HTTP 服务；`express@5.3.0` 经 `jex.compat.json` ARC 解环适配保留 58 个真实核心模块并跑通中间件、路由、JSON 与 404 响应（冷启动分别提速 3.2x / 2.9x / 2.4x，全部 0 泄漏）。
+- **无环闭包与类/对象语义增强**：支持 `this` 绑定箭头类字段与 `this.m = this.m.bind(this)` 宿主去环（`owner_slots`）、自引用闭包（`Frame.self_env`）、同级互递归闭包与互递归 `function` 声明共享环境（`bindClosure`）、`{ __proto__: expr }` 对象字面量、`.callable` 原型构造与 `instanceof`（如 `Router.prototype = function(){}`）、类构造器返回值覆写、计算/Symbol 类成员与动态方法调用 `obj[key](...args)`、`obj.m.bind/call/apply`、`switch` 块级词法变量、稠密数组按索引自动扩容与 `arr.length = n`、`Response(ReadableStream, Response)` 流式透传、`inherits` / `Ctor.prototype.constructor = Ctor` 确定性弱构造器回链，以及 `array_extra` 运行时裁剪门控。
+
+### `v0.1.0-alpha.48` — 2026-12-29
+
+- **函数对象与 ES5 原型构造器**：支持函数作为对象附加属性/方法（`fn.prop = ...`、`fn.prototype`）、ES5 原型构造函数（`function Foo(){}`、`new Foo()`、`x instanceof Foo`）、实时 `\x00proto` 原型链查找与 `Object.defineProperty` getter/setter 存取器描述符。
+- **运行时裁剪细化**：新增 `proc_base` 特性标志裁剪，未访问 `process` 的程序不再编入基础进程运行时。
+
+### `v0.1.0-alpha.47` — 2026-12-29
+
+- **经典 JS 语义补齐**：支持函数与模块作用域 `var` 提升（含块/循环/`switch` 贯穿与重复声明）、非箭头函数 `arguments` 对象与箭头函数继承外层 `arguments`、无声明 `for (k in obj)` 与 `for (var k in obj)`。
+- **CJS 可选依赖与内建一等值**：支持 `try { require(...) } catch {}` 可选依赖探测与死分支裁剪；全局内置函数、静态方法、`process` 与模块命名空间均可作为一等值传递。
+
+### `v0.1.0-alpha.46` — 2026-12-29
+
+- **循环模块链接**：升级为 2-Phase 模块图链接与标准后序初始化，原生支持 ESM/CJS 实时循环导入（live bindings 与导出函数互调，ARC 与 `--no-arc` 双模式可用）。
+- **包感知诊断与 `jex.compat.json` v2**：`node_modules` 构建报错自动附带包名、版本号、最短依赖链与修复提示；支持结构化规则 `{ target, versions?, platforms?, notes? }`（semver 范围与平台过滤）。
+- **自动化 npm 基准脚本**：新增 `scripts/npm-bench.ts` 与 `docs/npm-compatibility.md`（首批 16 包实测零修改直编通过 6/16）。
+
+### `v0.1.0-alpha.45` — 2026-12-29
+
+- **真实 npm 常见 JS/TS 惯用法**：支持嵌套 `function` 声明提升、命名函数表达式无环自递归、表达式级赋值与逗号序列表达式（`SequenceExpression`）、派生类 `super()` 前非 `this` 初始化语句、`new Array(n)`/`Array(...)`、内置 `.prototype` 哨兵对象、`hasOwnProperty`、`typeof` 静态缺失全局剪枝，以及正则 Unicode 属性转义（`\p{ID_Continue}`/`\p{L}`/`\p{N}` 等常用属性）。
+
+### `v0.1.0-alpha.44` — 2026-12-29
+
+- **`node:module` 与第三方包解析**：新增 `Module` 类、`findPackageJSON` 与编译期静态改写的 `createRequire(import.meta.url)`；全面接入 `node_modules` 解析（条件 `exports`、子路径导出、`@scope/pkg`）。
+- **静态 CommonJS、JSON 与兼容补丁 v1**：支持 `.cjs`/CJS `.js`（静态 `require(...)`、`module.exports`、`exports.*`、`__dirname`/`__filename`）、静态 `.json` 模块导入（含 `with { type: 'json' }`），以及首版 `jex.compat.json` 字符串映射覆盖。
+
+---
+
+## 阶段四 · 高级原生能力与系统/C 依赖管线（`v0.1.0-alpha.37` – `v0.1.0-alpha.43`）
+
+### `v0.1.0-alpha.43` — 2026-12-29
+
+- **原生 `Proxy`**：实现 `new Proxy(target, handler)` 与 `Proxy.revocable`，支持 `get`/`set`/`has`/`deleteProperty`/`ownKeys`/`apply`/`construct`/`getPrototypeOf`/`setPrototypeOf` 及 `util.types.isProxy`。
+- **`node:test` Pro 与 `node:test/reporters`**：新增 `.only`/`.expectFailure`、`t.plan`、`t.assert`、`t.assert.snapshot`（含 `snapshot` 配置与 `--test-update-snapshots`），以及 `node:test/reporters`（`tap`/`dot`/`spec`）。
+- **`child_process.fork` IPC**：基于原生匿名管道与 4 字节小端长度前缀 JSON 帧实现父子进程双向 IPC（`child.send`/`disconnect`/`connected`、`process.send`/`disconnect`/`connected` 及 `message`/`disconnect` 事件）。
+
+### `v0.1.0-alpha.42` — 2026-12-29
+
+- **Mbed-TLS 3.6.3 与 RSA / TLS / HTTPS 服务端**：按需静态链接官方 Mbed-TLS，实现完整 RSA / RSA-PSS（密钥生成、`spki`/`pkcs8`/`pkcs1` 导入导出、PKCS#1 v1.5 & PSS 签名验签、OAEP & PKCS#1 加解密、`X509Certificate` RSA 验签），以及原生 `tls.createServer`/`tls.Server` 与 `https.createServer`/`https.Server`（支持 ALPN 协商）。
+- **nghttp2 1.65.0 与 `node:http2`**：按需静态链接官方 nghttp2，原生实现明文 h2c `http2.createServer`、安全 `http2.createSecureServer`、`http2.connect`、`Http2Session`/`Http2Stream`、`http2.constants` 与 `http2.getDefaultSettings`。
+
+### `v0.1.0-alpha.41` — 2026-12-29
+
+- **按需原生 C 依赖构建管线**：新增 `src/native-deps.ts`（锁版本、SHA-256 校验、`.jex/cache/deps/` 缓存、`JEX_NATIVE_DEPS_DIR` 离线支持，未使用时不拉取不链接）。
+- **`node:sqlite`**：静态链接官方 SQLite 3.49.1 amalgamation（启用 FTS5、JSON1、列元数据），实现 `DatabaseSync`、`StatementSync`（位置/命名参数、BigInt、`Uint8Array` BLOB、`iterate`）、`constants` 与 `ERR_SQLITE_ERROR`（仅 `node:sqlite` 前缀，ARC 与 `--no-arc` 双模式可用）。
+- **`node:zlib` Brotli**：静态链接官方 Google Brotli 1.1.0，补齐 `brotliCompressSync`/`brotliDecompressSync`、回调异步版、`createBrotliCompress`/`createBrotliDecompress` 与 `BROTLI_*` 常量。
+
+### `v0.1.0-alpha.40` — 2026-12-29
+
+- **`Error.stack` 与调用栈**：基于编译器轻量调用帧栈与静态元数据表实现 `Error.prototype.stack`、`Error.captureStackTrace`、`Error.stackTraceLimit` 与 `util.getCallSites()`（无异常路径零开销）。
+- **原生 `Intl` / ICU**：通过动态加载系统 `icu.dll` 零产物体积膨胀实现 `Intl.NumberFormat`/`DateTimeFormat`/`Collator`/`PluralRules`/`Segmenter`、`getCanonicalLocales`、`supportedValuesOf`，以及 `Number.prototype.toLocaleString`、`Date.prototype.toLocale*String`、`String.prototype.normalize`/`localeCompare`（ARC 与 `--no-arc` 双模式）。
+- **完整 `node:dns` 记录解析**：内置 RFC 1035 UDP 编解码器与 Windows `dnsapi.dll` 查询支持，覆盖 `resolve`/`resolve4`/`resolve6`/`resolveTxt`/`resolveMx`/`resolveSrv`/`resolveCname`/`resolveNs`/`resolvePtr`/`resolveSoa`/`resolveCaa`/`resolveAny`/`reverse` 与 `lookupService`。
+
+### `v0.1.0-alpha.39` — 2026-12-29
+
+- **核心模块完备化**：补齐 `node:fs`（`fchmod`/`fdatasync`/`chown`/`fchown`/`lchown`/`lutimes`、类导出 `Stats`/`Dirent`/`Dir`/`ReadStream`/`WriteStream`）、`process`（`loadEnvFile`/`kill`/`umask`/`abort`/`getBuiltinModule`/`getActiveResourcesInfo`/`setUncaughtExceptionCaptureCallback`/`allowedNodeEnvironmentFlags`）、`node:util`（`inherits`/`isArray`/`convertProcessSignalToExitCode`/`diff`/`debounce`/`throttle`/`markPromiseAsHandled`）、`node:perf_hooks`（`eventLoopUtilization`/`createHistogram`/`monitorEventLoopDelay`/`timerify`）、`node:http`/`node:https`（`Agent`/`globalAgent`/`Server`/`IncomingMessage`/`ServerResponse`/`ClientRequest`）、`node:net`（`AutoSelectFamily` 配置）、`node:worker_threads`（`getEnvironmentData`/`setEnvironmentData`/`receiveMessageOnPort`/`markAsUncloneable`/`markAsUntransferable`）。
+- **后量子密码 ML-KEM**：`node:crypto` 新增 `ml-kem-512`/`ml-kem-768`/`ml-kem-1024` 密钥生成与 `encapsulate`/`decapsulate`，补充 `randomUUIDv7`/`getCipherInfo`/`getFips`/`setFips`/`secureHeapUsed`。
+
+### `v0.1.0-alpha.38` — 2026-12-29
+
+- **`Buffer` 与 `JSON` 扩展**：补齐 `Buffer` 1–6 字节变长读写（`readUIntLE`/`BE` 等）、小写 `readUint*`/`writeUint*`、`*Slice`/`*Write`、`poolSize`；新增 `JSON.rawJSON` 与 `JSON.isRawJSON`。
+- **`EventEmitter` 子类与遗留/常量补齐**：支持 `class X extends EventEmitter`、`EventEmitter.defaultMaxListeners`/`getMaxListeners`/`listenerCount`/`errorMonitor`/`captureRejectionSymbol`；新增 `node:url` 遗留 `parse`/`resolve`/`Url`/`fileURLToPathBuffer`、`stream.duplexPair`/`destroy`/`*DefaultHighWaterMark` 与完整 `node:constants` 具名导出表。
+
+### `v0.1.0-alpha.37` — 2026-12-29
+
+- **文件系统、密码与压缩补齐**：新增 `fs.openAsBlob`、`readvSync`/`writevSync`、`watchFile`/`unwatchFile`、`mkdtempDisposableSync`/`fsp.mkdtempDisposable`；新增 `crypto.argon2`/`argon2Sync`；新增 `zlib.createZstdCompress`/`createZstdDecompress`。
+- **流、网络与诊断补齐**：新增 `stream.isErrored`/`isReadable`/`isWritable`/`isDestroyed`/`isDisturbed` 与 `Duplex.from`/`toWeb`/`fromWeb`；新增 `util.debuglog`/`debug`、`url.urlToHttpOptions`、`dns.Resolver`、`AsyncLocalStorage.snapshot`/`bind`、`assert.AssertionError` 构造与 `process` 扩展字段。
+
+---
+
+## 阶段三 · 现代 ECMAScript（ES2025）与语言完备化（`v0.1.0-alpha.27` – `v0.1.0-alpha.36`）
+
+### `v0.1.0-alpha.36` — 2026-12-29
+
+- **数值、二进制与模板字面量**：新增 `Math.random`/`Math.f16round`、`Float16Array`、`DataView` Float16 读写、可调整大小 `ArrayBuffer`（`resize`/`transfer`/`transferToFixedLength`）、`Array.fromAsync`/`copyWithin`、`Number.prototype.toExponential`/`toPrecision`、标签模板字面量与 `String.raw`、`import.meta`（`url`/`dirname`/`filename`）、`URL.createObjectURL`/`revokeObjectURL` 以及 `node:buffer` 的 `isAscii`/`isUtf8`/`resolveObjectURL`/`transcode`/`constants`。
+
+### `v0.1.0-alpha.35` — 2026-12-29
+
+- **语言与 Node 深度能力**：新增 `JSON.parse` `reviver` 递归回调、`RegExp` 命名捕获组（`(?<name>...)`/`\k<name>`/`$<name>`）与正负后行断言（`(?<=...)`/`(?<!...)`）、`Readable.from` 异步可迭代与 Node/Web 流互转（`toWeb`/`fromWeb`）、全局 `URLPattern`、`http.validateHeaderName`/`validateHeaderValue`、`util.aborted`/`transferableAbort*`、`diagnostics_channel.tracingChannel`、`PerformanceObserver` 与 `fs.watch`/`fsp.watch`。
+
+### `v0.1.0-alpha.34` — 2026-12-28
+
+- **ES2025 迭代器、资源栈与反射**：新增 `Iterator.from` 及全部迭代器辅助方法（`map`/`filter`/`take`/`drop`/`flatMap`/`reduce`/`toArray`/`forEach`/`some`/`every`/`find`）、`DisposableStack`/`AsyncDisposableStack`、`Reflect` 全套方法、`Function.prototype.call`/`apply`/`bind`、`Object.prototype.toString.call`（含 `[Symbol.toStringTag]`）。
+- **全局对象与流**：新增 `globalThis`/`global`、`navigator`、`TextEncoderStream`/`TextDecoderStream`、`ByteLengthQueuingStrategy`/`CountQueuingStrategy`、`MessageEvent`/`CloseEvent` 与 `node:sys`（`node:util` 别名）。
+
+### `v0.1.0-alpha.33` — 2026-12-28
+
+- **控制流、显式资源管理与 ES2025 全局**：新增带标签语句的 `break label`/`continue label`（同步与 `async`/生成器均支持）、匿名与具名类表达式、`using` / `await using`、`Error.isError`、`SuppressedError`、`RegExp.escape`、`Promise.try`、完整 `node:util/types`（43 项类型判定）、`console` 扩展方法（`count`/`group`/`table`/`clear`/`trace`/`dirxml`）、`events.on` 与 `timers/promises.setInterval`。
+
+### `v0.1.0-alpha.32` — 2026-12-28
+
+- **生成器与顶层 `await`**：编译器支持同步生成器 `function*`、异步生成器 `async function*`、`yield`/`yield*`、`for await...of` 多源适配器（异步生成器、`Readable`、`ReadableStream`、`readline`、`fs.Dir`、`[Symbol.asyncIterator]()`）与多模块 ESM 顶层 `await`（全部编译为原生显式状态机）。
+
+### `v0.1.0-alpha.31` — 2026-12-28
+
+- **核心语言操作符与类成员**：新增 `delete`、`in`、`for...in`、抽象相等 `==`/`!=`、对象字面量方法简写与 `get`/`set` 存取器、类私有字段与方法（`#x`/`static #x`/`#x in obj`）、类 `get`/`set` 与 `static { ... }` 静态块，以及用户自定义 `class MyError extends Error`（及全部内置错误子类继承）。
+
+### `v0.1.0-alpha.30` — 2026-12-28
+
+- **通道、网络与测试 Mock**：新增全局与 `node:worker_threads` 同进程 `BroadcastChannel`、`process` 完整 EventEmitter 与 `beforeExit`/`exit`/`warning` 事件、`net.BlockList`/`SocketAddress`、`readline` 终端光标辅助、`TextDecoder` `{ stream: true }` 分块解码、`URL` 构造期 IDNA/Punycode、无 `new` 直接调用 `Date()`、`assert.partialDeepStrictEqual` 与 `node:test` `mock`/`t.mock` API。
+
+### `v0.1.0-alpha.29` — 2026-12-28
+
+- **回调式异步与现代密码/压缩**：新增 `node:fs` 回调式异步 API、`fs.cp`/`cpSync`、`node:zlib` 回调版与 Zstd（`zstdCompress*`/`zstdDecompress*`）、AES-192、`createECDH`/`ECDH.convertKey`、`createDiffieHellman`/`getDiffieHellman`、`generatePrime*`/`checkPrime*`、`X509Certificate`、`KeyObject.from`/`.equals`，以及 WebCrypto `wrapKey`/`unwrapKey` 与 ECDH。
+
+### `v0.1.0-alpha.28` — 2026-12-28
+
+- **原生 `BigInt`、`Symbol` 与 `node:v8`**：基于 Zig `std.math.big.int.Managed` 实现任意精度 `BigInt`、`BigInt64Array`/`BigUint64Array` 与 `DataView`/`Buffer` 64 位读写；实现原生 `Symbol`（`Symbol.for`/`keyFor`、8 个 well-known 符号、计算属性键与自定义 `[Symbol.iterator]()`）；新增 `Buffer` `utf16le`/`ucs2` 与 `swap16/32/64`；新增 `node:v8`（二进制 `serialize`/`deserialize` 与堆统计）。
+
+### `v0.1.0-alpha.27` — 2026-12-28
+
+- **标准错误子类、弱集合与系统 API 扩展**：补齐 7 种标准错误子类（`TypeError`..`AggregateError`）、ES2025 `Set` 7 项集合代数、`Map.groupBy`/`Object.groupBy`、`Object.create`/`defineProperty`/`freeze`/`seal`/`preventExtensions`、确定性零 GC `WeakMap`/`WeakSet`、`fs` 低层文件描述符（`openSync`/`readSync`/`writeSync` 等）与 `opendir`/`glob`/`link`/`statfs`，以及 `os`/`util`/`process` 扩展 API。
+
+---
+
+## 阶段二 · Node.js 核心模块与 Web 标准运行时（`v0.1.0-alpha.16` – `v0.1.0-alpha.26`）
+
+### `v0.1.0-alpha.26` — 2026-12-28
+
+- **Zig 运行时按需特性裁剪**：前端基于 IR 自动收集所需运行时特性标志（`src/features.ts`），`src/codegen-rt.zig` 仅嵌入程序实际使用的运行时模块，大幅缩减生成源码与最终产物体积。
+- **Node.js 原生 API 扩充**：扩展 `node:path`（`posix`/`win32`、`toNamespacedPath`/`matchesGlob`）、`node:os`、`node:fs`、`node:url`、`node:crypto`（`createSign`/`createVerify`、`getCurves`）、`node:events`、`node:util` 与 `performance` User Timing（`mark`/`measure`/`getEntries*`）。
+
+### `v0.1.0-alpha.25` — 2026-12-28
+
+- **常量、TLS/WSS 与测试运行器**：新增 `node:constants`、全局 `DOMException`、`node:crypto` ECDSA（P-256/P-384）与 X25519、全局与 `node:worker_threads` `MessageChannel`/`MessagePort`、`node:tls` 客户端（`tls.connect`/`TLSSocket`/`rootCertificates`）、`WebSocket` `wss://` 支持，以及原生串行测试运行器 `node:test`。
+
+### `v0.1.0-alpha.24` — 2026-12-28
+
+- **WebCrypto、异步上下文与 WebSocket**：新增 `crypto.subtle`（`digest`/`generateKey`/`importKey`/`exportKey`/`sign`/`verify`/`encrypt`/`decrypt`/`deriveBits`/`deriveKey` 与 `CryptoKey`）、Ed25519 `KeyObject`、`node:stream/consumers`、`node:diagnostics_channel`、`node:async_hooks`（`AsyncLocalStorage` 自动跨异步传播）以及 RFC 6455 `WebSocket` 客户端（`ws://`）。
+
+### `v0.1.0-alpha.23` — 2026-12-28
+
+- **对称加密、KDF、Web 压缩流与 CLI 工具模块**：新增 `node:crypto` `createCipheriv`/`createDecipheriv`（AES-GCM/CBC/ECB/CTR、ChaCha20-Poly1305）与 `pbkdf2Sync`/`scryptSync`/`hkdfSync`、Web `CompressionStream`/`DecompressionStream`、`util.parseArgs`/`styleText`/`deprecate`/`getSystemErrorName`、`node:tty`、`node:console`、`node:punycode` 与 `process` 扩展指标。
+
+### `v0.1.0-alpha.22` — 2026-12-27
+
+- **文件/压缩流、Web Streams 与 HTTPS 客户端**：新增 `fs.createReadStream`/`createWriteStream`、`zlib.createGzip`..`createUnzip`、`node:readline`/`readline/promises`、Web Streams（`ReadableStream`/`WritableStream`/`TransformStream` 及 `node:stream/web`）、全局 `FormData`（含 multipart/urlencoded 与 `fetch` 双向集成）、`node:https` 客户端与 `node:module` 基础导出（`builtinModules`/`isBuiltin`）。
+
+### `v0.1.0-alpha.21` — 2026-12-27
+
+- **流与底层网络协议**：基于 Zig `std.Io.net` 与“后台 I/O 线程 + 主线程事件循环回调”架构，原生实现 `node:stream` / `node:stream/promises`（`Readable`/`Writable`/`Duplex`/`Transform`/`PassThrough`、`pipe`/`pipeline`/`finished`/`compose`）、`node:net`（TCP 服务端/客户端与 `isIP*`）、`node:dgram`（UDP 套接字）与 `node:dns` / `node:dns/promises` 基础解析。
+
+### `v0.1.0-alpha.20` — 2026-12-27
+
+- **完整二进制视图、压缩、子进程与计时模块**：新增 `ArrayBuffer`、`DataView`、全部常规 `TypedArray`、`Blob`/`File`、`node:buffer`、`node:string_decoder`、`node:zlib`（gzip/deflate/inflate/unzip/crc32 同步实现）、`node:child_process`（同步 `execFileSync`/`spawnSync`/`execSync` 与异步 `spawn`/`exec`/`execFile`），以及 `node:timers`/`node:timers/promises`/`node:perf_hooks`。
+
+### `v0.1.0-alpha.19` — 2026-12-27
+
+- **事件、中止信号、断言与 Web 全局工具**：新增 `node:events`（`EventEmitter`/`once`/`addAbortListener`）、`Event`/`CustomEvent`/`EventTarget`、`AbortController`/`AbortSignal`、`node:assert` / `node:assert/strict`、`node:util`（`format`/`inspect`/`isDeepStrictEqual`/`promisify`/`callbackify`/`types`）、`node:querystring`，以及全局 `encodeURI*`/`decodeURI*`、`atob`/`btoa`、`structuredClone` 与 `crypto.randomUUID`/`getRandomValues`。
+
+### `v0.1.0-alpha.18` — 2026-12-27
+
+- **Fetch API 与 `node:http`**：基于 Zig `std.http` 与后台网络 I/O 线程原生实现全局 `Headers`/`Request`/`Response`/`fetch` 与 `node:http`（`createServer`/`request`/`get`/`STATUS_CODES`/`METHODS`），支持同进程服务端与客户端并发互调。
+
+### `v0.1.0-alpha.17` — 2026-12-27
+
+- **URL、文本编解码与 `node:crypto` 基础**：原生实现 WHATWG `URL`/`URLSearchParams`（及 `node:url` `fileURLToPath`/`pathToFileURL`）、`TextEncoder`/`TextDecoder` 与 `node:crypto`（哈希、HMAC、`randomBytes`/`randomInt`/`timingSafeEqual`/`hash`）。
+
+### `v0.1.0-alpha.16` — 2026-12-27
+
+- **首批 Node.js 核心内置模块**：原生接入 `node:process`、`node:path`、`node:os` 与 `node:fs` / `node:fs/promises`（含同步与 Promise 文件操作及标准错误码）。
+- **测试基础设施**：测试驱动支持并行原生构建，生成器缓存安装改为原子重命名。
+
+---
+
+## 阶段一 · 编译器起步与核心 TS/JS 子集（`v0.1.0-alpha.2` – `v0.1.0-alpha.15`）
+
+### `v0.1.0-alpha.15` — 2026-12-27
+
+- **定时器事件循环与二进制基础**：基于 Zig 单调时钟实现原生单线程事件循环（`setTimeout`/`setInterval`/`setImmediate` 与 `clear*`、`performance.now`），并新增原生 `Uint8Array` 与 `Buffer`。
+
+### `v0.1.0-alpha.14` — 2026-12-27
+
+- **原生 `Promise` 与 `async`/`await`**：编译器将 `async` 函数降级为显式基本块状态机，运行时新增原生 `Promise`、FIFO 微任务队列与 `queueMicrotask`（支持 `all`/`allSettled`/`race`/`any`/`withResolvers`）。
+
+### `v0.1.0-alpha.13` — 2026-12-27
+
+- **原生 `RegExp` 引擎**：在 Zig 中实现 UTF-16 码元回溯 NFA 虚拟机（支持 `gimsuy` 标志、捕获组、反向引用、前瞻与步数预算），并接入 `String.prototype` 的 `match`/`matchAll`/`search`/`replace`/`replaceAll`/`split`。
+
+### `v0.1.0-alpha.12` — 2026-12-27
+
+- **位运算、逻辑赋值与原生 `Date`**：补齐全部 32 位位运算、指数 `**`、逻辑赋值（`&&=`/`||=`/`??=`），以及遵循 ECMA-262 与系统本地时区规则的原生 `Date`。
+
+### `v0.1.0-alpha.11` — 2026-12-27
+
+- **标准库扩充**：大幅扩充原生 `String`、`Array`（含 `toReversed`/`toSorted`/`toSpliced`/`with`/`flat`/`flatMap` 等）、`Number`（含精确 `toFixed`）与 `Math` 方法集合。
+- **架构模块化重构**：将前端与 Zig 运行时按职责拆分为独立模块，并通过 `scripts/layout.ts` 在 lint 阶段强制单文件 ≤ 600 行、单函数 ≤ 120 行规范。
+
+### `v0.1.0-alpha.10` — 2026-12-27
+
+- **原生集合与 `JSON`**：新增 `Map`、`Set`、迭代器（`keys`/`values`/`entries`）、`Object.keys/values/entries/fromEntries/assign/hasOwn/is` 与基于 Zig `std.json` 的 `JSON.parse`/`JSON.stringify`。
+
+### `v0.1.0-alpha.9` — 2026-12-27
+
+- **同步异常与结构化控制流**：支持 `throw`、`try`/`catch`/`finally`、`Error` 对象、`switch`、`while`/`do...while` 以及异常和提前返回路径下的确定性资源释放。
+
+### `v0.1.0-alpha.8` — 2026-12-27
+
+- **类、继承与 `instanceof`**：支持具名 `class` 声明、字段初始化、`constructor`、实例/静态方法、单继承 `extends`/`super` 与 `instanceof`。
+
+### `v0.1.0-alpha.7` — 2026-12-27
+
+- **现代语法糖与迭代**：支持数组/对象嵌套解构、参数默认值与剩余参数、展开运算符 `...`、模板字符串、`?.`/`??`/`&&`/`||` 短路求值以及 `for...of`。
+
+### `v0.1.0-alpha.6` — 2026-12-27
+
+- **闭包与数组高阶回调**：支持词法闭包捕获（ARC 下支持共享可变捕获与循环引用检查）、箭头函数、函数值传递以及 `map`/`filter`/`reduce`/`forEach`/`some`/`every`/`find`/`findIndex`。
+
+### `v0.1.0-alpha.5` — 2026-12-27
+
+- **基础内建方法**：新增首批原生 `String`、`Array` 与 `Math` 内建方法。
+
+### `v0.1.0-alpha.4` — 2026-12-27
+
+- **本地多文件 ES 模块链接**：接入 `oxc-resolver` 支持本地多模块静态 `import`/`export`、重导出、`tsconfig.json` `paths` 别名、类型导入擦除以及不可达顶层函数裁剪。
+
+### `v0.1.0-alpha.3` — 2026-12-27
+
+- **数组与普通对象**：支持稠密数组、普通对象字面量与所有权受检读写（ARC 引用计数 + 循环引用检测，`--no-arc` 借用与深拷贝）。
+- **纯 TS 工具链规范**：仓库 CLI 与维护脚本统一为 Node 直接运行的 TypeScript ESM，并确立目录布局与格式规范。
+
+### `v0.1.0-alpha.2` — 2026-12-27
+
+- **项目初始化与首个可编译原型**：建立 Oxc 解析 + Zig 原生代码生成 AOT 管线，支持基础类型、函数、控制流、命令行参数与非追踪式字符串所有权（单线程 ARC 与 `--no-arc` 双模式及 `--memory-stats` 泄漏校验）。
