@@ -86,6 +86,7 @@ const Collection = struct {
     match_input: ?V = null,
     match_groups: ?V = null,
     template_raw: ?V = null,
+    props: ?*Collection = null,
 
     var next_id: u64 = 0;
     var epoch: u64 = 0;
@@ -476,6 +477,7 @@ const Collection = struct {
         if (self.match_input) |inp| copy.match_input = inp.read();
         if (self.match_groups) |grp| copy.match_groups = grp.read();
         if (self.template_raw) |raw| copy.template_raw = raw.read();
+        if (self.props) |p| copy.props = p.read().collection;
         for (self.items, 0..) |v, i| copy.items[i] = v.read();
         return .{ .collection = copy };
     }
@@ -485,6 +487,7 @@ const Collection = struct {
             if (self.refs != 0) return;
         }
         if (comptime feat.weak) if (self.has_weak) WeakRuntime.onObjectFreed(self.id);
+        if (self.props) |p| p.drop();
         switch (self.kind) {
             .array, .object => {
                 if (self.match_input) |inp| inp.drop();

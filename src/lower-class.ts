@@ -71,11 +71,29 @@ function walkNodeForMethods(node: unknown, classMethods: Set<string>, objectMeth
     n.type === 'AssignmentExpression' &&
     n.operator === '=' &&
     n.left.type === 'MemberExpression' &&
-    !n.left.computed &&
-    n.left.property.type === 'Identifier' &&
     maybeCallableExpr(n.right)
   ) {
-    objectMethods.add(n.left.property.name)
+    if (!n.left.computed && n.left.property.type === 'Identifier') {
+      objectMethods.add(n.left.property.name)
+    } else if (
+      n.left.computed &&
+      n.left.property.type === 'Literal' &&
+      typeof n.left.property.value === 'string'
+    ) {
+      objectMethods.add(n.left.property.value)
+    }
+  } else if (
+    n.type === 'CallExpression' &&
+    n.callee.type === 'MemberExpression' &&
+    !n.callee.computed &&
+    n.callee.object.type === 'Identifier' &&
+    n.callee.object.name === 'Object' &&
+    n.callee.property.type === 'Identifier' &&
+    n.callee.property.name === 'defineProperty' &&
+    n.arguments[1]?.type === 'Literal' &&
+    typeof n.arguments[1].value === 'string'
+  ) {
+    objectMethods.add(n.arguments[1].value)
   }
   for (const val of Object.values(n)) {
     if (val && typeof val === 'object') walkNodeForMethods(val, classMethods, objectMethods)

@@ -3,12 +3,17 @@ const CollectionOps = struct {
     fn getBorrowed(base: V, key: V) V {
         defer key.drop();
         if (comptime feat.proxy) if (ProxyOps.isProxy(base)) return ProxyOps.trapGet(base, key, base);
+        if (base == .callable) return CallableProps.getProp(base, key);
         if (comptime feat.symbol) {
             if (key == .collection and key.collection.kind == .symbol) {
                 const sid = key.collection.symbol.?.id;
                 if (base == .collection and base.collection.kind == .object) {
                     if (base.collection.lookupSymbol(sid)) |slot| return slot.read();
-                }
+                    if (CallableProps.lookupProtoSymbol(base.collection, sid)) |slot| return slot.read();
+                } else if (base == .collection) if (base.collection.props) |p| {
+                    if (p.lookupSymbol(sid)) |slot| return slot.read();
+                    if (CallableProps.lookupProtoSymbol(p, sid)) |slot| return slot.read();
+                };
                 if (comptime feat.async_rt) if (base == .collection and base.collection.kind == .async_frame) {
                     const gm = base.collection.async_frame.?.gen_mode;
                     if ((gm == .sync_gen and sid == SymbolRuntime.ITERATOR_ID) or (gm == .async_gen and sid == SymbolRuntime.ASYNC_ITERATOR_ID)) {
@@ -21,12 +26,6 @@ const CollectionOps = struct {
         var buf: [64]u8 = undefined;
         const name = Collection.property(key, &buf);
         if (base == .str) return Builtins.stringProperty(base.str.bytes, name);
-        if (comptime feat.test_rt) if (base == .callable and std.mem.eql(u8, name, "mock")) {
-            if (NodeTestMock.getMockProp(base.callable)) |mv| return mv;
-        };
-        if (comptime feat.util_web) if (base == .callable) {
-            if (NodeUtilMore.getDebuglogProp(base.callable, name)) |dv| return dv;
-        };
         if (base != .collection) fail("expected a string, array or plain object");
         const self = base.collection;
         if (comptime feat.symbol) if (self.kind == .symbol) return SymbolRuntime.getProperty(self.symbol.?, name);
@@ -61,7 +60,12 @@ const CollectionOps = struct {
         if (comptime feat.binary) if (self.kind == .text_codec) return TextCodecBuiltin.getProperty(self.text_codec.?, name);
         if (comptime feat.crypto) if (self.kind == .crypto_hash) return NodeCrypto.getProperty(self.crypto_hash.?, name);
         if (comptime feat.weak) if (self.kind == .weak_map or self.kind == .weak_set) return WeakCollections.getProperty(name);
-        if (NodeDispatch.getExtendedProperty(self, name)) |res| return res;
+        if (NodeDispatch.getExtendedProperty(self, name)) |res| {
+            if (res == .undef and self.props != null) {
+                if (CallableProps.lookupExpandoProp(self, name)) |ev| return ev;
+            }
+            return res;
+        }
         if ((self.kind == .map or self.kind == .set) and std.mem.eql(u8, name, "size")) return num(@floatFromInt(self.table.?.count));
         if (name.len > 0 and name[0] == 0) return .undef;
         if (self.lookup(name)) |slot| return slot.read();
@@ -84,6 +88,9 @@ const CollectionOps = struct {
                 if (!self.is_class and Class.table[id].builtin_error != null and std.mem.eql(u8, name, "name"))
                     return str(Class.table[id].builtin_error.?);
             }
+        }
+        if (self.kind == .object) {
+            if (CallableProps.lookupProtoProp(base, self, name)) |pv| return pv;
         }
         return fallbackProperty(self, name);
     }
@@ -120,6 +127,7 @@ const CollectionOps = struct {
         if (self.id == target.id) return true;
         if (self.visited == Collection.epoch) return false;
         self.visited = Collection.epoch;
+        if (self.props) |p| if (p.reaches(target)) return true;
         switch (self.kind) {
             .array, .object => {
                 if (self.match_groups) |grp| if (grp.storage()) |node| if (node.reaches(target)) return true;
@@ -187,6 +195,12 @@ const CollectionOps = struct {
             base.collection.regex.?.last_index = next;
             return num(if (prefix) next else old);
         };
+        if (base == .callable) {
+            const p = CallableProps.getProps(base.callable) orelse fail("expected existing field");
+            const slot = p.lookup(key.str.bytes) orelse fail("expected existing field");
+            if (p.is_frozen) return Flow.throwError("TypeError", "Cannot assign to read only property of object");
+            return V.step(slot, inc, prefix);
+        }
         if (base != .collection or base.collection.kind != .object) fail("expected object");
         const self = base.collection;
         const prop = key.str.bytes;
@@ -231,6 +245,7 @@ const CollectionOps = struct {
                 return true;
             }
         }
+        if (self.lookup(prop_name) == null and CallableProps.trySetProtoAccessor(base, self, prop_name, value)) return true;
         return false;
     }
 
@@ -239,6 +254,10 @@ const CollectionOps = struct {
             ProxyHooks.defineProxy(base, key, value);
             return true;
         };
+        if (base == .callable) {
+            CallableProps.setProp(base, key, value);
+            return true;
+        }
         if (comptime feat.regex) if (base == .collection and base.collection.kind == .regexp) {
             defer value.drop();
             var buf: [64]u8 = undefined;
@@ -269,10 +288,30 @@ const CollectionOps = struct {
             UrlBuiltin.setProperty(base.collection.url.?, Collection.property(key, &buf), value);
             return true;
         };
-        if (comptime feat.http_node) if (base == .collection and base.collection.kind == .http_server_res) {
-            defer value.drop();
-            var buf: [64]u8 = undefined;
-            NodeHttpServer.resSetProperty(base.collection.http_server_res.?, Collection.property(key, &buf), value);
+        if (comptime feat.http_node) {
+            if (base == .collection and base.collection.kind == .http_server_res) {
+                var buf: [64]u8 = undefined;
+                if (NodeHttpServer.resSetProperty(base.collection.http_server_res.?, Collection.property(key, &buf), value)) {
+                    value.drop();
+                    return true;
+                }
+                CallableProps.defineExpando(base.collection, key, value);
+                return true;
+            }
+            if (base == .collection and (base.collection.kind == .http_incoming or base.collection.kind == .http_server)) {
+                if (base.collection.kind == .http_incoming) {
+                    var buf: [64]u8 = undefined;
+                    if (NodeHttpServer.incomingSetProperty(base.collection.http_incoming.?, Collection.property(key, &buf), value)) {
+                        value.drop();
+                        return true;
+                    }
+                }
+                CallableProps.defineExpando(base.collection, key, value);
+                return true;
+            }
+        }
+        if (comptime feat.events) if (base == .collection and base.collection.kind == .event_emitter) {
+            CallableProps.defineExpando(base.collection, key, value);
             return true;
         };
         if (comptime feat.ws) if (base == .collection and base.collection.kind == .web_socket) {

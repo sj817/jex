@@ -53,12 +53,7 @@ const ReflectOps = struct {
         const prop = Builtins.arg(args, 1);
         if (comptime feat.proxy) if (ProxyOps.isProxy(target)) return ProxyOps.trapGet(target, prop, if (args.len >= 3) args[2] else target);
         const is_sym = if (comptime feat.symbol) prop == .collection and prop.collection.kind == .symbol else false;
-        if (target == .callable) {
-            if (is_sym) return .undef;
-            var buf: [64]u8 = undefined;
-            const k = Collection.property(prop, &buf);
-            return if (eq(u8, k, "length")) Builtins.size(target.callable.arity) else if (eq(u8, k, "name")) str("") else .undef;
-        }
+        if (target == .callable) return CallableProps.getProp(target, prop);
         if (args.len >= 3 and !is_sym and target.collection.kind == .object) {
             var buf: [64]u8 = undefined;
             const name = Collection.property(prop, &buf);
@@ -120,7 +115,7 @@ const ReflectOps = struct {
     fn set(args: []const V) V {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
-        if (!isObjectTarget(target)) return Flow.throwError("TypeError", "Reflect.set called on non-object");
+        if (!isObjectOrFn(target)) return Flow.throwError("TypeError", "Reflect.set called on non-object");
         if (!use_arc) fail("Reflect.set requires ARC");
         const prop = Builtins.arg(args, 1);
         const val = Builtins.arg(args, 2);
@@ -128,6 +123,12 @@ const ReflectOps = struct {
             const ok = ProxyOps.trapSet(target, prop, val, if (args.len >= 4) args[3] else target);
             return if (pending != null) .undef else boolean(ok);
         };
+        if (target == .callable) {
+            const p = CallableProps.ensureProps(target.callable);
+            if (p.is_frozen) return boolean(false);
+            CallableProps.setProp(target, prop, val.read());
+            return if (pending != null) .undef else boolean(true);
+        }
         if (target.collection.kind == .object) return setObject(target, prop, val, if (args.len >= 4) args[3] else target);
         if (target.collection.kind == .array) return setArray(target.collection, prop, val);
         if (target.collection.is_frozen) return boolean(false);
@@ -157,13 +158,13 @@ const ReflectOps = struct {
     fn deleteProperty(args: []const V) V {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
-        if (!isObjectTarget(target)) return Flow.throwError("TypeError", "Reflect.deleteProperty called on non-object");
+        if (!isObjectOrFn(target)) return Flow.throwError("TypeError", "Reflect.deleteProperty called on non-object");
         if (!use_arc) fail("Reflect.deleteProperty requires ARC");
         if (comptime feat.proxy) if (ProxyOps.isProxy(target)) {
             const ok = ProxyOps.trapDeleteProperty(target, Builtins.arg(args, 1));
             return if (pending != null) .undef else boolean(ok);
         };
-        if (comptime !feat.lang_ops) return boolean(!target.collection.is_frozen and !target.collection.is_sealed);
+        if (comptime !feat.lang_ops) return boolean(if (target == .collection) (!target.collection.is_frozen and !target.collection.is_sealed) else true);
         const res = LangOps.deleteProp(target.read(), Builtins.arg(args, 1).read());
         if (pending != null) {
             res.drop();
@@ -181,7 +182,12 @@ const ReflectOps = struct {
             defer allocator.free(keys);
             return Collection.make(true, keys);
         };
-        if (target == .callable) return Collection.make(true, &.{ str("length"), str("name") });
+        if (target == .callable) {
+            var fn_pack: Pack = .{};
+            defer fn_pack.free();
+            CallableProps.getCallableOwnNames(target.callable, true, &fn_pack);
+            return Collection.make(true, fn_pack.values.items);
+        }
         const c = target.collection;
         var pack: Pack = .{};
         defer pack.free();
@@ -234,7 +240,7 @@ const ReflectOps = struct {
             defer allocator.free(owned);
             return ProxyOps.trapConstruct(target, owned, new_target);
         };
-        if (target != .collection or !target.collection.is_class) return Flow.throwError("TypeError", "Reflect.construct requires a class constructor");
+        if (target != .callable and (target != .collection or !target.collection.is_class)) return Flow.throwError("TypeError", "Reflect.construct requires a class constructor");
         const owned = createListFromArrayLike(Builtins.arg(args, 1)) orelse return .undef;
         defer allocator.free(owned);
         return Class.invoke(.{ .kind = .construct, .slot = 0, .base = target.read(), .key = "" }, owned);
@@ -249,28 +255,28 @@ const ReflectOps = struct {
     fn defineProperty(args: []const V) V {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
-        if (!isObjectTarget(target)) return Flow.throwError("TypeError", "Reflect.defineProperty called on non-object");
+        if (!isObjectOrFn(target)) return Flow.throwError("TypeError", "Reflect.defineProperty called on non-object");
         const desc = Builtins.arg(args, 2);
         if (desc != .collection or desc.collection.kind != .object) return Flow.throwError("TypeError", "Property description must be an object");
         if (!use_arc) fail("Reflect.defineProperty requires ARC");
-        const c = target.collection;
-        if (c.kind != .object) return boolean(false);
+        const resolved = CallableProps.resolveMetaTarget(target, true) orelse return boolean(false);
+        const c = resolved.props;
         const key_v = Builtins.arg(args, 1);
         const val_slot = desc.collection.lookup("value");
         if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
-            return definePlain(target, key_v, c.lookupSymbol(key_v.collection.symbol.?.id) != null, val_slot);
+            return definePlain(.{ .collection = c }, key_v, c.lookupSymbol(key_v.collection.symbol.?.id) != null, val_slot);
         };
         const key = Objects.keyString(key_v);
         defer key.drop();
         if (comptime feat.obj_extra) {
-            const ok = ObjectExtra.applyDescriptor(c, key, desc);
+            const ok = ObjectExtra.applyDescriptor(c, resolved.owner, key, desc);
             if (pending != null) {
                 Flow.caught().drop();
                 return boolean(false);
             }
             return boolean(ok);
         }
-        return definePlain(target, key, c.lookup(key.str.bytes) != null, val_slot);
+        return definePlain(.{ .collection = c }, key, c.lookup(key.str.bytes) != null, val_slot);
     }
     fn getOwnPropertyDescriptor(args: []const V) V {
         defer Builtins.release(args);
@@ -278,11 +284,13 @@ const ReflectOps = struct {
         if (!isObjectOrFn(target)) return Flow.throwError("TypeError", "Reflect.getOwnPropertyDescriptor called on non-object");
         const key_v = Builtins.arg(args, 1);
         if (target == .callable) {
-            if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) return .undef;
+            if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
+                const p = CallableProps.getProps(target.callable) orelse return .undef;
+                if (p.lookupSymbol(key_v.collection.symbol.?.id)) |s| return makeDesc(s.read(), !p.is_frozen, true, !p.is_sealed and !p.is_frozen);
+                return .undef;
+            };
             var buf: [64]u8 = undefined;
-            const k = Collection.property(key_v, &buf);
-            if (eq(u8, k, "length")) return makeDesc(Builtins.size(target.callable.arity), false, false, true);
-            return if (eq(u8, k, "name")) makeDesc(str(""), false, false, true) else .undef;
+            return CallableProps.getCallableDesc(target.callable, Collection.property(key_v, &buf));
         }
         const c = target.collection;
         if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {

@@ -97,11 +97,12 @@ const ObjectExtra = struct {
         defer k.drop();
         _ = writeProp(c, k, value, "Cannot assign to read only property of object", "Cannot add property, object is not extensible");
     }
-    fn applyDescriptor(c: *Collection, key: V, desc_v: V) bool {
+    fn applyDescriptor(c: *Collection, owner: ?*Collection, key: V, desc_v: V) bool {
         if (desc_v != .collection or desc_v.collection.kind != .object) {
             _ = Flow.throwError("TypeError", "Property description must be an object");
             return false;
         }
+        if (CallableProps.applyAccessorDesc(c, owner, key, desc_v)) |ok| return ok;
         const val_slot = desc_v.collection.lookup("value");
         if (c.lookup(key.str.bytes) != null and val_slot == null) {
             if (c.is_frozen) {
@@ -110,32 +111,34 @@ const ObjectExtra = struct {
             }
             return true;
         }
-        return writeProp(c, key, if (val_slot) |slot| slot.read() else .undef, "Cannot redefine property", "Cannot define property, object is not extensible");
+        const val = if (val_slot) |slot| slot.read() else .undef;
+        if (owner) |o| if (isCyclic(val, o)) fail("cyclic reference");
+        return writeProp(c, key, val, "Cannot redefine property", "Cannot define property, object is not extensible");
     }
     fn defineProperty(args: []const V) V {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
-        if (obj != .collection) return Flow.throwError("TypeError", "Object.defineProperty called on non-object");
+        if (obj != .collection and obj != .callable) return Flow.throwError("TypeError", "Object.defineProperty called on non-object");
         const desc = Builtins.arg(args, 2);
         if (desc != .collection or desc.collection.kind != .object) return Flow.throwError("TypeError", "Property description must be an object");
         if (!use_arc) fail("Object.defineProperty requires ARC");
-        if (obj.collection.kind != .object) return Flow.throwError("TypeError", "Object.defineProperty target must be a plain object");
+        const target = CallableProps.resolveMetaTarget(obj, true) orelse return Flow.throwError("TypeError", "Object.defineProperty target must be a plain object");
         const key = Objects.keyString(Builtins.arg(args, 1));
         defer key.drop();
-        return if (applyDescriptor(obj.collection, key, desc)) obj.read() else .undef;
+        return if (applyDescriptor(target.props, target.owner, key, desc)) obj.read() else .undef;
     }
     fn applyPropsObject(dst: *Collection, props: *Collection) bool {
         if (props.kind == .object and !props.is_error) {
             const order = Objects.ownIndices(props.items);
             defer allocator.free(order);
-            for (order) |pos| if (!applyDescriptor(dst, props.items[pos], props.items[pos + 1])) return false;
+            for (order) |pos| if (!applyDescriptor(dst, dst, props.items[pos], props.items[pos + 1])) return false;
             return true;
         }
         if (props.kind == .array) {
             for (props.items, 0..) |desc, i| {
                 const key = Objects.indexKey(i);
                 defer key.drop();
-                if (!applyDescriptor(dst, key, desc)) return false;
+                if (!applyDescriptor(dst, dst, key, desc)) return false;
             }
         }
         return true;
@@ -146,16 +149,6 @@ const ObjectExtra = struct {
         if (proto != .nil and proto != .collection and proto != .callable)
             return Flow.throwError("TypeError", "Object prototype may only be an Object or null");
         const res = Collection.make(false, &.{});
-        if (proto == .collection and proto.collection.kind == .object and !proto.collection.is_error) {
-            const pc = proto.collection;
-            const order = Objects.ownIndices(pc.items);
-            defer allocator.free(order);
-            for (order) |pos| {
-                const val = pc.items[pos + 1];
-                if (isCyclic(val, res.collection)) continue;
-                appendPair(res.collection, pc.items[pos].read(), val.read());
-            }
-        }
         if ((proto == .nil or proto == .collection or proto == .callable) and !isCyclic(proto, res.collection))
             appendPair(res.collection, str("\x00proto"), proto.read());
         const props = Builtins.arg(args, 1);
@@ -176,6 +169,10 @@ const ObjectExtra = struct {
             const len = std.unicode.calcUtf16LeLen(obj.str.bytes) catch fail("invalid UTF-8");
             for (0..len) |i| pack.add(Objects.indexKey(i));
             pack.add(str("length"));
+            return Collection.make(true, pack.values.items);
+        }
+        if (obj == .callable) {
+            CallableProps.getCallableOwnNames(obj.callable, false, &pack);
             return Collection.make(true, pack.values.items);
         }
         if (obj != .collection) return Collection.make(true, &.{});
@@ -222,6 +219,7 @@ const ObjectExtra = struct {
             }
             return .undef;
         }
+        if (obj == .callable) return CallableProps.getCallableDesc(obj.callable, key);
         if (obj != .collection) return .undef;
         const c = obj.collection;
         const wr = !c.is_frozen;
@@ -264,10 +262,11 @@ const ObjectExtra = struct {
     fn setIntegrity(args: []const V, comptime frz: bool, comptime sl: bool) V {
         defer Builtins.release(args);
         const out = Builtins.arg(args, 0).read();
-        if (out == .collection) {
-            if (frz) out.collection.is_frozen = true;
-            if (sl) out.collection.is_sealed = true;
-            out.collection.is_extensible = false;
+        const target_c: ?*Collection = if (out == .collection) out.collection else if (out == .callable) CallableProps.ensureProps(out.callable) else null;
+        if (target_c) |c| {
+            if (frz) c.is_frozen = true;
+            if (sl) c.is_sealed = true;
+            c.is_extensible = false;
         }
         return out;
     }
@@ -280,20 +279,25 @@ const ObjectExtra = struct {
     fn preventExtensions(args: []const V) V {
         return setIntegrity(args, false, false);
     }
-    fn isFrozen(args: []const V) V {
+    fn checkIntegrity(args: []const V, comptime kind: enum { frozen, sealed, extensible }) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        return boolean(if (v == .collection) v.collection.is_frozen else v != .callable);
+        const p: ?*Collection = if (v == .collection) v.collection else if (v == .callable) CallableProps.getProps(v.callable) else null;
+        if (p) |c| return boolean(switch (kind) {
+            .frozen => c.is_frozen,
+            .sealed => c.is_sealed,
+            .extensible => c.is_extensible,
+        });
+        return boolean(if (v == .callable) kind == .extensible else kind != .extensible);
+    }
+    fn isFrozen(args: []const V) V {
+        return checkIntegrity(args, .frozen);
     }
     fn isSealed(args: []const V) V {
-        defer Builtins.release(args);
-        const v = Builtins.arg(args, 0);
-        return boolean(if (v == .collection) v.collection.is_sealed else v != .callable);
+        return checkIntegrity(args, .sealed);
     }
     fn isExtensible(args: []const V) V {
-        defer Builtins.release(args);
-        const v = Builtins.arg(args, 0);
-        return boolean(if (v == .collection) v.collection.is_extensible else v == .callable);
+        return checkIntegrity(args, .extensible);
     }
     fn groupByImpl(args: []const V, comptime as_map: bool) V {
         defer Builtins.release(args);
@@ -342,8 +346,10 @@ const ObjectExtra = struct {
         const v = Builtins.arg(args, 0);
         if (v == .nil or v == .undef) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         if (comptime feat.proxy) if (ProxyOps.isProxy(v)) return ProxyOps.trapGetPrototypeOf(v);
+        if (CallableProps.resolveMetaTarget(v, false)) |t| {
+            if (t.props.lookup("\x00proto")) |sl| return sl.read();
+        }
         if (v == .collection and v.collection.kind == .object) {
-            if (v.collection.lookup("\x00proto")) |sl| return sl.read();
             if (v.collection.class_id) |cid| {
                 const target: ?usize = if (v.collection.is_class) Class.table[cid].parent else cid;
                 if (comptime globals.len > 0) if (target) |tid| if (tid < globals.len) if (globals[tid]) |gv| return gv.read();
@@ -362,13 +368,13 @@ const ObjectExtra = struct {
             if (ProxyOps.trapSetPrototypeOf(obj, proto)) return obj.read();
             return if (pending != null) .undef else Flow.throwError("TypeError", "'setPrototypeOf' on proxy: trap returned falsish");
         };
-        if (obj != .collection or obj.collection.kind != .object) return obj.read();
-        if (!obj.collection.is_extensible) {
-            if (obj.collection.lookup("\x00proto")) |sl| if (sl.same(proto)) return obj.read();
+        const t = CallableProps.resolveMetaTarget(obj, true) orelse return obj.read();
+        if (!t.props.is_extensible) {
+            if (t.props.lookup("\x00proto")) |sl| if (sl.same(proto)) return obj.read();
             return Flow.throwError("TypeError", "Object is not extensible");
         }
-        if (isCyclic(proto, obj.collection)) return Flow.throwError("TypeError", "Cyclic __proto__ value");
-        if (obj.collection.lookup("\x00proto")) |sl| sl.replace(proto.read()) else appendPair(obj.collection, str("\x00proto"), proto.read());
+        if (isCyclic(proto, t.props) or (t.owner != null and isCyclic(proto, t.owner.?))) return Flow.throwError("TypeError", "Cyclic __proto__ value");
+        if (t.props.lookup("\x00proto")) |sl| sl.replace(proto.read()) else appendPair(t.props, str("\x00proto"), proto.read());
         return obj.read();
     }
 };
@@ -553,45 +559,5 @@ const SetExtra = struct {
         if (comptime eq(u8, name, "isSubsetOf")) return if (this_size > rec.size) boolean(false) else scanSrcWithOther(src, rec, .subset);
         if (comptime eq(u8, name, "isSupersetOf")) return if (this_size < rec.size) boolean(false) else allOtherInSrc(src, rec, true);
         return if (this_size <= rec.size) scanSrcWithOther(src, rec, .disjoint) else allOtherInSrc(src, rec, false);
-    }
-};
-
-const RegexEscape = struct {
-    const hex = "0123456789abcdef";
-
-    fn appendHex(out: *std.ArrayList(u8), c: u21) void {
-        if (c < 0x100) {
-            out.appendSlice(allocator, &.{ '\\', 'x', hex[(c >> 4) & 0xF], hex[c & 0xF] }) catch @panic("out of memory");
-        } else {
-            out.appendSlice(allocator, &.{ '\\', 'u', hex[(c >> 12) & 0xF], hex[(c >> 8) & 0xF], hex[(c >> 4) & 0xF], hex[c & 0xF] }) catch @panic("out of memory");
-        }
-    }
-    fn escapeChar(out: *std.ArrayList(u8), cp: u21, slice: []const u8, is_first: bool) void {
-        if (is_first and ((cp >= '0' and cp <= '9') or (cp >= 'A' and cp <= 'Z') or (cp >= 'a' and cp <= 'z'))) return appendHex(out, cp);
-        switch (cp) {
-            '^', '$', '\\', '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '/' => out.appendSlice(allocator, &.{ '\\', @as(u8, @intCast(cp)) }) catch @panic("out of memory"),
-            0x09...0x0D => out.appendSlice(allocator, &.{ '\\', "tnvfr"[@as(usize, cp - 0x09)] }) catch @panic("out of memory"),
-            ',', '-', '=', '<', '>', '#', '&', '!', '%', ':', ';', '@', '~', '\'', '`', '"', 0x0020, 0x00A0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF => appendHex(out, cp),
-            else => out.appendSlice(allocator, slice) catch @panic("out of memory"),
-        }
-    }
-    fn escape(args: []const V) V {
-        defer Builtins.release(args);
-        const v = Builtins.arg(args, 0);
-        if (v != .str) return Flow.throwError("TypeError", "RegExp.escape requires a string argument");
-        const bytes = v.str.bytes;
-        if (bytes.len == 0) return str("");
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(allocator);
-        var pos: usize = 0;
-        while (pos < bytes.len) {
-            const seq_len = std.unicode.utf8ByteSequenceLength(bytes[pos]) catch fail("invalid UTF-8");
-            if (pos + seq_len > bytes.len) fail("invalid UTF-8");
-            const slice = bytes[pos .. pos + seq_len];
-            const cp = std.unicode.utf8Decode(slice) catch fail("invalid UTF-8");
-            escapeChar(&out, cp, slice, pos == 0);
-            pos += seq_len;
-        }
-        return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
     }
 };

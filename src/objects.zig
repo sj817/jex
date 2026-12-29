@@ -110,6 +110,30 @@ const Objects = struct {
         const text = Collection.property(v, &buf);
         return String.adopt(allocator.dupe(u8, text) catch @panic("out of memory"));
     }
+    fn enumCallable(comptime mode: IterMode, c: Callable, out_items: *std.ArrayList(V)) bool {
+        const p = CallableProps.getProps(c) orelse return true;
+        const keys = ownVisibleKeys(p, false);
+        defer {
+            Builtins.release(keys);
+            allocator.free(keys);
+        }
+        for (keys) |kv| {
+            if (eq(u8, kv.str.bytes, "prototype")) continue;
+            if (comptime mode == .keys) {
+                out_items.append(allocator, kv.read()) catch @panic("out of memory");
+            } else {
+                const val = LangOps.readOwnProp(.{ .collection = p }, kv.str.bytes) orelse .undef;
+                if (pending != null) {
+                    val.drop();
+                    Builtins.release(out_items.items);
+                    return false;
+                }
+                const item: V = if (comptime mode == .values) val else Collection.make(true, &.{ kv.read(), val });
+                out_items.append(allocator, item) catch @panic("out of memory");
+            }
+        }
+        return true;
+    }
     fn objectEnum(comptime mode: IterMode, args: []const V) V {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
@@ -129,6 +153,9 @@ const Objects = struct {
                 out_items.append(allocator, item) catch @panic("out of memory");
             }
             return Collection.make(true, out_items.items);
+        }
+        if (obj == .callable) {
+            return if (enumCallable(mode, obj.callable, &out_items)) Collection.make(true, out_items.items) else .undef;
         }
         if (obj != .collection) return Collection.make(true, &.{});
         const c = obj.collection;
@@ -256,11 +283,39 @@ const Objects = struct {
         const target = Builtins.arg(args, 0);
         if (target == .nil or target == .undef)
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
-        if (target != .collection or (target.collection.kind != .object and !((comptime feat.proxy) and target.collection.kind == .proxy)))
+        const dst: *Collection = if (target == .callable)
+            CallableProps.ensureProps(target.callable)
+        else if (target == .collection and (target.collection.kind == .object or ((comptime feat.proxy) and target.collection.kind == .proxy)))
+            target.collection
+        else
             fail("Object.assign target must be a plain object or instance");
-        const dst = target.collection;
+        const dst_owner: ?*Collection = if (target == .callable) target.callable.env else target.collection;
         for (args[1..]) |src| {
             if (src == .nil or src == .undef) continue;
+            if (src == .callable) {
+                const sc = CallableProps.getProps(src.callable) orelse continue;
+                if (sc.id == dst.id) continue;
+                const keys = ownVisibleKeys(sc, false);
+                defer {
+                    Builtins.release(keys);
+                    allocator.free(keys);
+                }
+                for (keys) |kv| {
+                    if (eq(u8, kv.str.bytes, "prototype")) continue;
+                    const val = LangOps.readOwnProp(.{ .collection = sc }, kv.str.bytes) orelse .undef;
+                    if (pending != null) {
+                        val.drop();
+                        return .undef;
+                    }
+                    if (dst_owner) |o| if (val.storage()) |n| {
+                        Collection.epoch += 1;
+                        if (n.reaches(o)) fail("cyclic reference");
+                    };
+                    dst.assignProp(kv.read(), val);
+                    if (pending != null) return .undef;
+                }
+                continue;
+            }
             if (src == .str) {
                 const s = Builtins.units(src.str.bytes);
                 defer allocator.free(s);
@@ -300,6 +355,10 @@ const Objects = struct {
                             val.drop();
                             return .undef;
                         }
+                        if (dst_owner) |o| if (val.storage()) |n| {
+                            Collection.epoch += 1;
+                            if (n.reaches(o)) fail("cyclic reference");
+                        };
                         dst.assignProp(kv.read(), val);
                         if (pending != null) return .undef;
                     }
@@ -345,10 +404,19 @@ const Objects = struct {
             return objectHasOwn(&.{ p.target.read(), key_v.read() });
         };
         if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
+            if (obj == .callable) {
+                const p = CallableProps.getProps(obj.callable) orelse return boolean(false);
+                return boolean(p.lookupSymbol(key_v.collection.symbol.?.id) != null);
+            }
             return boolean(obj == .collection and obj.collection.kind == .object and obj.collection.lookupSymbol(key_v.collection.symbol.?.id) != null);
         };
         var buf: [64]u8 = undefined;
         const key = Collection.property(key_v, &buf);
+        if (obj == .callable) {
+            if (eq(u8, key, "length") or eq(u8, key, "name")) return boolean(true);
+            const p = CallableProps.getProps(obj.callable) orelse return boolean(false);
+            return boolean(LangOps.hasOwnPublic(p, key));
+        }
         if (obj == .str) {
             if (eq(u8, key, "length")) return boolean(true);
             if (arrayIndex(key)) |idx| {

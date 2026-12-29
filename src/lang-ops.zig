@@ -156,6 +156,10 @@ const LangOps = struct {
             }
             return boolean(true);
         }
+        if (base == .callable) {
+            const p = CallableProps.getProps(base.callable) orelse return boolean(true);
+            return deleteProp(.{ .collection = p.read().collection }, key.read());
+        }
         if (base != .collection) return boolean(true);
         const self = base.collection;
         if (comptime feat.proxy) if (self.kind == .proxy) {
@@ -210,8 +214,13 @@ const LangOps = struct {
             if ((comptime feat.symbol) and k == .symbol) return Flow.throwError("TypeError", "Cannot use 'in' operator to search in symbol");
         }
         if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
+            const sid = key.collection.symbol.?.id;
+            if (base == .callable) {
+                const p = CallableProps.getProps(base.callable) orelse return boolean(false);
+                return boolean(p.lookupSymbol(sid) != null or CallableProps.lookupProtoSymbol(p, sid) != null);
+            }
             if (base == .collection and base.collection.kind == .object) {
-                return boolean(base.collection.lookupSymbol(key.collection.symbol.?.id) != null);
+                return boolean(base.collection.lookupSymbol(sid) != null or CallableProps.lookupProtoSymbol(base.collection, sid) != null);
             }
             return boolean(false);
         };
@@ -220,7 +229,7 @@ const LangOps = struct {
         if (prop.len > 0 and prop[0] == 0) return boolean(false);
         if (base == .callable) {
             if (comptime feat.test_rt) if (eq(u8, prop, "mock") and NodeTestMock.getMockProp(base.callable) != null) return boolean(true);
-            return boolean(eq(u8, prop, "length") or eq(u8, prop, "name") or eq(u8, prop, "call") or eq(u8, prop, "apply") or eq(u8, prop, "bind") or eq(u8, prop, "toString"));
+            return boolean(CallableProps.hasCallableProp(base.callable, prop));
         }
         const c = base.collection;
         return switch (c.kind) {
@@ -241,6 +250,7 @@ const LangOps = struct {
                         }
                     }
                 }
+                if (CallableProps.hasProtoProp(c, prop)) break :blk boolean(true);
                 break :blk boolean(false);
             },
             .map, .set => boolean(eq(u8, prop, "size")),
@@ -255,7 +265,23 @@ const LangOps = struct {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
         if (obj == .nil or obj == .undef) return Collection.make(true, &.{});
-        return Objects.objectEnum(.keys, &.{obj.read()});
+        const own = Objects.objectEnum(.keys, &.{obj.read()});
+        if (pending != null) return own;
+        const proto_owner: ?*Collection = if (obj == .collection and obj.collection.kind == .object)
+            obj.collection
+        else if (obj == .callable)
+            CallableProps.getProps(obj.callable)
+        else
+            null;
+        if (proto_owner) |po| if (po.lookup("\x00proto") != null) {
+            var out: std.ArrayList(V) = .empty;
+            defer out.deinit(allocator);
+            for (own.collection.items) |it| out.append(allocator, it.read()) catch @panic("out of memory");
+            own.drop();
+            CallableProps.appendProtoKeys(po, &out);
+            return Collection.make(true, out.items);
+        };
+        return own;
     }
 
     fn defineOwn(base: V, key: V, value: V) void {

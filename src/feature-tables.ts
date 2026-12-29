@@ -30,6 +30,7 @@ export type RuntimeFeatures = {
   util_web: boolean
   constants: boolean
   mod_builtin: boolean
+  proc_base: boolean
   proc_more: boolean
   intl: boolean
   sqlite: boolean
@@ -73,6 +74,7 @@ export function emptyFeatures(): RuntimeFeatures {
     util_web: false,
     constants: false,
     mod_builtin: false,
+    proc_base: false,
     proc_more: false,
     intl: false,
     sqlite: false,

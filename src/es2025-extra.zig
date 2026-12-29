@@ -47,11 +47,11 @@ const Es2025Extra = struct {
     fn defineProperties(args: []const V) V {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
-        if (target != .collection) return Flow.throwError("TypeError", "Object.defineProperties called on non-object");
+        if (target != .collection and target != .callable) return Flow.throwError("TypeError", "Object.defineProperties called on non-object");
         const props = Builtins.arg(args, 1);
         if (props == .nil or props == .undef) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         if (!use_arc) fail("Object.defineProperties requires ARC");
-        if (target.collection.kind != .object) return Flow.throwError("TypeError", "Object.defineProperties target must be a plain object");
+        const resolved = CallableProps.resolveMetaTarget(target, true) orelse return Flow.throwError("TypeError", "Object.defineProperties target must be a plain object");
         if (comptime !feat.obj_extra) unreachable;
         if (props == .str) {
             if (props.str.bytes.len > 0) return Flow.throwError("TypeError", "Property description must be an object");
@@ -70,14 +70,14 @@ const Es2025Extra = struct {
                     const desc_v = LangOps.readOwnProp(props, kv.str.bytes) orelse .undef;
                     defer desc_v.drop();
                     if (pending != null) return .undef;
-                    if (!ObjectExtra.applyDescriptor(target.collection, kv, desc_v) or pending != null) return .undef;
+                    if (!ObjectExtra.applyDescriptor(resolved.props, resolved.owner, kv, desc_v) or pending != null) return .undef;
                 }
                 if (comptime feat.symbol) {
                     var si: usize = 0;
                     while (si < pc.items.len) : (si += 2) {
                         const sk = pc.items[si];
                         if (sk == .collection and sk.collection.kind == .symbol) {
-                            if (!applySymbolDescriptor(target.collection, sk, pc.items[si + 1])) return .undef;
+                            if (!applySymbolDescriptor(resolved.props, sk, pc.items[si + 1])) return .undef;
                         }
                     }
                 }
@@ -86,7 +86,7 @@ const Es2025Extra = struct {
                 for (pc.items, 0..) |desc_v, i| {
                     const kv = Objects.indexKey(i);
                     defer kv.drop();
-                    if (!ObjectExtra.applyDescriptor(target.collection, kv, desc_v) or pending != null) return .undef;
+                    if (!ObjectExtra.applyDescriptor(resolved.props, resolved.owner, kv, desc_v) or pending != null) return .undef;
                 }
             },
             .bytes => if (comptime feat.binary) {
@@ -276,5 +276,45 @@ const Es2025Extra = struct {
         if (v == .undef or v == .nil) return Collection.make(false, &.{});
         if (v == .collection or v == .callable) return v.read();
         return Collection.make(false, &.{});
+    }
+};
+
+const RegexEscape = struct {
+    const hex = "0123456789abcdef";
+
+    fn appendHex(out: *std.ArrayList(u8), c: u21) void {
+        if (c < 0x100) {
+            out.appendSlice(allocator, &.{ '\\', 'x', hex[(c >> 4) & 0xF], hex[c & 0xF] }) catch @panic("out of memory");
+        } else {
+            out.appendSlice(allocator, &.{ '\\', 'u', hex[(c >> 12) & 0xF], hex[(c >> 8) & 0xF], hex[(c >> 4) & 0xF], hex[c & 0xF] }) catch @panic("out of memory");
+        }
+    }
+    fn escapeChar(out: *std.ArrayList(u8), cp: u21, slice: []const u8, is_first: bool) void {
+        if (is_first and ((cp >= '0' and cp <= '9') or (cp >= 'A' and cp <= 'Z') or (cp >= 'a' and cp <= 'z'))) return appendHex(out, cp);
+        switch (cp) {
+            '^', '$', '\\', '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '/' => out.appendSlice(allocator, &.{ '\\', @as(u8, @intCast(cp)) }) catch @panic("out of memory"),
+            0x09...0x0D => out.appendSlice(allocator, &.{ '\\', "tnvfr"[@as(usize, cp - 0x09)] }) catch @panic("out of memory"),
+            ',', '-', '=', '<', '>', '#', '&', '!', '%', ':', ';', '@', '~', '\'', '`', '"', 0x0020, 0x00A0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF => appendHex(out, cp),
+            else => out.appendSlice(allocator, slice) catch @panic("out of memory"),
+        }
+    }
+    fn escape(args: []const V) V {
+        defer Builtins.release(args);
+        const v = Builtins.arg(args, 0);
+        if (v != .str) return Flow.throwError("TypeError", "RegExp.escape requires a string argument");
+        const bytes = v.str.bytes;
+        if (bytes.len == 0) return str("");
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(allocator);
+        var pos: usize = 0;
+        while (pos < bytes.len) {
+            const seq_len = std.unicode.utf8ByteSequenceLength(bytes[pos]) catch fail("invalid UTF-8");
+            if (pos + seq_len > bytes.len) fail("invalid UTF-8");
+            const slice = bytes[pos .. pos + seq_len];
+            const cp = std.unicode.utf8Decode(slice) catch fail("invalid UTF-8");
+            escapeChar(&out, cp, slice, pos == 0);
+            pos += seq_len;
+        }
+        return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
     }
 };

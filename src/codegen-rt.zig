@@ -34,6 +34,7 @@ pub const Features = struct {
     util_web: bool = false,
     constants: bool = false,
     mod_builtin: bool = false,
+    proc_base: bool = false,
     proc_more: bool = false,
     intl: bool = false,
     sqlite: bool = false,
@@ -63,6 +64,11 @@ fn hasNodeExtra(f: Features) bool {
         f.ws or f.constants or f.mc or f.tls or f.test_rt or f.mod_builtin or f.fs_os or f.weak;
 }
 
+fn hasNodeDispatch(f: Features, has_stack: bool) bool {
+    return f.proc_base or f.bigint or f.url or hasNodeExtra(f) or f.proc_more or f.intl or
+        f.sqlite or f.brotli or f.mbedtls or f.http2 or f.cp_ipc or has_stack;
+}
+
 pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool) WriteError!void {
     try out.writeAll(@embedFile("runtime.zig"));
     if (has_stack) {
@@ -81,6 +87,7 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool) WriteError
     try out.writeAll(@embedFile("container-ops.zig"));
     try out.writeAll(@embedFile("iter-pack.zig"));
     try out.writeAll(@embedFile("class.zig"));
+    try out.writeAll(@embedFile("fn-props.zig"));
     if (f.lang_ops) {
         try out.writeAll(@embedFile("lang-ops.zig"));
     } else {
@@ -108,7 +115,11 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool) WriteError
     try out.writeAll(@embedFile("array-extra.zig"));
     try out.writeAll(@embedFile("collections.zig"));
     try out.writeAll(@embedFile("objects.zig"));
-    try out.writeAll(@embedFile("process.zig"));
+    if (hasNodeDispatch(f, has_stack)) {
+        try out.writeAll(@embedFile("process.zig"));
+    } else {
+        try out.writeAll("const ProcessBuiltin = struct { fn init(_: *std.process.Environ.Map) void {} };\n");
+    }
     if (f.proc_more) {
         try out.writeAll(@embedFile("process-extra.zig"));
         try out.writeAll(@embedFile("process-more.zig"));
@@ -137,7 +148,21 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool) WriteError
             \\
         );
     }
-    try out.writeAll(@embedFile("node-dispatch.zig"));
+    if (hasNodeDispatch(f, has_stack)) {
+        try out.writeAll(@embedFile("node-dispatch.zig"));
+    } else {
+        try out.writeAll(
+            \\const NodeDispatch = struct {
+            \\    fn call(comptime _: []const u8, _: []const V) ?V { return null; }
+            \\    fn readExtended(_: *Collection) ?V { return null; }
+            \\    fn dropExtended(_: *Collection) void { unreachable; }
+            \\    fn getExtendedProperty(_: *Collection, _: []const u8) ?V { return null; }
+            \\    fn reachesExtended(_: *Collection, _: *Collection) bool { return false; }
+            \\    fn extendedMethod(comptime _: []const u8, _: V, _: []const V) V { unreachable; }
+            \\};
+            \\
+        );
+    }
 }
 
 fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {

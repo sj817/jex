@@ -228,3 +228,20 @@ exports.info = loaded + ':' + sum + ':' + i
     pass('CJS optional try-require, var module & top-level this')
   })
 }
+
+export function stage20FnPropsProtoTests({
+  compare,
+  checkCollections,
+  rejectCall,
+  checkUncaught,
+}: RunnerHooks) {
+  compare('examples/fn-props-proto-48.ts')
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/fn-props-proto-48-noarc.ts', flags, [[], ['long']])
+  }
+  checkCollections('tests/fixtures/fn-props-proto-48.ts', [], [[], ['long']], async (bin) => {
+    await rejectCall(bin, 'fn-cycle', /cyclic reference/)
+    await rejectCall(bin, 'assign-cycle', /cyclic reference/)
+    await checkUncaught(bin, 'proto-cycle', /Uncaught TypeError: Cyclic __proto__/)
+  })
+}

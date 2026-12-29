@@ -37,7 +37,15 @@ function markObjExtraOp(f: RuntimeFeatures, op: string): boolean {
       op === 'iter_from'
     )
       f.symbol = true
-    if (op === 'dstack_new' || op === 'adstack_new' || op.startsWith('reflect_')) f.lang_ops = true
+    if (
+      op === 'dstack_new' ||
+      op === 'adstack_new' ||
+      op.startsWith('reflect_') ||
+      op === 'object_defineProperty' ||
+      op === 'object_defineProperties' ||
+      op === 'object_create'
+    )
+      f.lang_ops = true
     if (op === 'reflect_ownKeys') f.symbol = true
     if (op === 'dispose_async' || op === 'adstack_new') f.async_rt = true
     return true
@@ -310,6 +318,7 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
 }
 
 function markBuiltinOp(f: RuntimeFeatures, op: string): void {
+  if (op.startsWith('process_')) f.proc_base = true
   if (!markCoreBuiltinOp(f, op)) markNodeBuiltinOp(f, op)
 }
 

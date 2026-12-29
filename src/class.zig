@@ -97,19 +97,28 @@ const Class = struct {
         }
         if (ctor) |m| m.code(.{ .receiver = receiver, .args = args }).drop() else Builtins.release(args);
     }
-    fn call(comptime name: []const u8, start: usize, receiver: V, args: []const V) V {
-        defer receiver.drop();
+    fn tryCall(comptime name: []const u8, start: usize, receiver: V, args: []const V) ?V {
         const kind: Kind = if (receiver.collection.is_class) .static_method else .method;
         var cursor: ?usize = start;
         while (cursor) |slot| : (cursor = table[slot].parent) {
-            if (find(slot, kind, name)) |m| return m.code(.{ .receiver = receiver, .args = args });
+            if (find(slot, kind, name)) |m| {
+                defer receiver.drop();
+                return m.code(.{ .receiver = receiver, .args = args });
+            }
         }
         if (comptime feat.events) if (!receiver.collection.is_class) {
             if (receiver.collection.lookup("\x00ee")) |ee_sl| {
+                defer receiver.drop();
                 defer Builtins.release(args);
                 return NodeEvents.emitterSubMethod(name, receiver, ee_sl.*, args);
             }
         };
+        return null;
+    }
+    fn call(comptime name: []const u8, start: usize, receiver: V, args: []const V) V {
+        if (tryCall(name, start, receiver, args)) |res| return res;
+        defer receiver.drop();
+        defer Builtins.release(args);
         fail("unknown class method");
     }
     fn callDyn(start: usize, receiver: V, name: []const u8, args: []const V) V {
@@ -126,6 +135,7 @@ const Class = struct {
             .construct => {
                 defer target.base.drop();
                 if (comptime feat.proxy) if (ProxyOps.isProxy(target.base)) return ProxyOps.trapConstruct(target.base, args, target.base);
+                if (target.base == .callable) return CallableProps.construct(target.base.callable, args);
                 const slot = idOf(target.base);
                 const receiver = Collection.make(false, &.{});
                 receiver.collection.class_id = slot;
@@ -148,6 +158,7 @@ const Class = struct {
     fn instance(value: V, constructor: V) V {
         defer value.drop();
         defer constructor.drop();
+        if (constructor == .callable) return boolean(CallableProps.isInstanceOf(value, constructor.callable));
         const expected = idOf(constructor);
         if (value != .collection or value.collection.is_class) return boolean(false);
         var cursor = value.collection.class_id;

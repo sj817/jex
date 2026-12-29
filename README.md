@@ -1,6 +1,6 @@
 # Jex — JavaScript → Executable
 
-**0.1.0-alpha.47 · Windows x64 本地预览**
+**0.1.0-alpha.48 · Windows x64 本地预览**
 
 从一个入口文件出发，把多个本地 TypeScript 或 JavaScript 模块编译成一个独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。支持的语言子集见下文。
 
@@ -278,7 +278,7 @@ node jex.ts build examples/collections.ts --memory-stats
 
 购物车示例输出 `coffee-Ada 2 48`。支持稠密数组、length、索引、普通对象字面量（含属性简写、方法简写 `{ foo(x) {} }`、`get`/`set` 存取器与 `this` 绑定）、点访问、动态键、嵌套读取、`delete obj.prop`、`prop in obj` 与 `for...in`。缺失的普通字段或越界索引返回 undefined。可把数组和对象传入函数、返回给调用方，或通过严格/抽象相等比较引用身份。
 
-默认模式允许用独立的 `=` 语句修改已有字段和已有索引。所有别名可见修改。产生环、增加字段或直接写入越界索引会在运行时报告错误并以状态码 2 退出。可用 push 追加元素。暂不支持原型链、自定义方法、稀疏数组、直接打印整个容器或对象的隐式类型转换。
+默认模式允许用独立的 `=` 语句修改已有字段和已有索引，并支持函数作为对象附加属性/方法（`fn.prop = ...`、`fn.prototype`）、ES5 原型构造函数（`new Foo()`、`x instanceof Foo`）、`Object.create`/`Object.setPrototypeOf` 动态原型链查找与 `Object.defineProperty` getter/setter 存取器描述符。所有别名可见修改。产生环或直接写入越界数组索引会在运行时报告错误并以状态码 2 退出。可用 push 追加元素。暂不支持稀疏数组、直接打印整个容器或对象的隐式类型转换。
 
 `--no-arc` 允许读取和重新绑定变量，类实例初始化之外禁止属性写入。复制容器时保留原始身份编号。对局部变量的直接索引或属性访问会借用容器。跨变量、跨函数和嵌套读取仍可能产生深拷贝。共享子树多的结构可能显著放大内存开销。
 

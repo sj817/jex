@@ -462,19 +462,36 @@ const NodeHttpServer = struct {
         }
         return base.read();
     }
+    fn incomingSetProperty(inc: *HttpIncoming, name: []const u8, value: V) bool {
+        if (eq(u8, name, "url")) {
+            RtHelpers.adoptStr(&inc.url, RtHelpers.toWebString(value));
+            return true;
+        }
+        if (eq(u8, name, "method")) {
+            RtHelpers.adoptStr(&inc.method, RtHelpers.toWebString(value));
+            return true;
+        }
+        return false;
+    }
     fn resGetProperty(res: *const HttpServerRes, name: []const u8) V {
         if (eq(u8, name, "statusCode")) return num(@floatFromInt(res.status_code));
         if (eq(u8, name, "statusMessage")) return if (res.status_message.len > 0) RtHelpers.makeStr(res.status_message) else str(statusPhrase(res.status_code));
         if (eq(u8, name, "headersSent")) return boolean(res.headers_sent);
-        if (eq(u8, name, "writableEnded")) return boolean(res.writable_ended);
+        if (eq(u8, name, "writableEnded") or eq(u8, name, "finished")) return boolean(res.writable_ended);
         for ([_][]const u8{ "setHeader", "getHeader", "hasHeader", "removeHeader", "writeHead", "write", "end" }) |m| if (eq(u8, name, m)) fail("http.ServerResponse methods require direct calls");
         return .undef;
     }
-    fn resSetProperty(res: *HttpServerRes, name: []const u8, value: V) void {
+    fn resSetProperty(res: *HttpServerRes, name: []const u8, value: V) bool {
         if (eq(u8, name, "statusCode")) {
             const n = NumberBuiltin.toNumber(value);
             if (!std.math.isFinite(n) or n < 100 or n > 999) _ = RtHelpers.throwCodeError("RangeError", "ERR_HTTP_INVALID_STATUS_CODE", "Invalid status code") else res.status_code = @intFromFloat(@trunc(n));
-        } else if (eq(u8, name, "statusMessage")) RtHelpers.adoptStr(&res.status_message, RtHelpers.toWebString(value));
+            return true;
+        }
+        if (eq(u8, name, "statusMessage")) {
+            RtHelpers.adoptStr(&res.status_message, RtHelpers.toWebString(value));
+            return true;
+        }
+        return false;
     }
     fn resMethod(comptime name: []const u8, base: V, args: []const V) V {
         const res = base.collection.http_server_res.?;

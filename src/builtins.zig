@@ -286,22 +286,21 @@ const Builtins = struct {
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         if (comptime feat.proxy) if (ProxyOps.isProxy(base)) return ProxyHooks.callProxyMethod(name, base, args);
         if (base == .collection and base.collection.kind == .object) {
-            if (base.collection.lookup(name)) |slot| {
-                if (slot.* == .callable) {
-                    defer base.drop();
-                    const fn_val = slot.read();
-                    defer fn_val.drop();
-                    return fn_val.callable.callWithReceiver(base, args);
-                }
-                if (comptime feat.proxy) if (ProxyOps.isProxy(slot.*)) {
-                    defer base.drop();
-                    const fn_val = slot.read();
-                    defer fn_val.drop();
-                    return ProxyOps.trapApply(fn_val, base, args);
-                };
+            if (base.collection.lookup(name)) |slot| return CallableProps.invokeSlot(slot, base, args);
+            if (base.collection.class_id != null) {
+                if (Class.tryCall(name, base.collection.class_id.?, base, args)) |res| return res;
+                if (CallableProps.lookupProtoSlot(base.collection, name)) |slot| return CallableProps.invokeSlot(slot, base, args);
+                base.drop();
+                release(args);
+                fail("unknown class method");
             }
-            if (base.collection.class_id != null)
-                return Class.call(name, base.collection.class_id.?, base, args);
+            if (CallableProps.lookupProtoSlot(base.collection, name)) |slot| return CallableProps.invokeSlot(slot, base, args);
+        }
+        if (base == .callable) {
+            if (CallableProps.lookupCallableSlot(base.callable, name)) |slot| return CallableProps.invokeSlot(slot, base, args);
+        }
+        if (base == .collection and base.collection.props != null) {
+            if (CallableProps.lookupExpandoMethod(base.collection, name)) |slot| return CallableProps.invokeSlot(slot, base, args);
         }
         defer base.drop();
         defer release(args);
