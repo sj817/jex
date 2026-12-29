@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path'
 import { satisfiesVersionRange } from '../src/compat-config.ts'
 import { lower } from '../src/frontend.ts'
-import { cli, type RunnerHooks, runOk, win } from './runner.ts'
+import { cli, type RunnerHooks, runOk, spawnAsync, win } from './runner.ts'
 
 function stage17RejectTests() {
   const noArcRejects: [string, RegExp][] = [
@@ -378,5 +378,42 @@ export function stage24Wave2GreenTests({ tmp, add, pass, checkCollections }: Run
     ])
     assert.equal(await runOk(noArcExe, []), 'TTY_NOARC_OK true true false true 1 24 false true\n')
     pass('Wave-2 native tty.ReadStream/WriteStream --no-arc')
+  })
+}
+
+export function stage25Wave3GreenTests({ tmp, add, pass, checkCollections }: RunnerHooks) {
+  checkCollections('tests/fixtures/green-wave3-53.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/green-wave3-53-noarc.ts', flags, [[], ['long']])
+  }
+  add(async () => {
+    const file = 'tests/fixtures/green-wave3-53-testconc.ts'
+    const exe = join(tmp, `wave3-testconc${win ? '.exe' : ''}`)
+    await runOk(process.execPath, [cli, 'build', file, '--memory-stats', '-o', exe])
+    const traceLine = (s: string) => s.split(/\r?\n/).find((l) => l.startsWith('TRACE:'))
+    const [nPass, jPass] = await Promise.all([
+      spawnAsync(process.execPath, [file, 'pass'], { timeout: 30000 }),
+      spawnAsync(exe, ['pass'], { timeout: 30000 }),
+    ])
+    assert.equal(nPass.status, 0, nPass.stderr)
+    assert.equal(jPass.status, 0, jPass.stderr)
+    assert.equal(traceLine(jPass.stdout), traceLine(nPass.stdout))
+    assert.equal(traceLine(jPass.stdout), 'TRACE:2|true|1|fast,med,slow')
+    assert.match(jPass.stderr, /live_bytes=0 /)
+    const m1 = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) peak_live=(\d+)/.exec(jPass.stderr)
+    assert.ok(m1 && m1[1] === m1[2] && Number(m1[3]) < 64, jPass.stderr)
+    pass(`Wave-3 node:test concurrency ${m1[0]}`)
+
+    const [nTo, jTo] = await Promise.all([
+      spawnAsync(process.execPath, [file, 'timeout'], { timeout: 30000 }),
+      spawnAsync(exe, ['timeout'], { timeout: 30000 }),
+    ])
+    assert.equal(nTo.status, 1, nTo.stderr)
+    assert.equal(jTo.status, 1, jTo.stderr)
+    assert.equal(traceLine(jTo.stdout), traceLine(nTo.stdout))
+    assert.match(jTo.stderr, /live_bytes=0 /)
+    const m2 = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) peak_live=(\d+)/.exec(jTo.stderr)
+    assert.ok(m2 && m2[1] === m2[2] && Number(m2[3]) < 64, jTo.stderr)
+    pass(`Wave-3 node:test timeout ${m2[0]}`)
   })
 }

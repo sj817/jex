@@ -22,6 +22,9 @@ typedef void (*jex_h2_on_data_fn)(void *user, int32_t stream_id,
 typedef void (*jex_h2_on_end_stream_fn)(void *user, int32_t stream_id);
 typedef void (*jex_h2_on_close_fn)(void *user, int32_t stream_id, uint32_t err_code);
 typedef void (*jex_h2_on_goaway_fn)(void *user, int32_t last_stream_id, uint32_t err_code);
+typedef void (*jex_h2_on_push_promise_fn)(void *user, int32_t stream_id,
+                                          int32_t promised_stream_id);
+typedef void (*jex_h2_on_settings_fn)(void *user, int remote_push_enabled);
 
 typedef struct {
   jex_h2_on_header_fn on_header;
@@ -30,6 +33,8 @@ typedef struct {
   jex_h2_on_end_stream_fn on_end_stream;
   jex_h2_on_close_fn on_close;
   jex_h2_on_goaway_fn on_goaway;
+  jex_h2_on_push_promise_fn on_push_promise;
+  jex_h2_on_settings_fn on_settings;
 } JexH2Callbacks;
 
 typedef struct JexH2OutBuf {
@@ -128,14 +133,22 @@ static nghttp2_ssize data_read_cb(nghttp2_session *session, int32_t stream_id,
   return (nghttp2_ssize)take;
 }
 
+int jex_h2_remote_push_enabled(void *ptr) {
+  JexH2Session *s = (JexH2Session *)ptr;
+  return nghttp2_session_get_remote_settings(s->sess, NGHTTP2_SETTINGS_ENABLE_PUSH) != 0 ? 1 : 0;
+}
+
 static int on_header_cb(nghttp2_session *session, const nghttp2_frame *frame,
                         const uint8_t *name, size_t namelen,
                         const uint8_t *value, size_t valuelen,
                         uint8_t flags, void *user_data) {
   (void)session; (void)flags;
   JexH2Session *s = (JexH2Session *)user_data;
-  if (frame->hd.type == NGHTTP2_HEADERS && s->cbs.on_header) {
+  if (!s->cbs.on_header) return 0;
+  if (frame->hd.type == NGHTTP2_HEADERS) {
     s->cbs.on_header(s->user, frame->hd.stream_id, name, namelen, value, valuelen);
+  } else if (frame->hd.type == NGHTTP2_PUSH_PROMISE) {
+    s->cbs.on_header(s->user, frame->push_promise.promised_stream_id, name, namelen, value, valuelen);
   }
   return 0;
 }
@@ -150,6 +163,14 @@ static int on_frame_recv_cb(nghttp2_session *session, const nghttp2_frame *frame
     if (end_stream && s->cbs.on_end_stream) s->cbs.on_end_stream(s->user, frame->hd.stream_id);
   } else if (frame->hd.type == NGHTTP2_DATA) {
     if (end_stream && s->cbs.on_end_stream) s->cbs.on_end_stream(s->user, frame->hd.stream_id);
+  } else if (frame->hd.type == NGHTTP2_PUSH_PROMISE) {
+    if (s->cbs.on_push_promise) {
+      s->cbs.on_push_promise(s->user, frame->hd.stream_id, frame->push_promise.promised_stream_id);
+    }
+  } else if (frame->hd.type == NGHTTP2_SETTINGS) {
+    if ((frame->hd.flags & NGHTTP2_FLAG_ACK) == 0 && s->cbs.on_settings) {
+      s->cbs.on_settings(s->user, jex_h2_remote_push_enabled(s));
+    }
   } else if (frame->hd.type == NGHTTP2_GOAWAY) {
     if (s->cbs.on_goaway) {
       s->cbs.on_goaway(s->user, frame->goaway.last_stream_id, frame->goaway.error_code);
@@ -176,7 +197,7 @@ static int on_stream_close_cb(nghttp2_session *session, int32_t stream_id,
   return 0;
 }
 
-void *jex_h2_session_new(int is_server, const JexH2Callbacks *cbs, void *user_data) {
+void *jex_h2_session_new(int is_server, int enable_push, const JexH2Callbacks *cbs, void *user_data) {
   JexH2Session *s = (JexH2Session *)calloc(1, sizeof(JexH2Session));
   if (!s) return NULL;
   s->cbs = *cbs;
@@ -192,8 +213,16 @@ void *jex_h2_session_new(int is_server, const JexH2Callbacks *cbs, void *user_da
                : nghttp2_session_client_new(&s->sess, ng_cbs, s);
   nghttp2_session_callbacks_del(ng_cbs);
   if (rc != 0) { free(s); return NULL; }
-  nghttp2_settings_entry iv[1] = {{NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, 100}};
-  nghttp2_submit_settings(s->sess, NGHTTP2_FLAG_NONE, iv, 1);
+  nghttp2_settings_entry iv[2];
+  size_t niv = 1;
+  iv[0].settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS;
+  iv[0].value = 100;
+  if (!is_server) {
+    iv[1].settings_id = NGHTTP2_SETTINGS_ENABLE_PUSH;
+    iv[1].value = enable_push ? 1 : 0;
+    niv = 2;
+  }
+  nghttp2_submit_settings(s->sess, NGHTTP2_FLAG_NONE, iv, niv);
   return s;
 }
 
@@ -295,6 +324,27 @@ int jex_h2_submit_response(void *ptr, int32_t stream_id,
   free(nva);
   if (rc != 0 && ob) remove_out_buf(s, stream_id);
   return rc;
+}
+
+int32_t jex_h2_submit_push_promise(void *ptr, int32_t stream_id,
+                                   const JexH2Header *hdrs, size_t nhdrs) {
+  JexH2Session *s = (JexH2Session *)ptr;
+  if (nghttp2_session_get_remote_settings(s->sess, NGHTTP2_SETTINGS_ENABLE_PUSH) == 0) {
+    return NGHTTP2_ERR_PUSH_DISABLED;
+  }
+  nghttp2_nv *nva = (nghttp2_nv *)malloc(sizeof(nghttp2_nv) * (nhdrs ? nhdrs : 1));
+  if (!nva) return NGHTTP2_ERR_NOMEM;
+  for (size_t i = 0; i < nhdrs; i++) {
+    nva[i].name = (uint8_t *)hdrs[i].name;
+    nva[i].namelen = hdrs[i].name_len;
+    nva[i].value = (uint8_t *)hdrs[i].value;
+    nva[i].valuelen = hdrs[i].value_len;
+    nva[i].flags = NGHTTP2_NV_FLAG_NONE;
+  }
+  int32_t pid = nghttp2_submit_push_promise(s->sess, NGHTTP2_FLAG_NONE, stream_id,
+                                            nva, nhdrs, NULL);
+  free(nva);
+  return pid;
 }
 
 int jex_h2_stream_write(void *ptr, int32_t stream_id,

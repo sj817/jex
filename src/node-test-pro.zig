@@ -43,7 +43,7 @@ const NodeTestPro = struct {
     }
     fn resolveTestId(receiver: V) ?u64 {
         if (receiver == .collection and receiver.collection.kind == .object) if (receiver.collection.lookup("\x00tid")) |sl| if (sl.* == .num and sl.num > 0) return @intFromFloat(sl.num);
-        return if (TestRuntime.exec_stack.items.len > 0) TestRuntime.exec_stack.items[TestRuntime.exec_stack.items.len - 1].id else null;
+        return if (TestRuntime.currentNode()) |n| n.id else null;
     }
     fn setPlan(test_id: u64, count_v: V) V {
         if (count_v != .num) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"count\" argument must be of type number");
@@ -74,6 +74,40 @@ const NodeTestPro = struct {
     }
     fn parseOptFlag(opts: ?*Collection, key: []const u8) bool {
         return if (opts) |o| (if (o.lookup(key)) |sl| sl.truthy() else false) else false;
+    }
+    fn parseConcurrency(opts: ?*Collection) ?usize {
+        const sl = (opts orelse return null).lookup("concurrency") orelse return null;
+        if (sl.* == .undef or sl.* == .nil) return null;
+        if (sl.* == .boolean) return if (sl.boolean) @max(@as(usize, 2), @min(std.Thread.getCpuCount() catch 4, 4)) else 1;
+        if (sl.* != .num) {
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.concurrency\" property must be one of type boolean or number");
+            return null;
+        }
+        const n = sl.num;
+        if (!std.math.isFinite(n) or @trunc(n) != n) {
+            _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"options.concurrency\" is out of range. It must be an integer");
+            return null;
+        }
+        if (n < 1.0 or n > 4294967295.0) {
+            _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"options.concurrency\" is out of range. It must be >= 1 && <= 4294967295");
+            return null;
+        }
+        return @intFromFloat(n);
+    }
+    fn parseTimeout(opts: ?*Collection) ?f64 {
+        const sl = (opts orelse return null).lookup("timeout") orelse return null;
+        if (sl.* == .undef or sl.* == .nil) return null;
+        if (sl.* != .num) {
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.timeout\" property must be of type number");
+            return null;
+        }
+        const n = sl.num;
+        if (n == std.math.inf(f64)) return null;
+        if (!std.math.isFinite(n) or n < 0.0 or n > 2147483647.0) {
+            _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"options.timeout\" is out of range. It must be >= 0 && <= 2147483647");
+            return null;
+        }
+        return n;
     }
     fn markExpectFailure(test_id: u64) void {
         metaOf(test_id, true).?.expect_failure = true;
@@ -143,13 +177,13 @@ const NodeTestPro = struct {
             }
         }.call;
     }
-    fn makeAssertObj(test_name: []const u8) V {
+    fn makeAssertObj(tc: *const TestCtxObj) V {
         const specs = .{ .{ "ok", AssertOp.ok, 2 }, .{ "equal", AssertOp.equal, 3 }, .{ "notEqual", AssertOp.not_equal, 3 }, .{ "strictEqual", AssertOp.strict_equal, 3 }, .{ "notStrictEqual", AssertOp.not_strict_equal, 3 }, .{ "deepEqual", AssertOp.deep_equal, 3 }, .{ "notDeepEqual", AssertOp.not_deep_equal, 3 }, .{ "deepStrictEqual", AssertOp.deep_strict_equal, 3 }, .{ "notDeepStrictEqual", AssertOp.not_deep_strict_equal, 3 }, .{ "partialDeepStrictEqual", AssertOp.partial_deep_strict_equal, 3 }, .{ "throws", AssertOp.throws, 3 }, .{ "doesNotThrow", AssertOp.does_not_throw, 3 }, .{ "rejects", AssertOp.rejects, 3 }, .{ "doesNotReject", AssertOp.does_not_reject, 3 }, .{ "match", AssertOp.match, 3 }, .{ "doesNotMatch", AssertOp.does_not_match, 3 }, .{ "fail", AssertOp.fail_op, 1 }, .{ "ifError", AssertOp.if_error, 1 } };
         var pairs: [(specs.len + 3) * 2]V = undefined;
-        const tid: f64 = if (TestRuntime.exec_stack.items.len > 0) @floatFromInt(TestRuntime.exec_stack.items[TestRuntime.exec_stack.items.len - 1].id) else 0;
-        pairs[0..4].* = .{ str("\x00snap_name"), RtHelpers.makeStr(test_name), str("\x00tid"), num(tid) };
-        inline for (specs, 0..) |sp, i| pairs[4 + i * 2 ..][0..2].* = .{ str(sp[0]), Callable.make(assertThunk(sp[1]), sp[2], 0x5450_0001 + i, &.{}) };
-        pairs[4 + specs.len * 2 ..][0..2].* = .{ str("snapshot"), Callable.make(snapshotThunk, 2, 0x5450_0013, &.{}) };
+        const tid: f64 = if (tc.owner) |o| @floatFromInt(o.id) else if (TestRuntime.currentNode()) |n| @floatFromInt(n.id) else 0;
+        pairs[0..4].* = .{ str("\x00snap_name"), RtHelpers.makeStr(tc.name), str("\x00tid"), num(tid) };
+        inline for (specs, 0..) |sp, i| pairs[4 + i * 2 ..][0..2].* = .{ str(sp[0]), .{ .callable = .{ .code = assertThunk(sp[1]), .arity = sp[2], .named = 0, .env = null } } };
+        pairs[4 + specs.len * 2 ..][0..2].* = .{ str("snapshot"), .{ .callable = .{ .code = snapshotThunk, .arity = 2, .named = 0, .env = null } } };
         return Collection.make(false, &pairs);
     }
     fn upsertSnap(key: []const u8, val: []const u8) void {
@@ -238,7 +272,7 @@ const NodeTestPro = struct {
             break :blk fallback_snap_count;
         };
         const rname = if (frame.receiver == .collection and frame.receiver.collection.kind == .object) getStr(frame.receiver.collection, "\x00snap_name") else "";
-        const tname: []const u8 = if (rname.len > 0) rname else if (TestRuntime.exec_stack.items.len > 0) TestRuntime.exec_stack.items[TestRuntime.exec_stack.items.len - 1].name else "<anonymous>";
+        const tname: []const u8 = if (rname.len > 0) rname else if (TestRuntime.currentNode()) |n| n.name else "<anonymous>";
         const key = std.fmt.allocPrint(allocator, "{s} {d}", .{ tname, idx }) catch @panic("out of memory");
         defer allocator.free(key);
         const ser = serializeValue(Builtins.arg(frame.args, 0), Builtins.arg(frame.args, 1)) orelse return .undef;
@@ -533,7 +567,7 @@ const NodeTestPro = struct {
         if (comptime feat.streams) {
             defer Builtins.release(args);
             const s = allocator.create(NodeStreamObj) catch @panic("out of memory");
-            s.* = .{ .role = .transform, .writable_object_mode = true, .readable_object_mode = false, .transform_hook = Callable.make(specStreamHook(false), 3, 0x5450_0020, &.{}), .flush_hook = Callable.make(specStreamHook(true), 1, 0x5450_0021, &.{}) };
+            s.* = .{ .role = .transform, .writable_object_mode = true, .readable_object_mode = false, .transform_hook = .{ .callable = .{ .code = specStreamHook(false), .arity = 3, .named = 0, .env = null } }, .flush_hook = .{ .callable = .{ .code = specStreamHook(true), .arity = 1, .named = 0, .env = null } } };
             StreamRuntime.all_streams.append(allocator, s) catch @panic("out of memory");
             return Collection.makeNodeStream(s);
         }

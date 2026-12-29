@@ -1,6 +1,6 @@
 # Jex
 
-`JavaScript → Executable` · **`v0.1.0-alpha.52`** · Windows x64
+`JavaScript → Executable` · **`v0.1.0-alpha.53`** · Windows x64
 
 将 TypeScript / JavaScript 提前编译（AOT）为独立原生机器码可执行文件
 
@@ -76,16 +76,16 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 | `node:net` | ✅ | |
 | `node:sqlite` | ✅ | |
 | `node:tty` | ✅ | |
+| `node:stream` / `web` | ✅ | |
+| `node:http` | ✅ | |
+| `node:http2` | ✅ | |
+| `node:crypto` | ✅ | |
+| `node:test` / `reporters` | ✅ | |
 | `node:fs` / `promises` | 🟡 | `--no-arc` 缺异步、流、`watch` 与部分 FD 读取 |
 | `node:process` | 🟡 | 缺 `binding()`、`dlopen()` |
 | `node:child_process` | 🟡 | 缺句柄传递 |
 | `node:worker_threads` | 🟡 | 缺 `new Worker()`、`transferList` |
-| `node:stream` / `web` | 🟡 | 缺精细背压 |
-| `node:http` | 🟡 | 客户端缺连接池复用与流式上传 |
-| `node:http2` | 🟡 | 缺 Server Push |
-| `node:crypto` | 🟡 | 缺 `parsePKCS12` |
 | `node:module` | 🟡 | 缺 `Module._extensions`、动态 `createRequire`、Loader 钩子 |
-| `node:test` / `reporters` | 🟡 | 仅 `node:` 前缀，缺并发执行模式 |
 | `node:cluster` | ❌ | 依赖多进程句柄共享，与单进程原生 AOT 模型冲突 |
 | `node:vm` | ❌ | 依赖运行期动态执行，Jex 不嵌入 JS 引擎 |
 | `node:inspector` | ❌ | 依赖 V8 调试协议，Jex 不依赖 V8 |

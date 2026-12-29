@@ -476,6 +476,7 @@ function makeCryptoModule(): Exports {
     ['secureHeapUsed', fnBinding('crypto_secureHeapUsed', 0, false)],
     ['encapsulate', fnBinding('crypto_encapsulate', 2)],
     ['decapsulate', fnBinding('crypto_decapsulate', 3)],
+    ['parsePKCS12', fnBinding('crypto_parsePKCS12', 2)],
     ['ECDH', { kind: 'namespace', exports: ecdhNs }],
     ['KeyObject', { kind: 'namespace', exports: keyObjectNs }],
     ['X509Certificate', ctorBinding('X509Certificate')],

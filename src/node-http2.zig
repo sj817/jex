@@ -7,10 +7,10 @@ const NodeHttp2 = struct {
     const work_alloc = std.heap.smp_allocator;
     const srv_ev_names = [_][]const u8{ "listening", "stream", "session", "request", "close", "error", "sessionError" };
     const sess_ev_names = [_][]const u8{ "connect", "stream", "close", "error", "goaway", "frameError" };
-    const st_ev_names = [_][]const u8{ "response", "data", "end", "close", "error", "aborted", "trailers", "finish" };
+    const st_ev_names = [_][]const u8{ "response", "data", "end", "close", "error", "aborted", "trailers", "finish", "push" };
     const SrvAct = enum { listen, address, close, ref, unref };
     const SessAct = enum { alpn, request, close, destroy, goaway, ref, unref };
-    const StAct = enum { session, respond, write, end, close, set_enc, write_head };
+    const StAct = enum { session, respond, write, end, close, set_enc, write_head, push_allowed, push_stream };
 
     const ServerState = struct {
         const Flags = packed struct { is_tls: bool = false, listening: bool = false, closing: bool = false, active: bool = false, referenced: bool = true, emit_listening: bool = false };
@@ -23,7 +23,7 @@ const NodeHttp2 = struct {
         listeners: [srv_ev_names.len]NetEventList = @splat(.{}),
     };
     const SessionState = struct {
-        const Flags = packed struct { is_server: bool = false, is_tls: bool = false, connected: bool = false, closing: bool = false, closed: bool = false, destroyed: bool = false, active: bool = false, referenced: bool = true };
+        const Flags = packed struct { is_server: bool = false, is_tls: bool = false, connected: bool = false, closing: bool = false, closed: bool = false, destroyed: bool = false, active: bool = false, referenced: bool = true, remote_push_enabled: bool = true };
         id: u64,
         server_id: ?u64 = null,
         f: Flags = .{},
@@ -31,18 +31,22 @@ const NodeHttp2 = struct {
         alpn: []u8 = &.{},
         core: ?*H2Io.ConnCore = null,
         next_client_sid: i32 = 1,
+        next_push_req_id: i32 = 1,
+        pending_pushes: std.ArrayList(H2Help.PendingPush) = .empty,
         pending_err: V = .undef,
         obj: V = .undef,
         listeners: [sess_ev_names.len]NetEventList = @splat(.{}),
     };
     const StreamState = struct {
-        const Flags = packed struct { is_server: bool = false, headers_sent: bool = false, headers_received: bool = false, write_ended: bool = false, remote_ended: bool = false, end_emitted: bool = false, end_after_headers: bool = false, closed: bool = false, destroyed: bool = false, local_rst: bool = false };
+        const Flags = packed struct { is_server: bool = false, is_pushed: bool = false, headers_sent: bool = false, headers_received: bool = false, write_ended: bool = false, remote_ended: bool = false, end_emitted: bool = false, end_after_headers: bool = false, closed: bool = false, destroyed: bool = false, local_rst: bool = false };
         id: u64,
         sess_id: u64,
         stream_id: i32,
         f: Flags = .{},
         rst_code: u32 = 0,
         encoding: ?BufferEncoding = null,
+        authority: []u8 = &.{},
+        scheme: []u8 = &.{},
         buffered: std.ArrayList([]u8) = .empty,
         obj: V = .undef,
         listeners: [st_ev_names.len]NetEventList = @splat(.{}),
@@ -57,8 +61,8 @@ const NodeHttp2 = struct {
         defer next_id += 1;
         return next_id;
     }
-    fn meth(code: *const fn (Frame) V, arity: usize, id: usize) V {
-        return Callable.make(code, arity, id, &.{});
+    fn meth(code: *const fn (Frame) V, arity: usize) V {
+        return .{ .callable = .{ .code = code, .arity = arity, .named = 0, .env = null } };
     }
     fn findById(comptime T: type, list: []const *T, id: u64) ?*T {
         for (list) |it| if (it.id == id) return it;
@@ -80,7 +84,16 @@ const NodeHttp2 = struct {
         NetEventList.clearAll(&st.listeners);
         for (st.buffered.items) |chunk| allocator.free(chunk);
         st.buffered.clearAndFree(allocator);
+        inline for (.{ &st.authority, &st.scheme }) |slot| {
+            RtHelpers.freeBytes(allocator, slot.*);
+            slot.* = &.{};
+        }
         st.obj.replace(.undef);
+    }
+    fn isPushAllowed(st: *const StreamState) bool {
+        if (!st.f.is_server or st.f.closed or st.f.destroyed) return false;
+        const sess = findById(SessionState, sessions.items, st.sess_id) orelse return false;
+        return !sess.f.closed and !sess.f.destroyed and sess.f.remote_push_enabled;
     }
     fn requireTarget(comptime T: type, frame: Frame) ?*T {
         const tag = if (comptime T == ServerState) "Http2Server" else if (comptime T == SessionState) "Http2Session" else "Http2Stream";
@@ -94,9 +107,9 @@ const NodeHttp2 = struct {
         _ = Flow.throwError("TypeError", "Illegal invocation");
         return null;
     }
-    fn addEvMethods(comptime T: type, obj: V, comptime base: usize) V {
+    fn addEvMethods(comptime T: type, obj: V) V {
         const ops = .{ .{ "on", "on" }, .{ "once", "once" }, .{ "addListener", "on" }, .{ "off", "off" }, .{ "removeListener", "off" } };
-        inline for (ops, 0..) |pair, i| obj.collection.assignProp(str(pair[0]), meth(EvOp(T, pair[1]), 2, base + i));
+        inline for (ops) |pair| obj.collection.assignProp(str(pair[0]), meth(EvOp(T, pair[1]), 2));
         return obj;
     }
     fn FieldGet(comptime T: type, comptime field: []const u8) *const fn (Frame) V {
@@ -124,19 +137,9 @@ const NodeHttp2 = struct {
         }.call;
     }
     fn flushStreamBuffered(st: *StreamState) void {
-        while (st.buffered.items.len > 0 and pending == null and st.listeners[1].items.items.len > 0) {
-            const raw = st.buffered.orderedRemove(0);
-            const chunk_v = if (st.encoding) |enc| blk: {
-                defer allocator.free(raw);
-                break :blk BufferBuiltin.decodeBytes(raw, enc);
-            } else BufferBuiltin.makeFromRaw(raw, true);
-            defer chunk_v.drop();
-            H2Help.emitEv(&st.listeners[1], &.{chunk_v});
-        }
-        if (pending == null and st.f.remote_ended and !st.f.end_emitted and st.buffered.items.len == 0) {
-            st.f.end_emitted = true;
-            H2Help.emitEv(&st.listeners[2], &.{});
-        }
+        var emitted = st.f.end_emitted;
+        H2Help.flushBuffered(&st.buffered, st.encoding, &st.listeners[1], &st.listeners[2], st.f.remote_ended, &emitted);
+        st.f.end_emitted = emitted;
     }
     fn SrvOp(comptime act: SrvAct) *const fn (Frame) V {
         return &struct {
@@ -171,10 +174,10 @@ const NodeHttp2 = struct {
     }
     fn makeServerObj(id: u64) V {
         return addEvMethods(ServerState, Collection.make(false, &.{
-            str("\x00tag"), str("Http2Server"),                   str("\x00id"),  num(@floatFromInt(id)),                str("\x00g:listening"), meth(FieldGet(ServerState, "listening"), 0, 0x4832_0001),
-            str("listen"),  meth(SrvOp(.listen), 2, 0x4832_0002), str("address"), meth(SrvOp(.address), 0, 0x4832_0003), str("close"),           meth(SrvOp(.close), 1, 0x4832_0004),
-            str("ref"),     meth(SrvOp(.ref), 0, 0x4832_000a),    str("unref"),   meth(SrvOp(.unref), 0, 0x4832_000b),
-        }), 0x4832_0005);
+            str("\x00tag"), str("Http2Server"),      str("\x00id"),  num(@floatFromInt(id)),   str("\x00g:listening"), meth(FieldGet(ServerState, "listening"), 0),
+            str("listen"),  meth(SrvOp(.listen), 2), str("address"), meth(SrvOp(.address), 0), str("close"),           meth(SrvOp(.close), 1),
+            str("ref"),     meth(SrvOp(.ref), 0),    str("unref"),   meth(SrvOp(.unref), 0),
+        }));
     }
     fn SessOp(comptime act: SessAct) *const fn (Frame) V {
         return &struct {
@@ -218,12 +221,32 @@ const NodeHttp2 = struct {
     }
     fn makeSessionObj(id: u64, is_server: bool) V {
         return addEvMethods(SessionState, Collection.make(false, &.{
-            str("\x00tag"),         str("Http2Session"),                                    str("\x00id"),           num(@floatFromInt(id)),                                     str("type"),               num(if (is_server) 0 else 1),
-            str("\x00g:closed"),    meth(FieldGet(SessionState, "closed"), 0, 0x4832_0020), str("\x00g:destroyed"),  meth(FieldGet(SessionState, "destroyed"), 0, 0x4832_0021),  str("\x00g:alpnProtocol"), meth(SessOp(.alpn), 0, 0x4832_0022),
-            str("\x00g:encrypted"), meth(FieldGet(SessionState, "is_tls"), 0, 0x4832_0023), str("\x00g:connecting"), meth(FieldGet(SessionState, "connecting"), 0, 0x4832_0024), str("request"),            meth(SessOp(.request), 2, 0x4832_0025),
-            str("close"),           meth(SessOp(.close), 1, 0x4832_0026),                   str("destroy"),          meth(SessOp(.destroy), 2, 0x4832_0027),                     str("goaway"),             meth(SessOp(.goaway), 2, 0x4832_0028),
-            str("ref"),             meth(SessOp(.ref), 0, 0x4832_002e),                     str("unref"),            meth(SessOp(.unref), 0, 0x4832_002f),
-        }), 0x4832_0029);
+            str("\x00tag"),         str("Http2Session"),                       str("\x00id"),           num(@floatFromInt(id)),                        str("type"),               num(if (is_server) 0 else 1),
+            str("\x00g:closed"),    meth(FieldGet(SessionState, "closed"), 0), str("\x00g:destroyed"),  meth(FieldGet(SessionState, "destroyed"), 0),  str("\x00g:alpnProtocol"), meth(SessOp(.alpn), 0),
+            str("\x00g:encrypted"), meth(FieldGet(SessionState, "is_tls"), 0), str("\x00g:connecting"), meth(FieldGet(SessionState, "connecting"), 0), str("request"),            meth(SessOp(.request), 2),
+            str("close"),           meth(SessOp(.close), 1),                   str("destroy"),          meth(SessOp(.destroy), 2),                     str("goaway"),             meth(SessOp(.goaway), 2),
+            str("ref"),             meth(SessOp(.ref), 0),                     str("unref"),            meth(SessOp(.unref), 0),
+        }));
+    }
+    fn doPushStream(st: *StreamState, args: []const V) V {
+        if (!isPushAllowed(st)) return RtHelpers.throwCodeError("Error", "ERR_HTTP2_PUSH_DISABLED", "HTTP/2 client has disabled pushed streams");
+        if (@mod(st.stream_id, 2) == 0) return RtHelpers.throwCodeError("Error", "ERR_HTTP2_NESTED_PUSH", "Attempted to initiate a push stream from within a push stream");
+        const pa = H2Help.parsePushArgs(args) orelse return .undef;
+        const sess = findById(SessionState, sessions.items, st.sess_id) orelse return RtHelpers.throwCodeError("Error", "ERR_HTTP2_INVALID_SESSION", "The session has been destroyed");
+        const core = sess.core orelse return RtHelpers.throwCodeError("Error", "ERR_HTTP2_INVALID_SESSION", "The session has been destroyed");
+        var mbuf: [16]u8 = undefined;
+        var mlen: usize = 0;
+        const def_scheme = if (st.scheme.len > 0) st.scheme else if (sess.f.is_tls) "https" else "http";
+        const def_auth = if (st.authority.len > 0) st.authority else sess.authority;
+        const pairs = Codec.buildH2Headers(pa.hdrs, true, def_scheme, def_auth, &mbuf, &mlen);
+        const is_head = mlen > 0 and std.ascii.eqlIgnoreCase(mbuf[0..mlen], "HEAD");
+        const es = is_head or H2Help.optEndStream(pa.opts, false);
+        const headers_v = Codec.buildJsHeaders(pairs);
+        const req_id = sess.next_push_req_id;
+        sess.next_push_req_id += 1;
+        sess.pending_pushes.append(allocator, .{ .req_id = req_id, .cb = pa.cb.read(), .headers_v = headers_v, .end_stream = es }) catch @panic("out of memory");
+        core.pushCmd(.{ .kind = .push_promise, .local_id = st.stream_id, .headers = pairs, .code = @intCast(req_id) });
+        return .undef;
     }
     fn StOp(comptime act: StAct) *const fn (Frame) V {
         return &struct {
@@ -241,7 +264,7 @@ const NodeHttp2 = struct {
                         if (sessionCore(st.sess_id)) |core| {
                             const pairs = Codec.buildH2Headers(Builtins.arg(frame.args, if (comptime act == .respond) 0 else 1), false, "", "", null, null);
                             if (comptime act == .write_head) Codec.overrideStatus(pairs, Builtins.arg(frame.args, 0));
-                            const es = if (comptime act == .respond) H2Help.optEndStream(Builtins.arg(frame.args, 1), false) else false;
+                            const es = if (comptime act == .respond) H2Help.optEndStream(Builtins.arg(frame.args, 1), st.f.write_ended) else false;
                             st.f.headers_sent = true;
                             if (es) st.f.write_ended = true;
                             core.pushCmd(.{ .kind = .resp, .local_id = st.stream_id, .headers = pairs, .end_stream = es });
@@ -285,41 +308,36 @@ const NodeHttp2 = struct {
                         st.encoding = if (a0 == .undef or a0 == .nil) null else BufferBuiltin.parseEncoding(a0) orelse return Flow.throwError("TypeError", "Unknown encoding");
                         return frame.receiver.read();
                     },
+                    .push_allowed => return boolean(isPushAllowed(st)),
+                    .push_stream => return doPushStream(st, frame.args),
                 }
                 return .undef;
             }
         }.call;
     }
-    fn makeStreamObj(id: u64) V {
-        return addEvMethods(StreamState, Collection.make(false, &.{
-            str("\x00tag"),       str("Http2Stream"),                                      str("\x00id"),                num(@floatFromInt(id)),                                           str("\x00g:id"),            meth(FieldGet(StreamState, "stream_id"), 0, 0x4832_0040),
-            str("\x00g:closed"),  meth(FieldGet(StreamState, "closed"), 0, 0x4832_0041),   str("\x00g:destroyed"),       meth(FieldGet(StreamState, "destroyed"), 0, 0x4832_0042),         str("\x00g:headersSent"),   meth(FieldGet(StreamState, "headers_sent"), 0, 0x4832_0043),
-            str("\x00g:rstCode"), meth(FieldGet(StreamState, "rst_code"), 0, 0x4832_0044), str("\x00g:endAfterHeaders"), meth(FieldGet(StreamState, "end_after_headers"), 0, 0x4832_0045), str("\x00g:writableEnded"), meth(FieldGet(StreamState, "write_ended"), 0, 0x4832_0046),
-            str("\x00g:session"), meth(StOp(.session), 0, 0x4832_0051),                    str("respond"),               meth(StOp(.respond), 2, 0x4832_0047),                             str("write"),               meth(StOp(.write), 3, 0x4832_0048),
-            str("end"),           meth(StOp(.end), 3, 0x4832_0049),                        str("close"),                 meth(StOp(.close), 2, 0x4832_004a),                               str("setEncoding"),         meth(StOp(.set_enc), 1, 0x4832_004b),
-        }), 0x4832_004c);
+    fn makeStreamObj(id: u64, is_server: bool) V {
+        const obj = addEvMethods(StreamState, Collection.make(false, &.{
+            str("\x00tag"),       str("Http2Stream"),                         str("\x00id"),                num(@floatFromInt(id)),                              str("\x00g:id"),            meth(FieldGet(StreamState, "stream_id"), 0),
+            str("\x00g:closed"),  meth(FieldGet(StreamState, "closed"), 0),   str("\x00g:destroyed"),       meth(FieldGet(StreamState, "destroyed"), 0),         str("\x00g:headersSent"),   meth(FieldGet(StreamState, "headers_sent"), 0),
+            str("\x00g:rstCode"), meth(FieldGet(StreamState, "rst_code"), 0), str("\x00g:endAfterHeaders"), meth(FieldGet(StreamState, "end_after_headers"), 0), str("\x00g:writableEnded"), meth(FieldGet(StreamState, "write_ended"), 0),
+            str("\x00g:session"), meth(StOp(.session), 0),                    str("respond"),               meth(StOp(.respond), 2),                             str("write"),               meth(StOp(.write), 3),
+            str("end"),           meth(StOp(.end), 3),                        str("close"),                 meth(StOp(.close), 2),                               str("setEncoding"),         meth(StOp(.set_enc), 1),
+        }));
+        if (is_server) {
+            obj.collection.assignProp(str("\x00g:pushAllowed"), meth(StOp(.push_allowed), 0));
+            obj.collection.assignProp(str("pushStream"), meth(StOp(.push_stream), 3));
+        }
+        return obj;
     }
     fn createStreamState(sess_id: u64, sid: i32, is_server: bool, headers_sent: bool, write_ended: bool) *StreamState {
         const st = allocator.create(StreamState) catch @panic("out of memory");
         st.* = .{ .id = allocId(), .sess_id = sess_id, .stream_id = sid, .f = .{ .is_server = is_server, .headers_sent = headers_sent, .write_ended = write_ended } };
         streams.append(allocator, st) catch @panic("out of memory");
-        st.obj = makeStreamObj(st.id);
+        st.obj = makeStreamObj(st.id, is_server);
         return st;
     }
     fn emitCompatRequest(srv: *ServerState, st: *StreamState, headers_v: V) void {
-        if (srv.listeners[3].items.items.len == 0 or pending != null) return;
-        const req_v = addEvMethods(StreamState, Collection.make(false, &.{
-            str("\x00tag"), str("Http2Stream"),                                                         str("\x00id"),      num(@floatFromInt(st.id)),                                              str("httpVersion"), str("2.0"),
-            str("method"),  if (headers_v.collection.lookup(":method")) |sl| sl.read() else str("GET"), str("url"),         if (headers_v.collection.lookup(":path")) |sl| sl.read() else str("/"), str("headers"),     headers_v.read(),
-            str("stream"),  st.obj.read(),                                                              str("setEncoding"), meth(StOp(.set_enc), 1, 0x4832_004b),
-        }), 0x4832_004c);
-        defer req_v.drop();
-        const res_v = Collection.make(false, &.{
-            str("\x00tag"),   str("Http2Stream"),                      str("\x00id"), num(@floatFromInt(st.id)),          str("stream"), st.obj.read(),
-            str("writeHead"), meth(StOp(.write_head), 2, 0x4832_0060), str("write"),  meth(StOp(.write), 3, 0x4832_0048), str("end"),    meth(StOp(.end), 3, 0x4832_0049),
-        });
-        defer res_v.drop();
-        H2Help.emitEv(&srv.listeners[3], &.{ req_v, res_v });
+        H2Help.emitCompatReq(&srv.listeners[3], st.id, st.obj, headers_v, meth(EvOp(StreamState, "on"), 2), meth(EvOp(StreamState, "once"), 2), meth(EvOp(StreamState, "off"), 2), meth(StOp(.set_enc), 1), meth(StOp(.write_head), 2), meth(StOp(.write), 3), meth(StOp(.end), 3));
     }
     fn startSession(srv_id: ?u64, is_srv: bool, is_tls: bool, referenced: bool, auth: []const u8, core: *H2Io.ConnCore, on_connect: ?V) *SessionState {
         const sess = allocator.create(SessionState) catch @panic("out of memory");
@@ -340,6 +358,7 @@ const NodeHttp2 = struct {
             const st = createStreamState(sess.id, ev.stream_id, true, false, false);
             st.f.headers_received = true;
             st.f.end_after_headers = ev.end_stream;
+            H2Help.saveReqMeta(ev.headers, &st.authority, &st.scheme);
             H2Help.emitEv(&sess.listeners[1], &.{ st.obj, headers_v, flags_v });
             if (pending == null) if (sess.server_id) |sid| if (findById(ServerState, servers.items, sid)) |srv| {
                 H2Help.emitEv(&srv.listeners[1], &.{ st.obj, headers_v, flags_v });
@@ -349,8 +368,35 @@ const NodeHttp2 = struct {
             const first = !st.f.headers_received;
             st.f.headers_received = true;
             if (first) st.f.end_after_headers = ev.end_stream;
-            H2Help.emitEv(&st.listeners[if (first) 0 else 6], &.{ headers_v, flags_v });
+            const ev_idx: usize = if (first) (if (st.f.is_pushed) 8 else 0) else 6;
+            H2Help.emitEv(&st.listeners[ev_idx], &.{ headers_v, flags_v });
         }
+    }
+    fn handlePushPromiseEvent(sess: *SessionState, ev: *const H2Io.Ev) void {
+        if (sess.f.is_server) return;
+        const headers_v = Codec.buildJsHeaders(ev.headers);
+        defer headers_v.drop();
+        const st = createStreamState(sess.id, ev.stream_id, false, true, true);
+        st.f.is_pushed = true;
+        H2Help.emitEv(&sess.listeners[1], &.{ st.obj, headers_v, num(4) });
+    }
+    fn handlePushResult(sess: *SessionState, ev: *const H2Io.Ev) void {
+        const idx = for (sess.pending_pushes.items, 0..) |p, i| {
+            if (p.req_id == ev.last_sid) break i;
+        } else return;
+        const item = sess.pending_pushes.orderedRemove(idx);
+        defer {
+            item.cb.drop();
+            item.headers_v.drop();
+        }
+        const ps_obj: ?V = if (ev.stream_id > 0) blk: {
+            const ps = createStreamState(sess.id, ev.stream_id, true, false, item.end_stream);
+            ps.f.is_pushed = true;
+            ps.f.remote_ended = true;
+            ps.f.end_emitted = true;
+            break :blk ps.obj;
+        } else null;
+        H2Help.invokePushCb(item.cb, ps_obj, item.headers_v, ev.code);
     }
     fn handleSessionEvent(sess: *SessionState, ev: *H2Io.Ev) void {
         switch (ev.kind) {
@@ -360,16 +406,15 @@ const NodeHttp2 = struct {
                 if (!sess.f.is_server) H2Help.emitEv(&sess.listeners[0], &.{ sess.obj, .undef }) else if (sess.server_id) |sid| if (findById(ServerState, servers.items, sid)) |srv| H2Help.emitEv(&srv.listeners[2], &.{sess.obj});
             },
             .headers => handleHeadersEvent(sess, ev),
+            .push_promise => handlePushPromiseEvent(sess, ev),
+            .push_result => handlePushResult(sess, ev),
+            .remote_settings => sess.f.remote_push_enabled = ev.end_stream,
             .data, .end_stream => if (findStreamBySid(sess.id, ev.stream_id)) |st| if (!st.f.closed and !st.f.destroyed) {
                 if (ev.kind == .data) st.buffered.append(allocator, RtHelpers.dupeBytes(allocator, ev.data)) catch @panic("out of memory") else st.f.remote_ended = true;
                 flushStreamBuffered(st);
             },
             .stream_close => if (findStreamBySid(sess.id, ev.stream_id)) |st| finishStreamClose(st, ev.code),
-            .goaway => {
-                const opq = BufferBuiltin.makeFromRaw(allocator.alloc(u8, 0) catch @panic("out of memory"), true);
-                defer opq.drop();
-                H2Help.emitEv(&sess.listeners[4], &.{ num(@floatFromInt(ev.code)), num(@floatFromInt(ev.last_sid)), opq });
-            },
+            .goaway => H2Help.emitGoaway(&sess.listeners[4], ev.code, ev.last_sid),
             .err => if (sess.pending_err == .undef) {
                 sess.pending_err = H2Help.makeErrObj("ERR_HTTP2_ERROR", if (ev.data.len > 0) ev.data else "HTTP/2 session error");
             },
@@ -383,13 +428,7 @@ const NodeHttp2 = struct {
         st.f.write_ended = true;
         st.rst_code = code;
         if (pending == null and st.buffered.items.len > 0) flushStreamBuffered(st);
-        if (pending == null and !st.f.remote_ended and code != 0) H2Help.emitEv(&st.listeners[5], &.{});
-        if (pending == null and code != 0 and !st.f.local_rst and st.listeners[4].items.items.len > 0) {
-            const ev = H2Help.makeErrObj("ERR_HTTP2_STREAM_ERROR", "Stream closed with error code");
-            defer ev.drop();
-            H2Help.emitEv(&st.listeners[4], &.{ev});
-        }
-        if (pending == null) H2Help.emitEv(&st.listeners[3], &.{});
+        H2Help.emitStreamCloseEvents(&st.listeners, st.f.remote_ended, st.f.local_rst, code);
         clearStream(st);
     }
     fn finishSessionClose(sess: *SessionState) bool {
@@ -414,6 +453,7 @@ const NodeHttp2 = struct {
             }
         }
         if (pending == null) H2Help.emitEv(&sess.listeners[2], &.{});
+        H2Help.clearPendingPushes(&sess.pending_pushes);
         NetEventList.clearAll(&sess.listeners);
         sess.obj.replace(.undef);
         return true;
@@ -493,6 +533,7 @@ const NodeHttp2 = struct {
         }
         for (sessions.items) |s| {
             if (s.core) |c| c.stopAndDestroy();
+            H2Help.clearPendingPushes(&s.pending_pushes);
             NetEventList.clearAll(&s.listeners);
             inline for (.{ &s.pending_err, &s.obj }) |v| v.replace(.undef);
             inline for (.{ s.authority, s.alpn }) |b| RtHelpers.freeBytes(allocator, b);
@@ -536,7 +577,7 @@ const NodeHttp2 = struct {
         defer copts.deinit();
         const tls_cfg: ?*H2Io.SharedTlsCfg = if (spec.is_tls) (H2Help.openClientTlsCfg(&copts) orelse return .undef) else null;
         const core = work_alloc.create(H2Io.ConnCore) catch @panic("out of memory");
-        core.* = .{ .f = .{ .is_tls = spec.is_tls }, .tls_cfg = tls_cfg, .target_host = RtHelpers.dupeBytes(work_alloc, spec.host), .target_port = spec.port, .sni_host = RtHelpers.dupeBytes(work_alloc, copts.servername orelse spec.host) };
+        core.* = .{ .f = .{ .is_tls = spec.is_tls, .enable_push = copts.enable_push }, .tls_cfg = tls_cfg, .target_host = RtHelpers.dupeBytes(work_alloc, spec.host), .target_port = spec.port, .sni_host = RtHelpers.dupeBytes(work_alloc, copts.servername orelse spec.host) };
         const cb: ?V = if (a1 == .callable) a1 else if (Builtins.arg(args, 2) == .callable) Builtins.arg(args, 2) else null;
         return startSession(null, false, spec.is_tls, true, spec.authority, core, cb).obj.read();
     }

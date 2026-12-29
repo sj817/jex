@@ -113,6 +113,9 @@ const NodeDispatch39 = struct {
                 if (comptime eq(u8, name, "crypto_privateDecrypt")) return NodeCryptoRsa.privateDecrypt(args);
                 if (comptime eq(u8, name, "crypto_privateEncrypt")) return NodeCryptoRsa.privateEncrypt(args);
                 if (comptime eq(u8, name, "crypto_publicDecrypt")) return NodeCryptoRsa.publicDecrypt(args);
+                if (comptime feat.crypto_asym) {
+                    if (comptime eq(u8, name, "crypto_parsePKCS12")) return NodeCryptoPkcs12.parsePKCS12(args);
+                }
             }
         }
         if (comptime feat.tls and feat.mbedtls) {

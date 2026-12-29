@@ -1,10 +1,20 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.52`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.53`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.52`）
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.53`）
+
+### `v0.1.0-alpha.53` — 2026-12-29
+
+- **核心内置 API 第 3 波补齐（剩余全部 5 项可实现 🟡 全面翻绿 ✅）**：
+  - **`node:http` ✅**（`src/node-http-pool.zig`、`src/node-http-client.zig`、`src/node-http-agent.zig`、`src/node-stream-io.zig`）：实现客户端 HTTP/1.1 Keep-Alive 连接池（`reusedSocket`、`maxSockets` / `maxFreeSockets` 限流、`agent.destroy()`、陈旧连接一次透明重连、跨平台死连接回收），以及 `req.flushHeaders()` / `req.write()` 分块与定长实时流式上传、`Readable.pipe(req)`。
+  - **`node:http2` ✅**（`src/c-shim-nghttp2.c`、`src/node-http2.zig`、`src/node-http2-io.zig`、`src/node-http2-constants.zig`）：基于静态链接 `nghttp2` 实现完整 HTTP/2 Server Push（服务端 `stream.pushAllowed`、`stream.pushStream(headers, options?, cb)`、嵌套/禁用拒绝错误码与客户端 `'stream'` / `'push'` / `'data'` / `'end'` / `NGHTTP2_CANCEL`、明文 h2c 与 TLS `h2` ALPN）。
+  - **`node:crypto` ✅**（`src/node-crypto-pkcs12.zig`、`src/c-shim-mbedtls.c`）：基于静态链接 `Mbed-TLS` 实现完整 RFC 7292 `crypto.parsePKCS12(bundle, options?)`（返回 `{ privateKey, certificate, additionalCertificates }`，支持 DER/BER 不定长、PBES2 AES-128/192/256-CBC、PKCS#12-PBE 3DES-CBC、HMAC-SHA1/256/384/512、RSA/EC/Ed25519、UTF-8 代理对与超长密码，ARC 与 `--no-arc` 双模式可用）。
+  - **`node:stream` / `web` ✅**（`src/stream-backpressure.zig`、`src/node-stream*.zig`、`src/web-streams*.zig`）：实现 Node 异步 `_write`/`_writev` 串行队列、`writableNeedDrain` / `write() === false` / `'drain'`、`readableHighWaterMark` / `push()` / `pipe()` 自动暂停与恢复，以及 WHATWG Web Streams `queuingStrategy`（`ByteLengthQueuingStrategy`/`CountQueuingStrategy`/自定义 `size`）、`desiredSize`、`writer.ready` 背压 Promise、`pull()` 门控与 `TransformStream` 跨侧背压传播。
+  - **`node:test` / `reporters` ✅**（`src/node-test.zig`、`src/node-test-pro.zig`、`src/node-test-mock.zig`）：实现有界并发树调度器（`{ concurrency: true | false | N }`、嵌套继承、乱序完成但按注册顺序确定性输出 TAP）与 `{ timeout: ms }` 超时取消子树。
+- **前端、内存与测试优化**（`src/scope.ts`、`src/web-streams-ops.zig`、`tests/runner.ts`）：统一 `namespace()` 剥离 TS 类型断言（支持 `(mod as any).fn()` 直连静态命名空间），Web Streams `reader.closed` / `writer.closed` 改为按需惰性分配 Promise，测试运行器默认并发上限由 `4` 提升至 `12`，350 项原生对比回归全部零泄漏通过。
 
 ### `v0.1.0-alpha.52` — 2026-12-29
 

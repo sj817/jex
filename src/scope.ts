@@ -12,6 +12,20 @@ import {
 } from './ir.ts'
 import { type Binding, bindings, type Unit } from './modules.ts'
 
+function unwrapTs(n: Node): Node {
+  let cur = n
+  while (
+    cur.type === 'ParenthesizedExpression' ||
+    cur.type === 'TSAsExpression' ||
+    cur.type === 'TSSatisfiesExpression' ||
+    cur.type === 'TSNonNullExpression' ||
+    cur.type === 'TSTypeAssertion'
+  ) {
+    cur = cur.expression
+  }
+  return cur
+}
+
 export class ScopeEnv {
   unit: Unit
   state: CompilerState
@@ -171,16 +185,7 @@ export class ScopeEnv {
   }
 
   builtin(n: Node, name: string): boolean {
-    let cur = n
-    while (
-      cur.type === 'ParenthesizedExpression' ||
-      cur.type === 'TSAsExpression' ||
-      cur.type === 'TSSatisfiesExpression' ||
-      cur.type === 'TSNonNullExpression' ||
-      cur.type === 'TSTypeAssertion'
-    ) {
-      cur = cur.expression
-    }
+    const cur = unwrapTs(n)
     if (cur.type === 'Identifier') {
       if (this.lookup(cur.name)) return false
       const b = this.unit.names.get(cur.name)
@@ -202,13 +207,14 @@ export class ScopeEnv {
   }
 
   importedCtor(n: Node, name: string): boolean {
-    if (n.type === 'Identifier') {
-      if (this.lookup(n.name)) return false
-      const b = this.unit.names.get(n.name)
+    const cur = unwrapTs(n)
+    if (cur.type === 'Identifier') {
+      if (this.lookup(cur.name)) return false
+      const b = this.unit.names.get(cur.name)
       return b?.kind === 'builtin_ctor' && b.name === name
     }
-    if (n.type === 'MemberExpression') {
-      const b = this.namespace(n)
+    if (cur.type === 'MemberExpression') {
+      const b = this.namespace(cur)
       return b?.kind === 'builtin_ctor' && b.name === name
     }
     return false
@@ -237,13 +243,14 @@ export class ScopeEnv {
   }
 
   namespace(n: MemberExpression): Binding | undefined {
+    const obj = unwrapTs(n.object)
     const ns =
-      n.object.type === 'Identifier'
-        ? this.lookup(n.object.name)
+      obj.type === 'Identifier'
+        ? this.lookup(obj.name)
           ? undefined
-          : this.unit.names.get(n.object.name)
-        : n.object.type === 'MemberExpression'
-          ? this.namespace(n.object)
+          : this.unit.names.get(obj.name)
+        : obj.type === 'MemberExpression'
+          ? this.namespace(obj)
           : undefined
     const exports =
       ns?.kind === 'namespace' ? ns.exports : ns?.kind === 'builtin_ctor' ? ns.exports : undefined
@@ -259,6 +266,7 @@ export class ScopeEnv {
     const b = exports.get(key)
     if (b) return b
     if (
+      obj !== n.object ||
       key === 'hasOwnProperty' ||
       ((ns?.kind === 'builtin_ctor' || ns?.kind === 'namespace') &&
         (key === 'call' || key === 'apply' || key === 'bind' || key === 'prototype'))

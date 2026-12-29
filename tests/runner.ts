@@ -138,7 +138,10 @@ export class TestRunner implements RunnerHooks {
         const stats = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) peak_live=(\d+)/.exec(p.stderr)
         assert.ok(stats, p.stderr)
         assert.equal(stats[1], stats[2])
-        assert.ok(Number(stats[3]) > 0 && Number(stats[3]) < 64, p.stderr)
+        assert.ok(
+          Number(stats[3]) > 0 && Number(stats[3]) < 64,
+          `${file} ${args.join(',')}: ${p.stderr}`,
+        )
         console.log('PASS', ++this.cases, flags, args, stats[0])
       }
       if (after) await after(exe)
@@ -169,7 +172,7 @@ export class TestRunner implements RunnerHooks {
     const limit =
       Number.isInteger(envJobs) && envJobs > 0
         ? envJobs
-        : Math.min(Math.max(2, availableParallelism() - 1), 4)
+        : Math.min(Math.max(2, availableParallelism() - 1), 12)
     const workers = Array.from({ length: Math.min(limit, this.tasks.length - 1) }, async () => {
       while (firstError === null && cursor < this.tasks.length) {
         const next = this.tasks[cursor++]

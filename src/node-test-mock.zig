@@ -298,10 +298,10 @@ const NodeTestMock = struct {
 
     fn makeTrackerObj() V {
         return Collection.make(false, &.{
-            str("fn"),         Callable.make(fnThunk, 3, 0, &.{}),
-            str("method"),     Callable.make(methodThunk, 4, 0, &.{}),
-            str("reset"),      Callable.make(resetThunk, 0, 0, &.{}),
-            str("restoreAll"), Callable.make(restoreAllThunk, 0, 0, &.{}),
+            str("fn"),         .{ .callable = .{ .code = fnThunk, .arity = 3, .named = 0, .env = null } },
+            str("method"),     .{ .callable = .{ .code = methodThunk, .arity = 4, .named = 0, .env = null } },
+            str("reset"),      .{ .callable = .{ .code = resetThunk, .arity = 0, .named = 0, .env = null } },
+            str("restoreAll"), .{ .callable = .{ .code = restoreAllThunk, .arity = 0, .named = 0, .env = null } },
         });
     }
 

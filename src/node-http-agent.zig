@@ -8,6 +8,9 @@ const NodeHttpAgent = struct {
 
     fn destroyFn(frame: Frame) V {
         defer Builtins.release(frame.args);
+        if (frame.receiver == .collection and frame.receiver.collection.kind == .object) {
+            HttpAgentPool.destroyAgent(frame.receiver.collection.id);
+        }
         return .undef;
     }
 
@@ -123,8 +126,8 @@ const NodeHttpAgent = struct {
             str("sockets"),         Collection.make(false, &.{}),
             str("freeSockets"),     Collection.make(false, &.{}),
             str("requests"),        Collection.make(false, &.{}),
-            str("destroy"),         Callable.make(destroyFn, 0, 0, &.{}),
-            str("getName"),         Callable.make(getNameFn, 1, 0, &.{}),
+            str("destroy"),         .{ .callable = .{ .code = destroyFn, .arity = 0, .named = 0, .env = null } },
+            str("getName"),         .{ .callable = .{ .code = getNameFn, .arity = 1, .named = 0, .env = null } },
         });
     }
 
@@ -203,6 +206,7 @@ const NodeHttpAgent = struct {
     }
 
     fn cleanup() void {
+        HttpAgentPool.cleanup();
         if (global_http_agent != .undef) {
             global_http_agent.drop();
             global_http_agent = .undef;

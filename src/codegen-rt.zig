@@ -275,6 +275,7 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
     );
     if (f.crypto or f.crypto_asym) try out.writeAll(@embedFile("node-crypto-mlkem.zig")) else try out.writeAll("const NodeCryptoMlKem = struct {};\n");
     if (f.mbedtls) try out.writeAll(@embedFile("node-crypto-rsa.zig")) else try out.writeAll("const NodeCryptoRsa = struct {};\n");
+    if (f.crypto_asym and f.mbedtls) try out.writeAll(@embedFile("node-crypto-pkcs12.zig")) else try out.writeAll("const NodeCryptoPkcs12 = struct {};\n");
     try emitNetStreamModules(out, f);
 }
 
@@ -300,6 +301,7 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
     );
     if (f.http_node) {
         try out.writeAll(@embedFile("node-http-server.zig"));
+        try out.writeAll(@embedFile("node-http-pool.zig"));
         try out.writeAll(@embedFile("node-http-client.zig"));
         try out.writeAll(@embedFile("node-http-agent.zig"));
     } else try out.writeAll(
@@ -343,6 +345,7 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
     );
     if (f.net or f.mc) try out.writeAll(@embedFile("node-net-wt-39.zig")) else try out.writeAll("const NodeNetWt39 = struct { fn isMarkedAsUncloneable(_: V) bool { return false; } fn cleanup() void {} };\n");
     if (f.streams) {
+        try out.writeAll(@embedFile("stream-backpressure.zig"));
         try out.writeAll(@embedFile("node-stream.zig"));
         try out.writeAll(@embedFile("node-stream-ops.zig"));
         try out.writeAll(@embedFile("node-stream-io.zig"));

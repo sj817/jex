@@ -425,7 +425,7 @@ const NodeStreamIo = struct {
     fn isPipeDest(v: V) bool {
         if (v != .collection) return false;
         if (v.collection.kind == .node_stream) return v.collection.node_stream.?.isWritable();
-        if (comptime feat.http_node) if (v.collection.kind == .http_server_res) return true;
+        if (comptime feat.http_node) if (v.collection.kind == .http_server_res or v.collection.kind == .http_client_req) return true;
         return false;
     }
 
@@ -434,6 +434,10 @@ const NodeStreamIo = struct {
             _ = NodeStream.emitInternal(dest_col, ev_name, &.{.{ .collection = src_col }});
             return;
         }
+        if (comptime feat.http_node) if (dest_col.kind == .http_client_req) {
+            _ = NodeHttpClient.emitReqEvent(dest_col, ev_name, &.{.{ .collection = src_col }});
+            return;
+        };
         if (comptime feat.http_node) if (dest_col.kind == .http_server_res) {
             const dest_v = V{ .collection = dest_col };
             if (dest_col.props) |p| {
@@ -457,6 +461,12 @@ const NodeStreamIo = struct {
             _ = NodeStream.catchToDestroy(dest_col);
             return;
         }
+        if (comptime feat.http_node) if (dest_col.kind == .http_client_req) {
+            if (NodeHttpClient.isReqEnded(dest_col)) return;
+            Builtins.method("write", (V{ .collection = dest_col }).read(), &.{chunk.read()}).drop();
+            _ = NodeStream.catchToDestroy(src_col);
+            return;
+        };
         if (comptime feat.http_node) if (dest_col.kind == .http_server_res) {
             if (comptime @hasDecl(NodeHttpServer, "isResEnded")) {
                 if (NodeHttpServer.isResEnded(dest_col)) return;
@@ -477,6 +487,10 @@ const NodeStreamIo = struct {
             }
             return;
         }
+        if (comptime feat.http_node) if (dest_col.kind == .http_client_req) {
+            if (!NodeHttpClient.isReqEnded(dest_col)) Builtins.method("end", (V{ .collection = dest_col }).read(), &.{}).drop();
+            return;
+        };
         if (comptime feat.http_node) if (dest_col.kind == .http_server_res) {
             const ended = if (comptime @hasDecl(NodeHttpServer, "isResEnded"))
                 NodeHttpServer.isResEnded(dest_col)

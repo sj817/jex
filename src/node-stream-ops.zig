@@ -1,6 +1,6 @@
 // Native node:stream async runtime, readable/writable/transform ops, pipeline, and finished.
 const StreamRuntime = struct {
-    const Kind = enum { drain, end_readable, finalize_writable, emit_error, emit_close, callback };
+    const Kind = enum { drain, end_readable, finalize_writable, emit_drain, emit_error, emit_close, callback };
     const Task = struct {
         kind: Kind,
         target: V,
@@ -36,10 +36,12 @@ const StreamRuntime = struct {
             },
             .end_readable => NodeStreamOps.emitReadableEnd(task.target.collection),
             .finalize_writable => NodeStreamOps.finalizeWritable(task.target.collection),
+            .emit_drain => StreamBp.emitWritableDrain(task.target.collection),
             .emit_error => _ = NodeStream.emitInternal(task.target.collection, "error", &.{task.arg}),
             .emit_close => {
                 const s = task.target.collection.node_stream.?;
                 if (s.closed) return;
+                StreamBp.onStreamClosed(s);
                 if (s.emit_close) {
                     s.closed = true;
                     _ = NodeStream.emitInternal(task.target.collection, "close", &.{});
@@ -65,6 +67,7 @@ const StreamRuntime = struct {
         return true;
     }
     fn cleanup() void {
+        StreamBp.cleanup();
         var tasks = pending_tasks;
         pending_tasks = .empty;
         for (tasks.items) |t| t.deinit();
@@ -100,12 +103,12 @@ const NodeStreamOps = struct {
     }
     fn drainReadable(col: *Collection) void {
         const s = col.node_stream.?;
-        while (s.flowing and !s.paused and !s.destroyed and pending == null) {
+        while (s.flowing and !s.paused and !s.pipe_paused and !s.destroyed and pending == null) {
             if (s.read_queue.items.len == 0 and !s.push_eof and s.read_hook == .callable and !s.in_read) {
                 s.in_read = true;
-                NodeStream.callHook(s.read_hook.callable, col, &.{num(16384)}).drop();
+                NodeStream.callHook(s.read_hook.callable, col, &.{Builtins.size(s.readable_hwm)}).drop();
                 s.in_read = false;
-                if (NodeStream.catchToDestroy(col) or s.destroyed or !s.flowing or s.paused) return;
+                if (NodeStream.catchToDestroy(col) or s.destroyed or !s.flowing or s.paused or s.pipe_paused) return;
             }
             if (s.read_queue.items.len > 0) {
                 const chunk = NodeStream.formatOutChunk(s, s.read_queue.orderedRemove(0));
@@ -116,7 +119,7 @@ const NodeStreamOps = struct {
                 defer for (dest_snap) |d| d.drop();
                 _ = NodeStream.emitInternal(col, "data", &.{chunk});
                 if (!s.destroyed and pending == null) {
-                    for (dest_snap) |dest| NodeStreamIo.pipeWriteDest(col, dest, chunk);
+                    for (dest_snap) |dest| StreamBp.pipeWriteDest(col, dest, chunk);
                 }
             } else if (s.push_eof) {
                 emitReadableEnd(col);
@@ -151,26 +154,21 @@ const NodeStreamOps = struct {
     }
     fn hookCallbackFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const st = frame.env[0].collection;
-        if (st.items[0].boolean) return .undef;
-        st.items[0] = boolean(true);
-        const col_v = st.items[1];
-        const user_cb = st.items[2];
-        st.items[1] = .undef;
-        st.items[2] = .undef;
-        defer col_v.drop();
-        defer user_cb.drop();
-        const col = col_v.collection;
+        const slot = StreamBp.takeHook(@intFromFloat(frame.env[0].num)) orelse return .undef;
+        defer slot.deinit();
+        const col = slot.col;
         const s = col.node_stream.?;
-        const is_fin = st.items[4].boolean;
-        if (!is_fin and s.pending_writes > 0) s.pending_writes -= 1;
+        if (!slot.is_fin) {
+            s.pending_writes -|= 1;
+            s.in_flight_size -|= slot.size;
+        }
         const err_v = Builtins.arg(frame.args, 0);
         if (err_v != .undef and err_v != .nil) {
             NodeStream.destroyInternal(col, err_v);
-            scheduleUserCbs(user_cb, err_v);
+            scheduleUserCbs(slot.user_cb, err_v);
             return .undef;
         }
-        if (st.items[3].boolean) {
+        if (slot.is_xform) {
             const data_v = Builtins.arg(frame.args, 1);
             if (data_v != .undef and data_v != .nil) {
                 _ = NodeStream.pushInternal(col, data_v, .undef);
@@ -178,37 +176,37 @@ const NodeStreamOps = struct {
                     const perr = Flow.caught();
                     defer perr.drop();
                     NodeStream.destroyInternal(col, perr);
-                    scheduleUserCbs(user_cb, perr);
+                    scheduleUserCbs(slot.user_cb, perr);
                     return .undef;
                 }
             }
         }
-        if (is_fin) completeWritableFinish(col) else {
-            scheduleUserCbs(user_cb, null);
+        if (slot.is_fin) completeWritableFinish(col) else {
+            scheduleUserCbs(slot.user_cb, null);
             pumpWriteQueue(col);
         }
         return .undef;
     }
-    fn cancelHookState(st: *Collection) bool {
-        if (st.items[0].boolean) return false;
-        st.items[0] = boolean(true);
-        st.items[1].replace(.undef);
-        st.items[2].replace(.undef);
-        return true;
+    fn runWriteHook(col: *Collection, hook: Callable, call_args: []const V, cb_val: V, is_xform: bool, sz: usize) void {
+        const s = col.node_stream.?;
+        s.pending_writes += 1;
+        s.in_flight_size += sz;
+        const id = StreamBp.registerHook(col, cb_val, is_xform, false, sz);
+        var full: [3]V = undefined;
+        for (call_args, 0..) |a, i| full[i] = a;
+        full[call_args.len] = Callable.make(hookCallbackFn, 2, 0, &.{num(@floatFromInt(id))});
+        NodeStream.callHook(hook, col, full[0 .. call_args.len + 1]).drop();
+        if (pending != null) if (StreamBp.takeHook(id)) |sl| {
+            sl.deinit();
+            s.pending_writes -|= 1;
+            s.in_flight_size -|= sz;
+        };
     }
     fn dispatchWriteReq(col: *Collection, req: NodeStreamObj.WriteReq) void {
         const s = col.node_stream.?;
         const is_xform = s.role == .transform and s.transform_hook == .callable;
         const hook: ?Callable = if (is_xform) s.transform_hook.callable else if ((s.role == .writable or s.role == .duplex) and s.write_hook == .callable) s.write_hook.callable else null;
-        if (hook) |h| {
-            s.pending_writes += 1;
-            const st = Collection.make(true, &.{ boolean(false), col.read(), req.cb orelse .undef, boolean(is_xform), boolean(false) });
-            defer st.drop();
-            const next_fn = Callable.make(hookCallbackFn, 2, 0, &.{st.read()});
-            NodeStream.callHook(h, col, &.{ req.chunk, str(NodeStream.encName(req.enc)), next_fn }).drop();
-            if (pending != null and cancelHookState(st.collection) and s.pending_writes > 0) s.pending_writes -= 1;
-            return;
-        }
+        if (hook) |h| return runWriteHook(col, h, &.{ req.chunk, str(NodeStream.encName(req.enc)) }, req.cb orelse .undef, is_xform, req.size);
         defer req.chunk.drop();
         defer if (req.cb) |cb| cb.drop();
         if (s.role == .passthrough or s.role == .transform) {
@@ -226,18 +224,14 @@ const NodeStreamOps = struct {
         defer allocator.free(items);
         var cbs: std.ArrayList(V) = .empty;
         defer cbs.deinit(allocator);
+        var batch_size: usize = 0;
         for (batch.items, 0..) |req, idx| {
+            batch_size += req.size;
             items[idx] = Collection.make(false, &.{ str("chunk"), req.chunk, str("encoding"), str(NodeStream.encName(req.enc)) });
             if (req.cb) |cb| cbs.append(allocator, cb) catch @panic("out of memory");
         }
-        const entries = Collection.make(true, items);
         const cb_arr = if (cbs.items.len > 0) Collection.make(true, cbs.items) else V.undef;
-        s.pending_writes += 1;
-        const st = Collection.make(true, &.{ boolean(false), col.read(), cb_arr, boolean(false), boolean(false) });
-        defer st.drop();
-        const next_fn = Callable.make(hookCallbackFn, 2, 0, &.{st.read()});
-        NodeStream.callHook(s.writev_hook.callable, col, &.{ entries, next_fn }).drop();
-        if (pending != null and cancelHookState(st.collection) and s.pending_writes > 0) s.pending_writes -= 1;
+        runWriteHook(col, s.writev_hook.callable, &.{Collection.make(true, items)}, cb_arr, false, batch_size);
     }
     fn pumpWriteQueue(col: *Collection) void {
         const s = col.node_stream.?;
@@ -252,10 +246,7 @@ const NodeStreamOps = struct {
                 dispatchWriteReq(col, s.write_queue.orderedRemove(0));
             }
         }
-        if (s.writable_ended and s.corked == 0 and s.cork_queue.items.len == 0 and s.pending_writes == 0 and s.write_queue.items.len == 0 and !s.finalizing and !s.destroyed and pending == null) {
-            s.finalizing = true;
-            StreamRuntime.scheduleCol(.finalize_writable, col);
-        }
+        StreamBp.afterWritePump(col);
     }
     fn flushCork(col: *Collection) void {
         const s = col.node_stream.?;
@@ -287,14 +278,12 @@ const NodeStreamOps = struct {
             .{ .val = chunk.read(), .enc = .utf8 }
         else
             NodeStream.toBufferChunk(chunk, enc_arg) orelse return .undef;
-        const req = NodeStreamObj.WriteReq{ .chunk = owned.val, .enc = owned.enc, .cb = if (cb) |f| f.read() else null };
-        if (s.corked > 0) {
-            s.cork_queue.append(allocator, req) catch @panic("out of memory");
-        } else {
+        const req = NodeStreamObj.WriteReq{ .chunk = owned.val, .enc = owned.enc, .cb = if (cb) |f| f.read() else null, .size = StreamBp.chunkSize(s.writable_object_mode, owned.val) };
+        if (s.corked > 0) s.cork_queue.append(allocator, req) catch @panic("out of memory") else {
             s.write_queue.append(allocator, req) catch @panic("out of memory");
             pumpWriteQueue(col);
         }
-        return boolean(pending == null and !s.destroyed and s.writableBufferedLen() < s.writable_hwm);
+        return StreamBp.finishWriteChunk(col);
     }
     fn completeWritableFinish(col: *Collection) void {
         const s = col.node_stream.?;
@@ -313,11 +302,9 @@ const NodeStreamOps = struct {
         const is_xform = s.role == .transform or s.role == .passthrough;
         const hook: ?Callable = if (is_xform and s.flush_hook == .callable) s.flush_hook.callable else if (!is_xform and s.final_hook == .callable) s.final_hook.callable else null;
         if (hook) |h| {
-            const st = Collection.make(true, &.{ boolean(false), col.read(), .undef, boolean(is_xform), boolean(true) });
-            defer st.drop();
-            const done_fn = Callable.make(hookCallbackFn, 2, 0, &.{st.read()});
-            NodeStream.callHook(h, col, &.{done_fn}).drop();
-            if (pending != null) _ = cancelHookState(st.collection);
+            const id = StreamBp.registerHook(col, .undef, is_xform, true, 0);
+            NodeStream.callHook(h, col, &.{Callable.make(hookCallbackFn, 2, 0, &.{num(@floatFromInt(id))})}).drop();
+            if (pending != null) if (StreamBp.takeHook(id)) |sl| sl.deinit();
             _ = NodeStream.catchToDestroy(col);
             return;
         }
@@ -342,6 +329,7 @@ const NodeStreamOps = struct {
             if (pending != null) return .undef;
         }
         s.writable_ended = true;
+        s.need_drain = false;
         if (w.cb) |cb| s.addListener("finish", cb, true);
         if (s.corked > 0 or s.cork_queue.items.len > 0) {
             s.corked = 0;
@@ -361,11 +349,13 @@ const NodeStreamOps = struct {
         }
         if (comptime eq(u8, name, "push")) return NodeStream.pushInternal(base.collection, Builtins.arg(args, 0), Builtins.arg(args, 1));
         if (comptime eq(u8, name, "read")) return NodeStream.readOp(base.collection, args);
+        if (comptime eq(u8, name, "isPaused")) return boolean(base.collection.node_stream.?.paused);
         if (comptime eq(u8, name, "pause") or eq(u8, name, "resume")) {
             const resuming = comptime eq(u8, name, "resume");
             const s = base.collection.node_stream.?;
             s.paused = !resuming;
             s.flowing = resuming;
+            if (resuming) s.pipe_paused = false;
             if (resuming) NodeStream.scheduleDrain(base.collection);
             return base.read();
         }
@@ -562,7 +552,7 @@ const StreamPipeline = struct {
         const check_r = NodeStream.optBool(opt_v, "readable", s.isReadable());
         const check_w = NodeStream.optBool(opt_v, "writable", s.isWritable());
         const check_err = NodeStream.optBool(opt_v, "error", true);
-        const noop = if (is_promise) V.undef else Callable.make(finCleanupFn, 0, 0, &.{});
+        const noop: V = if (is_promise) .undef else .{ .callable = .{ .code = finCleanupFn, .arity = 0, .named = 0, .env = null } };
         if (check_err and s.errored != .undef) return settleImmediate(is_promise, cb_opt, s.errored.read(), noop);
         const wait_close = s.emit_close and (!s.isReadable() or !s.isWritable() or (check_r and check_w));
         if ((!check_r or s.readable_ended) and (!check_w or s.writable_finished) and (!wait_close or s.closed)) return settleImmediate(is_promise, cb_opt, null, noop);

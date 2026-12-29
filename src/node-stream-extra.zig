@@ -305,6 +305,8 @@ const NodeStreamExtra = struct {
         outer_s.writable_object_mode = first_s.writable_object_mode;
         outer_s.readable_object_mode = last_s.readable_object_mode;
         outer_s.object_mode = first_s.writable_object_mode and last_s.readable_object_mode;
+        outer_s.writable_hwm = first_s.writable_hwm;
+        outer_s.readable_hwm = last_s.readable_hwm;
         outer_s.encoding = last_s.encoding;
         if (!first_s.isWritable()) {
             outer_s.writable_ended = true;

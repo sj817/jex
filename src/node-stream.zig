@@ -2,7 +2,7 @@
 const NodeStreamObj = struct {
     const Role = enum { readable, writable, duplex, transform, passthrough };
     const Listener = struct { ev: []u8, cb: V, once: bool };
-    const WriteReq = struct { chunk: V, enc: BufferEncoding, cb: ?V };
+    const WriteReq = struct { chunk: V, enc: BufferEncoding, cb: ?V, size: usize = 0 };
 
     role: Role,
     object_mode: bool = false,
@@ -14,7 +14,13 @@ const NodeStreamObj = struct {
     write_queue: std.ArrayList(WriteReq) = .empty,
     cork_queue: std.ArrayList(WriteReq) = .empty,
     corked: u32 = 0,
+    readable_hwm: usize = 16384,
     writable_hwm: usize = 16384,
+    in_flight_size: usize = 0,
+    need_drain: bool = false,
+    drain_scheduled: bool = false,
+    pipe_paused: bool = false,
+    pipe_drain_wait: usize = 0,
     read_hook: V = .undef,
     write_hook: V = .undef,
     writev_hook: V = .undef,
@@ -73,16 +79,6 @@ const NodeStreamObj = struct {
         }
         return false;
     }
-    fn writableBufferedLen(self: *const NodeStreamObj) usize {
-        if (self.writable_object_mode) return self.write_queue.items.len + self.cork_queue.items.len;
-        var total: usize = 0;
-        inline for (.{ self.write_queue.items, self.cork_queue.items }) |reqs| {
-            for (reqs) |req| if (req.chunk == .collection and req.chunk.collection.kind == .bytes) {
-                total += req.chunk.collection.bytes.?.len;
-            };
-        }
-        return total;
-    }
     fn dropPendingData(self: *NodeStreamObj) void {
         var saved_read = self.read_queue;
         var saved_pipes = self.pipe_dests;
@@ -120,6 +116,7 @@ const NodeStreamObj = struct {
     }
     fn deinit(self: *NodeStreamObj) void {
         if (std.mem.indexOfScalar(*NodeStreamObj, StreamRuntime.all_streams.items, self)) |idx| _ = StreamRuntime.all_streams.swapRemove(idx);
+        StreamBp.onStreamClosed(self);
         self.clearCallbacks();
         allocator.destroy(self);
     }
@@ -233,16 +230,9 @@ const NodeStream = struct {
         if (s.role == .readable) s.object_mode = s.readable_object_mode;
         if (s.role == .writable) s.object_mode = s.writable_object_mode;
         s.emit_close = optBool(opt, "emitClose", true);
-        s.writable_hwm = if (s.writable_object_mode) NodeStreamExtra.default_hwm_obj else NodeStreamExtra.default_hwm_bytes;
+        if (!StreamBp.applyNodeHwmOptions(s, opt)) return false;
         if (opt != .collection or opt.collection.kind != .object) return true;
         const obj = opt.collection;
-        if (obj.lookup("writableHighWaterMark") orelse obj.lookup("highWaterMark")) |sl| if (sl.* != .undef) {
-            if (sl.* != .num or !std.math.isFinite(sl.num) or sl.num < 0.0) {
-                _ = RtHelpers.throwCodeError("RangeError", "ERR_INVALID_ARG_VALUE", "Invalid highWaterMark value");
-                return false;
-            }
-            s.writable_hwm = @intFromFloat(@trunc(@min(sl.num, 9007199254740991.0)));
-        };
         if (obj.lookup("encoding")) |sl| if (sl.* != .undef and sl.* != .nil) {
             s.encoding = BufferBuiltin.parseEncoding(sl.*) orelse {
                 _ = RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
@@ -416,7 +406,7 @@ const NodeStream = struct {
         if (s.destroyed) return boolean(false);
         if (chunk == .nil or chunk == .undef) {
             s.push_eof = true;
-            if (s.flowing and !s.paused and !s.end_emitted) scheduleDrain(col);
+            if (s.flowing and !s.paused and !s.pipe_paused and !s.end_emitted) scheduleDrain(col);
             return boolean(false);
         }
         if (s.push_eof) return RtHelpers.throwCodeError("Error", "ERR_STREAM_PUSH_AFTER_EOF", "stream.push() after EOF");
@@ -426,12 +416,12 @@ const NodeStream = struct {
             const conv = toBufferChunk(chunk, enc_arg) orelse return .undef;
             if (conv.val.collection.bytes.?.len == 0) {
                 conv.val.drop();
-                return boolean(true);
+                return boolean(StreamBp.readableBufferedLen(s) < s.readable_hwm);
             }
             s.read_queue.append(allocator, conv.val) catch @panic("out of memory");
         }
-        if (s.flowing and !s.paused) scheduleDrain(col);
-        return boolean(true);
+        if (s.flowing and !s.paused and !s.pipe_paused) scheduleDrain(col);
+        return boolean(StreamBp.readableBufferedLen(s) < s.readable_hwm);
     }
     fn readSizedBytes(s: *NodeStreamObj, want: usize) ?V {
         var total: usize = 0;
@@ -464,7 +454,7 @@ const NodeStream = struct {
         if (s.read_queue.items.len == 0 and !s.push_eof and s.read_hook == .callable and !s.in_read) {
             s.in_read = true;
             defer s.in_read = false;
-            callHook(s.read_hook.callable, col, &.{num(16384)}).drop();
+            callHook(s.read_hook.callable, col, &.{Builtins.size(s.readable_hwm)}).drop();
             if (pending != null) return .undef;
         }
         const sz_arg = Builtins.arg(args, 0);
@@ -509,6 +499,7 @@ const NodeStream = struct {
                 dest.drop();
             }
             saved.deinit(allocator);
+            StreamBp.cancelPipeWaiters(s, null);
         } else if (target == .collection) {
             var i: usize = 0;
             while (i < s.pipe_dests.items.len) {
@@ -516,6 +507,7 @@ const NodeStream = struct {
                     const dest = s.pipe_dests.orderedRemove(i);
                     if (i < s.pipe_end_flags.items.len) _ = s.pipe_end_flags.orderedRemove(i);
                     NodeStreamIo.pipeEmitDest(dest, "unpipe", base.collection);
+                    if (dest.kind == .node_stream) StreamBp.cancelPipeWaiters(s, dest.node_stream.?);
                     dest.drop();
                 } else {
                     i += 1;
@@ -530,21 +522,16 @@ const NodeStream = struct {
         if (eq(u8, name, "readableEnded")) return boolean(s.readable_ended);
         if (eq(u8, name, "readableFlowing")) return if (s.flowing) boolean(true) else if (s.paused) boolean(false) else .nil;
         if (eq(u8, name, "readableObjectMode")) return boolean(s.readable_object_mode);
-        if (eq(u8, name, "readableLength")) {
-            if (s.readable_object_mode) return Builtins.size(s.read_queue.items.len);
-            var total: usize = 0;
-            for (s.read_queue.items) |item| if (item == .collection and item.collection.kind == .bytes) {
-                total += item.collection.bytes.?.len;
-            };
-            return Builtins.size(total);
-        }
+        if (eq(u8, name, "readableLength")) return Builtins.size(StreamBp.readableBufferedLen(s));
+        if (eq(u8, name, "readableHighWaterMark")) return Builtins.size(s.readable_hwm);
         if (eq(u8, name, "writable")) return boolean(s.isWritable() and !s.destroyed and !s.writable_ended);
         if (eq(u8, name, "writableEnded")) return boolean(s.writable_ended);
         if (eq(u8, name, "writableFinished")) return boolean(s.writable_finished);
         if (eq(u8, name, "writableObjectMode")) return boolean(s.writable_object_mode);
         if (eq(u8, name, "writableCorked")) return num(@floatFromInt(s.corked));
-        if (eq(u8, name, "writableLength")) return Builtins.size(s.writableBufferedLen());
+        if (eq(u8, name, "writableLength")) return Builtins.size(StreamBp.writableBufferedLen(s));
         if (eq(u8, name, "writableHighWaterMark")) return Builtins.size(s.writable_hwm);
+        if (eq(u8, name, "writableNeedDrain")) return boolean(s.need_drain);
         if (eq(u8, name, "destroyed")) return boolean(s.destroyed);
         if (eq(u8, name, "closed")) return boolean(s.closed);
         if (eq(u8, name, "errored")) return if (s.errored == .undef) .nil else s.errored.read();
@@ -568,6 +555,12 @@ const NodeStream = struct {
         if (s.destroyed) return;
         s.destroyed = true;
         s.flowing = false;
+        s.in_flight_size = 0;
+        s.need_drain = false;
+        s.drain_scheduled = false;
+        s.pipe_paused = false;
+        s.pipe_drain_wait = 0;
+        StreamBp.onStreamClosed(s);
         s.dropPendingData();
         if (err != .undef and err != .nil) {
             s.errored.replace(err.read());

@@ -266,6 +266,7 @@ export const cryptoAsymOps = new Set([
   'crypto_x509_new',
   'crypto_encapsulate',
   'crypto_decapsulate',
+  'crypto_parsePKCS12',
 ])
 
 export const baseObjectOps = new Set([

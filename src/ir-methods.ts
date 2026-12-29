@@ -290,6 +290,7 @@ export const streamNetMethods = new Set([
   'request',
   'respond',
   'respondWithNewView',
+  'pushStream',
   'cork',
   'uncork',
   'setBroadcast',
