@@ -316,7 +316,7 @@ try {
   await runner.runAll()
   console.log(
     'PASS',
-    invalid.length + 203,
+    invalid.length + 211,
     'invalid sources, 273 no-ARC writes, 87 invalid runtime operations and 10 uncaught errors verified',
   )
 } finally {

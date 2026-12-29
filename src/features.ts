@@ -379,6 +379,7 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
         f.http_node = true
       else if (tagName === 'TlsServer') f.tls = true
       else if (tagName === 'DatabaseSync' || tagName === 'StatementSync') f.sqlite = true
+      else if (tagName === 'NodeModule') f.mod_builtin = true
       else if (typeof tagName === 'string' && tagName.startsWith('Intl')) f.intl = true
       else f.streams = true
     } else if (op === 'tryDispose') {

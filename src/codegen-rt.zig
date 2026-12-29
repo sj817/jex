@@ -277,6 +277,7 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
             "const NodeHttpServer = struct {};\nconst HttpServerRuntime = struct {};\nconst NodeHttpClient = struct {};\nconst HttpClientRuntime = struct {};\nconst NodeHttpAgent = struct { fn isHttpClassInstance(_: []const u8, _: V) bool { return false; } fn cleanup() void {} };\n",
     );
     if (f.http_node or f.mod_builtin) try out.writeAll(@embedFile("node-https-mod.zig")) else try out.writeAll("const NodeHttpsMod = struct {};\n");
+    if (f.mod_builtin) try out.writeAll(@embedFile("node-module-extra.zig")) else try out.writeAll("const NodeModuleExtra = struct {};\n");
     if (f.zlib) {
         try out.writeAll(@embedFile("node-zlib.zig"));
         try out.writeAll(@embedFile("node-zlib-extra.zig"));

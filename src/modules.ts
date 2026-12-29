@@ -1,5 +1,5 @@
 import { readFileSync, realpathSync } from 'node:fs'
-import { resolve, sep } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import {
   type Directive,
   type ExportDefaultDeclaration,
@@ -13,6 +13,15 @@ import {
   type StringLiteral,
 } from 'oxc-parser'
 import { ResolverFactory } from 'oxc-resolver'
+import {
+  type CompatOverrideMap,
+  detectCommonJs,
+  isExplicitCjsExt,
+  loadCompatOverrides,
+  resolveCompatOverride,
+  transformCommonJs,
+} from './cjs-compat.ts'
+import { rewriteCreateRequire } from './create-require.ts'
 import { isBuiltinSpecifier, resolveBuiltinModule } from './node-builtins.ts'
 
 export type Stmt = Statement | Directive
@@ -41,10 +50,12 @@ export type Unit = {
   own: Set<string>
   functions: Extract<Binding, { kind: 'fn' }>[]
   body: Stmt[]
+  cjsExports?: string[]
 }
 type LocalExport = { site: Site; local: string; external: string }
 type LinkerState = {
   resolver: ResolverFactory
+  compat: CompatOverrideMap | null
   visited: Map<string, Exports>
   path: string[]
   units: Unit[]
@@ -102,21 +113,34 @@ function registerFn(state: LinkerState, unit: Unit, n: OxcFunction) {
 
 function resolveDependency(state: LinkerState, ctx: UnitBuild, site: StringLiteral): Exports {
   const spec = site.value
-  const builtin = resolveBuiltinModule(spec)
+  const effective = resolveCompatOverride(state.compat, spec) ?? spec
+  const builtin = resolveBuiltinModule(effective)
   if (builtin) return builtin
-  if (isBuiltinSpecifier(spec)) ctx.unit.fail(site, `unsupported Node.js built-in module "${spec}"`)
-  const result = state.resolver.resolveFileSync(ctx.file, spec)
-  if (!result.path || result.builtin) ctx.unit.fail(site, `cannot resolve local module "${spec}"`)
+  if (isBuiltinSpecifier(effective))
+    ctx.unit.fail(site, `unsupported Node.js built-in module "${effective}"`)
+  const result = state.resolver.resolveFileSync(ctx.file, effective)
+  if (!result.path || result.builtin) ctx.unit.fail(site, `cannot resolve module "${spec}"`)
   const dest = realpathSync.native(result.path)
-  if (
-    !/\.[cm]?[jt]s$/i.test(dest) ||
-    /\.d\.[cm]?ts$/i.test(dest) ||
-    dest.split(sep).includes('node_modules')
-  )
+  const isJson = dest.toLowerCase().endsWith('.json')
+  if ((!isJson && !/\.[cm]?[jt]s$/i.test(dest)) || /\.d\.[cm]?ts$/i.test(dest))
     ctx.unit.fail(site, `unsupported dependency "${spec}"`)
   if (state.path.includes(dest))
     ctx.unit.fail(site, `circular import: ${[...state.path, dest].join(' -> ')}`)
-  return state.visited.get(dest) ?? visitModule(state, dest, readFileSync(dest, 'utf8'))
+  const cached = state.visited.get(dest)
+  if (cached) return cached
+  const raw = readFileSync(dest, 'utf8')
+  if (isJson) {
+    try {
+      JSON.parse(raw)
+    } catch (err) {
+      ctx.unit.fail(
+        site,
+        `invalid JSON module "${spec}": ${err instanceof Error ? err.message : String(err)}`,
+      )
+    }
+    return visitModule(state, dest, `export default (${raw.trim()})\n`, true)
+  }
+  return visitModule(state, dest, raw)
 }
 
 function declareStmt(state: LinkerState, ctx: UnitBuild, n: Stmt, publish = false) {
@@ -152,16 +176,30 @@ function declareStmt(state: LinkerState, ctx: UnitBuild, n: Stmt, publish = fals
   unit.body.push(n)
 }
 
+function isJsonImportAttr(n: ImportDeclaration): boolean {
+  return (
+    n.attributes.length === 1 &&
+    key(n.attributes[0].key) === 'type' &&
+    n.attributes[0].value.value === 'json'
+  )
+}
+
 function handleImport(state: LinkerState, ctx: UnitBuild, n: ImportDeclaration) {
   if (n.importKind === 'type') return
-  if (n.phase || n.attributes.length) ctx.unit.fail(n, 'import attributes or phase')
+  if (n.phase || (n.attributes.length > 0 && !isJsonImportAttr(n)))
+    ctx.unit.fail(n, 'import attributes or phase')
   const dep = resolveDependency(state, ctx, n.source)
   for (const s of n.specifiers) {
     if (s.type === 'ImportSpecifier' && s.importKind === 'type') continue
-    const b: Binding =
-      s.type === 'ImportNamespaceSpecifier'
-        ? { kind: 'namespace', exports: dep }
-        : external(ctx.unit, dep, s.type === 'ImportSpecifier' ? key(s.imported) : 'default', s)
+    let b: Binding
+    if (s.type === 'ImportNamespaceSpecifier') b = { kind: 'namespace', exports: dep }
+    else if (
+      s.type === 'ImportDefaultSpecifier' &&
+      !dep.has('default') &&
+      (s.local.name.startsWith('__jex_req') || s.local.name.startsWith('__jex_cr_'))
+    )
+      b = { kind: 'namespace', exports: dep }
+    else b = external(ctx.unit, dep, s.type === 'ImportSpecifier' ? key(s.imported) : 'default', s)
     bindName(ctx.unit, s.local.name, b, s, false)
   }
 }
@@ -223,21 +261,64 @@ function finalizeExports(ctx: UnitBuild) {
     }
 }
 
-function visitModule(state: LinkerState, file: string, code: string): Exports {
+function esmParseName(file: string): string {
+  return file.replace(/\.cjs$/i, '.mjs').replace(/\.cts$/i, '.mts')
+}
+
+function visitModule(state: LinkerState, file: string, code: string, isJsonSynth = false): Exports {
+  let curCode = code
+  let cjsExports: string[] | undefined
   function fail(n: Site, msg = n.type): never {
-    const lines = code.slice(0, n.start ?? 0).split('\n')
+    const lines = curCode.slice(0, n.start ?? 0).split('\n')
     throw Error(`${file}:${lines.length}:${lines[lines.length - 1].length + 1}  ${msg}`)
   }
   function lineOf(offset = 0): number {
-    return code.slice(0, offset).split('\n').length
+    return curCode.slice(0, offset).split('\n').length
   }
-  const ast = parseSync(file, code, { showSemanticErrors: true })
-  const err = ast.errors[0]
-  if (err) fail({ start: err.labels?.[0]?.start }, err.message)
+  const parseEsm = (src: string) => {
+    const parsed = parseSync(isJsonSynth ? `${file}.mjs` : esmParseName(file), src, {
+      sourceType: 'module',
+      showSemanticErrors: true,
+    })
+    if (parsed.errors[0])
+      fail({ start: parsed.errors[0].labels?.[0]?.start }, parsed.errors[0].message)
+    return parsed
+  }
+  let ast = isJsonSynth ? parseEsm(curCode) : parseSync(file, curCode, { showSemanticErrors: true })
+  if (ast.errors[0]) fail({ start: ast.errors[0].labels?.[0]?.start }, ast.errors[0].message)
+  if (!isJsonSynth) {
+    const crCode = rewriteCreateRequire(file, curCode, ast.program)
+    if (crCode !== null) {
+      curCode = crCode
+      ast = parseEsm(curCode)
+    }
+    const hasEsm = ast.program.body.some(
+      (s) => s.type.startsWith('Import') || s.type.startsWith('Export'),
+    )
+    if (detectCommonJs(ast.program) || (isExplicitCjsExt(file) && !hasEsm)) {
+      const res = transformCommonJs(file, curCode, ast.program)
+      curCode = res.code
+      cjsExports = res.hasNamedExports
+      ast = parseEsm(curCode)
+      if (!ast.program.body.some((s) => s.type === 'ExportDefaultDeclaration')) {
+        curCode += '\nexport default {};\n'
+        ast = parseEsm(curCode)
+      }
+    }
+  }
   state.path.push(file)
   const ctx: UnitBuild = {
     file,
-    unit: { file, fail, lineOf, names: new Map(), own: new Set(), functions: [], body: [] },
+    unit: {
+      file,
+      fail,
+      lineOf,
+      names: new Map(),
+      own: new Set(),
+      functions: [],
+      body: [],
+      cjsExports,
+    },
     exports: new Map(),
     stars: [],
     localExports: [],
@@ -262,21 +343,26 @@ function visitModule(state: LinkerState, file: string, code: string): Exports {
 }
 
 export function link(entry: string, source?: string) {
+  const root = source === undefined ? realpathSync.native(entry) : resolve(entry)
   const state: LinkerState = {
     resolver: new ResolverFactory({
       tsconfig: 'auto',
-      extensions: ['.ts', '.js', '.mts', '.mjs'],
-      extensionAlias: { '.js': ['.js', '.ts'], '.mjs': ['.mjs', '.mts'] },
-      modules: [],
-      conditionNames: ['import', 'node', 'default'],
+      extensions: ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json'],
+      extensionAlias: {
+        '.js': ['.js', '.ts'],
+        '.mjs': ['.mjs', '.mts'],
+        '.cjs': ['.cjs', '.cts'],
+      },
+      conditionNames: ['node', 'import', 'require', 'default'],
+      mainFields: ['module', 'main'],
     }),
+    compat: loadCompatOverrides(dirname(root)),
     visited: new Map(),
     path: [],
     units: [],
     globals: 0,
     functions: 0,
   }
-  const root = source === undefined ? realpathSync.native(entry) : resolve(entry)
   visitModule(state, root, source ?? readFileSync(root, 'utf8'))
   return { units: state.units, globals: state.globals, functions: state.functions }
 }

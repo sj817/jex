@@ -269,8 +269,12 @@ function makeModuleBuiltin(): Exports {
   const root: Exports = new Map<string, Binding | null>([
     ['builtinModules', { kind: 'builtin_val', op: 'mod_builtinModules' }],
     ['isBuiltin', fn('mod_isBuiltin', 1, false)],
+    ['findPackageJSON', fn('mod_findPackageJSON', 2)],
+    ['createRequire', fn('mod_createRequire', 1)],
   ])
-  root.set('default', { kind: 'namespace', exports: root })
+  const ctor: Binding = { kind: 'builtin_ctor', name: 'NodeModule', exports: root }
+  root.set('Module', ctor)
+  root.set('default', ctor)
   return root
 }
 

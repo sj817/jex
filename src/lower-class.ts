@@ -94,6 +94,7 @@ export function collectDeclaredMethods(units: Unit[]) {
   for (const module of units) {
     if (hasSqliteBinding(module.names)) objectMethods.add('all')
     if (hasTestBinding(module.names)) for (const m of testAssertMethods) objectMethods.add(m)
+    if (module.cjsExports) for (const m of module.cjsExports) objectMethods.add(m)
     for (const stmt of module.body) walkNodeForMethods(stmt, classMethods, objectMethods)
     for (const fn of module.functions) walkNodeForMethods(fn.n, classMethods, objectMethods)
   }

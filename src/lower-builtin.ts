@@ -117,6 +117,7 @@ export function lowerInstanceof(
     'HttpClientReq',
     'DatabaseSync',
     'StatementSync',
+    'NodeModule',
   ]) {
     if (env.importedCtor(right, tag)) return ['isTagged', tag, expr(env, left)]
   }

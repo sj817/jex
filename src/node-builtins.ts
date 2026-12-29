@@ -548,6 +548,11 @@ export function wrapBuiltinFn(
   site: Node,
   b: Extract<Binding, { kind: 'builtin_fn' }>,
 ): IR {
+  if (b.op === 'mod_createRequire')
+    env.unit.fail(
+      site,
+      'createRequire() requires a top-level variable with import.meta.url, import.meta.filename, or a static path/file URL',
+    )
   if (b.needsArc && env.state.noArc)
     env.unit.fail(site, b.arcMsg ?? 'Promise and async require ARC')
   if (b.throws) env.state.control = env.state.exceptions = true

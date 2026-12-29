@@ -565,6 +565,7 @@ export const importedCtorNewOps: readonly (readonly [string, string, string | nu
   ['HttpsServer', 'https_createServer', 'node:https requires ARC'],
   ['TestSpecReporter', 'test_rep_spec', 'node:test requires ARC'],
   ['DatabaseSync', 'sqlite_database_new', null],
+  ['NodeModule', 'mod_module_new', null],
 ]
 
 export const streamRoles: readonly (readonly [string, string])[] = [

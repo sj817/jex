@@ -9,6 +9,7 @@ function materializeModule(env: ScopeEnv, site: Node, exports: Exports): IR {
   for (const [k, b] of exports) {
     if (!b || k === 'default') continue
     if (b.kind === 'builtin_fn') {
+      if (b.op === 'mod_createRequire') continue
       if (b.needsArc && env.state.noArc) continue
       env.state.objectMethods.add(k)
       entries.push(['str', k], wrapBuiltinFn(env, site, b))

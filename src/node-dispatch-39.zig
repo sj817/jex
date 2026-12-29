@@ -200,6 +200,10 @@ const NodeDispatch39 = struct {
                 if (comptime eq(u8, name, "zlib_createBrotliDecompress")) return NodeZlibBrotli.createDecompress(args);
             }
         }
+        if (comptime feat.mod_builtin) {
+            if (comptime eq(u8, name, "mod_findPackageJSON")) return NodeModuleExtra.findPackageJSON(args);
+            if (comptime eq(u8, name, "mod_module_new")) return NodeModuleExtra.newModule(args);
+        }
         return callNetHttpCrypto(name, args);
     }
 };
