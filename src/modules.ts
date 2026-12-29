@@ -18,11 +18,12 @@ import {
   detectCommonJs,
   isExplicitCjsExt,
   loadCompatOverrides,
-  resolveCompatOverride,
+  resolveCompatRule,
   transformCommonJs,
 } from './cjs-compat.ts'
 import { rewriteCreateRequire } from './create-require.ts'
 import { isBuiltinSpecifier, resolveBuiltinModule } from './node-builtins.ts'
+import { findNodeModulesPackage, formatModuleError } from './pkg-diag.ts'
 
 export type Stmt = Statement | Directive
 export type BuiltinFnBinding = {
@@ -51,23 +52,28 @@ export type Unit = {
   functions: Extract<Binding, { kind: 'fn' }>[]
   body: Stmt[]
   cjsExports?: string[]
+  importChain: string[]
 }
 type LocalExport = { site: Site; local: string; external: string }
-type LinkerState = {
-  resolver: ResolverFactory
-  compat: CompatOverrideMap | null
-  visited: Map<string, Exports>
-  path: string[]
-  units: Unit[]
-  globals: number
-  functions: number
-}
-type UnitBuild = {
+type ReexportRef = { site: Site; target: Exports; imported: string; exported: string }
+type PendingImport = { node: ImportDeclaration; dep: Exports }
+type ModuleRecord = {
   file: string
   unit: Unit
   exports: Exports
   stars: Exports[]
   localExports: LocalExport[]
+  reexports: ReexportRef[]
+  imports: PendingImport[]
+}
+type LinkerState = {
+  resolver: ResolverFactory
+  compat: CompatOverrideMap | null
+  records: Map<string, ModuleRecord>
+  path: string[]
+  order: ModuleRecord[]
+  globals: number
+  functions: number
 }
 
 export function bindings(n: Node): Extract<Node, { type: 'Identifier' }>[] {
@@ -111,40 +117,65 @@ function registerFn(state: LinkerState, unit: Unit, n: OxcFunction) {
   return b
 }
 
-function resolveDependency(state: LinkerState, ctx: UnitBuild, site: StringLiteral): Exports {
+function isJsonImportAttr(n: ImportDeclaration): boolean {
+  return (
+    n.attributes.length === 1 &&
+    key(n.attributes[0].key) === 'type' &&
+    n.attributes[0].value.value === 'json'
+  )
+}
+
+function esmParseName(file: string): string {
+  return file.replace(/\.cjs$/i, '.mjs').replace(/\.cts$/i, '.mts')
+}
+
+function probeInstalledVersion(state: LinkerState, fromFile: string, spec: string): string | null {
+  if (spec.startsWith('.') || spec.startsWith('/') || isBuiltinSpecifier(spec)) return null
+  const res = state.resolver.resolveFileSync(fromFile, spec)
+  if (!res.path) return null
+  return findNodeModulesPackage(res.path)?.version ?? null
+}
+
+function resolveDependency(state: LinkerState, rec: ModuleRecord, site: StringLiteral): Exports {
   const spec = site.value
-  const effective = resolveCompatOverride(state.compat, spec) ?? spec
+  const installedVer = state.compat ? probeInstalledVersion(state, rec.file, spec) : null
+  const compatRes = resolveCompatRule(state.compat, spec, installedVer)
+  const effective = compatRes.target ?? spec
   const builtin = resolveBuiltinModule(effective)
   if (builtin) return builtin
   if (isBuiltinSpecifier(effective))
-    ctx.unit.fail(site, `unsupported Node.js built-in module "${effective}"`)
-  const result = state.resolver.resolveFileSync(ctx.file, effective)
-  if (!result.path || result.builtin) ctx.unit.fail(site, `cannot resolve module "${spec}"`)
+    rec.unit.fail(site, `unsupported Node.js built-in module "${effective}"`)
+  const result = state.resolver.resolveFileSync(rec.file, effective)
+  if (!result.path || result.builtin) rec.unit.fail(site, `cannot resolve module "${spec}"`)
   const dest = realpathSync.native(result.path)
   const isJson = dest.toLowerCase().endsWith('.json')
   if ((!isJson && !/\.[cm]?[jt]s$/i.test(dest)) || /\.d\.[cm]?ts$/i.test(dest))
-    ctx.unit.fail(site, `unsupported dependency "${spec}"`)
-  if (state.path.includes(dest))
-    ctx.unit.fail(site, `circular import: ${[...state.path, dest].join(' -> ')}`)
-  const cached = state.visited.get(dest)
-  if (cached) return cached
+    rec.unit.fail(site, `unsupported dependency "${spec}"`)
+  const cached = state.records.get(dest)
+  if (cached) return cached.exports
   const raw = readFileSync(dest, 'utf8')
   if (isJson) {
     try {
       JSON.parse(raw)
     } catch (err) {
-      ctx.unit.fail(
+      rec.unit.fail(
         site,
         `invalid JSON module "${spec}": ${err instanceof Error ? err.message : String(err)}`,
       )
     }
-    return visitModule(state, dest, `export default (${raw.trim()})\n`, true)
+    return loadModule(
+      state,
+      dest,
+      `export default (${raw.trim()})\n`,
+      true,
+      compatRes.skippedReason,
+    )
   }
-  return visitModule(state, dest, raw)
+  return loadModule(state, dest, raw, false, compatRes.skippedReason)
 }
 
-function declareStmt(state: LinkerState, ctx: UnitBuild, n: Stmt, publish = false) {
-  const { unit, exports } = ctx
+function declareStmt(state: LinkerState, rec: ModuleRecord, n: Stmt, publish = false) {
+  const { unit, exports } = rec
   if (n.type === 'ClassDeclaration') {
     if (!n.id) return unit.fail(n, 'expected named class')
     const b = bindName(unit, n.id.name, { kind: 'value', id: state.globals++, mutable: false }, n)
@@ -176,101 +207,57 @@ function declareStmt(state: LinkerState, ctx: UnitBuild, n: Stmt, publish = fals
   unit.body.push(n)
 }
 
-function isJsonImportAttr(n: ImportDeclaration): boolean {
-  return (
-    n.attributes.length === 1 &&
-    key(n.attributes[0].key) === 'type' &&
-    n.attributes[0].value.value === 'json'
-  )
-}
-
-function handleImport(state: LinkerState, ctx: UnitBuild, n: ImportDeclaration) {
-  if (n.importKind === 'type') return
-  if (n.phase || (n.attributes.length > 0 && !isJsonImportAttr(n)))
-    ctx.unit.fail(n, 'import attributes or phase')
-  const dep = resolveDependency(state, ctx, n.source)
-  for (const s of n.specifiers) {
-    if (s.type === 'ImportSpecifier' && s.importKind === 'type') continue
-    let b: Binding
-    if (s.type === 'ImportNamespaceSpecifier') b = { kind: 'namespace', exports: dep }
-    else if (
-      s.type === 'ImportDefaultSpecifier' &&
-      !dep.has('default') &&
-      (s.local.name.startsWith('__jex_req') || s.local.name.startsWith('__jex_cr_'))
-    )
-      b = { kind: 'namespace', exports: dep }
-    else b = external(ctx.unit, dep, s.type === 'ImportSpecifier' ? key(s.imported) : 'default', s)
-    bindName(ctx.unit, s.local.name, b, s, false)
-  }
-}
-
-function handleExportNamed(state: LinkerState, ctx: UnitBuild, n: ExportNamedDeclaration) {
-  if (n.exportKind === 'type') return
-  if (n.attributes.length) ctx.unit.fail(n, 'export attributes')
-  if (n.declaration) declareStmt(state, ctx, n.declaration, true)
-  const dep = n.source ? resolveDependency(state, ctx, n.source) : null
-  for (const s of n.specifiers) {
-    if (s.exportKind === 'type') continue
-    const name = key(s.exported)
-    if (dep) ctx.exports.set(name, external(ctx.unit, dep, key(s.local), s))
-    else ctx.localExports.push({ site: s, local: key(s.local), external: name })
-  }
-}
-
-function handleExportDefault(state: LinkerState, ctx: UnitBuild, n: ExportDefaultDeclaration) {
+function registerDefaultExport(state: LinkerState, rec: ModuleRecord, n: ExportDefaultDeclaration) {
   const d = n.declaration
   if (d.type === 'TSInterfaceDeclaration') return
   if (d.type === 'ClassDeclaration' && d.id) {
-    declareStmt(state, ctx, d)
-    const binding = ctx.unit.names.get(d.id.name)
-    if (!binding) ctx.unit.fail(d, 'missing class binding')
-    ctx.exports.set('default', binding)
+    declareStmt(state, rec, d)
+    const binding = rec.unit.names.get(d.id.name)
+    if (!binding) rec.unit.fail(d, 'missing class binding')
+    rec.exports.set('default', binding)
   } else if (d.type === 'FunctionDeclaration') {
-    const b = registerFn(state, ctx.unit, d)
-    if (d.id) bindName(ctx.unit, d.id.name, b, d)
-    ctx.exports.set('default', b)
+    const b = registerFn(state, rec.unit, d)
+    if (d.id) bindName(rec.unit, d.id.name, b, d)
+    rec.exports.set('default', b)
   } else {
     const b = bindName(
-      ctx.unit,
+      rec.unit,
       '#default',
       { kind: 'value', id: state.globals++, mutable: false },
       n,
     )
-    ctx.exports.set('default', b)
-    ctx.unit.body.push(n)
+    rec.exports.set('default', b)
+    rec.unit.body.push(n)
   }
 }
 
-function finalizeExports(ctx: UnitBuild) {
-  // Exporting a function by identifier is a direct alias in this subset.
-  for (const n of ctx.unit.body)
-    if (n.type === 'ExportDefaultDeclaration' && n.declaration.type === 'Identifier') {
-      const fn = ctx.unit.names.get(n.declaration.name)
-      if (fn?.kind === 'fn') ctx.exports.set('default', fn)
+function registerNamedExport(state: LinkerState, rec: ModuleRecord, n: ExportNamedDeclaration) {
+  if (n.exportKind === 'type') return
+  if (n.attributes.length) rec.unit.fail(n, 'export attributes')
+  if (n.declaration) declareStmt(state, rec, n.declaration, true)
+  if (!n.source) {
+    for (const s of n.specifiers) {
+      if (s.exportKind === 'type') continue
+      rec.localExports.push({ site: s, local: key(s.local), external: key(s.exported) })
     }
-  for (const e of ctx.localExports) {
-    const b = ctx.unit.names.get(e.local)
-    if (!b) ctx.unit.fail(e.site, `unknown export ${e.local}`)
-    ctx.exports.set(e.external, b)
   }
-  const explicit = new Set(ctx.exports.keys())
-  for (const star of ctx.stars)
-    for (const [name, b] of star) {
-      if (name === 'default' || explicit.has(name)) continue
-      ctx.exports.set(name, ctx.exports.has(name) && ctx.exports.get(name) !== b ? null : b)
-    }
 }
 
-function esmParseName(file: string): string {
-  return file.replace(/\.cjs$/i, '.mjs').replace(/\.cts$/i, '.mts')
-}
-
-function visitModule(state: LinkerState, file: string, code: string, isJsonSynth = false): Exports {
+function loadModule(
+  state: LinkerState,
+  file: string,
+  code: string,
+  isJsonSynth = false,
+  compatNote?: string,
+): Exports {
   let curCode = code
   let cjsExports: string[] | undefined
+  const importChain = [...state.path, file]
   function fail(n: Site, msg = n.type): never {
     const lines = curCode.slice(0, n.start ?? 0).split('\n')
-    throw Error(`${file}:${lines.length}:${lines[lines.length - 1].length + 1}  ${msg}`)
+    const line = lines.length
+    const col = lines[lines.length - 1].length + 1
+    throw Error(formatModuleError(file, line, col, msg ?? 'syntax error', importChain, compatNote))
   }
   function lineOf(offset = 0): number {
     return curCode.slice(0, offset).split('\n').length
@@ -306,8 +293,7 @@ function visitModule(state: LinkerState, file: string, code: string, isJsonSynth
       }
     }
   }
-  state.path.push(file)
-  const ctx: UnitBuild = {
+  const rec: ModuleRecord = {
     file,
     unit: {
       file,
@@ -318,28 +304,159 @@ function visitModule(state: LinkerState, file: string, code: string, isJsonSynth
       functions: [],
       body: [],
       cjsExports,
+      importChain,
     },
     exports: new Map(),
     stars: [],
     localExports: [],
+    reexports: [],
+    imports: [],
   }
+  state.records.set(file, rec)
+  state.path.push(file)
+
+  // Pass 1a: register local declarations so circular importers immediately see export slots.
   for (const n of ast.program.body) {
-    if (n.type === 'ImportDeclaration') handleImport(state, ctx, n)
-    else if (n.type === 'ExportAllDeclaration') {
+    if (n.type === 'ImportDeclaration' || n.type === 'ExportAllDeclaration') continue
+    if (n.type === 'ExportNamedDeclaration') registerNamedExport(state, rec, n)
+    else if (n.type === 'ExportDefaultDeclaration') registerDefaultExport(state, rec, n)
+    else declareStmt(state, rec, n)
+  }
+
+  // Pass 1b: walk dependencies in source order and record post-order initialization.
+  for (const n of ast.program.body) {
+    if (n.type === 'ImportDeclaration') {
+      if (n.importKind === 'type') continue
+      if (n.phase || (n.attributes.length > 0 && !isJsonImportAttr(n)))
+        fail(n, 'import attributes or phase')
+      rec.imports.push({ node: n, dep: resolveDependency(state, rec, n.source) })
+    } else if (n.type === 'ExportAllDeclaration') {
       if (n.exportKind === 'type') continue
       if (n.attributes.length) fail(n, 'export attributes')
-      const dep = resolveDependency(state, ctx, n.source)
-      if (n.exported) ctx.exports.set(key(n.exported), { kind: 'namespace', exports: dep })
-      else ctx.stars.push(dep)
-    } else if (n.type === 'ExportNamedDeclaration') handleExportNamed(state, ctx, n)
-    else if (n.type === 'ExportDefaultDeclaration') handleExportDefault(state, ctx, n)
-    else declareStmt(state, ctx, n)
+      const dep = resolveDependency(state, rec, n.source)
+      if (n.exported) rec.exports.set(key(n.exported), { kind: 'namespace', exports: dep })
+      else rec.stars.push(dep)
+    } else if (n.type === 'ExportNamedDeclaration' && n.exportKind !== 'type' && n.source) {
+      const dep = resolveDependency(state, rec, n.source)
+      for (const s of n.specifiers) {
+        if (s.exportKind === 'type') continue
+        rec.reexports.push({
+          site: s,
+          target: dep,
+          imported: key(s.local),
+          exported: key(s.exported),
+        })
+      }
+    }
   }
-  finalizeExports(ctx)
+
   state.path.pop()
-  state.visited.set(file, ctx.exports)
-  state.units.push(ctx.unit)
-  return ctx.exports
+  state.order.push(rec)
+  return rec.exports
+}
+
+function propagateStars(
+  order: ModuleRecord[],
+  explicitKeys: Map<ModuleRecord, Set<string>>,
+): boolean {
+  let changed = false
+  for (const rec of order) {
+    const explicit = explicitKeys.get(rec) ?? new Set<string>()
+    for (const star of rec.stars) {
+      for (const [name, b] of star) {
+        if (name === 'default' || explicit.has(name)) continue
+        const prev = rec.exports.get(name)
+        const next = rec.exports.has(name) && prev !== b ? null : b
+        if (!rec.exports.has(name) || prev !== next) {
+          rec.exports.set(name, next)
+          changed = true
+        }
+      }
+    }
+  }
+  return changed
+}
+
+function linkGraph(order: ModuleRecord[]) {
+  const explicitKeys = new Map<ModuleRecord, Set<string>>()
+  const boundSpecs = new Set<object>()
+  for (const rec of order) {
+    const keys = new Set(rec.exports.keys())
+    for (const e of rec.localExports) keys.add(e.external)
+    for (const r of rec.reexports) keys.add(r.exported)
+    explicitKeys.set(rec, keys)
+  }
+
+  let changed = true
+  for (let pass = 0; changed && pass <= order.length * 3 + 4; pass++) {
+    changed = false
+    for (const rec of order) {
+      for (const n of rec.unit.body) {
+        if (n.type === 'ExportDefaultDeclaration' && n.declaration.type === 'Identifier') {
+          const fn = rec.unit.names.get(n.declaration.name)
+          if (fn?.kind === 'fn' && rec.exports.get('default') !== fn) {
+            rec.exports.set('default', fn)
+            changed = true
+          }
+        }
+      }
+      for (const e of rec.localExports) {
+        if (rec.exports.has(e.external)) continue
+        const b = rec.unit.names.get(e.local)
+        if (b) {
+          rec.exports.set(e.external, b)
+          changed = true
+        }
+      }
+      for (const r of rec.reexports) {
+        if (rec.exports.has(r.exported)) continue
+        const found = r.target.get(r.imported)
+        if (found) {
+          rec.exports.set(r.exported, found)
+          changed = true
+        }
+      }
+    }
+    if (propagateStars(order, explicitKeys)) changed = true
+    for (const rec of order) {
+      for (const { node, dep } of rec.imports) {
+        for (const s of node.specifiers) {
+          if (boundSpecs.has(s) || (s.type === 'ImportSpecifier' && s.importKind === 'type'))
+            continue
+          let b: Binding | null | undefined
+          if (s.type === 'ImportNamespaceSpecifier') b = { kind: 'namespace', exports: dep }
+          else if (
+            s.type === 'ImportDefaultSpecifier' &&
+            !dep.has('default') &&
+            (s.local.name.startsWith('__jex_req') || s.local.name.startsWith('__jex_cr_'))
+          )
+            b = { kind: 'namespace', exports: dep }
+          else b = dep.get(s.type === 'ImportSpecifier' ? key(s.imported) : 'default')
+          if (b) {
+            bindName(rec.unit, s.local.name, b, s, false)
+            boundSpecs.add(s)
+            changed = true
+          }
+        }
+      }
+    }
+  }
+
+  // Final validation: report missing, ambiguous, or unknown exports accurately.
+  for (const rec of order) {
+    for (const { node, dep } of rec.imports) {
+      for (const s of node.specifiers) {
+        if (boundSpecs.has(s) || (s.type === 'ImportSpecifier' && s.importKind === 'type')) continue
+        external(rec.unit, dep, s.type === 'ImportSpecifier' ? key(s.imported) : 'default', s)
+      }
+    }
+    for (const e of rec.localExports) {
+      if (!rec.exports.has(e.external)) rec.unit.fail(e.site, `unknown export ${e.local}`)
+    }
+    for (const r of rec.reexports) {
+      if (!rec.exports.has(r.exported)) external(rec.unit, r.target, r.imported, r.site)
+    }
+  }
 }
 
 export function link(entry: string, source?: string) {
@@ -357,12 +474,17 @@ export function link(entry: string, source?: string) {
       mainFields: ['module', 'main'],
     }),
     compat: loadCompatOverrides(dirname(root)),
-    visited: new Map(),
+    records: new Map(),
     path: [],
-    units: [],
+    order: [],
     globals: 0,
     functions: 0,
   }
-  visitModule(state, root, source ?? readFileSync(root, 'utf8'))
-  return { units: state.units, globals: state.globals, functions: state.functions }
+  loadModule(state, root, source ?? readFileSync(root, 'utf8'))
+  linkGraph(state.order)
+  return {
+    units: state.order.map((r) => r.unit),
+    globals: state.globals,
+    functions: state.functions,
+  }
 }

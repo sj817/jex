@@ -93,6 +93,8 @@ export function lowerProcessMember(
     if (prop === 'defaultApp') return ['undefined']
     if (prop === 'connected') return ['builtin', 'process_connected']
     if (prop === 'send') return ['builtin', 'process_get_send']
+    if (prop === 'stdin' || prop === 'stdout' || prop === 'stderr')
+      return ['get', ['builtin', 'process_object'], ['str', prop]]
     if (
       [
         'argv',

@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { dirname, extname, resolve, sep } from 'node:path'
 import {
   type CallExpression,
   type Expression,
@@ -8,12 +8,18 @@ import {
   type VariableDeclaration,
   visitorKeys,
 } from 'oxc-parser'
+import { findUpwardFile } from './compat-config.ts'
 
-export type CompatConfig = { readonly overrides?: Readonly<Record<string, string>> }
-export type CompatOverrideMap = {
-  readonly rootDir: string
-  readonly packages: ReadonlyMap<string, string>
-}
+export {
+  type CompatConfig,
+  type CompatOverrideMap,
+  type CompatOverrideRule,
+  type CompatResolution,
+  loadCompatOverrides,
+  resolveCompatOverride,
+  resolveCompatRule,
+  satisfiesVersionRange,
+} from './compat-config.ts'
 export type PackageType = 'module' | 'commonjs'
 export type CjsTransformResult = { code: string; hasNamedExports: string[] }
 
@@ -45,57 +51,7 @@ const keyLit = (k: string) => (IDENT_RE.test(k) ? k : JSON.stringify(k))
 const canBind = (k: string, top: ReadonlySet<string>) =>
   IDENT_RE.test(k) && !RESERVED.has(k) && !top.has(k)
 
-function findUpward(startDir: string, fileName: string): string | null {
-  for (let dir = resolve(startDir); ; dir = dirname(dir)) {
-    const p = join(dir, fileName)
-    try {
-      if (existsSync(p) && statSync(p).isFile()) return p
-    } catch {
-      /* ignore */
-    }
-    if (dirname(dir) === dir) return null
-  }
-}
-
-export function loadCompatOverrides(startDir: string): CompatOverrideMap | null {
-  const cfgPath = findUpward(startDir, 'jex.compat.json')
-  if (!cfgPath) return null
-  function bad(m: string): never {
-    throw new Error(`invalid jex.compat.json at ${cfgPath}: ${m}`)
-  }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(readFileSync(cfgPath, 'utf8'))
-  } catch (err) {
-    throw bad(err instanceof Error ? err.message : String(err))
-  }
-  if (!isObj(parsed)) throw bad('expected a JSON object')
-  const rootDir = dirname(cfgPath)
-  const packages = new Map<string, string>()
-  if (parsed.overrides === undefined) return { rootDir, packages }
-  if (!isObj(parsed.overrides)) throw bad('"overrides" must be an object')
-  for (const [spec, target] of Object.entries(parsed.overrides)) {
-    if (!spec || typeof target !== 'string' || !target)
-      throw bad(`override for "${spec}" must be a non-empty string`)
-    const rel = /^\.\.?(?:$|[/\\])/.test(target)
-    packages.set(spec, rel || isAbsolute(target) ? resolve(rootDir, target) : target)
-  }
-  return { rootDir, packages }
-}
-
-export function resolveCompatOverride(cfg: CompatOverrideMap | null, spec: string): string | null {
-  if (!cfg) return null
-  let hit = cfg.packages.get(spec)
-  for (let cut = spec.lastIndexOf('/'); hit === undefined && cut > 0; ) {
-    const prefix = spec.slice(0, cut)
-    if (prefix.startsWith('@') && !prefix.includes('/')) break
-    hit = cfg.packages.get(prefix)
-    cut = spec.lastIndexOf('/', cut - 1)
-  }
-  return hit ?? null
-}
-
-export const findNearestPackageJson = (startDir: string) => findUpward(startDir, 'package.json')
+export const findNearestPackageJson = (startDir: string) => findUpwardFile(startDir, 'package.json')
 export const isExplicitCjsExt = (filePath: string) => /\.(?:cjs|cts)$/i.test(filePath)
 export function readNearestPackageType(filePath: string): PackageType | null {
   const pkgPath = findNearestPackageJson(dirname(resolve(filePath)))

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { satisfiesVersionRange } from '../src/compat-config.ts'
 import { lower } from '../src/frontend.ts'
-import type { RunnerHooks } from './runner.ts'
+import { cli, type RunnerHooks, runOk, win } from './runner.ts'
 
 function stage17RejectTests() {
   const noArcRejects: [string, RegExp][] = [
@@ -35,4 +38,145 @@ export function stage17NpmIdiomsTests({ compare, checkCollections }: RunnerHooks
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/npm-idioms-45-noarc.ts', flags, [[], ['long']])
   }
+}
+
+function testSemverMatcher() {
+  assert.equal(satisfiesVersionRange('1.2.3', '*'), true)
+  assert.equal(satisfiesVersionRange('1.2.3', '1.2.3'), true)
+  assert.equal(satisfiesVersionRange('1.2.4', '1.2.3'), false)
+  assert.equal(satisfiesVersionRange('1.5.0', '^1.2.0'), true)
+  assert.equal(satisfiesVersionRange('2.0.0', '^1.2.0'), false)
+  assert.equal(satisfiesVersionRange('0.2.5', '^0.2.1'), true)
+  assert.equal(satisfiesVersionRange('0.3.0', '^0.2.1'), false)
+  assert.equal(satisfiesVersionRange('1.2.9', '~1.2.3'), true)
+  assert.equal(satisfiesVersionRange('1.3.0', '~1.2.3'), false)
+  assert.equal(satisfiesVersionRange('2.4.1', '>=2.0.0 <3.0.0'), true)
+  assert.equal(satisfiesVersionRange('3.0.0', '>=2.0.0 <3.0.0'), false)
+  assert.equal(satisfiesVersionRange('4.0.0', '^1.0.0 || >=3.5.0'), true)
+}
+
+function testPackageDiagnosticsAndCompatV2(tmp: string) {
+  const root = join(tmp, 'pkg-diag-46')
+  const wrapDir = join(root, 'node_modules', 'wrapper-pkg')
+  const brokenDir = join(root, 'node_modules', '@acme', 'broken-pkg')
+  mkdirSync(wrapDir, { recursive: true })
+  mkdirSync(brokenDir, { recursive: true })
+  writeFileSync(
+    join(wrapDir, 'package.json'),
+    JSON.stringify({ name: 'wrapper-pkg', version: '2.1.0', type: 'module', main: 'index.js' }),
+  )
+  writeFileSync(join(wrapDir, 'index.js'), "export { boom } from '@acme/broken-pkg'\n")
+  writeFileSync(
+    join(brokenDir, 'package.json'),
+    JSON.stringify({ name: '@acme/broken-pkg', version: '1.4.2', type: 'module', main: 'bad.js' }),
+  )
+  writeFileSync(join(brokenDir, 'bad.js'), 'export function boom() { return eval("1") }\n')
+  const entry = join(root, 'app.ts')
+  writeFileSync(entry, "import { boom } from 'wrapper-pkg'\nconsole.log(boom())\n")
+
+  assert.throws(
+    () => lower(entry),
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err)
+      assert.match(msg, /package: @acme\/broken-pkg@1\.4\.2/)
+      assert.match(
+        msg,
+        /chain: app\.ts -> wrapper-pkg@2\.1\.0\/index\.js -> @acme\/broken-pkg@1\.4\.2\/bad\.js/,
+      )
+      assert.match(msg, /hint: add an override for "@acme\/broken-pkg" in jex\.compat\.json/)
+      return true
+    },
+  )
+
+  // Version mismatch skips override and annotates compat reason in diagnostic
+  writeFileSync(
+    join(root, 'jex.compat.json'),
+    JSON.stringify({
+      overrides: {
+        '@acme/broken-pkg': {
+          target: './shim.ts',
+          versions: '>=9.0.0',
+          platforms: [process.platform],
+          notes: 'v9 only',
+        },
+      },
+    }),
+  )
+  assert.throws(
+    () => lower(entry),
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err)
+      assert.match(msg, /compat: override for "@acme\/broken-pkg" targets versions ">=9\.0\.0"/)
+      return true
+    },
+  )
+
+  // Invalid v2 config errors cleanly
+  const badCfgDir = join(tmp, 'bad-compat-46')
+  mkdirSync(badCfgDir, { recursive: true })
+  writeFileSync(
+    join(badCfgDir, 'jex.compat.json'),
+    JSON.stringify({ overrides: { foo: { versions: '^1.0.0' } } }),
+  )
+  const badEntry = join(badCfgDir, 'index.ts')
+  writeFileSync(badEntry, 'console.log(1)\n')
+  assert.throws(() => lower(badEntry), /requires a non-empty "target" string/)
+}
+
+export function stage18CircularAndCompatTests({ tmp, add, pass, compare }: RunnerHooks) {
+  testSemverMatcher()
+  testPackageDiagnosticsAndCompatV2(tmp)
+  compare('examples/circular-compat-46/index.ts')
+
+  add(async () => {
+    // Verify circular example in --no-arc mode too with zero leaks
+    const circExe = join(tmp, `circ-46-noarc${win ? '.exe' : ''}`)
+    await runOk(process.execPath, [
+      cli,
+      'build',
+      'examples/circular-compat-46/index.ts',
+      '--no-arc',
+      '--memory-stats',
+      '-o',
+      circExe,
+    ])
+    const circOut = await runOk(circExe, [])
+    assert.equal(circOut, 'true true false E/O:true O/E:true 14 12\n')
+    pass('circular ESM live bindings --no-arc build')
+
+    // Verify jex.compat.json v2 structured override works end-to-end in both ARC and --no-arc
+    const dir = join(tmp, 'compat-v2-46')
+    const pkgDir = join(dir, 'node_modules', 'demo-v2-pkg')
+    mkdirSync(pkgDir, { recursive: true })
+    writeFileSync(
+      join(pkgDir, 'package.json'),
+      JSON.stringify({ name: 'demo-v2-pkg', version: '2.3.1', type: 'module', main: 'index.js' }),
+    )
+    writeFileSync(join(pkgDir, 'index.js'), 'export default () => eval("bad")\n')
+    writeFileSync(join(dir, 'shim.ts'), 'export default (s: string) => "v2-shim:" + s\n')
+    writeFileSync(
+      join(dir, 'jex.compat.json'),
+      JSON.stringify({
+        overrides: {
+          'demo-v2-pkg': {
+            target: './shim.ts',
+            versions: '^2.0.0',
+            platforms: [process.platform],
+            notes: 'native replacement',
+          },
+        },
+      }),
+    )
+    const app = join(dir, 'index.ts')
+    writeFileSync(app, "import fn from 'demo-v2-pkg'\nconsole.log(fn('ok'))\n")
+    for (const [label, flags] of [
+      ['arc', []],
+      ['--no-arc', ['--no-arc']],
+    ] as const) {
+      const exe = join(dir, `app-${label}${win ? '.exe' : ''}`)
+      await runOk(process.execPath, [cli, 'build', app, ...flags, '--memory-stats', '-o', exe])
+      assert.equal(await runOk(exe, []), 'v2-shim:ok\n')
+      pass(`jex.compat.json v2 structured override ${label}`)
+    }
+  })
 }

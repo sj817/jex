@@ -1,6 +1,6 @@
 # Jex — JavaScript → Executable
 
-**0.1.0-alpha.45 · Windows x64 本地预览**
+**0.1.0-alpha.46 · Windows x64 本地预览**
 
 从一个入口文件出发，把多个本地 TypeScript 或 JavaScript 模块编译成一个独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。支持的语言子集见下文。
 
@@ -49,8 +49,8 @@ CNY 36 38 2
 - 支持静态具名、默认、别名和副作用导入，支持具名导出、默认函数或值、重导出及 `export *`。星号重导出不含默认导出。命名空间仅支持直接访问静态成员。
 - `import type` 和 `export type` 不引入运行时依赖。普通导入中的内联 type 项会擦除，仍保留该模块的副作用。
 - 支持相对路径、tsconfig.json `paths`、`node_modules` 第三方包（含 `package.json` 条件 `exports`、子路径导出、`@scope/pkg` 作用域包）、静态 CommonJS 模块（`.cjs`/CJS `.js`，支持静态 `require(...)`、`module.exports`、`exports.*`、`__dirname`/`__filename`、`var` 兼容，双内存模式可编译）以及静态 `.json` 模块导入（含 `with { type: 'json' }`）。
-- 支持社区兼容性补丁配置 `jex.compat.json`：在项目目录（向上查找）放置 `{"overrides":{"pkg":"./shims/pkg.ts","alias":"node:path"}}`，可在解析 `node_modules` 前将不兼容的第三方 npm 包或子路径静态重定向至本地 TS 替代实现或原生 `node:*` 模块。
-- 导入按真实文件路径去重，依赖先于使用者执行。循环依赖会报告路径链并拒绝构建。通过 import 读到的是实时绑定，不能从导入方给绑定重新赋值。
+- 支持社区兼容性补丁配置 `jex.compat.json`（v1 字符串与 v2 结构化规则 `{ target, versions?, platforms?, notes? }`）：可在解析 `node_modules` 前按版本与平台条件将不兼容的第三方 npm 包或子路径静态重定向至本地 TS 替代实现或原生 `node:*` 模块。当 `node_modules` 内发生构建错误时，诊断会自动附带包名、版本号、完整依赖链与 `jex.compat.json` 修复提示。实测 16 个主流 npm 包的基准矩阵与边界见 [npm 生态兼容性文档](docs/npm-compatibility.md)（可用 `node scripts/npm-bench.ts --compat` 复现）。
+- 导入按真实文件路径去重，采用 2-Phase 模块图链接与标准后序初始化，原生支持 ESM/CJS 实时循环导入（live bindings 与导出函数互调，ARC 与 `--no-arc` 双模式可用）。通过 import 读到的是实时绑定，不能从导入方给绑定重新赋值。
 - 构建会校验全部可达模块，保留顶层初始化，裁剪从初始化代码不可达的顶层函数，并基于 IR 自动收集所需原生运行时特性标志（`feat`），在 Zig 代码生成阶段按需嵌入与编译期门控运行时模块（未使用的 TLS / HTTP / Zlib / WebSocket / 正则 / 异步等子系统不会写入生成源码或编入产物）。未调用的函数仍须符合当前语法子集。
 
 构建输出包括模块数、裁剪函数数、生成器缓存命中情况、产物字节数和耗时。运行 `node jex.ts clean` 仅删除本仓库的 Jex 生成器缓存，保留 dist、依赖和 Zig 全局缓存。如果 .jex/tmp 下存在任务目录，请先确认没有构建正在进行。
@@ -79,7 +79,7 @@ npm.cmd run check
 | 顶层函数、递归、箭头函数、命名/匿名函数表达式、嵌套函数声明提升、生成器与顶层 `await` | 函数可以传参、返回、存入数组和捕获外层变量（支持块级嵌套 `function` 声明提升、拓扑序初始化、命名函数表达式无环自递归以及块内前向闭包捕获）。全局内置函数（`Boolean`/`Number`/`String`/`parseInt` 等）、静态方法（`Array.isArray`/`Object.*`/`JSON.*` 等）、`process` 与模块命名空间均可作为一等值传递；支持 `new Array(n)`/`Array(...)`、内置 `.prototype` 哨兵对象、`hasOwnProperty`、正则 Unicode 属性转义（`\p{ID_Continue}`/`\p{L}`/`\p{N}` 等）及动态可调用对象/实例属性方法分派。`async` 函数、`function*` 同步生成器、`async function*` 异步生成器及 ESM 多模块顶层 `await` 均编译为原生显式状态机（需默认 ARC 模式） |
 | console、process、queueMicrotask、定时器与 performance | `console` 支持 `log`、`info`、`debug`、`warn`、`error`、`assert`、`dir`、`dirxml`、`clear`、`trace`、`time`/`timeLog`/`timeEnd`、`count`/`countReset`、`group`/`groupCollapsed`/`groupEnd`、`table`（另支持 `node:console` 的 `new Console(stdout, stderr?)` 自定义流输出）；全局 `process` 支持 `argv`、`argv0`、`execArgv`、`env`（读写、`delete`、`in`）、`exitCode`（读写并作用于进程退出码）、`platform`、`arch`、`pid`、`ppid`、`version`、`versions`、`release`、`features`、`execPath`、`title`、`cwd()`、`chdir()`、`exit()`、`nextTick()`、`uptime()`、`hrtime()`（含 `.bigint()`）、`memoryUsage()`（含 `.rss()`）、`availableMemory()`、`constrainedMemory()`、`cpuUsage()`、`resourceUsage()`、`emitWarning()`、`stdin.isTTY`/`stdout.isTTY`/`stderr.isTTY`、`stdout.write()`、`stderr.write()` 及事件发射器（`on`/`addListener`/`once`/`prependListener`/`prependOnceListener`/`off`/`removeListener`/`removeAllListeners`/`emit`/`listenerCount`/`listeners`/`eventNames` 与 `beforeExit`/`exit`/`warning` 生命周期事件）；支持单线程事件循环（`setTimeout`/`clearTimeout`/`setInterval`/`clearInterval`/`setImmediate`/`clearImmediate`、`timers/promises.scheduler.wait`/`yield`）与 User Timing / 高精计时 `performance.now()`、`performance.timeOrigin`、`mark`、`measure`、`getEntries`、`getEntriesByName`、`getEntriesByType`、`clearMarks`、`clearMeasures` 及 `PerformanceObserver` |
 
-尚不支持动态 `require(expr)`、动态 `import()`、循环模块执行、原生 `.node` C++ 插件与动态代码（`eval`/`new Function`）。浮点格式、求值顺序和诊断仍需更多对照用例。
+尚不支持动态 `require(expr)`、动态 `import()`、原生 `.node` C++ 插件与动态代码（`eval`/`new Function`）。浮点格式、求值顺序和更多生态包边界见 [docs/npm-compatibility.md](docs/npm-compatibility.md)。
 
 ## 控制流与异常
 
