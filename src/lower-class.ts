@@ -213,6 +213,7 @@ function findBuiltinErrorBase(env: ScopeEnv, superClass: Node | null | undefined
     if (env.builtin(superClass, errName)) return errName
   }
   if (env.importedCtor(superClass, 'EventEmitter')) return 'EventEmitter'
+  if (env.importedCtor(superClass, 'AsyncResource')) return 'AsyncResource'
   return null
 }
 
@@ -396,6 +397,8 @@ export function lowerClassDeclaration(env: ScopeEnv, n: Class): IR[] {
   const errBase = findBuiltinErrorBase(env, n.superClass)
   const derived = !!n.superClass
   if (errBase === 'EventEmitter' && env.state.noArc) env.unit.fail(n, 'EventEmitter requires ARC')
+  if (errBase === 'AsyncResource' && env.state.noArc)
+    env.unit.fail(n, 'node:async_hooks requires ARC')
   if (errBase) env.state.control = env.state.exceptions = true
   const definition: IR = errBase
     ? ['classError', slot, ['str', errBase]]
@@ -414,6 +417,8 @@ export function lowerClassExpression(env: ScopeEnv, n: Class, superOverride?: IR
   const errBase = findBuiltinErrorBase(env, n.superClass)
   const derived = !!n.superClass
   if (errBase === 'EventEmitter' && env.state.noArc) env.unit.fail(n, 'EventEmitter requires ARC')
+  if (errBase === 'AsyncResource' && env.state.noArc)
+    env.unit.fail(n, 'node:async_hooks requires ARC')
   if (errBase) env.state.control = env.state.exceptions = true
   const named = !!n.id
   const childSelfs = new Map(env.classSelfs)

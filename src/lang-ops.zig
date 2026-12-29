@@ -407,6 +407,11 @@ const LangOps = struct {
             defineOwn(receiver, str("\x00ee"), NodeEvents.emitterNew(args));
             return;
         };
+        if (comptime feat.als_diag) if (eq(u8, err_name, "AsyncResource")) {
+            if (!use_arc) fail("node:async_hooks requires ARC");
+            AsyncResourceOps.initSubclass(receiver, args);
+            return;
+        };
         defer Builtins.release(args);
         receiver.collection.is_error = true;
         const is_agg = eq(u8, err_name, "AggregateError");

@@ -192,6 +192,8 @@ const NodeDispatchExtra = struct {
         }
         if (comptime feat.util_web) {
             if (comptime eq(u8, name, "tty_isatty")) return NodeTty.isatty(args);
+            if (comptime eq(u8, name, "tty_read_stream_new")) return NodeTtyStreams.readStreamNew(args);
+            if (comptime eq(u8, name, "tty_write_stream_new")) return NodeTtyStreams.writeStreamNew(args);
             if (comptime feat.streams) if (comptime eq(u8, name, "console_obj_new")) return NodeConsole.create(args);
             if (comptime eq(u8, name, "punycode_version")) return NodePunycode.version(args);
             if (comptime eq(u8, name, "punycode_encode")) return NodePunycode.encode(args);
@@ -233,6 +235,13 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "als_new")) return NodeAsyncHooks.createAls(args);
             if (comptime eq(u8, name, "als_snapshot")) return NodeAsyncHooks.snapshot(args);
             if (comptime eq(u8, name, "als_bind")) return NodeAsyncHooks.bind(args);
+            if (comptime eq(u8, name, "als_executionAsyncId")) return AsyncHooksRuntime.executionAsyncId(args);
+            if (comptime eq(u8, name, "als_triggerAsyncId")) return AsyncHooksRuntime.triggerAsyncId(args);
+            if (comptime eq(u8, name, "als_executionAsyncResource")) return AsyncHooksRuntime.executionAsyncResource(args);
+            if (comptime eq(u8, name, "als_createHook")) return AsyncHooksRuntime.createHook(args);
+            if (comptime eq(u8, name, "als_asyncWrapProviders")) return AsyncHooksRuntime.asyncWrapProviders(args);
+            if (comptime eq(u8, name, "als_resource_new")) return AsyncResourceOps.create(args);
+            if (comptime eq(u8, name, "als_resource_bind")) return AsyncResourceOps.staticBind(args);
         }
         if (comptime feat.ws) if (comptime eq(u8, name, "ws_new")) return WebSocketBuiltin.create(args);
         if (comptime feat.constants) {

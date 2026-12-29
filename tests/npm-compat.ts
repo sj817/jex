@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { satisfiesVersionRange } from '../src/compat-config.ts'
 import { lower } from '../src/frontend.ts'
@@ -313,4 +313,70 @@ export function stage23RouteBAndGreenTests({ compare, checkCollections }: Runner
     checkCollections('tests/fixtures/perf-native-51.ts', flags, [[], ['long']])
   }
   checkCollections('tests/fixtures/green-wave1-51.ts', [], [[], ['long']])
+}
+
+export function stage24Wave2GreenTests({ tmp, add, pass, checkCollections }: RunnerHooks) {
+  checkCollections('tests/fixtures/green-wave2-52.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/green-wave2-52-noarc.ts', flags, [[], ['long']])
+  }
+  add(async () => {
+    const exe = join(tmp, `wave2-native${win ? '.exe' : ''}`)
+    await runOk(process.execPath, [
+      cli,
+      'build',
+      'tests/fixtures/green-wave2-52-native.ts',
+      '--memory-stats',
+      '-o',
+      exe,
+    ])
+    const mainOut = await runOk(exe, ['main'])
+    assert.equal(
+      mainOut,
+      'NATIVE_52_OK true false 4 ESC[3;5H|ESC[2CESC[1A|ESC[2K|ESC[0J true fs:ping true 4 UNREF_TIMER_OK false\n',
+    )
+    const t0 = Date.now()
+    const unrefOut = await runOk(exe, ['unref-timer'])
+    assert.equal(unrefOut, 'UNREF_TIMER_OK false\n')
+    assert.ok(Date.now() - t0 < 5000, 'unref timer should exit promptly')
+
+    const marker = join(tmp, `detached-marker-${process.pid}.txt`)
+    rmSync(marker, { force: true })
+    const t1 = Date.now()
+    const detOut = await runOk(exe, ['detached-unref', marker])
+    assert.equal(detOut, 'DETACHED_OK true 3\n')
+    assert.ok(Date.now() - t1 < 5000, 'detached+unref parent should exit promptly')
+    const deadline = Date.now() + 3000
+    while (!existsSync(marker) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 40))
+    }
+    assert.equal(readFileSync(marker, 'utf8'), 'survived-52')
+    rmSync(marker, { force: true })
+    pass('Wave-2 native tty/UDS/unref-timer/detached+multi-FD ARC')
+
+    const noArcExe = join(tmp, `wave2-native-noarc${win ? '.exe' : ''}`)
+    const noArcSrc = join(tmp, 'wave2-tty-noarc.ts')
+    writeFileSync(
+      noArcSrc,
+      [
+        "import tty from 'node:tty'",
+        'const rs = new tty.ReadStream(0)',
+        'const ws = new tty.WriteStream(1)',
+        'const win = ws.getWindowSize()',
+        "console.log('TTY_NOARC_OK', rs instanceof tty.ReadStream, ws instanceof tty.WriteStream, rs.isRaw, win.length === 2, ws.getColorDepth({ NO_COLOR: '1' }), ws.getColorDepth({ FORCE_COLOR: '3' }), ws.hasColors(16, { NO_COLOR: '1' }), ws.hasColors(256, { FORCE_COLOR: '2' }))",
+        '',
+      ].join('\n'),
+    )
+    await runOk(process.execPath, [
+      cli,
+      'build',
+      noArcSrc,
+      '--no-arc',
+      '--memory-stats',
+      '-o',
+      noArcExe,
+    ])
+    assert.equal(await runOk(noArcExe, []), 'TTY_NOARC_OK true true false true 1 24 false true\n')
+    pass('Wave-2 native tty.ReadStream/WriteStream --no-arc')
+  })
 }

@@ -201,6 +201,37 @@ function markCryptoOp(f: RuntimeFeatures, op: string): boolean {
   return true
 }
 
+function markUtilWebOp(f: RuntimeFeatures, op: string): void {
+  if (
+    !op.startsWith('util_') &&
+    !op.startsWith('assert_') &&
+    !op.startsWith('qs_') &&
+    !op.startsWith('console_') &&
+    !op.startsWith('tty_') &&
+    !op.startsWith('punycode_') &&
+    op !== 'global_encodeURI' &&
+    op !== 'global_decodeURI' &&
+    op !== 'global_encodeURIComponent' &&
+    op !== 'global_decodeURIComponent' &&
+    op !== 'global_atob' &&
+    op !== 'global_btoa' &&
+    op !== 'global_structuredClone'
+  )
+    return
+  f.util_web = true
+  if (op === 'console_obj_new') f.streams = true
+  if (op === 'tty_read_stream_new' || op === 'tty_write_stream_new') f.events = true
+  if (
+    op === 'global_structuredClone' ||
+    op === 'util_aborted' ||
+    op === 'util_transferableAbortSignal' ||
+    op === 'util_transferableAbortController'
+  )
+    f.events = true
+  if (op.startsWith('qs_')) f.url = true
+  if (op === 'assert_match' || op === 'assert_doesNotMatch') f.regex = true
+}
+
 function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
   if (markCryptoOp(f, op)) return
   if (op.startsWith('zlib_') || op === 'web_cstream_new' || op === 'web_dstream_new') {
@@ -217,6 +248,7 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
     f.symbol = true
     f.lang_ops = true
     f.bigint = true
+    if (op === 'sqlite_backup') f.async_rt = true
   } else if (
     op === 'cp_fork' ||
     op === 'process_send' ||
@@ -292,33 +324,7 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
     f.constants = true
   } else if (op.startsWith('mod_')) {
     f.mod_builtin = true
-  } else if (
-    op.startsWith('util_') ||
-    op.startsWith('assert_') ||
-    op.startsWith('qs_') ||
-    op.startsWith('console_') ||
-    op.startsWith('tty_') ||
-    op.startsWith('punycode_') ||
-    op === 'global_encodeURI' ||
-    op === 'global_decodeURI' ||
-    op === 'global_encodeURIComponent' ||
-    op === 'global_decodeURIComponent' ||
-    op === 'global_atob' ||
-    op === 'global_btoa' ||
-    op === 'global_structuredClone'
-  ) {
-    f.util_web = true
-    if (op === 'console_obj_new') f.streams = true
-    if (
-      op === 'global_structuredClone' ||
-      op === 'util_aborted' ||
-      op === 'util_transferableAbortSignal' ||
-      op === 'util_transferableAbortController'
-    )
-      f.events = true
-    if (op.startsWith('qs_')) f.url = true
-    if (op === 'assert_match' || op === 'assert_doesNotMatch') f.regex = true
-  }
+  } else markUtilWebOp(f, op)
 }
 
 function markBuiltinOp(f: RuntimeFeatures, op: string): void {
@@ -414,8 +420,13 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
       )
         f.http_node = true
       else if (tagName === 'TlsServer') f.tls = true
-      else if (tagName === 'DatabaseSync' || tagName === 'StatementSync') f.sqlite = true
-      else if (tagName === 'NodeModule') f.mod_builtin = true
+      else if (tagName === 'DatabaseSync' || tagName === 'StatementSync' || tagName === 'Session')
+        f.sqlite = true
+      else if (tagName === 'AsyncResource') f.als_diag = true
+      else if (tagName === 'TtyReadStream' || tagName === 'TtyWriteStream') {
+        f.util_web = true
+        f.events = true
+      } else if (tagName === 'NodeModule') f.mod_builtin = true
       else if (typeof tagName === 'string' && tagName.startsWith('Intl')) f.intl = true
       else f.streams = true
     } else if (op === 'tryDispose') {
@@ -427,6 +438,8 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
       const baseIr = op === 'classError' ? ir[2] : ir[3]
       if (Array.isArray(baseIr) && baseIr[0] === 'str' && baseIr[1] === 'EventEmitter')
         f.events = true
+      if (Array.isArray(baseIr) && baseIr[0] === 'str' && baseIr[1] === 'AsyncResource')
+        f.als_diag = true
     } else if (
       op === '==' ||
       op === '!=' ||

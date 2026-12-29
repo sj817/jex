@@ -415,14 +415,20 @@ const AsyncLocalRuntime = struct {
     fn cleanup() void {
         if (current) |c| c.release();
         current = null;
+        AsyncHooksRuntime.cleanup();
     }
 };
 
 const AsyncLocalObj = struct {
     id: u64,
     disabled: bool = false,
+    has_default: bool = false,
+    default_val: V = .undef,
+    name: []u8 = &.{},
 
     fn deinit(self: *AsyncLocalObj) void {
+        self.default_val.drop();
+        RtHelpers.freeBytes(allocator, self.name);
         allocator.destroy(self);
     }
 };
@@ -433,23 +439,41 @@ const NodeAsyncHooks = struct {
     fn createAls(args: []const V) V {
         if (!use_arc) fail("node:async_hooks requires ARC");
         defer Builtins.release(args);
+        var has_default = false;
+        var default_val: V = .undef;
+        var als_name: []u8 = &.{};
+        const opts_v = Builtins.arg(args, 0);
+        if (opts_v != .undef) {
+            if (opts_v != .collection or opts_v.collection.kind != .object) {
+                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            }
+            if (opts_v.collection.lookup("defaultValue")) |dv| {
+                has_default = true;
+                default_val = dv.read();
+            }
+            if (opts_v.collection.lookup("name")) |nv| if (nv.* != .undef) {
+                als_name = RtHelpers.toWebString(nv.*);
+            };
+        }
         const obj = allocator.create(AsyncLocalObj) catch @panic("out of memory");
         const id = AsyncLocalRuntime.next_id;
         AsyncLocalRuntime.next_id += 1;
-        obj.* = .{ .id = id };
+        obj.* = .{ .id = id, .has_default = has_default, .default_val = default_val, .name = als_name };
         return Collection.makeAsyncLocal(obj);
     }
     fn getProperty(als: *const AsyncLocalObj, name: []const u8) V {
-        _ = als;
+        if (eq(u8, name, "name")) return RtHelpers.makeStr(als.name);
         for ([_][]const u8{ "run", "exit", "enterWith", "getStore", "disable" }) |m| if (eq(u8, name, m)) fail("AsyncLocalStorage methods require direct calls");
         return .undef;
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         const als = base.collection.async_local.?;
         if (comptime eq(u8, name, "getStore")) {
-            if (als.disabled) return .undef;
-            const cur = AsyncLocalRuntime.current orelse return .undef;
-            return if (cur.find(als.id)) |val| val.read() else .undef;
+            if (als.disabled) return if (als.has_default) als.default_val.read() else .undef;
+            if (AsyncLocalRuntime.current) |cur| {
+                if (cur.find(als.id)) |val| return val.read();
+            }
+            return if (als.has_default) als.default_val.read() else .undef;
         }
         if (comptime eq(u8, name, "disable")) {
             als.disabled = true;
@@ -466,7 +490,8 @@ const NodeAsyncHooks = struct {
             const cb = Builtins.arg(args, if (is_run) 1 else 0);
             if (cb != .callable) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
             if (is_run) als.disabled = false;
-            const next = AsyncCtxSnapshot.withEntry(AsyncLocalRuntime.current, als.id, if (is_run) Builtins.arg(args, 0) else null);
+            const entry_val: ?V = if (is_run) Builtins.arg(args, 0) else if (als.has_default) .undef else null;
+            const next = AsyncCtxSnapshot.withEntry(AsyncLocalRuntime.current, als.id, entry_val);
             const prev = AsyncLocalRuntime.enter(next);
             defer {
                 AsyncLocalRuntime.restore(prev);

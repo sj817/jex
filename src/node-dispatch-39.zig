@@ -30,6 +30,8 @@ const NodeDispatch39 = struct {
         if (comptime eq(u8, name, "error_captureStackTrace")) return CallStack.captureStackTrace(args);
         if (comptime eq(u8, name, "error_get_stackTraceLimit")) return CallStack.getLimit(args);
         if (comptime eq(u8, name, "error_set_stackTraceLimit")) return CallStack.setLimit(args);
+        if (comptime eq(u8, name, "error_get_prepareStackTrace")) return CallStack.getPrepareStackTrace(args);
+        if (comptime eq(u8, name, "error_set_prepareStackTrace")) return CallStack.setPrepareStackTrace(args);
         if (comptime eq(u8, name, "util_getCallSites")) return CallStack.getCallSites(args);
         if (comptime feat.proc_more) {
             if (comptime eq(u8, name, "process_loadEnvFile")) return ProcessExtra39.loadEnvFile(args);
@@ -198,6 +200,7 @@ const NodeDispatch39 = struct {
         if (comptime feat.sqlite) {
             if (comptime eq(u8, name, "sqlite_database_new")) return NodeSqlite.newDatabaseSync(args);
             if (comptime eq(u8, name, "sqlite_constants")) return NodeSqlite.constants(args);
+            if (comptime eq(u8, name, "sqlite_backup")) return NodeSqliteExtra.backup(args);
         }
         if (comptime feat.brotli) {
             if (comptime eq(u8, name, "zlib_brotliCompressSync")) return NodeZlibBrotli.compressSync(args);

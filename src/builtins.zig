@@ -251,11 +251,11 @@ const Builtins = struct {
             if (comptime eq(u8, name, "promise_race")) return PromiseComb.race(args);
             if (comptime eq(u8, name, "promise_any")) return PromiseComb.any(args);
             if (comptime eq(u8, name, "global_queueMicrotask")) return PromiseBuiltin.queueMicrotask(args);
-            if (comptime eq(u8, name, "global_setTimeout")) return EventLoop.scheduleTimer(args, false);
+            if (comptime eq(u8, name, "global_setTimeout")) return EventLoop.scheduleTimerObj(args, false);
             if (comptime eq(u8, name, "global_clearTimeout")) return EventLoop.clearTimer(args);
-            if (comptime eq(u8, name, "global_setInterval")) return EventLoop.scheduleTimer(args, true);
+            if (comptime eq(u8, name, "global_setInterval")) return EventLoop.scheduleTimerObj(args, true);
             if (comptime eq(u8, name, "global_clearInterval")) return EventLoop.clearTimer(args);
-            if (comptime eq(u8, name, "global_setImmediate")) return EventLoop.scheduleImmediate(args);
+            if (comptime eq(u8, name, "global_setImmediate")) return EventLoop.scheduleImmediateObj(args);
             if (comptime eq(u8, name, "global_clearImmediate")) return EventLoop.clearImmediate(args);
             if (comptime eq(u8, name, "perf_now")) return EventLoop.performanceNow(args);
         }

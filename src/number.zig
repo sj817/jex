@@ -126,6 +126,25 @@ const NumberBuiltin = struct {
         if (!validDecimal(s)) return nan;
         return std.fmt.parseFloat(f64, s) catch nan;
     }
+    fn objectToNumber(v: V) f64 {
+        const c = v.collection;
+        if (c.kind == .object) {
+            if (comptime feat.symbol) {
+                if (c.lookupSymbol(SymbolRuntime.TO_PRIMITIVE_ID)) |tp| if (tp.* == .callable) {
+                    const pv = tp.callable.callWithReceiver(v, &.{str("number")});
+                    defer pv.drop();
+                    if (pending != null) return nan;
+                    if (pv != .collection and pv != .callable) return toNumber(pv);
+                    _ = Flow.throwError("TypeError", "Cannot convert object to primitive value");
+                    return nan;
+                };
+            }
+            if (comptime feat.async_rt) {
+                if (c.lookup("\x00timer_id")) |id_sl| if (id_sl.* == .num) return id_sl.num;
+            }
+        }
+        fail("collection coercion");
+    }
     fn toNumber(v: V) f64 {
         return switch (v) {
             .str => |s| stringToNumber(s.bytes),
@@ -157,6 +176,26 @@ const NumberBuiltin = struct {
             const view = v.collection.bytes.?;
             return if (view.is_buffer) BufferBuiltin.decodeBytes(view.slice(), .utf8) else BufferOps.joinBytes(view.slice(), .undef);
         };
+        if (v == .collection and v.collection.kind == .object) {
+            if (comptime feat.symbol) {
+                if (v.collection.lookupSymbol(SymbolRuntime.TO_PRIMITIVE_ID)) |tp| if (tp.* == .callable) {
+                    const pv = tp.callable.callWithReceiver(v, &.{str("string")});
+                    if (pending != null) {
+                        pv.drop();
+                        return .undef;
+                    }
+                    if (pv != .collection and pv != .callable) return stringCall(&.{pv});
+                    pv.drop();
+                    return Flow.throwError("TypeError", "Cannot convert object to primitive value");
+                };
+            }
+            if (comptime feat.async_rt) {
+                if (v.collection.lookup("\x00timer_id")) |id_sl| if (id_sl.* == .num) {
+                    var tbuf: [64]u8 = undefined;
+                    return String.adopt(allocator.dupe(u8, Builtins.asText(id_sl.*, &tbuf)) catch @panic("out of memory"));
+                };
+            }
+        }
         var buf: [64]u8 = undefined;
         return String.adopt(allocator.dupe(u8, Builtins.asText(v, &buf)) catch @panic("out of memory"));
     }

@@ -439,10 +439,10 @@ const ProcessExtra39 = struct {
         defer pack.free();
         if (comptime feat.async_rt) {
             for (EventLoop.timers.items) |t| {
-                if (!t.cancelled) pack.add(str("Timeout"));
+                if (!t.cancelled and t.refed) pack.add(str("Timeout"));
             }
             for (EventLoop.immediates.items) |im| {
-                if (!im.cancelled) pack.add(str("Immediate"));
+                if (!im.cancelled and im.refed) pack.add(str("Immediate"));
             }
         }
         if (comptime feat.child_proc) {

@@ -427,3 +427,159 @@ const NetBlockListObj = struct {
         fail("unsupported BlockList method");
     }
 };
+
+const NetUnix = struct {
+    const builtin = @import("builtin");
+    const is_windows = builtin.os.tag == .windows;
+    const is_posix = !is_windows and builtin.os.tag != .wasi;
+
+    const Target = union(enum) {
+        tcp: struct { port: u16, host: []const u8, cb: ?V },
+        unix: struct { path: []const u8, cb: ?V, readable_all: bool = false, writable_all: bool = false },
+    };
+
+    fn isPipePath(s: []const u8) bool {
+        const trimmed = std.mem.trim(u8, s, " \t\r\n");
+        if (trimmed.len == 0) return false;
+        const n = std.fmt.parseFloat(f64, trimmed) catch return true;
+        return !std.math.isFinite(n) or n < 0.0;
+    }
+
+    fn isWinNamedPipe(raw: []const u8) bool {
+        if (raw.len < 9) return false;
+        const slash0 = (raw[0] == '\\' and raw[1] == '\\' and (raw[2] == '.' or raw[2] == '?') and raw[3] == '\\' and raw[8] == '\\');
+        const slash1 = (raw[0] == '/' and raw[1] == '/' and (raw[2] == '.' or raw[2] == '?') and raw[3] == '/' and raw[8] == '/');
+        return (slash0 or slash1) and std.ascii.eqlIgnoreCase(raw[4..8], "pipe");
+    }
+
+    fn resolveFsPath(alloc: std.mem.Allocator, raw: []const u8) []u8 {
+        if (comptime is_windows) {
+            if (isWinNamedPipe(raw)) {
+                var h: u64 = 0xcbf29ce484222325;
+                for (raw[9..]) |c| {
+                    const b: u8 = if (c == '/') '\\' else std.ascii.toLower(c);
+                    h = (h ^ b) *% 0x100000001b3;
+                }
+                const tmp_dir = ProcessBuiltin.environ_map.get("TEMP") orelse ProcessBuiltin.environ_map.get("TMP") orelse ".";
+                return std.fmt.allocPrint(alloc, "{s}\\jex-ipc-{x:0>16}.sock", .{ tmp_dir, h }) catch @panic("out of memory");
+            }
+        }
+        return RtHelpers.dupeBytes(alloc, raw);
+    }
+
+    fn firstCallable(slice: []const V) ?V {
+        for (slice) |v| if (v == .callable) return v;
+        return null;
+    }
+
+    fn optBool(obj: *Collection, k: []const u8) bool {
+        const sl = obj.lookup(k) orelse return false;
+        return sl.* == .boolean and sl.boolean;
+    }
+
+    fn parseOptPath(obj: *Collection, has_path: *bool) ?[]const u8 {
+        const ps = obj.lookup("path") orelse return null;
+        if (ps.* == .undef or ps.* == .nil) return null;
+        has_path.* = true;
+        if (ps.* != .str) {
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.path\" property must be of type string");
+            return null;
+        }
+        if (ps.str.bytes.len == 0) {
+            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The property 'options.path' cannot be empty");
+            return null;
+        }
+        return ps.str.bytes;
+    }
+
+    fn parseListenTarget(args: []const V) ?Target {
+        const a0 = Builtins.arg(args, 0);
+        if (a0 == .str and isPipePath(a0.str.bytes)) {
+            return .{ .unix = .{ .path = a0.str.bytes, .cb = if (args.len > 1) firstCallable(args[1..]) else null } };
+        }
+        if (a0 == .collection and a0.collection.kind == .object) {
+            var has_path = false;
+            const path = parseOptPath(a0.collection, &has_path);
+            if (has_path) {
+                const p = path orelse return null;
+                return .{ .unix = .{ .path = p, .cb = if (Builtins.arg(args, 1) == .callable) args[1] else null, .readable_all = optBool(a0.collection, "readableAll"), .writable_all = optBool(a0.collection, "writableAll") } };
+            }
+        }
+        const spec = RtHelpers.parseListenArgs(args) orelse return null;
+        return .{ .tcp = .{ .port = spec.port, .host = spec.host, .cb = spec.cb } };
+    }
+
+    fn parseConnectTarget(args: []const V) ?Target {
+        const a0 = Builtins.arg(args, 0);
+        if (a0 == .str and isPipePath(a0.str.bytes)) return .{ .unix = .{ .path = a0.str.bytes, .cb = if (Builtins.arg(args, 1) == .callable) args[1] else null } };
+        if (a0 == .collection and a0.collection.kind == .object) {
+            var has_path = false;
+            const path = parseOptPath(a0.collection, &has_path);
+            if (has_path) return .{ .unix = .{ .path = path orelse return null, .cb = if (Builtins.arg(args, 1) == .callable) args[1] else null } };
+            const has_port = if (a0.collection.lookup("port")) |ps| ps.* != .undef and ps.* != .nil else false;
+            if (!has_port) {
+                _ = RtHelpers.throwCodeError("RangeError", "ERR_SOCKET_BAD_PORT", "Port should be >= 0 and < 65536");
+                return null;
+            }
+        } else if (a0 == .undef or a0 == .nil or a0 == .callable) {
+            _ = RtHelpers.throwCodeError("RangeError", "ERR_SOCKET_BAD_PORT", "Port should be >= 0 and < 65536");
+            return null;
+        }
+        const spec = RtHelpers.parseListenArgs(args) orelse return null;
+        return .{ .tcp = .{ .port = spec.port, .host = spec.host, .cb = spec.cb } };
+    }
+
+    fn listenUnix(fs_path: []const u8, readable_all: bool, writable_all: bool) !std.Io.net.Server {
+        const ua = try std.Io.net.UnixAddress.init(fs_path);
+        const srv = try ua.listen(global_io, .{});
+        if (comptime is_posix) {
+            if ((readable_all or writable_all) and fs_path.len > 0 and fs_path[0] != 0) {
+                var zbuf: [std.fs.max_path_bytes]u8 = undefined;
+                if (std.fmt.bufPrintZ(&zbuf, "{s}", .{fs_path})) |zp| {
+                    const mode: std.posix.mode_t = if (readable_all and writable_all) 0o666 else if (readable_all) 0o644 else 0o622;
+                    if (comptime @hasDecl(std.posix.system, "chmod")) {
+                        _ = std.posix.system.chmod(zp.ptr, mode);
+                    }
+                } else |_| {}
+            }
+        }
+        return srv;
+    }
+
+    fn connectUnix(fs_path: []const u8) !std.Io.net.Stream {
+        if (fs_path.len > 0 and fs_path[0] != 0) {
+            std.Io.Dir.cwd().access(global_io, fs_path, .{}) catch return error.FileNotFound;
+        }
+        const ua = try std.Io.net.UnixAddress.init(fs_path);
+        return ua.connect(global_io);
+    }
+
+    fn wakeUnixServer(fs_path: []const u8) ?std.Io.net.Stream {
+        const ua = std.Io.net.UnixAddress.init(fs_path) catch return null;
+        return ua.connect(global_io) catch null;
+    }
+
+    fn unlinkSocket(fs_path: []const u8) void {
+        if (fs_path.len == 0 or fs_path[0] == 0) return;
+        std.Io.Dir.cwd().deleteFile(global_io, fs_path) catch {};
+    }
+
+    fn mapListenErr(err: anyerror) []const u8 {
+        return switch (err) {
+            error.AddressInUse => "EADDRINUSE",
+            error.AccessDenied, error.PermissionDenied => "EACCES",
+            error.FileNotFound, error.NotDir => "ENOENT",
+            error.NameTooLong => "EINVAL",
+            else => "EADDRNOTAVAIL",
+        };
+    }
+
+    fn mapConnectErr(err: anyerror) []const u8 {
+        return switch (err) {
+            error.FileNotFound, error.NotDir => "ENOENT",
+            error.AccessDenied, error.PermissionDenied => "EACCES",
+            error.NameTooLong => "EINVAL",
+            else => "ECONNREFUSED",
+        };
+    }
+};

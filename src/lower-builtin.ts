@@ -118,6 +118,10 @@ export function lowerInstanceof(
     'HttpClientReq',
     'DatabaseSync',
     'StatementSync',
+    'Session',
+    'AsyncResource',
+    'TtyReadStream',
+    'TtyWriteStream',
     'NodeModule',
     'LegacyUrl',
   ]) {
@@ -206,7 +210,10 @@ export function lowerBuiltinStaticMember(env: ScopeEnv, n: MemberExpression): IR
       env.state.control = env.state.exceptions = true
       return ['builtin', 'error_get_stackTraceLimit']
     }
-    if (prop === 'prepareStackTrace') return ['undefined']
+    if (prop === 'prepareStackTrace') {
+      env.state.control = env.state.exceptions = true
+      return ['builtin', 'error_get_prepareStackTrace']
+    }
     const fnVal = lowerBuiltinStaticFnValue(env, n, obj, prop)
     if (fnVal) return fnVal
     env.unit.fail(n, `unsupported Error.${prop}`)

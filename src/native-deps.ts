@@ -46,6 +46,8 @@ const DEPS: Record<NativeDepId, DepSpec> = {
       '-DSQLITE_ENABLE_COLUMN_METADATA=1',
       '-DSQLITE_ENABLE_FTS5=1',
       '-DSQLITE_ENABLE_JSON1=1',
+      '-DSQLITE_ENABLE_SESSION=1',
+      '-DSQLITE_ENABLE_PREUPDATE_HOOK=1',
       '-DSQLITE_DQS=0',
     ],
     includeDirs: ['.'],
@@ -194,13 +196,11 @@ async function compileObjectsParallel(
 }
 
 function depTag(spec: DepSpec): string {
-  const shimHash = spec.shim
-    ? `-${createHash('sha256')
-        .update(readFileSync(join(repoRoot, spec.shim)))
-        .digest('hex')
-        .slice(0, 8)}`
-    : ''
-  return `${spec.id}-${spec.version}${shimHash}-${process.platform}-${process.arch}`
+  const h = createHash('sha256')
+  if (spec.shim) h.update(readFileSync(join(repoRoot, spec.shim)))
+  if (spec.id === 'sqlite') h.update(spec.cflags.join('\0'))
+  const suffix = spec.shim || spec.id === 'sqlite' ? `-${h.digest('hex').slice(0, 8)}` : ''
+  return `${spec.id}-${spec.version}${suffix}-${process.platform}-${process.arch}`
 }
 
 async function ensureSingleDep(cacheDir: string, tmpDir: string, spec: DepSpec): Promise<string> {

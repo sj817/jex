@@ -281,7 +281,11 @@ function makeModuleBuiltin(): Exports {
 }
 
 function makeTtyModule(): Exports {
-  const root: Exports = new Map<string, Binding | null>([['isatty', fn('tty_isatty', 1, false)]])
+  const root: Exports = new Map<string, Binding | null>([
+    ['isatty', fn('tty_isatty', 1, false)],
+    ['ReadStream', { kind: 'builtin_ctor', name: 'TtyReadStream' }],
+    ['WriteStream', { kind: 'builtin_ctor', name: 'TtyWriteStream' }],
+  ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
 }
@@ -358,12 +362,22 @@ function makeDiagnosticsChannelModule(): Exports {
 }
 
 function makeAsyncHooksModule(): Exports {
+  const arcMsg = 'node:async_hooks requires ARC'
   const alsExports: Exports = new Map<string, Binding | null>([
-    ['snapshot', fn('als_snapshot', 0, true, true, 'node:async_hooks requires ARC')],
-    ['bind', fn('als_bind', 1, true, true, 'node:async_hooks requires ARC')],
+    ['snapshot', fn('als_snapshot', 0, true, true, arcMsg)],
+    ['bind', fn('als_bind', 1, true, true, arcMsg)],
+  ])
+  const resExports: Exports = new Map<string, Binding | null>([
+    ['bind', fn('als_resource_bind', 3, true, true, arcMsg)],
   ])
   const root: Exports = new Map<string, Binding | null>([
     ['AsyncLocalStorage', { kind: 'builtin_ctor', name: 'AsyncLocalStorage', exports: alsExports }],
+    ['AsyncResource', { kind: 'builtin_ctor', name: 'AsyncResource', exports: resExports }],
+    ['createHook', fn('als_createHook', 1, true, true, arcMsg)],
+    ['executionAsyncId', fn('als_executionAsyncId', 0, false)],
+    ['triggerAsyncId', fn('als_triggerAsyncId', 0, false)],
+    ['executionAsyncResource', fn('als_executionAsyncResource', 0, false)],
+    ['asyncWrapProviders', { kind: 'builtin_val', op: 'als_asyncWrapProviders' }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
   return root
@@ -516,6 +530,8 @@ function makeSqliteModule(): Exports {
   const root: Exports = new Map<string, Binding | null>([
     ['DatabaseSync', { kind: 'builtin_ctor', name: 'DatabaseSync' }],
     ['StatementSync', { kind: 'builtin_ctor', name: 'StatementSync' }],
+    ['Session', { kind: 'builtin_ctor', name: 'Session' }],
+    ['backup', fn('sqlite_backup', 3, true, true, 'sqlite.backup requires ARC')],
     ['constants', { kind: 'builtin_val', op: 'sqlite_constants' }],
   ])
   root.set('default', { kind: 'namespace', exports: root })

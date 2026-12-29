@@ -193,7 +193,7 @@ const V = union(enum) {
             .nil => 0,
             .undef => std.math.nan(f64),
             .str => NumberBuiltin.toNumber(v),
-            .collection => |c| if (c.kind == .date) c.time_ms else fail("collection coercion"),
+            .collection => |c| if (c.kind == .date) c.time_ms else NumberBuiltin.objectToNumber(v),
             .callable => fail("function coercion"),
         };
     }
@@ -411,7 +411,8 @@ const Flow = struct {
         return makeNamedError("Error", message);
     }
     fn throwError(name: []const u8, msg: []const u8) V {
-        pending = makeNamedError(name, str(msg));
+        const e = makeNamedError(name, str(msg));
+        if (pending == null) pending = e else e.drop();
         return .undef;
     }
     fn report(value: V) void {
@@ -574,14 +575,13 @@ pub fn main(init: std.process.Init) !void {
         if (comptime feat.events) if (pending == null) ProcessEvents.emitExit(ProcessExtra.exit_code orelse 0);
     }
     inline for (.{
-        .{ feat.proc_more, ProcessExtra39 }, .{ feat.async_rt, PerfHist },
-        .{ feat.http_node, NodeHttpAgent },  .{ feat.net or feat.mc, NodeNetWt39 },
-        .{ feat.sqlite, NodeSqlite },        .{ feat.brotli, NodeZlibBrotli },
-        .{ feat.events, ProcessEvents },     .{ feat.binary, ObjectUrlRegistry },
-        .{ feat.fs_os, NodeFs37 },           .{ feat.fs_os, FsFdTable },
-        .{ feat.proxy, ProxyOps },           .{ feat.weak, WeakRuntime },
-        .{ feat.symbol, SymbolRuntime },     .{ feat.util_web, ConsoleExtra },
-        .{ true, Objects },                  .{ true, CallableProps },
+        .{ feat.proc_more, ProcessExtra39 },   .{ feat.async_rt, PerfHist },        .{ feat.http_node, NodeHttpAgent },
+        .{ feat.net or feat.mc, NodeNetWt39 }, .{ feat.sqlite, NodeSqlite },        .{ feat.brotli, NodeZlibBrotli },
+        .{ feat.events, ProcessEvents },       .{ feat.binary, ObjectUrlRegistry }, .{ feat.fs_os, NodeFs37 },
+        .{ feat.fs_os, FsFdTable },            .{ feat.proxy, ProxyOps },           .{ feat.weak, WeakRuntime },
+        .{ feat.symbol, SymbolRuntime },       .{ feat.util_web, ConsoleExtra },    .{ feat.util_web, NodeTtyStreams },
+        .{ feat.als_diag, AsyncHooksRuntime }, .{ true, CallStack },                .{ true, Objects },
+        .{ true, CallableProps },
     }) |entry_c| {
         if (comptime entry_c[0]) entry_c[1].cleanup();
     }

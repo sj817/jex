@@ -1,4 +1,4 @@
-// Native node:perf_hooks (performance.timeOrigin) and node:timers/promises runtime.
+// Native node:perf_hooks (performance.timeOrigin), Timeout/Immediate handles, and node:timers/promises runtime.
 const PerfHooks = struct {
     var time_origin_ms: f64 = 0;
 
@@ -11,10 +11,194 @@ const PerfHooks = struct {
     }
 };
 
+const TimerHandles = struct {
+    const HandleRef = struct { col: *Collection, id: u64 };
+
+    fn cleanup() void {}
+
+    fn getToPrimSym() V {
+        return SymbolRuntime.makeWellKnown(SymbolRuntime.TO_PRIMITIVE_ID, "Symbol.toPrimitive");
+    }
+
+    fn getDisposeSym() V {
+        return SymbolRuntime.makeWellKnown(SymbolRuntime.DISPOSE_ID, "Symbol.dispose");
+    }
+
+    fn statelessFn(comptime code: *const fn (Frame) V, comptime arity: usize) V {
+        return .{ .callable = .{ .code = code, .arity = arity, .named = 0, .env = null } };
+    }
+
+    fn extractHandleId(raw: V, comptime hidden_key: []const u8) ?u64 {
+        if (raw == .num) {
+            if (!std.math.isFinite(raw.num) or raw.num < 1.0) return null;
+            return @intFromFloat(@trunc(raw.num));
+        }
+        if (raw == .collection and raw.collection.kind == .object) {
+            if (raw.collection.lookup(hidden_key)) |slot| {
+                if (slot.* == .num and std.math.isFinite(slot.num) and slot.num >= 1.0) {
+                    return @intFromFloat(@trunc(slot.num));
+                }
+            }
+            return null;
+        }
+        if (raw == .str) {
+            const n = NumberBuiltin.stringToNumber(raw.str.bytes);
+            if (!std.math.isFinite(n) or n < 1.0) return null;
+            return @intFromFloat(@trunc(n));
+        }
+        return null;
+    }
+
+    fn requireHandle(frame: Frame, comptime id_key: []const u8) ?HandleRef {
+        if (frame.receiver != .collection or frame.receiver.collection.kind != .object) {
+            _ = Flow.throwError("TypeError", "Illegal invocation");
+            return null;
+        }
+        const col = frame.receiver.collection;
+        const id_slot = col.lookup(id_key) orelse {
+            _ = Flow.throwError("TypeError", "Illegal invocation");
+            return null;
+        };
+        if (id_slot.* != .num or !std.math.isFinite(id_slot.num) or id_slot.num < 1.0) {
+            _ = Flow.throwError("TypeError", "Illegal invocation");
+            return null;
+        }
+        return .{ .col = col, .id = @intFromFloat(@trunc(id_slot.num)) };
+    }
+
+    fn setRefSlot(col: *Collection, refed: bool) void {
+        if (col.lookup("\x00refed")) |slot| slot.* = boolean(refed);
+    }
+
+    fn getRefSlot(col: *Collection) bool {
+        if (col.lookup("\x00refed")) |slot| return slot.* == .boolean and slot.boolean;
+        return false;
+    }
+
+    fn timeoutRefFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const h = requireHandle(frame, "\x00timer_id") orelse return .undef;
+        setRefSlot(h.col, true);
+        EventLoop.setTimerRef(h.id, true);
+        return frame.receiver.read();
+    }
+
+    fn timeoutUnrefFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const h = requireHandle(frame, "\x00timer_id") orelse return .undef;
+        setRefSlot(h.col, false);
+        EventLoop.setTimerRef(h.id, false);
+        return frame.receiver.read();
+    }
+
+    fn timeoutHasRefFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const h = requireHandle(frame, "\x00timer_id") orelse return .undef;
+        return boolean(getRefSlot(h.col));
+    }
+
+    fn timeoutRefreshFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const h = requireHandle(frame, "\x00timer_id") orelse return .undef;
+        EventLoop.refreshTimer(h.id, getRefSlot(h.col));
+        return frame.receiver.read();
+    }
+
+    fn timeoutToPrimitiveFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const h = requireHandle(frame, "\x00timer_id") orelse return .undef;
+        return num(@floatFromInt(h.id));
+    }
+
+    fn timeoutDisposeFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const h = requireHandle(frame, "\x00timer_id") orelse return .undef;
+        EventLoop.clearTimerById(h.id);
+        return .undef;
+    }
+
+    fn immediateRefFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const h = requireHandle(frame, "\x00imm_id") orelse return .undef;
+        setRefSlot(h.col, true);
+        EventLoop.setImmediateRef(h.id, true);
+        return frame.receiver.read();
+    }
+
+    fn immediateUnrefFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const h = requireHandle(frame, "\x00imm_id") orelse return .undef;
+        setRefSlot(h.col, false);
+        EventLoop.setImmediateRef(h.id, false);
+        return frame.receiver.read();
+    }
+
+    fn immediateHasRefFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const h = requireHandle(frame, "\x00imm_id") orelse return .undef;
+        return boolean(getRefSlot(h.col));
+    }
+
+    fn immediateDisposeFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const h = requireHandle(frame, "\x00imm_id") orelse return .undef;
+        EventLoop.clearImmediateById(h.id);
+        return .undef;
+    }
+
+    fn makeTimeoutObj(id: u64) V {
+        const id_v = num(@floatFromInt(id));
+        if (comptime feat.symbol) {
+            return Collection.make(false, &.{
+                str("\x00tag"),      str("Timeout"),
+                str("\x00timer_id"), id_v,
+                str("\x00refed"),    boolean(true),
+                str("ref"),          statelessFn(timeoutRefFn, 0),
+                str("unref"),        statelessFn(timeoutUnrefFn, 0),
+                str("hasRef"),       statelessFn(timeoutHasRefFn, 0),
+                str("refresh"),      statelessFn(timeoutRefreshFn, 0),
+                getToPrimSym(),      statelessFn(timeoutToPrimitiveFn, 1),
+                getDisposeSym(),     statelessFn(timeoutDisposeFn, 0),
+            });
+        }
+        return Collection.make(false, &.{
+            str("\x00tag"),      str("Timeout"),
+            str("\x00timer_id"), id_v,
+            str("\x00refed"),    boolean(true),
+            str("ref"),          statelessFn(timeoutRefFn, 0),
+            str("unref"),        statelessFn(timeoutUnrefFn, 0),
+            str("hasRef"),       statelessFn(timeoutHasRefFn, 0),
+            str("refresh"),      statelessFn(timeoutRefreshFn, 0),
+        });
+    }
+
+    fn makeImmediateObj(id: u64) V {
+        const id_v = num(@floatFromInt(id));
+        if (comptime feat.symbol) {
+            return Collection.make(false, &.{
+                str("\x00tag"),    str("Immediate"),
+                str("\x00imm_id"), id_v,
+                str("\x00refed"),  boolean(true),
+                str("ref"),        statelessFn(immediateRefFn, 0),
+                str("unref"),      statelessFn(immediateUnrefFn, 0),
+                str("hasRef"),     statelessFn(immediateHasRefFn, 0),
+                getDisposeSym(),   statelessFn(immediateDisposeFn, 0),
+            });
+        }
+        return Collection.make(false, &.{
+            str("\x00tag"),    str("Immediate"),
+            str("\x00imm_id"), id_v,
+            str("\x00refed"),  boolean(true),
+            str("ref"),        statelessFn(immediateRefFn, 0),
+            str("unref"),      statelessFn(immediateUnrefFn, 0),
+            str("hasRef"),     statelessFn(immediateHasRefFn, 0),
+        });
+    }
+};
+
 const TimersPromises = struct {
-    const SignalResult = union(enum) {
-        none,
-        signal: *Collection,
+    const ParsedOpts = union(enum) {
+        ok: struct { signal: ?*Collection, refed: bool },
         aborted: V,
         invalid: []const u8,
     };
@@ -28,19 +212,32 @@ const TimersPromises = struct {
         err_v.collection.is_error = true;
         return err_v;
     }
-    fn parseSignalOption(opts: V) SignalResult {
-        if (opts == .undef or opts == .nil) return .none;
+    fn parseOptions(opts: V) ParsedOpts {
+        if (opts == .undef or opts == .nil) return .{ .ok = .{ .signal = null, .refed = true } };
         if (opts != .collection or opts.collection.kind != .object) {
             return .{ .invalid = "The \"options\" argument must be of type object" };
         }
-        const sig_slot = opts.collection.lookup("signal") orelse return .none;
-        if (sig_slot.* == .undef or sig_slot.* == .nil) return .none;
-        if (sig_slot.* != .collection or sig_slot.collection.kind != .abort_signal) {
-            return .{ .invalid = "The \"options.signal\" property must be an instance of AbortSignal" };
+        var refed = true;
+        if (opts.collection.lookup("ref")) |ref_slot| {
+            if (ref_slot.* != .undef) {
+                if (ref_slot.* != .boolean) {
+                    return .{ .invalid = "The \"options.ref\" property must be of type boolean" };
+                }
+                refed = ref_slot.boolean;
+            }
         }
-        const sig = sig_slot.collection.abort_signal.?;
-        if (sig.aborted) return .{ .aborted = sig.reason.read() };
-        return .{ .signal = sig_slot.collection };
+        var sig_col: ?*Collection = null;
+        if (opts.collection.lookup("signal")) |sig_slot| {
+            if (sig_slot.* != .undef and sig_slot.* != .nil) {
+                if (sig_slot.* != .collection or sig_slot.collection.kind != .abort_signal) {
+                    return .{ .invalid = "The \"options.signal\" property must be an instance of AbortSignal" };
+                }
+                const sig = sig_slot.collection.abort_signal.?;
+                if (sig.aborted) return .{ .aborted = sig.reason.read() };
+                sig_col = sig_slot.collection;
+            }
+        }
+        return .{ .ok = .{ .signal = sig_col, .refed = refed } };
     }
     fn onFireFn(frame: Frame) V {
         defer frame.releaseExtra(0);
@@ -60,11 +257,9 @@ const TimersPromises = struct {
         const state = frame.env[1].collection;
         if (state.items[0].boolean) return .undef;
         state.items[0] = boolean(true);
-        const tid = state.items[1];
-        if (frame.env[2].boolean) {
-            _ = EventLoop.clearImmediate(&.{tid});
-        } else {
-            _ = EventLoop.clearTimer(&.{tid});
+        const tid: u64 = @intFromFloat(state.items[1].num);
+        if (tid != 0) {
+            if (frame.env[2].boolean) EventLoop.clearImmediateById(tid) else EventLoop.clearTimerById(tid);
         }
         var reason_v: ?V = null;
         if (ev == .collection and ev.collection.kind == .web_event) {
@@ -84,9 +279,12 @@ const TimersPromises = struct {
             return p;
         }
         var sig_col: ?*Collection = null;
-        switch (parseSignalOption(opts_v)) {
-            .none => {},
-            .signal => |sc| sig_col = sc,
+        var refed = true;
+        switch (parseOptions(opts_v)) {
+            .ok => |o| {
+                sig_col = o.signal;
+                refed = o.refed;
+            },
             .aborted => |reason| {
                 PromiseBuiltin.rejectPromise(p.collection, reason);
                 return p;
@@ -113,10 +311,10 @@ const TimersPromises = struct {
             if (on_abort_opt) |oa| oa.read() else .undef,
         });
         const tid = if (is_immediate)
-            EventLoop.scheduleImmediate(&.{on_fire})
+            EventLoop.scheduleImmediateRaw(&.{on_fire}, refed) orelse 0
         else
-            EventLoop.scheduleTimer(&.{ on_fire, delay_v.read() }, false);
-        state.collection.items[1] = tid;
+            EventLoop.scheduleTimerRaw(&.{ on_fire, delay_v.read() }, false, refed, false) orelse 0;
+        state.collection.items[1] = num(@floatFromInt(tid));
         return p;
     }
     fn setTimeoutPromise(args: []const V) V {
@@ -166,7 +364,7 @@ const TimersPromises = struct {
     fn makeAsyncIterObj(next_fn: V, return_fn: V) V {
         if (comptime feat.symbol) {
             const sym = SymbolRuntime.makeWellKnown(SymbolRuntime.ASYNC_ITERATOR_ID, "Symbol.asyncIterator");
-            const self_fn = Callable.make(selfAsyncIterThunk, 0, 0, &.{});
+            const self_fn = TimerHandles.statelessFn(selfAsyncIterThunk, 0);
             return Collection.make(false, &.{
                 str("next"),   next_fn,
                 str("return"), return_fn,
@@ -204,7 +402,8 @@ const TimersPromises = struct {
         if (st.items[2].boolean) return .undef;
         st.items[2] = boolean(true);
         st.items[0] = num(0);
-        _ = EventLoop.clearTimer(&.{st.items[5]});
+        const tid: u64 = @intFromFloat(st.items[5].num);
+        if (tid != 0) EventLoop.clearTimerById(tid);
         var reason: V = .undef;
         if (ev == .collection and ev.collection.kind == .web_event) {
             const tgt = ev.collection.web_event.?.target;
@@ -258,7 +457,8 @@ const TimersPromises = struct {
         if (!st.items[2].boolean) {
             st.items[2] = boolean(true);
             st.items[0] = num(0);
-            _ = EventLoop.clearTimer(&.{st.items[5]});
+            const tid: u64 = @intFromFloat(st.items[5].num);
+            if (tid != 0) EventLoop.clearTimerById(tid);
             if (frame.env[1] == .collection and frame.env[1].collection.kind == .abort_signal) {
                 frame.env[1].collection.abort_signal.?.removeListener("abort", frame.env[2]);
             }
@@ -290,9 +490,12 @@ const TimersPromises = struct {
         }
         const value_v = Builtins.arg(args, 1);
         var sig_col: ?*Collection = null;
-        switch (parseSignalOption(Builtins.arg(args, 2))) {
-            .none => {},
-            .signal => |sc| sig_col = sc,
+        var refed = true;
+        switch (parseOptions(Builtins.arg(args, 2))) {
+            .ok => |o| {
+                sig_col = o.signal;
+                refed = o.refed;
+            },
             .aborted => |reason| {
                 const st = Collection.make(true, &.{ num(0), Collection.make(true, &.{}), boolean(true), makeAbortErr(reason), boolean(true), num(0) });
                 defer st.drop();
@@ -316,8 +519,8 @@ const TimersPromises = struct {
         }
         const on_tick = Callable.make(intervalOnTick, 0, 0, &.{ st.read(), value_v.read() });
         const delay_arg = if (delay_v == .undef) num(1) else delay_v.read();
-        const tid = EventLoop.scheduleTimer(&.{ on_tick, delay_arg }, true);
-        st.collection.items[5] = tid;
+        const tid = EventLoop.scheduleTimerRaw(&.{ on_tick, delay_arg }, true, refed, false) orelse 0;
+        st.collection.items[5] = num(@floatFromInt(tid));
         const next_fn = Callable.make(intervalNext, 0, 0, &.{ st.read(), value_v.read() });
         const ret_fn = Callable.make(intervalReturn, 1, 0, &.{
             st.read(),

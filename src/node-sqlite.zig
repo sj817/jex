@@ -1,5 +1,9 @@
 // Native node:sqlite (DatabaseSync, StatementSync, constants) backed by static SQLite 3.49.1.
+const sqlite_root = @This();
+const sqlite_has_extra = @hasDecl(sqlite_root, "NodeSqliteExtra");
+
 const NodeSqlite = struct {
+    const Extra = if (sqlite_has_extra) @field(sqlite_root, "NodeSqliteExtra") else struct {};
     const eq = std.mem.eql;
     const Sqlite3 = opaque {};
     const Sqlite3Stmt = opaque {};
@@ -68,17 +72,14 @@ const NodeSqlite = struct {
     var next_id: u64 = 1;
 
     fn cleanup() void {
-        for (stmts.items) |s| {
-            if (s.handle) |h| {
-                _ = sqlite3_finalize(h);
-            }
-        }
+        if (comptime sqlite_has_extra) Extra.cleanupSessions();
+        for (stmts.items) |s| if (s.handle) |h| {
+            _ = sqlite3_finalize(h);
+        };
         stmts.deinit(allocator);
         stmts = .empty;
         for (dbs.items) |d| {
-            if (d.handle) |h| {
-                _ = sqlite3_close_v2(h);
-            }
+            if (d.handle) |h| _ = sqlite3_close_v2(h);
             RtHelpers.freeBytes(allocator, d.path);
         }
         dbs.deinit(allocator);
@@ -119,18 +120,24 @@ const NodeSqlite = struct {
         return setErr(Collection.make(false, &.{ str("name"), str("Error"), str("message"), RtHelpers.makeStr(msg_s), str("code"), str("ERR_SQLITE_ERROR"), str("errcode"), num(@floatFromInt(ext_code)), str("errstr"), RtHelpers.makeStr(errstr_s) }));
     }
 
-    fn receiverId(frame: Frame, expected_tag: []const u8) ?u64 {
-        if (frame.receiver != .collection or frame.receiver.collection.kind != .object) return null;
-        const c = frame.receiver.collection;
+    fn valId(val: V, expected_tag: []const u8) ?u64 {
+        if (val != .collection or val.collection.kind != .object) return null;
+        const c = val.collection;
         const tag = c.lookup("\x00tag") orelse return null;
         if (tag.* != .str or !eq(u8, tag.str.bytes, expected_tag)) return null;
         const id_sl = c.lookup("\x00id") orelse return null;
         return if (id_sl.* == .num) @intFromFloat(id_sl.num) else null;
     }
-    fn requireDb(frame: Frame, must_open: bool) ?*DbState {
-        const id = receiverId(frame, "DatabaseSync") orelse return failNull(*DbState, Flow.throwError("TypeError", "Illegal invocation"));
+    fn receiverId(frame: Frame, expected_tag: []const u8) ?u64 {
+        return valId(frame.receiver, expected_tag);
+    }
+    fn lookupDbVal(val: V, must_open: bool, bad_type_msg: []const u8) ?*DbState {
+        const id = valId(val, "DatabaseSync") orelse return failNull(*DbState, Flow.throwError("TypeError", bad_type_msg));
         for (dbs.items) |*db| if (db.id == id) return if (!must_open or db.handle != null) db else failNull(*DbState, throwNotOpen());
         return failNull(*DbState, throwNotOpen());
+    }
+    fn requireDb(frame: Frame, must_open: bool) ?*DbState {
+        return lookupDbVal(frame.receiver, must_open, "Illegal invocation");
     }
     fn requireOpenStmt(frame: Frame) ?OpenStmtCtx {
         const id = receiverId(frame, "StatementSync") orelse return failNull(OpenStmtCtx, Flow.throwError("TypeError", "Illegal invocation"));
@@ -168,6 +175,7 @@ const NodeSqlite = struct {
         return true;
     }
     fn closeDbState(st: *DbState) void {
+        if (comptime sqlite_has_extra) Extra.closeDbSessions(st.id);
         for (stmts.items) |*s| if (s.db_id == st.id and s.handle != null) {
             _ = sqlite3_finalize(s.handle);
             s.handle = null;
@@ -502,7 +510,7 @@ const NodeSqlite = struct {
     }
 
     fn meth(code: *const fn (Frame) V, arity: usize, id: usize) V {
-        return Callable.make(code, arity, id, &.{});
+        return .{ .callable = .{ .code = code, .arity = arity, .named = id, .env = null } };
     }
     fn makeStmtObject(id: u64) V {
         return Collection.make(false, &.{
@@ -516,19 +524,32 @@ const NodeSqlite = struct {
         });
     }
     fn makeDbObject(id: u64) V {
-        var props = [20]V{
+        var props: [28]V = undefined;
+        const base = [_]V{
             str("\x00tag"),      str("DatabaseSync"),                                 str("\x00id"),   num(@floatFromInt(id)),
             str("\x00g:isOpen"), meth(DbSimpleMethod(.is_open).call, 0, 0x5351_0001), str("exec"),     meth(dbExecFn, 1, 0x5351_0002),
             str("prepare"),      meth(dbPrepareFn, 1, 0x5351_0003),                   str("close"),    meth(DbSimpleMethod(.close).call, 0, 0x5351_0004),
             str("open"),         meth(DbSimpleMethod(.open).call, 0, 0x5351_0005),    str("location"), meth(dbLocationFn, 1, 0x5351_0006),
-            str("setReadOnly"),  meth(dbSetReadOnlyFn, 1, 0x5351_0007),               .undef,          .undef,
+            str("setReadOnly"),  meth(dbSetReadOnlyFn, 1, 0x5351_0007),
         };
-        if (comptime feat.symbol) {
-            props[18] = SymbolRuntime.makeWellKnown(SymbolRuntime.DISPOSE_ID, "Symbol.dispose");
-            props[19] = meth(DbSimpleMethod(.dispose).call, 0, 0x5351_0008);
-            return Collection.make(false, &props);
+        @memcpy(props[0..base.len], &base);
+        var n: usize = base.len;
+        if (comptime sqlite_has_extra) {
+            const extra = [_]V{
+                str("function"),       meth(Extra.dbFunctionFn, 3, 0x5351_0009),
+                str("aggregate"),      meth(Extra.dbAggregateFn, 2, 0x5351_000a),
+                str("createSession"),  meth(Extra.dbCreateSessionFn, 1, 0x5351_000b),
+                str("applyChangeset"), meth(Extra.dbApplyChangesetFn, 2, 0x5351_000c),
+            };
+            @memcpy(props[n .. n + extra.len], &extra);
+            n += extra.len;
         }
-        return Collection.make(false, props[0..18]);
+        if (comptime feat.symbol) {
+            props[n] = SymbolRuntime.makeWellKnown(SymbolRuntime.DISPOSE_ID, "Symbol.dispose");
+            props[n + 1] = meth(DbSimpleMethod(.dispose).call, 0, 0x5351_0008);
+            n += 2;
+        }
+        return Collection.make(false, props[0..n]);
     }
     fn newDatabaseSync(args: []const V) V {
         defer Builtins.release(args);
@@ -556,6 +577,11 @@ const NodeSqlite = struct {
     }
     fn constants(args: []const V) V {
         defer Builtins.release(args);
-        return Collection.make(false, &.{ str("SQLITE_CHANGESET_OMIT"), num(0), str("SQLITE_CHANGESET_REPLACE"), num(1), str("SQLITE_CHANGESET_ABORT"), num(2) });
+        return Collection.make(false, &.{
+            str("SQLITE_CHANGESET_OMIT"),       num(0), str("SQLITE_CHANGESET_REPLACE"),     num(1),
+            str("SQLITE_CHANGESET_ABORT"),      num(2), str("SQLITE_CHANGESET_DATA"),        num(1),
+            str("SQLITE_CHANGESET_NOTFOUND"),   num(2), str("SQLITE_CHANGESET_CONFLICT"),    num(3),
+            str("SQLITE_CHANGESET_CONSTRAINT"), num(4), str("SQLITE_CHANGESET_FOREIGN_KEY"), num(5),
+        });
     }
 };

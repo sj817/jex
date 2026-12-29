@@ -145,7 +145,8 @@ function lowerMemberAssignment(
   ) {
     if (n.type !== 'AssignmentExpression' || n.operator !== '=')
       env.unit.fail(n, 'Error.prepareStackTrace only supports = assignment')
-    return ['discard', expr(env, n.right)]
+    env.state.control = env.state.exceptions = true
+    return ['discard', ['builtin', 'error_set_prepareStackTrace', expr(env, n.right)]]
   }
   if (isProcessExitCodeTarget(env, target)) {
     if (n.type !== 'AssignmentExpression' || n.operator !== '=')
@@ -335,7 +336,14 @@ function lowerSpecialMemberAssignExpr(
     }
     if (target.property.name === 'prepareStackTrace') {
       if (n.operator !== '=') env.unit.fail(n, 'Error.prepareStackTrace only supports = assignment')
-      return expr(env, n.right)
+      env.state.control = env.state.exceptions = true
+      const valSlot = env.allocSlot()
+      return [
+        'seq',
+        ['init', valSlot, expr(env, n.right)],
+        ['discard', ['builtin', 'error_set_prepareStackTrace', ['local', valSlot]]],
+        ['local', valSlot],
+      ]
     }
   }
   if (isProcessExitCodeTarget(env, target)) {

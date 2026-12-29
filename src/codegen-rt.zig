@@ -75,7 +75,7 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool) WriteError
     if (has_stack) {
         try out.writeAll(@embedFile("error-stack.zig"));
     } else {
-        try out.writeAll("const CallStack = struct { fn push(_: usize) void {} fn pop() void {} fn attach(_: *Collection) void {} fn captureStackTrace(_: []const V) V { unreachable; } fn getLimit(_: []const V) V { unreachable; } fn setLimit(_: []const V) V { unreachable; } fn getCallSites(_: []const V) V { unreachable; } };\n");
+        try out.writeAll("const CallStack = struct { fn push(_: usize) void {} fn pop() void {} fn attach(_: *Collection) void {} fn cleanup() void {} fn captureStackTrace(_: []const V) V { unreachable; } fn getLimit(_: []const V) V { unreachable; } fn setLimit(_: []const V) V { unreachable; } fn getPrepareStackTrace(_: []const V) V { unreachable; } fn setPrepareStackTrace(_: []const V) V { unreachable; } fn getCallSites(_: []const V) V { unreachable; } };\n");
     }
     try out.writeAll("\nconst feat = struct {\n");
     inline for (@typeInfo(Features).@"struct".fields) |field| {
@@ -317,7 +317,8 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
     } else try out.writeAll("const NodeZlibBrotli = struct { fn cleanup() void {} };\n");
     if (f.sqlite) {
         try out.writeAll(@embedFile("node-sqlite.zig"));
-    } else try out.writeAll("const NodeSqlite = struct { fn cleanup() void {} };\n");
+        try out.writeAll(@embedFile("node-sqlite-extra.zig"));
+    } else try out.writeAll("const NodeSqlite = struct { fn cleanup() void {} };\nconst NodeSqliteExtra = struct {};\n");
     if (f.zlib and f.streams) try out.writeAll(@embedFile("web-compression.zig")) else try out.writeAll("const WebCompression = struct {};\n");
     if (f.child_proc) {
         try out.writeAll(@embedFile("node-child-process.zig"));
@@ -367,10 +368,12 @@ fn emitExtraModules(out: *std.Io.Writer, f: Features) WriteError!void {
     if (f.http_node or f.util_web or f.als_diag or f.async_rt) try out.writeAll(@embedFile("node-extra-35.zig")) else try out.writeAll("const HttpValidation = struct {};\nconst UtilAborted = struct {};\nconst TracingChannelOps = struct {};\nconst PerfObserverOps = struct { fn notify(_: V) void {} fn cleanup() void {} };\n");
     if (f.als_diag) {
         try out.writeAll(@embedFile("node-consumers-diag-als.zig"));
+        try out.writeAll(@embedFile("node-async-hooks.zig"));
     } else try out.writeAll(
         "const DiagChannelObj = opaque {};\nconst AsyncLocalObj = opaque {};\nconst AsyncCtxSnapshot = opaque {};\n" ++
             "const NodeStreamConsumers = struct {};\nconst NodeDiagChannel = struct {};\nconst DiagChannelRuntime = struct {};\n" ++
-            "const NodeAsyncHooks = struct {};\nconst AsyncLocalRuntime = struct {};\n",
+            "const NodeAsyncHooks = struct {};\nconst AsyncLocalRuntime = struct {};\n" ++
+            "const AsyncHooksRuntime = struct { fn cleanup() void {} };\nconst AsyncResourceOps = struct {};\n",
     );
     if (f.util_web) {
         try out.writeAll(@embedFile("node-util-assert.zig"));
@@ -379,13 +382,14 @@ fn emitExtraModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("web-globals.zig"));
         try out.writeAll(@embedFile("console-extra.zig"));
         try out.writeAll(@embedFile("node-tty-console-puny.zig"));
+        try out.writeAll(@embedFile("node-tty-streams.zig"));
         try out.writeAll(@embedFile("node-util-extra.zig"));
         try out.writeAll(@embedFile("node-util-more.zig"));
         try out.writeAll(@embedFile("node-util-39.zig"));
     } else try out.writeAll(
         "const ConsoleObj = opaque {};\nconst MimeTypeObj = opaque {};\nconst MimeParamsObj = opaque {};\n" ++
             "const NodeUtil = struct {};\nconst NodeUtilExtra = struct {};\nconst NodeUtilTypesExtra = struct {};\nconst NodeUtilMore = struct {};\nconst NodeUtil39 = struct {};\nconst NodeAssert = struct {};\nconst NodeAssertExtra = struct {};\nconst NodeParseArgs = struct {};\n" ++
-            "const NodeQuerystring = struct {};\nconst WebGlobals = struct {};\nconst ConsoleExtra = struct { const group_depth: usize = 0; fn cleanup() void {} };\nconst NodeTty = struct {};\nconst NodeConsole = struct {};\nconst NodePunycode = struct {};\n",
+            "const NodeQuerystring = struct {};\nconst WebGlobals = struct {};\nconst ConsoleExtra = struct { const group_depth: usize = 0; fn cleanup() void {} };\nconst NodeTty = struct {};\nconst NodeTtyStreams = struct { fn cleanup() void {} };\nconst NodeConsole = struct {};\nconst NodePunycode = struct {};\n",
     );
     if (f.constants) try out.writeAll(@embedFile("node-constants.zig")) else try out.writeAll("const NodeConstants = struct {};\nconst DomExceptionBuiltin = struct {};\n");
     if (f.mc) {

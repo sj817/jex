@@ -26,6 +26,67 @@ fn writeTcpStream(s: std.Io.net.Stream, bytes: []const u8) !void {
     sw.interface.flush() catch return sw.err orelse error.ConnectionResetByPeer;
 }
 
+// Work around Windows afunix.sys race where concurrent AFD.RECEIVE misses peer AFD.PARTIAL_DISCONNECT:
+// wait on IOCTL.AFD.POLL (RECEIVE|DISCONNECT|ABORT|LOCAL_CLOSE) before posting AFD.RECEIVE.
+fn readUnixStreamWindows(sock: *NetSocketObj, s: std.Io.net.Stream, buf: []u8) void {
+    if (comptime @import("builtin").os.tag != .windows) unreachable;
+    const w = std.os.windows;
+    const PollHandle = extern struct { handle: w.HANDLE, events: u32, status: i32 };
+    const PollInfo = extern struct { timeout: i64, count: u32, unique: u32, handles: [1]PollHandle };
+    var ev: w.HANDLE = undefined;
+    if (w.ntdll.NtCreateEvent(&ev, @bitCast(@as(u32, 0x1F0003)), null, .Synchronization, .FALSE) != .SUCCESS) return;
+    defer _ = w.ntdll.NtClose(ev);
+    const h = s.socket.handle;
+    while (!sock.stopping.load(.acquire)) {
+        var pi = PollInfo{ .timeout = std.math.maxInt(i64), .count = 1, .unique = 0, .handles = .{.{ .handle = h, .events = 0x119, .status = 0 }} };
+        var iosb: w.IO_STATUS_BLOCK = undefined;
+        var pst = w.ntdll.NtDeviceIoControlFile(h, ev, null, null, &iosb, w.IOCTL.AFD.POLL, &pi, @sizeOf(PollInfo), &pi, @sizeOf(PollInfo));
+        if (pst == .PENDING) {
+            _ = w.ntdll.NtWaitForSingleObject(ev, .FALSE, null);
+            pst = iosb.u.Status;
+        }
+        if (pst != .SUCCESS) {
+            if (!sock.stopping.load(.acquire)) _ = sock.setError("read", error.ConnectionResetByPeer);
+            return;
+        }
+        const evs = if (pi.count > 0) pi.handles[0].events else 0;
+        if ((evs & 0x01) != 0) {
+            var wsabuf = [_]w.AFD.WSABUF(.@"var"){.{ .len = @intCast(buf.len), .buf = buf.ptr }};
+            var info = w.AFD.RECV_INFO{
+                .BufferArray = &wsabuf,
+                .BufferCount = 1,
+                .AfdFlags = .{ .NO_FAST_IO = true, .OVERLAPPED = true },
+                .TdiFlags = .{ .NORMAL = true },
+            };
+            var st = w.ntdll.NtDeviceIoControlFile(h, ev, null, null, &iosb, w.IOCTL.AFD.RECEIVE, &info, @sizeOf(@TypeOf(info)), null, 0);
+            if (st == .PENDING) {
+                _ = w.ntdll.NtWaitForSingleObject(ev, .FALSE, null);
+                st = iosb.u.Status;
+            }
+            if (st != .SUCCESS) {
+                if (!sock.stopping.load(.acquire)) _ = sock.setError("read", error.ConnectionResetByPeer);
+                return;
+            }
+            if (iosb.Information == 0) {
+                sock.eof = true;
+                return;
+            }
+            const copy = NetSocketObj.work_alloc.dupe(u8, buf[0..iosb.Information]) catch @panic("out of memory");
+            sock.ev_mutex.lockUncancelable(global_io);
+            sock.in_chunks.append(NetSocketObj.work_alloc, copy) catch @panic("out of memory");
+            sock.ev_mutex.unlock(global_io);
+            netWakeLoop();
+            continue;
+        }
+        if ((evs & 0x108) != 0) {
+            sock.eof = true;
+            return;
+        }
+        if ((evs & 0x10) != 0 and !sock.stopping.load(.acquire)) _ = sock.setError("read", error.ConnectionResetByPeer);
+        return;
+    }
+}
+
 fn makeAddrObj(addr: std.Io.net.IpAddress) V {
     var buf: [64]u8 = undefined;
     return Collection.make(false, &.{ str("address"), RtHelpers.makeStr(formatIp(addr, &buf)), str("family"), str(addrFamily(addr)), str("port"), num(@floatFromInt(addrPort(addr))) });

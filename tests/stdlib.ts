@@ -37,6 +37,7 @@ import {
   stage21WebIdiomsTests,
   stage22RouteATests,
   stage23RouteBAndGreenTests,
+  stage24Wave2GreenTests,
 } from './npm-compat.ts'
 import { type RunnerHooks, spawnAsync } from './runner.ts'
 
@@ -134,6 +135,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   stage21WebIdiomsTests(hooks)
   stage22RouteATests(hooks)
   stage23RouteBAndGreenTests(hooks)
+  stage24Wave2GreenTests(hooks)
 }
 
 function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: RunnerHooks) {

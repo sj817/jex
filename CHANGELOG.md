@@ -1,10 +1,21 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.51`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.52`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` –）
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.52`）
+
+### `v0.1.0-alpha.52` — 2026-12-29
+
+- **核心内置 API 第 2 波补齐（6 项 🟡 翻绿 ✅，全局与 Web API 零 🟡 清零）**：
+  - **`node:timers` ✅**（`src/timers.zig`、`src/node-timers-perf.zig`）：`setTimeout`/`setInterval`/`setImmediate` 升级返回标准 `Timeout`/`Immediate` 对象，支持 `.ref()` / `.unref()` / `.hasRef()` / `.refresh()`（含单次定时器触发前与触发后重arm）、`[Symbol.toPrimitive]`（`+t`/`Number(t)`/`String(t)`）与 `[Symbol.dispose]`；`EventLoop.run()` 严格按 ref 状态决定保活，`node:timers/promises` 支持 `{ ref: false }`，`process.getActiveResourcesInfo()` 过滤已 `unref()` 句柄。
+  - **`node:async_hooks` ✅**（`src/node-async-hooks.zig`、`src/node-consumers-diag-als.zig`）：完整实现 `AsyncResource`（`runInAsyncScope`、`bind`、`AsyncResource.bind`、`emitDestroy`、`asyncId`、`triggerAsyncId` 及 `class Sub extends AsyncResource` 子类继承）、`createHook({ init, before, after, destroy, promiseResolve })`（无活跃钩子零开销快路径）、`executionAsyncId()`、`triggerAsyncId()`、`executionAsyncResource()`、`asyncWrapProviders`，以及 `AsyncLocalStorage` `{ defaultValue, name }` 选项。
+  - **`node:sqlite` ✅**（`src/node-sqlite.zig`、`src/node-sqlite-extra.zig`、`src/native-deps.ts`）：为静态链接 SQLite 3.49.1 开启 `SQLITE_ENABLE_SESSION` / `SQLITE_ENABLE_PREUPDATE_HOOK`（同步纳入 `depTag` 缓存键），实现顶层异步 `backup(src, dest, { rate, source, target, progress })`、`db.function()`（自定义标量 UDF）、`db.aggregate()`（含 `inverse` 窗口聚合）、`db.createSession()`（`changeset()` / `patchset()` / `close()` / `[Symbol.dispose]`）、`db.applyChangeset()`（`filter` / `onConflict`）及 8 个 `SQLITE_CHANGESET_*` 常量（同步 API 支持 ARC 与 `--no-arc`）。
+  - **`node:tty` ✅**（`src/node-tty-streams.zig`）：新增 `tty.ReadStream`（Windows Console / POSIX `termios` 原始模式 `setRawMode` 及退出自动恢复）与 `tty.WriteStream`（动态终端窗口尺寸、`getColorDepth(env?)`、`hasColors(count?, env?)`、`cursorTo`/`moveCursor`/`clearLine`/`clearScreenDown` ANSI 序列与 `write`），支持 ARC 与 `--no-arc`。
+  - **`Error` ✅**（`src/error-stack.zig`）：实现 V8 兼容 `Error.prepareStackTrace(err, callSites)` 钩子与完整 16 方法无状态 `CallSite` 对象（`getFunctionName`/`getFileName`/`getLineNumber`/`getColumnNumber`/`isToplevel`/`isEval`/`isNative` 等），支持 `Error.captureStackTrace` 裁帧与重入保护，未设置时零额外分配，支持 ARC 与 `--no-arc`。
+  - **`node:net` ✅**（`src/node-net.zig`、`src/node-net-extra.zig`）：原生实现 Unix Domain Socket（`AF_UNIX` 文件路径 `.sock` 与 Windows `\\.\pipe\...` 命名管道兼容映射），支持 `server.listen(path | { path, readableAll, writableAll })`、`net.connect(path | { path })`、`typeof server.address() === 'string'`、关闭自动 unlink 与 `EventLoop.wake()`。
+  - **`node:child_process` 升级**（`src/node-child-process.zig`、`src/node-cp-async.zig`）：实现 `options.detached`（Windows `CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS` / POSIX `setsid`）、`child.unref()` / `child.ref()`（无竞态原子孤儿交接，父进程即时退出且 0 泄漏、子进程独立后台存活）及多 FD 双向 `stdio`（最多 16 个 FD，`child.stdio[3..n]` 全双工读写）。
 
 ### `v0.1.0-alpha.51` — 2026-12-29
 

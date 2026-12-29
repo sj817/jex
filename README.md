@@ -1,6 +1,6 @@
 # Jex
 
-`JavaScript → Executable` · **`v0.1.0-alpha.51`** · Windows x64
+`JavaScript → Executable` · **`v0.1.0-alpha.52`** · Windows x64
 
 将 TypeScript / JavaScript 提前编译（AOT）为独立原生机器码可执行文件
 
@@ -71,20 +71,20 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 | `node:v8` | ✅ | |
 | `node:events` | ✅ | |
 | `node:dgram` | ✅ | |
+| `node:timers` | ✅ | |
+| `node:async_hooks` | ✅ | |
+| `node:net` | ✅ | |
+| `node:sqlite` | ✅ | |
+| `node:tty` | ✅ | |
 | `node:fs` / `promises` | 🟡 | `--no-arc` 缺异步、流、`watch` 与部分 FD 读取 |
 | `node:process` | 🟡 | 缺 `binding()`、`dlopen()` |
-| `node:child_process` | 🟡 | 缺 `detached`、句柄传递、多 FD `stdio` |
+| `node:child_process` | 🟡 | 缺句柄传递 |
 | `node:worker_threads` | 🟡 | 缺 `new Worker()`、`transferList` |
-| `node:async_hooks` | 🟡 | 缺 `AsyncResource`、`createHook()` |
 | `node:stream` / `web` | 🟡 | 缺精细背压 |
-| `node:timers` | 🟡 | 缺 `Timeout` 方法（`.ref()`/`.unref()`） |
 | `node:http` | 🟡 | 客户端缺连接池复用与流式上传 |
 | `node:http2` | 🟡 | 缺 Server Push |
-| `node:net` | 🟡 | 缺 Unix Domain Socket |
 | `node:crypto` | 🟡 | 缺 `parsePKCS12` |
-| `node:sqlite` | 🟡 | 仅 `node:` 前缀，缺 `backup()`、Session、自定义函数 |
 | `node:module` | 🟡 | 缺 `Module._extensions`、动态 `createRequire`、Loader 钩子 |
-| `node:tty` | 🟡 | 缺 `ReadStream`、`WriteStream` |
 | `node:test` / `reporters` | 🟡 | 仅 `node:` 前缀，缺并发执行模式 |
 | `node:cluster` | ❌ | 依赖多进程句柄共享，与单进程原生 AOT 模型冲突 |
 | `node:vm` | ❌ | 依赖运行期动态执行，Jex 不嵌入 JS 引擎 |
@@ -104,7 +104,7 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 | `fetch`、`Headers`/`Request`/`Response`、`FormData`、`Blob`/`File`、`URL`/`URLPattern`、`WebSocket`、Web Streams | ✅ | |
 | `Promise`、`queueMicrotask`、定时器、`Event`/`EventTarget`、`AbortController`、`MessageChannel`/`BroadcastChannel` | ✅ | |
 | `Intl`、`crypto.subtle`、`performance`、`console`、`process`、`structuredClone`、`globalThis`、`navigator` | ✅ | |
-| `Error`（9 种标准子类） | 🟡 | 缺 V8 专属 `Error.prepareStackTrace` `CallSite` |
+| `Error`（9 种标准子类、`Error.prepareStackTrace` `CallSite`） | ✅ | |
 | `eval` / `new Function` | ❌ | 依赖运行期动态编译，Jex 不嵌入 JS 引擎 |
 | 动态 `require()` / `import()` | ❌ | 模块依赖需在构建期静态解析与链接 |
 | 原生 `.node` 插件 | ❌ | 依赖 V8/N-API 动态加载，与静态产物模型冲突 |

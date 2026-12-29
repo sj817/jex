@@ -166,7 +166,8 @@ function lowerBinaryExpr(env: ScopeEnv, n: Extract<Node, { type: 'BinaryExpressi
       typeof n.left.value === 'string' &&
       (n.left.value === 'captureStackTrace' ||
         n.left.value === 'isError' ||
-        n.left.value === 'stackTraceLimit')
+        n.left.value === 'stackTraceLimit' ||
+        n.left.value === 'prepareStackTrace')
     )
       return ['bool', true]
     return ['in', lowerExpr(env, n.left), lowerExpr(env, n.right)]
