@@ -332,6 +332,7 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
   if (env.builtin(c, 'Buffer')) env.unit.fail(n, 'use Buffer.from or Buffer.alloc')
   if (env.builtin(c, 'RegExp')) return ['builtin', 'regex_call', ...lowerArgList(ctx, n.arguments)]
   if (env.builtin(c, 'Array')) return ['builtin', 'array_new', ...lowerArgList(ctx, n.arguments)]
+  if (env.builtin(c, 'Object')) return ['builtin', 'object_call', ...lowerArgList(ctx, n.arguments)]
   if (c.type === 'Identifier' && env.builtin(c, c.name) && globalCalls.has(c.name))
     return ['builtin', `global_${c.name}`, ...lowerArgList(ctx, n.arguments)]
   if (c.type === 'MemberExpression' && c.object.type === 'Super') {

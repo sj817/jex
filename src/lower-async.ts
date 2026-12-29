@@ -14,13 +14,18 @@ import {
   type IR,
   runtimeParams,
 } from './ir.ts'
-import { lowerAsyncForIn } from './lower-async-assign.ts'
+import { lowerAsyncForIn, lowerAsyncWhile } from './lower-async-assign.ts'
 import { AsyncCtx, type FinFrame, lowerAsyncEffect, lowerAsyncExpr } from './lower-async-expr.ts'
 import { lowerClassDeclaration } from './lower-class.ts'
 import { lowerAsyncLabeled, lowerAsyncUsing, lowerForAwaitOf } from './lower-gen.ts'
+import {
+  emitNestedFnDecl,
+  hoistFunctionVars,
+  type NestedFnPlan,
+  prepareNestedFunctions,
+} from './lower-hoist.ts'
 import { lowerBind } from './lower-stmt.ts'
-import { emitNestedFnDecl, type NestedFnPlan, prepareNestedFunctions } from './lower-values.ts'
-import type { Stmt, Unit } from './modules.ts'
+import { bindings, type Stmt, type Unit } from './modules.ts'
 import { ScopeEnv } from './scope.ts'
 
 function emitReturn(ctx: AsyncCtx, value: IR, clearActiveFin?: FinFrame) {
@@ -196,7 +201,7 @@ function lowerAsyncSwitch(ctx: AsyncCtx, n: SwitchStatement) {
   ctx.loops.push({ breakPc: afterPc, continuePc: null, depth: ctx.fins.length })
   for (const [i, c] of n.cases.entries()) {
     for (const s of c.consequent)
-      if (s.type === 'VariableDeclaration')
+      if (s.type === 'VariableDeclaration' && s.kind !== 'var')
         ctx.env.unit.fail(s, 'wrap case declarations in a block')
     ctx.switchTo(bodyPcs[i])
     lowerAsyncSequence(ctx, c.consequent)
@@ -321,34 +326,6 @@ function lowerAsyncBlock(ctx: AsyncCtx, n: Stmt) {
   } else lowerAsyncStmt(ctx, n)
 }
 
-function lowerAsyncWhile(
-  ctx: AsyncCtx,
-  n: Extract<Stmt, { type: 'WhileStatement' | 'DoWhileStatement' }>,
-) {
-  const labels = ctx.pendingLabels.splice(0)
-  const isDo = n.type === 'DoWhileStatement'
-  const testPc = ctx.newState()
-  const bodyPc = ctx.newState()
-  const afterPc = ctx.newState()
-  ctx.emit(['asyncGoto', isDo ? bodyPc : testPc])
-  if (!isDo) {
-    ctx.switchTo(testPc)
-    const mark = ctx.temps.length
-    ctx.emitBranch(lowerAsyncExpr(ctx, n.test), bodyPc, afterPc, mark)
-  }
-  ctx.switchTo(bodyPc)
-  ctx.loops.push({ breakPc: afterPc, continuePc: testPc, depth: ctx.fins.length, labels })
-  lowerAsyncBlock(ctx, n.body)
-  if (!ctx.isTerminated()) ctx.emit(['asyncGoto', testPc])
-  ctx.loops.pop()
-  if (isDo) {
-    ctx.switchTo(testPc)
-    const mark = ctx.temps.length
-    ctx.emitBranch(lowerAsyncExpr(ctx, n.test), bodyPc, afterPc, mark)
-  }
-  ctx.switchTo(afterPc)
-}
-
 function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
   if (ctx.isTerminated()) return
   switch (n.type) {
@@ -357,13 +334,14 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
     case 'BlockStatement':
       return lowerAsyncBlock(ctx, n)
     case 'VariableDeclaration': {
-      if (!['const', 'let'].includes(n.kind) || n.declare)
-        ctx.env.unit.fail(n, 'only const and let supported')
+      if (!['const', 'let', 'var'].includes(n.kind) || n.declare)
+        ctx.env.unit.fail(n, 'only const, let and var supported')
       for (const d of n.declarations) {
+        if (n.kind === 'var' && !d.init) continue
         const mark = ctx.temps.length
         const val = d.init ? lowerAsyncExpr(ctx, d.init) : (['undefined'] as IR)
-        for (const s of lowerBind(ctx.env, d.id, val, n.kind === 'const' ? 'const' : 'let'))
-          ctx.emit(s)
+        const kind = n.kind === 'var' ? 'assign' : n.kind === 'const' ? 'const' : 'let'
+        for (const s of lowerBind(ctx.env, d.id, val, kind)) ctx.emit(s)
         ctx.clearTemps(mark)
       }
       return
@@ -423,7 +401,7 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
     }
     case 'WhileStatement':
     case 'DoWhileStatement':
-      return lowerAsyncWhile(ctx, n)
+      return lowerAsyncWhile(ctx, n, lowerAsyncBlock)
     case 'ForStatement':
       return lowerAsyncFor(ctx, n)
     case 'ForOfStatement':
@@ -541,13 +519,19 @@ export function compileAsyncFunction(
     options.noReturn,
     options.classSelfs,
     options.selfFn,
+    options.hasArguments,
   )
-  for (const p of realParams) env.reserve(p)
+  const paramNames = new Set<string>()
+  for (const p of realParams) {
+    env.reserve(p)
+    for (const id of bindings(p)) paramNames.add(id.name)
+  }
   const initStmts: IR[] = realParams.flatMap((p, i) =>
     p.type === 'RestElement'
       ? lowerBind(env, p.argument, ['rest', i], 'let')
       : lowerBind(env, p, ['parameter', i], 'let'),
   )
+  if (Array.isArray(body)) initStmts.push(...hoistFunctionVars(env, body, paramNames))
   const genKind: GenKind = options.isGenerator ? (options.isAsync ? 'async_gen' : 'gen') : 'async'
   const ctx = new AsyncCtx(env, genKind, (v) => emitReturn(ctx, v))
   if (Array.isArray(body)) {
@@ -564,6 +548,14 @@ export function compileAsyncFunction(
       ['selfClosure', options.selfFn.id, options.selfFn.arity],
     ])
   }
+  if (env.argumentsSlot) {
+    const argRef = env.argumentsSlot
+    const argInit: IR = ['init', argRef.slot, ['rest', 0]]
+    env.fixups.push(() => {
+      if (argRef.state.captured && !env.state.noArc) argInit[2] = ['array', ['rest', 0]]
+    })
+    initStmts.unshift(argInit)
+  }
   env.runFixups()
   return genKind === 'async'
     ? [fixed, env.count, initStmts, ctx.states]
@@ -577,6 +569,7 @@ export function compileTopLevelAsync(state: CompilerState, units: Unit[]): Compi
   for (const unit of units) {
     env.unit = unit
     env.scopes = [new Map()]
+    for (const id of unit.varGlobals) ctx.emit(['globalInit', id, ['undefined']])
     lowerAsyncSequence(ctx, unit.body)
   }
   if (!ctx.isTerminated()) ctx.emit(['asyncReturn', ['undefined']])

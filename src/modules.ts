@@ -22,6 +22,7 @@ import {
   transformCommonJs,
 } from './cjs-compat.ts'
 import { rewriteCreateRequire } from './create-require.ts'
+import { collectVarDeclNames } from './lower-hoist.ts'
 import { isBuiltinSpecifier, resolveBuiltinModule } from './node-builtins.ts'
 import { findNodeModulesPackage, formatModuleError } from './pkg-diag.ts'
 
@@ -52,6 +53,7 @@ export type Unit = {
   functions: Extract<Binding, { kind: 'fn' }>[]
   body: Stmt[]
   cjsExports?: string[]
+  varGlobals: number[]
   importChain: string[]
 }
 type LocalExport = { site: Site; local: string; external: string }
@@ -194,17 +196,29 @@ function declareStmt(state: LinkerState, rec: ModuleRecord, n: Stmt, publish = f
   if (n.type === 'VariableDeclaration') {
     for (const d of n.declarations) {
       for (const { name } of bindings(d.id)) {
-        const b = bindName(
-          unit,
-          name,
-          { kind: 'value', id: state.globals++, mutable: n.kind === 'let' },
-          d,
-        )
+        const existing = unit.names.get(name)
+        if (n.kind === 'var' && existing?.kind === 'value' && unit.own.has(name)) {
+          if (publish) exports.set(name, existing)
+          continue
+        }
+        const id = state.globals++
+        const b = bindName(unit, name, { kind: 'value', id, mutable: n.kind !== 'const' }, d)
+        if (n.kind === 'var') unit.varGlobals.push(id)
         if (publish) exports.set(name, b)
       }
     }
   } else if (publish) unit.fail(n, 'unsupported exported declaration')
   unit.body.push(n)
+}
+
+function registerNestedTopVars(state: LinkerState, rec: ModuleRecord, nodes: readonly Stmt[]) {
+  for (const name of collectVarDeclNames(nodes)) {
+    if (rec.unit.names.has(name)) continue
+    const b = { kind: 'value' as const, id: state.globals++, mutable: true }
+    rec.unit.names.set(name, b)
+    rec.unit.own.add(name)
+    rec.unit.varGlobals.push(b.id)
+  }
 }
 
 function registerDefaultExport(state: LinkerState, rec: ModuleRecord, n: ExportDefaultDeclaration) {
@@ -240,6 +254,17 @@ function registerNamedExport(state: LinkerState, rec: ModuleRecord, n: ExportNam
       if (s.exportKind === 'type') continue
       rec.localExports.push({ site: s, local: key(s.local), external: key(s.exported) })
     }
+  }
+}
+
+function makeCanResolve(state: LinkerState, file: string) {
+  return (spec: string) => {
+    const ver = state.compat ? probeInstalledVersion(state, file, spec) : null
+    const eff = resolveCompatRule(state.compat, spec, ver).target ?? spec
+    if (resolveBuiltinModule(eff)) return true
+    if (isBuiltinSpecifier(eff)) return false
+    const r = state.resolver.resolveFileSync(file, eff)
+    return Boolean(r.path && !r.builtin)
   }
 }
 
@@ -283,7 +308,7 @@ function loadModule(
       (s) => s.type.startsWith('Import') || s.type.startsWith('Export'),
     )
     if (detectCommonJs(ast.program) || (isExplicitCjsExt(file) && !hasEsm)) {
-      const res = transformCommonJs(file, curCode, ast.program)
+      const res = transformCommonJs(file, curCode, ast.program, makeCanResolve(state, file))
       curCode = res.code
       cjsExports = res.hasNamedExports
       ast = parseEsm(curCode)
@@ -304,6 +329,7 @@ function loadModule(
       functions: [],
       body: [],
       cjsExports,
+      varGlobals: [],
       importChain,
     },
     exports: new Map(),
@@ -322,6 +348,7 @@ function loadModule(
     else if (n.type === 'ExportDefaultDeclaration') registerDefaultExport(state, rec, n)
     else declareStmt(state, rec, n)
   }
+  registerNestedTopVars(state, rec, rec.unit.body)
 
   // Pass 1b: walk dependencies in source order and record post-order initialization.
   for (const n of ast.program.body) {

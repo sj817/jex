@@ -23,6 +23,9 @@ export class ScopeEnv {
   classSelfs: Map<string, number>
   selfFn?: SelfFn
   selfSlot?: Local
+  hasArguments: boolean
+  argumentsSlot?: Local
+  varDecls: Set<string>
   noReturn: boolean
   scopes: Map<string, Slot>[]
   captured: Map<string, Local>
@@ -46,6 +49,7 @@ export class ScopeEnv {
     noReturn = false,
     classSelfs?: Map<string, number>,
     selfFn?: SelfFn,
+    hasArguments = false,
   ) {
     this.state = state
     this.unit = unit
@@ -56,6 +60,8 @@ export class ScopeEnv {
     this.privates = privates ?? home?.privates
     this.classSelfs = classSelfs ?? new Map()
     this.selfFn = selfFn
+    this.hasArguments = hasArguments
+    this.varDecls = new Set()
     this.noReturn = noReturn
     this.scopes = [new Map()]
     this.captured = new Map()
@@ -125,6 +131,16 @@ export class ScopeEnv {
         }
       }
       return this.selfSlot
+    }
+    if (this.hasArguments && name === 'arguments') {
+      if (!this.argumentsSlot) {
+        this.argumentsSlot = {
+          slot: this.allocSlot(),
+          constant: false,
+          state: { captured: false, written: false },
+        }
+      }
+      return this.argumentsSlot
     }
     const parent = this.outer?.(name)
     if (!parent || parent.pending) return parent

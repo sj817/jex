@@ -227,6 +227,7 @@ const NodeDispatch = struct {
             if (comptime eq(u8, name, "url_urlToHttpOptions")) return UrlExtra.urlToHttpOptions(args);
             if (comptime eq(u8, name, "url_parse_legacy")) return UrlExtra.parseLegacy(args);
             if (comptime eq(u8, name, "url_resolve_legacy")) return UrlExtra.resolveLegacy(args);
+            if (comptime eq(u8, name, "url_legacy_new")) return UrlExtra.newLegacyUrl(args);
             if (comptime feat.fs_os) {
                 if (comptime eq(u8, name, "url_fileURLToPath")) return UrlBuiltin.fileURLToPath(args);
                 if (comptime eq(u8, name, "url_fileURLToPathBuffer")) return UrlExtra.fileURLToPathBuffer(args);

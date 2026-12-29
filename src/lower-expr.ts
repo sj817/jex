@@ -345,6 +345,9 @@ function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
     env.state.control = env.state.exceptions = true
     return ['builtin', 'array_new', ...n.arguments.map((a) => lowerExpr(env, a))]
   }
+  if (env.builtin(c, 'Object')) {
+    return ['builtin', 'object_call', ...n.arguments.map((a) => lowerExpr(env, a))]
+  }
   if (c.type === 'Identifier' && env.builtin(c, c.name) && globalCalls.has(c.name)) {
     if (c.name === 'queueMicrotask' && env.state.noArc)
       env.unit.fail(n, 'Promise and async require ARC')

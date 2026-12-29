@@ -292,6 +292,12 @@ function makeProcessModule(): Exports {
     ['execPath', valBinding('process_execPath')],
     ['title', valBinding('process_title')],
     ['defaultApp', valBinding('process_defaultApp')],
+    ['type', valBinding('process_defaultApp')],
+    ['browser', valBinding('process_defaultApp')],
+    ['__nwjs', valBinding('process_defaultApp')],
+    ['noDeprecation', valBinding('process_defaultApp')],
+    ['throwDeprecation', valBinding('process_defaultApp')],
+    ['traceDeprecation', valBinding('process_defaultApp')],
     ['exitCode', valBinding('process_get_exitCode')],
     ['connected', valBinding('process_connected')],
     ['send', fnBinding('process_send', 2, true, true, 'process.send requires ARC')],
@@ -373,6 +379,7 @@ function makeProcessModule(): Exports {
 function makeUrlModule(): Exports {
   const root: Exports = new Map([
     ['URL', ctorBinding('URL')],
+    ['Url', ctorBinding('LegacyUrl')],
     ['URLSearchParams', ctorBinding('URLSearchParams')],
     ['URLPattern', ctorBinding('URLPattern')],
     ['fileURLToPath', fnBinding('url_fileURLToPath', 1)],

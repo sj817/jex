@@ -12,8 +12,9 @@ import { compileAsyncFunction, compileTopLevelAsync } from './lower-async.ts'
 import { collectDeclaredMethods, privateMangle } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
 import { nodeHasSuspend } from './lower-gen.ts'
+import { hoistFunctionVars } from './lower-hoist.ts'
 import { lowerBind, lowerSequence } from './lower-stmt.ts'
-import { link, type Stmt, type Unit } from './modules.ts'
+import { bindings, link, type Stmt, type Unit } from './modules.ts'
 import { ScopeEnv } from './scope.ts'
 
 function compileFunction(
@@ -49,13 +50,23 @@ function compileFunction(
     options.noReturn,
     options.classSelfs,
     options.selfFn,
+    options.hasArguments,
   )
-  for (const p of realParams) env.reserve(p)
+  const paramNames = new Set<string>()
+  for (const p of realParams) {
+    env.reserve(p)
+    for (const id of bindings(p)) paramNames.add(id.name)
+  }
   const code: IR[] = realParams.flatMap((p, i) =>
     p.type === 'RestElement'
       ? lowerBind(env, p.argument, ['rest', i], 'let')
       : lowerBind(env, p, ['parameter', i], 'let'),
   )
+  if (options.top) {
+    for (const id of unit.varGlobals) code.push(['globalInit', id, ['undefined']])
+  } else if (Array.isArray(body)) {
+    code.push(...hoistFunctionVars(env, body, paramNames))
+  }
   if (env.home) {
     const homeSlot = env.home.slot
     for (const f of env.home.fields ?? []) {
@@ -81,34 +92,28 @@ function compileFunction(
       }
     }
   }
-  let restBody = body
-  if (Array.isArray(restBody) && !env.ready && env.home) {
-    const first = restBody[0]
-    if (
-      first?.type !== 'ExpressionStatement' ||
-      first.expression.type !== 'CallExpression' ||
-      first.expression.callee.type !== 'Super'
+  if (Array.isArray(body)) code.push(...lowerSequence(env, body))
+  else code.push(['return', lowerExpr(env, body)])
+  if (env.home?.kind === 'ctor' && env.home.derived && !env.ready) {
+    unit.fail(
+      Array.isArray(body) ? (body[0] ?? unit.body[0]) : body,
+      'derived constructor must call super()',
     )
-      unit.fail(first ?? unit.body[0], 'derived constructor must start with super()')
-    code.push([
-      'discard',
-      [
-        'invoke',
-        ['target', 'base', env.home.slot, ['undefined'], ['str', '']],
-        ...first.expression.arguments.map((a) => lowerExpr(env, a)),
-      ],
-    ])
-    env.ready = true
-    restBody = restBody.slice(1)
   }
-  if (Array.isArray(restBody)) code.push(...lowerSequence(env, restBody))
-  else code.push(['return', lowerExpr(env, restBody)])
   if (env.selfSlot && options.selfFn) {
     code.unshift([
       'init',
       env.selfSlot.slot,
       ['selfClosure', options.selfFn.id, options.selfFn.arity],
     ])
+  }
+  if (env.argumentsSlot) {
+    const argRef = env.argumentsSlot
+    const argInit: IR = ['init', argRef.slot, ['rest', 0]]
+    env.fixups.push(() => {
+      if (argRef.state.captured && !env.state.noArc) argInit[2] = ['array', ['rest', 0]]
+    })
+    code.unshift(argInit)
   }
   env.runFixups()
   return [fixed, env.count, code]
@@ -189,6 +194,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
       state.fnMeta[id] = [n.id?.name ?? '', unit.file, unit.lineOf(n.start)]
       state.all[id] = compileFunction(state, unit, n.params, n.body?.body ?? [], {
         hasThis: true,
+        hasArguments: true,
         isAsync: n.async,
         isGenerator: n.generator,
       })

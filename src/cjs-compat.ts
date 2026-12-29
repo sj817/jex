@@ -24,7 +24,7 @@ export type PackageType = 'module' | 'commonjs'
 export type CjsTransformResult = { code: string; hasNamedExports: string[] }
 
 type Edit = { start: number; end: number; text: string }
-type VisitCb = (n: Node, scopes: Set<string>[], sh?: Node) => boolean | undefined
+type VisitCb = (n: Node, scopes: Set<string>[], sh?: Node, inTry?: boolean) => boolean | undefined
 type TxCtx = ReturnType<typeof makeCtx>
 
 const IDENT_RE = /^[$_A-Za-z][$_A-Za-z0-9]*$/
@@ -164,12 +164,19 @@ function scopeOf(n: Node): Set<string> | null {
   return s
 }
 
-function walk(n: Node | null | undefined, sc: Set<string>[], cb: VisitCb, pat = false, sh?: Node) {
-  if (!n || (!pat && cb(n, sc, sh))) return
+function walk(
+  n: Node | null | undefined,
+  sc: Set<string>[],
+  cb: VisitCb,
+  pat = false,
+  sh?: Node,
+  inTry = false,
+) {
+  if (!n || (!pat && cb(n, sc, sh, inTry))) return
   if (n.type.startsWith('TS')) {
-    if (n.type === 'TSParameterProperty') walk(n.parameter, sc, cb, true)
+    if (n.type === 'TSParameterProperty') walk(n.parameter, sc, cb, true, undefined, inTry)
     else if (TS_EXPR_RE.test(n.type) && 'expression' in n && isNode(n.expression))
-      walk(n.expression, sc, cb, pat)
+      walk(n.expression, sc, cb, pat, undefined, inTry)
     return
   }
   if (LEAF_RE.test(n.type) || ESM_STMT_RE.test(n.type)) return
@@ -186,8 +193,18 @@ function walk(n: Node | null | undefined, sc: Set<string>[], cb: VisitCb, pat = 
       (k === 'left' && n.type === 'AssignmentPattern') ||
       (inP && k !== 'key' && k !== 'right' && n.type !== 'MemberExpression')
     const cSh = !inP && k === 'value' && n.type === 'Property' && n.shorthand ? n : undefined
+    const cTry =
+      n.type === 'TryStatement'
+        ? k === 'block'
+          ? true
+          : inTry
+        : n.type === 'FunctionDeclaration' ||
+            n.type === 'FunctionExpression' ||
+            n.type === 'ArrowFunctionExpression'
+          ? false
+          : inTry
     const c = rec[k]
-    for (const x of Array.isArray(c) ? c : [c]) if (isNode(x)) walk(x, sc, cb, cPat, cSh)
+    for (const x of Array.isArray(c) ? c : [c]) if (isNode(x)) walk(x, sc, cb, cPat, cSh, cTry)
   }
   if (add) sc.pop()
 }
@@ -240,7 +257,12 @@ function tryReqImport(stmt: VariableDeclaration, st: TxCtx): string | null {
   return lines.length ? lines.join('\n') : null
 }
 
-function makeCtx(file: string, source: string, ast: Program) {
+function makeCtx(
+  file: string,
+  source: string,
+  ast: Program,
+  canResolve?: (spec: string) => boolean,
+) {
   const topNames = new Set<string>()
   collectDecls(ast.body, topNames)
   const used = new Set(topNames)
@@ -266,6 +288,7 @@ function makeCtx(file: string, source: string, ast: Program) {
     file,
     source,
     topNames,
+    canResolve,
     hdr,
     hoistReq,
     fresh,
@@ -368,6 +391,15 @@ function emitExports(
     st.post.push(`const ${dv} = { ${defs.join(', ')} };`, `export default ${dv};`)
     return named
   }
+  if (!body.usedModule && !modExps.length) {
+    st.hdr.push('let exports = {};')
+    st.topNames.add('exports')
+    st.post.push(
+      'export default exports;',
+      ...body.staticKeys.map((k) => emitReexport('exports', k, st)),
+    )
+    return body.staticKeys
+  }
   st.hdr.push('let exports = {};', 'const module = { exports };')
   st.topNames.add('exports')
   st.topNames.add('module')
@@ -381,17 +413,42 @@ function emitExports(
 function rewriteBody(ast: Program, st: TxCtx) {
   const staticKeys: string[] = []
   let otherRefs = false
+  let usedModule = false
+  const fnDepth = 0
+  const checkTopThis = (n: Node, sc: Set<string>[]) => {
+    if (n.type === 'ThisExpression' && fnDepth === 0 && !isShadowed(sc, 'exports')) {
+      otherRefs = true
+      st.edits.push({ start: n.start, end: n.end, text: 'exports' })
+      return true
+    }
+    return false
+  }
   for (const stmt of ast.body)
-    walk(stmt, [st.topNames], (n, sc, sh) => {
+    walk(stmt, [st.topNames], (n, sc, sh, inTry) => {
       if (st.skip.has(n)) return true
+      if (n.type === 'ThisExpression' && sc.length === 1) return checkTopThis(n, sc)
       if (n.type === 'CallExpression' && isReqCall(n) && !isShadowed(sc, 'require')) {
-        const id = st.hoistReq(reqSpecOrFail(n, st.file, st.source))
+        const spec = reqSpecOrFail(n, st.file, st.source)
+        if (inTry && st.canResolve && !st.canResolve(spec)) {
+          const msg = JSON.stringify(`Cannot find module '${spec}'`)
+          st.edits.push({
+            start: n.start,
+            end: n.end,
+            text: `(() => { const __e = new Error(${msg}); __e.code = "MODULE_NOT_FOUND"; throw __e; })()`,
+          })
+          return true
+        }
+        const id = st.hoistReq(spec)
         st.edits.push({ start: n.start, end: n.end, text: id })
         return true
       }
       if (n.type === 'Identifier' && !isShadowed(sc, n.name)) {
-        if (n.name === 'module' || n.name === 'exports') otherRefs = true
-        else if (n.name === '__dirname' || n.name === '__filename') {
+        if (n.name === 'module') {
+          otherRefs = true
+          usedModule = true
+        } else if (n.name === 'exports') {
+          otherRefs = true
+        } else if (n.name === '__dirname' || n.name === '__filename') {
           const m = `import.meta.${n.name.slice(2)}`
           const t = sh ?? n
           st.edits.push({ start: t.start, end: t.end, text: sh ? `${n.name}: ${m}` : m })
@@ -399,26 +456,29 @@ function rewriteBody(ast: Program, st: TxCtx) {
       } else if (n.type === 'AssignmentExpression' && n.operator === '=') {
         const hit = expProp(n.left)
         if (hit && !isShadowed(sc, hit.base)) {
+          if (hit.base === 'module') usedModule = true
           if (hit.prop !== 'default' && !staticKeys.includes(hit.prop)) staticKeys.push(hit.prop)
         } else if (isModExp(n.left) && !isShadowed(sc, 'module')) {
+          usedModule = true
           let rhs = unwrap(n.right)
           while (rhs.type === 'AssignmentExpression' && rhs.operator === '=')
             rhs = unwrap(rhs.right)
           collectObjKeys(rhs, staticKeys)
         }
-      } else if (
-        n.type === 'VariableDeclaration' &&
-        n.kind === 'var' &&
-        st.source.startsWith('var', n.start)
-      )
-        st.edits.push({ start: n.start, end: n.start + 3, text: 'let' })
+      }
       return false
     })
-  return { otherRefs, staticKeys }
+  void fnDepth
+  return { otherRefs, usedModule, staticKeys }
 }
 
-export function transformCommonJs(file: string, source: string, ast: Program): CjsTransformResult {
-  const st = makeCtx(file, source, ast)
+export function transformCommonJs(
+  file: string,
+  source: string,
+  ast: Program,
+  canResolve?: (spec: string) => boolean,
+): CjsTransformResult {
+  const st = makeCtx(file, source, ast, canResolve)
   const top = classifyTop(ast, st)
   const body = rewriteBody(ast, st)
   const hasNamedExports = emitExports(st, top, body)

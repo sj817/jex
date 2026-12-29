@@ -293,6 +293,7 @@ export const throwingGlobalCalls = new Set([
 ])
 export const builtinNewOps: readonly (readonly [string, string, boolean, boolean, string?])[] = [
   ['Array', 'array_new', true, false],
+  ['Object', 'object_call', false, false],
   ['Map', 'mapNew', false, false],
   ['Set', 'setNew', false, false],
   ['WeakMap', 'weakmap_new', true, true, 'WeakMap requires ARC'],
@@ -567,6 +568,7 @@ export const importedCtorNewOps: readonly (readonly [string, string, string | nu
   ['TestSpecReporter', 'test_rep_spec', 'node:test requires ARC'],
   ['DatabaseSync', 'sqlite_database_new', null],
   ['NodeModule', 'mod_module_new', null],
+  ['LegacyUrl', 'url_legacy_new', null],
 ]
 
 export const streamRoles: readonly (readonly [string, string])[] = [

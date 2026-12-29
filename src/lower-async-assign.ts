@@ -190,10 +190,11 @@ export function lowerAsyncForIn(
   const labels = ctx.pendingLabels.splice(0)
   ctx.env.scoped(() => {
     const left = n.left
-    if (left.type !== 'VariableDeclaration' || (left.kind !== 'const' && left.kind !== 'let'))
-      ctx.env.unit.fail(n, 'expected for-in with let or const')
-    const pattern = left.declarations[0].id
-    ctx.env.reserve(pattern)
+    const isDecl = left.type === 'VariableDeclaration'
+    if (isDecl && left.kind !== 'const' && left.kind !== 'let' && left.kind !== 'var')
+      ctx.env.unit.fail(n, 'expected for-in with let, const or var')
+    const pattern = isDecl ? left.declarations[0].id : left
+    if (isDecl && left.kind !== 'var') ctx.env.reserve(pattern)
     const mark = ctx.temps.length
     const src: IR = ['builtin', 'forin_keys', lowerAsyncExpr(ctx, n.right)]
     const iterSlot = ctx.env.allocSlot()
@@ -214,7 +215,20 @@ export function lowerAsyncForIn(
       iterSlot,
       labels,
     })
-    for (const s of lowerBind(ctx.env, pattern, ['local', elemSlot], left.kind)) ctx.emit(s)
+    const bindKind: 'const' | 'let' | 'assign' =
+      isDecl && left.kind === 'const' ? 'const' : isDecl && left.kind === 'let' ? 'let' : 'assign'
+    if (!isDecl && pattern.type === 'MemberExpression') {
+      ctx.emit([
+        'write',
+        lowerAsyncExpr(ctx, pattern.object),
+        pattern.computed
+          ? lowerAsyncExpr(ctx, pattern.property)
+          : ['str', pattern.property.type === 'Identifier' ? pattern.property.name : ''],
+        ['local', elemSlot],
+      ])
+    } else {
+      for (const s of lowerBind(ctx.env, pattern, ['local', elemSlot], bindKind)) ctx.emit(s)
+    }
     ctx.emit(['asyncClear', elemSlot])
     lowerAsyncBlock(ctx, n.body)
     clearScopeSlots(ctx)
@@ -223,4 +237,33 @@ export function lowerAsyncForIn(
     ctx.switchTo(afterPc)
     ctx.emit(['asyncClear', iterSlot, elemSlot])
   })
+}
+
+export function lowerAsyncWhile(
+  ctx: AsyncCtx,
+  n: Extract<Stmt, { type: 'WhileStatement' | 'DoWhileStatement' }>,
+  lowerAsyncBlock: (ctx: AsyncCtx, body: Stmt) => void,
+) {
+  const labels = ctx.pendingLabels.splice(0)
+  const isDo = n.type === 'DoWhileStatement'
+  const testPc = ctx.newState()
+  const bodyPc = ctx.newState()
+  const afterPc = ctx.newState()
+  ctx.emit(['asyncGoto', isDo ? bodyPc : testPc])
+  if (!isDo) {
+    ctx.switchTo(testPc)
+    const mark = ctx.temps.length
+    ctx.emitBranch(lowerAsyncExpr(ctx, n.test), bodyPc, afterPc, mark)
+  }
+  ctx.switchTo(bodyPc)
+  ctx.loops.push({ breakPc: afterPc, continuePc: testPc, depth: ctx.fins.length, labels })
+  lowerAsyncBlock(ctx, n.body)
+  if (!ctx.isTerminated()) ctx.emit(['asyncGoto', testPc])
+  ctx.loops.pop()
+  if (isDo) {
+    ctx.switchTo(testPc)
+    const mark = ctx.temps.length
+    ctx.emitBranch(lowerAsyncExpr(ctx, n.test), bodyPc, afterPc, mark)
+  }
+  ctx.switchTo(afterPc)
 }

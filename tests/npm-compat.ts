@@ -180,3 +180,51 @@ export function stage18CircularAndCompatTests({ tmp, add, pass, compare }: Runne
     }
   })
 }
+
+export function stage19VarArgsCjsTests({ tmp, add, pass, compare, checkCollections }: RunnerHooks) {
+  compare('examples/npm-var-args-47.ts')
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/npm-var-args-47.ts', flags, [[], ['long']])
+  }
+
+  for (const code of [
+    'class A {} class B extends A { constructor() { const x = 1 } }',
+    'class A {} class B extends A { constructor() { const x = this.y; super() } }',
+    'Math.notAMethod47()',
+    'const x = Math.NOT_A_CONST_47',
+  ]) {
+    assert.throws(() => lower('invalid-47.ts', code), /invalid-47\.ts:\d+:\d+/)
+  }
+
+  add(async () => {
+    const dir = join(tmp, 'cjs-try-req-47')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, 'helper.cjs'),
+      `
+var loaded = 'none'
+try {
+  loaded = require('nonexistent-optional-dep-47')
+} catch (err) {
+  loaded = err.code
+}
+var items = [10, 20]
+var sum = 0
+for (var i = 0; i < items.length; i++) {
+  var module = items[i]
+  sum += module
+}
+exports.info = loaded + ':' + sum + ':' + i
+;(function () {
+  this.tagged = 'ok'
+}).call(this)
+`,
+    )
+    const entry = join(dir, 'index.ts')
+    writeFileSync(entry, "import h from './helper.cjs'\nconsole.log(h.info, h.tagged)\n")
+    const exe = join(dir, `cjs47${win ? '.exe' : ''}`)
+    await runOk(process.execPath, [cli, 'build', entry, '--memory-stats', '-o', exe])
+    assert.equal(await runOk(exe, []), 'MODULE_NOT_FOUND:30:2 ok\n')
+    pass('CJS optional try-require, var module & top-level this')
+  })
+}

@@ -47,6 +47,7 @@ export type CompileOptions = {
   classSelfs?: Map<string, number>
   selfFn?: SelfFn
   hasThis?: boolean
+  hasArguments?: boolean
   noReturn?: boolean
   isAsync?: boolean
   isGenerator?: boolean

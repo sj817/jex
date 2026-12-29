@@ -12,7 +12,7 @@ import type { IR } from './ir.ts'
 import { lowerAssignment } from './lower-assign.ts'
 import { lowerClassDeclaration } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
-import { emitNestedFnDecl, type NestedFnPlan, prepareNestedFunctions } from './lower-values.ts'
+import { emitNestedFnDecl, type NestedFnPlan, prepareNestedFunctions } from './lower-hoist.ts'
 import type { Stmt } from './modules.ts'
 import type { ScopeEnv } from './scope.ts'
 
@@ -123,24 +123,32 @@ function lowerForIn(env: ScopeEnv, n: ForInStatement): IR[] {
   const labelIds = env.takeLoopLabels()
   return env.scoped(() => {
     const left = n.left
-    if (left.type !== 'VariableDeclaration' || (left.kind !== 'const' && left.kind !== 'let'))
-      env.unit.fail(n, 'expected for-in with let or const')
-    const pattern = left.declarations[0].id
-    env.reserve(pattern)
+    const isDecl = left.type === 'VariableDeclaration'
+    if (isDecl && left.kind !== 'const' && left.kind !== 'let' && left.kind !== 'var')
+      env.unit.fail(n, 'expected for-in with let, const or var')
+    const pattern = isDecl ? left.declarations[0].id : left
+    if (isDecl && left.kind !== 'var') env.reserve(pattern)
     const source: IR = ['builtin', 'forin_keys', lowerExpr(env, n.right)]
     const slot = env.allocSlot()
+    const bindKind: 'const' | 'let' | 'assign' =
+      isDecl && left.kind === 'const' ? 'const' : isDecl && left.kind === 'let' ? 'let' : 'assign'
+    const bindStmts: IR[] = isDecl
+      ? lowerBind(env, pattern, ['local', slot], bindKind)
+      : pattern.type === 'MemberExpression'
+        ? [
+            [
+              'write',
+              lowerExpr(env, pattern.object),
+              pattern.computed
+                ? lowerExpr(env, pattern.property)
+                : ['str', pattern.property.type === 'Identifier' ? pattern.property.name : ''],
+              ['local', slot],
+            ],
+          ]
+        : lowerBind(env, pattern, ['local', slot], 'assign')
     return [
       withLabels(
-        [
-          'each',
-          slot,
-          source,
-          [
-            'block',
-            ...lowerBind(env, pattern, ['local', slot], left.kind),
-            lowerBlock(env, n.body),
-          ],
-        ],
+        ['each', slot, source, ['block', ...bindStmts, lowerBlock(env, n.body)]],
         labelIds,
       ),
     ]
@@ -169,7 +177,8 @@ function lowerSwitch(env: ScopeEnv, n: SwitchStatement): IR[] {
   const branches: IR = ['switch', lowerExpr(env, n.discriminant)]
   for (const c of n.cases) {
     for (const s of c.consequent)
-      if (s.type === 'VariableDeclaration') env.unit.fail(s, 'wrap case declarations in a block')
+      if (s.type === 'VariableDeclaration' && s.kind !== 'var')
+        env.unit.fail(s, 'wrap case declarations in a block')
     branches.push([
       'case',
       c.test ? lowerExpr(env, c.test) : ['none'],
@@ -309,8 +318,13 @@ export function lowerStatement(env: ScopeEnv, n: Stmt): IR[] {
     case 'BlockStatement':
       return env.scoped(() => [['block', ...lowerSequence(env, n.body)]])
     case 'VariableDeclaration':
-      if (!['const', 'let'].includes(n.kind) || n.declare)
-        env.unit.fail(n, 'only const and let supported')
+      if (!['const', 'let', 'var'].includes(n.kind) || n.declare)
+        env.unit.fail(n, 'only const, let and var supported')
+      if (n.kind === 'var') {
+        return n.declarations.flatMap((d) =>
+          d.init ? lowerBind(env, d.id, lowerExpr(env, d.init), 'assign') : [],
+        )
+      }
       return n.declarations.flatMap((d) =>
         lowerBind(
           env,
@@ -323,8 +337,23 @@ export function lowerStatement(env: ScopeEnv, n: Stmt): IR[] {
       return lowerForOf(env, n)
     case 'ForInStatement':
       return lowerForIn(env, n)
-    case 'ExpressionStatement':
+    case 'ExpressionStatement': {
+      const ex =
+        n.expression.type === 'ParenthesizedExpression' ? n.expression.expression : n.expression
+      if (ex.type === 'CallExpression' && ex.callee.type === 'Super') {
+        if (!env.home?.derived || env.home.kind !== 'ctor' || env.ready)
+          env.unit.fail(n, 'unexpected super()')
+        const args = ex.arguments.map((a) => lowerExpr(env, a))
+        env.ready = true
+        return [
+          [
+            'discard',
+            ['invoke', ['target', 'base', env.home.slot, ['undefined'], ['str', '']], ...args],
+          ],
+        ]
+      }
       return [lowerEffect(env, n.expression)]
+    }
     case 'ReturnStatement':
       if (env.noReturn) env.unit.fail(n, 'return is not allowed in static block')
       if (env.home?.kind === 'ctor' && n.argument) env.unit.fail(n, 'constructor return value')

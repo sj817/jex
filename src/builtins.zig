@@ -111,6 +111,7 @@ const Builtins = struct {
             if (comptime eq(u8, name, "object_getOwnPropertyDescriptors")) return Es2025Extra.getOwnPropertyDescriptors(args);
             if (comptime eq(u8, name, "object_getPrototypeOf")) return ObjectExtra.getPrototypeOf(args);
             if (comptime eq(u8, name, "object_setPrototypeOf")) return ObjectExtra.setPrototypeOf(args);
+            if (comptime eq(u8, name, "object_call")) return Es2025Extra.objectCall(args);
             if (comptime eq(u8, name, "dispose_check")) {
                 const is_a = arg(args, 1).truthy();
                 const val = arg(args, 0).read();

@@ -473,6 +473,16 @@ const UrlExtra = struct {
         return buildLegacyResult(.nil, .nil, .nil, .nil, .nil, .nil, hash_v, search_v, query_v, pathname_v, path_v, RtHelpers.makeStr(raw));
     }
 
+    fn newLegacyUrl(args: []const V) V {
+        defer Builtins.release(args);
+        const obj = buildLegacyResult(.nil, .nil, .nil, .nil, .nil, .nil, .nil, .nil, .nil, .nil, .nil, .nil);
+        const pairs = allocator.realloc(obj.collection.items, obj.collection.items.len + 2) catch @panic("out of memory");
+        pairs[pairs.len - 2] = str("\x00tag");
+        pairs[pairs.len - 1] = str("LegacyUrl");
+        obj.collection.items = pairs;
+        return obj;
+    }
+
     fn resolveLegacy(args: []const V) V {
         defer Builtins.release(args);
         const a0 = Builtins.arg(args, 0);

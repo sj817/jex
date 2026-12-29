@@ -90,7 +90,16 @@ export function lowerProcessMember(
   if (env.builtin(obj, 'process') && !n.computed && n.property.type === 'Identifier') {
     const prop = n.property.name
     if (prop === 'exitCode') return ['builtin', 'process_get_exitCode']
-    if (prop === 'defaultApp') return ['undefined']
+    if (
+      prop === 'defaultApp' ||
+      prop === 'type' ||
+      prop === 'browser' ||
+      prop === '__nwjs' ||
+      prop === 'noDeprecation' ||
+      prop === 'throwDeprecation' ||
+      prop === 'traceDeprecation'
+    )
+      return ['undefined']
     if (prop === 'connected') return ['builtin', 'process_connected']
     if (prop === 'send') return ['builtin', 'process_get_send']
     if (prop === 'stdin' || prop === 'stdout' || prop === 'stderr')

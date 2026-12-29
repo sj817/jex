@@ -119,6 +119,7 @@ export function lowerInstanceof(
     'DatabaseSync',
     'StatementSync',
     'NodeModule',
+    'LegacyUrl',
   ]) {
     if (env.importedCtor(right, tag)) return ['isTagged', tag, expr(env, left)]
   }
@@ -160,6 +161,8 @@ export function lowerBuiltinStaticMember(env: ScopeEnv, n: MemberExpression): IR
   if (n.computed || n.property.type !== 'Identifier') return null
   const prop = n.property.name
   if (env.builtin(obj, 'Math')) {
+    const fnVal = lowerBuiltinStaticFnValue(env, n, obj, prop)
+    if (fnVal) return fnVal
     const value = mathConstants.get(prop)
     if (value === undefined) env.unit.fail(n, 'unsupported Math member')
     return ['num', value]

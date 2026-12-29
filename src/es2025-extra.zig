@@ -269,4 +269,12 @@ const Es2025Extra = struct {
         CallStack.attach(value.collection);
         return value;
     }
+
+    fn objectCall(args: []const V) V {
+        defer Builtins.release(args);
+        const v = Builtins.arg(args, 0);
+        if (v == .undef or v == .nil) return Collection.make(false, &.{});
+        if (v == .collection or v == .callable) return v.read();
+        return Collection.make(false, &.{});
+    }
 };

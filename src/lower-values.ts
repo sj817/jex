@@ -1,22 +1,21 @@
-import type {
-  ArrowFunctionExpression,
-  Node,
-  Function as OxcFunction,
-  VariableDeclaration,
-} from 'oxc-parser'
+import type { ArrowFunctionExpression, Node, Function as OxcFunction } from 'oxc-parser'
 import {
   arrayCalls,
   callbackArity,
+  consoleCalls,
+  errorSubclasses,
   globalCalls,
+  globalCryptoCalls,
   type IR,
   jsonCalls,
+  mathCalls,
   numberCalls,
   objectCalls,
   stringCalls,
+  subtleCalls,
   throwingGlobalCalls,
   timerCalls,
 } from './ir.ts'
-import type { Stmt } from './modules.ts'
 import { wrapBuiltinFn } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
 
@@ -40,12 +39,120 @@ function wrapGlobalCall(env: ScopeEnv, site: Node, name: string): IR {
   })
 }
 
+const builtinCtorValues = new Map<string, [string, number, boolean, boolean]>([
+  ['Object', ['object_call', 1, false, false]],
+  ['Array', ['array_new', 1, true, false]],
+  ['Date', ['date_call', 1, false, false]],
+  ['RegExp', ['regex_call', 2, true, false]],
+  ['Map', ['mapNew', 0, true, false]],
+  ['Set', ['setNew', 0, true, false]],
+  ['WeakMap', ['weakmap_new', 0, true, true]],
+  ['WeakSet', ['weakset_new', 0, true, true]],
+  ['Promise', ['promise_new', 1, true, true]],
+  ['URL', ['url_new', 1, true, false]],
+  ['URLSearchParams', ['urlparams_new', 1, true, false]],
+  ['TextEncoder', ['text_encoder_new', 0, false, false]],
+  ['TextDecoder', ['text_decoder_new', 1, true, false]],
+  ['Uint8Array', ['uint8_new', 1, true, false]],
+  ['ArrayBuffer', ['arraybuffer_new', 1, true, false]],
+  ['DataView', ['dataview_new', 1, true, false]],
+  ['Headers', ['headers_new', 1, true, false]],
+  ['Request', ['request_new', 1, true, false]],
+  ['Response', ['response_new', 1, true, false]],
+  ['Event', ['event_new', 1, true, false]],
+  ['EventTarget', ['event_target_new', 0, true, true]],
+  ['AbortController', ['abort_controller_new', 0, true, true]],
+  ['Blob', ['blob_new', 1, true, false]],
+  ['File', ['file_new', 2, true, false]],
+  ['FormData', ['formdata_new', 0, true, false]],
+  ['Buffer', ['buffer_from', 1, true, false]],
+])
+
+function wrapConsoleMethod(env: ScopeEnv, site: Node, prop: string): IR {
+  if (prop === 'log') {
+    let id = env.state.builtinWrappers.get('console_log')
+    if (id === undefined) {
+      id = ++env.state.nextId
+      env.state.all[id] = [0, 0, [['return', ['log', ['spread', ['rest', 0]]]]]]
+      env.state.builtinWrappers.set('console_log', id)
+    }
+    return ['named', id, 1]
+  }
+  return wrapBuiltinFn(env, site, {
+    kind: 'builtin_fn',
+    op: `console_${prop}`,
+    arity: 1,
+    throws: false,
+    needsArc: false,
+  })
+}
+
+function materializeConsole(env: ScopeEnv, site: Node): IR {
+  const pairs: IR[] = [['str', 'log'], wrapConsoleMethod(env, site, 'log')]
+  for (const name of consoleCalls) {
+    env.state.objectMethods.add(name)
+    pairs.push(['str', name], wrapConsoleMethod(env, site, name))
+  }
+  return ['object', ...pairs]
+}
+
+function materializeCrypto(env: ScopeEnv, site: Node): IR {
+  const pairs: IR[] = []
+  for (const name of globalCryptoCalls) {
+    env.state.objectMethods.add(name)
+    pairs.push(
+      ['str', name],
+      wrapBuiltinFn(env, site, {
+        kind: 'builtin_fn',
+        op: `crypto_${name}`,
+        arity: 1,
+        throws: name === 'getRandomValues',
+        needsArc: name === 'getRandomValues',
+      }),
+    )
+  }
+  if (!env.state.noArc) {
+    const subtlePairs: IR[] = []
+    for (const name of subtleCalls) {
+      env.state.objectMethods.add(name)
+      subtlePairs.push(
+        ['str', name],
+        wrapBuiltinFn(env, site, {
+          kind: 'builtin_fn',
+          op: `subtle_${name}`,
+          arity: 2,
+          throws: true,
+          needsArc: true,
+        }),
+      )
+    }
+    pairs.push(['str', 'subtle'], ['object', ...subtlePairs])
+  }
+  return ['object', ...pairs]
+}
+
 export function lowerGlobalIdentValue(
   env: ScopeEnv,
   n: Extract<Node, { type: 'Identifier' }>,
 ): IR | null {
   if (n.name === 'process') return ['builtin', 'process_object']
+  if (n.name === 'console') return materializeConsole(env, n)
+  if (n.name === 'crypto') return materializeCrypto(env, n)
   if (globalCalls.has(n.name)) return wrapGlobalCall(env, n, n.name)
+  if ((errorSubclasses as readonly string[]).includes(n.name)) {
+    return wrapBuiltinFn(env, n, {
+      kind: 'builtin_fn',
+      op: `error_new_${n.name}`,
+      arity: 1,
+      throws: true,
+      needsArc: false,
+    })
+  }
+  const ctorSpec = builtinCtorValues.get(n.name)
+  if (ctorSpec) {
+    const [op, arity, throws, needsArc] = ctorSpec
+    return wrapBuiltinFn(env, n, { kind: 'builtin_fn', op, arity, throws, needsArc })
+  }
   return null
 }
 
@@ -53,6 +160,8 @@ export function lowerGlobalThisProp(env: ScopeEnv, n: Node, prop: string): IR {
   if (prop === 'undefined') return ['undefined']
   if (prop === 'NaN' || prop === 'Infinity') return ['special', prop]
   if (prop === 'process') return ['builtin', 'process_object']
+  if (prop === 'console') return materializeConsole(env, n)
+  if (prop === 'crypto') return materializeCrypto(env, n)
   if (globalCalls.has(prop)) return wrapGlobalCall(env, n, prop)
   return ['undefined']
 }
@@ -63,6 +172,36 @@ export function lowerBuiltinStaticFnValue(
   obj: Node,
   prop: string,
 ): IR | null {
+  if (env.builtin(obj, 'console') && (prop === 'log' || consoleCalls.has(prop))) {
+    return wrapConsoleMethod(env, site, prop)
+  }
+  if (env.builtin(obj, 'crypto') && prop === 'subtle') {
+    const subtlePairs: IR[] = []
+    for (const name of subtleCalls) {
+      env.state.objectMethods.add(name)
+      subtlePairs.push(
+        ['str', name],
+        wrapBuiltinFn(env, site, {
+          kind: 'builtin_fn',
+          op: `subtle_${name}`,
+          arity: 2,
+          throws: true,
+          needsArc: true,
+        }),
+      )
+    }
+    return ['object', ...subtlePairs]
+  }
+  if (env.builtin(obj, 'Math') && mathCalls.has(prop)) {
+    const key = `math_${prop}`
+    let id = env.state.builtinWrappers.get(key)
+    if (id === undefined) {
+      id = ++env.state.nextId
+      env.state.all[id] = [0, 0, [['return', ['math', prop, ['spread', ['rest', 0]]]]]]
+      env.state.builtinWrappers.set(key, id)
+    }
+    return ['named', id, 1]
+  }
   if (env.builtin(obj, 'Array')) {
     if (prop === 'isArray') {
       let id = env.state.builtinWrappers.get('array_isArray')
@@ -143,238 +282,10 @@ export function lowerFunctionExpr(
       classSelfs: env.classSelfs,
       selfFn: fnName ? { name: fnName, id, arity } : undefined,
       hasThis: hasThis || n.type !== 'ArrowFunctionExpression',
+      hasArguments: n.type !== 'ArrowFunctionExpression',
       isAsync: n.async,
       isGenerator: n.generator,
     },
   )
   return ['closure', id, arity, ...captures]
-}
-
-function walkRefs(node: unknown, refs: Set<string>, assigned: Set<string>) {
-  if (!node || typeof node !== 'object') return
-  if (Array.isArray(node)) {
-    for (const item of node) walkRefs(item, refs, assigned)
-    return
-  }
-  const n = node as Node
-  if (n.type === 'Identifier') {
-    refs.add(n.name)
-    return
-  }
-  if (n.type === 'MemberExpression') {
-    walkRefs(n.object, refs, assigned)
-    if (n.computed) walkRefs(n.property, refs, assigned)
-    return
-  }
-  if (n.type === 'Property') {
-    if (n.computed) walkRefs(n.key, refs, assigned)
-    walkRefs(n.value, refs, assigned)
-    return
-  }
-  if (n.type === 'AssignmentExpression' && n.left.type === 'Identifier') {
-    assigned.add(n.left.name)
-    walkRefs(n.right, refs, assigned)
-    return
-  }
-  if (n.type === 'UpdateExpression' && n.argument.type === 'Identifier') {
-    assigned.add(n.argument.name)
-    return
-  }
-  for (const val of Object.values(n)) {
-    if (val && typeof val === 'object') walkRefs(val, refs, assigned)
-  }
-}
-
-function walkClosureRefs(node: unknown, refs: Set<string>, insideFn = false) {
-  if (!node || typeof node !== 'object') return
-  if (Array.isArray(node)) {
-    for (const item of node) walkClosureRefs(item, refs, insideFn)
-    return
-  }
-  const n = node as Node
-  if (n.type === 'FunctionDeclaration') return
-  if (n.type === 'ArrowFunctionExpression' || n.type === 'FunctionExpression') {
-    const dummy = new Set<string>()
-    walkRefs(n.body, refs, dummy)
-    return
-  }
-  for (const val of Object.values(n)) {
-    if (val && typeof val === 'object') walkClosureRefs(val, refs, insideFn)
-  }
-}
-
-export type NestedFnPlan = {
-  before: Map<number, OxcFunction[]>
-  predeclared: Set<string>
-  mutated: Set<string>
-  hoistedVars: Set<string>
-}
-
-function collectDeclNames(d: VariableDeclaration): string[] {
-  const names: string[] = []
-  const visit = (p: Node | null | undefined) => {
-    if (!p) return
-    if (p.type === 'Identifier') names.push(p.name)
-    else if (p.type === 'AssignmentPattern') visit(p.left)
-    else if (p.type === 'RestElement') visit(p.argument)
-    else if (p.type === 'ArrayPattern') for (const e of p.elements) visit(e)
-    else if (p.type === 'ObjectPattern')
-      for (const prop of p.properties)
-        visit(prop.type === 'RestElement' ? prop.argument : prop.value)
-  }
-  for (const item of d.declarations) visit(item.id)
-  return names
-}
-
-function orderByDeps(fns: OxcFunction[], refsMap: Map<string, Set<string>>): OxcFunction[] {
-  const byName = new Map<string, OxcFunction>()
-  for (const f of fns) if (f.id) byName.set(f.id.name, f)
-  const visited = new Set<string>()
-  const out: OxcFunction[] = []
-  const visit = (name: string) => {
-    if (visited.has(name)) return
-    visited.add(name)
-    const refs = refsMap.get(name)
-    if (refs) {
-      for (const r of refs) if (r !== name && byName.has(r)) visit(r)
-    }
-    const fn = byName.get(name)
-    if (fn) out.push(fn)
-  }
-  for (const f of fns) if (f.id) visit(f.id.name)
-  return out
-}
-
-export function planNestedFunctions(nodes: Stmt[]): NestedFnPlan | null {
-  const fnDecls: { fn: OxcFunction; idx: number; name: string }[] = []
-  const varDeclIdx = new Map<string, { idx: number; kind: string; simple: boolean }>()
-  for (let i = 0; i < nodes.length; i++) {
-    const n = nodes[i]
-    if (n.type === 'FunctionDeclaration' && n.id) {
-      fnDecls.push({ fn: n, idx: i, name: n.id.name })
-    } else if (n.type === 'VariableDeclaration' && (n.kind === 'let' || n.kind === 'const')) {
-      for (const item of n.declarations) {
-        if (item.id.type === 'Identifier') {
-          varDeclIdx.set(item.id.name, { idx: i, kind: n.kind, simple: true })
-        } else {
-          for (const name of collectDeclNames({ ...n, declarations: [item] })) {
-            varDeclIdx.set(name, { idx: i, kind: n.kind, simple: false })
-          }
-        }
-      }
-    }
-  }
-  const hoistedVars = new Set<string>()
-  for (let i = 0; i < nodes.length; i++) {
-    const crefs = new Set<string>()
-    walkClosureRefs(nodes[i], crefs)
-    for (const r of crefs) {
-      const vd = varDeclIdx.get(r)
-      if (vd?.simple && vd.idx > i) hoistedVars.add(r)
-    }
-  }
-  if (!fnDecls.length && !hoistedVars.size) return null
-
-  const fnNames = new Set(fnDecls.map((f) => f.name))
-  const stmtRefs: Set<string>[] = []
-  const allAssigned = new Set<string>()
-  for (const n of nodes) {
-    const r = new Set<string>()
-    walkRefs(n, r, allAssigned)
-    stmtRefs.push(r)
-  }
-  const fnRefs = new Map<string, Set<string>>()
-  for (const f of fnDecls) fnRefs.set(f.name, stmtRefs[f.idx])
-
-  const before = new Map<number, OxcFunction[]>()
-  const predeclared = new Set<string>()
-  const mutated = new Set<string>()
-  const placedIdx = new Map<string, number>()
-
-  for (const f of fnDecls) {
-    if (allAssigned.has(f.name)) mutated.add(f.name)
-    let firstUse = f.idx
-    for (let i = 0; i < f.idx; i++) {
-      if (stmtRefs[i].has(f.name)) {
-        firstUse = i
-        break
-      }
-    }
-    let depIdx = -1
-    for (const r of stmtRefs[f.idx]) {
-      const vd = varDeclIdx.get(r)
-      if (vd && vd.idx < firstUse) depIdx = Math.max(depIdx, vd.idx)
-    }
-    const target = firstUse < f.idx ? Math.max(depIdx + 1, 0) : f.idx
-    placedIdx.set(f.name, target)
-    for (const r of stmtRefs[f.idx]) {
-      const vd = varDeclIdx.get(r)
-      if (vd?.simple && vd.idx >= target) hoistedVars.add(r)
-    }
-    const bucket = before.get(target) ?? []
-    bucket.push(f.fn)
-    before.set(target, bucket)
-  }
-
-  for (const [idx, bucket] of before) {
-    const ordered = orderByDeps(bucket, fnRefs)
-    before.set(idx, ordered)
-    const seen = new Set<string>()
-    for (const fn of ordered) {
-      const name = fn.id?.name ?? ''
-      const refs = fnRefs.get(name)
-      if (refs) {
-        for (const r of refs) {
-          if (r === name || !fnNames.has(r)) continue
-          const rIdx = placedIdx.get(r) ?? 0
-          if (rIdx > idx || (rIdx === idx && !seen.has(r))) predeclared.add(r)
-        }
-      }
-      seen.add(name)
-    }
-  }
-  return { before, predeclared, mutated, hoistedVars }
-}
-
-export function emitNestedFnDecl(
-  env: ScopeEnv,
-  fn: OxcFunction,
-  plan: NestedFnPlan,
-  emitInit: (id: Extract<Node, { type: 'Identifier' }>, val: IR, isConst: boolean) => IR[],
-): IR[] {
-  const id = fn.id
-  if (!id) env.unit.fail(fn, 'expected named function declaration')
-  const val = lowerFunctionExpr(env, fn, true)
-  if (plan.predeclared.has(id.name)) return [env.storeBinding(id, val)]
-  return emitInit(id, val, !plan.mutated.has(id.name))
-}
-
-export function prepareNestedFunctions(
-  env: ScopeEnv,
-  nodes: Stmt[],
-  bind: (env: ScopeEnv, n: Node, value: IR, kind: 'const' | 'let' | 'assign') => IR[],
-): { plan: NestedFnPlan | null; pre: IR[] } {
-  const plan = planNestedFunctions(nodes)
-  if (plan && env.moduleScope()) plan.hoistedVars.clear()
-  const pre: IR[] = []
-  for (const n of nodes) {
-    if (n.type === 'VariableDeclaration') {
-      for (const d of n.declarations) env.reserve(d.id)
-    } else if (n.type === 'FunctionDeclaration' && n.id) {
-      env.reserve(n.id)
-    }
-  }
-  if (plan) {
-    for (const n of nodes) {
-      if (n.type === 'VariableDeclaration' && (n.kind === 'let' || n.kind === 'const')) {
-        for (const d of n.declarations) {
-          if (d.id.type === 'Identifier' && plan.hoistedVars.has(d.id.name))
-            pre.push(...bind(env, d.id, ['undefined'], 'let'))
-        }
-      } else if (n.type === 'FunctionDeclaration' && n.id && plan.predeclared.has(n.id.name)) {
-        pre.push(...bind(env, n.id, ['undefined'], 'let'))
-      }
-    }
-  }
-  return { plan, pre }
 }

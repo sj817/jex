@@ -234,6 +234,7 @@ function lowerMethodMember(
     home: { slot, derived, kind: ctor ? 'ctor' : 'method', privates },
     privates,
     classSelfs,
+    hasArguments: true,
     isAsync: fn.async,
     isGenerator: fn.generator,
   })
