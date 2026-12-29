@@ -245,3 +245,14 @@ export function stage20FnPropsProtoTests({
     await checkUncaught(bin, 'proto-cycle', /Uncaught TypeError: Cyclic __proto__/)
   })
 }
+
+export function stage21WebIdiomsTests({ compare, checkCollections, rejectCall }: RunnerHooks) {
+  compare('examples/web-idioms-49.ts')
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/web-idioms-49-noarc.ts', flags, [[], ['long']])
+  }
+  checkCollections('tests/fixtures/web-idioms-49.ts', [], [[], ['long']], async (bin) => {
+    await rejectCall(bin, 'class-self', /cyclic reference/)
+    await rejectCall(bin, 'self-fn-cycle', /cyclic reference/)
+  })
+}

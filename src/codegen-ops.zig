@@ -134,13 +134,15 @@ fn emitPrivOp(e: anytype, op: S, args: []const Json) WriteError!bool {
         }
         try e.put(")");
     } else if (is(op, "setPriv")) {
-        try e.put("{ const pbase:V=");
+        e.serial += 1;
+        const id = e.serial;
+        try e.out.print("{{ const pbase{d}:V=", .{id});
         try e.emit(args[2]);
-        try e.put("; var psent=false; defer if(!psent) pbase.drop(); const pval:V=");
+        try e.out.print("; var psent{d}=false; defer if(!psent{d}) pbase{d}.drop(); const pval{d}:V=", .{ id, id, id, id });
         try e.emit(args[4]);
-        try e.out.print("; psent=true; LangOps.setPriv({d},{},pbase,\"", .{ args[0].integer, args[1].bool });
+        try e.out.print("; psent{d}=true; LangOps.setPriv({d},{},pbase{d},\"", .{ id, args[0].integer, args[1].bool, id });
         try e.escaped(at(args[3], 1).string);
-        try e.put("\",pval); }\n");
+        try e.out.print("\",pval{d}); }}\n", .{id});
         if (e.exceptions) try e.propagate();
     } else if (is(op, "callPriv")) {
         try e.out.print("LangOps.callPriv({d},{},", .{ args[0].integer, args[1].bool });
@@ -285,7 +287,16 @@ pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
         if (custom) try e.out.print("}}, .{s})", .{fk}) else try e.put("})");
     } else if (is(op, "selfClosure")) {
         const fk = e.fnKindTag(@intCast(args[0].integer));
-        try e.out.print("RtHelpers.cloneClosure(jex_fn_{d}, {d}, {s}.env, .{s})", .{ args[0].integer, args[1].integer, if (e.async_mode) "af" else "frame", fk });
+        if (e.async_mode) {
+            try e.out.print("RtHelpers.cloneClosure(jex_fn_{d}, {d}, af.env, .{s})", .{ args[0].integer, args[1].integer, fk });
+        } else {
+            try e.out.print("RtHelpers.selfClosure(jex_fn_{d}, {d}, frame.self_env, frame.env, .{s})", .{ args[0].integer, args[1].integer, fk });
+        }
+    } else if (is(op, "bindClosure")) {
+        const fk = e.fnKindTag(@intCast(args[0].integer));
+        try e.out.print("RtHelpers.bindClosure(jex_fn_{d}, {d}, ", .{ args[0].integer, args[1].integer });
+        try e.emit(args[2]);
+        try e.out.print(", .{s})", .{fk});
     } else if (is(op, "invoke")) {
         try e.put(if (is(tag(args[0]), "target")) "Class.invoke(" else "Callable.invoke(");
         try e.emit(args[0]);

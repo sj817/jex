@@ -1,5 +1,6 @@
 export type RuntimeFeatures = {
   lang_ops: boolean
+  array_extra: boolean
   weak: boolean
   obj_extra: boolean
   bigint: boolean
@@ -44,6 +45,7 @@ export type RuntimeFeatures = {
 export function emptyFeatures(): RuntimeFeatures {
   return {
     lang_ops: false,
+    array_extra: false,
     weak: false,
     obj_extra: false,
     bigint: false,
@@ -177,6 +179,7 @@ export function closeFeatures(f: RuntimeFeatures): RuntimeFeatures {
   if (f.v8) f.binary = true
   if (f.url) f.binary = true
   if (f.fs_os) f.binary = true
+  if (f.obj_extra) f.array_extra = true
   return f
 }
 

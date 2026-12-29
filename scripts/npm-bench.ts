@@ -203,9 +203,9 @@ function ensureInstalled(cases: readonly BenchCase[]) {
   }
 }
 
-function measureRun(cmd: string, args: string[], cwd: string) {
+function measureRun(cmd: string, args: string[], cwd: string, timeout = 180000) {
   const t0 = performance.now()
-  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 60000 })
+  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout })
   const ms = performance.now() - t0
   return { status: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '', ms }
 }

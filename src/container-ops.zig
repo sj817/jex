@@ -9,6 +9,9 @@ const CollectionOps = struct {
                 const sid = key.collection.symbol.?.id;
                 if (base == .collection and base.collection.kind == .object) {
                     if (base.collection.lookupSymbol(sid)) |slot| return slot.read();
+                    if (base.collection.class_id != null) {
+                        if (Class.lookupSymbol(base.collection, sid, base)) |sv| return sv;
+                    }
                     if (CallableProps.lookupProtoSymbol(base.collection, sid)) |slot| return slot.read();
                 } else if (base == .collection) if (base.collection.props) |p| {
                     if (p.lookupSymbol(sid)) |slot| return slot.read();
@@ -68,7 +71,10 @@ const CollectionOps = struct {
         }
         if ((self.kind == .map or self.kind == .set) and std.mem.eql(u8, name, "size")) return num(@floatFromInt(self.table.?.count));
         if (name.len > 0 and name[0] == 0) return .undef;
-        if (self.lookup(name)) |slot| return slot.read();
+        if (self.lookup(name)) |slot| return CallableProps.rehydrateOwner(slot.*, base);
+        if (comptime feat.obj_extra) if (self.has_weak and std.mem.eql(u8, name, "constructor")) {
+            if (Es2025Extra.lookupWeakCtor(self.id)) |wc| return wc;
+        };
         if (LangOps.lookupAccessor(self, "\x00g:", name)) |g| {
             return if (g.* == .callable) g.callable.callWithReceiver(base, &.{}) else .undef;
         }
@@ -88,6 +94,7 @@ const CollectionOps = struct {
                 if (!self.is_class and Class.table[id].builtin_error != null and std.mem.eql(u8, name, "name"))
                     return str(Class.table[id].builtin_error.?);
             }
+            if (Class.lookupDynProp(self, name, base)) |dv| return dv;
         }
         if (self.kind == .object) {
             if (CallableProps.lookupProtoProp(base, self, name)) |pv| return pv;
@@ -96,8 +103,19 @@ const CollectionOps = struct {
     }
 
     fn fallbackProperty(self: *Collection, name: []const u8) V {
+        if (self.kind == .object) {
+            if (self.lookup("\x00proto")) |ps| if (ps.* == .nil) return .undef;
+        }
+        if (comptime feat.obj_extra) {
+            if (std.mem.eql(u8, name, "__proto__")) return ObjectExtra.getPrototypeOf(&.{(V{ .collection = self }).read()});
+            if (std.mem.eql(u8, name, "toString") or std.mem.eql(u8, name, "hasOwnProperty") or std.mem.eql(u8, name, "valueOf") or std.mem.eql(u8, name, "propertyIsEnumerable")) {
+                const proto = Objects.protoSentinel(0, &.{});
+                defer proto.drop();
+                if (proto.collection.lookup(name)) |sl| return sl.read();
+            }
+        }
         const inherited = [_][]const u8{ "toString", "valueOf", "constructor", "__proto__", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "hasOwnProperty" };
-        for (inherited) |s| if (std.mem.eql(u8, name, s)) fail("prototype property");
+        for (inherited) |s| if (std.mem.eql(u8, name, s)) return .undef;
         if (self.kind == .map or self.kind == .set or self.kind == .iterator) {
             const members = [_][]const u8{ "set", "get", "has", "delete", "clear", "add", "keys", "values", "entries", "forEach", "next" };
             for (members) |s| if (std.mem.eql(u8, name, s)) fail("collection methods require direct calls");
@@ -119,7 +137,6 @@ const CollectionOps = struct {
             for (date_members) |s| if (std.mem.eql(u8, name, s)) fail("date methods require direct calls");
             return .undef;
         }
-        if (self.kind == .array and name.len > 0 and std.ascii.isAlphabetic(name[0])) fail("unsupported array property");
         return .undef;
     }
 
@@ -196,16 +213,18 @@ const CollectionOps = struct {
             return num(if (prefix) next else old);
         };
         if (base == .callable) {
+            var kbuf: [64]u8 = undefined;
             const p = CallableProps.getProps(base.callable) orelse fail("expected existing field");
-            const slot = p.lookup(key.str.bytes) orelse fail("expected existing field");
+            const slot = p.lookup(Collection.property(key, &kbuf)) orelse fail("expected existing field");
             if (p.is_frozen) return Flow.throwError("TypeError", "Cannot assign to read only property of object");
             return V.step(slot, inc, prefix);
         }
-        if (base != .collection or base.collection.kind != .object) fail("expected object");
+        if (base != .collection or (base.collection.kind != .object and base.collection.kind != .array)) fail("expected object");
         const self = base.collection;
-        const prop = key.str.bytes;
-        const has_acc = LangOps.lookupAccessor(self, "\x00g:", prop) != null or LangOps.lookupAccessor(self, "\x00s:", prop) != null or
-            (if (self.class_id) |cid| (Class.findAccessor(cid, self.is_class, false, prop) != null or Class.findAccessor(cid, self.is_class, true, prop) != null) else false);
+        var pbuf: [64]u8 = undefined;
+        const prop = Collection.property(key, &pbuf);
+        const has_acc = self.kind == .object and (LangOps.lookupAccessor(self, "\x00g:", prop) != null or LangOps.lookupAccessor(self, "\x00s:", prop) != null or
+            (if (self.class_id) |cid| (Class.findAccessor(cid, self.is_class, false, prop) != null or Class.findAccessor(cid, self.is_class, true, prop) != null) else false));
         if (has_acc) {
             const cur = getBorrowed(base, key.read());
             if (pending != null) {
@@ -382,14 +401,57 @@ const CollectionOps = struct {
             _ = Flow.throwError("TypeError", "Cannot assign to read only property of object");
             return;
         }
-        if (value.storage()) |node| {
+        if (comptime feat.obj_extra) if (self.kind == .object and std.mem.eql(u8, prop_name, "constructor") and Es2025Extra.tryAssignWeakCtor(self, value)) {
+            if (slot) |dest| dest.replace(.undef);
+            return;
+        };
+        const stored = CallableProps.detachOwnerClosure(self, value) orelse value;
+        if (stored.storage()) |node| {
             Collection.epoch += 1;
             if (node.reaches(self)) fail("cyclic reference");
         }
-        if (slot) |dest| return dest.replace(value);
-        if (self.kind == .array) fail("write requires an existing property or array index");
+        if (slot) |dest| return dest.replace(stored);
+        if (self.kind == .array) {
+            if (std.mem.eql(u8, prop_name, "length")) {
+                defer stored.drop();
+                const n = NumberBuiltin.toNumber(stored);
+                if (!std.math.isFinite(n) or n < 0 or n > 4294967295.0 or @trunc(n) != n) {
+                    _ = Flow.throwError("RangeError", "Invalid array length");
+                    return;
+                }
+                const new_len: usize = @intFromFloat(n);
+                if (new_len < self.items.len) {
+                    for (self.items[new_len..]) |it| it.drop();
+                    self.items = allocator.realloc(self.items, new_len) catch @panic("out of memory");
+                } else if (new_len > self.items.len) {
+                    const old_len = self.items.len;
+                    self.items = allocator.realloc(self.items, new_len) catch @panic("out of memory");
+                    @memset(self.items[old_len..], .undef);
+                }
+                return;
+            }
+            if (Objects.arrayIndex(prop_name)) |idx| {
+                if (idx >= 1_048_576) {
+                    stored.drop();
+                    fail("write requires an existing property or array index");
+                }
+                if (!self.is_extensible) {
+                    stored.drop();
+                    _ = Flow.throwError("TypeError", "Cannot add property, object is not extensible");
+                    return;
+                }
+                const old_len = self.items.len;
+                const new_len = @as(usize, idx) + 1;
+                self.items = allocator.realloc(self.items, new_len) catch @panic("out of memory");
+                if (idx > old_len) @memset(self.items[old_len..idx], .undef);
+                self.items[idx] = stored;
+                return;
+            }
+            stored.drop();
+            fail("write requires an existing property or array index");
+        }
         if (!self.is_extensible) {
-            value.drop();
+            stored.drop();
             _ = Flow.throwError("TypeError", "Cannot add property, object is not extensible");
             return;
         }
@@ -397,7 +459,7 @@ const CollectionOps = struct {
         const len = self.items.len;
         self.items = allocator.realloc(self.items, len + 2) catch @panic("out of memory");
         self.items[len] = k;
-        self.items[len + 1] = value;
+        self.items[len + 1] = stored;
     }
 
     fn assignProp(self: *Collection, key: V, value: V) void {
@@ -425,5 +487,88 @@ const CollectionOps = struct {
         self.items = allocator.realloc(self.items, len + 2) catch @panic("out of memory");
         self.items[len] = key.read();
         self.items[len + 1] = value;
+    }
+
+    fn makeForOf(src: V) V {
+        if (src == .str) {
+            Collection.next_id += 1;
+            const self = Collection.create(.iterator, 0, Collection.next_id);
+            const state = allocator.create(IterState) catch @panic("out of memory");
+            state.* = .{ .str_v = src };
+            self.iter = state;
+            return .{ .collection = self };
+        }
+        if (src != .collection) {
+            src.drop();
+            fail("expected iterable value");
+        }
+        const c = src.collection;
+        switch (c.kind) {
+            .iterator => return src,
+            .async_frame => {
+                if (comptime feat.async_rt) if (c.async_frame.?.gen_mode == .sync_gen) return src;
+                src.drop();
+                fail("expected iterable value");
+            },
+            .array, .set, .bytes, .typed_array => {
+                defer src.drop();
+                return Collection.makeIterator(c, .values);
+            },
+            .map, .search_params => {
+                defer src.drop();
+                return Collection.makeIterator(c, .entries);
+            },
+            .headers => {
+                defer src.drop();
+                if (comptime !feat.http_web) unreachable;
+                const arr = c.headers.?.makePairsArray(.entries);
+                defer arr.drop();
+                return Collection.makeIterator(arr.collection, .values);
+            },
+            .form_data => {
+                defer src.drop();
+                if (comptime !feat.http_web) unreachable;
+                const arr = c.form_data.?.makePairsArray(.entries);
+                defer arr.drop();
+                return Collection.makeIterator(arr.collection, .values);
+            },
+            .mime_params => {
+                defer src.drop();
+                if (comptime !feat.util_web) unreachable;
+                return MimeParamsObj.method("entries", src, &.{});
+            },
+            .object => {
+                if (comptime feat.symbol) {
+                    const it_fn: ?V = if (c.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot|
+                        slot.read()
+                    else if (c.class_id != null)
+                        Class.lookupSymbol(c, SymbolRuntime.ITERATOR_ID, src)
+                    else
+                        null;
+                    if (it_fn) |fn_v| {
+                        defer fn_v.drop();
+                        if (fn_v == .callable) {
+                            const iter_obj = fn_v.callable.callWithReceiver(src, &.{});
+                            src.drop();
+                            if (pending != null) {
+                                iter_obj.drop();
+                                return .undef;
+                            }
+                            return iter_obj;
+                        }
+                    }
+                }
+                src.drop();
+                fail("expected iterable value");
+            },
+            .proxy => if (comptime feat.proxy) return ProxyHooks.makeForOfProxy(src) else {
+                src.drop();
+                fail("expected iterable value");
+            },
+            else => {
+                src.drop();
+                fail("expected iterable value");
+            },
+        }
     }
 };

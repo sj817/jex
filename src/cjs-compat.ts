@@ -24,7 +24,13 @@ export type PackageType = 'module' | 'commonjs'
 export type CjsTransformResult = { code: string; hasNamedExports: string[] }
 
 type Edit = { start: number; end: number; text: string }
-type VisitCb = (n: Node, scopes: Set<string>[], sh?: Node, inTry?: boolean) => boolean | undefined
+type VisitCb = (
+  n: Node,
+  scopes: Set<string>[],
+  sh?: Node,
+  inTry?: boolean,
+  inDead?: boolean,
+) => boolean | undefined
 type TxCtx = ReturnType<typeof makeCtx>
 
 const IDENT_RE = /^[$_A-Za-z][$_A-Za-z0-9]*$/
@@ -92,15 +98,58 @@ function expProp(n: Node): { base: 'exports' | 'module'; prop: string } | null {
     return { base: 'exports', prop }
   return isModExp(n.object) ? { base: 'module', prop } : null
 }
-function reqSpecOrFail(n: CallExpression, file: string, source: string): string {
+function reqSpec(n: CallExpression): string | null {
   const a = n.arguments.length === 1 ? n.arguments[0] : null
   const tpl =
     a?.type === 'TemplateLiteral' && !a.expressions.length ? a.quasis[0]?.value.cooked : null
   const spec = a ? (litStr(a) ?? tpl) : null
-  if (typeof spec === 'string') return spec
+  return typeof spec === 'string' ? spec : null
+}
+function reqSpecOrFail(n: CallExpression, file: string, source: string): string {
+  const spec = reqSpec(n)
+  if (spec !== null) return spec
   const lines = source.slice(0, n.start).split('\n')
   const loc = `${file}:${lines.length}:${lines[lines.length - 1].length + 1}`
   throw new Error(`${loc} dynamic require() is not supported`)
+}
+function isDeadBrowserTest(n: Expression, sc: Set<string>[]): boolean {
+  const e = unwrap(n)
+  if (e.type === 'LogicalExpression' && e.operator === '||')
+    return isDeadBrowserTest(e.left, sc) && isDeadBrowserTest(e.right, sc)
+  if (e.type === 'BinaryExpression' && (e.operator === '===' || e.operator === '==')) {
+    const isProcTypeof = (x: Expression) =>
+      x.type === 'UnaryExpression' &&
+      x.operator === 'typeof' &&
+      x.argument.type === 'Identifier' &&
+      x.argument.name === 'process' &&
+      !isShadowed(sc, 'process')
+    if (
+      (isProcTypeof(e.left) && litStr(e.right) === 'undefined') ||
+      (isProcTypeof(e.right) && litStr(e.left) === 'undefined')
+    )
+      return true
+    if (
+      e.left.type === 'MemberExpression' &&
+      !e.left.computed &&
+      e.left.object.type === 'Identifier' &&
+      e.left.object.name === 'process' &&
+      !isShadowed(sc, 'process') &&
+      e.left.property.type === 'Identifier'
+    ) {
+      const p = e.left.property.name
+      if (p === 'type' && litStr(e.right) === 'renderer') return true
+      if (p === 'browser' && e.right.type === 'Literal' && e.right.value === true) return true
+    }
+  }
+  return (
+    e.type === 'MemberExpression' &&
+    !e.computed &&
+    e.object.type === 'Identifier' &&
+    e.object.name === 'process' &&
+    !isShadowed(sc, 'process') &&
+    e.property.type === 'Identifier' &&
+    (e.property.name === 'browser' || e.property.name === '__nwjs')
+  )
 }
 function collectObjKeys(obj: Expression, out: string[]): void {
   if (obj.type !== 'ObjectExpression') return
@@ -171,18 +220,20 @@ function walk(
   pat = false,
   sh?: Node,
   inTry = false,
+  inDead = false,
 ) {
-  if (!n || (!pat && cb(n, sc, sh, inTry))) return
+  if (!n || (!pat && cb(n, sc, sh, inTry, inDead))) return
   if (n.type.startsWith('TS')) {
-    if (n.type === 'TSParameterProperty') walk(n.parameter, sc, cb, true, undefined, inTry)
+    if (n.type === 'TSParameterProperty') walk(n.parameter, sc, cb, true, undefined, inTry, inDead)
     else if (TS_EXPR_RE.test(n.type) && 'expression' in n && isNode(n.expression))
-      walk(n.expression, sc, cb, pat, undefined, inTry)
+      walk(n.expression, sc, cb, pat, undefined, inTry, inDead)
     return
   }
   if (LEAF_RE.test(n.type) || ESM_STMT_RE.test(n.type)) return
   const inP = pat || n.type === 'ObjectPattern' || n.type === 'ArrayPattern'
   const add = scopeOf(n)
   if (add) sc.push(add)
+  const deadCons = n.type === 'IfStatement' && isDeadBrowserTest(n.test, sc)
   const rec = n as unknown as Record<string, unknown>
   const uncomp = 'computed' in n && !n.computed
   for (const k of visitorKeys[n.type] ?? []) {
@@ -203,8 +254,10 @@ function walk(
             n.type === 'ArrowFunctionExpression'
           ? false
           : inTry
+    const cDead = inDead || (deadCons && k === 'consequent')
     const c = rec[k]
-    for (const x of Array.isArray(c) ? c : [c]) if (isNode(x)) walk(x, sc, cb, cPat, cSh, cTry)
+    for (const x of Array.isArray(c) ? c : [c])
+      if (isNode(x)) walk(x, sc, cb, cPat, cSh, cTry, cDead)
   }
   if (add) sc.pop()
 }
@@ -235,17 +288,42 @@ export function detectCommonJs(ast: Program): boolean {
   return found
 }
 
-function tryReqImport(stmt: VariableDeclaration, st: TxCtx): string | null {
+function collectMutatedTopVars(ast: Program): Set<string> {
+  const out = new Set<string>()
+  for (const s of ast.body) {
+    walk(s, [new Set()], (n, sc) => {
+      if (
+        n.type === 'AssignmentExpression' &&
+        n.left.type === 'Identifier' &&
+        !isShadowed(sc, n.left.name)
+      )
+        out.add(n.left.name)
+      else if (
+        n.type === 'UpdateExpression' &&
+        n.argument.type === 'Identifier' &&
+        !isShadowed(sc, n.argument.name)
+      )
+        out.add(n.argument.name)
+      return false
+    })
+  }
+  return out
+}
+
+function tryReqImport(stmt: VariableDeclaration, st: TxCtx, mutated: Set<string>): string | null {
   const lines: string[] = []
   for (const d of stmt.declarations) {
     const init = d.init ? unwrap(d.init) : null
     if (init?.type !== 'CallExpression' || !isReqCall(init)) return null
     const q = JSON.stringify(reqSpecOrFail(init, st.file, st.source))
-    if (d.id.type === 'Identifier') lines.push(`import ${d.id.name} from ${q};`)
-    else if (d.id.type === 'ObjectPattern') {
+    if (d.id.type === 'Identifier') {
+      if (mutated.has(d.id.name)) return null
+      lines.push(`import ${d.id.name} from ${q};`)
+    } else if (d.id.type === 'ObjectPattern') {
       const specs: string[] = []
       for (const p of d.id.properties) {
         if (p.type !== 'Property' || p.computed || p.value.type !== 'Identifier') return null
+        if (mutated.has(p.value.name)) return null
         const k = propKey(p.key, false)
         if (k === null) return null
         const exp = keyLit(k)
@@ -302,9 +380,10 @@ function classifyTop(ast: Program, st: TxCtx) {
   const modExps: { stmt: Node; rhs: Expression }[] = []
   const propExps: { stmt: Node; prop: string; rhs: Expression }[] = []
   const noReq = !st.topNames.has('require')
+  const mutated = collectMutatedTopVars(ast)
   for (const stmt of ast.body) {
     if (stmt.type === 'VariableDeclaration' && noReq) {
-      const text = tryReqImport(stmt, st)
+      const text = tryReqImport(stmt, st, mutated)
       if (text) {
         st.edits.push({ start: stmt.start, end: stmt.end, text })
         st.skip.add(stmt)
@@ -423,12 +502,26 @@ function rewriteBody(ast: Program, st: TxCtx) {
     }
     return false
   }
+  const inNodeModules = /[\\/]node_modules[\\/]/.test(st.file)
   for (const stmt of ast.body)
-    walk(stmt, [st.topNames], (n, sc, sh, inTry) => {
+    walk(stmt, [st.topNames], (n, sc, sh, inTry, inDead) => {
       if (st.skip.has(n)) return true
       if (n.type === 'ThisExpression' && sc.length === 1) return checkTopThis(n, sc)
       if (n.type === 'CallExpression' && isReqCall(n) && !isShadowed(sc, 'require')) {
-        const spec = reqSpecOrFail(n, st.file, st.source)
+        if (inDead) {
+          st.edits.push({ start: n.start, end: n.end, text: 'undefined' })
+          return true
+        }
+        const maybeSpec = reqSpec(n)
+        if (maybeSpec === null && inNodeModules && sc.length > 1) {
+          st.edits.push({
+            start: n.start,
+            end: n.end,
+            text: '(() => { throw new Error("Dynamic require() is not supported in Jex AOT"); })()',
+          })
+          return true
+        }
+        const spec = maybeSpec ?? reqSpecOrFail(n, st.file, st.source)
         if (inTry && st.canResolve && !st.canResolve(spec)) {
           const msg = JSON.stringify(`Cannot find module '${spec}'`)
           st.edits.push({

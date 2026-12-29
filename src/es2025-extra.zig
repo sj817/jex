@@ -277,6 +277,135 @@ const Es2025Extra = struct {
         if (v == .collection or v == .callable) return v.read();
         return Collection.make(false, &.{});
     }
+
+    fn protoMethod(comptime name: []const u8) V {
+        const S = struct {
+            fn run(frame: Frame) V {
+                return Builtins.method(name, frame.receiver.read(), frame.args);
+            }
+        };
+        return .{ .callable = .{ .code = S.run, .arity = 1, .named = 0, .env = null } };
+    }
+
+    fn objToString(frame: Frame) V {
+        Builtins.release(frame.args);
+        return ObjectProtoOps.toStringCall(&.{frame.receiver.read()});
+    }
+
+    fn objHasOwn(frame: Frame) V {
+        const key = Builtins.arg(frame.args, 0).read();
+        Builtins.release(frame.args);
+        return ObjectProtoOps.hasOwnCall(&.{ frame.receiver.read(), key });
+    }
+
+    fn objValueOf(frame: Frame) V {
+        Builtins.release(frame.args);
+        return frame.receiver.read();
+    }
+
+    fn populateProto(comptime idx: usize, col: *Collection) void {
+        if (comptime idx == 0) {
+            CallableProps.appendRaw(col, str("toString"), .{ .callable = .{ .code = objToString, .arity = 0, .named = 0, .env = null } });
+            CallableProps.appendRaw(col, str("hasOwnProperty"), .{ .callable = .{ .code = objHasOwn, .arity = 1, .named = 0, .env = null } });
+            CallableProps.appendRaw(col, str("valueOf"), .{ .callable = .{ .code = objValueOf, .arity = 0, .named = 0, .env = null } });
+            CallableProps.appendRaw(col, str("propertyIsEnumerable"), .{ .callable = .{ .code = objHasOwn, .arity = 1, .named = 0, .env = null } });
+        } else if (comptime idx == 1) {
+            inline for (.{ "slice", "flat", "flatMap", "concat", "push", "pop", "shift", "unshift", "splice", "join", "indexOf", "lastIndexOf", "includes", "forEach", "map", "filter", "some", "every", "reduce", "reduceRight", "find", "findIndex", "reverse", "sort", "fill", "at" }) |m| {
+                CallableProps.appendRaw(col, str(m), protoMethod(m));
+            }
+        } else if (comptime idx == 2) {
+            inline for (.{ "slice", "split", "trim", "toLowerCase", "toUpperCase", "indexOf", "lastIndexOf", "replace", "replaceAll", "charAt", "charCodeAt", "substr", "substring", "startsWith", "endsWith", "includes", "toString", "valueOf" }) |m| {
+                CallableProps.appendRaw(col, str(m), protoMethod(m));
+            }
+        } else if (comptime idx == 3) {
+            inline for (.{ "toString", "toFixed" }) |m| {
+                CallableProps.appendRaw(col, str(m), protoMethod(m));
+            }
+        } else if (comptime idx == 4) {
+            inline for (.{ "call", "apply", "bind", "toString" }) |m| {
+                CallableProps.appendRaw(col, str(m), protoMethod(m));
+            }
+        }
+    }
+
+    const WeakCtor = struct {
+        proto_id: u64,
+        env: *Collection,
+        code: *const fn (Frame) V,
+        arity: usize,
+        fn_kind: Callable.FnKind,
+    };
+    var weak_ctors: std.ArrayList(WeakCtor) = .empty;
+
+    fn cleanupWeakCtors() void {
+        weak_ctors.deinit(allocator);
+        weak_ctors = .empty;
+    }
+
+    fn onProtoFreed(id: u64) void {
+        var i: usize = weak_ctors.items.len;
+        while (i > 0) {
+            i -= 1;
+            const e = weak_ctors.items[i];
+            if (e.proto_id == id or e.env.id == id) _ = weak_ctors.swapRemove(i);
+        }
+    }
+
+    fn registerWeakCtor(proto: *Collection, c: Callable) void {
+        const env = c.env orelse return;
+        for (weak_ctors.items) |*e| {
+            if (e.proto_id == proto.id) {
+                e.* = .{ .proto_id = proto.id, .env = env, .code = c.code, .arity = c.arity, .fn_kind = c.fn_kind };
+                proto.has_weak = true;
+                env.has_weak = true;
+                return;
+            }
+        }
+        weak_ctors.append(allocator, .{ .proto_id = proto.id, .env = env, .code = c.code, .arity = c.arity, .fn_kind = c.fn_kind }) catch @panic("out of memory");
+        proto.has_weak = true;
+        env.has_weak = true;
+    }
+
+    fn lookupWeakCtor(proto_id: u64) ?V {
+        for (weak_ctors.items) |e| {
+            if (e.proto_id == proto_id) {
+                return .{ .callable = .{ .code = e.code, .arity = e.arity, .named = 0, .env = e.env.read().collection, .fn_kind = e.fn_kind } };
+            }
+        }
+        return null;
+    }
+
+    fn detachProtoCtor(owner_env: *Collection, value: V) bool {
+        if (!use_arc or value != .collection or value.collection.kind != .object) return false;
+        const proto = value.collection;
+        const ctor_slot = proto.lookup("constructor") orelse return false;
+        if (ctor_slot.* != .callable) return false;
+        const c = ctor_slot.callable;
+        const c_env = c.env orelse return false;
+        if (c_env.id != owner_env.id) return false;
+        const saved = ctor_slot.*;
+        ctor_slot.* = .undef;
+        Collection.epoch += 1;
+        if (proto.reaches(owner_env)) {
+            ctor_slot.* = saved;
+            return false;
+        }
+        registerWeakCtor(proto, c);
+        if (comptime feat.lang_ops) _ = LangOps.removeRawKey(proto, "constructor");
+        saved.drop();
+        return true;
+    }
+
+    fn tryAssignWeakCtor(proto: *Collection, value: V) bool {
+        if (!use_arc or value != .callable) return false;
+        const c = value.callable;
+        const p = CallableProps.getProps(c) orelse return false;
+        const ps = p.lookup("prototype") orelse return false;
+        if (ps.* != .collection or ps.collection.id != proto.id) return false;
+        registerWeakCtor(proto, c);
+        value.drop();
+        return true;
+    }
 };
 
 const RegexEscape = struct {

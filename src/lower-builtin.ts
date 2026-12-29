@@ -191,6 +191,7 @@ export function lowerBuiltinStaticMember(env: ScopeEnv, n: MemberExpression): IR
   }
   if (env.builtin(obj, 'Symbol')) {
     if (symbolWellKnown.has(prop)) return ['builtin', `symbol_wk_${prop}`]
+    if (prop === 'prototype') return ['builtin', 'proto_object']
     env.unit.fail(n, `unsupported Symbol.${prop}`)
   }
   if (env.builtin(obj, 'navigator')) {
@@ -205,10 +206,15 @@ export function lowerBuiltinStaticMember(env: ScopeEnv, n: MemberExpression): IR
       env.state.control = env.state.exceptions = true
       return ['builtin', 'error_get_stackTraceLimit']
     }
+    if (prop === 'prepareStackTrace') return ['undefined']
+    const fnVal = lowerBuiltinStaticFnValue(env, n, obj, prop)
+    if (fnVal) return fnVal
     env.unit.fail(n, `unsupported Error.${prop}`)
   }
   if (env.builtin(obj, 'Buffer')) {
     if (prop === 'poolSize') return ['builtin', 'buffer_poolSize']
+    const fnVal = lowerBuiltinStaticFnValue(env, n, obj, prop)
+    if (fnVal) return fnVal
     env.unit.fail(n, `unsupported Buffer.${prop}`)
   }
   if (prop === 'BYTES_PER_ELEMENT') {

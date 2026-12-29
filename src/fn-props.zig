@@ -89,6 +89,9 @@ const CallableProps = struct {
         while (cur) |p| : (depth += 1) {
             if (depth >= 32) return null;
             if (p.lookup(key)) |sl| return sl.read();
+            if (comptime feat.obj_extra) if (p.has_weak and eq(u8, key, "constructor")) {
+                if (Es2025Extra.lookupWeakCtor(p.id)) |wc| return wc;
+            };
             if (LangOps.lookupAccessor(p, "\x00g:", key)) |g| {
                 return if (g.* == .callable) g.callable.callWithReceiver(receiver, &.{}) else .undef;
             }
@@ -155,22 +158,84 @@ const CallableProps = struct {
         return lookupProtoSlot(p, name);
     }
 
-    fn invokeSlot(slot: *V, base: V, args: []const V) V {
-        if (slot.* == .callable) {
+    fn detachOwnerClosure(self: *Collection, value: V) ?V {
+        if (!use_arc or self.kind != .object or value != .callable) return null;
+        const env = value.callable.env orelse return null;
+        if (env.refs != 1 or env.items.len == 0 or env.items.len > 64) return null;
+        var mask: u64 = 0;
+        for (env.items, 0..) |it, i| {
+            if (it == .collection and it.collection.id == self.id) {
+                mask |= (@as(u64, 1) << @intCast(i));
+            }
+        }
+        if (mask == 0) return null;
+        for (env.items, 0..) |it, i| {
+            if ((mask & (@as(u64, 1) << @intCast(i))) != 0) continue;
+            if (it.storage()) |n| {
+                Collection.epoch += 1;
+                if (n.reaches(self)) return null;
+            }
+        }
+        if (env.props) |p| {
+            Collection.epoch += 1;
+            if (p.reaches(self)) return null;
+        }
+        for (env.items, 0..) |*slot, i| {
+            if ((mask & (@as(u64, 1) << @intCast(i))) != 0) slot.replace(.undef);
+        }
+        env.owner_slots |= mask;
+        return value;
+    }
+
+    fn rehydrateOwner(val: V, owner: V) V {
+        if (val == .callable) if (val.callable.env) |env| if (env.owner_slots != 0) {
+            const copy = Collection.make(true, &.{});
+            copy.collection.items = allocator.alloc(V, env.items.len) catch @panic("out of memory");
+            for (env.items, 0..) |it, i| {
+                const bit = @as(u64, 1) << @intCast(i);
+                copy.collection.items[i] = if (i < 64 and (env.owner_slots & bit) != 0) owner.read() else it.read();
+            }
+            if (env.props) |p| copy.collection.props = p.read().collection;
+            return .{ .callable = .{ .code = val.callable.code, .arity = val.callable.arity, .named = 0, .env = copy.collection, .fn_kind = val.callable.fn_kind } };
+        };
+        return val.read();
+    }
+
+    fn invokeVal(fn_val: V, base: V, args: []const V) V {
+        defer fn_val.drop();
+        if (pending != null) {
+            base.drop();
+            Builtins.release(args);
+            return .undef;
+        }
+        if (fn_val == .callable) {
             defer base.drop();
-            const fn_val = slot.read();
-            defer fn_val.drop();
             return fn_val.callable.callWithReceiver(base, args);
         }
-        if (comptime feat.proxy) if (ProxyOps.isProxy(slot.*)) {
+        if (comptime feat.proxy) if (ProxyOps.isProxy(fn_val)) {
             defer base.drop();
-            const fn_val = slot.read();
-            defer fn_val.drop();
             return ProxyOps.trapApply(fn_val, base, args);
         };
         defer base.drop();
         defer Builtins.release(args);
         return Flow.throwError("TypeError", "Property is not a function");
+    }
+
+    fn lookupMethodVal(receiver: V, obj: *Collection, name: []const u8) ?V {
+        if (obj.lookup(name)) |sl| return rehydrateOwner(sl.*, receiver);
+        if (LangOps.lookupAccessor(obj, "\x00g:", name)) |g| {
+            return if (g.* == .callable) g.callable.callWithReceiver(receiver, &.{}) else .undef;
+        }
+        return lookupProtoProp(receiver, obj, name);
+    }
+
+    fn lookupCallableMethodVal(base: V, name: []const u8) ?V {
+        const p = getProps(base.callable) orelse return null;
+        return lookupMethodVal(base, p, name);
+    }
+
+    fn invokeSlot(slot: *V, base: V, args: []const V) V {
+        return invokeVal(rehydrateOwner(slot.*, base), base, args);
     }
 
     fn getProp(base: V, key: V) V {
@@ -206,13 +271,11 @@ const CallableProps = struct {
     }
 
     fn defineOnProps(receiver: V, p: *Collection, owner: ?*Collection, key: V, value: V) void {
-        if (owner) |o| {
-            if (value.storage()) |node| {
+        if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
+            if (owner) |o| if (value.storage()) |node| {
                 Collection.epoch += 1;
                 if (node.reaches(o)) fail("cyclic reference");
-            }
-        }
-        if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
+            };
             CollectionOps.define(.{ .collection = p }, key.read(), value);
             return;
         };
@@ -221,6 +284,15 @@ const CallableProps = struct {
         if (p.lookup(name) == null) {
             if (CollectionOps.trySetAccessor(receiver, p, name, value)) return;
             if (trySetProtoAccessor(receiver, p, name, value)) return;
+        }
+        if (owner) |o| {
+            if (comptime feat.obj_extra) if (eq(u8, name, "prototype")) {
+                _ = Es2025Extra.detachProtoCtor(o, value);
+            };
+            if (value.storage()) |node| {
+                Collection.epoch += 1;
+                if (node.reaches(o)) fail("cyclic reference");
+            }
         }
         CollectionOps.define(.{ .collection = p }, key.read(), value);
     }
@@ -239,7 +311,7 @@ const CallableProps = struct {
         const receiver = Collection.make(false, &.{});
         const proto = ensurePrototype(c);
         defer proto.drop();
-        if (proto == .collection and proto.collection.kind == .object) {
+        if ((proto == .collection and proto.collection.kind == .object) or proto == .callable) {
             appendRaw(receiver.collection, str("\x00proto"), proto.read());
         }
         const ret = c.callWithReceiver(receiver, args);
@@ -260,17 +332,22 @@ const CallableProps = struct {
     }
 
     fn isInstanceOf(value: V, c: Callable) bool {
-        if (value != .collection) return false;
         const target_proto = blk: {
             const p = getProps(c) orelse return false;
             const sl = p.lookup("prototype") orelse return false;
-            if (sl.* != .collection or sl.collection.kind != .object) return false;
-            break :blk sl.collection.id;
+            if (sl.* == .collection and sl.collection.kind == .object) break :blk sl.collection.id;
+            if (sl.* == .callable) {
+                const cp = getProps(sl.callable) orelse return false;
+                break :blk cp.id;
+            }
+            return false;
         };
-        const start: ?*Collection = if (value.collection.kind == .object)
-            value.collection
+        const start: ?*Collection = if (value == .callable)
+            getProps(value.callable)
+        else if (value == .collection)
+            (if (value.collection.kind == .object) value.collection else value.collection.props)
         else
-            value.collection.props;
+            return false;
         var cur = if (start) |s| nextProto(s) else null;
         var depth: usize = 0;
         while (cur) |proto| : (depth += 1) {
@@ -395,6 +472,92 @@ const CallableProps = struct {
         }
         if (!has_len) pack.add(str("length"));
         if (!has_name) pack.add(str("name"));
+    }
+
+    fn httpListenThunk(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        if (comptime !feat.http_node) unreachable;
+        if (frame.receiver != .collection or frame.receiver.collection.kind != .http_server)
+            return Flow.throwError("TypeError", "Server.listen called on incompatible receiver");
+        return NodeHttpServer.serverListen(frame.receiver, frame.args);
+    }
+
+    fn arraySliceThunk(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        if (frame.receiver == .collection and frame.receiver.collection.kind == .array) {
+            return Builtins.array("slice", frame.receiver, frame.receiver.collection, frame.args);
+        }
+        return Flow.throwError("TypeError", "Array.prototype.slice called on non-array");
+    }
+
+    fn callComputed(args: []const V) V {
+        if (args.len < 2) {
+            Builtins.release(args);
+            return Flow.throwError("TypeError", "Computed call requires target and key");
+        }
+        const base = args[0];
+        const key = args[1];
+        const rest = args[2..];
+        defer key.drop();
+        var buf: [64]u8 = undefined;
+        const name = Collection.property(key, &buf);
+        if (comptime feat.http_web) if (base == .collection) {
+            if (base.collection.kind == .http_request) {
+                defer base.drop();
+                defer Builtins.release(rest);
+                inline for (.{ "text", "json", "bytes", "arrayBuffer", "blob", "formData", "clone" }) |m| {
+                    if (eq(u8, name, m)) return RequestBuiltin.method(m, base, rest);
+                }
+            } else if (base.collection.kind == .http_response) {
+                defer base.drop();
+                defer Builtins.release(rest);
+                inline for (.{ "text", "json", "bytes", "arrayBuffer", "blob", "formData", "clone" }) |m| {
+                    if (eq(u8, name, m)) return ResponseBuiltin.method(m, base, rest);
+                }
+            }
+        };
+        if (base == .collection and base.collection.kind == .object and base.collection.class_id != null) {
+            const c = base.collection;
+            if (c.lookup(name)) |sl| return invokeSlot(sl, base, rest);
+            const kind: Class.Kind = if (c.is_class) .static_method else .method;
+            var cur = c.class_id;
+            while (cur) |id| : (cur = Class.table[id].parent) {
+                if (Class.find(id, kind, name)) |m| {
+                    defer base.drop();
+                    return m.code(.{ .receiver = base, .args = rest });
+                }
+            }
+        }
+        const fv = CollectionOps.getBorrowed(base, key.read());
+        return invokeVal(fv, base, rest);
+    }
+
+    fn getCallableMember(args: []const V) V {
+        defer Builtins.release(args);
+        const base = Builtins.arg(args, 0);
+        const key = Builtins.arg(args, 1);
+        var buf: [64]u8 = undefined;
+        const name = Collection.property(key, &buf);
+        if (base == .collection) {
+            const c = base.collection;
+            if (c.kind == .object and c.class_id != null) {
+                if (c.lookup(name)) |sl| return rehydrateOwner(sl.*, base);
+                const kind: Class.Kind = if (c.is_class) .static_method else .method;
+                var cur = c.class_id;
+                while (cur) |id| : (cur = Class.table[id].parent) {
+                    if (Class.find(id, kind, name)) |m| return Callable.make(m.code, 64, 0, &.{});
+                }
+            }
+            if (comptime feat.http_node) if (c.kind == .http_server and eq(u8, name, "listen")) {
+                return Callable.make(httpListenThunk, 64, 0, &.{});
+            };
+            if (c.kind == .object and eq(u8, name, "slice")) {
+                if (Objects.proto_sentinels[1]) |ap| if (c.id == ap.id) {
+                    return Callable.make(arraySliceThunk, 2, 0, &.{});
+                };
+            }
+        }
+        return CollectionOps.getBorrowed(base, key.read());
     }
 
     fn getCallableDesc(c: Callable, key: []const u8) V {

@@ -137,6 +137,16 @@ function lowerMemberAssignment(
     env.state.control = env.state.exceptions = true
     return ['discard', ['builtin', 'error_set_stackTraceLimit', expr(env, n.right)]]
   }
+  if (
+    !target.computed &&
+    target.property.type === 'Identifier' &&
+    target.property.name === 'prepareStackTrace' &&
+    env.builtin(target.object, 'Error')
+  ) {
+    if (n.type !== 'AssignmentExpression' || n.operator !== '=')
+      env.unit.fail(n, 'Error.prepareStackTrace only supports = assignment')
+    return ['discard', expr(env, n.right)]
+  }
   if (isProcessExitCodeTarget(env, target)) {
     if (n.type !== 'AssignmentExpression' || n.operator !== '=')
       env.unit.fail(n, 'process.exitCode only supports = assignment')
@@ -166,8 +176,8 @@ function lowerMemberAssignment(
     return ['define', ['str', field], expr(env, n.right)]
   if (env.state.noArc) env.unit.fail(target, 'property writes require ARC')
   if (n.type === 'UpdateExpression') {
-    if (field === undefined) env.unit.fail(n, 'only simple property update supported')
-    return ['stepField', expr(env, target.object), ['str', field], n.operator === '++', n.prefix]
+    const key: IR = target.computed ? expr(env, target.property) : ['str', field ?? '']
+    return ['stepField', expr(env, target.object), key, n.operator === '++', n.prefix]
   }
   if (n.operator === '=') {
     env.state.control = env.state.exceptions = true
@@ -301,27 +311,32 @@ function lowerPrivateAssignExpr(
   ]
 }
 
-function lowerMemberAssignExpr(
+function lowerSpecialMemberAssignExpr(
   env: ScopeEnv,
   target: MemberExpression,
   n: AssignmentExpression,
   expr: ExprLower,
-): IR {
+): IR | null {
   if (
     !target.computed &&
     target.property.type === 'Identifier' &&
-    target.property.name === 'stackTraceLimit' &&
     env.builtin(target.object, 'Error')
   ) {
-    if (n.operator !== '=') env.unit.fail(n, 'Error.stackTraceLimit only supports = assignment')
-    env.state.control = env.state.exceptions = true
-    const valSlot = env.allocSlot()
-    return [
-      'seq',
-      ['init', valSlot, expr(env, n.right)],
-      ['discard', ['builtin', 'error_set_stackTraceLimit', ['local', valSlot]]],
-      ['local', valSlot],
-    ]
+    if (target.property.name === 'stackTraceLimit') {
+      if (n.operator !== '=') env.unit.fail(n, 'Error.stackTraceLimit only supports = assignment')
+      env.state.control = env.state.exceptions = true
+      const valSlot = env.allocSlot()
+      return [
+        'seq',
+        ['init', valSlot, expr(env, n.right)],
+        ['discard', ['builtin', 'error_set_stackTraceLimit', ['local', valSlot]]],
+        ['local', valSlot],
+      ]
+    }
+    if (target.property.name === 'prepareStackTrace') {
+      if (n.operator !== '=') env.unit.fail(n, 'Error.prepareStackTrace only supports = assignment')
+      return expr(env, n.right)
+    }
   }
   if (isProcessExitCodeTarget(env, target)) {
     if (n.operator !== '=') env.unit.fail(n, 'process.exitCode only supports = assignment')
@@ -334,6 +349,17 @@ function lowerMemberAssignExpr(
       ['local', valSlot],
     ]
   }
+  return null
+}
+
+function lowerMemberAssignExpr(
+  env: ScopeEnv,
+  target: MemberExpression,
+  n: AssignmentExpression,
+  expr: ExprLower,
+): IR {
+  const special = lowerSpecialMemberAssignExpr(env, target, n, expr)
+  if (special) return special
   if (env.namespace(target)) env.unit.fail(target, 'cannot write to a module namespace')
   if (target.property.type === 'PrivateIdentifier')
     return lowerPrivateAssignExpr(env, target, n, expr)

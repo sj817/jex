@@ -10,9 +10,10 @@ import type {
 } from 'oxc-parser'
 import type { IR } from './ir.ts'
 import { lowerAssignment } from './lower-assign.ts'
-import { lowerClassDeclaration } from './lower-class.ts'
+import { lowerClassDeclaration, lowerClassExpression } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
-import { emitNestedFnDecl, type NestedFnPlan, prepareNestedFunctions } from './lower-hoist.ts'
+import { emitNestedFnBucket, type NestedFnPlan, prepareNestedFunctions } from './lower-hoist.ts'
+import { lowerFunctionExpr, lowerSiblingClosures } from './lower-values.ts'
 import type { Stmt } from './modules.ts'
 import type { ScopeEnv } from './scope.ts'
 
@@ -174,16 +175,23 @@ function lowerTry(env: ScopeEnv, n: TryStatement): IR[] {
 
 function lowerSwitch(env: ScopeEnv, n: SwitchStatement): IR[] {
   env.state.control = true
-  const branches: IR = ['switch', lowerExpr(env, n.discriminant)]
+  const disc = lowerExpr(env, n.discriminant)
+  const seenLex = new Set<string>()
+  const branches: IR = ['switch', disc]
   for (const c of n.cases) {
-    for (const s of c.consequent)
-      if (s.type === 'VariableDeclaration' && s.kind !== 'var')
-        env.unit.fail(s, 'wrap case declarations in a block')
-    branches.push([
-      'case',
-      c.test ? lowerExpr(env, c.test) : ['none'],
-      ['block', ...lowerSequence(env, c.consequent)],
-    ])
+    for (const s of c.consequent) {
+      if (s.type === 'VariableDeclaration' && s.kind !== 'var') {
+        for (const d of s.declarations) {
+          if (d.id.type === 'Identifier') {
+            if (seenLex.has(d.id.name)) env.unit.fail(s, `duplicate binding ${d.id.name}`)
+            seenLex.add(d.id.name)
+          }
+        }
+      }
+    }
+    const testIr: IR = c.test ? lowerExpr(env, c.test) : ['none']
+    const bodyIr = env.scoped<IR>(() => ['block', ...lowerSequence(env, c.consequent)])
+    branches.push(['case', testIr, bodyIr])
   }
   return [branches]
 }
@@ -305,6 +313,12 @@ export function lowerStatement(env: ScopeEnv, n: Stmt): IR[] {
     case 'SwitchStatement':
       return lowerSwitch(env, n)
     case 'ClassDeclaration':
+      if (!env.moduleScope() && n.id) {
+        const existing = env.lookup(n.id.name)
+        const clsExpr = lowerClassExpression(env, n)
+        if (existing && !existing.pending) return [env.storeBinding(n.id, clsExpr)]
+        return lowerBind(env, n.id, clsExpr, 'let')
+      }
       return lowerClassDeclaration(env, n)
     case 'ExportDefaultDeclaration': {
       const d = n.declaration
@@ -356,7 +370,6 @@ export function lowerStatement(env: ScopeEnv, n: Stmt): IR[] {
     }
     case 'ReturnStatement':
       if (env.noReturn) env.unit.fail(n, 'return is not allowed in static block')
-      if (env.home?.kind === 'ctor' && n.argument) env.unit.fail(n, 'constructor return value')
       return [['return', n.argument ? lowerExpr(env, n.argument) : ['undefined']]]
     case 'IfStatement': {
       const parts: IR = ['if', lowerExpr(env, n.test), lowerBlock(env, n.consequent)]
@@ -404,31 +417,46 @@ function lowerSeqItems(
   const out: IR[] = []
   for (let i = 0; i < nodes.length; i++) {
     const absIdx = offset + i
-    const pendingFns = plan?.before.get(absIdx)
-    if (pendingFns && plan) {
-      for (const fn of pendingFns) {
-        out.push(
-          ...emitNestedFnDecl(env, fn, plan, (id, val, isConst) =>
-            lowerBind(env, id, val, isConst ? 'const' : 'let'),
-          ),
-        )
-      }
-    }
+    if (plan) out.push(...emitNestedFnBucket(env, absIdx, plan, lowerBind))
     const n = nodes[i]
     if (n.type === 'FunctionDeclaration') continue
+    const sibGroup = plan?.siblingGroups.get(absIdx)
+    if (sibGroup) {
+      out.push(...lowerSiblingClosures(env, sibGroup, lowerBind))
+      i += sibGroup.count - 1
+      continue
+    }
     if (n.type === 'VariableDeclaration' && (n.kind === 'using' || n.kind === 'await using')) {
       out.push(...lowerSyncUsing(env, n, 0, nodes.slice(i + 1)))
       break
     }
     if (
       n.type === 'VariableDeclaration' &&
-      (n.kind === 'let' || n.kind === 'const') &&
-      plan?.hoistedVars.size &&
-      n.declarations.some((d) => d.id.type === 'Identifier' && plan.hoistedVars.has(d.id.name))
+      (n.kind === 'let' || n.kind === 'const' || n.kind === 'var') &&
+      ((plan?.hoistedVars.size &&
+        n.declarations.some(
+          (d) => d.id.type === 'Identifier' && plan.hoistedVars.has(d.id.name),
+        )) ||
+        (plan?.selfClosures.size &&
+          n.declarations.some(
+            (d) => d.id.type === 'Identifier' && plan.selfClosures.has(d.id.name),
+          )))
     ) {
-      const bindKind = n.kind === 'const' ? 'const' : 'let'
+      const bindKind = n.kind === 'const' ? 'const' : n.kind === 'var' ? 'assign' : 'let'
       for (const d of n.declarations) {
-        const val = d.init ? lowerExpr(env, d.init) : (['undefined'] as IR)
+        if (n.kind === 'var' && !d.init) continue
+        let val: IR
+        if (
+          d.id.type === 'Identifier' &&
+          plan.selfClosures.has(d.id.name) &&
+          d.init &&
+          (d.init.type === 'ArrowFunctionExpression' ||
+            (d.init.type === 'FunctionExpression' && !d.init.id))
+        ) {
+          val = lowerFunctionExpr(env, d.init, false, d.id.name)
+        } else {
+          val = d.init ? lowerExpr(env, d.init) : ['undefined']
+        }
         if (d.id.type === 'Identifier' && plan.hoistedVars.has(d.id.name)) {
           out.push(env.storeBinding(d.id, val))
         } else {

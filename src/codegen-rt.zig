@@ -4,6 +4,7 @@ const WriteError = std.Io.Writer.Error;
 
 pub const Features = struct {
     lang_ops: bool = false,
+    array_extra: bool = false,
     weak: bool = false,
     obj_extra: bool = false,
     bigint: bool = false,
@@ -112,7 +113,11 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool) WriteError
     try out.writeAll(@embedFile("builtins.zig"));
     try out.writeAll(@embedFile("number.zig"));
     try out.writeAll(@embedFile("string-extra.zig"));
-    try out.writeAll(@embedFile("array-extra.zig"));
+    if (f.array_extra) {
+        try out.writeAll(@embedFile("array-extra.zig"));
+    } else {
+        try out.writeAll("const ArrayExtra = struct { fn method(comptime _: []const u8, _: V, _: *Collection, _: []const V) ?V { return null; } };\n");
+    }
     try out.writeAll(@embedFile("collections.zig"));
     try out.writeAll(@embedFile("objects.zig"));
     if (hasNodeDispatch(f, has_stack)) {

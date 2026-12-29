@@ -197,7 +197,7 @@ const StringExtra = struct {
         if (comptime eq(u8, name, "isWellFormed")) return boolean(true);
         if (comptime eq(u8, name, "toWellFormed")) return base.read();
         if (comptime feat.obj_extra) if (comptime eq(u8, name, "substr")) return NumberFmt.substr(s, args);
-        if (comptime eq(u8, name, "toString")) return base.read();
+        if (comptime eq(u8, name, "toString") or eq(u8, name, "valueOf")) return base.read();
         return null;
     }
 

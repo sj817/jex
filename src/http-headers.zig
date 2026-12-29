@@ -345,6 +345,22 @@ const HttpBody = struct {
                 };
             }
             if (BinaryViews.extractBytes(v)) |bs| return .{ .bytes = UrlObject.dupe(bs), .content_type = null, .has_body = true };
+            if (comptime feat.streams) if (v.collection.kind == .web_stream and v.collection.web_stream.?.kind == .readable) {
+                const ws = v.collection.web_stream.?;
+                var out: std.ArrayList(u8) = .empty;
+                defer out.deinit(allocator);
+                for (ws.r_queue.items) |chunk| {
+                    if (BinaryViews.extractBytes(chunk)) |bs| {
+                        out.appendSlice(allocator, bs) catch @panic("out of memory");
+                    } else if (chunk == .str) {
+                        out.appendSlice(allocator, chunk.str.bytes) catch @panic("out of memory");
+                    }
+                    chunk.drop();
+                }
+                ws.r_queue.clearRetainingCapacity();
+                ws.r_state = .closed;
+                return .{ .bytes = out.toOwnedSlice(allocator) catch @panic("out of memory"), .content_type = null, .has_body = true };
+            };
             if (v.collection.kind == .url) return .{ .bytes = v.collection.url.?.formatHref(), .content_type = "text/plain;charset=UTF-8", .has_body = true };
             _ = Flow.throwError("TypeError", "Unsupported body type");
             return null;

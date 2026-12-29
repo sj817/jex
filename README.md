@@ -1,6 +1,6 @@
 # Jex — JavaScript → Executable
 
-**0.1.0-alpha.48 · Windows x64 本地预览**
+**0.1.0-alpha.49 · Windows x64 本地预览**
 
 从一个入口文件出发，把多个本地 TypeScript 或 JavaScript 模块编译成一个独立原生程序。构建时需要 Node.js、Oxc 和 Zig。生成的 exe 可以单独运行。支持的语言子集见下文。
 
@@ -49,7 +49,7 @@ CNY 36 38 2
 - 支持静态具名、默认、别名和副作用导入，支持具名导出、默认函数或值、重导出及 `export *`。星号重导出不含默认导出。命名空间仅支持直接访问静态成员。
 - `import type` 和 `export type` 不引入运行时依赖。普通导入中的内联 type 项会擦除，仍保留该模块的副作用。
 - 支持相对路径、tsconfig.json `paths`、`node_modules` 第三方包（含 `package.json` 条件 `exports`、子路径导出、`@scope/pkg` 作用域包）、静态 CommonJS 模块（`.cjs`/CJS `.js`，支持静态 `require(...)`、`module.exports`、`exports.*`、`__dirname`/`__filename`、`var` 兼容，双内存模式可编译）以及静态 `.json` 模块导入（含 `with { type: 'json' }`）。
-- 支持社区兼容性补丁配置 `jex.compat.json`（v1 字符串与 v2 结构化规则 `{ target, versions?, platforms?, notes? }`）：可在解析 `node_modules` 前按版本与平台条件将不兼容的第三方 npm 包或子路径静态重定向至本地 TS 替代实现或原生 `node:*` 模块。当 `node_modules` 内发生构建错误时，诊断会自动附带包名、版本号、完整依赖链与 `jex.compat.json` 修复提示。实测 16 个主流 npm 包的基准矩阵与边界见 [npm 生态兼容性文档](docs/npm-compatibility.md)（可用 `node scripts/npm-bench.ts --compat` 复现）。
+- 支持社区兼容性补丁配置 `jex.compat.json`（v1 字符串与 v2 结构化规则 `{ target, versions?, platforms?, notes? }`）：可在解析 `node_modules` 前按版本与平台条件将不兼容的第三方 npm 包或子路径静态重定向至本地 TS 替代实现或原生 `node:*` 模块。当 `node_modules` 内发生构建错误时，诊断会自动附带包名、版本号、完整依赖链与 `jex.compat.json` 修复提示。实测 16 个主流 npm 包（11/16 零修改直编通过、15/16 零错误编译为原生 EXE）与三大经典 Web 框架（`hono@4.13.28` / `polka@0.5.2` 零修改真实 HTTP、`express@5.3.0` 经 `jex.compat.json` 跑通真实 HTTP）的基准矩阵见 [npm 生态兼容性文档](docs/npm-compatibility.md)（可用 `node scripts/npm-bench.ts --compat` 复现）。
 - 导入按真实文件路径去重，采用 2-Phase 模块图链接与标准后序初始化，原生支持 ESM/CJS 实时循环导入（live bindings 与导出函数互调，ARC 与 `--no-arc` 双模式可用）。通过 import 读到的是实时绑定，不能从导入方给绑定重新赋值。
 - 构建会校验全部可达模块，保留顶层初始化，裁剪从初始化代码不可达的顶层函数，并基于 IR 自动收集所需原生运行时特性标志（`feat`），在 Zig 代码生成阶段按需嵌入与编译期门控运行时模块（未使用的 TLS / HTTP / Zlib / WebSocket / 正则 / 异步等子系统不会写入生成源码或编入产物）。未调用的函数仍须符合当前语法子集。
 
@@ -105,11 +105,11 @@ node jex.ts build examples/classes.ts
 
 示例从 10 开始计数。子类把步长 3 加倍，调用父类的 add，最后输出 `16 true 1`。第二项表示实例也属于父类，第三项是静态字段记录的创建次数。
 
-- 支持模块顶层的具名 class 声明、具名导出、具名类的默认导出以及匿名与具名类表达式（`const C = class { ... }` / `const C = class Name extends Base { ... }`）。可用 new 创建实例，通过 instanceof 检查本类和祖先类。每个实例单独初始化自己的字段。
-- 支持 constructor、公开与私有（`#x` / `static #x`）字段、同步与 `async` 实例/静态方法与私有方法（`#fn()` / `static #fn()`）、实例/静态/私有存取器（`get x()` / `set x(v)`）、`#x in obj` 品牌检查、`static { ... }` 静态初始化块（与静态字段按声明顺序交错执行）。方法内可用 this，箭头函数可捕获 this 与外层私有成员作用域。调用方法请写 `obj.method()`，暂不支持单独提取方法值。
-- 支持单继承（含 `extends Error`/`TypeError`/`RangeError`/`SyntaxError`/`ReferenceError`/`URIError`/`EvalError`/`AggregateError`/`EventEmitter`）、覆写、super.method() 和静态方法继承。派生类省略构造器时自动转发参数。显式派生构造器必须以 super(...) 开头。父类初始化完成后执行子类字段初始化，再执行剩余构造语句。
-- 默认 ARC 模式支持实例别名和共享修改。字段、数组或闭包形成回指时会拒绝写入。使用 `--no-arc` 时支持公开/私有字段初始化、构造器内直接写 `this.name = value` / `this.#x = value`、`#x in obj`、`static {}`、只读 getter 和只读方法。初始化后不能修改属性，读取实例可能需要深拷贝。
-- 暂不支持类表达式方法捕获外层函数局部变量、计算成员名、装饰器、参数属性、构造器返回值和动态原型修改。
+- 支持模块顶层与函数/块级作用域的具名 class 声明、具名导出、具名类的默认导出以及匿名与具名类表达式（`const C = class { ... }` / `const C = class Name extends Base { ... }`），同时支持 ES5 原型构造器函数（`function Foo(){}`、`Foo.prototype`、`new Foo()`、`x instanceof Foo`，含 `Router.prototype = function(){}` 可调用原型与 `inherits` 弱构造器回链）。每个实例单独初始化自己的字段。
+- 支持 constructor（含返回值对象/函数覆写）、公开/私有（`#x` / `static #x`）与计算名/Symbol 成员（`get [SYM]()`、`[key]()`）、同步与 `async` 实例/静态/私有方法、存取器（`get`/`set`）、`#x in obj` 品牌检查、`static { ... }` 静态块、宿主绑定箭头字段（`fetch = () => this.#run()`）与 `this.m = this.m.bind(this)` 去环，以及动态计算调用 `obj[key](...args)` 与 `obj.method.bind/call/apply`。
+- 支持单继承（含 `extends Error`/`TypeError`/`RangeError`/`SyntaxError`/`ReferenceError`/`URIError`/`EvalError`/`AggregateError`/`EventEmitter`）、覆写、super.method() 和静态方法继承。派生类省略构造器时自动转发参数。显式派生构造器可在 `super(...)` 前执行不访问 `this` 的初始化语句。父类初始化完成后执行子类字段初始化，再执行剩余构造语句。
+- 默认 ARC 模式支持实例别名、共享修改与实时原型链（`{ __proto__ }`、`Object.create`/`Object.setPrototypeOf`）。显式强引用闭环会被拒绝。使用 `--no-arc` 时支持公开/私有字段与计算成员初始化、构造器内直接写 `this.name = value` / `this.#x = value`、`#x in obj`、`static {}`、只读 getter 和只读方法。初始化后不能修改属性，读取实例可能需要深拷贝。
+- 暂不支持装饰器与 TypeScript 参数属性。
 
 ## 解构、展开与短路求值
 
@@ -134,7 +134,7 @@ node jex.ts build examples/callbacks.ts
 .\dist\callbacks.exe
 ```
 
-示例用闭包保存倍率，依次调用 map、filter 和 reduce，输出 `4, 6, 8 18`。回调支持表达式体和块体；支持普通函数的动态 `this`（含 `Function.prototype.call`/`apply`/`bind`）与同步/异步生成器。暂不支持 `arguments` 对象。
+示例用闭包保存倍率，依次调用 map、filter 和 reduce，输出 `4, 6, 8 18`。回调支持表达式体和块体；支持普通函数的动态 `this`（含 `Function.prototype.call`/`apply`/`bind`）、`arguments` 对象、无环自引用闭包（`Frame.self_env`）、同级互递归闭包与互递归 `function` 声明共享环境，以及同步/异步生成器。
 
 默认 ARC 模式允许多个闭包共享同一局部变量，支持 `() => n++` 和 `() => ++n`。for 循环头的 let 绑定按轮捕获。闭包环境参与循环引用检查，内存统计的 JEX_COLLECTIONS 包含闭包环境和共享变量容器。使用 `--no-arc` 时可以捕获只读局部值，捕获后需要共享写入的局部变量会在编译期被拒绝。
 

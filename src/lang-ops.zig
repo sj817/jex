@@ -288,18 +288,24 @@ const LangOps = struct {
         defer key.drop();
         if (base != .collection or base.collection.kind != .object) fail("expected plain object or instance");
         const self = base.collection;
-        if (value.storage()) |node| {
+        const stored = CallableProps.detachOwnerClosure(self, value) orelse value;
+        if (stored.storage()) |node| {
             Collection.epoch += 1;
             if (node.reaches(self)) fail("cyclic reference");
         }
+        if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
+            if (self.lookupSymbol(key.collection.symbol.?.id)) |dest| return dest.replace(stored);
+            CallableProps.appendRaw(self, key.read(), stored);
+            return;
+        };
         var buf: [64]u8 = undefined;
         const prop = Collection.property(key, &buf);
-        if (self.lookup(prop)) |dest| return dest.replace(value);
+        if (self.lookup(prop)) |dest| return dest.replace(stored);
         const k = Objects.keyString(key);
         const len = self.items.len;
         self.items = allocator.realloc(self.items, len + 2) catch @panic("out of memory");
         self.items[len] = k;
-        self.items[len + 1] = value;
+        self.items[len + 1] = stored;
     }
 
     fn hasBrand(slot: usize, is_static: bool, base: V) bool {
@@ -321,7 +327,7 @@ const LangOps = struct {
         if (!hasBrand(slot, is_static, base)) {
             return Flow.throwError("TypeError", "Cannot read private member from an object whose class did not declare it");
         }
-        if (base.collection.lookup(mangled)) |sl| return sl.read();
+        if (base.collection.lookup(mangled)) |sl| return CallableProps.rehydrateOwner(sl.*, base);
         const gk: Class.Kind = if (is_static) .static_getter else .getter;
         if (Class.find(slot, gk, mangled)) |m| return m.code(.{ .receiver = base, .args = &.{} });
         const sk: Class.Kind = if (is_static) .static_setter else .setter;
@@ -387,7 +393,9 @@ const LangOps = struct {
         const mk: Class.Kind = if (is_static) .static_method else .method;
         if (Class.find(slot, mk, mangled)) |m| return m.code(.{ .receiver = base, .args = args });
         if (base.collection.lookup(mangled)) |sl| {
-            if (sl.* == .callable) return sl.callable.callWithReceiver(base, args);
+            const fn_v = CallableProps.rehydrateOwner(sl.*, base);
+            defer fn_v.drop();
+            if (fn_v == .callable) return fn_v.callable.callWithReceiver(base, args);
         }
         Builtins.release(args);
         return Flow.throwError("TypeError", "Private member is not callable");

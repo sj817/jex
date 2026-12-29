@@ -1,0 +1,233 @@
+import type { CallExpression, MemberExpression, NewExpression, Node } from 'oxc-parser'
+import {
+  bareNewOnlyNames,
+  builtinNewOps,
+  errorSubclasses,
+  globalCalls,
+  type IR,
+  importedCtorNewOps,
+  intlCtors,
+  methods,
+  throwingGlobalCalls,
+  throwingMethods,
+  timerCalls,
+} from './ir.ts'
+import { checkNoArcMethod, lowerBuiltinMemberCall } from './lower-builtin.ts'
+import { lowerExpr, lowerMember } from './lower-expr.ts'
+import { lowerProcessCall } from './node-builtins.ts'
+import type { ScopeEnv } from './scope.ts'
+
+function lowerErrorCtor(env: ScopeEnv, callee: Node, args: Node[]): IR | null {
+  for (const name of errorSubclasses) {
+    if (!env.builtin(callee, name)) continue
+    env.state.control = env.state.exceptions = true
+    return ['builtin', `error_new_${name}`, ...args.map((a) => lowerExpr(env, a))]
+  }
+  return null
+}
+
+export function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
+  const errCtor = lowerErrorCtor(env, n.callee, n.arguments)
+  if (errCtor) return errCtor
+  const args = n.arguments.map((a) => lowerExpr(env, a))
+  if (
+    n.callee.type === 'MemberExpression' &&
+    !n.callee.computed &&
+    n.callee.property.type === 'Identifier' &&
+    env.builtin(n.callee.object, 'Intl')
+  ) {
+    const op = intlCtors.get(n.callee.property.name)
+    if (!op) env.unit.fail(n, `unsupported new Intl.${n.callee.property.name}`)
+    env.state.control = env.state.exceptions = true
+    return ['builtin', op, ...args]
+  }
+  for (const [name, op, arcMsg] of importedCtorNewOps) {
+    if (!env.importedCtor(n.callee, name)) continue
+    if (arcMsg && env.state.noArc) env.unit.fail(n, arcMsg)
+    env.state.control = env.state.exceptions = true
+    return ['builtin', op, ...args]
+  }
+  for (const [name, op, throws, needsArc, arcMsg] of builtinNewOps) {
+    if (!env.builtin(n.callee, name)) continue
+    if (needsArc && env.state.noArc) env.unit.fail(n, arcMsg ?? 'Promise and async require ARC')
+    if (throws || ((name === 'Map' || name === 'Set') && n.arguments.length))
+      env.state.control = env.state.exceptions = true
+    return ['builtin', op, ...args]
+  }
+  if (env.builtin(n.callee, 'Buffer'))
+    env.unit.fail(n, 'use Buffer.from or Buffer.alloc instead of new Buffer')
+  if (env.builtin(n.callee, 'BigInt') || env.builtin(n.callee, 'Symbol'))
+    env.unit.fail(n, 'BigInt and Symbol are not constructors')
+  const directCtor =
+    n.callee.type === 'Identifier' && !env.lookup(n.callee.name)
+      ? env.unit.names.get(n.callee.name)
+      : n.callee.type === 'MemberExpression'
+        ? env.namespace(n.callee)
+        : undefined
+  if (directCtor?.kind === 'builtin_ctor' && !builtinNewOps.some(([nm]) => nm === directCtor.name))
+    env.unit.fail(n, `${directCtor.name} cannot be constructed directly`)
+  if (
+    n.callee.type === 'Identifier' &&
+    env.builtin(n.callee, 'Function') &&
+    /[\\/]node_modules[\\/]/.test(env.unit.file)
+  ) {
+    env.state.control = env.state.exceptions = true
+    return ['builtin', 'global_Function_disabled', ...args]
+  }
+  return ['invoke', ['target', 'construct', 0, lowerExpr(env, n.callee), ['str', '']], ...args]
+}
+
+function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, name: string): IR {
+  const args = n.arguments.map((a) => lowerExpr(env, a))
+  const builtinCall = lowerBuiltinMemberCall(env, n, c.object, name, args)
+  if (builtinCall) return builtinCall
+  if (
+    (name === 'bind' || name === 'call' || name === 'apply') &&
+    c.object.type === 'MemberExpression' &&
+    !c.object.optional &&
+    c.object.property.type !== 'PrivateIdentifier'
+  ) {
+    env.state.control = env.state.exceptions = true
+    const [recvObj, memberKey] = lowerMember(env, c.object)
+    return ['method', name, ['builtin', 'get_callable_member', recvObj, memberKey], ...args]
+  }
+  const knownObj = env.state.objectMethods.has(name) || env.state.hasDynamicMethods
+  if (!methods.has(name) && !env.state.classMethods.has(name) && !knownObj) {
+    if (c.optional) return ['invoke', lowerExpr(env, c), ...args]
+    env.unit.fail(n, `unsupported method .${name}`)
+  }
+  if (env.state.noArc && !env.state.classMethods.has(name) && !knownObj)
+    checkNoArcMethod(env, n, name)
+  if (throwingMethods.has(name) || knownObj) env.state.control = env.state.exceptions = true
+  return ['method', name, lowerExpr(env, c.object), ...args]
+}
+
+function lowerDirectBuiltinCall(env: ScopeEnv, n: CallExpression): IR | null {
+  const c = n.callee
+  const errCtor = lowerErrorCtor(env, c, n.arguments)
+  if (errCtor) return errCtor
+  for (const [name] of importedCtorNewOps) {
+    if (name === 'TestSpecReporter') continue
+    if (env.importedCtor(c, name)) env.unit.fail(n, `${name} requires new`)
+  }
+  for (const name of bareNewOnlyNames)
+    if (env.builtin(c, name)) env.unit.fail(n, `${name} requires new`)
+  if (env.builtin(c, 'Buffer')) env.unit.fail(n, 'use Buffer.from or Buffer.alloc')
+  if (env.builtin(c, 'RegExp')) {
+    env.state.control = env.state.exceptions = true
+    return ['builtin', 'regex_call', ...n.arguments.map((a) => lowerExpr(env, a))]
+  }
+  if (env.builtin(c, 'Date')) {
+    return ['builtin', 'date_call', ...n.arguments.map((a) => lowerExpr(env, a))]
+  }
+  if (env.builtin(c, 'Array')) {
+    env.state.control = env.state.exceptions = true
+    return ['builtin', 'array_new', ...n.arguments.map((a) => lowerExpr(env, a))]
+  }
+  if (env.builtin(c, 'Object')) {
+    return ['builtin', 'object_call', ...n.arguments.map((a) => lowerExpr(env, a))]
+  }
+  if (c.type === 'Identifier' && env.builtin(c, c.name) && globalCalls.has(c.name)) {
+    if (c.name === 'queueMicrotask' && env.state.noArc)
+      env.unit.fail(n, 'Promise and async require ARC')
+    else if (c.name === 'fetch' && env.state.noArc) env.unit.fail(n, 'fetch requires ARC')
+    else if (timerCalls.has(c.name) && env.state.noArc) env.unit.fail(n, 'timers require ARC')
+    if (throwingGlobalCalls.has(c.name) || timerCalls.has(c.name))
+      env.state.control = env.state.exceptions = true
+    return ['builtin', `global_${c.name}`, ...n.arguments.map((a) => lowerExpr(env, a))]
+  }
+  return null
+}
+
+export function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
+  const direct = lowerDirectBuiltinCall(env, n)
+  if (direct) return direct
+  const c = n.callee
+  if (c.type === 'MemberExpression' && c.object.type === 'Super') {
+    if (!env.home?.derived || !env.ready || c.computed || c.property.type !== 'Identifier')
+      env.unit.fail(c, 'expected super.method()')
+    return [
+      'invoke',
+      ['target', 'parent_method', env.home.slot, ['receiver'], ['str', c.property.name]],
+      ...n.arguments.map((a) => lowerExpr(env, a)),
+    ]
+  }
+  if (env.replacements.has(c))
+    return ['invoke', lowerExpr(env, c), ...n.arguments.map((a) => lowerExpr(env, a))]
+  if (
+    c.type === 'MemberExpression' &&
+    !c.computed &&
+    env.builtin(c.object, 'console') &&
+    c.property.type === 'Identifier' &&
+    c.property.name === 'log'
+  )
+    return ['log', ...n.arguments.map((a) => lowerExpr(env, a))]
+  if (c.type === 'MemberExpression') {
+    const procCall = lowerProcessCall(env, n, c, () => n.arguments.map((a) => lowerExpr(env, a)))
+    if (procCall) return procCall
+  }
+  if (c.type === 'MemberExpression' && !c.computed && c.property.type === 'PrivateIdentifier') {
+    const info = env.resolvePrivate(c.property, c.property.name)
+    env.state.control = env.state.exceptions = true
+    return [
+      'callPriv',
+      info.slot,
+      info.isStatic,
+      lowerExpr(env, c.object),
+      ['str', info.mangled],
+      ...n.arguments.map((a) => lowerExpr(env, a)),
+    ]
+  }
+  const ns = c.type === 'MemberExpression' ? env.namespace(c) : undefined
+  if (!ns && c.type === 'MemberExpression' && !c.computed && c.property.type === 'Identifier')
+    return lowerMemberCall(env, n, c, c.property.name)
+  if (c.type === 'MemberExpression' && c.computed && !c.optional) {
+    env.state.control = env.state.exceptions = true
+    return [
+      'builtin',
+      'call_computed',
+      lowerExpr(env, c.object),
+      lowerExpr(env, c.property),
+      ...n.arguments.map((a) => lowerExpr(env, a)),
+    ]
+  }
+  const fn =
+    c.type === 'MemberExpression'
+      ? ns
+      : c.type === 'Identifier' && !env.lookup(c.name)
+        ? env.unit.names.get(c.name)
+        : undefined
+  const args = n.arguments.map((a) => lowerExpr(env, a))
+  const bfn =
+    fn?.kind === 'builtin_fn'
+      ? fn
+      : fn?.kind === 'namespace' || fn?.kind === 'builtin_ctor'
+        ? fn.call
+        : undefined
+  if (bfn) {
+    if (bfn.op === 'mod_createRequire')
+      env.unit.fail(
+        n,
+        'createRequire() requires a top-level variable with import.meta.url, import.meta.filename, or a static path/file URL',
+      )
+    if (bfn.needsArc && env.state.noArc)
+      env.unit.fail(n, bfn.arcMsg ?? 'Promise and async require ARC')
+    if (bfn.throws) env.state.control = env.state.exceptions = true
+    return ['builtin', bfn.op, ...args]
+  }
+  if (fn?.kind !== 'fn') {
+    if (c.type === 'Identifier' && !env.lookup(c.name) && !env.unit.names.has(c.name)) {
+      if (c.name === 'addEventListener' || c.name === 'removeEventListener') {
+        env.state.control = env.state.exceptions = true
+        return ['builtin', 'global_addEventListener_stub', ...args]
+      }
+      if (c.name === 'Function' && /[\\/]node_modules[\\/]/.test(env.unit.file)) {
+        env.state.control = env.state.exceptions = true
+        return ['builtin', 'global_Function_disabled', ...args]
+      }
+      env.unit.fail(n, `unsupported call ${c.name}`)
+    }
+    return ['invoke', lowerExpr(env, c), ...args]
+  }
+  return ['call', fn.id, ...args]
+}

@@ -431,13 +431,14 @@ const NodeHttpServer = struct {
             return base.read();
         }
         if (comptime eq(u8, name, "address")) return if (!srv.listening) .nil else Collection.make(false, &.{ str("address"), RtHelpers.makeStr(srv.bound_host), str("family"), str(if (srv.bound_addr == .ip4) "IPv4" else "IPv6"), str("port"), num(@floatFromInt(srv.bound_port)) });
-        if (comptime eq(u8, name, "on")) {
+        if (comptime eq(u8, name, "on") or eq(u8, name, "once") or eq(u8, name, "addListener")) {
             const ev = Builtins.arg(args, 0);
             const cb = Builtins.arg(args, 1);
             if (ev != .str or cb != .callable) return Flow.throwError("TypeError", "Server.on requires event name and callback");
             inline for (.{ .{ "request", &srv.request_listeners }, .{ "listening", &srv.listening_listeners }, .{ "close", &srv.close_listeners }, .{ "error", &srv.error_listeners } }) |p| if (eq(u8, ev.str.bytes, p[0])) p[1].append(allocator, cb.read()) catch @panic("out of memory");
             return base.read();
         }
+        if (comptime eq(u8, name, "off") or eq(u8, name, "removeListener")) return base.read();
         fail("unsupported http.Server method");
     }
     fn incomingGetProperty(inc: *const HttpIncoming, name: []const u8) V {
@@ -451,7 +452,8 @@ const NodeHttpServer = struct {
         return .undef;
     }
     fn incomingMethod(comptime name: []const u8, base: V, args: []const V) V {
-        if (comptime !eq(u8, name, "on")) fail("unsupported http.IncomingMessage method");
+        if (comptime eq(u8, name, "resume") or eq(u8, name, "off") or eq(u8, name, "removeListener") or eq(u8, name, "unpipe")) return base.read();
+        if (comptime !eq(u8, name, "on") and !eq(u8, name, "once") and !eq(u8, name, "addListener")) fail("unsupported http.IncomingMessage method");
         const inc = base.collection.http_incoming.?;
         const ev = Builtins.arg(args, 0);
         const cb = Builtins.arg(args, 1);
@@ -477,7 +479,7 @@ const NodeHttpServer = struct {
         if (eq(u8, name, "statusCode")) return num(@floatFromInt(res.status_code));
         if (eq(u8, name, "statusMessage")) return if (res.status_message.len > 0) RtHelpers.makeStr(res.status_message) else str(statusPhrase(res.status_code));
         if (eq(u8, name, "headersSent")) return boolean(res.headers_sent);
-        if (eq(u8, name, "writableEnded") or eq(u8, name, "finished")) return boolean(res.writable_ended);
+        if (eq(u8, name, "writableEnded") or eq(u8, name, "finished") or eq(u8, name, "writableFinished")) return boolean(res.writable_ended);
         for ([_][]const u8{ "setHeader", "getHeader", "hasHeader", "removeHeader", "writeHead", "write", "end" }) |m| if (eq(u8, name, m)) fail("http.ServerResponse methods require direct calls");
         return .undef;
     }
@@ -497,6 +499,13 @@ const NodeHttpServer = struct {
         const res = base.collection.http_server_res.?;
         const U = NodeHttpClient;
         if (comptime eq(u8, name, "getHeader")) return U.getHeaderFromList(res.headers.items, Builtins.arg(args, 0));
+        if (comptime eq(u8, name, "getHeaderNames")) {
+            const arr = Collection.make(true, &.{});
+            arr.collection.items = allocator.alloc(V, res.headers.items.len) catch @panic("out of memory");
+            for (res.headers.items, 0..) |h, i| arr.collection.items[i] = RtHelpers.makeStr(h.name);
+            return arr;
+        }
+        if (comptime eq(u8, name, "on") or eq(u8, name, "once") or eq(u8, name, "addListener") or eq(u8, name, "off") or eq(u8, name, "removeListener")) return base.read();
         if (comptime eq(u8, name, "hasHeader")) {
             if (Builtins.arg(args, 0) == .str) for (res.headers.items) |h| if (std.ascii.eqlIgnoreCase(h.name, args[0].str.bytes)) return boolean(true);
             return boolean(false);

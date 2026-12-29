@@ -257,7 +257,7 @@ try {
     console.log(b[1].name, alias[0].link[1], b[1] === a)
     if (process.argv[2] === "cycle") a.link = b
     if (process.argv[2] === "direct") a.link = a
-    if (process.argv[2] === "bounds") b[10] = 42
+    if (process.argv[2] === "bounds") b[2000000] = 42
   `
   writeFileSync(mutation, source)
   assert.throws(() => lower('mutation.ts', source, { noArc: true }), /property writes require ARC/)
@@ -271,12 +271,12 @@ try {
     'eval("1")',
     'new Function("return 1")',
     'class A { async constructor(){} }',
-    'class A { constructor(){ return {} } }',
+    'class A { *constructor(){} }',
     'class A {} class B extends A { constructor(){ this.n=2; super() } }',
     'class A {} class B extends A { constructor(){ super(this.x) } }',
     'class A { [name](){return 1} }',
     'const x=this',
-    'switch(1){case 1: const a=1;break}',
+    'switch(1){case 1: const a=1; case 2: const a=2; break}',
     'WeakMap()',
     'WeakSet()',
     'Map.unknown()',
@@ -290,7 +290,7 @@ try {
     'const a =',
     'function f(){ return missing }',
     'const a = [1,,3]',
-    'const x = {__proto__: null}',
+    'const x = {__proto__: null, __proto__: {}}',
     'const {[x]: y}={}',
     'const [x=x]=[]',
     'function f(a=b,b=2){return a}',

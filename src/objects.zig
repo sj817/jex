@@ -505,22 +505,37 @@ const Objects = struct {
         }
         return Collection.make(true, out_items.items);
     }
-    var proto_sentinels: [5]?*Collection = .{ null, null, null, null, null };
+    var proto_sentinels: [6]?*Collection = .{ null, null, null, null, null, null };
     fn protoSentinel(comptime idx: usize, args: []const V) V {
         defer Builtins.release(args);
         if (proto_sentinels[idx] == null) {
             const v = Collection.make(false, &.{});
+            if (comptime feat.obj_extra) Es2025Extra.populateProto(idx, v.collection);
             proto_sentinels[idx] = v.collection;
         }
         return (V{ .collection = proto_sentinels[idx].? }).read();
     }
     fn cleanup() void {
+        if (comptime feat.obj_extra) Es2025Extra.cleanupWeakCtors();
         for (&proto_sentinels) |*slot| {
             if (slot.*) |c| {
                 slot.* = null;
                 c.drop();
             }
         }
+    }
+    fn templateObj(args: []const V) V {
+        const cooked = Builtins.arg(args, 0);
+        const raw = Builtins.arg(args, 1);
+        if (args.len > 2) Builtins.release(args[2..]);
+        raw.collection.is_frozen = true;
+        raw.collection.is_sealed = true;
+        raw.collection.is_extensible = false;
+        cooked.collection.template_raw = raw;
+        cooked.collection.is_frozen = true;
+        cooked.collection.is_sealed = true;
+        cooked.collection.is_extensible = false;
+        return cooked;
     }
     fn arrayNew(args: []const V) V {
         defer Builtins.release(args);

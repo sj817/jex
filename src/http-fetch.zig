@@ -55,6 +55,12 @@ const ResponseBuiltin = struct {
     }
     fn parseInit(r: *ResponseObject, init_v: V) bool {
         if (init_v == .undef or init_v == .nil) return true;
+        if (init_v == .collection and init_v.collection.kind == .http_response) {
+            const src = init_v.collection.http_response.?;
+            r.status = src.status;
+            UrlObject.replace(&r.status_text, UrlObject.dupe(src.status_text));
+            return r.headers_col.headers.?.initFromValue(.{ .collection = src.headers_col });
+        }
         if (init_v != .collection or init_v.collection.kind != .object) return HttpBody.failType("ResponseInit must be an object");
         const obj = init_v.collection;
         if (obj.lookup("status")) |slot| if (slot.* != .undef) {

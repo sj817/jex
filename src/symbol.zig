@@ -145,27 +145,27 @@ const SymbolRuntime = struct {
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         }
         if (comptime feat.proxy) if (ProxyOps.isProxy(obj)) {
-            const keys = ProxyOps.trapOwnKeys(obj);
-            if (pending != null) {
-                keys.drop();
-                return .undef;
-            }
-            defer keys.drop();
+            const keys = ProxyOps.trapOwnKeys(obj) orelse return .undef;
+            defer allocator.free(keys);
             var out_p: std.ArrayList(V) = .empty;
             defer out_p.deinit(allocator);
-            for (keys.collection.items) |k| {
+            for (keys) |k| {
                 if (k == .collection and k.collection.kind == .symbol) {
-                    out_p.append(allocator, k.read()) catch @panic("out of memory");
-                }
+                    out_p.append(allocator, k) catch @panic("out of memory");
+                } else k.drop();
             }
             return Collection.make(true, out_p.items);
         };
-        if (obj != .collection or obj.collection.kind != .object) {
-            return Collection.make(true, &.{});
-        }
+        const target_c: ?*Collection = if (obj == .callable)
+            CallableProps.getProps(obj.callable)
+        else if (obj == .collection and obj.collection.kind == .object)
+            obj.collection
+        else
+            null;
+        const c = target_c orelse return Collection.make(true, &.{});
         var out_items: std.ArrayList(V) = .empty;
         defer out_items.deinit(allocator);
-        const items = obj.collection.items;
+        const items = c.items;
         var i: usize = 0;
         while (i < items.len) : (i += 2) {
             const key = items[i];

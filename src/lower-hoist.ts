@@ -1,6 +1,16 @@
-import type { Node, Function as OxcFunction, VariableDeclaration } from 'oxc-parser'
+import type {
+  ArrowFunctionExpression,
+  Node,
+  Function as OxcFunction,
+  VariableDeclaration,
+} from 'oxc-parser'
 import type { IR } from './ir.ts'
-import { lowerFunctionExpr } from './lower-values.ts'
+import {
+  lowerFunctionExpr,
+  lowerSiblingClosures,
+  type SiblingClosureGroup,
+  type SiblingClosureItem,
+} from './lower-values.ts'
 import type { Stmt } from './modules.ts'
 import type { ScopeEnv } from './scope.ts'
 
@@ -26,11 +36,13 @@ function walkRefs(node: unknown, refs: Set<string>, assigned: Set<string>) {
     return
   }
   if (n.type === 'AssignmentExpression' && n.left.type === 'Identifier') {
+    refs.add(n.left.name)
     assigned.add(n.left.name)
     walkRefs(n.right, refs, assigned)
     return
   }
   if (n.type === 'UpdateExpression' && n.argument.type === 'Identifier') {
+    refs.add(n.argument.name)
     assigned.add(n.argument.name)
     return
   }
@@ -62,6 +74,107 @@ export type NestedFnPlan = {
   predeclared: Set<string>
   mutated: Set<string>
   hoistedVars: Set<string>
+  selfClosures: Set<string>
+  siblingGroups: Map<number, SiblingClosureGroup>
+  fnSiblingBuckets: Set<number>
+}
+
+function isAnonFnExpr(n: Node | null | undefined): n is ArrowFunctionExpression | OxcFunction {
+  return !!n && (n.type === 'ArrowFunctionExpression' || (n.type === 'FunctionExpression' && !n.id))
+}
+
+function collectSiblingGroups(
+  nodes: Stmt[],
+  stmtRefs: Set<string>[],
+  allAssigned: Set<string>,
+): { siblingGroups: Map<number, SiblingClosureGroup>; siblingNames: Set<string> } {
+  const siblingGroups = new Map<number, SiblingClosureGroup>()
+  const siblingNames = new Set<string>()
+  const extract = (n: Stmt): { isArrow: boolean; items: SiblingClosureItem[] } | null => {
+    if (n.type !== 'VariableDeclaration' || (n.kind !== 'let' && n.kind !== 'const')) return null
+    const items: SiblingClosureItem[] = []
+    let mode: boolean | null = null
+    for (const d of n.declarations) {
+      if (d.id.type !== 'Identifier' || allAssigned.has(d.id.name) || !isAnonFnExpr(d.init))
+        return null
+      if (d.init.async || d.init.generator) return null
+      const isArrow = d.init.type === 'ArrowFunctionExpression'
+      if (mode === null) mode = isArrow
+      else if (mode !== isArrow) return null
+      items.push({ id: d.id, fn: d.init, isConst: n.kind === 'const' })
+    }
+    return mode === null ? null : { isArrow: mode, items }
+  }
+  let i = 0
+  while (i < nodes.length) {
+    const first = extract(nodes[i])
+    if (!first) {
+      i++
+      continue
+    }
+    const items: SiblingClosureItem[] = [...first.items]
+    let j = i + 1
+    while (j < nodes.length) {
+      const next = extract(nodes[j])
+      if (!next || next.isArrow !== first.isArrow) break
+      items.push(...next.items)
+      j++
+    }
+    if (items.length >= 2) {
+      const names = new Set(items.map((x) => x.id.name))
+      let usedBefore = false
+      for (let b = 0; b < i; b++) {
+        for (const nm of names) if (stmtRefs[b].has(nm)) usedBefore = true
+      }
+      let hasForward = false
+      if (!usedBefore) {
+        const seen = new Set<string>()
+        for (const item of items) {
+          seen.add(item.id.name)
+          const r = new Set<string>()
+          walkRefs(item.fn.body, r, new Set())
+          for (const ref of r) if (names.has(ref) && !seen.has(ref)) hasForward = true
+        }
+      }
+      if (hasForward) {
+        siblingGroups.set(i, { count: j - i, isArrow: first.isArrow, items })
+        for (const nm of names) siblingNames.add(nm)
+      }
+    }
+    i = j
+  }
+  return { siblingGroups, siblingNames }
+}
+
+function collectSelfClosures(
+  nodes: Stmt[],
+  allAssigned: Set<string>,
+  siblingNames: Set<string>,
+): Set<string> {
+  const varInits = new Map<string, number>()
+  for (const n of nodes) {
+    if (n.type === 'VariableDeclaration' && n.kind === 'var') {
+      for (const d of n.declarations) {
+        if (d.id.type === 'Identifier' && d.init)
+          varInits.set(d.id.name, (varInits.get(d.id.name) ?? 0) + 1)
+      }
+    }
+  }
+  const selfClosures = new Set<string>()
+  for (const n of nodes) {
+    if (n.type !== 'VariableDeclaration') continue
+    if (n.kind !== 'const' && n.kind !== 'let' && n.kind !== 'var') continue
+    for (const d of n.declarations) {
+      if (d.id.type !== 'Identifier' || !isAnonFnExpr(d.init)) continue
+      const name = d.id.name
+      if (siblingNames.has(name) || allAssigned.has(name)) continue
+      if (n.kind === 'var' && varInits.get(name) !== 1) continue
+      const bodyRefs = new Set<string>()
+      walkRefs(d.init.body, bodyRefs, new Set())
+      if (bodyRefs.has(name)) selfClosures.add(name)
+    }
+  }
+  return selfClosures
 }
 
 function collectDeclNames(d: VariableDeclaration): string[] {
@@ -99,6 +212,120 @@ function orderByDeps(fns: OxcFunction[], refsMap: Map<string, Set<string>>): Oxc
   return out
 }
 
+function placeFnDecls(
+  fnDecls: { fn: OxcFunction; idx: number; name: string }[],
+  varDeclIdx: Map<string, { idx: number; kind: string; simple: boolean }>,
+  stmtRefs: Set<string>[],
+  allAssigned: Set<string>,
+  hoistedVars: Set<string>,
+) {
+  const fnNames = new Set(fnDecls.map((f) => f.name))
+  const fnRefs = new Map<string, Set<string>>()
+  for (const f of fnDecls) fnRefs.set(f.name, stmtRefs[f.idx])
+
+  const before = new Map<number, OxcFunction[]>()
+  const predeclared = new Set<string>()
+  const mutated = new Set<string>()
+  const placedIdx = new Map<string, number>()
+  const extFirstUse = new Map<string, number>()
+
+  for (const f of fnDecls) {
+    if (allAssigned.has(f.name)) mutated.add(f.name)
+    let firstUse = f.idx
+    for (let i = 0; i < f.idx; i++) {
+      if (stmtRefs[i].has(f.name)) {
+        firstUse = i
+        break
+      }
+    }
+    extFirstUse.set(f.name, firstUse)
+    let depIdx = -1
+    for (const r of stmtRefs[f.idx]) {
+      const vd = varDeclIdx.get(r)
+      if (vd && vd.idx < firstUse) depIdx = Math.max(depIdx, vd.idx)
+    }
+    const target = firstUse < f.idx ? Math.max(depIdx + 1, 0) : f.idx
+    placedIdx.set(f.name, target)
+  }
+
+  // Co-locate mutually referencing FunctionDeclarations at the latest safe target
+  // so they can share one acyclic sibling closure environment.
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const a of fnDecls) {
+      for (const b of fnDecls) {
+        if (a.name === b.name) continue
+        if (!fnRefs.get(a.name)?.has(b.name) || !fnRefs.get(b.name)?.has(a.name)) continue
+        const pa = placedIdx.get(a.name) ?? 0
+        const pb = placedIdx.get(b.name) ?? 0
+        const hi = Math.max(pa, pb)
+        if (pa !== hi && hi <= (extFirstUse.get(a.name) ?? hi)) {
+          placedIdx.set(a.name, hi)
+          changed = true
+        }
+        if (pb !== hi && hi <= (extFirstUse.get(b.name) ?? hi)) {
+          placedIdx.set(b.name, hi)
+          changed = true
+        }
+      }
+    }
+  }
+
+  for (const f of fnDecls) {
+    const target = placedIdx.get(f.name) ?? f.idx
+    for (const r of stmtRefs[f.idx]) {
+      const vd = varDeclIdx.get(r)
+      if (vd?.simple && vd.idx >= target) hoistedVars.add(r)
+    }
+    const bucket = before.get(target) ?? []
+    bucket.push(f.fn)
+    before.set(target, bucket)
+  }
+
+  const fnSiblingBuckets = new Set<number>()
+  for (const [idx, bucket] of before) {
+    const ordered = orderByDeps(bucket, fnRefs)
+    before.set(idx, ordered)
+    const bucketNames = new Set(ordered.map((f) => f.id?.name ?? ''))
+    let hasMutualInBucket = false
+    const seen = new Set<string>()
+    for (const fn of ordered) {
+      const name = fn.id?.name ?? ''
+      for (const r of fnRefs.get(name) ?? []) {
+        if (r === name || !fnNames.has(r)) continue
+        const rIdx = placedIdx.get(r) ?? 0
+        if (rIdx === idx && !seen.has(r) && bucketNames.has(r)) hasMutualInBucket = true
+        else if (rIdx > idx) predeclared.add(r)
+      }
+      seen.add(name)
+    }
+    if (
+      hasMutualInBucket &&
+      ordered.every(
+        (f) =>
+          f.id &&
+          !f.async &&
+          !f.generator &&
+          !mutated.has(f.id.name) &&
+          !predeclared.has(f.id.name),
+      )
+    ) {
+      fnSiblingBuckets.add(idx)
+    } else if (hasMutualInBucket) {
+      const seen2 = new Set<string>()
+      for (const fn of ordered) {
+        const name = fn.id?.name ?? ''
+        for (const r of fnRefs.get(name) ?? []) {
+          if (r !== name && bucketNames.has(r) && !seen2.has(r)) predeclared.add(r)
+        }
+        seen2.add(name)
+      }
+    }
+  }
+  return { before, predeclared, mutated, fnSiblingBuckets }
+}
+
 export function planNestedFunctions(nodes: Stmt[]): NestedFnPlan | null {
   const fnDecls: { fn: OxcFunction; idx: number; name: string }[] = []
   const varDeclIdx = new Map<string, { idx: number; kind: string; simple: boolean }>()
@@ -106,6 +333,8 @@ export function planNestedFunctions(nodes: Stmt[]): NestedFnPlan | null {
     const n = nodes[i]
     if (n.type === 'FunctionDeclaration' && n.id) {
       fnDecls.push({ fn: n, idx: i, name: n.id.name })
+    } else if (n.type === 'ClassDeclaration' && n.id) {
+      varDeclIdx.set(n.id.name, { idx: i, kind: 'let', simple: true })
     } else if (n.type === 'VariableDeclaration' && (n.kind === 'let' || n.kind === 'const')) {
       for (const item of n.declarations) {
         if (item.id.type === 'Identifier') {
@@ -118,18 +347,6 @@ export function planNestedFunctions(nodes: Stmt[]): NestedFnPlan | null {
       }
     }
   }
-  const hoistedVars = new Set<string>()
-  for (let i = 0; i < nodes.length; i++) {
-    const crefs = new Set<string>()
-    walkClosureRefs(nodes[i], crefs)
-    for (const r of crefs) {
-      const vd = varDeclIdx.get(r)
-      if (vd?.simple && vd.idx >= i) hoistedVars.add(r)
-    }
-  }
-  if (!fnDecls.length && !hoistedVars.size) return null
-
-  const fnNames = new Set(fnDecls.map((f) => f.name))
   const stmtRefs: Set<string>[] = []
   const allAssigned = new Set<string>()
   for (const n of nodes) {
@@ -137,57 +354,64 @@ export function planNestedFunctions(nodes: Stmt[]): NestedFnPlan | null {
     walkRefs(n, r, allAssigned)
     stmtRefs.push(r)
   }
-  const fnRefs = new Map<string, Set<string>>()
-  for (const f of fnDecls) fnRefs.set(f.name, stmtRefs[f.idx])
-
-  const before = new Map<number, OxcFunction[]>()
-  const predeclared = new Set<string>()
-  const mutated = new Set<string>()
-  const placedIdx = new Map<string, number>()
-
-  for (const f of fnDecls) {
-    if (allAssigned.has(f.name)) mutated.add(f.name)
-    let firstUse = f.idx
-    for (let i = 0; i < f.idx; i++) {
-      if (stmtRefs[i].has(f.name)) {
-        firstUse = i
-        break
-      }
-    }
-    let depIdx = -1
-    for (const r of stmtRefs[f.idx]) {
+  const { siblingGroups, siblingNames } = collectSiblingGroups(nodes, stmtRefs, allAssigned)
+  const selfClosures = collectSelfClosures(nodes, allAssigned, siblingNames)
+  const hoistedVars = new Set<string>()
+  for (let i = 0; i < nodes.length; i++) {
+    const crefs = new Set<string>()
+    walkClosureRefs(nodes[i], crefs)
+    for (const r of crefs) {
       const vd = varDeclIdx.get(r)
-      if (vd && vd.idx < firstUse) depIdx = Math.max(depIdx, vd.idx)
-    }
-    const target = firstUse < f.idx ? Math.max(depIdx + 1, 0) : f.idx
-    placedIdx.set(f.name, target)
-    for (const r of stmtRefs[f.idx]) {
-      const vd = varDeclIdx.get(r)
-      if (vd?.simple && vd.idx >= target) hoistedVars.add(r)
-    }
-    const bucket = before.get(target) ?? []
-    bucket.push(f.fn)
-    before.set(target, bucket)
-  }
-
-  for (const [idx, bucket] of before) {
-    const ordered = orderByDeps(bucket, fnRefs)
-    before.set(idx, ordered)
-    const seen = new Set<string>()
-    for (const fn of ordered) {
-      const name = fn.id?.name ?? ''
-      const refs = fnRefs.get(name)
-      if (refs) {
-        for (const r of refs) {
-          if (r === name || !fnNames.has(r)) continue
-          const rIdx = placedIdx.get(r) ?? 0
-          if (rIdx > idx || (rIdx === idx && !seen.has(r))) predeclared.add(r)
-        }
-      }
-      seen.add(name)
+      if (!vd?.simple || vd.idx < i) continue
+      if (vd.idx === i && selfClosures.has(r)) continue
+      if (siblingNames.has(r)) continue
+      hoistedVars.add(r)
     }
   }
-  return { before, predeclared, mutated, hoistedVars }
+  if (!fnDecls.length && !hoistedVars.size && !selfClosures.size && !siblingGroups.size) return null
+
+  const { before, predeclared, mutated, fnSiblingBuckets } = placeFnDecls(
+    fnDecls,
+    varDeclIdx,
+    stmtRefs,
+    allAssigned,
+    hoistedVars,
+  )
+  return {
+    before,
+    predeclared,
+    mutated,
+    hoistedVars,
+    selfClosures,
+    siblingGroups,
+    fnSiblingBuckets,
+  }
+}
+
+export function emitNestedFnBucket(
+  env: ScopeEnv,
+  absIdx: number,
+  plan: NestedFnPlan,
+  bind: (env: ScopeEnv, n: Node, value: IR, kind: 'const' | 'let' | 'assign') => IR[],
+): IR[] {
+  const pendingFns = plan.before.get(absIdx)
+  if (!pendingFns) return []
+  if (plan.fnSiblingBuckets.has(absIdx)) {
+    const items: SiblingClosureItem[] = pendingFns.map((fn) => {
+      if (!fn.id) env.unit.fail(fn, 'expected named function declaration')
+      return { id: fn.id, fn, isConst: true }
+    })
+    return lowerSiblingClosures(env, { count: 0, isArrow: false, items }, bind)
+  }
+  const out: IR[] = []
+  for (const fn of pendingFns) {
+    out.push(
+      ...emitNestedFnDecl(env, fn, plan, (id, val, isConst) =>
+        bind(env, id, val, isConst ? 'const' : 'let'),
+      ),
+    )
+  }
+  return out
 }
 
 export function emitNestedFnDecl(
@@ -209,12 +433,18 @@ export function prepareNestedFunctions(
   bind: (env: ScopeEnv, n: Node, value: IR, kind: 'const' | 'let' | 'assign') => IR[],
 ): { plan: NestedFnPlan | null; pre: IR[] } {
   const plan = planNestedFunctions(nodes)
-  if (plan && env.moduleScope()) plan.hoistedVars.clear()
+  if (plan && env.moduleScope()) {
+    plan.hoistedVars.clear()
+    plan.siblingGroups.clear()
+    plan.fnSiblingBuckets.clear()
+  }
   const pre: IR[] = []
   for (const n of nodes) {
     if (n.type === 'VariableDeclaration' && n.kind !== 'var') {
       for (const d of n.declarations) env.reserve(d.id)
     } else if (n.type === 'FunctionDeclaration' && n.id) {
+      env.reserve(n.id)
+    } else if (n.type === 'ClassDeclaration' && n.id && !env.moduleScope()) {
       env.reserve(n.id)
     }
   }
@@ -225,6 +455,8 @@ export function prepareNestedFunctions(
           if (d.id.type === 'Identifier' && plan.hoistedVars.has(d.id.name))
             pre.push(...bind(env, d.id, ['undefined'], 'let'))
         }
+      } else if (n.type === 'ClassDeclaration' && n.id && plan.hoistedVars.has(n.id.name)) {
+        pre.push(...bind(env, n.id, ['undefined'], 'let'))
       } else if (n.type === 'FunctionDeclaration' && n.id && plan.predeclared.has(n.id.name)) {
         pre.push(...bind(env, n.id, ['undefined'], 'let'))
       }

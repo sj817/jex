@@ -32,7 +32,10 @@ import {
 } from './ir.ts'
 import {
   lowerAsyncAssign,
+  lowerAsyncChain,
+  lowerAsyncConditional,
   lowerAsyncEffect,
+  lowerAsyncLogical,
   lowerAsyncNew,
   lowerAsyncObject,
 } from './lower-async-assign.ts'
@@ -156,54 +159,33 @@ export function lowerArgList(ctx: AsyncCtx, nodes: Node[]): IR[] {
   return out
 }
 
-function lowerAsyncLogical(ctx: AsyncCtx, n: Extract<Node, { type: 'LogicalExpression' }>): IR {
-  const resSlot = ctx.allocTemp()
-  ctx.emit(['set', resSlot, lowerAsyncExpr(ctx, n.left)])
-  const rhsPc = ctx.newState()
-  const joinPc = ctx.newState()
-  if (n.operator === '&&') ctx.emit(['asyncBranch', ['local', resSlot], rhsPc, joinPc])
-  else if (n.operator === '||') ctx.emit(['asyncBranch', ['local', resSlot], joinPc, rhsPc])
-  else {
-    const nonNull: IR = [
-      'lazy',
-      '&&',
-      ['!==', ['local', resSlot], ['null']],
-      ['!==', ['local', resSlot], ['undefined']],
-    ]
-    ctx.emit(['asyncBranch', nonNull, joinPc, rhsPc])
-  }
-  ctx.switchTo(rhsPc)
-  const mark = ctx.temps.length
-  const rval = lowerAsyncExpr(ctx, n.right)
-  ctx.emit(['set', resSlot, rval])
-  ctx.clearTemps(mark)
-  ctx.emit(['asyncGoto', joinPc])
-  ctx.switchTo(joinPc)
-  return ['local', resSlot]
-}
-
-function lowerAsyncConditional(
+function lowerAsyncCallableMemberCall(
   ctx: AsyncCtx,
-  n: Extract<Node, { type: 'ConditionalExpression' }>,
-): IR {
-  const test = lowerAsyncExpr(ctx, n.test)
-  const resSlot = ctx.allocTemp()
-  const consPc = ctx.newState()
-  const altPc = ctx.newState()
-  const joinPc = ctx.newState()
-  ctx.emit(['asyncBranch', test, consPc, altPc])
-  for (const [pc, branch] of [
-    [consPc, n.consequent],
-    [altPc, n.alternate],
-  ] as const) {
-    ctx.switchTo(pc)
-    const mark = ctx.temps.length
-    ctx.emit(['set', resSlot, lowerAsyncExpr(ctx, branch)])
-    ctx.clearTemps(mark)
-    ctx.emit(['asyncGoto', joinPc])
-  }
-  ctx.switchTo(joinPc)
-  return ['local', resSlot]
+  n: CallExpression,
+  c: MemberExpression,
+  name: string,
+): IR | null {
+  if (
+    (name !== 'bind' && name !== 'call' && name !== 'apply') ||
+    c.object.type !== 'MemberExpression' ||
+    c.object.optional ||
+    c.object.property.type === 'PrivateIdentifier'
+  )
+    return null
+  const rawRecv = lowerAsyncExpr(ctx, c.object.object)
+  const keyHasAwait = c.object.computed && containsAwait(c.object.property)
+  const argsHaveAwait = n.arguments.some((a) => containsAwait(a))
+  const recvObj = keyHasAwait || argsHaveAwait ? spill(ctx, rawRecv) : rawRecv
+  const rawKey: IR = c.object.computed
+    ? lowerAsyncExpr(ctx, c.object.property)
+    : ['str', c.object.property.name]
+  const memberKey = argsHaveAwait ? spill(ctx, rawKey) : rawKey
+  return [
+    'method',
+    name,
+    ['builtin', 'get_callable_member', recvObj, memberKey],
+    ...lowerArgList(ctx, n.arguments),
+  ]
 }
 
 function lowerAsyncMemberCall(
@@ -302,7 +284,9 @@ function lowerAsyncMemberCall(
     if (ns === 'Array' && name === 'isArray') return ['isArray', ...args]
     return ['builtin', `${prefix}${name}`, ...args]
   }
-  const knownObj = env.state.objectMethods.has(name)
+  const boundCall = lowerAsyncCallableMemberCall(ctx, n, c, name)
+  if (boundCall) return boundCall
+  const knownObj = env.state.objectMethods.has(name) || env.state.hasDynamicMethods
   if (!methods.has(name) && !env.state.classMethods.has(name) && !knownObj) {
     if (c.optional) {
       const rawCallee = lowerAsyncExpr(ctx, c)
@@ -374,6 +358,14 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
   const ns = c.type === 'MemberExpression' ? env.namespace(c) : undefined
   if (!ns && c.type === 'MemberExpression' && !c.computed && c.property.type === 'Identifier')
     return lowerAsyncMemberCall(ctx, n, c, c.property.name)
+  if (c.type === 'MemberExpression' && c.computed && !c.optional) {
+    const argsHaveAwait = n.arguments.some((a) => containsAwait(a))
+    const rawObj = lowerAsyncExpr(ctx, c.object)
+    const obj = containsAwait(c.property) || argsHaveAwait ? spill(ctx, rawObj) : rawObj
+    const rawKey = lowerAsyncExpr(ctx, c.property)
+    const key = argsHaveAwait ? spill(ctx, rawKey) : rawKey
+    return ['builtin', 'call_computed', obj, key, ...lowerArgList(ctx, n.arguments)]
+  }
   const fn =
     c.type === 'MemberExpression'
       ? ns
@@ -391,47 +383,6 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
   const rawCallee = lowerAsyncExpr(ctx, c)
   const callee = n.arguments.some((a) => containsAwait(a)) ? spill(ctx, rawCallee) : rawCallee
   return ['invoke', callee, ...lowerArgList(ctx, n.arguments)]
-}
-
-function lowerAsyncChain(ctx: AsyncCtx, root: Node): IR {
-  const steps: Node[] = []
-  let cursor = root
-  while (cursor.type === 'MemberExpression' || cursor.type === 'CallExpression') {
-    if (cursor.optional)
-      steps.unshift(cursor.type === 'MemberExpression' ? cursor.object : cursor.callee)
-    cursor = cursor.type === 'MemberExpression' ? cursor.object : cursor.callee
-  }
-  const resSlot = ctx.allocTemp()
-  const joinPc = ctx.newState()
-  function next(i: number) {
-    const base = steps[i]
-    if (!base) {
-      ctx.emit(['set', resSlot, lowerAsyncExpr(ctx, root)])
-      ctx.emit(['asyncGoto', joinPc])
-      return
-    }
-    const baseSlot = ctx.allocTemp()
-    ctx.emit(['set', baseSlot, lowerAsyncExpr(ctx, base)])
-    const contPc = ctx.newState()
-    const nilPc = ctx.newState()
-    const ok: IR = [
-      'lazy',
-      '&&',
-      ['!==', ['local', baseSlot], ['null']],
-      ['!==', ['local', baseSlot], ['undefined']],
-    ]
-    ctx.emit(['asyncBranch', ok, contPc, nilPc])
-    ctx.switchTo(nilPc)
-    ctx.emit(['set', resSlot, ['undefined']])
-    ctx.emit(['asyncGoto', joinPc])
-    ctx.switchTo(contPc)
-    ctx.env.replacements.set(base, ['local', baseSlot])
-    next(i + 1)
-    ctx.env.replacements.delete(base)
-  }
-  next(0)
-  ctx.switchTo(joinPc)
-  return ['local', resSlot]
 }
 
 function lowerAsyncBinary(ctx: AsyncCtx, n: Extract<Node, { type: 'BinaryExpression' }>): IR {

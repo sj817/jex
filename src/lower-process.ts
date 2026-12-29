@@ -4,6 +4,44 @@ import type { Exports } from './modules.ts'
 import { resolveBuiltinModule, wrapBuiltinFn } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
 
+export function materializeBuiltinCtor(env: ScopeEnv, site: Node, name: string): IR {
+  if (name === 'Buffer') {
+    const bufFns: IR[] = []
+    for (const m of [
+      'from',
+      'alloc',
+      'allocUnsafe',
+      'concat',
+      'isBuffer',
+      'isEncoding',
+      'byteLength',
+      'compare',
+      'of',
+    ]) {
+      env.state.objectMethods.add(m)
+      bufFns.push(
+        ['str', m],
+        wrapBuiltinFn(env, site, {
+          kind: 'builtin_fn',
+          op: `buffer_${m}`,
+          arity: 1,
+          throws: true,
+          needsArc: false,
+        }),
+      )
+    }
+    bufFns.push(['str', 'prototype'], ['builtin', 'proto_object'])
+    return ['object', ...bufFns]
+  }
+  return wrapBuiltinFn(env, site, {
+    kind: 'builtin_fn',
+    op: name === 'EventEmitter' ? 'events_emitter_new' : 'noop_ctor',
+    arity: 0,
+    throws: name === 'EventEmitter',
+    needsArc: name === 'EventEmitter',
+  })
+}
+
 export function materializeNamespace(
   env: ScopeEnv,
   site: Node,
@@ -34,6 +72,8 @@ export function materializeNamespace(
       entries.push(['str', k], ['global', b.id])
     } else if (b.kind === 'namespace') {
       entries.push(['str', k], materializeNamespace(env, site, b.exports, seen))
+    } else if (b.kind === 'builtin_ctor') {
+      entries.push(['str', k], materializeBuiltinCtor(env, site, b.name))
     }
   }
   return ['object', ...entries]
@@ -104,6 +144,31 @@ export function lowerProcessMember(
     if (prop === 'send') return ['builtin', 'process_get_send']
     if (prop === 'stdin' || prop === 'stdout' || prop === 'stderr')
       return ['get', ['builtin', 'process_object'], ['str', prop]]
+    if (
+      [
+        'cwd',
+        'chdir',
+        'exit',
+        'nextTick',
+        'uptime',
+        'hrtime',
+        'memoryUsage',
+        'cpuUsage',
+        'resourceUsage',
+        'emitWarning',
+        'kill',
+        'umask',
+        'abort',
+      ].includes(prop)
+    ) {
+      return wrapBuiltinFn(env, n, {
+        kind: 'builtin_fn',
+        op: `process_${prop}`,
+        arity: prop === 'cwd' || prop === 'uptime' || prop === 'abort' ? 0 : 1,
+        throws: true,
+        needsArc: prop === 'nextTick',
+      })
+    }
     if (
       [
         'argv',
@@ -205,6 +270,10 @@ export function lowerProcessCall(
       if (env.state.noArc) env.unit.fail(n, 'process events require ARC')
       env.state.control = env.state.exceptions = true
       return ['builtin', `process_${name}`, ...evalArgs()]
+    }
+    if (name === 'binding') {
+      env.state.control = env.state.exceptions = true
+      return ['builtin', 'process_binding_stub', ...evalArgs()]
     }
     env.unit.fail(n, `unsupported process.${name}`)
   }

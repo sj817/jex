@@ -29,12 +29,20 @@ export type PrivateScope = {
   members: Map<string, PrivateInfo>
   parent?: PrivateScope
 }
+export type ComputedMember = {
+  kind: 'method' | 'get' | 'set'
+  isStatic: boolean
+  key: Node
+  id: number
+  arity: number
+}
 export type ClassScope = {
   slot: number
   derived: boolean
   kind: 'ctor' | 'method' | 'fields' | 'static_block'
   fields?: Field[]
   staticItems?: (Field | StaticBlock)[]
+  computedMembers?: ComputedMember[]
   privates?: PrivateScope
 }
 export type SelfFn = { name: string; id: number; arity: number }
@@ -42,10 +50,12 @@ export type CompileOptions = {
   top?: boolean
   outer?: (name: string) => Slot | undefined
   captures?: IR[]
+  sharedCaptured?: Map<string, Local>
   home?: ClassScope
   privates?: PrivateScope
   classSelfs?: Map<string, number>
   selfFn?: SelfFn
+  selfFns?: Map<string, SelfFn>
   hasThis?: boolean
   hasArguments?: boolean
   noReturn?: boolean
@@ -61,6 +71,7 @@ export type CompilerState = {
   globals: number
   classMethods: Set<string>
   objectMethods: Set<string>
+  hasDynamicMethods: boolean
   builtinWrappers: Map<string, number>
   all: Compiled[]
   fnMeta: FnMeta[]

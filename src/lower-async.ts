@@ -19,7 +19,7 @@ import { AsyncCtx, type FinFrame, lowerAsyncEffect, lowerAsyncExpr } from './low
 import { lowerClassDeclaration } from './lower-class.ts'
 import { lowerAsyncLabeled, lowerAsyncUsing, lowerForAwaitOf } from './lower-gen.ts'
 import {
-  emitNestedFnDecl,
+  emitNestedFnBucket,
   hoistFunctionVars,
   type NestedFnPlan,
   prepareNestedFunctions,
@@ -453,14 +453,8 @@ function lowerAsyncSeqItems(
   offset = 0,
 ) {
   for (let i = 0; i < nodes.length; i++) {
-    const pendingFns = plan?.before.get(offset + i)
-    if (pendingFns && plan) {
-      for (const fn of pendingFns) {
-        for (const s of emitNestedFnDecl(ctx.env, fn, plan, (id, val, isConst) =>
-          lowerBind(ctx.env, id, val, isConst ? 'const' : 'let'),
-        ))
-          ctx.emit(s)
-      }
+    if (plan) {
+      for (const s of emitNestedFnBucket(ctx.env, offset + i, plan, lowerBind)) ctx.emit(s)
     }
     const n = nodes[i]
     if (n.type === 'FunctionDeclaration') continue
@@ -520,6 +514,8 @@ export function compileAsyncFunction(
     options.classSelfs,
     options.selfFn,
     options.hasArguments,
+    options.selfFns,
+    options.sharedCaptured,
   )
   const paramNames = new Set<string>()
   for (const p of realParams) {
@@ -541,12 +537,9 @@ export function compileAsyncFunction(
     const val = lowerAsyncExpr(ctx, body)
     ctx.emit(['asyncReturn', val])
   }
-  if (env.selfSlot && options.selfFn) {
-    initStmts.unshift([
-      'init',
-      env.selfSlot.slot,
-      ['selfClosure', options.selfFn.id, options.selfFn.arity],
-    ])
+  for (const [name, slot] of env.selfSlots) {
+    const sf = env.selfFns.get(name)
+    if (sf) initStmts.unshift(['init', slot.slot, ['selfClosure', sf.id, sf.arity]])
   }
   if (env.argumentsSlot) {
     const argRef = env.argumentsSlot

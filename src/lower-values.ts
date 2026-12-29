@@ -1,6 +1,7 @@
 import type { ArrowFunctionExpression, Node, Function as OxcFunction } from 'oxc-parser'
 import {
   arrayCalls,
+  bufferCalls,
   callbackArity,
   consoleCalls,
   errorSubclasses,
@@ -8,13 +9,19 @@ import {
   globalCryptoCalls,
   type IR,
   jsonCalls,
+  type Local,
   mathCalls,
+  mathConstants,
   numberCalls,
   objectCalls,
+  reflectCalls,
+  type SelfFn,
   stringCalls,
   subtleCalls,
   throwingGlobalCalls,
   timerCalls,
+  typedArraySpecs,
+  uint8Calls,
 } from './ir.ts'
 import { wrapBuiltinFn } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
@@ -66,6 +73,13 @@ const builtinCtorValues = new Map<string, [string, number, boolean, boolean]>([
   ['File', ['file_new', 2, true, false]],
   ['FormData', ['formdata_new', 0, true, false]],
   ['Buffer', ['buffer_from', 1, true, false]],
+  ['Proxy', ['proxy_new', 2, true, true]],
+  ['BigInt', ['global_BigInt', 1, true, false]],
+  ['Symbol', ['global_Symbol', 1, false, false]],
+  ...typedArraySpecs.map(([name, tag]): [string, [string, number, boolean, boolean]] => [
+    name,
+    [`ta_${tag}_new`, 1, true, false],
+  ]),
 ])
 
 function wrapConsoleMethod(env: ScopeEnv, site: Node, prop: string): IR {
@@ -135,9 +149,91 @@ export function lowerGlobalIdentValue(
   env: ScopeEnv,
   n: Extract<Node, { type: 'Identifier' }>,
 ): IR | null {
+  if (n.name === 'globalThis' || n.name === 'global') return ['builtin', 'global_this_obj']
   if (n.name === 'process') return ['builtin', 'process_object']
   if (n.name === 'console') return materializeConsole(env, n)
   if (n.name === 'crypto') return materializeCrypto(env, n)
+  if (
+    (n.name === 'Function' || n.name === 'eval') &&
+    /[\\/]node_modules[\\/]/.test(env.unit.file)
+  ) {
+    return wrapBuiltinFn(env, n, {
+      kind: 'builtin_fn',
+      op: 'global_Function_disabled',
+      arity: 1,
+      throws: true,
+      needsArc: false,
+    })
+  }
+  if (n.name === 'JSON') {
+    const pairs: IR[] = []
+    for (const m of jsonCalls) {
+      env.state.objectMethods.add(m)
+      pairs.push(
+        ['str', m],
+        wrapBuiltinFn(env, n, {
+          kind: 'builtin_fn',
+          op: `json_${m}`,
+          arity: 1,
+          throws: true,
+          needsArc: false,
+        }),
+      )
+    }
+    return ['object', ...pairs]
+  }
+  if (n.name === 'Math') {
+    const pairs: IR[] = []
+    for (const [k, v] of mathConstants) pairs.push(['str', k], ['num', v])
+    for (const m of mathCalls) {
+      env.state.objectMethods.add(m)
+      const fnIr = lowerBuiltinStaticFnValue(env, n, n, m)
+      if (fnIr) pairs.push(['str', m], fnIr)
+    }
+    return ['object', ...pairs]
+  }
+  if (n.name === 'navigator') {
+    return [
+      'object',
+      ['str', 'userAgent'],
+      ['builtin', 'nav_userAgent'],
+      ['str', 'platform'],
+      ['builtin', 'nav_platform'],
+      ['str', 'language'],
+      ['builtin', 'nav_language'],
+      ['str', 'languages'],
+      ['builtin', 'nav_languages'],
+      ['str', 'hardwareConcurrency'],
+      ['builtin', 'nav_hardwareConcurrency'],
+    ]
+  }
+  if (n.name === 'addEventListener' || n.name === 'removeEventListener') {
+    return wrapBuiltinFn(env, n, {
+      kind: 'builtin_fn',
+      op: 'global_addEventListener_stub',
+      arity: 2,
+      throws: true,
+      needsArc: false,
+    })
+  }
+  if (n.name === 'WeakRef' || n.name === 'FinalizationRegistry') return ['undefined']
+  if (n.name === 'Reflect') {
+    const pairs: IR[] = []
+    for (const m of reflectCalls) {
+      env.state.objectMethods.add(m)
+      pairs.push(
+        ['str', m],
+        wrapBuiltinFn(env, n, {
+          kind: 'builtin_fn',
+          op: `reflect_${m}`,
+          arity: 2,
+          throws: true,
+          needsArc: false,
+        }),
+      )
+    }
+    return ['object', ...pairs]
+  }
   if (globalCalls.has(n.name)) return wrapGlobalCall(env, n, n.name)
   if ((errorSubclasses as readonly string[]).includes(n.name)) {
     return wrapBuiltinFn(env, n, {
@@ -163,8 +259,28 @@ export function lowerGlobalThisProp(env: ScopeEnv, n: Node, prop: string): IR {
   if (prop === 'console') return materializeConsole(env, n)
   if (prop === 'crypto') return materializeCrypto(env, n)
   if (globalCalls.has(prop)) return wrapGlobalCall(env, n, prop)
-  return ['undefined']
+  return ['get', ['builtin', 'global_this_obj'], ['str', prop]]
 }
+
+const protoSentinelSpecs: readonly [string, string][] = [
+  ['Object', 'proto_object'],
+  ['Array', 'proto_array'],
+  ['String', 'proto_string'],
+  ['Number', 'proto_number'],
+  ['Function', 'proto_function'],
+  ['Boolean', 'proto_object'],
+  ['RegExp', 'proto_object'],
+  ['Date', 'proto_object'],
+  ['Map', 'proto_object'],
+  ['Set', 'proto_object'],
+  ['WeakMap', 'proto_object'],
+  ['WeakSet', 'proto_object'],
+  ['BigInt', 'proto_object'],
+  ['Symbol', 'proto_object'],
+  ['Buffer', 'proto_object'],
+  ['Uint8Array', 'proto_object'],
+  ...typedArraySpecs.map(([name]): [string, string] => [name, 'proto_object']),
+]
 
 export function lowerBuiltinStaticFnValue(
   env: ScopeEnv,
@@ -222,14 +338,30 @@ export function lowerBuiltinStaticFnValue(
       })
     }
   }
+  if (env.builtin(obj, 'Error')) {
+    if (prop === 'captureStackTrace') {
+      if (env.state.noArc) env.unit.fail(site, 'Error.captureStackTrace requires ARC')
+      return wrapBuiltinFn(env, site, {
+        kind: 'builtin_fn',
+        op: 'error_captureStackTrace',
+        arity: 2,
+        throws: true,
+        needsArc: true,
+      })
+    }
+    if (prop === 'isError') {
+      return wrapBuiltinFn(env, site, {
+        kind: 'builtin_fn',
+        op: 'error_isError',
+        arity: 1,
+        throws: false,
+        needsArc: false,
+      })
+    }
+    if (prop === 'prototype') return ['builtin', 'proto_object']
+  }
   if (prop === 'prototype') {
-    for (const [ns, op] of [
-      ['Object', 'proto_object'],
-      ['Array', 'proto_array'],
-      ['String', 'proto_string'],
-      ['Number', 'proto_number'],
-      ['Function', 'proto_function'],
-    ] as const) {
+    for (const [ns, op] of protoSentinelSpecs) {
       if (env.builtin(obj, ns)) return ['builtin', op]
     }
   }
@@ -238,6 +370,9 @@ export function lowerBuiltinStaticFnValue(
     ['JSON', jsonCalls, 'json_', true],
     ['Number', numberCalls, 'number_', false],
     ['String', stringCalls, 'string_', prop === 'fromCodePoint' || prop === 'raw'],
+    ['Buffer', bufferCalls, 'buffer_', true],
+    ['Uint8Array', uint8Calls, 'uint8_', true],
+    ['Reflect', reflectCalls, 'reflect_', true],
   ]
   for (const [ns, set, prefix, throws] of specs) {
     if (env.builtin(obj, ns) && set.has(prop)) {
@@ -253,10 +388,114 @@ export function lowerBuiltinStaticFnValue(
   return null
 }
 
+export function evalStaticTypeofGuard(env: ScopeEnv, raw: Node): boolean | null {
+  const n = raw.type === 'ParenthesizedExpression' ? raw.expression : raw
+  if (n.type !== 'BinaryExpression') return null
+  const eq = n.operator === '===' || n.operator === '=='
+  const neq = n.operator === '!==' || n.operator === '!='
+  if (!eq && !neq) return null
+  const extract = (a: Node, b: Node): [string, string] | null => {
+    if (
+      a.type === 'UnaryExpression' &&
+      a.operator === 'typeof' &&
+      a.argument.type === 'Identifier' &&
+      b.type === 'Literal' &&
+      typeof b.value === 'string'
+    )
+      return [a.argument.name, b.value]
+    return null
+  }
+  const pair = extract(n.left, n.right) ?? extract(n.right, n.left)
+  if (!pair) return null
+  const [name, expected] = pair
+  if (env.lookup(name) || env.unit.names.has(name)) return null
+  const knownAbsent =
+    name === 'WeakRef' ||
+    name === 'FinalizationRegistry' ||
+    name === 'Atomics' ||
+    name === 'window' ||
+    name === 'document' ||
+    name === 'HTMLElement' ||
+    name === 'Deno' ||
+    name === 'Bun' ||
+    name === 'SharedArrayBuffer'
+  if (!knownAbsent) return null
+  return eq ? expected === 'undefined' : expected !== 'undefined'
+}
+
+export type SiblingClosureItem = {
+  id: Extract<Node, { type: 'Identifier' }>
+  fn: ArrowFunctionExpression | OxcFunction
+  isConst: boolean
+}
+
+export type SiblingClosureGroup = {
+  count: number
+  isArrow: boolean
+  items: SiblingClosureItem[]
+}
+
+export function lowerSiblingClosures(
+  env: ScopeEnv,
+  group: SiblingClosureGroup,
+  bind: (env: ScopeEnv, n: Node, value: IR, kind: 'const' | 'let' | 'assign') => IR[],
+): IR[] {
+  const selfFns = new Map<string, SelfFn>()
+  const ids: number[] = []
+  const arities: number[] = []
+  for (const item of group.items) {
+    const id = ++env.state.nextId
+    const arity = callbackArity(item.fn.params)
+    ids.push(id)
+    arities.push(arity)
+    env.state.fnMeta[id] = [item.id.name, env.unit.file, env.unit.lineOf(item.fn.start)]
+    selfFns.set(item.id.name, { name: item.id.name, id, arity })
+  }
+  const sharedCaptures: IR[] = []
+  const sharedCaptured = new Map<string, Local>()
+  for (let k = 0; k < group.items.length; k++) {
+    const fn = group.items[k].fn
+    if (!fn.body) env.unit.fail(fn, 'expected a function body')
+    env.state.all[ids[k]] = env.state.compile(
+      env.unit,
+      fn.params,
+      fn.body.type === 'BlockStatement' ? fn.body.body : fn.body,
+      {
+        outer: group.isArrow
+          ? (name) => env.lookup(name, true)
+          : (name) => (name === '#this' ? undefined : env.lookup(name, true)),
+        captures: sharedCaptures,
+        sharedCaptured,
+        privates: env.privates,
+        classSelfs: env.classSelfs,
+        selfFns,
+        hasThis: !group.isArrow,
+        hasArguments: !group.isArrow,
+      },
+    )
+  }
+  const envSlot = env.allocSlot()
+  const out: IR[] = [['init', envSlot, ['array', ...sharedCaptures]]]
+  for (let k = 0; k < group.items.length; k++) {
+    const item = group.items[k]
+    out.push(
+      ...bind(
+        env,
+        item.id,
+        ['bindClosure', ids[k], arities[k], ['local', envSlot]],
+        item.isConst ? 'const' : 'let',
+      ),
+    )
+  }
+  out.push(['set', envSlot, ['undefined']])
+  return out
+}
+
 export function lowerFunctionExpr(
   env: ScopeEnv,
   n: ArrowFunctionExpression | OxcFunction,
   hasThis = false,
+  selfName?: string,
 ): IR {
   if (!n.body || (n.type === 'ArrowFunctionExpression' && n.generator))
     env.unit.fail(n, 'expected a function body')
@@ -264,9 +503,10 @@ export function lowerFunctionExpr(
   if (n.generator && env.state.noArc) env.unit.fail(n, 'generators require ARC')
   const id = ++env.state.nextId
   const arity = callbackArity(n.params)
-  const fnName =
+  const ownName =
     n.type === 'FunctionExpression' || n.type === 'FunctionDeclaration' ? n.id?.name : ''
-  env.state.fnMeta[id] = [fnName ?? '', env.unit.file, env.unit.lineOf(n.start)]
+  const fnName = ownName || selfName || ''
+  env.state.fnMeta[id] = [fnName, env.unit.file, env.unit.lineOf(n.start)]
   const captures: IR[] = []
   env.state.all[id] = env.state.compile(
     env.unit,

@@ -17,6 +17,46 @@ import { lowerBind, lowerSequence } from './lower-stmt.ts'
 import { bindings, link, type Stmt, type Unit } from './modules.ts'
 import { ScopeEnv } from './scope.ts'
 
+function emitClassHomeInits(env: ScopeEnv, code: IR[]) {
+  if (!env.home) return
+  const homeSlot = env.home.slot
+  const keyOf = (item: { computed: boolean; key: Node }): IR =>
+    item.computed
+      ? lowerExpr(env, item.key)
+      : [
+          'str',
+          item.key.type === 'PrivateIdentifier'
+            ? privateMangle(homeSlot, item.key.name)
+            : item.key.type === 'Identifier'
+              ? item.key.name
+              : '',
+        ]
+  for (const f of env.home.fields ?? []) {
+    code.push(['defineOwn', keyOf(f), f.value ? lowerExpr(env, f.value) : ['undefined']])
+  }
+  for (const item of env.home.staticItems ?? []) {
+    if (item.type === 'StaticBlock') {
+      code.push(env.scoped(() => ['block', ...lowerSequence(env, item.body)]))
+    } else {
+      code.push(['defineOwn', keyOf(item), item.value ? lowerExpr(env, item.value) : ['undefined']])
+    }
+  }
+  for (const cm of env.home.computedMembers ?? []) {
+    code.push([
+      'discard',
+      [
+        'builtin',
+        'class_def_computed',
+        ['num', homeSlot],
+        ['bool', cm.isStatic],
+        ['str', cm.kind],
+        lowerExpr(env, cm.key),
+        ['named', cm.id, cm.arity],
+      ],
+    ])
+  }
+}
+
 function compileFunction(
   state: CompilerState,
   unit: Unit,
@@ -51,6 +91,8 @@ function compileFunction(
     options.classSelfs,
     options.selfFn,
     options.hasArguments,
+    options.selfFns,
+    options.sharedCaptured,
   )
   const paramNames = new Set<string>()
   for (const p of realParams) {
@@ -67,31 +109,7 @@ function compileFunction(
   } else if (Array.isArray(body)) {
     code.push(...hoistFunctionVars(env, body, paramNames))
   }
-  if (env.home) {
-    const homeSlot = env.home.slot
-    for (const f of env.home.fields ?? []) {
-      if (f.key.type !== 'Identifier' && f.key.type !== 'PrivateIdentifier') unit.fail(f)
-      const key =
-        f.key.type === 'PrivateIdentifier' ? privateMangle(homeSlot, f.key.name) : f.key.name
-      code.push(['defineOwn', ['str', key], f.value ? lowerExpr(env, f.value) : ['undefined']])
-    }
-    for (const item of env.home.staticItems ?? []) {
-      if (item.type === 'StaticBlock') {
-        code.push(env.scoped(() => ['block', ...lowerSequence(env, item.body)]))
-      } else {
-        if (item.key.type !== 'Identifier' && item.key.type !== 'PrivateIdentifier') unit.fail(item)
-        const key =
-          item.key.type === 'PrivateIdentifier'
-            ? privateMangle(homeSlot, item.key.name)
-            : item.key.name
-        code.push([
-          'defineOwn',
-          ['str', key],
-          item.value ? lowerExpr(env, item.value) : ['undefined'],
-        ])
-      }
-    }
-  }
+  emitClassHomeInits(env, code)
   if (Array.isArray(body)) code.push(...lowerSequence(env, body))
   else code.push(['return', lowerExpr(env, body)])
   if (env.home?.kind === 'ctor' && env.home.derived && !env.ready) {
@@ -100,12 +118,9 @@ function compileFunction(
       'derived constructor must call super()',
     )
   }
-  if (env.selfSlot && options.selfFn) {
-    code.unshift([
-      'init',
-      env.selfSlot.slot,
-      ['selfClosure', options.selfFn.id, options.selfFn.arity],
-    ])
+  for (const [name, slot] of env.selfSlots) {
+    const sf = env.selfFns.get(name)
+    if (sf) code.unshift(['init', slot.slot, ['selfClosure', sf.id, sf.arity]])
   }
   if (env.argumentsSlot) {
     const argRef = env.argumentsSlot
@@ -130,7 +145,10 @@ function pruneFunctions(
   const fnMeta: FnMeta[] = [entryMeta]
   const ids = new Map<number, number>()
   function rewrite(ir: IR) {
-    if (['call', 'named', 'closure', 'selfClosure'].includes(ir[0]) && typeof ir[1] === 'number') {
+    if (
+      ['call', 'named', 'closure', 'selfClosure', 'bindClosure'].includes(ir[0]) &&
+      typeof ir[1] === 'number'
+    ) {
       const old = ir[1]
       const id = ids.get(old) ?? functions.length
       if (!ids.has(old)) {
@@ -163,6 +181,7 @@ export function lower(file: string, source?: string, { noArc = false } = {}) {
     globals: graph.globals,
     classMethods: declared.classMethods,
     objectMethods: declared.objectMethods,
+    hasDynamicMethods: declared.hasDynamicMethods,
     builtinWrappers: new Map(),
     all: [],
     fnMeta: [],

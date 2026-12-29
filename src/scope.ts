@@ -21,8 +21,8 @@ export class ScopeEnv {
   home?: ClassScope
   privates?: PrivateScope
   classSelfs: Map<string, number>
-  selfFn?: SelfFn
-  selfSlot?: Local
+  selfFns: Map<string, SelfFn>
+  selfSlots: Map<string, Local>
   hasArguments: boolean
   argumentsSlot?: Local
   varDecls: Set<string>
@@ -50,6 +50,8 @@ export class ScopeEnv {
     classSelfs?: Map<string, number>,
     selfFn?: SelfFn,
     hasArguments = false,
+    selfFns?: Map<string, SelfFn>,
+    sharedCaptured?: Map<string, Local>,
   ) {
     this.state = state
     this.unit = unit
@@ -59,12 +61,14 @@ export class ScopeEnv {
     this.home = home
     this.privates = privates ?? home?.privates
     this.classSelfs = classSelfs ?? new Map()
-    this.selfFn = selfFn
+    this.selfFns = new Map(selfFns)
+    if (selfFn) this.selfFns.set(selfFn.name, selfFn)
+    this.selfSlots = new Map()
     this.hasArguments = hasArguments
     this.varDecls = new Set()
     this.noReturn = noReturn
     this.scopes = [new Map()]
-    this.captured = new Map()
+    this.captured = sharedCaptured ?? new Map()
     this.fixups = []
     this.replacements = new Map()
     this.labels = []
@@ -122,15 +126,18 @@ export class ScopeEnv {
         return undefined
       return local
     }
-    if (this.selfFn && name === this.selfFn.name) {
-      if (!this.selfSlot) {
-        this.selfSlot = {
+    const sf = this.selfFns.get(name)
+    if (sf) {
+      let slot = this.selfSlots.get(name)
+      if (!slot) {
+        slot = {
           slot: this.allocSlot(),
           constant: true,
           state: { captured: false, written: false },
         }
+        this.selfSlots.set(name, slot)
       }
-      return this.selfSlot
+      return slot
     }
     if (this.hasArguments && name === 'arguments') {
       if (!this.argumentsSlot) {
@@ -241,6 +248,7 @@ export class ScopeEnv {
     const exports =
       ns?.kind === 'namespace' ? ns.exports : ns?.kind === 'builtin_ctor' ? ns.exports : undefined
     if (!exports) return
+    if (n.computed && n.property.type !== 'Literal') return
     const key =
       !n.computed && n.property.type === 'Identifier'
         ? n.property.name
@@ -249,8 +257,14 @@ export class ScopeEnv {
           : null
     if (typeof key !== 'string') this.unit.fail(n, 'expected static namespace key')
     const b = exports.get(key)
-    if (!b) this.unit.fail(n, `missing or ambiguous export ${key}`)
-    return b
+    if (b) return b
+    if (
+      key === 'hasOwnProperty' ||
+      ((ns?.kind === 'builtin_ctor' || ns?.kind === 'namespace') &&
+        (key === 'call' || key === 'apply' || key === 'bind' || key === 'prototype'))
+    )
+      return
+    this.unit.fail(n, `missing or ambiguous export ${key}`)
   }
 
   storeBinding(target: Extract<Node, { type: 'Identifier' }>, value: IR): IR {

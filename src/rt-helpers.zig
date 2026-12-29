@@ -80,6 +80,13 @@ const RtHelpers = struct {
         for (env_slice, 0..) |v, i| vals[i] = v.read();
         return Callable.makeKind(code, arity, 0, vals, kind);
     }
+    fn selfClosure(code: *const fn (Frame) V, arity: usize, self_env: ?*Collection, env_slice: []const V, kind: Callable.FnKind) V {
+        if (self_env) |e| return .{ .callable = .{ .code = code, .arity = arity, .named = 0, .env = e.read().collection, .fn_kind = kind } };
+        return cloneClosure(code, arity, env_slice, kind);
+    }
+    fn bindClosure(code: *const fn (Frame) V, arity: usize, env_v: V, kind: Callable.FnKind) V {
+        return .{ .callable = .{ .code = code, .arity = arity, .named = 0, .env = env_v.collection, .fn_kind = kind } };
+    }
 
     fn throwCodeError(name: []const u8, code: []const u8, msg: []const u8) V {
         const value = Collection.make(false, &.{

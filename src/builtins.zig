@@ -82,19 +82,6 @@ const Builtins = struct {
         if (comptime feat.proxy) if (ProxyOps.isProxy(v)) return ProxyOps.isArray(v);
         return boolean(v == .collection and v.collection.kind == .array);
     }
-    fn templateObj(args: []const V) V {
-        const cooked = arg(args, 0);
-        const raw = arg(args, 1);
-        if (args.len > 2) release(args[2..]);
-        raw.collection.is_frozen = true;
-        raw.collection.is_sealed = true;
-        raw.collection.is_extensible = false;
-        cooked.collection.template_raw = raw;
-        cooked.collection.is_frozen = true;
-        cooked.collection.is_sealed = true;
-        cooked.collection.is_extensible = false;
-        return cooked;
-    }
     fn callCoreExtra(comptime name: []const u8, args: []const V) ?V {
         if (comptime feat.obj_extra) {
             inline for (.{ "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError", "EvalError" }) |en| {
@@ -215,7 +202,23 @@ const Builtins = struct {
         if (comptime eq(u8, name, "proto_string")) return Objects.protoSentinel(2, args);
         if (comptime eq(u8, name, "proto_number")) return Objects.protoSentinel(3, args);
         if (comptime eq(u8, name, "proto_function")) return Objects.protoSentinel(4, args);
-        if (comptime eq(u8, name, "template_obj")) return templateObj(args);
+        if (comptime eq(u8, name, "global_this_obj")) return Objects.protoSentinel(5, args);
+        if (comptime eq(u8, name, "class_def_computed")) return Class.defineComputed(args);
+        if (comptime eq(u8, name, "get_callable_member")) return CallableProps.getCallableMember(args);
+        if (comptime eq(u8, name, "call_computed")) return CallableProps.callComputed(args);
+        inline for (.{
+            .{ "global_Function_disabled", "EvalError", "Dynamic code generation is disabled in Jex AOT" },
+            .{ "global_addEventListener_stub", "ReferenceError", "addEventListener is not defined" },
+            .{ "process_binding_stub", "Error", "process.binding is not supported in Jex" },
+        }) |st| if (comptime eq(u8, name, st[0])) {
+            release(args);
+            return Flow.throwError(st[1], st[2]);
+        };
+        if (comptime eq(u8, name, "noop_ctor")) {
+            release(args);
+            return .undef;
+        }
+        if (comptime eq(u8, name, "template_obj")) return Objects.templateObj(args);
         if (comptime eq(u8, name, "string_fromCharCode")) return StringExtra.fromCharCode(args);
         if (comptime eq(u8, name, "string_fromCodePoint")) return StringExtra.fromCodePoint(args);
         if (comptime feat.obj_extra) if (comptime eq(u8, name, "string_raw")) return NumberFmt.stringRaw(args);
@@ -287,20 +290,24 @@ const Builtins = struct {
         if (comptime feat.proxy) if (ProxyOps.isProxy(base)) return ProxyHooks.callProxyMethod(name, base, args);
         if (base == .collection and base.collection.kind == .object) {
             if (base.collection.lookup(name)) |slot| return CallableProps.invokeSlot(slot, base, args);
+            if (LangOps.lookupAccessor(base.collection, "\x00g:", name)) |g| {
+                const fv = if (g.* == .callable) g.callable.callWithReceiver(base, &.{}) else V.undef;
+                return CallableProps.invokeVal(fv, base, args);
+            }
             if (base.collection.class_id != null) {
                 if (Class.tryCall(name, base.collection.class_id.?, base, args)) |res| return res;
-                if (CallableProps.lookupProtoSlot(base.collection, name)) |slot| return CallableProps.invokeSlot(slot, base, args);
+                if (CallableProps.lookupProtoProp(base, base.collection, name)) |fv| return CallableProps.invokeVal(fv, base, args);
                 base.drop();
                 release(args);
                 fail("unknown class method");
             }
-            if (CallableProps.lookupProtoSlot(base.collection, name)) |slot| return CallableProps.invokeSlot(slot, base, args);
+            if (CallableProps.lookupProtoProp(base, base.collection, name)) |fv| return CallableProps.invokeVal(fv, base, args);
         }
         if (base == .callable) {
-            if (CallableProps.lookupCallableSlot(base.callable, name)) |slot| return CallableProps.invokeSlot(slot, base, args);
+            if (CallableProps.lookupCallableMethodVal(base, name)) |fv| return CallableProps.invokeVal(fv, base, args);
         }
         if (base == .collection and base.collection.props != null) {
-            if (CallableProps.lookupExpandoMethod(base.collection, name)) |slot| return CallableProps.invokeSlot(slot, base, args);
+            if (CallableProps.lookupMethodVal(base, base.collection.props.?, name)) |fv| return CallableProps.invokeVal(fv, base, args);
         }
         defer base.drop();
         defer release(args);
@@ -357,9 +364,13 @@ const Builtins = struct {
                 } else unreachable,
                 .proxy => unreachable,
                 .object => blk: {
-                    if (comptime feat.obj_extra) if (IteratorHelpers.isHelperObj(base.collection)) {
-                        if (IteratorHelpers.method(name, base, args)) |res| break :blk res;
-                    };
+                    if (comptime feat.obj_extra) {
+                        if (IteratorHelpers.isHelperObj(base.collection)) {
+                            if (IteratorHelpers.method(name, base, args)) |res| break :blk res;
+                        }
+                        if (comptime eq(u8, name, "toString")) break :blk ObjectProtoOps.toStringCall(&.{base.read()});
+                        if (comptime eq(u8, name, "valueOf")) break :blk base.read();
+                    }
                     fail("method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance");
                 },
             };
@@ -514,10 +525,11 @@ const Builtins = struct {
         const bytes = base.str.bytes;
         const first = arg(args, 0);
         const second = arg(args, 1);
-        if (comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toUpperCase")) {
+        if (comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toUpperCase") or eq(u8, name, "toLocaleLowerCase") or eq(u8, name, "toLocaleUpperCase")) {
+            const lower = comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toLocaleLowerCase");
             for (bytes) |byte| if (!std.ascii.isAscii(byte)) fail("case conversion requires ASCII");
             const out = allocator.dupe(u8, bytes) catch @panic("out of memory");
-            for (out) |*b| b.* = if (comptime eq(u8, name, "toLowerCase")) std.ascii.toLower(b.*) else std.ascii.toUpper(b.*);
+            for (out) |*b| b.* = if (lower) std.ascii.toLower(b.*) else std.ascii.toUpper(b.*);
             return String.adopt(out);
         }
         const s = units(bytes);
@@ -579,6 +591,6 @@ const Builtins = struct {
             if (comptime eq(u8, name, "includes")) return boolean(found != null);
             return if (found) |i| size(i) else num(-1);
         }
-        fail("unsupported string method");
+        fail("unsupported string method: " ++ name);
     }
 };

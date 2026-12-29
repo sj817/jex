@@ -87,6 +87,7 @@ const Collection = struct {
     match_groups: ?V = null,
     template_raw: ?V = null,
     props: ?*Collection = null,
+    owner_slots: u64 = 0,
 
     var next_id: u64 = 0;
     var epoch: u64 = 0;
@@ -333,75 +334,7 @@ const Collection = struct {
         return makePtr(.proxy, "proxy", p);
     }
     fn makeForOf(src: V) V {
-        if (src == .str) {
-            next_id += 1;
-            const self = create(.iterator, 0, next_id);
-            const state = allocator.create(IterState) catch @panic("out of memory");
-            state.* = .{ .str_v = src };
-            self.iter = state;
-            return .{ .collection = self };
-        }
-        if (src != .collection) {
-            src.drop();
-            fail("expected iterable value");
-        }
-        const c = src.collection;
-        switch (c.kind) {
-            .iterator => return src,
-            .async_frame => {
-                if (comptime feat.async_rt) if (c.async_frame.?.gen_mode == .sync_gen) return src;
-                src.drop();
-                fail("expected iterable value");
-            },
-            .array, .set, .bytes, .typed_array => {
-                defer src.drop();
-                return makeIterator(c, .values);
-            },
-            .map, .search_params => {
-                defer src.drop();
-                return makeIterator(c, .entries);
-            },
-            .headers => {
-                defer src.drop();
-                if (comptime !feat.http_web) unreachable;
-                const arr = c.headers.?.makePairsArray(.entries);
-                defer arr.drop();
-                return makeIterator(arr.collection, .values);
-            },
-            .form_data => {
-                defer src.drop();
-                if (comptime !feat.http_web) unreachable;
-                const arr = c.form_data.?.makePairsArray(.entries);
-                defer arr.drop();
-                return makeIterator(arr.collection, .values);
-            },
-            .mime_params => {
-                defer src.drop();
-                if (comptime !feat.util_web) unreachable;
-                return MimeParamsObj.method("entries", src, &.{});
-            },
-            .object => {
-                if (comptime feat.symbol) if (c.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| if (slot.* == .callable) {
-                    const iter_obj = slot.callable.callWithReceiver(src, &.{});
-                    src.drop();
-                    if (pending != null) {
-                        iter_obj.drop();
-                        return .undef;
-                    }
-                    return iter_obj;
-                };
-                src.drop();
-                fail("expected iterable value");
-            },
-            .proxy => if (comptime feat.proxy) return ProxyHooks.makeForOfProxy(src) else {
-                src.drop();
-                fail("expected iterable value");
-            },
-            else => {
-                src.drop();
-                fail("expected iterable value");
-            },
-        }
+        return CollectionOps.makeForOf(src);
     }
     fn read(self: *Collection) V {
         if (use_arc) {
@@ -478,6 +411,7 @@ const Collection = struct {
         if (self.match_groups) |grp| copy.match_groups = grp.read();
         if (self.template_raw) |raw| copy.template_raw = raw.read();
         if (self.props) |p| copy.props = p.read().collection;
+        copy.owner_slots = self.owner_slots;
         for (self.items, 0..) |v, i| copy.items[i] = v.read();
         return .{ .collection = copy };
     }
@@ -486,7 +420,10 @@ const Collection = struct {
             self.refs -= 1;
             if (self.refs != 0) return;
         }
-        if (comptime feat.weak) if (self.has_weak) WeakRuntime.onObjectFreed(self.id);
+        if (self.has_weak) {
+            if (comptime feat.weak) WeakRuntime.onObjectFreed(self.id);
+            if (comptime feat.obj_extra) Es2025Extra.onProtoFreed(self.id);
+        }
         if (self.props) |p| p.drop();
         switch (self.kind) {
             .array, .object => {

@@ -21,6 +21,7 @@ function markObjExtraOp(f: RuntimeFeatures, op: string): boolean {
     op === 'iter_from' ||
     op.startsWith('reflect_') ||
     op.startsWith('objproto_') ||
+    op.startsWith('proto_') ||
     op.startsWith('nav_') ||
     op === 'global_escape' ||
     op === 'global_unescape' ||
@@ -319,10 +320,33 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
 
 function markBuiltinOp(f: RuntimeFeatures, op: string): void {
   if (op.startsWith('process_')) f.proc_base = true
+  if (op === 'call_computed') f.array_extra = true
   if (!markCoreBuiltinOp(f, op)) markNodeBuiltinOp(f, op)
 }
 
+const arrayExtraMethods = new Set([
+  'concat',
+  'flat',
+  'flatMap',
+  'reduceRight',
+  'findLast',
+  'findLastIndex',
+  'lastIndexOf',
+  'reverse',
+  'toReversed',
+  'sort',
+  'toSorted',
+  'shift',
+  'unshift',
+  'splice',
+  'toSpliced',
+  'fill',
+  'copyWithin',
+  'with',
+])
+
 function markMethodFeature(f: RuntimeFeatures, m: string): void {
+  if (arrayExtraMethods.has(m)) f.array_extra = true
   if (m === 'stream' && (f.binary || f.http_web)) f.streams = true
   if (m === 'match' || m === 'matchAll' || m === 'search') f.regex = true
   if (

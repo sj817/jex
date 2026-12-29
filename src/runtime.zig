@@ -43,6 +43,7 @@ const Frame = struct {
     receiver: V = .undef,
     args: []const V,
     env: []const V = &.{},
+    self_env: ?*Collection = null,
     fn releaseExtra(self: Frame, arity: usize) void {
         if (self.args.len > arity) Builtins.release(self.args[arity..]);
     }
@@ -69,10 +70,10 @@ const Callable = struct {
         return .{ .callable = .{ .code = code, .arity = arity, .named = named, .env = env, .fn_kind = kind } };
     }
     fn call(self: Callable, args: []const V) V {
-        return self.code(.{ .args = args, .env = if (self.env) |e| e.items else &.{} });
+        return self.code(.{ .args = args, .env = if (self.env) |e| e.items else &.{}, .self_env = self.env });
     }
     fn callWithReceiver(self: Callable, receiver: V, args: []const V) V {
-        return self.code(.{ .receiver = receiver, .args = args, .env = if (self.env) |e| e.items else &.{} });
+        return self.code(.{ .receiver = receiver, .args = args, .env = if (self.env) |e| e.items else &.{}, .self_env = self.env });
     }
     fn invoke(value: V, args: []const V) V {
         defer value.drop();
@@ -191,7 +192,7 @@ const V = union(enum) {
             .boolean => |b| if (b) 1 else 0,
             .nil => 0,
             .undef => std.math.nan(f64),
-            .str => fail("string coercion"),
+            .str => NumberBuiltin.toNumber(v),
             .collection => |c| if (c.kind == .date) c.time_ms else fail("collection coercion"),
             .callable => fail("function coercion"),
         };
@@ -213,7 +214,7 @@ const V = union(enum) {
                 if (comptime feat.symbol) if (c.kind == .symbol) break :blk b.collection.kind == .symbol and c.symbol.?.id == b.collection.symbol.?.id;
                 break :blk c.id == b.collection.id;
             },
-            .callable => |c| if (c.env) |env| b.callable.env != null and env.id == b.callable.env.?.id else c.named == b.callable.named,
+            .callable => |c| if (c.env) |env| b.callable.env != null and c.code == b.callable.code and env.id == b.callable.env.?.id else c.named == b.callable.named,
         };
     }
     fn sameValueZero(a: V, b: V) bool {
@@ -234,8 +235,8 @@ const V = union(enum) {
             .nil => "null",
             .boolean => |b| if (b) "true" else "false",
             .str => |s| s.bytes,
-            .collection => fail("print a property instead of a collection"),
-            .callable => fail("function text conversion"),
+            .collection => "[object Object]",
+            .callable => "function () { [native code] }",
             .num => |n| blk: {
                 if (std.math.isNan(n)) return "NaN";
                 if (std.math.isInf(n)) return if (n < 0) "-Infinity" else "Infinity";
