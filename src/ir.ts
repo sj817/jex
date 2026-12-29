@@ -70,6 +70,12 @@ export type NativeMeta = {
   readonly numSlots: number[][]
   /** Per-function (len === functions.length): sorted local slots holding non-heap primitives */
   readonly primSlots: number[][]
+  /** Per-function (len === functions.length): sorted local slots always holding exact i32 */
+  readonly i32Slots: number[][]
+  /** Per-function (len === functions.length): sorted local slots always holding exact u32 */
+  readonly u32Slots: number[][]
+  /** Per-function (len === functions.length): sorted local slots holding 32-bit ints read only by bitwise ops */
+  readonly bit32Slots: number[][]
 }
 export type CompilerState = {
   noArc: boolean

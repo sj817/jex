@@ -15,7 +15,7 @@ const GeneratorOps = struct {
     ) V {
         if (!use_arc) fail(if (mode == .sync_gen) "generators require ARC" else "Promise and async require ARC");
         const af_v = Collection.makeAsyncFrame(slot_count, frame, null, step_fn);
-        const af = af_v.collection.async_frame.?;
+        const af = af_v.collection.data.async_frame.?;
         af.gen_mode = mode;
         af.gen_state = .suspended_start;
         init_fn(af_v.collection, frame);
@@ -37,7 +37,7 @@ const GeneratorOps = struct {
     }
 
     fn syncStep(af_col: *Collection, kind: AsyncFrame.ReqKind, arg: V) V {
-        const af = af_col.async_frame.?;
+        const af = af_col.data.async_frame.?;
         if (af.gen_state == .executing) {
             arg.drop();
             return Flow.throwError("TypeError", "Generator is already running");
@@ -128,7 +128,7 @@ const GeneratorOps = struct {
     }
 
     fn onYield(af_col: *Collection, val: V, next_pc: usize) void {
-        const af = af_col.async_frame.?;
+        const af = af_col.data.async_frame.?;
         af.pc = next_pc;
         if (af.gen_mode == .sync_gen) {
             af.yield_val.replace(val);
@@ -160,7 +160,7 @@ const GeneratorOps = struct {
     fn pumpAsyncQueue(af_col: *Collection) void {
         const guard = af_col.read();
         defer guard.drop();
-        const af = af_col.async_frame.?;
+        const af = af_col.data.async_frame.?;
         while (af.gen_queue.items.len > 0) {
             if (af.gen_state == .executing or af.is_suspended) return;
             const req = af.gen_queue.orderedRemove(0);
@@ -205,7 +205,7 @@ const GeneratorOps = struct {
     }
 
     fn asyncEnqueue(af_col: *Collection, kind: AsyncFrame.ReqKind, arg: V) V {
-        const af = af_col.async_frame.?;
+        const af = af_col.data.async_frame.?;
         const out_v = Collection.makePromise();
         af.gen_queue.append(allocator, .{ .kind = kind, .arg = arg, .out = out_v.read().collection }) catch @panic("out of memory");
         if (af.gen_state != .executing and !af.is_suspended) pumpAsyncQueue(af_col);
@@ -213,7 +213,7 @@ const GeneratorOps = struct {
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const af = base.collection.async_frame.?;
+        const af = base.collection.data.async_frame.?;
         if (af.gen_mode == .async_fn) fail("unsupported method on async frame");
         const kind: AsyncFrame.ReqKind = if (comptime eq(u8, name, "next"))
             .next
@@ -236,8 +236,8 @@ const GeneratorOps = struct {
     fn iterNextStep(iter_v: V) ?V {
         if (iter_v != .collection) return null;
         const c = iter_v.collection;
-        if (c.kind == .iterator) return c.iter.?.step();
-        if (c.kind == .async_frame and c.async_frame.?.gen_mode == .sync_gen) {
+        if (c.kind == .iterator) return c.data.iter.?.step();
+        if (c.kind == .async_frame and c.data.async_frame.?.gen_mode == .sync_gen) {
             const res = syncStep(c, .next, .undef);
             if (pending != null) {
                 res.drop();
@@ -267,7 +267,7 @@ const GeneratorOps = struct {
     }
 
     fn syncDelegateInit(src: V) V {
-        if (src == .collection and src.collection.kind == .async_frame and src.collection.async_frame.?.gen_mode == .sync_gen) {
+        if (src == .collection and src.collection.kind == .async_frame and src.collection.data.async_frame.?.gen_mode == .sync_gen) {
             return src;
         }
         return Collection.makeForOf(src);
@@ -279,22 +279,22 @@ const GeneratorOps = struct {
             return makeIterResult(.undef, true);
         }
         const c = iter_v.collection;
-        if (c.kind == .async_frame and c.async_frame.?.gen_mode == .sync_gen) {
+        if (c.kind == .async_frame and c.data.async_frame.?.gen_mode == .sync_gen) {
             const rk: AsyncFrame.ReqKind = if (mode == 2) .throw else if (mode == 1) .ret else .next;
             return syncStep(c, rk, input);
         }
         if (c.kind == .iterator) {
             if (mode == 1) {
-                c.iter.?.done = true;
+                c.data.iter.?.done = true;
                 return makeIterResult(input, true);
             }
             if (mode == 2) {
-                c.iter.?.done = true;
+                c.data.iter.?.done = true;
                 pending = input;
                 return .undef;
             }
             input.drop();
-            if (c.iter.?.step()) |v| return makeIterResult(v, false);
+            if (c.data.iter.?.step()) |v| return makeIterResult(v, false);
             return makeIterResult(.undef, true);
         }
         if (c.kind == .object) {

@@ -31,7 +31,7 @@ const StreamRuntime = struct {
         defer task.deinit();
         switch (task.kind) {
             .drain => {
-                task.target.collection.node_stream.?.read_scheduled = false;
+                task.target.collection.data.node_stream.?.read_scheduled = false;
                 NodeStreamOps.drainReadable(task.target.collection);
             },
             .end_readable => NodeStreamOps.emitReadableEnd(task.target.collection),
@@ -39,7 +39,7 @@ const StreamRuntime = struct {
             .emit_drain => StreamBp.emitWritableDrain(task.target.collection),
             .emit_error => _ = NodeStream.emitInternal(task.target.collection, "error", &.{task.arg}),
             .emit_close => {
-                const s = task.target.collection.node_stream.?;
+                const s = task.target.collection.data.node_stream.?;
                 if (s.closed) return;
                 StreamBp.onStreamClosed(s);
                 if (s.emit_close) {
@@ -82,7 +82,7 @@ const NodeStreamOps = struct {
     const eq = std.mem.eql;
 
     fn emitReadableEnd(col: *Collection) void {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         if (s.end_emitted or s.destroyed) return;
         s.readable_ended = true;
         s.end_emitted = true;
@@ -102,7 +102,7 @@ const NodeStreamOps = struct {
         if (pending == null and (!s.isWritable() or s.finish_emitted)) NodeStream.scheduleClose(col);
     }
     fn drainReadable(col: *Collection) void {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         while (s.flowing and !s.paused and !s.pipe_paused and !s.destroyed and pending == null) {
             if (s.read_queue.items.len == 0 and !s.push_eof and s.read_hook == .callable and !s.in_read) {
                 s.in_read = true;
@@ -128,7 +128,7 @@ const NodeStreamOps = struct {
         }
     }
     fn pipeInternal(src_col: *Collection, dest_col: *Collection, end_on_eof: bool) void {
-        const s = src_col.node_stream.?;
+        const s = src_col.data.node_stream.?;
         NodeStreamIo.pipeEmitDest(dest_col, "pipe", src_col);
         if (pending != null) return;
         if (s.readable_ended) {
@@ -157,7 +157,7 @@ const NodeStreamOps = struct {
         const slot = StreamBp.takeHook(@intFromFloat(frame.env[0].num)) orelse return .undef;
         defer slot.deinit();
         const col = slot.col;
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         if (!slot.is_fin) {
             s.pending_writes -|= 1;
             s.in_flight_size -|= slot.size;
@@ -188,7 +188,7 @@ const NodeStreamOps = struct {
         return .undef;
     }
     fn runWriteHook(col: *Collection, hook: Callable, call_args: []const V, cb_val: V, is_xform: bool, sz: usize) void {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         s.pending_writes += 1;
         s.in_flight_size += sz;
         const id = StreamBp.registerHook(col, cb_val, is_xform, false, sz);
@@ -203,7 +203,7 @@ const NodeStreamOps = struct {
         };
     }
     fn dispatchWriteReq(col: *Collection, req: NodeStreamObj.WriteReq) void {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         const is_xform = s.role == .transform and s.transform_hook == .callable;
         const hook: ?Callable = if (is_xform) s.transform_hook.callable else if ((s.role == .writable or s.role == .duplex) and s.write_hook == .callable) s.write_hook.callable else null;
         if (hook) |h| return runWriteHook(col, h, &.{ req.chunk, str(NodeStream.encName(req.enc)) }, req.cb orelse .undef, is_xform, req.size);
@@ -216,7 +216,7 @@ const NodeStreamOps = struct {
         if (req.cb) |cb| StreamRuntime.scheduleCb(cb, null);
     }
     fn dispatchWritev(col: *Collection) void {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         var batch = s.write_queue;
         s.write_queue = .empty;
         defer batch.deinit(allocator);
@@ -234,7 +234,7 @@ const NodeStreamOps = struct {
         runWriteHook(col, s.writev_hook.callable, &.{Collection.make(true, items)}, cb_arr, false, batch_size);
     }
     fn pumpWriteQueue(col: *Collection) void {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         if (s.in_write_pump) return;
         s.in_write_pump = true;
         defer s.in_write_pump = false;
@@ -249,7 +249,7 @@ const NodeStreamOps = struct {
         StreamBp.afterWritePump(col);
     }
     fn flushCork(col: *Collection) void {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         if (s.cork_queue.items.len > 0) {
             s.write_queue.appendSlice(allocator, s.cork_queue.items) catch @panic("out of memory");
             s.cork_queue.clearRetainingCapacity();
@@ -257,7 +257,7 @@ const NodeStreamOps = struct {
         pumpWriteQueue(col);
     }
     fn reportWriteErr(col: *Collection, cb: ?V, code: []const u8, msg: []const u8) V {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         if (s.hasListener("error") or cb != null) {
             const err = NodeStream.makeCodeError("Error", code, msg);
             defer err.drop();
@@ -268,7 +268,7 @@ const NodeStreamOps = struct {
         return RtHelpers.throwCodeError("Error", code, msg);
     }
     fn writeChunk(col: *Collection, chunk: V, enc_arg: V, cb: ?V) V {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         if (!s.isWritable()) return Flow.throwError("TypeError", "Stream is not writable");
         if (s.destroyed) return reportWriteErr(col, cb, "ERR_STREAM_DESTROYED", "Cannot call write after a stream was destroyed");
         if (s.writable_ended) return reportWriteErr(col, cb, "ERR_STREAM_WRITE_AFTER_END", "write after end");
@@ -286,7 +286,7 @@ const NodeStreamOps = struct {
         return StreamBp.finishWriteChunk(col);
     }
     fn completeWritableFinish(col: *Collection) void {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         if (s.destroyed or s.finish_emitted) return;
         if (s.role == .transform or s.role == .passthrough) s.push_eof = true;
         s.writable_finished = true;
@@ -297,7 +297,7 @@ const NodeStreamOps = struct {
         if (!s.isReadable() or s.end_emitted) NodeStream.scheduleClose(col);
     }
     fn finalizeWritable(col: *Collection) void {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         if (s.destroyed or s.finish_emitted) return;
         const is_xform = s.role == .transform or s.role == .passthrough;
         const hook: ?Callable = if (is_xform and s.flush_hook == .callable) s.flush_hook.callable else if (!is_xform and s.final_hook == .callable) s.final_hook.callable else null;
@@ -311,7 +311,7 @@ const NodeStreamOps = struct {
         completeWritableFinish(col);
     }
     fn endOp(col: *Collection, args: []const V) V {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         if (!s.isWritable()) return Flow.throwError("TypeError", "Stream is not writable");
         const w = RtHelpers.parseWriteArgs(args, true);
         if (s.destroyed) {
@@ -342,17 +342,17 @@ const NodeStreamOps = struct {
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         if (comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener") or eq(u8, name, "off") or eq(u8, name, "removeListener") or eq(u8, name, "removeAllListeners") or eq(u8, name, "listenerCount") or eq(u8, name, "listeners") or eq(u8, name, "rawListeners") or eq(u8, name, "eventNames") or eq(u8, name, "emit")) return NodeStream.listenerOp(name, base, args);
         if (comptime eq(u8, name, "setEncoding")) {
-            const s = base.collection.node_stream.?;
+            const s = base.collection.data.node_stream.?;
             const arg0 = Builtins.arg(args, 0);
             s.encoding = if (arg0 == .nil) null else (BufferBuiltin.parseEncoding(arg0) orelse return RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding"));
             return base.read();
         }
         if (comptime eq(u8, name, "push")) return NodeStream.pushInternal(base.collection, Builtins.arg(args, 0), Builtins.arg(args, 1));
         if (comptime eq(u8, name, "read")) return NodeStream.readOp(base.collection, args);
-        if (comptime eq(u8, name, "isPaused")) return boolean(base.collection.node_stream.?.paused);
+        if (comptime eq(u8, name, "isPaused")) return boolean(base.collection.data.node_stream.?.paused);
         if (comptime eq(u8, name, "pause") or eq(u8, name, "resume")) {
             const resuming = comptime eq(u8, name, "resume");
-            const s = base.collection.node_stream.?;
+            const s = base.collection.data.node_stream.?;
             s.paused = !resuming;
             s.flowing = resuming;
             if (resuming) s.pipe_paused = false;
@@ -366,13 +366,13 @@ const NodeStreamOps = struct {
             return writeChunk(base.collection, w.chunk, w.enc, w.cb);
         }
         if (comptime eq(u8, name, "cork")) {
-            const s = base.collection.node_stream.?;
+            const s = base.collection.data.node_stream.?;
             if (!s.isWritable()) return Flow.throwError("TypeError", "Stream is not writable");
             s.corked += 1;
             return .undef;
         }
         if (comptime eq(u8, name, "uncork")) {
-            const s = base.collection.node_stream.?;
+            const s = base.collection.data.node_stream.?;
             if (!s.isWritable()) return Flow.throwError("TypeError", "Stream is not writable");
             if (s.corked > 0) {
                 s.corked -= 1;
@@ -436,7 +436,7 @@ const StreamPipeline = struct {
         const st = frame.env[0].collection;
         if (st.items[0].boolean) return .undef;
         const idx: usize = @intFromFloat(frame.env[1].num);
-        const s = st.items[3].collection.items[idx].collection.node_stream.?;
+        const s = st.items[3].collection.items[idx].collection.data.node_stream.?;
         if (frame.env[2].boolean) {
             settleCommon(st, if (if (s.isWritable()) s.writable_finished else s.readable_ended) null else prematureOrErr(s), true);
             return .undef;
@@ -476,12 +476,12 @@ const StreamPipeline = struct {
         if (list.len < 2) return rejectOrThrow(is_promise, "ERR_MISSING_ARGS", "Pipeline requires at least 2 streams");
         for (list, 0..) |sv, idx| {
             if (sv != .collection or sv.collection.kind != .node_stream) return rejectOrThrow(is_promise, "ERR_INVALID_ARG_TYPE", "Pipeline arguments must be streams");
-            const ns = sv.collection.node_stream.?;
+            const ns = sv.collection.data.node_stream.?;
             if (idx + 1 < list.len and !ns.isReadable()) return rejectOrThrow(is_promise, "ERR_INVALID_ARG_TYPE", "Pipeline source stream must be readable");
             if (idx > 0 and !ns.isWritable()) return rejectOrThrow(is_promise, "ERR_INVALID_ARG_TYPE", "Pipeline destination stream must be writable");
         }
         for (list) |sv| {
-            const ns = sv.collection.node_stream.?;
+            const ns = sv.collection.data.node_stream.?;
             if (ns.errored != .undef or ns.destroyed) {
                 const err = prematureOrErr(ns);
                 for (list) |ov| NodeStream.destroyInternal(ov.collection, .undef);
@@ -496,7 +496,7 @@ const StreamPipeline = struct {
         defer st.drop();
         for (list, 0..) |sv, idx| {
             const is_last = idx + 1 == list.len;
-            const ns = sv.collection.node_stream.?;
+            const ns = sv.collection.data.node_stream.?;
             addOnce(ns, "error", sharedErrFn, 1, &.{ st.read(), boolean(true) });
             addOnce(ns, "close", pipeCloseFn, 0, &.{ st.read(), Builtins.size(idx), boolean(is_last) });
             if (is_last and (!ns.emit_close or (ns.isWritable() and ns.isReadable()))) {
@@ -513,7 +513,7 @@ const StreamPipeline = struct {
         defer Builtins.release(frame.args);
         const st = frame.env[0].collection;
         if (st.items[0].boolean) return .undef;
-        const s = st.items[3].collection.node_stream.?;
+        const s = st.items[3].collection.data.node_stream.?;
         const check_r = st.items[4].boolean;
         const check_w = st.items[5].boolean;
         if ((check_r and !s.readable_ended) or (check_w and !s.writable_finished)) return .undef;
@@ -525,7 +525,7 @@ const StreamPipeline = struct {
         defer Builtins.release(frame.args);
         const st = frame.env[0].collection;
         if (st.items[0].boolean) return .undef;
-        const s = st.items[3].collection.node_stream.?;
+        const s = st.items[3].collection.data.node_stream.?;
         const ok = (!st.items[4].boolean or s.readable_ended) and (!st.items[5].boolean or s.writable_finished);
         const err_opt: ?V = if (st.items[6].boolean and s.errored != .undef) s.errored.read() else if (ok) null else NodeStream.makeCodeError("Error", "ERR_STREAM_PREMATURE_CLOSE", "Premature close");
         settleCommon(st, err_opt, false);
@@ -548,7 +548,7 @@ const StreamPipeline = struct {
         const cb_opt: ?V = if (is_promise) null else if (args.len >= 3) args[2] else if (args.len == 2) args[1] else null;
         if (!is_promise and (cb_opt == null or cb_opt.? != .callable)) return rejectOrThrow(false, "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
         if (sv != .collection or sv.collection.kind != .node_stream) return rejectOrThrow(is_promise, "ERR_INVALID_ARG_TYPE", "The \"stream\" argument must be a stream");
-        const s = sv.collection.node_stream.?;
+        const s = sv.collection.data.node_stream.?;
         const check_r = NodeStream.optBool(opt_v, "readable", s.isReadable());
         const check_w = NodeStream.optBool(opt_v, "writable", s.isWritable());
         const check_err = NodeStream.optBool(opt_v, "error", true);

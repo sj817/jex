@@ -159,8 +159,8 @@ const NodeEvents = struct {
         settled.items[0] = boolean(true);
         var reason_v: ?V = null;
         if (ev == .collection and ev.collection.kind == .web_event) {
-            const tgt = ev.collection.web_event.?.target;
-            if (tgt == .collection and tgt.collection.kind == .abort_signal) reason_v = tgt.collection.abort_signal.?.reason.read();
+            const tgt = ev.collection.data.web_event.?.target;
+            if (tgt == .collection and tgt.collection.kind == .abort_signal) reason_v = tgt.collection.data.abort_signal.?.reason.read();
         }
         PromiseBuiltin.rejectPromise(frame.env[0].collection, reason_v orelse RtHelpers.makeDomError("AbortError", "The operation was aborted", 20));
         return .undef;
@@ -175,7 +175,7 @@ const NodeEvents = struct {
         const sig_slot = opt.collection.lookup("signal") orelse return .ok;
         if (sig_slot.* == .undef) return .ok;
         if (sig_slot.* != .collection or sig_slot.collection.kind != .abort_signal) return .invalid;
-        const sig = sig_slot.collection.abort_signal.?;
+        const sig = sig_slot.collection.data.abort_signal.?;
         if (sig.aborted) {
             PromiseBuiltin.rejectPromise(p_col, sig.reason.read());
             return .aborted;
@@ -204,7 +204,7 @@ const NodeEvents = struct {
         const on_ev = Callable.make(onceResolveFn, 0, 0, &.{ p.read(), settled.read() });
         defer on_ev.drop();
         if (ee_col) |target_col| {
-            const ee = target_col.event_emitter.?;
+            const ee = target_col.data.event_emitter.?;
             const key = EventKey.fromV(args[1]);
             defer key.deinit();
             if (key.isStr("error")) {
@@ -226,7 +226,7 @@ const NodeEvents = struct {
         } else {
             const ev_name = RtHelpers.toWebString(args[1]);
             defer allocator.free(ev_name);
-            if (tv.collection.kind == .event_target) tv.collection.event_target.?.addEntry(tv.collection, ev_name, on_ev, true) else tv.collection.abort_signal.?.addListener(tv.collection, ev_name, on_ev, true);
+            if (tv.collection.kind == .event_target) tv.collection.data.event_target.?.addEntry(tv.collection, ev_name, on_ev, true) else tv.collection.data.abort_signal.?.addListener(tv.collection, ev_name, on_ev, true);
         }
         return p;
     }
@@ -306,7 +306,7 @@ const NodeEvents = struct {
         return Collection.make(true, out.items);
     }
     fn emitterMethodWithReceiver(comptime name: []const u8, outer_base: V, ee_col: *Collection, args: []const V) V {
-        const e = ee_col.event_emitter.?;
+        const e = ee_col.data.event_emitter.?;
         const is_add = comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener");
         const is_rm = comptime eq(u8, name, "off") or eq(u8, name, "removeListener");
         if (comptime is_add or is_rm) {
@@ -504,7 +504,7 @@ const WebEventsBuiltin = struct {
     }
     fn eventMethod(comptime name: []const u8, base: V, args: []const V) V {
         _ = args;
-        const ev = base.collection.web_event.?;
+        const ev = base.collection.data.web_event.?;
         if (comptime eq(u8, name, "preventDefault")) {
             if (!use_arc) fail("Event mutation requires ARC");
             if (ev.cancelable) ev.default_prevented = true;
@@ -533,13 +533,13 @@ const WebEventsBuiltin = struct {
         return false;
     }
     fn isOptionSignalAborted(opt: V) bool {
-        if (opt == .collection and opt.collection.kind == .object) if (opt.collection.lookup("signal")) |s| if (s.* == .collection and s.collection.kind == .abort_signal) return s.collection.abort_signal.?.aborted;
+        if (opt == .collection and opt.collection.kind == .object) if (opt.collection.lookup("signal")) |s| if (s.* == .collection and s.collection.kind == .abort_signal) return s.collection.data.abort_signal.?.aborted;
         return false;
     }
     fn dispatchOnTarget(base: V, t: *EventTargetObj, args: []const V) V {
         if (args.len < 1 or args[0] != .collection or args[0].collection.kind != .web_event) return Flow.throwError("TypeError", "EventTarget.dispatchEvent requires an Event argument");
         const ev_col = args[0].collection;
-        const ev = ev_col.web_event.?;
+        const ev = ev_col.data.web_event.?;
         if (ev.dispatching) return Flow.throwError("InvalidStateError", "The event is already being dispatched.");
         ev.beginDispatch(base);
         defer ev.endDispatch(ev_col, base.collection);
@@ -560,7 +560,7 @@ const WebEventsBuiltin = struct {
         return boolean(!ev.default_prevented);
     }
     fn targetMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const t = base.collection.event_target.?;
+        const t = base.collection.data.event_target.?;
         if (comptime eq(u8, name, "addEventListener")) {
             if (args.len < 2) return Flow.throwError("TypeError", "EventTarget.addEventListener requires at least 2 arguments");
             if (args[1] == .nil or args[1] == .undef) return .undef;

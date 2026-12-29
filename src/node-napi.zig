@@ -172,7 +172,7 @@ const NodeNapi = struct {
         }
         if (comptime feat.binary) if (c.kind == .bytes) {
             if (eq(u8, key, "length") or eq(u8, key, "byteLength") or eq(u8, key, "byteOffset")) return true;
-            return if (Objects.arrayIndex(key)) |idx| idx < c.bytes.?.len else false;
+            return if (Objects.arrayIndex(key)) |idx| idx < c.data.bytes.?.len else false;
         };
         return false;
     }
@@ -329,7 +329,7 @@ const NapiExports = struct {
             .collection => |c| blk: {
                 if (comptime feat.bigint) if (c.kind == .bigint) break :blk .bigint;
                 if (comptime feat.symbol) if (c.kind == .symbol) break :blk .symbol;
-                if (comptime feat.proxy) if (c.kind == .proxy) break :blk if (c.proxy.?.is_callable) .function else .object;
+                if (comptime feat.proxy) if (c.kind == .proxy) break :blk if (c.data.proxy.?.is_callable) .function else .object;
                 break :blk if (c.is_class) .function else .object;
             },
         };
@@ -451,7 +451,7 @@ const NapiExports = struct {
         if (env == null or result == null) return .invalid_arg;
         const arr = Collection.make(true, &.{});
         if (length > 0) {
-            arr.collection.items = allocator.alloc(V, length) catch @panic("out of memory");
+            arr.collection.allocItems(length);
             @memset(arr.collection.items, .undef);
         }
         return N.outVal(env, result, arr);
@@ -481,13 +481,13 @@ const NapiExports = struct {
         const v = N.reqVal(env, value, true) orelse return .invalid_arg;
         if (comptime !feat.binary) return .object_expected;
         if (v != .collection or v.collection.kind != .bytes) return .object_expected;
-        const s = v.collection.bytes.?.slice();
+        const s = v.collection.data.bytes.?.slice();
         if (data) |dp| dp.* = s.ptr;
         return N.writeOpt(usize, length, s.len);
     }
     pub export fn napi_is_buffer(env: Env, value: Val, result: ?*bool) callconv(.c) St {
         const v = N.reqVal(env, value, result != null) orelse return .invalid_arg;
-        return N.setOut(bool, env, result, if (comptime feat.binary) v == .collection and v.collection.kind == .bytes and v.collection.bytes.?.is_buffer else false);
+        return N.setOut(bool, env, result, if (comptime feat.binary) v == .collection and v.collection.kind == .bytes and v.collection.data.bytes.?.is_buffer else false);
     }
     pub export fn napi_create_function(env: Env, utf8name: ?[*]const u8, length: usize, cb: ?N.NapiCallback, data: ?*anyopaque, result: ?*Val) callconv(.c) St {
         _ = .{ utf8name, length };

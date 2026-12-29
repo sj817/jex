@@ -57,7 +57,7 @@ const NodeUtilMore = struct {
     fn getSystemErrorMap(args: []const V) V {
         defer Builtins.release(args);
         const map_v = Collection.makeTable(.map);
-        const tbl = map_v.collection.table.?;
+        const tbl = map_v.collection.data.table.?;
         const rows: []const NodeUtilExtra.ErrRow = if (builtin.os.tag == .windows) &NodeUtilExtra.win_errors else &NodeUtilExtra.posix_errors;
         for (rows) |row| {
             const pair = Collection.make(true, &.{ str(row.name), str(descForName(row.name)) });
@@ -395,7 +395,7 @@ const MimeParamsObj = struct {
         return Collection.makeIterator(arr.collection, .values);
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const self = base.collection.mime_params.?;
+        const self = base.collection.data.mime_params.?;
         if (comptime eq(u8, name, "toString")) return String.adopt(self.serialize());
         if (comptime eq(u8, name, "keys")) return self.makeIter(.keys);
         if (comptime eq(u8, name, "values")) return self.makeIter(.values);
@@ -454,7 +454,7 @@ const MimeTypeObj = struct {
         copy.* = .{
             .mime_type = RtHelpers.dupeBytes(allocator, self.mime_type),
             .subtype = RtHelpers.dupeBytes(allocator, self.subtype),
-            .params_col = Collection.makePtr(.mime_params, "mime_params", self.params_col.mime_params.?.clone()).collection,
+            .params_col = Collection.makePtr(.mime_params, "mime_params", self.params_col.data.mime_params.?.clone()).collection,
         };
         return copy;
     }
@@ -532,7 +532,7 @@ const MimeTypeObj = struct {
         return obj;
     }
     fn formatFull(self: *const MimeTypeObj) []u8 {
-        const ps = self.params_col.mime_params.?.serialize();
+        const ps = self.params_col.data.mime_params.?.serialize();
         defer allocator.free(ps);
         if (ps.len == 0) return std.mem.concat(allocator, u8, &.{ self.mime_type, "/", self.subtype }) catch @panic("out of memory");
         return std.mem.concat(allocator, u8, &.{ self.mime_type, "/", self.subtype, ";", ps }) catch @panic("out of memory");
@@ -541,7 +541,7 @@ const MimeTypeObj = struct {
         defer Builtins.release(args);
         if (args.len == 0) return RtHelpers.throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"input\" argument must be specified");
         const raw: []u8 = if (args[0] == .collection and args[0].collection.kind == .mime_type)
-            args[0].collection.mime_type.?.formatFull()
+            args[0].collection.data.mime_type.?.formatFull()
         else
             WebGlobals.toStringOwned(args[0]);
         defer allocator.free(raw);
@@ -569,7 +569,7 @@ const MimeTypeObj = struct {
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         _ = args;
-        if (comptime eq(u8, name, "toString") or eq(u8, name, "toJSON")) return String.adopt(base.collection.mime_type.?.formatFull());
+        if (comptime eq(u8, name, "toString") or eq(u8, name, "toJSON")) return String.adopt(base.collection.data.mime_type.?.formatFull());
         fail("unsupported MIMEType method");
     }
 };

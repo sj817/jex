@@ -165,7 +165,7 @@ const NodeProcessBinding = struct {
     fn uvGetErrorMap(frame: Frame) V {
         defer Builtins.release(frame.args);
         const map_v = Collection.makeTable(.map);
-        const tbl = map_v.collection.table.?;
+        const tbl = map_v.collection.data.table.?;
         for (uv_rows) |row| {
             const pair = Collection.make(true, &.{ str(row.uv[3..]), str(row.desc) });
             defer pair.drop();
@@ -222,7 +222,7 @@ const NodeProcessBinding = struct {
                 if (kind == 14) {
                     if (comptime feat.async_rt) {
                         if (v == .collection and v.collection.kind == .promise) {
-                            const ps = v.collection.promise.?;
+                            const ps = v.collection.data.promise.?;
                             return switch (ps.status) {
                                 .pending => Collection.make(true, &.{num(0)}),
                                 .fulfilled => Collection.make(true, &.{ num(1), ps.value.read() }),
@@ -247,8 +247,8 @@ const NodeProcessBinding = struct {
                     9 => c.kind == .weak_map,
                     10 => c.kind == .weak_set,
                     11 => c.kind == .data_view,
-                    12 => if (comptime feat.binary) c.kind == .typed_array and c.typed_array.?.elem_kind == .bigint64 else false,
-                    13 => if (comptime feat.binary) c.kind == .typed_array and c.typed_array.?.elem_kind == .biguint64 else false,
+                    12 => if (comptime feat.binary) c.kind == .typed_array and c.data.typed_array.?.elem_kind == .bigint64 else false,
+                    13 => if (comptime feat.binary) c.kind == .typed_array and c.data.typed_array.?.elem_kind == .biguint64 else false,
                     else => false,
                 });
             }

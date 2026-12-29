@@ -24,7 +24,7 @@ const TimerHandles = struct {
         return SymbolRuntime.makeWellKnown(SymbolRuntime.DISPOSE_ID, "Symbol.dispose");
     }
 
-    fn statelessFn(comptime code: *const fn (Frame) V, comptime arity: usize) V {
+    fn statelessFn(comptime code: *const fn (Frame) V, comptime arity: u16) V {
         return .{ .callable = .{ .code = code, .arity = arity, .named = 0, .env = null } };
     }
 
@@ -232,7 +232,7 @@ const TimersPromises = struct {
                 if (sig_slot.* != .collection or sig_slot.collection.kind != .abort_signal) {
                     return .{ .invalid = "The \"options.signal\" property must be an instance of AbortSignal" };
                 }
-                const sig = sig_slot.collection.abort_signal.?;
+                const sig = sig_slot.collection.data.abort_signal.?;
                 if (sig.aborted) return .{ .aborted = sig.reason.read() };
                 sig_col = sig_slot.collection;
             }
@@ -245,7 +245,7 @@ const TimersPromises = struct {
         if (state.items[0].boolean) return .undef;
         state.items[0] = boolean(true);
         if (frame.env[3] == .collection) {
-            frame.env[3].collection.abort_signal.?.removeListener("abort", frame.env[4]);
+            frame.env[3].collection.data.abort_signal.?.removeListener("abort", frame.env[4]);
         }
         PromiseBuiltin.resolvePromise(frame.env[0].collection, frame.env[1].read());
         return .undef;
@@ -263,9 +263,9 @@ const TimersPromises = struct {
         }
         var reason_v: ?V = null;
         if (ev == .collection and ev.collection.kind == .web_event) {
-            const tgt = ev.collection.web_event.?.target;
+            const tgt = ev.collection.data.web_event.?.target;
             if (tgt == .collection and tgt.collection.kind == .abort_signal) {
-                reason_v = tgt.collection.abort_signal.?.reason.read();
+                reason_v = tgt.collection.data.abort_signal.?.reason.read();
             }
         }
         const err_v = reason_v orelse RtHelpers.makeDomError("AbortError", "This operation was aborted", 20);
@@ -301,7 +301,7 @@ const TimersPromises = struct {
         if (sig_col) |sc| {
             const on_abort = Callable.make(onAbortFn, 1, 0, &.{ p.read(), state.read(), boolean(is_immediate) });
             on_abort_opt = on_abort;
-            sc.abort_signal.?.addListener(sc, "abort", on_abort, true);
+            sc.data.abort_signal.?.addListener(sc, "abort", on_abort, true);
         }
         const on_fire = Callable.make(onFireFn, 0, 0, &.{
             p.read(),
@@ -385,7 +385,7 @@ const TimersPromises = struct {
         if (waiters.items.len > 0) {
             const p_v = waiters.items[0];
             std.mem.copyForwards(V, waiters.items[0 .. waiters.items.len - 1], waiters.items[1..]);
-            waiters.items = allocator.realloc(waiters.items, waiters.items.len - 1) catch @panic("out of memory");
+            waiters.resizeItems(waiters.items.len - 1);
             defer p_v.drop();
             PromiseBuiltin.resolvePromise(p_v.collection, GeneratorOps.makeIterResult(frame.env[1].read(), false));
             return .undef;
@@ -406,21 +406,23 @@ const TimersPromises = struct {
         if (tid != 0) EventLoop.clearTimerById(tid);
         var reason: V = .undef;
         if (ev == .collection and ev.collection.kind == .web_event) {
-            const tgt = ev.collection.web_event.?.target;
+            const tgt = ev.collection.data.web_event.?.target;
             if (tgt == .collection and tgt.collection.kind == .abort_signal) {
-                reason = tgt.collection.abort_signal.?.reason.read();
+                reason = tgt.collection.data.abort_signal.?.reason.read();
             }
         }
         const err = makeAbortErr(reason);
         const waiters = st.items[1].collection;
         if (waiters.items.len > 0) {
             const old_waiters = waiters.items;
+            const old_cap = waiters.cap;
             waiters.items = &.{};
+            waiters.cap = 0;
             for (old_waiters) |w| {
                 PromiseBuiltin.rejectPromise(w.collection, err.read());
                 w.drop();
             }
-            allocator.free(old_waiters);
+            if (old_cap > 0) allocator.free(old_waiters.ptr[0..old_cap]) else allocator.free(old_waiters);
             err.drop();
             return .undef;
         }
@@ -444,10 +446,7 @@ const TimersPromises = struct {
         }
         if (st.items[2].boolean) return AsyncIterOps.resolvedResult(.undef, true);
         const p = Collection.makePromise();
-        const waiters = st.items[1].collection;
-        const len = waiters.items.len;
-        waiters.items = allocator.realloc(waiters.items, len + 1) catch @panic("out of memory");
-        waiters.items[len] = p.read();
+        st.items[1].collection.pushItem(p.read());
         return p;
     }
 
@@ -460,17 +459,19 @@ const TimersPromises = struct {
             const tid: u64 = @intFromFloat(st.items[5].num);
             if (tid != 0) EventLoop.clearTimerById(tid);
             if (frame.env[1] == .collection and frame.env[1].collection.kind == .abort_signal) {
-                frame.env[1].collection.abort_signal.?.removeListener("abort", frame.env[2]);
+                frame.env[1].collection.data.abort_signal.?.removeListener("abort", frame.env[2]);
             }
             const waiters = st.items[1].collection;
             if (waiters.items.len > 0) {
                 const old_waiters = waiters.items;
+                const old_cap = waiters.cap;
                 waiters.items = &.{};
+                waiters.cap = 0;
                 for (old_waiters) |w| {
                     PromiseBuiltin.resolvePromise(w.collection, GeneratorOps.makeIterResult(.undef, true));
                     w.drop();
                 }
-                allocator.free(old_waiters);
+                if (old_cap > 0) allocator.free(old_waiters.ptr[0..old_cap]) else allocator.free(old_waiters);
             }
         }
         if (st.items[4].boolean) {
@@ -515,7 +516,7 @@ const TimersPromises = struct {
         if (sig_col) |sc| {
             const on_abort = Callable.make(intervalOnAbort, 1, 0, &.{st.read()});
             on_abort_opt = on_abort;
-            sc.abort_signal.?.addListener(sc, "abort", on_abort, true);
+            sc.data.abort_signal.?.addListener(sc, "abort", on_abort, true);
         }
         const on_tick = Callable.make(intervalOnTick, 0, 0, &.{ st.read(), value_v.read() });
         const delay_arg = if (delay_v == .undef) num(1) else delay_v.read();

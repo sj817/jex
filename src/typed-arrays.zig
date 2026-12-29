@@ -161,10 +161,10 @@ const BinaryViews = struct {
     fn extractBytes(v: V) ?[]const u8 {
         if (v != .collection) return null;
         return switch (v.collection.kind) {
-            .bytes => v.collection.bytes.?.slice(),
-            .typed_array => v.collection.typed_array.?.byteSlice(),
-            .data_view => v.collection.data_view.?.slice(),
-            .array_buffer => v.collection.array_buffer.?.sliceBytes(),
+            .bytes => v.collection.data.bytes.?.slice(),
+            .typed_array => v.collection.data.typed_array.?.byteSlice(),
+            .data_view => v.collection.data.data_view.?.slice(),
+            .array_buffer => v.collection.data.array_buffer.?.sliceBytes(),
             else => null,
         };
     }
@@ -199,7 +199,7 @@ const BinaryViews = struct {
     }
     fn abMethod(comptime name: []const u8, base: V, args: []const V) V {
         if (comptime eq(u8, name, "slice")) {
-            const ab = base.collection.array_buffer.?;
+            const ab = base.collection.data.array_buffer.?;
             if (ab.detached) return Flow.throwError("TypeError", "Cannot slice a detached ArrayBuffer");
             const bytes = ab.sliceBytes();
             const start = Builtins.position(Builtins.arg(args, 0), bytes.len, 0, true);
@@ -243,10 +243,10 @@ const BinaryViews = struct {
         var vals: std.ArrayList(f64) = .empty;
         defer vals.deinit(allocator);
         if (src == .collection and src.collection.kind == .typed_array) {
-            const sta = src.collection.typed_array.?;
+            const sta = src.collection.data.typed_array.?;
             for (0..sta.len) |i| if (!pushMapped(&vals, num(sta.getElem(i)), i, map_fn)) return .undef;
         } else if (src == .collection and src.collection.kind == .bytes) {
-            for (src.collection.bytes.?.slice(), 0..) |b, i| if (!pushMapped(&vals, num(@floatFromInt(b)), i, map_fn)) return .undef;
+            for (src.collection.data.bytes.?.slice(), 0..) |b, i| if (!pushMapped(&vals, num(@floatFromInt(b)), i, map_fn)) return .undef;
         } else if (Iterator.canIterate(src)) {
             var iter = Iterator.initBorrowed(src);
             defer iter.deinit();
@@ -265,7 +265,7 @@ const BinaryViews = struct {
         const first = Builtins.arg(args, 0);
         if (first == .undef or first == .nil) return Collection.makeTypedArray(TypedArrayObj.createZero(kind, 0));
         if (first == .collection) {
-            if (first.collection.kind == .array_buffer) return typedFromBuffer(kind, first.collection.array_buffer.?, args);
+            if (first.collection.kind == .array_buffer) return typedFromBuffer(kind, first.collection.data.array_buffer.?, args);
             if (first.collection.kind == .typed_array or first.collection.kind == .bytes or Iterator.canIterate(first))
                 return collectIntoTyped(kind, first, null);
         }
@@ -373,7 +373,7 @@ const BinaryViews = struct {
         const c = src.collection;
         const cap = ta.len - off;
         if (c.kind == .typed_array) {
-            const sta = c.typed_array.?;
+            const sta = c.data.typed_array.?;
             if (sta.len > cap) return Flow.throwError("RangeError", "Offset is out of bounds");
             if (sta.storage == ta.storage) {
                 const tmp = allocator.alloc(f64, sta.len) catch @panic("out of memory");
@@ -384,9 +384,9 @@ const BinaryViews = struct {
             return .undef;
         }
         if (c.kind == .bytes) {
-            const sb = c.bytes.?.slice();
+            const sb = c.data.bytes.?.slice();
             if (sb.len > cap) return Flow.throwError("RangeError", "Offset is out of bounds");
-            const tmp: ?[]u8 = if (c.bytes.?.storage == ta.storage) allocator.dupe(u8, sb) catch @panic("out of memory") else null;
+            const tmp: ?[]u8 = if (c.data.bytes.?.storage == ta.storage) allocator.dupe(u8, sb) catch @panic("out of memory") else null;
             defer if (tmp) |buf| allocator.free(buf);
             for (tmp orelse sb, 0..) |b, i| ta.writeNumber(off + i, @floatFromInt(b));
             return .undef;
@@ -506,7 +506,7 @@ const BinaryViews = struct {
         return if (in_place) base.read() else Collection.makeTypedArray(dst);
     }
     fn taMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const ta = base.collection.typed_array.?;
+        const ta = base.collection.data.typed_array.?;
         if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) return BigIntTypedArray.method(name, base, ta, args);
         if (comptime eq(u8, name, "at")) return if (Builtins.at(Builtins.arg(args, 0), ta.len)) |idx| num(ta.getElem(idx)) else .undef;
         if (comptime eq(u8, name, "subarray") or eq(u8, name, "slice")) {
@@ -544,7 +544,7 @@ const BinaryViews = struct {
         const first = Builtins.arg(args, 0);
         if (first != .collection or first.collection.kind != .array_buffer)
             return Flow.throwError("TypeError", "First argument to DataView constructor must be an ArrayBuffer");
-        const ab = first.collection.array_buffer.?;
+        const ab = first.collection.data.array_buffer.?;
         const total = ab.storage.data.len;
         const byte_off = parseOptInt(Builtins.arg(args, 1), total, "Start offset is outside the bounds of the buffer") orelse return .undef;
         const len_arg = Builtins.arg(args, 2);
@@ -567,7 +567,7 @@ const BinaryViews = struct {
         if (BufferExtra.dvBigIntMethod(name, base, args)) |res| return res;
         inline for (dv_suffixes, dv_kinds) |suf, kind| {
             if (comptime eq(u8, name, "get" ++ suf) or eq(u8, name, "set" ++ suf)) {
-                const s = base.collection.data_view.?.slice();
+                const s = base.collection.data.data_view.?.slice();
                 const width = TypedArrayObj.elemSize(kind);
                 if (s.len < width) return Flow.throwError("RangeError", "Offset is outside the bounds of the DataView");
                 const off = parseOptInt(Builtins.arg(args, 0), s.len - width, "Offset is outside the bounds of the DataView") orelse return .undef;

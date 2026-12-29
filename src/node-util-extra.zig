@@ -214,7 +214,7 @@ const NodeUtilTypesExtra = struct {
 
     fn isTyped(v: V, comptime kind: TypedArrayObj.ElemKind) bool {
         if (comptime !feat.binary) return false;
-        return v == .collection and v.collection.kind == .typed_array and v.collection.typed_array.?.elem_kind == kind;
+        return v == .collection and v.collection.kind == .typed_array and v.collection.data.typed_array.?.elem_kind == kind;
     }
 
     fn checkValue(comptime name: []const u8, v: V) ?bool {
@@ -224,15 +224,15 @@ const NodeUtilTypesExtra = struct {
         if (comptime eq(u8, name, "isGeneratorFunction")) return v == .callable and (v.callable.fn_kind == .gen_fn or v.callable.fn_kind == .async_gen_fn);
         if (comptime eq(u8, name, "isGeneratorObject")) {
             return if (comptime feat.async_rt) v == .collection and v.collection.kind == .async_frame and
-                (v.collection.async_frame.?.gen_mode == .sync_gen or v.collection.async_frame.?.gen_mode == .async_gen) else false;
+                (v.collection.data.async_frame.?.gen_mode == .sync_gen or v.collection.data.async_frame.?.gen_mode == .async_gen) else false;
         }
         if (comptime eq(u8, name, "isMapIterator")) {
             return v == .collection and v.collection.kind == .iterator and
-                if (v.collection.iter.?.target) |t| t.kind == .map else false;
+                if (v.collection.data.iter.?.target) |t| t.kind == .map else false;
         }
         if (comptime eq(u8, name, "isSetIterator")) {
             return v == .collection and v.collection.kind == .iterator and
-                if (v.collection.iter.?.target) |t| t.kind == .set else false;
+                if (v.collection.data.iter.?.target) |t| t.kind == .set else false;
         }
         inline for (.{
             .{ "isInt8Array", TypedArrayObj.ElemKind.int8 },
@@ -248,10 +248,10 @@ const NodeUtilTypesExtra = struct {
             if (comptime eq(u8, name, spec[0])) return isTyped(v, spec[1]);
         }
         if (comptime eq(u8, name, "isKeyObject")) {
-            return if (comptime feat.crypto_asym) v == .collection and v.collection.kind == .crypto_key and !v.collection.crypto_key.?.is_web_key else false;
+            return if (comptime feat.crypto_asym) v == .collection and v.collection.kind == .crypto_key and !v.collection.data.crypto_key.?.is_web_key else false;
         }
         if (comptime eq(u8, name, "isCryptoKey")) {
-            return if (comptime feat.crypto_asym) v == .collection and v.collection.kind == .crypto_key and v.collection.crypto_key.?.is_web_key else false;
+            return if (comptime feat.crypto_asym) v == .collection and v.collection.kind == .crypto_key and v.collection.data.crypto_key.?.is_web_key else false;
         }
         if (comptime eq(u8, name, "isProxy")) return if (comptime feat.proxy) ProxyOps.isProxy(v) else false;
         if (comptime eq(u8, name, "isArgumentsObject") or eq(u8, name, "isExternal") or eq(u8, name, "isModuleNamespaceObject") or

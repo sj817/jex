@@ -164,7 +164,7 @@ const WorkerBuiltin = struct {
     fn wakeLoop() void {
         if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
     }
-    fn meth(code: *const fn (Frame) V, arity: usize, id: usize) V {
+    fn meth(code: *const fn (Frame) V, arity: u16, id: u32) V {
         return Callable.make(code, arity, id, &.{});
     }
     fn closePipe(h: PipeHandle) void {
@@ -436,7 +436,7 @@ const WorkerBuiltin = struct {
             for (list.items) |raw| {
                 defer work_alloc.free(raw);
                 did = true;
-                if (comptime feat.streams) if (pending == null) if (col_opt) |col| if (!col.node_stream.?.push_eof and !col.node_stream.?.destroyed) {
+                if (comptime feat.streams) if (pending == null) if (col_opt) |col| if (!col.data.node_stream.?.push_eof and !col.data.node_stream.?.destroyed) {
                     const bv = BufferBuiltin.makeFromRaw(allocator.dupe(u8, raw) catch @panic("out of memory"), true);
                     defer bv.drop();
                     NodeStream.pushInternal(col, bv, .undef).drop();

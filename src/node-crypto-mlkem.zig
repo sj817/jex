@@ -310,10 +310,10 @@ const NodeCryptoMlKem = struct {
         if (comptime !feat.crypto_asym) {
             return null;
         } else {
-            if (v == .collection and v.collection.kind == .crypto_key) return v.collection.crypto_key.?;
+            if (v == .collection and v.collection.kind == .crypto_key) return v.collection.data.crypto_key.?;
             if (v == .collection and v.collection.kind == .object) {
                 if (v.collection.lookup("key")) |sl| {
-                    if (sl.* == .collection and sl.collection.kind == .crypto_key) return sl.collection.crypto_key.?;
+                    if (sl.* == .collection and sl.collection.kind == .crypto_key) return sl.collection.data.crypto_key.?;
                 }
             }
             return null;

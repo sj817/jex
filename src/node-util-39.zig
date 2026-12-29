@@ -202,9 +202,7 @@ const NodeUtil39 = struct {
     }
 
     fn appendArr(arr: *Collection, item: V) void {
-        const len = arr.items.len;
-        arr.items = allocator.realloc(arr.items, len + 1) catch @panic("out of memory");
-        arr.items[len] = item;
+        arr.pushItem(item);
     }
 
     fn makeArgsArray(args: []const V) V {
@@ -353,7 +351,7 @@ const NodeUtil39 = struct {
             @memcpy(batch, q.items[0..take]);
             const rem = q.items.len - take;
             if (rem > 0) std.mem.copyForwards(V, q.items[0..rem], q.items[take..]);
-            q.items = allocator.realloc(q.items, rem) catch @panic("out of memory");
+            q.resizeItems(rem);
             st.items[3] = num(@floatFromInt(take));
             for (batch) |entry_v| {
                 defer entry_v.drop();

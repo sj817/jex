@@ -33,7 +33,7 @@ const Es2025Extra = struct {
             return false;
         }
         const val_slot = desc_v.collection.lookup("value");
-        if (dst.lookupSymbol(sk.collection.symbol.?.id) != null and val_slot == null) {
+        if (dst.lookupSymbol(sk.collection.data.symbol.?.id) != null and val_slot == null) {
             if (dst.is_frozen) {
                 _ = Flow.throwError("TypeError", "Cannot redefine property");
                 return false;
@@ -90,10 +90,10 @@ const Es2025Extra = struct {
                 }
             },
             .bytes => if (comptime feat.binary) {
-                if (pc.bytes.?.len > 0) return Flow.throwError("TypeError", "Property description must be an object");
+                if (pc.data.bytes.?.len > 0) return Flow.throwError("TypeError", "Property description must be an object");
             },
             .typed_array => if (comptime feat.binary) {
-                if (pc.typed_array.?.len > 0) return Flow.throwError("TypeError", "Property description must be an object");
+                if (pc.data.typed_array.?.len > 0) return Flow.throwError("TypeError", "Property description must be an object");
             },
             else => {},
         }
@@ -175,27 +175,27 @@ const Es2025Extra = struct {
                 }
                 pack.add(str("length"));
                 pack.add(makeDesc(Builtins.size(c.items.len), wr, false, false));
-                if (c.match_index) |idx| {
+                if (c.arrayExtras()) |ex| if (ex.match_index) |idx| {
                     pack.add(str("index"));
                     pack.add(makeDesc(Builtins.size(idx), wr, true, cfg));
                     pack.add(str("input"));
-                    pack.add(makeDesc(if (c.match_input) |iv| iv.read() else .undef, wr, true, cfg));
+                    pack.add(makeDesc(if (ex.match_input) |iv| iv.read() else .undef, wr, true, cfg));
                     pack.add(str("groups"));
-                    pack.add(makeDesc(if (c.match_groups) |gv| gv.read() else .undef, wr, true, cfg));
-                }
+                    pack.add(makeDesc(if (ex.match_groups) |gv| gv.read() else .undef, wr, true, cfg));
+                };
             },
             .regexp => if (comptime feat.regex) {
                 pack.add(str("lastIndex"));
-                pack.add(makeDesc(num(c.regex.?.last_index), true, false, false));
+                pack.add(makeDesc(num(c.data.regex.?.last_index), true, false, false));
             },
             .bytes => if (comptime feat.binary) {
-                for (c.bytes.?.slice(), 0..) |b, i| {
+                for (c.data.bytes.?.slice(), 0..) |b, i| {
                     pack.add(Objects.indexKey(i));
                     pack.add(makeDesc(num(@floatFromInt(b)), true, true, true));
                 }
             },
             .typed_array => if (comptime feat.binary) {
-                const ta = c.typed_array.?;
+                const ta = c.data.typed_array.?;
                 for (0..ta.len) |i| {
                     const val = if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, i) else num(ta.getElem(i));
                     pack.add(Objects.indexKey(i));
@@ -406,7 +406,7 @@ const Es2025Extra = struct {
             fn run(frame: Frame) V {
                 Builtins.release(frame.args);
                 if (frame.receiver == .collection and frame.receiver.collection.kind == kind) {
-                    return num(@floatFromInt(frame.receiver.collection.table.?.count));
+                    return num(@floatFromInt(frame.receiver.collection.data.table.?.count));
                 }
                 return Flow.throwError("TypeError", err_msg);
             }
@@ -462,7 +462,7 @@ const Es2025Extra = struct {
         proto_id: u64,
         env: *Collection,
         code: *const fn (Frame) V,
-        arity: usize,
+        arity: u16,
         fn_kind: Callable.FnKind,
     };
     var weak_ctors: std.ArrayList(WeakCtor) = .empty;

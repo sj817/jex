@@ -123,7 +123,7 @@ const Class = struct {
         const cls = globalSlot(slot).collection;
         const dst = if (is_static) cls else CallableProps.ensureExpando(cls);
         if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
-            const sid = key_v.collection.symbol.?.id;
+            const sid = key_v.collection.data.symbol.?.id;
             if (std.mem.eql(u8, kind, "method")) {
                 if (dst.lookupSymbol(sid)) |sl| sl.replace(fn_v.read()) else CallableProps.appendRaw(dst, key_v.read(), fn_v.read());
                 return .undef;
@@ -160,7 +160,14 @@ const Class = struct {
             const cls = globalSlot(id).collection;
             const src = if (self.is_class) cls else (cls.props orelse continue);
             if (src.lookupSymbol(sid)) |sl| return sl.read();
-            if (src.lookup(gk)) |g| return if (g.* == .callable) g.callable.callWithReceiver(base, &.{}) else .undef;
+            if (src.lookup(gk)) |g| {
+                if (g.* != .callable) return .undef;
+                const guard = base.read();
+                defer guard.drop();
+                const gf = g.read();
+                defer gf.drop();
+                return gf.callable.callWithReceiver(base, &.{});
+            }
             if (src.lookup(sk) != null) return .undef;
         }
         return null;
@@ -171,7 +178,14 @@ const Class = struct {
         while (cursor) |id| : (cursor = table[id].parent) {
             const p = globalSlot(id).collection.props orelse continue;
             if (p.lookup(name)) |sl| return sl.read();
-            if (LangOps.lookupAccessor(p, "\x00g:", name)) |g| return if (g.* == .callable) g.callable.callWithReceiver(base, &.{}) else .undef;
+            if (LangOps.lookupAccessor(p, "\x00g:", name)) |g| {
+                if (g.* != .callable) return .undef;
+                const guard = base.read();
+                defer guard.drop();
+                const gf = g.read();
+                defer gf.drop();
+                return gf.callable.callWithReceiver(base, &.{});
+            }
             if (LangOps.lookupAccessor(p, "\x00s:", name) != null) return .undef;
         }
         return null;

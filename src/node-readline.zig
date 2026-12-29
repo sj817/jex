@@ -29,17 +29,17 @@ const ReadlineObj = struct {
         if (data_cb == .undef and end_cb == .undef) return;
         switch (inp.kind) {
             .node_stream => {
-                const ns = inp.node_stream.?;
+                const ns = inp.data.node_stream.?;
                 if (data_cb != .undef) ns.removeListener("data", data_cb);
                 if (end_cb != .undef) ns.removeListener("end", end_cb);
             },
             .net_socket => if (comptime feat.net) {
-                const sock = inp.net_socket.?;
+                const sock = inp.data.net_socket.?;
                 if (data_cb != .undef) sock.listeners[1].remove(data_cb);
                 if (end_cb != .undef) sock.listeners[2].remove(end_cb);
             },
             .child_stream => if (comptime feat.child_proc) {
-                const cs = inp.child_stream.?;
+                const cs = inp.data.child_stream.?;
                 if (data_cb != .undef) removeV(&cs.data_listeners, data_cb);
                 if (end_cb != .undef) removeV(&cs.end_listeners, end_cb);
             },
@@ -112,8 +112,8 @@ const NodeReadline = struct {
     fn isReadableInput(v: V) bool {
         if (v != .collection) return false;
         return switch (v.collection.kind) {
-            .node_stream => v.collection.node_stream.?.isReadable(),
-            .child_stream => if (comptime feat.child_proc) v.collection.child_stream.?.kind != .stdin else false,
+            .node_stream => v.collection.data.node_stream.?.isReadable(),
+            .child_stream => if (comptime feat.child_proc) v.collection.data.child_stream.?.kind != .stdin else false,
             .net_socket => feat.net,
             else => false,
         };
@@ -121,8 +121,8 @@ const NodeReadline = struct {
     fn isWritableOutput(v: V) bool {
         if (v != .collection) return false;
         return switch (v.collection.kind) {
-            .node_stream => v.collection.node_stream.?.isWritable(),
-            .child_stream => if (comptime feat.child_proc) v.collection.child_stream.?.kind == .stdin else false,
+            .node_stream => v.collection.data.node_stream.?.isWritable(),
+            .child_stream => if (comptime feat.child_proc) v.collection.data.child_stream.?.kind == .stdin else false,
             .net_socket => feat.net,
             else => false,
         };
@@ -153,7 +153,7 @@ const NodeReadline = struct {
         return .{ .input = input_v.collection, .output = out_col };
     }
     fn deliverLine(rl_col: *Collection, line_bytes: []const u8) void {
-        const rl = rl_col.readline.?;
+        const rl = rl_col.data.readline.?;
         const line_v = BufferBuiltin.decodeBytes(line_bytes, .utf8);
         if (rl.pending_questions.items.len > 0) {
             const q = rl.pending_questions.orderedRemove(0);
@@ -168,7 +168,7 @@ const NodeReadline = struct {
     fn feedBytes(rl_col: *Collection, bytes: []const u8) void {
         const guard = rl_col.read();
         defer guard.drop();
-        const rl = rl_col.readline.?;
+        const rl = rl_col.data.readline.?;
         if (rl.closed or pending != null or bytes.len == 0) return;
         var i: usize = 0;
         while (i < bytes.len and !rl.closed and pending == null) {
@@ -197,12 +197,12 @@ const NodeReadline = struct {
     fn closeInterface(rl_col: *Collection) void {
         const guard = rl_col.read();
         defer guard.drop();
-        const rl = rl_col.readline.?;
+        const rl = rl_col.data.readline.?;
         if (rl.closed) return;
         rl.closed = true;
         rl.detachInput();
         if (rl.input_col.kind == .node_stream) {
-            const ns = rl.input_col.node_stream.?;
+            const ns = rl.input_col.data.node_stream.?;
             if (!ns.hasListener("data") and ns.pipe_dests.items.len == 0) {
                 ns.flowing = false;
                 ns.paused = true;
@@ -225,7 +225,7 @@ const NodeReadline = struct {
     fn finishInput(rl_col: *Collection) void {
         const guard = rl_col.read();
         defer guard.drop();
-        const rl = rl_col.readline.?;
+        const rl = rl_col.data.readline.?;
         if (rl.closed) return;
         rl.pending_cr = false;
         if (rl.buf.items.len > 0) {
@@ -238,7 +238,7 @@ const NodeReadline = struct {
     fn onInputData(frame: Frame) V {
         defer Builtins.release(frame.args);
         const rl_col = frame.env[0].collection;
-        if (rl_col.readline.?.closed) return .undef;
+        if (rl_col.data.readline.?.closed) return .undef;
         const chunk = Builtins.arg(frame.args, 0);
         if (chunk == .str) {
             feedBytes(rl_col, chunk.str.bytes);
@@ -255,16 +255,16 @@ const NodeReadline = struct {
     fn flushBufferedAsync(frame: Frame) V {
         defer Builtins.release(frame.args);
         const rl_col = frame.env[0].collection;
-        const rl = rl_col.readline.?;
+        const rl = rl_col.data.readline.?;
         if (rl.closed) return .undef;
         switch (rl.input_col.kind) {
             .child_stream => if (comptime feat.child_proc) {
-                const cs = rl.input_col.child_stream.?;
+                const cs = rl.input_col.data.child_stream.?;
                 cs.flushBuffered();
                 if (cs.ended and !rl.closed and pending == null) finishInput(rl_col);
             },
             .net_socket => if (comptime feat.net) {
-                const sock = rl.input_col.net_socket.?;
+                const sock = rl.input_col.data.net_socket.?;
                 sock.flushBuffered();
                 if (sock.f.end_emitted and !rl.closed and pending == null) finishInput(rl_col);
             },
@@ -278,7 +278,7 @@ const NodeReadline = struct {
         StreamRuntime.scheduleCb(fl, null);
     }
     fn attachInput(rl_col: *Collection) void {
-        const rl = rl_col.readline.?;
+        const rl = rl_col.data.readline.?;
         rl.on_data_cb = Callable.make(onInputData, 1, 0, &.{rl_col.read()});
         rl.on_end_cb = Callable.make(onInputEnd, 0, 0, &.{rl_col.read()});
         const inp = rl.input_col;
@@ -286,16 +286,16 @@ const NodeReadline = struct {
             .node_stream => {
                 NodeStream.listenerOp("on", .{ .collection = inp }, &.{ str("data"), rl.on_data_cb }).drop();
                 NodeStream.listenerOp("on", .{ .collection = inp }, &.{ str("end"), rl.on_end_cb }).drop();
-                if (inp.node_stream.?.readable_ended) StreamRuntime.scheduleCb(rl.on_end_cb, null);
+                if (inp.data.node_stream.?.readable_ended) StreamRuntime.scheduleCb(rl.on_end_cb, null);
             },
             .child_stream => if (comptime feat.child_proc) {
-                const cs = inp.child_stream.?;
+                const cs = inp.data.child_stream.?;
                 cs.data_listeners.append(allocator, rl.on_data_cb.read()) catch @panic("out of memory");
                 if (!cs.ended) cs.end_listeners.append(allocator, rl.on_end_cb.read()) catch @panic("out of memory");
                 if (cs.buffered_chunks.items.len > 0 or cs.ended) scheduleFlush(rl_col);
             },
             .net_socket => if (comptime feat.net) {
-                const sock = inp.net_socket.?;
+                const sock = inp.data.net_socket.?;
                 sock.listeners[1].add(rl.on_data_cb, false);
                 if (!sock.f.end_emitted) sock.listeners[2].add(rl.on_end_cb, false);
                 if (sock.buffered_in.items.len > 0 or sock.f.end_emitted) scheduleFlush(rl_col);
@@ -326,11 +326,11 @@ const NodeReadline = struct {
         }
     }
     fn setPaused(rl_col: *Collection, pause_state: bool) void {
-        const rl = rl_col.readline.?;
+        const rl = rl_col.data.readline.?;
         if (rl.closed or rl.paused == pause_state) return;
         rl.paused = pause_state;
         if (rl.input_col.kind == .node_stream) {
-            const ns = rl.input_col.node_stream.?;
+            const ns = rl.input_col.data.node_stream.?;
             if (!ns.destroyed) {
                 ns.paused = pause_state;
                 ns.flowing = !pause_state;
@@ -340,7 +340,7 @@ const NodeReadline = struct {
         rl.listeners[if (pause_state) 2 else 3].emit(&.{});
     }
     fn writeOp(base: V, args: []const V) V {
-        const rl = base.collection.readline.?;
+        const rl = base.collection.data.readline.?;
         if (rl.closed) return RtHelpers.throwCodeError("Error", "ERR_USE_AFTER_CLOSE", "readline was closed");
         const data = Builtins.arg(args, 0);
         if (data == .undef or data == .nil) return .undef;
@@ -362,7 +362,7 @@ const NodeReadline = struct {
         writeToOutput(out, q_bytes);
     }
     fn questionOp(base: V, args: []const V) V {
-        const rl = base.collection.readline.?;
+        const rl = base.collection.data.readline.?;
         const query_v = Builtins.arg(args, 0);
         const a1 = Builtins.arg(args, 1);
         const a2 = Builtins.arg(args, 2);
@@ -373,8 +373,8 @@ const NodeReadline = struct {
                 return p;
             }
             if (a1 == .collection and a1.collection.kind == .object) {
-                if (a1.collection.lookup("signal")) |sl| if (sl.* == .collection and sl.collection.kind == .abort_signal and sl.collection.abort_signal.?.aborted) {
-                    PromiseBuiltin.rejectPromise(p.collection, sl.collection.abort_signal.?.reason.read());
+                if (a1.collection.lookup("signal")) |sl| if (sl.* == .collection and sl.collection.kind == .abort_signal and sl.collection.data.abort_signal.?.aborted) {
+                    PromiseBuiltin.rejectPromise(p.collection, sl.collection.data.abort_signal.?.reason.read());
                     return p;
                 };
             }
@@ -396,7 +396,7 @@ const NodeReadline = struct {
         return .undef;
     }
     fn listenerOp(comptime name: []const u8, base: V, args: []const V) V {
-        const rl = base.collection.readline.?;
+        const rl = base.collection.data.readline.?;
         if (comptime eq(u8, name, "removeAllListeners")) {
             const ev = Builtins.arg(args, 0);
             if (ev == .undef) rl.clearListeners() else if (ev == .str) {

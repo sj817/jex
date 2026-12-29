@@ -1,7 +1,7 @@
 // Native WHATWG Web Streams operations: reader/writer/controller ops, writable pump, transform hooks, pipeTo, pipeThrough, and tee.
 const WebStreamOps = struct {
     fn acquireReader(col: *Collection, opt: V) V {
-        const st = col.web_stream.?;
+        const st = col.data.web_stream.?;
         if (st.kind != .readable) fail("getReader requires ReadableStream");
         var is_byob = false;
         if (opt != .undef and opt != .nil) {
@@ -14,7 +14,7 @@ const WebStreamOps = struct {
             };
         }
         const reader_v = acquireLock(col, false);
-        if (pending == null) reader_v.collection.web_stream.?.is_byob = is_byob;
+        if (pending == null) reader_v.collection.data.web_stream.?.is_byob = is_byob;
         return reader_v;
     }
     fn getClosedPromise(handle: *WebStreamObj, comptime is_w: bool) V {
@@ -22,7 +22,7 @@ const WebStreamOps = struct {
         if (h_slot.*) |cp| return cp.read();
         const p = Collection.makePromise();
         if (handle.owner) |o| {
-            const st = o.web_stream.?;
+            const st = o.data.web_stream.?;
             const state = if (comptime is_w) st.w_state else st.r_state;
             const err_v = if (comptime is_w) st.w_error else st.r_error;
             const st_slot = if (comptime is_w) &st.w_closed_p else &st.r_closed_p;
@@ -39,7 +39,7 @@ const WebStreamOps = struct {
         return p.collection.read();
     }
     fn acquireLock(col: *Collection, is_writer: bool) V {
-        const st = col.web_stream.?;
+        const st = col.data.web_stream.?;
         const expected: WebStreamObj.Kind = if (is_writer) .writable else .readable;
         if (st.kind != expected) fail(if (is_writer) "getWriter requires WritableStream" else "getReader requires ReadableStream");
         const locked_ptr = if (is_writer) &st.w_locked else &st.r_locked;
@@ -58,7 +58,7 @@ const WebStreamOps = struct {
     fn releaseLock(handle: *WebStreamObj) V {
         if (handle.kind != .reader and handle.kind != .writer) fail("unsupported WebStream releaseLock target");
         const owner_col = handle.owner orelse return .undef;
-        const st = owner_col.web_stream.?;
+        const st = owner_col.data.web_stream.?;
         const is_w = handle.kind == .writer;
         const err = Flow.makeNamedError("TypeError", str(if (is_w) "Writer lock was released" else "Reader lock was released"));
         defer err.drop();
@@ -79,13 +79,13 @@ const WebStreamOps = struct {
             st_slot.* = null;
             cp.drop();
         }
-        if (if (is_w) handle.w_closed_p else handle.r_closed_p) |cp| if (cp.promise.?.status == .pending) WebStreams.rejectHandled(cp, err.read());
+        if (if (is_w) handle.w_closed_p else handle.r_closed_p) |cp| if (cp.data.promise.?.status == .pending) WebStreams.rejectHandled(cp, err.read());
         handle.owner = null;
         owner_col.drop();
         return .undef;
     }
     fn cancelReadableInternal(rs_col: *Collection, reason: V) V {
-        const rs = rs_col.web_stream.?;
+        const rs = rs_col.data.web_stream.?;
         if (rs.r_state == .closed) return WebStreams.resolvedUndef();
         if (rs.r_state == .errored) return WebStreams.rejectedPromise(rs.r_error.read());
         var saved_q = rs.r_queue;
@@ -103,7 +103,7 @@ const WebStreamOps = struct {
         return WebStreams.callAsyncHook(cancel_fn, reason);
     }
     fn cancelDispatch(col: *Collection, reason: V) V {
-        const ws = col.web_stream.?;
+        const ws = col.data.web_stream.?;
         if (ws.kind == .readable) return if (ws.r_locked) WebStreams.rejectType("Cannot cancel a locked ReadableStream") else cancelReadableInternal(col, reason);
         if (ws.kind == .reader) return cancelReadableInternal(ws.owner orelse return WebStreams.rejectType("Reader lock was released"), reason);
         fail("unsupported WebStream cancel target");
@@ -112,7 +112,7 @@ const WebStreamOps = struct {
         if (ws.kind != .byob_req) fail("BYOB respond requires ReadableStreamBYOBRequest");
         if (ws.byob_responded) return Flow.throwError("TypeError", "BYOB request has already been responded to");
         const rs_col = ws.owner orelse return Flow.throwError("TypeError", "BYOB request is detached");
-        const rs = rs_col.web_stream.?;
+        const rs = rs_col.data.web_stream.?;
         const n: usize = if (comptime with_new_view) (WebStreams.viewMutSlice(arg) orelse return Flow.throwError("TypeError", "view must be an ArrayBufferView")).len else blk: {
             const raw = NumberBuiltin.toNumber(arg);
             if (!std.math.isFinite(raw) or raw < 0.0 or @trunc(raw) != raw) return Flow.throwError("RangeError", "bytesWritten must be a non-negative integer");
@@ -143,7 +143,7 @@ const WebStreamOps = struct {
         const rs_col = reader.owner orelse return WebStreams.rejectType("Reader lock was released");
         const dst = WebStreams.viewMutSlice(view_arg) orelse return WebStreams.rejectType("view must be an ArrayBufferView");
         if (dst.len == 0) return WebStreams.rejectType("view must have a non-zero byteLength");
-        const rs = rs_col.web_stream.?;
+        const rs = rs_col.data.web_stream.?;
         if (rs.r_state == .errored) return WebStreams.rejectedPromise(rs.r_error.read());
         if (rs.r_queue.items.len > 0) {
             const es = WebStreams.viewElemSize(view_arg);
@@ -167,11 +167,11 @@ const WebStreamOps = struct {
         return p;
     }
     fn readerReadWithView(reader_col: *Collection, view_arg: V) V {
-        const reader = reader_col.web_stream.?;
+        const reader = reader_col.data.web_stream.?;
         if (reader.kind != .reader) fail("read requires ReadableStreamReader");
         if (reader.is_byob) return byobRead(reader, view_arg);
         const rs_col = reader.owner orelse return WebStreams.rejectType("Reader lock was released");
-        const rs = rs_col.web_stream.?;
+        const rs = rs_col.data.web_stream.?;
         if (rs.r_queue.items.len > 0) return WebStreams.resolvedRead(StreamBp.dequeueReadableChunk(rs_col), false);
         if (rs.r_state == .closed) return WebStreams.resolvedRead(.undef, true);
         if (rs.r_state == .errored) return WebStreams.rejectedPromise(rs.r_error.read());
@@ -216,7 +216,7 @@ const WebStreamOps = struct {
         const ws_col = frame.env[0].collection;
         const req_p = frame.env[1].collection;
         const is_close = frame.env[2].boolean;
-        const ws = ws_col.web_stream.?;
+        const ws = ws_col.data.web_stream.?;
         const done_sz = ws.w_in_flight_size;
         ws.w_in_flight = false;
         ws.w_in_flight_size = 0.0;
@@ -233,7 +233,7 @@ const WebStreamOps = struct {
         defer frame.releaseExtra(1);
         const reason = Builtins.arg(frame.args, 0);
         defer reason.drop();
-        const ws = frame.env[0].collection.web_stream.?;
+        const ws = frame.env[0].collection.data.web_stream.?;
         ws.w_in_flight = false;
         ws.w_in_flight_size = 0.0;
         PromiseBuiltin.rejectPromise(frame.env[1].collection, reason.read());
@@ -246,7 +246,7 @@ const WebStreamOps = struct {
         req.promise.drop();
     }
     fn pumpWritable(ws_col: *Collection) void {
-        const ws = ws_col.web_stream.?;
+        const ws = ws_col.data.web_stream.?;
         while (!ws.w_in_flight and ws.w_started and ws.w_state == .readable and ws.w_queue.items.len > 0) {
             const req = ws.w_queue.orderedRemove(0);
             const hook = if (req.is_close) ws.w_close_fn else ws.w_write_fn;
@@ -283,7 +283,7 @@ const WebStreamOps = struct {
         return StreamBp.enqueueWritable(ws_col, chunk, is_close);
     }
     fn abortWritableInternal(ws_col: *Collection, reason: V) V {
-        const ws = ws_col.web_stream.?;
+        const ws = ws_col.data.web_stream.?;
         if (ws.w_state == .closed) return WebStreams.resolvedUndef();
         if (ws.w_state == .errored) return WebStreams.rejectedPromise(ws.w_error.read());
         const abort_fn = ws.w_abort_fn;
@@ -293,13 +293,13 @@ const WebStreamOps = struct {
         return WebStreams.callAsyncHook(abort_fn, reason);
     }
     fn closeDispatch(col: *Collection) V {
-        const ws = col.web_stream.?;
+        const ws = col.data.web_stream.?;
         return switch (ws.kind) {
             .writable => if (ws.w_locked) WebStreams.rejectType("Cannot close a locked WritableStream") else enqueueWritable(col, .undef, true),
             .writer => enqueueWritable(ws.owner orelse return WebStreams.rejectType("Writer lock was released"), .undef, true),
             .r_ctrl => blk: {
                 const owner = ws.owner orelse break :blk Flow.throwError("TypeError", "Stream controller is detached");
-                const rs = owner.web_stream.?;
+                const rs = owner.data.web_stream.?;
                 if (rs.r_state != .readable or rs.r_close_requested) break :blk Flow.throwError("TypeError", "ReadableStream is already closed or errored");
                 WebStreams.requestCloseReadable(rs);
                 break :blk .undef;
@@ -308,13 +308,13 @@ const WebStreamOps = struct {
         };
     }
     fn abortDispatch(col: *Collection, reason: V) V {
-        const ws = col.web_stream.?;
+        const ws = col.data.web_stream.?;
         if (ws.kind == .writable) return if (ws.w_locked) WebStreams.rejectType("Cannot abort a locked WritableStream") else abortWritableInternal(col, reason);
         if (ws.kind == .writer) return abortWritableInternal(ws.owner orelse return WebStreams.rejectType("Writer lock was released"), reason);
         fail("unsupported WebStream abort target");
     }
     fn writerWrite(writer_col: *Collection, chunk: V) V {
-        const writer = writer_col.web_stream.?;
+        const writer = writer_col.data.web_stream.?;
         if (writer.kind != .writer) fail("write requires WritableStreamDefaultWriter");
         return enqueueWritable(writer.owner orelse return WebStreams.rejectType("Writer lock was released"), chunk, false);
     }
@@ -323,28 +323,28 @@ const WebStreamOps = struct {
     }
     fn ctrlTerminate(ctrl: *WebStreamObj) V {
         if (ctrl.kind != .t_ctrl) fail("terminate requires TransformStreamDefaultController");
-        if (ctrl.owner) |owner| WebStreams.requestCloseReadable(owner.web_stream.?);
+        if (ctrl.owner) |owner| WebStreams.requestCloseReadable(owner.data.web_stream.?);
         return .undef;
     }
     fn ctrlError(ctrl: *WebStreamObj, reason: V) V {
         const owner = ctrl.owner orelse return .undef;
-        if (ctrl.kind == .r_ctrl or ctrl.kind == .t_ctrl) WebStreams.errorReadable(owner.web_stream.?, reason) else if (ctrl.kind == .w_ctrl) errorWritable(owner.web_stream.?, reason) else fail("error requires stream controller");
+        if (ctrl.kind == .r_ctrl or ctrl.kind == .t_ctrl) WebStreams.errorReadable(owner.data.web_stream.?, reason) else if (ctrl.kind == .w_ctrl) errorWritable(owner.data.web_stream.?, reason) else fail("error requires stream controller");
         return .undef;
     }
     fn transformErrTap(frame: Frame) V {
         defer frame.releaseExtra(1);
         const reason = Builtins.arg(frame.args, 0);
-        WebStreams.errorReadable(frame.env[0].collection.web_stream.?, reason);
+        WebStreams.errorReadable(frame.env[0].collection.data.web_stream.?, reason);
         pending = reason;
         return .undef;
     }
     fn transformFlushOk(frame: Frame) V {
         defer Builtins.release(frame.args);
-        WebStreams.requestCloseReadable(frame.env[0].collection.web_stream.?);
+        WebStreams.requestCloseReadable(frame.env[0].collection.data.web_stream.?);
         return .undef;
     }
     fn wrapTransformResult(rs_col: *Collection, res: V, is_flush: bool) V {
-        const rs = rs_col.web_stream.?;
+        const rs = rs_col.data.web_stream.?;
         if (pending != null) {
             res.drop();
             const err = Flow.caught();
@@ -373,14 +373,14 @@ const WebStreamOps = struct {
         defer Builtins.release(frame.args);
         const rs_col = frame.env[0].collection;
         if (frame.env[1] == .callable) return wrapTransformResult(rs_col, frame.env[1].callable.call(&.{WebStreams.makeController(.t_ctrl, rs_col)}), true);
-        WebStreams.requestCloseReadable(rs_col.web_stream.?);
+        WebStreams.requestCloseReadable(rs_col.data.web_stream.?);
         return .undef;
     }
     fn transformAbortFn(frame: Frame) V {
         defer frame.releaseExtra(1);
         const reason = Builtins.arg(frame.args, 0);
         defer reason.drop();
-        WebStreams.errorReadable(frame.env[0].collection.web_stream.?, reason);
+        WebStreams.errorReadable(frame.env[0].collection.data.web_stream.?, reason);
         return .undef;
     }
     fn attachTransformHooks(ws: *WebStreamObj, rs_col: *Collection, xform_fn: V, flush_fn: V) void {
@@ -394,8 +394,8 @@ const WebStreamOps = struct {
             return;
         }
         st.items[6] = boolean(true);
-        if (st.items[0] == .collection) _ = releaseLock(st.items[0].collection.web_stream.?);
-        if (st.items[1] == .collection) _ = releaseLock(st.items[1].collection.web_stream.?);
+        if (st.items[0] == .collection) _ = releaseLock(st.items[0].collection.data.web_stream.?);
+        if (st.items[1] == .collection) _ = releaseLock(st.items[1].collection.data.web_stream.?);
         const out_p = st.items[2].read().collection;
         defer out_p.drop();
         for (0..3) |i| st.items[i].replace(.undef);
@@ -455,7 +455,7 @@ const WebStreamOps = struct {
     }
     fn pipeStep(st: *Collection) void {
         if (st.items[6].boolean) return;
-        const dst = st.items[1].collection.web_stream.?.owner.?.web_stream.?;
+        const dst = st.items[1].collection.data.web_stream.?.owner.?.data.web_stream.?;
         if (dst.w_state == .errored) return pipeFailWith(st, dst.w_error.read(), false);
         if (dst.w_state == .closed or dst.w_closing) return pipeFailWith(st, Flow.makeNamedError("TypeError", str("Cannot pipe to a closed WritableStream")), false);
         const rp = readerRead(st.items[0].collection);
@@ -467,7 +467,7 @@ const WebStreamOps = struct {
         if (pending != null) return WebStreams.rejectedPromise(Flow.caught());
         const writer_v = acquireLock(dst_col, true);
         if (pending != null) {
-            _ = releaseLock(reader_v.collection.web_stream.?);
+            _ = releaseLock(reader_v.collection.data.web_stream.?);
             reader_v.drop();
             return WebStreams.rejectedPromise(Flow.caught());
         }
@@ -478,25 +478,25 @@ const WebStreamOps = struct {
         return out_p;
     }
     fn pipeTo(src_col: *Collection, args: []const V) V {
-        if (src_col.web_stream.?.kind != .readable) fail("pipeTo requires ReadableStream");
+        if (src_col.data.web_stream.?.kind != .readable) fail("pipeTo requires ReadableStream");
         const dst = Builtins.arg(args, 0);
-        if (dst != .collection or dst.collection.kind != .web_stream or dst.collection.web_stream.?.kind != .writable) return WebStreams.rejectType("pipeTo destination must be a WritableStream");
+        if (dst != .collection or dst.collection.kind != .web_stream or dst.collection.data.web_stream.?.kind != .writable) return WebStreams.rejectType("pipeTo destination must be a WritableStream");
         return pipeToInternal(src_col, dst.collection, Builtins.arg(args, 1));
     }
     fn pipeThrough(src_col: *Collection, args: []const V) V {
-        const src = src_col.web_stream.?;
+        const src = src_col.data.web_stream.?;
         if (src.kind != .readable) fail("pipeThrough requires ReadableStream");
         const pair = Builtins.arg(args, 0);
-        const is_xform = pair == .collection and pair.collection.kind == .web_stream and (pair.collection.web_stream.?.kind == .transform or pair.collection.web_stream.?.kind == .compression or pair.collection.web_stream.?.kind == .decompression);
+        const is_xform = pair == .collection and pair.collection.kind == .web_stream and (pair.collection.data.web_stream.?.kind == .transform or pair.collection.data.web_stream.?.kind == .compression or pair.collection.data.web_stream.?.kind == .decompression);
         if (pair != .collection or (pair.collection.kind != .object and !is_xform)) return Flow.throwError("TypeError", "pipeThrough requires a { readable, writable } transform object");
         const r_v = Collection.getBorrowed(pair, str("readable"));
         const w_v = Collection.getBorrowed(pair, str("writable"));
         defer w_v.drop();
-        if (r_v != .collection or r_v.collection.kind != .web_stream or r_v.collection.web_stream.?.kind != .readable or w_v != .collection or w_v.collection.kind != .web_stream or w_v.collection.web_stream.?.kind != .writable) {
+        if (r_v != .collection or r_v.collection.kind != .web_stream or r_v.collection.data.web_stream.?.kind != .readable or w_v != .collection or w_v.collection.kind != .web_stream or w_v.collection.data.web_stream.?.kind != .writable) {
             r_v.drop();
             return Flow.throwError("TypeError", "pipeThrough requires valid readable and writable streams");
         }
-        if (src.r_locked or w_v.collection.web_stream.?.w_locked) {
+        if (src.r_locked or w_v.collection.data.web_stream.?.w_locked) {
             r_v.drop();
             return Flow.throwError("TypeError", "Cannot pipeThrough locked stream");
         }
@@ -507,7 +507,7 @@ const WebStreamOps = struct {
     }
     fn cloneChunk(v: V) V {
         if (v == .collection and v.collection.kind == .bytes) {
-            const bv = v.collection.bytes.?;
+            const bv = v.collection.data.bytes.?;
             return BufferBuiltin.makeFromRaw(allocator.dupe(u8, bv.slice()) catch @panic("out of memory"), bv.is_buffer);
         }
         return v.read();
@@ -518,19 +518,19 @@ const WebStreamOps = struct {
         defer res.drop();
         const b0 = frame.env[0];
         const b1 = frame.env[1];
-        const t = (if (b0 == .collection) b0.collection.web_stream.?.tee else if (b1 == .collection) b1.collection.web_stream.?.tee else null) orelse return .undef;
+        const t = (if (b0 == .collection) b0.collection.data.web_stream.?.tee else if (b1 == .collection) b1.collection.data.web_stream.?.tee else null) orelse return .undef;
         t.reading = false;
         if (res.collection.lookup("done").?.*.truthy()) {
-            inline for (.{ b0, b1 }, 0..) |bv, idx| if (bv == .collection and !t.canceled[idx]) WebStreams.requestCloseReadable(bv.collection.web_stream.?);
+            inline for (.{ b0, b1 }, 0..) |bv, idx| if (bv == .collection and !t.canceled[idx]) WebStreams.requestCloseReadable(bv.collection.data.web_stream.?);
             WebStreams.settleClosedSlot(&t.cancel_p, null);
             return .undef;
         }
         const val = res.collection.lookup("value").?.*;
         inline for (.{ b0, b1 }, 0..) |bv, idx| if (bv == .collection and !t.canceled[idx]) {
-            const br = bv.collection.web_stream.?;
+            const br = bv.collection.data.web_stream.?;
             if (br.r_state == .readable and !br.r_close_requested) WebStreams.enqueueChunk(br, if (idx == 0) val.read() else cloneChunk(val));
         };
-        if ((b0 == .collection and !t.canceled[0] and b0.collection.web_stream.?.r_read_reqs.items.len > 0) or (b1 == .collection and !t.canceled[1] and b1.collection.web_stream.?.r_read_reqs.items.len > 0)) teePull(t);
+        if ((b0 == .collection and !t.canceled[0] and b0.collection.data.web_stream.?.r_read_reqs.items.len > 0) or (b1 == .collection and !t.canceled[1] and b1.collection.data.web_stream.?.r_read_reqs.items.len > 0)) teePull(t);
         return .undef;
     }
     fn teeOnReadErr(frame: Frame) V {
@@ -539,9 +539,9 @@ const WebStreamOps = struct {
         defer reason.drop();
         const b0 = frame.env[0];
         const b1 = frame.env[1];
-        const t = (if (b0 == .collection) b0.collection.web_stream.?.tee else if (b1 == .collection) b1.collection.web_stream.?.tee else null) orelse return .undef;
+        const t = (if (b0 == .collection) b0.collection.data.web_stream.?.tee else if (b1 == .collection) b1.collection.data.web_stream.?.tee else null) orelse return .undef;
         t.reading = false;
-        inline for (.{ b0, b1 }) |bv| if (bv == .collection) WebStreams.errorReadable(bv.collection.web_stream.?, reason);
+        inline for (.{ b0, b1 }) |bv| if (bv == .collection) WebStreams.errorReadable(bv.collection.data.web_stream.?, reason);
         return .undef;
     }
     fn teePull(t: *TeeState) void {
@@ -569,7 +569,7 @@ const WebStreamOps = struct {
         return ret;
     }
     fn tee(src_col: *Collection) V {
-        if (src_col.web_stream.?.kind != .readable) fail("tee requires ReadableStream");
+        if (src_col.data.web_stream.?.kind != .readable) fail("tee requires ReadableStream");
         const reader_v = acquireLock(src_col, false);
         if (pending != null) return .undef;
         const t = allocator.create(TeeState) catch @panic("out of memory");

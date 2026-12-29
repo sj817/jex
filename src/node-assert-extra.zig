@@ -28,7 +28,7 @@ const NodeAssertExtra = struct {
                 ca.lookup(key_v.str.bytes)
             else if (comptime feat.symbol)
                 (if (key_v == .collection and key_v.collection.kind == .symbol)
-                    ca.lookupSymbol(key_v.collection.symbol.?.id)
+                    ca.lookupSymbol(key_v.collection.data.symbol.?.id)
                 else
                     null)
             else
@@ -77,8 +77,8 @@ const NodeAssertExtra = struct {
         return switch (ca.kind) {
             .array => partialMatchArray(ca, cb, depth),
             .object => partialMatchObject(ca, cb, depth),
-            .map => partialMatchTable(ca.table.?, cb.table.?, false, depth),
-            .set => partialMatchTable(ca.table.?, cb.table.?, true, depth),
+            .map => partialMatchTable(ca.data.table.?, cb.data.table.?, false, depth),
+            .set => partialMatchTable(ca.data.table.?, cb.data.table.?, true, depth),
             else => NodeUtil.deepEqual(actual, expected, true),
         };
     }

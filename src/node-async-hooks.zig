@@ -314,7 +314,7 @@ const AsyncHooksRuntime = struct {
 const AsyncResourceOps = struct {
     const max_safe_int_f64: f64 = 9_007_199_254_740_991.0;
 
-    fn stateless(code: *const fn (Frame) V, arity: usize) V {
+    fn stateless(code: *const fn (Frame) V, arity: u16) V {
         return .{ .callable = .{ .code = code, .arity = arity, .named = 0, .env = null } };
     }
     fn getResProto() *Collection {

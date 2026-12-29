@@ -78,7 +78,7 @@ const NodeUtil = struct {
                     const slot = if (ca.items[i] == .str)
                         cb.lookup(ca.items[i].str.bytes)
                     else if (comptime feat.symbol)
-                        (if (ca.items[i] == .collection and ca.items[i].collection.kind == .symbol) cb.lookupSymbol(ca.items[i].collection.symbol.?.id) else null)
+                        (if (ca.items[i] == .collection and ca.items[i].collection.kind == .symbol) cb.lookupSymbol(ca.items[i].collection.data.symbol.?.id) else null)
                     else
                         null;
                     const dest = slot orelse break :blk false;
@@ -86,18 +86,18 @@ const NodeUtil = struct {
                 }
                 break :blk true;
             },
-            .bigint => if (comptime feat.bigint) ca.bigint.?.eql(cb.bigint.?) else false,
-            .symbol => if (comptime feat.symbol) ca.symbol.?.id == cb.symbol.?.id else false,
-            .date => if (strict) V.sameValue(num(ca.time_ms), num(cb.time_ms)) else (std.math.isNan(ca.time_ms) and std.math.isNan(cb.time_ms)) or ca.time_ms == cb.time_ms,
-            .regexp => if (comptime feat.regex) eq(u8, ca.regex.?.source, cb.regex.?.source) and eq(u8, ca.regex.?.flags_str, cb.regex.?.flags_str) else false,
-            .bytes => (!strict or ca.bytes.?.is_buffer == cb.bytes.?.is_buffer) and eq(u8, ca.bytes.?.slice(), cb.bytes.?.slice()),
-            .typed_array => ca.typed_array.?.elem_kind == cb.typed_array.?.elem_kind and eq(u8, ca.typed_array.?.byteSlice(), cb.typed_array.?.byteSlice()),
-            .array_buffer => eq(u8, ca.array_buffer.?.sliceBytes(), cb.array_buffer.?.sliceBytes()),
-            .data_view => eq(u8, ca.data_view.?.slice(), cb.data_view.?.slice()),
-            .map, .set => deepEqTable(ca.table.?, cb.table.?, ca.kind == .set, strict, seen),
+            .bigint => if (comptime feat.bigint) ca.data.bigint.?.eql(cb.data.bigint.?) else false,
+            .symbol => if (comptime feat.symbol) ca.data.symbol.?.id == cb.data.symbol.?.id else false,
+            .date => if (strict) V.sameValue(num(ca.data.time_ms), num(cb.data.time_ms)) else (std.math.isNan(ca.data.time_ms) and std.math.isNan(cb.data.time_ms)) or ca.data.time_ms == cb.data.time_ms,
+            .regexp => if (comptime feat.regex) eq(u8, ca.data.regex.?.source, cb.data.regex.?.source) and eq(u8, ca.data.regex.?.flags_str, cb.data.regex.?.flags_str) else false,
+            .bytes => (!strict or ca.data.bytes.?.is_buffer == cb.data.bytes.?.is_buffer) and eq(u8, ca.data.bytes.?.slice(), cb.data.bytes.?.slice()),
+            .typed_array => ca.data.typed_array.?.elem_kind == cb.data.typed_array.?.elem_kind and eq(u8, ca.data.typed_array.?.byteSlice(), cb.data.typed_array.?.byteSlice()),
+            .array_buffer => eq(u8, ca.data.array_buffer.?.sliceBytes(), cb.data.array_buffer.?.sliceBytes()),
+            .data_view => eq(u8, ca.data.data_view.?.slice(), cb.data.data_view.?.slice()),
+            .map, .set => deepEqTable(ca.data.table.?, cb.data.table.?, ca.kind == .set, strict, seen),
             .url => if (comptime feat.url) blk: {
-                const ha = ca.url.?.formatHref();
-                const hb = cb.url.?.formatHref();
+                const ha = ca.data.url.?.formatHref();
+                const hb = cb.data.url.?.formatHref();
                 defer allocator.free(ha);
                 defer allocator.free(hb);
                 break :blk eq(u8, ha, hb);
@@ -153,7 +153,7 @@ const NodeUtil = struct {
         if (depth > 4) return push(out, if (is_map) "[Map]" else "[Set]");
         stack.append(allocator, c.id) catch @panic("out of memory");
         defer _ = stack.pop();
-        const table = c.table.?;
+        const table = c.data.table.?;
         pushFmt(out, "{s}({d}) {{", .{ if (is_map) "Map" else "Set", table.count });
         var idx: usize = 0;
         for (table.entries.items) |row| {
@@ -172,21 +172,21 @@ const NodeUtil = struct {
         for (stack.items) |id| if (id == c.id) return push(out, "[Circular]");
         switch (c.kind) {
             .bigint => if (comptime feat.bigint) {
-                const s = c.bigint.?.toDecimalAlloc();
+                const s = c.data.bigint.?.toDecimalAlloc();
                 defer allocator.free(s);
                 push(out, s);
                 pushCh(out, 'n');
             },
             .symbol => if (comptime feat.symbol) {
-                const s = c.symbol.?.toStringAlloc();
+                const s = c.data.symbol.?.toStringAlloc();
                 defer allocator.free(s);
                 push(out, s);
             },
-            .date => if (comptime feat.date) (if (std.math.isFinite(c.time_ms)) pushDrop(out, DateBuiltin.formatIso(c.time_ms)) else push(out, "Invalid Date")) else push(out, "[Date]"),
-            .regexp => if (comptime feat.regex) pushDrop(out, RegexBuiltin.formatRegex(c.regex.?)) else push(out, "[RegExp]"),
-            .bytes => formatBytes(c.bytes.?, out),
+            .date => if (comptime feat.date) (if (std.math.isFinite(c.data.time_ms)) pushDrop(out, DateBuiltin.formatIso(c.data.time_ms)) else push(out, "Invalid Date")) else push(out, "[Date]"),
+            .regexp => if (comptime feat.regex) pushDrop(out, RegexBuiltin.formatRegex(c.data.regex.?)) else push(out, "[RegExp]"),
+            .bytes => formatBytes(c.data.bytes.?, out),
             .url => if (comptime feat.url) {
-                const href = c.url.?.formatHref();
+                const href = c.data.url.?.formatHref();
                 defer allocator.free(href);
                 push(out, href);
             } else push(out, "[URL]"),
@@ -407,8 +407,8 @@ const NodeUtil = struct {
         const c = v.collection;
         if (comptime eq(u8, name, "isNativeError")) return boolean(c.is_error);
         if (comptime eq(u8, name, "isUint8Array")) return boolean(c.kind == .bytes);
-        if (comptime eq(u8, name, "isBigInt64Array")) return boolean(if (comptime feat.binary) c.kind == .typed_array and c.typed_array.?.elem_kind == .bigint64 else false);
-        if (comptime eq(u8, name, "isBigUint64Array")) return boolean(if (comptime feat.binary) c.kind == .typed_array and c.typed_array.?.elem_kind == .biguint64 else false);
+        if (comptime eq(u8, name, "isBigInt64Array")) return boolean(if (comptime feat.binary) c.kind == .typed_array and c.data.typed_array.?.elem_kind == .bigint64 else false);
+        if (comptime eq(u8, name, "isBigUint64Array")) return boolean(if (comptime feat.binary) c.kind == .typed_array and c.data.typed_array.?.elem_kind == .biguint64 else false);
         if (comptime eq(u8, name, "isTypedArray")) return boolean(c.kind == .bytes or c.kind == .typed_array);
         if (comptime eq(u8, name, "isArrayBufferView")) return boolean(c.kind == .bytes or c.kind == .typed_array or c.kind == .data_view);
         if (comptime eq(u8, name, "isArrayBuffer") or eq(u8, name, "isAnyArrayBuffer")) return boolean(c.kind == .array_buffer);
@@ -465,7 +465,7 @@ const NodeAssert = struct {
             .regexp => blk: {
                 const s = NodeUtil.inspectToString(err, false);
                 defer s.drop();
-                break :blk regexMatches(validator.collection.regex.?, s.str.bytes);
+                break :blk regexMatches(validator.collection.data.regex.?, s.str.bytes);
             },
             .object => blk: {
                 if (validator.collection.is_class) break :blk Class.instance(err.read(), validator.read()).truth();
@@ -474,7 +474,7 @@ const NodeAssert = struct {
                 while (i < validator.collection.items.len) : (i += 2) {
                     const slot = err.collection.lookup(validator.collection.items[i].str.bytes) orelse break :blk false;
                     const exp = validator.collection.items[i + 1];
-                    const hit = if (exp == .collection and exp.collection.kind == .regexp and slot.* == .str) regexMatches(exp.collection.regex.?, slot.*.str.bytes) else NodeUtil.deepEqual(slot.*, exp, true);
+                    const hit = if (exp == .collection and exp.collection.kind == .regexp and slot.* == .str) regexMatches(exp.collection.data.regex.?, slot.*.str.bytes) else NodeUtil.deepEqual(slot.*, exp, true);
                     if (!hit) break :blk false;
                 }
                 break :blk true;
@@ -560,7 +560,7 @@ const NodeAssert = struct {
         if (rx != .collection or rx.collection.kind != .regexp) return NodeUtil.typeErr("The \"regexp\" argument must be an instance of RegExp");
         const op = if (expect_match) "match" else "doesNotMatch";
         if (text != .str) return throwAssertion(text, rx, op, msg, "The \"string\" argument must be of type string");
-        if (regexMatches(rx.collection.regex.?, text.str.bytes) != expect_match) return throwAssertion(text, rx, op, msg, if (expect_match) "The input did not match the regular expression" else "The input was expected to not match the regular expression");
+        if (regexMatches(rx.collection.data.regex.?, text.str.bytes) != expect_match) return throwAssertion(text, rx, op, msg, if (expect_match) "The input did not match the regular expression" else "The input was expected to not match the regular expression");
         return .undef;
     }
     fn failCall(args: []const V) V {

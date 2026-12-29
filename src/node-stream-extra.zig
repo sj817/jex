@@ -27,7 +27,7 @@ const NodeStreamExtra = struct {
         defer Builtins.release(args);
         const s = Builtins.arg(args, 0);
         if (s == .collection and s.collection.kind == .node_stream) {
-            const ns = s.collection.node_stream.?;
+            const ns = s.collection.data.node_stream.?;
             const err_v = Builtins.arg(args, 1);
             if (err_v != .undef and err_v != .nil) {
                 NodeStream.destroyInternal(s.collection, err_v);
@@ -55,9 +55,9 @@ const NodeStreamExtra = struct {
         var reason_v: ?V = null;
         const ev = Builtins.arg(frame.args, 0);
         if (ev == .collection and ev.collection.kind == .web_event) {
-            const tgt = ev.collection.web_event.?.target;
+            const tgt = ev.collection.data.web_event.?.target;
             if (tgt == .collection and tgt.collection.kind == .abort_signal) {
-                const r = tgt.collection.abort_signal.?.reason;
+                const r = tgt.collection.data.abort_signal.?.reason;
                 if (r != .undef) reason_v = r.read();
             }
         }
@@ -86,9 +86,9 @@ const NodeStreamExtra = struct {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"stream\" argument must be a stream");
         }
         const sig_col = sig_v.collection;
-        const sig = sig_col.abort_signal.?;
+        const sig = sig_col.data.abort_signal.?;
         const stream_col = stream_v.collection;
-        const ns = stream_col.node_stream.?;
+        const ns = stream_col.data.node_stream.?;
         if (sig.aborted) {
             const reason = if (sig.reason != .undef) sig.reason.read() else RtHelpers.makeDomError("AbortError", "The operation was aborted", 20);
             defer reason.drop();
@@ -132,8 +132,8 @@ const NodeStreamExtra = struct {
         }
         const first_col = st.items[1].collection;
         const last_col = st.items[2].collection;
-        const first_s = first_col.node_stream.?;
-        const last_s = last_col.node_stream.?;
+        const first_s = first_col.data.node_stream.?;
+        const last_s = last_col.data.node_stream.?;
         if (!first_s.destroyed and !first_s.writable_ended) {
             NodeStreamOps.endOp(first_col, &.{}).drop();
             if (pending != null) return .undef;
@@ -152,7 +152,7 @@ const NodeStreamExtra = struct {
         const st = frame.env[0].collection;
         if (st.items[0].boolean or st.items[3] == .undef) return .undef;
         const outer_col = st.items[3].collection;
-        if (outer_col.node_stream.?.destroyed) return .undef;
+        if (outer_col.data.node_stream.?.destroyed) return .undef;
         _ = NodeStream.pushInternal(outer_col, Builtins.arg(frame.args, 0), .undef);
         _ = NodeStream.catchToDestroy(outer_col);
         return .undef;
@@ -163,7 +163,7 @@ const NodeStreamExtra = struct {
         const st = frame.env[0].collection;
         if (st.items[0].boolean or st.items[3] == .undef) return .undef;
         const outer_col = st.items[3].collection;
-        const outer_s = outer_col.node_stream.?;
+        const outer_s = outer_col.data.node_stream.?;
         if (outer_s.destroyed or outer_s.push_eof) return .undef;
         _ = NodeStream.pushInternal(outer_col, .nil, .undef);
         return .undef;
@@ -207,7 +207,7 @@ const NodeStreamExtra = struct {
         st.items[4] = .undef;
         defer outer_v.drop();
         defer inner_v.drop();
-        if (outer_v == .collection and outer_v.collection.node_stream.?.destroyed) {
+        if (outer_v == .collection and outer_v.collection.data.node_stream.?.destroyed) {
             if (inner_v == .collection and inner_v.collection.kind == .array) {
                 for (inner_v.collection.items) |sv| NodeStream.destroyInternal(sv.collection, .undef);
             }
@@ -225,7 +225,7 @@ const NodeStreamExtra = struct {
                 _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "compose arguments must be streams");
                 return false;
             }
-            const ns = sv.collection.node_stream.?;
+            const ns = sv.collection.data.node_stream.?;
             if (idx + 1 < list.len and !ns.isReadable()) {
                 _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "compose source stream must be readable");
                 return false;
@@ -241,9 +241,9 @@ const NodeStreamExtra = struct {
     fn wireComposeChain(list: []const V, outer: V) void {
         const first_col = list[0].collection;
         const last_col = list[list.len - 1].collection;
-        const first_s = first_col.node_stream.?;
-        const last_s = last_col.node_stream.?;
-        const outer_s = outer.collection.node_stream.?;
+        const first_s = first_col.data.node_stream.?;
+        const last_s = last_col.data.node_stream.?;
+        const outer_s = outer.collection.data.node_stream.?;
         const arr_buf = allocator.alloc(V, list.len) catch @panic("out of memory");
         defer allocator.free(arr_buf);
         for (list, 0..) |sv, idx| arr_buf[idx] = sv.read();
@@ -265,7 +265,7 @@ const NodeStreamExtra = struct {
         for (list) |sv| {
             const on_err = Callable.make(composeErrFn, 1, 0, &.{st.read()});
             defer on_err.drop();
-            sv.collection.node_stream.?.addListener("error", on_err, true);
+            sv.collection.data.node_stream.?.addListener("error", on_err, true);
         }
         if (last_s.isReadable()) {
             const on_data = Callable.make(composeDataFn, 1, 0, &.{st.read()});
@@ -299,9 +299,9 @@ const NodeStreamExtra = struct {
         if (!validateComposeList(list)) return .undef;
         if (list.len == 1) return list[0].read();
         const outer = NodeStream.create(.duplex, &.{});
-        const first_s = list[0].collection.node_stream.?;
-        const last_s = list[list.len - 1].collection.node_stream.?;
-        const outer_s = outer.collection.node_stream.?;
+        const first_s = list[0].collection.data.node_stream.?;
+        const last_s = list[list.len - 1].collection.data.node_stream.?;
+        const outer_s = outer.collection.data.node_stream.?;
         outer_s.writable_object_mode = first_s.writable_object_mode;
         outer_s.readable_object_mode = last_s.readable_object_mode;
         outer_s.object_mode = first_s.writable_object_mode and last_s.readable_object_mode;
@@ -319,7 +319,7 @@ const NodeStreamExtra = struct {
             outer_s.push_eof = true;
         }
         for (list) |sv| {
-            const ns = sv.collection.node_stream.?;
+            const ns = sv.collection.data.node_stream.?;
             if (ns.errored != .undef or ns.destroyed) {
                 const err = StreamPipeline.prematureOrErr(ns);
                 defer err.drop();
@@ -369,7 +369,7 @@ const NodeStreamExtra = struct {
         defer Builtins.release(frame.args);
         const cb = Builtins.arg(frame.args, 2);
         if (findLivePeer(@intFromFloat(frame.env[0].num), frame.env[1].boolean)) |peer_col| {
-            const peer = peer_col.node_stream.?;
+            const peer = peer_col.data.node_stream.?;
             if (!peer.destroyed and !peer.push_eof and !peer.end_emitted) {
                 _ = NodeStream.pushInternal(peer_col, Builtins.arg(frame.args, 0), .undef);
                 if (pending != null) {
@@ -386,7 +386,7 @@ const NodeStreamExtra = struct {
         defer Builtins.release(frame.args);
         const cb = Builtins.arg(frame.args, 0);
         if (findLivePeer(@intFromFloat(frame.env[0].num), frame.env[1].boolean)) |peer_col| {
-            const peer = peer_col.node_stream.?;
+            const peer = peer_col.data.node_stream.?;
             if (!peer.destroyed and !peer.push_eof and !peer.end_emitted) _ = NodeStream.pushInternal(peer_col, .nil, .undef);
         }
         if (cb == .callable) cb.callable.call(&.{}).drop();
@@ -401,7 +401,7 @@ const NodeStreamExtra = struct {
         return .undef;
     }
     fn wirePairSide(col: *Collection, pair_id: u64, is_a: bool) void {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         const id_v = num(@floatFromInt(pair_id));
         s.write_hook.replace(Callable.make(pairWriteHook, 3, 0, &.{ id_v, boolean(is_a) }));
         s.final_hook.replace(Callable.make(pairFinalHook, 1, 0, &.{ id_v, boolean(is_a) }));
@@ -427,8 +427,8 @@ const NodeStreamExtra = struct {
         const pair_id = next_pair_id;
         next_pair_id += 1;
         const sides = [2]?PairSide{
-            .{ .col = v1.collection, .obj = v1.collection.node_stream.? },
-            .{ .col = v2.collection, .obj = v2.collection.node_stream.? },
+            .{ .col = v1.collection, .obj = v1.collection.data.node_stream.? },
+            .{ .col = v2.collection, .obj = v2.collection.data.node_stream.? },
         };
         pairs.append(allocator, .{ .id = pair_id, .sides = sides }) catch @panic("out of memory");
         wirePairSide(v1.collection, pair_id, true);

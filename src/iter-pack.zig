@@ -17,13 +17,13 @@ const Iterator = struct {
         };
         return switch (v.collection.kind) {
             .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers, .form_data, .mime_params => true,
-            .async_frame => if (comptime feat.async_rt) v.collection.async_frame.?.gen_mode == .sync_gen else false,
+            .async_frame => if (comptime feat.async_rt) v.collection.data.async_frame.?.gen_mode == .sync_gen else false,
             .proxy => if (comptime feat.proxy) ProxyHooks.canIterateProxy(v) else false,
             .object, .weak_map, .weak_set, .bigint, .symbol, .date, .regexp, .promise, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream => false,
         };
     }
     fn wrapIterObj(iter_obj: V) Iterator {
-        if (iter_obj == .collection and (iter_obj.collection.kind == .iterator or ((comptime feat.async_rt) and iter_obj.collection.kind == .async_frame and iter_obj.collection.async_frame.?.gen_mode == .sync_gen)))
+        if (iter_obj == .collection and (iter_obj.collection.kind == .iterator or ((comptime feat.async_rt) and iter_obj.collection.kind == .async_frame and iter_obj.collection.data.async_frame.?.gen_mode == .sync_gen)))
             return .{ .source = iter_obj, .owned = true };
         if (iter_obj == .collection and iter_obj.collection.kind == .object) {
             if (iter_obj.collection.lookup("next")) |nslot| if (nslot.* == .callable)
@@ -43,12 +43,12 @@ const Iterator = struct {
         if (comptime feat.proxy) if (ProxyOps.isProxy(source)) return ProxyHooks.initProxy(source, owned);
         if (comptime feat.http_web) {
             if (source == .collection and source.collection.kind == .headers) {
-                const arr = source.collection.headers.?.makePairsArray(.entries);
+                const arr = source.collection.data.headers.?.makePairsArray(.entries);
                 if (owned) source.drop();
                 return .{ .source = arr, .owned = true };
             }
             if (source == .collection and source.collection.kind == .form_data) {
-                const arr = source.collection.form_data.?.makePairsArray(.entries);
+                const arr = source.collection.data.form_data.?.makePairsArray(.entries);
                 if (owned) source.drop();
                 return .{ .source = arr, .owned = true };
             }
@@ -77,14 +77,14 @@ const Iterator = struct {
         }
         var it = Iterator{ .source = source, .owned = owned };
         if (source == .collection and (source.collection.kind == .map or source.collection.kind == .set)) {
-            source.collection.table.?.iterators += 1;
+            source.collection.data.table.?.iterators += 1;
             it.registered = true;
         }
         return it;
     }
     fn deinit(self: *Iterator) void {
         if (self.registered) {
-            self.source.collection.table.?.iterators -= 1;
+            self.source.collection.data.table.?.iterators -= 1;
             self.registered = false;
         }
         if (self.owned) self.source.drop();
@@ -125,21 +125,21 @@ const Iterator = struct {
             },
             .bytes => {
                 if (comptime !feat.binary) unreachable;
-                const slice = c.bytes.?.slice();
+                const slice = c.data.bytes.?.slice();
                 if (self.index >= slice.len) return null;
                 self.index += 1;
                 return num(@floatFromInt(slice[self.index - 1]));
             },
             .typed_array => {
                 if (comptime !feat.binary) unreachable;
-                const ta = c.typed_array.?;
+                const ta = c.data.typed_array.?;
                 if (self.index >= ta.len) return null;
                 self.index += 1;
                 if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) return BigIntTypedArray.readElemV(ta, self.index - 1);
                 return num(ta.getElem(self.index - 1));
             },
             .map, .set => {
-                const table = c.table.?;
+                const table = c.data.table.?;
                 while (self.index < table.entries.items.len) {
                     const row = table.entries.items[self.index];
                     self.index += 1;
@@ -151,7 +151,7 @@ const Iterator = struct {
             },
             .search_params => {
                 if (comptime !feat.url) unreachable;
-                const pairs = c.search_params.?.entries.items;
+                const pairs = c.data.search_params.?.entries.items;
                 if (self.index >= pairs.len) return null;
                 const row = pairs[self.index];
                 self.index += 1;
@@ -159,7 +159,7 @@ const Iterator = struct {
                 const val = String.adopt(allocator.dupe(u8, row.value) catch @panic("out of memory"));
                 return Collection.make(true, &.{ k, val });
             },
-            .iterator => return c.iter.?.step(),
+            .iterator => return c.data.iter.?.step(),
             .async_frame => return if (comptime feat.async_rt) GeneratorOps.iterNextStep(v) else fail("expected iterable value"),
             .proxy => return if (comptime feat.proxy) ProxyHooks.nextArrayProxy(self, v) else fail("expected iterable value"),
             .headers, .form_data, .mime_params => unreachable,
@@ -197,7 +197,7 @@ const Pack = struct {
         while (i < self.values.items.len) : (i += 2) {
             const cur = self.values.items[i];
             const match = if (is_sym)
-                (cur == .collection and cur.collection.kind == .symbol and cur.collection.symbol.?.id == key.collection.symbol.?.id)
+                (cur == .collection and cur.collection.kind == .symbol and cur.collection.data.symbol.?.id == key.collection.data.symbol.?.id)
             else
                 (cur == .str and std.mem.eql(u8, key.str.bytes, cur.str.bytes));
             if (match) {
@@ -258,7 +258,7 @@ const Pack = struct {
     fn pattern(v: V, array: bool) V {
         if (array) {
             if (v == .collection and v.collection.kind == .array) return v;
-            if (comptime feat.proxy) if (ProxyOps.isProxy(v) and !v.collection.proxy.?.checkRevoked()) {
+            if (comptime feat.proxy) if (ProxyOps.isProxy(v) and !v.collection.data.proxy.?.checkRevoked()) {
                 v.drop();
                 return .undef;
             };

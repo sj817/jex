@@ -95,7 +95,7 @@ const NodeHttp2Codec = struct {
         defer if (owned_href) |oh| allocator.free(oh);
         const raw: []const u8 = if (arg == .str) arg.str.bytes else blk: {
             if (comptime feat.url) if (arg == .collection and arg.collection.kind == .url) {
-                owned_href = arg.collection.url.?.formatHref();
+                owned_href = arg.collection.data.url.?.formatHref();
                 break :blk owned_href.?;
             };
             return throwUrlErr("ERR_INVALID_ARG_TYPE", "The \"authority\" argument must be a string or URL");
@@ -223,9 +223,7 @@ const NodeHttp2Codec = struct {
                 obj.collection.assignProp(str(":status"), val);
             } else if (eq(u8, p.name, "set-cookie")) {
                 if (obj.collection.lookup("set-cookie")) |slot| {
-                    const arr = slot.collection;
-                    arr.items = allocator.realloc(arr.items, arr.items.len + 1) catch @panic("out of memory");
-                    arr.items[arr.items.len - 1] = RtHelpers.makeStr(p.value);
+                    slot.collection.pushItem(RtHelpers.makeStr(p.value));
                 } else obj.collection.assignProp(str("set-cookie"), Collection.make(true, &.{RtHelpers.makeStr(p.value)}));
             } else if (obj.collection.lookup(p.name)) |slot| {
                 const sep: []const u8 = if (eq(u8, p.name, "cookie")) "; " else ", ";

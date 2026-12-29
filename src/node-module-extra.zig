@@ -47,7 +47,7 @@ const NodeModuleExtra = struct {
         return s.len >= 5 and std.ascii.eqlIgnoreCase(s[0..5], "file:");
     }
     fn urlHrefAlloc(v: V) ?[]u8 {
-        return if ((comptime feat.url) and v == .collection and v.collection.kind == .url) v.collection.url.?.formatHref() else null;
+        return if ((comptime feat.url) and v == .collection and v.collection.kind == .url) v.collection.data.url.?.formatHref() else null;
     }
     fn statKind(p: []const u8) ?std.Io.File.Kind {
         return (std.Io.Dir.cwd().statFile(global_io, p, .{}) catch return null).kind;
@@ -92,7 +92,7 @@ const NodeModuleExtra = struct {
         const arg = if (as_dir and (abs_path.len == 0 or !isSep(abs_path[abs_path.len - 1]))) String.concat(abs_path, "/") else RtHelpers.makeStr(abs_path);
         const uv = UrlBuiltin.pathToFileURL(&.{arg});
         defer uv.drop();
-        return if (uv == .collection and uv.collection.kind == .url) uv.collection.url.?.formatHref() else allocator.dupe(u8, abs_path) catch @panic("out of memory");
+        return if (uv == .collection and uv.collection.kind == .url) uv.collection.data.url.?.formatHref() else allocator.dupe(u8, abs_path) catch @panic("out of memory");
     }
     fn dirOfNormalized(abs: []u8, trailing: bool) []u8 {
         if (trailing or statKind(abs) == .directory) return abs;

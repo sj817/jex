@@ -3,7 +3,7 @@ const ProxyHooks = struct {
     const eq = std.mem.eql;
 
     fn canIterateProxy(v: V) bool {
-        const p = v.collection.proxy.?;
+        const p = v.collection.data.proxy.?;
         if (p.revoked) return false;
         if (Iterator.canIterate(p.target)) return true;
         if (comptime feat.symbol) {
@@ -35,7 +35,7 @@ const ProxyHooks = struct {
     }
 
     fn initProxy(source: V, owned: bool) Iterator {
-        const p = source.collection.proxy.?;
+        const p = source.collection.data.proxy.?;
         if (!p.checkRevoked()) {
             if (owned) source.drop();
             return .{ .source = .undef, .owned = false };
@@ -64,7 +64,7 @@ const ProxyHooks = struct {
     }
 
     fn makeForOfProxy(src: V) V {
-        const p = src.collection.proxy.?;
+        const p = src.collection.data.proxy.?;
         if (!p.checkRevoked()) {
             src.drop();
             return .undef;
@@ -136,7 +136,7 @@ const ProxyHooks = struct {
         var cur = proxy_v;
         var depth: u8 = 0;
         while (ProxyOps.isProxy(cur) and depth < 32) : (depth += 1) {
-            const p = cur.collection.proxy.?;
+            const p = cur.collection.data.proxy.?;
             if (p.revoked) return false;
             cur = p.target;
         }

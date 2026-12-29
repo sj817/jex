@@ -111,7 +111,7 @@ const MessageChannelRuntime = struct {
         }
     }
     fn deliverPort(col: *Collection) bool {
-        const mp = col.message_port.?;
+        const mp = col.data.message_port.?;
         var did = false;
         while (pending == null and !mp.closed and mp.started and mp.queue.items.len > 0) {
             did = true;
@@ -153,7 +153,7 @@ const MessageChannelRuntime = struct {
         var list = pending_ports;
         pending_ports = .empty;
         for (list.items) |col| {
-            col.message_port.?.clearListeners();
+            col.data.message_port.?.clearListeners();
             col.drop();
         }
         list.deinit(allocator);
@@ -197,7 +197,7 @@ const MessageChannelBuiltin = struct {
         return .undef;
     }
     fn portSetProperty(col: *Collection, name: []const u8, val: V) void {
-        const mp = col.message_port.?;
+        const mp = col.data.message_port.?;
         if (eq(u8, name, "onmessage")) {
             const next = if (val == .callable) val.read() else .nil;
             const old = mp.onmessage;
@@ -219,7 +219,7 @@ const MessageChannelBuiltin = struct {
     fn enqueueDecoded(col: *Collection, msg_v: V, attached: []*Collection, deliver_now: bool) void {
         const guard = col.read();
         defer guard.drop();
-        const mp = col.message_port.?;
+        const mp = col.data.message_port.?;
         var ports_v: V = .undef;
         if (attached.len > 0) {
             const arr = allocator.alloc(V, attached.len) catch @panic("out of memory");
@@ -289,7 +289,7 @@ const MessageChannelBuiltin = struct {
         if (args.len < 1 or args[0] != .collection or args[0].collection.kind != .web_event)
             return Flow.throwError("TypeError", "MessagePort.dispatchEvent requires an Event argument");
         const ev_col = args[0].collection;
-        const ev = ev_col.web_event.?;
+        const ev = ev_col.data.web_event.?;
         if (ev.dispatching) return Flow.throwError("InvalidStateError", "The event is already being dispatched.");
         ev.beginDispatch(base);
         defer ev.endDispatch(ev_col, base.collection);
@@ -329,7 +329,7 @@ const MessageChannelBuiltin = struct {
         return base.read();
     }
     fn portMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const mp = base.collection.message_port.?;
+        const mp = base.collection.data.message_port.?;
         if (comptime eq(u8, name, "postMessage")) return postMessageOp(mp, args);
         if (comptime eq(u8, name, "start")) {
             mp.started = true;
@@ -401,7 +401,7 @@ const WorkerPortBridge = struct {
                 br.forward_to = null;
             }
             if (br.local_col) |col| {
-                if (col.message_port.?.ipc_bridge == @as(?*anyopaque, @ptrCast(br))) col.message_port.?.ipc_bridge = null;
+                if (col.data.message_port.?.ipc_bridge == @as(?*anyopaque, @ptrCast(br))) col.data.message_port.?.ipc_bridge = null;
                 br.local_col = null;
             }
             allocator.destroy(br);
@@ -436,9 +436,9 @@ const WorkerPortBridge = struct {
                 _ = dst.pipe.writeFrame(.port_close, dst.port_id, &.{});
             }
         } else if (br.local_col) |col| {
-            col.message_port.?.ipc_bridge = null;
+            col.data.message_port.?.ipc_bridge = null;
             br.local_col = null;
-            _ = MessageChannelBuiltin.closeOp(col, col.message_port.?);
+            _ = MessageChannelBuiltin.closeOp(col, col.data.message_port.?);
         }
     }
     fn attachTransferredPorts(list: *std.ArrayList(*PortBridge), pipe: *WorkerBuiltin.WorkerPipe, tx_ports: []*MessagePortObj, out_pids: *std.ArrayList(u32), out_qs: *std.ArrayList(SavedPortQ)) void {
@@ -554,7 +554,7 @@ const WorkerPortBridge = struct {
     }
     fn hasActiveBridge(list: *const std.ArrayList(*PortBridge)) bool {
         for (list.items) |br| if (!br.closed) if (br.local_col) |c| {
-            const mp = c.message_port.?;
+            const mp = c.data.message_port.?;
             if (!mp.closed and mp.refed and mp.started and mp.hasMessageListener()) return true;
         };
         return false;

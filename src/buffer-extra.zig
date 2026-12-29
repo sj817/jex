@@ -45,7 +45,7 @@ const BufferExtra = struct {
             owned_pat = BufferBuiltin.encodeString(needle_v.str.bytes, enc);
             break :blk owned_pat.?;
         } else if (needle_v == .collection and needle_v.collection.kind == .bytes)
-            needle_v.collection.bytes.?.slice()
+            needle_v.collection.data.bytes.?.slice()
         else
             return Flow.throwError("TypeError", "lastIndexOf value must be string, number or Buffer");
         var off_f: f64 = @floatFromInt(hay.len);
@@ -136,7 +136,7 @@ const BufferExtra = struct {
         if (val_v != .collection or val_v.collection.kind != .bigint)
             return Flow.throwError("TypeError", "The \"value\" argument must be of type bigint");
         const off = checkOffset(Builtins.arg(args, 1), 8, slice.len) orelse return .undef;
-        const obj = val_v.collection.bigint.?;
+        const obj = val_v.collection.data.bigint.?;
         if (comptime is_signed) {
             const val = obj.toI64Exact() orelse return Flow.throwError("RangeError", "The value is out of range for BigInt64");
             std.mem.writeInt(i64, slice[off..][0..8], val, endian);
@@ -170,7 +170,7 @@ const BufferExtra = struct {
         const is_set_u = comptime eq(u8, name, "setBigUint64");
         if (comptime !(is_get_i or is_get_u or is_set_i or is_set_u)) return null;
         if (comptime !feat.bigint) unreachable;
-        const s = base.collection.data_view.?.slice();
+        const s = base.collection.data.data_view.?.slice();
         if (s.len < 8) return Flow.throwError("RangeError", "Offset is outside the bounds of the DataView");
         const off = BinaryViews.parseOptInt(Builtins.arg(args, 0), s.len - 8, "Offset is outside the bounds of the DataView") orelse return .undef;
         if (comptime is_get_i or is_get_u) {
@@ -183,7 +183,7 @@ const BufferExtra = struct {
         if (val_v != .collection or val_v.collection.kind != .bigint)
             return Flow.throwError("TypeError", "Cannot convert value to a BigInt");
         const end: std.builtin.Endian = if (Builtins.arg(args, 2).truthy()) .little else .big;
-        const obj = val_v.collection.bigint.?;
+        const obj = val_v.collection.data.bigint.?;
         if (comptime is_set_i) std.mem.writeInt(i64, s[off..][0..8], obj.toI64Wrap(), end) else std.mem.writeInt(u64, s[off..][0..8], obj.toU64Wrap(), end);
         return .undef;
     }
@@ -211,7 +211,7 @@ const BigIntTypedArray = struct {
             _ = Flow.throwError("TypeError", "Cannot convert value to a BigInt");
             return null;
         }
-        const obj = v.collection.bigint.?;
+        const obj = v.collection.data.bigint.?;
         return if (kind == .bigint64) @as(u64, @bitCast(obj.toI64Wrap())) else obj.toU64Wrap();
     }
     fn readElemV(ta: *const TypedArrayObj, idx: usize) V {
@@ -236,7 +236,7 @@ const BigIntTypedArray = struct {
         var vals: std.ArrayList(u64) = .empty;
         defer vals.deinit(allocator);
         if (src == .collection and src.collection.kind == .typed_array) {
-            const sta = src.collection.typed_array.?;
+            const sta = src.collection.data.typed_array.?;
             if (isBigIntKind(sta.elem_kind)) {
                 for (0..sta.len) |i| {
                     if (map_fn == null) {
@@ -249,7 +249,7 @@ const BigIntTypedArray = struct {
                 }
             } else for (0..sta.len) |i| if (!pushMapped(&vals, kind, num(sta.getElem(i)), i, map_fn)) return .undef;
         } else if (src == .collection and src.collection.kind == .bytes) {
-            for (src.collection.bytes.?.slice(), 0..) |b, i| if (!pushMapped(&vals, kind, num(@floatFromInt(b)), i, map_fn)) return .undef;
+            for (src.collection.data.bytes.?.slice(), 0..) |b, i| if (!pushMapped(&vals, kind, num(@floatFromInt(b)), i, map_fn)) return .undef;
         } else if (Iterator.canIterate(src)) {
             var iter = Iterator.initBorrowed(src);
             defer iter.deinit();
@@ -280,9 +280,9 @@ const BigIntTypedArray = struct {
         if (first == .undef or first == .nil) return Collection.makeTypedArray(TypedArrayObj.createZero(kind, 0));
         if (first == .collection) {
             const k = first.collection.kind;
-            if (k == .array_buffer) return BinaryViews.typedFromBuffer(kind, first.collection.array_buffer.?, args);
+            if (k == .array_buffer) return BinaryViews.typedFromBuffer(kind, first.collection.data.array_buffer.?, args);
             if (k == .bigint) return Flow.throwError("TypeError", "Cannot convert a BigInt value to a number");
-            if (k == .bytes or (k == .typed_array and !isBigIntKind(first.collection.typed_array.?.elem_kind)))
+            if (k == .bytes or (k == .typed_array and !isBigIntKind(first.collection.data.typed_array.?.elem_kind)))
                 return Flow.throwError("TypeError", "Cannot mix BigInt and other types");
             if (k == .typed_array or k == .object or Iterator.canIterate(first)) return collectFromSource(kind, first, null);
         }
@@ -322,7 +322,7 @@ const BigIntTypedArray = struct {
     }
     fn taJoin(ta: *const TypedArrayObj, sep_arg: V) V {
         const owned: ?[]u8 = if (sep_arg == .undef) null else if (comptime feat.bigint)
-            (if (sep_arg == .collection and sep_arg.collection.kind == .bigint) sep_arg.collection.bigint.?.toDecimalAlloc() else RtHelpers.toWebString(sep_arg))
+            (if (sep_arg == .collection and sep_arg.collection.kind == .bigint) sep_arg.collection.data.bigint.?.toDecimalAlloc() else RtHelpers.toWebString(sep_arg))
         else
             RtHelpers.toWebString(sep_arg);
         defer if (owned) |s| allocator.free(s);
@@ -343,7 +343,7 @@ const BigIntTypedArray = struct {
         const is_inc = comptime eq(u8, name, "includes");
         if (ta.len == 0 or needle != .collection or needle.collection.kind != .bigint)
             return if (is_inc) boolean(false) else num(-1);
-        const obj = needle.collection.bigint.?;
+        const obj = needle.collection.data.bigint.?;
         const target: u64 = if (ta.elem_kind == .bigint64)
             @as(u64, @bitCast(obj.toI64Exact() orelse return if (is_inc) boolean(false) else num(-1)))
         else
@@ -373,7 +373,7 @@ const BigIntTypedArray = struct {
         const c = src.collection;
         const cap = ta.len - off;
         if (c.kind == .typed_array) {
-            const sta = c.typed_array.?;
+            const sta = c.data.typed_array.?;
             if (!isBigIntKind(sta.elem_kind)) return Flow.throwError("TypeError", "Cannot mix BigInt and other types");
             if (sta.len > cap) return Flow.throwError("RangeError", "Offset is out of bounds");
             const dst = ta.byteSlice()[off * 8 ..][0 .. sta.len * 8];
@@ -454,7 +454,7 @@ const BigIntTypedArray = struct {
             if (res == .collection and res.collection.kind == .bigint) {
                 const zero = BigIntBuiltin.fromI64V(0);
                 defer zero.drop();
-                return switch (res.collection.bigint.?.order(zero.collection.bigint.?)) {
+                return switch (res.collection.data.bigint.?.order(zero.collection.data.bigint.?)) {
                     .lt => -1,
                     .gt => 1,
                     .eq => 0,

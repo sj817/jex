@@ -143,10 +143,10 @@ const WebGlobals = struct {
         if (v == .str) return dupe(v.str.bytes);
         if (v == .collection) {
             return switch (v.collection.kind) {
-                .url => if (comptime feat.url) v.collection.url.?.formatHref() else dupe("[object Object]"),
-                .search_params => if (comptime feat.url) v.collection.search_params.?.serialize() else dupe("[object Object]"),
+                .url => if (comptime feat.url) v.collection.data.url.?.formatHref() else dupe("[object Object]"),
+                .search_params => if (comptime feat.url) v.collection.data.search_params.?.serialize() else dupe("[object Object]"),
                 .regexp => if (comptime feat.regex) blk: {
-                    const s = RegexBuiltin.formatRegex(v.collection.regex.?);
+                    const s = RegexBuiltin.formatRegex(v.collection.data.regex.?);
                     defer s.drop();
                     break :blk dupe(s.str.bytes);
                 } else dupe("[object Object]"),
@@ -156,7 +156,7 @@ const WebGlobals = struct {
                     break :blk dupe(s.str.bytes);
                 },
                 .date => if (comptime feat.date) blk: {
-                    const s = DateBuiltin.formatUtc(v.collection.time_ms);
+                    const s = DateBuiltin.formatUtc(v.collection.data.time_ms);
                     defer s.drop();
                     break :blk dupe(s.str.bytes);
                 } else dupe("[object Object]"),
@@ -291,15 +291,15 @@ const WebGlobals = struct {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
         if (target == .collection and (target.collection.kind == .data_view or (target.collection.kind == .typed_array and
-            (target.collection.typed_array.?.elem_kind == .float16 or target.collection.typed_array.?.elem_kind == .float32 or target.collection.typed_array.?.elem_kind == .float64))))
+            (target.collection.data.typed_array.?.elem_kind == .float16 or target.collection.data.typed_array.?.elem_kind == .float32 or target.collection.data.typed_array.?.elem_kind == .float64))))
         {
             pending = RtHelpers.makeDomError("TypeMismatchError", "The ArrayBufferView's buffer type is not supported", 17);
             return .undef;
         }
         const slice: []u8 = if (target == .collection and target.collection.kind == .bytes)
-            target.collection.bytes.?.slice()
+            target.collection.data.bytes.?.slice()
         else if (target == .collection and target.collection.kind == .typed_array)
-            target.collection.typed_array.?.byteSlice()
+            target.collection.data.typed_array.?.byteSlice()
         else
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"typedArray\" argument must be an instance of integer TypedArray");
         if (slice.len > 65536) {

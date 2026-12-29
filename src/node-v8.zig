@@ -109,18 +109,18 @@ const NodeV8 = struct {
     fn writeCollection(out: *std.ArrayList(u8), c: *Collection, depth: usize) bool {
         switch (c.kind) {
             .bigint => if (comptime feat.bigint) {
-                const dec = c.bigint.?.toDecimalAlloc();
+                const dec = c.data.bigint.?.toDecimalAlloc();
                 defer allocator.free(dec);
                 writeByte(out, 0x06);
                 return writeBytes(out, dec);
             } else return serError("could not be cloned."),
             .date => {
                 writeByte(out, 0x07);
-                writeU64(out, @bitCast(c.time_ms));
+                writeU64(out, @bitCast(c.data.time_ms));
                 return true;
             },
             .regexp => if (comptime feat.regex) {
-                const re = c.regex.?;
+                const re = c.data.regex.?;
                 writeByte(out, 0x08);
                 if (!writeBytes(out, re.source)) return false;
                 return writeBytes(out, re.flags_str);
@@ -134,7 +134,7 @@ const NodeV8 = struct {
             },
             .object => return writePlainObject(out, c, depth),
             .map, .set => {
-                const table = c.table.?;
+                const table = c.data.table.?;
                 if (table.count > std.math.maxInt(u32)) return serError("could not be cloned.");
                 writeByte(out, if (c.kind == .map) 0x0B else 0x0C);
                 writeU32(out, @intCast(table.count));
@@ -146,7 +146,7 @@ const NodeV8 = struct {
                 return true;
             },
             .array_buffer => {
-                const ab = c.array_buffer.?;
+                const ab = c.data.array_buffer.?;
                 if (ab.resizable) {
                     writeByte(out, 0x12);
                     writeU32(out, @intCast(ab.max_byte_len));
@@ -156,20 +156,20 @@ const NodeV8 = struct {
                 return writeBytes(out, ab.sliceBytes());
             },
             .bytes => {
-                const view = c.bytes.?;
+                const view = c.data.bytes.?;
                 writeByte(out, 0x0E);
                 writeByte(out, if (view.is_buffer) 1 else 0);
                 return writeBytes(out, view.slice());
             },
             .typed_array => {
-                const ta = c.typed_array.?;
+                const ta = c.data.typed_array.?;
                 writeByte(out, 0x0F);
                 writeByte(out, @intFromEnum(ta.elem_kind));
                 return writeBytes(out, ta.byteSlice());
             },
             .data_view => {
                 writeByte(out, 0x11);
-                return writeBytes(out, c.data_view.?.slice());
+                return writeBytes(out, c.data.data_view.?.slice());
             },
             else => return serError("could not be cloned."),
         }
@@ -280,9 +280,9 @@ const NodeV8 = struct {
                     return null;
                 };
                 defer val.drop();
-                res.collection.table.?.set(res.collection, k, val, false);
+                res.collection.data.table.?.set(res.collection, k, val, false);
             } else {
-                res.collection.table.?.set(res.collection, k, .undef, true);
+                res.collection.data.table.?.set(res.collection, k, .undef, true);
             }
         }
         return res;

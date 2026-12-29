@@ -74,7 +74,7 @@ const RegexBuiltin = struct {
         const first = Builtins.arg(args, 0);
         const second = Builtins.arg(args, 1);
         if (first == .collection and first.collection.kind == .regexp) {
-            const orig = first.collection.regex.?;
+            const orig = first.collection.data.regex.?;
             if (!is_new and second == .undef) return first.read();
             if (second == .undef) return Collection.makeRegex(orig.clone());
             var fbuf: [64]u8 = undefined;
@@ -136,9 +136,10 @@ const RegexBuiltin = struct {
             if (g) |sp| pack.add(Builtins.fromUnits(input_u16[sp.start..sp.end])) else pack.add(.undef);
         }
         const arr = Collection.make(true, pack.values.items);
-        arr.collection.match_index = m.start;
-        arr.collection.match_input = input_v.read();
-        arr.collection.match_groups = if (m.re.has_named_groups) buildGroupsObject(m.re, input_u16, m) else null;
+        const ex = arr.collection.ensureArrayExtras();
+        ex.match_index = m.start;
+        ex.match_input = input_v.read();
+        ex.match_groups = if (m.re.has_named_groups) buildGroupsObject(m.re, input_u16, m) else null;
         if (m.re.flags.has_indices) {
             arr.collection.props = Collection.make(false, &.{ str("indices"), buildIndicesArray(m) }).collection;
         }
@@ -203,7 +204,7 @@ const RegexBuiltin = struct {
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const re = base.collection.regex.?;
+        const re = base.collection.data.regex.?;
         if (comptime eq(u8, name, "toString")) return formatRegex(re);
         if (comptime eq(u8, name, "test") or eq(u8, name, "exec")) {
             const raw_in = Builtins.arg(args, 0);
@@ -223,7 +224,7 @@ const RegexBuiltin = struct {
     }
 
     fn compileFromArg(arg: V, extra_flags: []const u8) ?*RegexObject {
-        if (arg == .collection and arg.collection.kind == .regexp) return arg.collection.regex.?.clone();
+        if (arg == .collection and arg.collection.kind == .regexp) return arg.collection.data.regex.?.clone();
         var buf: [64]u8 = undefined;
         const pat: []const u8 = if (arg == .undef) "" else Builtins.asText(arg, &buf);
         return RegexParser.compile(pat, extra_flags);
@@ -232,7 +233,7 @@ const RegexBuiltin = struct {
     fn stringSearch(s: []const u16, args: []const V) V {
         const arg = Builtins.arg(args, 0);
         if (arg == .collection and arg.collection.kind == .regexp) {
-            const m = RegexVm.execAt(arg.collection.regex.?, s, 0, false) orelse return num(-1);
+            const m = RegexVm.execAt(arg.collection.data.regex.?, s, 0, false) orelse return num(-1);
             defer m.deinit();
             return Builtins.size(m.start);
         }
@@ -247,7 +248,7 @@ const RegexBuiltin = struct {
         const arg = Builtins.arg(args, 0);
         var temp: ?*RegexObject = null;
         defer if (temp) |t| t.deinit();
-        const re: *RegexObject = if (arg == .collection and arg.collection.kind == .regexp) arg.collection.regex.? else blk: {
+        const re: *RegexObject = if (arg == .collection and arg.collection.kind == .regexp) arg.collection.data.regex.? else blk: {
             temp = compileFromArg(arg, "") orelse return Flow.throwError("SyntaxError", "Invalid regular expression");
             break :blk temp.?;
         };
@@ -275,7 +276,7 @@ const RegexBuiltin = struct {
         var cloned: *RegexObject = undefined;
         var start_pos: usize = 0;
         if (arg == .collection and arg.collection.kind == .regexp) {
-            const orig = arg.collection.regex.?;
+            const orig = arg.collection.data.regex.?;
             if (!orig.flags.global)
                 return Flow.throwError("TypeError", "String.prototype.matchAll called with a non-global RegExp argument");
             cloned = orig.clone();

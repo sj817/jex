@@ -142,7 +142,7 @@ const AsyncFrame = struct {
         defer af_v.drop();
         init_fn(af_v.collection, frame);
         if (pending != null) {
-            af_v.collection.async_frame.?.finishReject(Flow.caught());
+            af_v.collection.data.async_frame.?.finishReject(Flow.caught());
             return out_v;
         }
         step_fn(af_v.collection);
@@ -219,11 +219,11 @@ const Microtasks = struct {
         next_ticks.append(allocator, .{ .cb = cb, .als_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.capture() else null }) catch @panic("out of memory");
     }
     fn trackUnhandled(p: *Collection) void {
-        if (p.promise.?.handled) return;
+        if (p.data.promise.?.handled) return;
         unhandled.append(allocator, p.read().collection) catch @panic("out of memory");
     }
     fn markHandled(p: *Collection) void {
-        const ps = p.promise.?;
+        const ps = p.data.promise.?;
         if (ps.handled) return;
         ps.handled = true;
         var i: usize = 0;
@@ -243,7 +243,7 @@ const Microtasks = struct {
         };
         if (r.async_frame) |af_col| {
             defer af_col.drop();
-            const af = af_col.async_frame.?;
+            const af = af_col.data.async_frame.?;
             unregisterSuspended(af);
             af.resume_val.replace(value);
             af.resume_throw = is_reject;
@@ -327,8 +327,8 @@ const Microtasks = struct {
     fn finishAndCleanup() void {
         if (pending == null) {
             for (unhandled.items) |p| {
-                if (!p.promise.?.handled) {
-                    pending = p.promise.?.value.read();
+                if (!p.data.promise.?.handled) {
+                    pending = p.data.promise.?.value.read();
                     break;
                 }
             }
@@ -393,7 +393,7 @@ const PromiseBuiltin = struct {
         return .undef;
     }
     fn resolvePromise(p: *Collection, val: V) void {
-        const ps = p.promise.?;
+        const ps = p.data.promise.?;
         if (ps.status != .pending) {
             val.drop();
             return;
@@ -429,7 +429,7 @@ const PromiseBuiltin = struct {
         ps.reactions.clearRetainingCapacity();
     }
     fn rejectPromise(p: *Collection, reason: V) void {
-        const ps = p.promise.?;
+        const ps = p.data.promise.?;
         if (ps.status != .pending) {
             reason.drop();
             return;
@@ -456,10 +456,10 @@ const PromiseBuiltin = struct {
     fn attachReaction(p: *Collection, r_in: Reaction) void {
         var r = r_in;
         if (comptime feat.als_diag) r.als_ctx = AsyncLocalRuntime.capture();
-        const ps = p.promise.?;
+        const ps = p.data.promise.?;
         if (ps.status == .pending) {
             if (r.async_frame) |af_col| {
-                const af = af_col.async_frame.?;
+                const af = af_col.data.async_frame.?;
                 if (af.out) |out_p| {
                     Collection.epoch += 1;
                     if (out_p.reaches(p)) {

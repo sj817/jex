@@ -8,7 +8,7 @@ const EventKey = struct {
     fn fromV(v: V) EventKey {
         if (comptime feat.symbol) {
             if (v == .collection and v.collection.kind == .symbol)
-                return .{ .sym_id = v.collection.symbol.?.id, .sym_val = v.read() };
+                return .{ .sym_id = v.collection.data.symbol.?.id, .sym_val = v.read() };
         }
         if (v == .str) return .{ .name = v.str.bytes };
         return .{ .name = RtHelpers.toWebString(v), .owned = true };
@@ -111,17 +111,17 @@ const NodeEventsExtra = struct {
         const is_target = tv == .collection and (tv.collection.kind == .event_target or tv.collection.kind == .abort_signal);
         if (ee_col == null and !is_target)
             return errArg("The \"emitter\" argument must be an instance of EventEmitter or EventTarget");
-        if (ee_col) |ec| return NodeEvents.listenersList(ec.event_emitter.?, if (args.len > 1) args[1..] else &.{});
+        if (ee_col) |ec| return NodeEvents.listenersList(ec.data.event_emitter.?, if (args.len > 1) args[1..] else &.{});
         const ev_name = RtHelpers.toWebString(Builtins.arg(args, 1));
         defer allocator.free(ev_name);
         var out: std.ArrayList(V) = .empty;
         defer out.deinit(allocator);
         if (tv.collection.kind == .event_target) {
-            for (tv.collection.event_target.?.entries.items) |item| {
+            for (tv.collection.data.event_target.?.entries.items) |item| {
                 if (eq(u8, item.ev_type, ev_name)) out.append(allocator, item.listener.read()) catch @panic("out of memory");
             }
         } else {
-            for (tv.collection.abort_signal.?.listeners.items) |item| {
+            for (tv.collection.data.abort_signal.?.listeners.items) |item| {
                 if (eq(u8, item.ev_type, ev_name)) out.append(allocator, item.listener.read()) catch @panic("out of memory");
             }
         }
@@ -142,7 +142,7 @@ const NodeEventsExtra = struct {
         }
         for (args[1..]) |target| {
             if (NodeEvents.unwrapEmitterCol(target)) |ec| {
-                ec.event_emitter.?.max_listeners = max_val;
+                ec.data.event_emitter.?.max_listeners = max_val;
             } else if (target == .collection and (target.collection.kind == .event_target or target.collection.kind == .abort_signal)) {
                 // EventTarget and AbortSignal do not cap listener counts.
             } else return errArg("The \"eventTarget\" argument must be an instance of EventTarget or EventEmitter");
@@ -156,7 +156,7 @@ const NodeEventsExtra = struct {
     fn getMaxListeners(args: []const V) V {
         defer Builtins.release(args);
         const tv = Builtins.arg(args, 0);
-        if (NodeEvents.unwrapEmitterCol(tv)) |ec| return Builtins.size(ec.event_emitter.?.max_listeners);
+        if (NodeEvents.unwrapEmitterCol(tv)) |ec| return Builtins.size(ec.data.event_emitter.?.max_listeners);
         if (tv == .collection and (tv.collection.kind == .event_target or tv.collection.kind == .abort_signal))
             return Builtins.size(NodeEvents.default_max_listeners);
         return errArg("The \"emitter\" argument must be an instance of EventEmitter or EventTarget");
@@ -186,7 +186,7 @@ const NodeEventsExtra = struct {
         if (frame.env.len < 2) return .undef;
         const sig_v = frame.env[0];
         if (sig_v == .collection and sig_v.collection.kind == .abort_signal) {
-            sig_v.collection.abort_signal.?.removeListener("abort", frame.env[1]);
+            sig_v.collection.data.abort_signal.?.removeListener("abort", frame.env[1]);
         }
         return .undef;
     }
@@ -211,7 +211,7 @@ const NodeEventsExtra = struct {
         const cb = Builtins.arg(args, 1);
         if (cb != .callable) return errArg("The \"listener\" argument must be of type function");
         const sig_col = sig_v.collection;
-        const sig = sig_col.abort_signal.?;
+        const sig = sig_col.data.abort_signal.?;
         if (sig.aborted) {
             const ev_obj = EventObj.create("abort", false, false, false, false, .undef);
             const ev_v = Collection.makeWebEvent(ev_obj);
@@ -252,12 +252,14 @@ const NodeEventsExtra = struct {
         const waiters = st.items[1].collection;
         if (waiters.items.len > 0) {
             const old_waiters = waiters.items;
+            const old_cap = waiters.cap;
             waiters.items = &.{};
+            waiters.cap = 0;
             for (old_waiters) |w| {
                 PromiseBuiltin.rejectPromise(w.collection, err.read());
                 w.drop();
             }
-            allocator.free(old_waiters);
+            if (old_cap > 0) allocator.free(old_waiters.ptr[0..old_cap]) else allocator.free(old_waiters);
             err.drop();
             return;
         }
@@ -272,19 +274,23 @@ const NodeEventsExtra = struct {
         const queue = st.items[0].collection;
         if (queue.items.len > 0) {
             const old_q = queue.items;
+            const old_q_cap = queue.cap;
             queue.items = &.{};
+            queue.cap = 0;
             for (old_q) |item| item.drop();
-            allocator.free(old_q);
+            if (old_q_cap > 0) allocator.free(old_q.ptr[0..old_q_cap]) else allocator.free(old_q);
         }
         const waiters = st.items[1].collection;
         if (waiters.items.len > 0) {
             const old_w = waiters.items;
+            const old_w_cap = waiters.cap;
             waiters.items = &.{};
+            waiters.cap = 0;
             for (old_w) |w| {
                 PromiseBuiltin.resolvePromise(w.collection, GeneratorOps.makeIterResult(.undef, true));
                 w.drop();
             }
-            allocator.free(old_w);
+            if (old_w_cap > 0) allocator.free(old_w.ptr[0..old_w_cap]) else allocator.free(old_w);
         }
     }
     fn onEventThunk(frame: Frame) V {
@@ -298,15 +304,12 @@ const NodeEventsExtra = struct {
         if (waiters.items.len > 0) {
             const p_v = waiters.items[0];
             std.mem.copyForwards(V, waiters.items[0 .. waiters.items.len - 1], waiters.items[1..]);
-            waiters.items = allocator.realloc(waiters.items, waiters.items.len - 1) catch @panic("out of memory");
+            waiters.resizeItems(waiters.items.len - 1);
             defer p_v.drop();
             PromiseBuiltin.resolvePromise(p_v.collection, GeneratorOps.makeIterResult(row, false));
             return .undef;
         }
-        const queue = st.items[0].collection;
-        const len = queue.items.len;
-        queue.items = allocator.realloc(queue.items, len + 1) catch @panic("out of memory");
-        queue.items[len] = row;
+        st.items[0].collection.pushItem(row);
         return .undef;
     }
     fn onErrThunk(frame: Frame) V {
@@ -330,8 +333,8 @@ const NodeEventsExtra = struct {
         st.items[2] = boolean(true);
         var reason: V = .undef;
         if (ev == .collection and ev.collection.kind == .web_event) {
-            const tgt = ev.collection.web_event.?.target;
-            if (tgt == .collection and tgt.collection.kind == .abort_signal) reason = tgt.collection.abort_signal.?.reason.read();
+            const tgt = ev.collection.data.web_event.?.target;
+            if (tgt == .collection and tgt.collection.kind == .abort_signal) reason = tgt.collection.data.abort_signal.?.reason.read();
         }
         failOnState(st, makeAbortErr(reason));
         return .undef;
@@ -346,19 +349,19 @@ const NodeEventsExtra = struct {
         if (NodeEvents.unwrapEmitterCol(emitter)) |ec| {
             const key = EventKey.fromV(ev_val);
             defer key.deinit();
-            const ee = ec.event_emitter.?;
+            const ee = ec.data.event_emitter.?;
             ee.removeListener(emitter, key, on_ev);
             if (on_err == .callable) ee.removeListener(emitter, EventKey.strRef("error"), on_err);
         } else if (emitter == .collection) {
             const ev_name = ev_val.str.bytes;
             if (emitter.collection.kind == .event_target) {
-                emitter.collection.event_target.?.removeEntry(ev_name, on_ev);
+                emitter.collection.data.event_target.?.removeEntry(ev_name, on_ev);
             } else if (emitter.collection.kind == .abort_signal) {
-                emitter.collection.abort_signal.?.removeListener(ev_name, on_ev);
+                emitter.collection.data.abort_signal.?.removeListener(ev_name, on_ev);
             }
         }
         if (sig_v == .collection and sig_v.collection.kind == .abort_signal and on_abort == .callable) {
-            sig_v.collection.abort_signal.?.removeListener("abort", on_abort);
+            sig_v.collection.data.abort_signal.?.removeListener("abort", on_abort);
         }
     }
     fn onNextThunk(frame: Frame) V {
@@ -368,7 +371,7 @@ const NodeEventsExtra = struct {
         if (queue.items.len > 0) {
             const val = queue.items[0];
             std.mem.copyForwards(V, queue.items[0 .. queue.items.len - 1], queue.items[1..]);
-            queue.items = allocator.realloc(queue.items, queue.items.len - 1) catch @panic("out of memory");
+            queue.resizeItems(queue.items.len - 1);
             return AsyncIterOps.resolvedResult(val, false);
         }
         if (st.items[4].boolean) {
@@ -388,10 +391,7 @@ const NodeEventsExtra = struct {
             return AsyncIterOps.resolvedResult(.undef, true);
         }
         const p = Collection.makePromise();
-        const waiters = st.items[1].collection;
-        const len = waiters.items.len;
-        waiters.items = allocator.realloc(waiters.items, len + 1) catch @panic("out of memory");
-        waiters.items[len] = p.read();
+        st.items[1].collection.pushItem(p.read());
         return p;
     }
     fn onReturnThunk(frame: Frame) V {
@@ -439,8 +439,8 @@ const NodeEventsExtra = struct {
             switch (parseOnSignal(Builtins.arg(args, 2))) {
                 .none => {},
                 .signal => |sc| {
-                    if (sc.abort_signal.?.aborted) {
-                        pending = makeAbortErr(sc.abort_signal.?.reason.read());
+                    if (sc.data.abort_signal.?.aborted) {
+                        pending = makeAbortErr(sc.data.abort_signal.?.reason.read());
                         return .undef;
                     }
                     sig_col = sc;
@@ -463,7 +463,7 @@ const NodeEventsExtra = struct {
                     const key = EventKey.fromV(Builtins.arg(args, 1));
                     defer key.deinit();
                     ev_val = key.toV();
-                    const ee = target_col.event_emitter.?;
+                    const ee = target_col.data.event_emitter.?;
                     if (key.isStr("error")) {
                         ee.addListener(tv, target_col, key, on_event, false, false, 0);
                     } else {
@@ -482,13 +482,13 @@ const NodeEventsExtra = struct {
                     const ev_name = RtHelpers.toWebString(Builtins.arg(args, 1));
                     defer allocator.free(ev_name);
                     ev_val = RtHelpers.makeStr(ev_name);
-                    if (target_col.kind == .event_target) target_col.event_target.?.addEntry(target_col, ev_name, on_event, false) else target_col.abort_signal.?.addListener(target_col, ev_name, on_event, false);
+                    if (target_col.kind == .event_target) target_col.data.event_target.?.addEntry(target_col, ev_name, on_event, false) else target_col.data.abort_signal.?.addListener(target_col, ev_name, on_event, false);
                 },
                 else => unreachable,
             }
             if (sig_col) |sc| {
                 on_abort = Callable.make(onAbortThunk, 1, 0, &.{st.read()});
-                sc.abort_signal.?.addListener(sc, "abort", on_abort, true);
+                sc.data.abort_signal.?.addListener(sc, "abort", on_abort, true);
             }
             const sig_v: V = if (sig_col) |sc| .{ .collection = sc } else .undef;
             const next_fn = makeOnMethod(onNextThunk, 0, st, tv, ev_val, on_event, on_err, sig_v, on_abort);
@@ -520,7 +520,7 @@ const NodeEventsExtra = struct {
         if (v == .callable) return attachEmitterOn(CallableProps.ensureProps(v.callable));
         return null;
     }
-    fn makeProtoMethod(comptime name: []const u8, arity: usize) V {
+    fn makeProtoMethod(comptime name: []const u8, arity: u16) V {
         const S = struct {
             fn run(frame: Frame) V {
                 defer Builtins.release(frame.args);

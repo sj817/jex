@@ -79,7 +79,7 @@ const NodeFs37 = struct {
         if (path_v == .str) return path_v.read();
         if (comptime feat.binary) {
             if (path_v == .collection and path_v.collection.kind == .bytes) {
-                return RtHelpers.makeStr(path_v.collection.bytes.?.slice());
+                return RtHelpers.makeStr(path_v.collection.data.bytes.?.slice());
             }
         }
         return path_v.read();
@@ -177,7 +177,7 @@ const NodeFs37 = struct {
         if (pending != null) return NodeFs.wrapAsync(.undef);
         const b = allocator.create(BlobObj) catch @panic("out of memory");
         b.* = .{
-            .data = BlobObj.dupeBytes(buf_v.collection.bytes.?.slice()),
+            .data = BlobObj.dupeBytes(buf_v.collection.data.bytes.?.slice()),
             .mime = mime,
             .is_file = false,
             .name = &.{},
@@ -216,9 +216,7 @@ const NodeFs37 = struct {
     }
 
     fn pushListener(arr: *Collection, cb: V) void {
-        const len = arr.items.len;
-        arr.items = allocator.realloc(arr.items, len + 1) catch @panic("out of memory");
-        arr.items[len] = cb;
+        arr.pushItem(cb);
     }
 
     fn removeListenerAt(arr: *Collection, idx: usize) void {
@@ -226,7 +224,7 @@ const NodeFs37 = struct {
         if (idx + 1 < arr.items.len) {
             std.mem.copyForwards(V, arr.items[idx .. arr.items.len - 1], arr.items[idx + 1 ..]);
         }
-        arr.items = allocator.realloc(arr.items, arr.items.len - 1) catch @panic("out of memory");
+        arr.resizeItems(arr.items.len - 1);
     }
 
     fn stopWatcherAt(idx: usize) void {

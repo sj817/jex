@@ -67,7 +67,7 @@ const FormDataBuiltin = struct {
     }
     fn makeEntryValue(val: V, filename_arg: V) ?V {
         if (val == .collection and val.collection.kind == .blob) {
-            const src = val.collection.blob.?;
+            const src = val.collection.data.blob.?;
             const fname = if (filename_arg != .undef) makeFileName(RtHelpers.toWebString(filename_arg)) else BlobObj.dupeBytes(if (src.is_file) src.name else "blob");
             const lm: f64 = if (src.is_file) src.last_modified else DateBuiltin.dateNow(&.{}).num;
             const file_obj = allocator.create(BlobObj) catch @panic("out of memory");
@@ -132,7 +132,7 @@ const FormDataBuiltin = struct {
         fd.entries.items.len = write;
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const fd = base.collection.form_data.?;
+        const fd = base.collection.data.form_data.?;
         if (comptime eq(u8, name, "append") or eq(u8, name, "set")) {
             if (!use_arc) fail("FormData mutation requires ARC");
             if (args.len < 2) return Flow.throwError("TypeError", "FormData mutation requires at least 2 arguments");
@@ -183,7 +183,7 @@ const FormDataBuiltin = struct {
             out.appendSlice(allocator, "--" ++ boundary ++ "\r\nContent-Disposition: form-data; name=\"") catch @panic("out of memory");
             appendEscapedParam(&out, row.name);
             if (row.value == .collection and row.value.collection.kind == .blob) {
-                const b = row.value.collection.blob.?;
+                const b = row.value.collection.data.blob.?;
                 out.appendSlice(allocator, "\"; filename=\"") catch @panic("out of memory");
                 appendEscapedParam(&out, b.name);
                 out.appendSlice(allocator, "\"\r\nContent-Type: ") catch @panic("out of memory");

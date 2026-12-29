@@ -33,7 +33,7 @@ const StreamBp = struct {
 
     fn chunkSize(object_mode: bool, chunk: V) usize {
         if (object_mode) return 1;
-        if (chunk == .collection and chunk.collection.kind == .bytes) return chunk.collection.bytes.?.len;
+        if (chunk == .collection and chunk.collection.kind == .bytes) return chunk.collection.data.bytes.?.len;
         return if (chunk == .str) chunk.str.bytes.len else 0;
     }
     fn readableBufferedLen(s: *const NodeStreamObj) usize {
@@ -73,7 +73,7 @@ const StreamBp = struct {
         return true;
     }
     fn afterWritePump(col: *Collection) void {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         if (s.destroyed or pending != null) return;
         if (s.writable_ended) {
             if (s.corked == 0 and s.cork_queue.items.len == 0 and s.pending_writes == 0 and s.write_queue.items.len == 0 and !s.finalizing) {
@@ -88,7 +88,7 @@ const StreamBp = struct {
         }
     }
     fn emitWritableDrain(col: *Collection) void {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         s.drain_scheduled = false;
         if (s.destroyed or s.writable_ended or !s.need_drain) return;
         if (s.pending_writes != 0 or writableBufferedLen(s) != 0) return;
@@ -96,7 +96,7 @@ const StreamBp = struct {
         _ = NodeStream.emitInternal(col, "drain", &.{});
     }
     fn finishWriteChunk(col: *Collection) V {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         if (pending != null or s.destroyed) return boolean(false);
         const ok = writableBufferedLen(s) < s.writable_hwm;
         if (!ok and !s.writable_ended) {
@@ -128,8 +128,8 @@ const StreamBp = struct {
         return .undef;
     }
     fn pausePipeForDrain(src_col: *Collection, dest_col: *Collection) void {
-        const src_obj = src_col.node_stream.?;
-        const dest_obj = dest_col.node_stream.?;
+        const src_obj = src_col.data.node_stream.?;
+        const dest_obj = dest_col.data.node_stream.?;
         src_obj.pipe_paused = true;
         src_obj.paused = true;
         src_obj.flowing = false;
@@ -145,7 +145,7 @@ const StreamBp = struct {
     fn pipeWriteDest(src_col: *Collection, dest_col: *Collection, chunk: V) void {
         if (pending != null) return;
         if (dest_col.kind == .node_stream) {
-            const ds = dest_col.node_stream.?;
+            const ds = dest_col.data.node_stream.?;
             if (ds.destroyed or ds.writable_ended) return;
             const ok_v = NodeStreamOps.writeChunk(dest_col, chunk, .undef, null);
             const ok = ok_v.truthy();
@@ -171,7 +171,7 @@ const StreamBp = struct {
     fn onStreamClosed(obj: *NodeStreamObj) void {
         var i: usize = 0;
         while (i < hook_slots.items.len) {
-            if (hook_slots.items[i].col.node_stream == obj) hook_slots.swapRemove(i).deinit() else i += 1;
+            if (hook_slots.items[i].col.data.node_stream == obj) hook_slots.swapRemove(i).deinit() else i += 1;
         }
         i = 0;
         while (i < pipe_waiters.items.len) {
@@ -295,7 +295,7 @@ const StreamBp = struct {
         }
     }
     fn onReadableDrained(rs_col: *Collection) void {
-        const rs = rs_col.web_stream.?;
+        const rs = rs_col.data.web_stream.?;
         if (rs.r_state != .readable or rs.r_close_requested) return;
         if (rs.t_is_transform) {
             if (rs.t_backpressure and (readableDesiredSizeNum(rs) > 0.0 or rs.r_read_reqs.items.len > 0)) setTransformBackpressure(rs, false);
@@ -324,7 +324,7 @@ const StreamBp = struct {
     fn ctrlEnqueue(ctrl: *WebStreamObj, chunk: V) V {
         if (ctrl.kind != .r_ctrl and ctrl.kind != .t_ctrl) fail("enqueue requires readable or transform controller");
         const owner = ctrl.owner orelse return Flow.throwError("TypeError", "Stream controller is detached");
-        const rs = owner.web_stream.?;
+        const rs = owner.data.web_stream.?;
         if (rs.r_state != .readable or rs.r_close_requested) return Flow.throwError("TypeError", "Cannot enqueue into a closed or errored ReadableStream");
         if (rs.r_is_bytes) {
             const raw = WebStreams.viewMutSlice(chunk) orelse return Flow.throwError("TypeError", "Byte stream chunks must be an ArrayBufferView");
@@ -343,7 +343,7 @@ const StreamBp = struct {
         return .undef;
     }
     fn dequeueReadableChunk(rs_col: *Collection) V {
-        const rs = rs_col.web_stream.?;
+        const rs = rs_col.data.web_stream.?;
         const chunk = rs.r_queue.orderedRemove(0);
         if (!rs.r_is_bytes) {
             const sz: f64 = if (rs.r_queue_sizes.items.len > 0) rs.r_queue_sizes.orderedRemove(0) else 1.0;
@@ -392,7 +392,7 @@ const StreamBp = struct {
         updateWritableBackpressure(ws);
     }
     fn enqueueWritable(ws_col: *Collection, chunk: V, is_close: bool) V {
-        const ws = ws_col.web_stream.?;
+        const ws = ws_col.data.web_stream.?;
         if (ws.w_state == .errored) return WebStreams.rejectedPromise(ws.w_error.read());
         if (ws.w_state == .closed or ws.w_closing) return WebStreams.rejectType(if (is_close) "WritableStream is already closed or closing" else "Cannot write to a closed or closing WritableStream");
         var sz: f64 = 0.0;
@@ -414,14 +414,14 @@ const StreamBp = struct {
         ws.w_backpressure = false;
         ws.w_queue_size = 0.0;
         ws.w_in_flight_size = 0.0;
-        if (ws.w_ready_p) |rp| if (rp.promise.?.status == .pending) PromiseBuiltin.resolvePromise(rp, .undef);
+        if (ws.w_ready_p) |rp| if (rp.data.promise.?.status == .pending) PromiseBuiltin.resolvePromise(rp, .undef);
     }
     fn onWritableErrored(ws: *WebStreamObj, reason: V) void {
         ws.w_backpressure = false;
         ws.w_queue_size = 0.0;
         ws.w_in_flight_size = 0.0;
         const rp = ws.w_ready_p orelse return;
-        if (rp.promise.?.status == .pending) return WebStreams.rejectHandled(rp, reason.read());
+        if (rp.data.promise.?.status == .pending) return WebStreams.rejectHandled(rp, reason.read());
         rp.drop();
         ws.w_ready_p = Collection.makePromise().collection;
         WebStreams.rejectHandled(ws.w_ready_p.?, reason.read());
@@ -433,7 +433,7 @@ const StreamBp = struct {
         }
         if (ws.w_ready_p) |rp| {
             ws.w_ready_p = null;
-            if (rp.promise.?.status == .pending) {
+            if (rp.data.promise.?.status == .pending) {
                 WebStreams.rejectHandled(rp, err.read());
                 writer.w_ready_p = rp;
                 return;
@@ -443,14 +443,14 @@ const StreamBp = struct {
     }
     fn writerReadyPromise(writer: *const WebStreamObj) V {
         if (writer.owner) |o| {
-            const ws = o.web_stream.?;
+            const ws = o.data.web_stream.?;
             if (ws.w_ready_p == null) initWritableReady(ws);
             return ws.w_ready_p.?.read();
         }
         return if (writer.w_ready_p) |rp| rp.read() else WebStreams.rejectType("Writer lock was released");
     }
     fn runTransformChunk(rs_col: *Collection, xform_fn: V, chunk: V) V {
-        const rs = rs_col.web_stream.?;
+        const rs = rs_col.data.web_stream.?;
         if (rs.r_state == .errored) {
             chunk.drop();
             return WebStreams.rejectedPromise(rs.r_error.read());
@@ -474,7 +474,7 @@ const StreamBp = struct {
         return runTransformChunk(frame.env[0].collection, frame.env[1], frame.env[2].read());
     }
     fn transformWrite(rs_col: *Collection, xform_fn: V, chunk: V) V {
-        const rs = rs_col.web_stream.?;
+        const rs = rs_col.data.web_stream.?;
         if (rs.r_state == .errored) {
             chunk.drop();
             return WebStreams.rejectedPromise(rs.r_error.read());

@@ -46,7 +46,7 @@ const TestNode = struct {
 
     fn releaseRefs(self: *TestNode) void {
         if (self.ctx_col) |c| {
-            c.test_ctx.?.owner = null;
+            c.data.test_ctx.?.owner = null;
             c.drop();
             self.ctx_col = null;
         }
@@ -556,7 +556,7 @@ const NodeTest = struct {
         return p;
     }
     fn ctxMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const tc = base.collection.test_ctx.?;
+        const tc = base.collection.data.test_ctx.?;
         if (comptime eq(u8, name, "test")) {
             const owner = tc.owner orelse return rejectClosedSubtest();
             if (owner.f.timed_out or owner.phase == .run_after_each or owner.phase == .done) return rejectClosedSubtest();

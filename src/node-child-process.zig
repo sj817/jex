@@ -143,7 +143,7 @@ const ChildProcessObj = struct {
     }
     fn clearListeners(self: *ChildProcessObj) void {
         NetEventList.clearAll(&self.listeners);
-        for (self.stdio_col.items) |v| if (v == .collection and v.collection.kind == .child_stream) v.collection.child_stream.?.clearListeners();
+        for (self.stdio_col.items) |v| if (v == .collection and v.collection.kind == .child_stream) v.collection.data.child_stream.?.clearListeners();
     }
     fn deinit(self: *ChildProcessObj) void {
         if (std.mem.indexOfScalar(*ChildProcessObj, ChildProcessRuntime.all_procs.items, self)) |i| _ = ChildProcessRuntime.all_procs.swapRemove(i);
@@ -220,23 +220,23 @@ const ChildProcessRuntime = struct {
         var saved = job.chunks;
         job.chunks = @splat(.empty);
         job.mutex.unlock(global_io);
-        const cp = job.cp_col.child_process.?;
+        const cp = job.cp_col.data.child_process.?;
         for (&saved, 0..) |*list, fd| {
             defer list.deinit(SpawnJob.work_alloc);
             defer for (list.items) |chunk| SpawnJob.work_alloc.free(chunk);
-            if (cp.stdioCol(fd)) |col| for (list.items) |chunk| if (pending == null) col.child_stream.?.emitChunk(chunk);
+            if (cp.stdioCol(fd)) |col| for (list.items) |chunk| if (pending == null) col.data.child_stream.?.emitChunk(chunk);
         }
     }
     fn detachJob(cp: *ChildProcessObj) void {
         cp.job = null;
         for (cp.stdio_col.items) |v| if (v == .collection and v.collection.kind == .child_stream) {
-            v.collection.child_stream.?.extra_job = null;
+            v.collection.data.child_stream.?.extra_job = null;
         };
-        if (cp.stdioCol(0)) |c| c.child_stream.?.closeStdin();
+        if (cp.stdioCol(0)) |c| c.data.child_stream.?.closeStdin();
     }
     fn finishJob(job: *SpawnJob, deliver: bool) void {
         if (job.thread) |t| t.join();
-        const cp = job.cp_col.child_process.?;
+        const cp = job.cp_col.data.child_process.?;
         detachJob(cp);
         defer job.freeWorkMemory();
         defer job.cp_col.drop();
@@ -244,7 +244,7 @@ const ChildProcessRuntime = struct {
         if (!deliver) return;
         if (job.spawn_err_code) |code| {
             for (1..cp.stdio_col.items.len) |fd| if (cp.stdioCol(fd)) |c| {
-                c.child_stream.?.ended = true;
+                c.data.child_stream.?.ended = true;
             };
             if (pending != null) return;
             const err_v = NodeChildProcess.makeErr(&.{ str("name"), str("Error"), str("message"), RtHelpers.makeStr(job.spawn_err_msg), str("code"), str(code) });
@@ -255,7 +255,7 @@ const ChildProcessRuntime = struct {
             return;
         }
         if (pending == null) drainJobChunks(job);
-        for (1..cp.stdio_col.items.len) |fd| if (cp.stdioCol(fd)) |c| c.child_stream.?.emitEnd();
+        for (1..cp.stdio_col.items.len) |fd| if (cp.stdioCol(fd)) |c| c.data.child_stream.?.emitEnd();
         const win_killed = (comptime SpawnJob.is_windows) and job.killed_by_us.load(.acquire);
         cp.exit_code = if (win_killed) null else job.exit_code;
         cp.signal_code = if (win_killed) "SIGTERM" else job.term_signal;
@@ -280,7 +280,7 @@ const ChildProcessRuntime = struct {
         var active = jobs;
         jobs = .empty;
         for (active.items) |job| if (job.done.load(.acquire)) finishJob(job, false) else if (!job.refed) {
-            const cp = job.cp_col.child_process.?;
+            const cp = job.cp_col.data.child_process.?;
             detachJob(cp);
             cp.clearListeners();
             job.cp_col.drop();
@@ -288,7 +288,7 @@ const ChildProcessRuntime = struct {
             job.thread = null;
             if (job.orphan_state.swap(2, .acq_rel) == 1) job.freeWorkMemory();
         } else {
-            if (job.cp_col.child_process.?.stdioCol(0)) |c| c.child_stream.?.closeStdin();
+            if (job.cp_col.data.child_process.?.stdioCol(0)) |c| c.data.child_stream.?.closeStdin();
             job.terminate();
             finishJob(job, false);
         };
@@ -367,7 +367,7 @@ const NodeChildProcess = struct {
         if (optField(opts, "input")) |v| if (v == .str) {
             spec.input = v.str.bytes;
         } else if (v == .collection and v.collection.kind == .bytes) {
-            spec.input = v.collection.bytes.?.slice();
+            spec.input = v.collection.data.bytes.?.slice();
         } else return badType("The \"options.input\" property must be a string, Buffer, or Uint8Array");
         if (optField(opts, "shell")) |v| if (v == .boolean) {
             use_shell.* = v.boolean or force_shell;
@@ -504,16 +504,16 @@ const NodeChildProcess = struct {
                 if (SpawnJob.WinApi.DuplicateHandle(std.os.windows.GetCurrentProcess(), child.id.?, std.os.windows.GetCurrentProcess(), &dup, 0, .FALSE, 0x00000002).toBool()) job.kill_handle = dup;
             } else job.posix_pid = child.id.?;
             const pipes = detachPipes(&child);
-            if (cp.stdioCol(0)) |c| c.child_stream.?.stdin_file = pipes.in else if (pipes.in) |f| f.close(global_io);
+            if (cp.stdioCol(0)) |c| c.data.child_stream.?.stdin_file = pipes.in else if (pipes.in) |f| f.close(global_io);
             job.extra_handles = spawned.extras;
             for (3..spec.stdio_len) |fd| if (cp.stdioCol(fd)) |c| {
-                c.child_stream.?.extra_job = job;
-                c.child_stream.?.extra_fd = fd;
+                c.data.child_stream.?.extra_job = job;
+                c.data.child_stream.?.extra_fd = fd;
             };
             job.child = child;
             job.thread = std.Thread.spawn(.{}, ChildProcessRuntime.spawnWorker, .{ job, pipes.out, pipes.err }) catch @panic("thread spawn failed");
         } else |err| {
-            if (cp.stdioCol(0)) |c| c.child_stream.?.closeStdin();
+            if (cp.stdioCol(0)) |c| c.data.child_stream.?.closeStdin();
             job.spawn_err_code = CpSpawnExtra.mapErrCode(err);
             job.spawn_err_msg = std.fmt.allocPrint(SpawnJob.work_alloc, "spawn {s} {s}", .{ args[0].str.bytes, job.spawn_err_code.? }) catch @panic("out of memory");
             job.done.store(true, .release);
@@ -534,11 +534,11 @@ const NodeChildProcess = struct {
         return .undef;
     }
     fn procMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const cp = base.collection.child_process.?;
+        const cp = base.collection.data.child_process.?;
         if (comptime eq(u8, name, "on") or eq(u8, name, "once") or eq(u8, name, "off") or eq(u8, name, "removeListener")) return NetEventList.applyMethod(name, base, args, &ChildProcessObj.ev_names, &cp.listeners);
         if (comptime eq(u8, name, "kill")) {
             cp.killed = true;
-            if (cp.stdioCol(0)) |c| c.child_stream.?.closeStdin();
+            if (cp.stdioCol(0)) |c| c.data.child_stream.?.closeStdin();
             if (cp.job) |job| job.terminate();
             return boolean(true);
         }
@@ -555,7 +555,7 @@ const NodeChildProcess = struct {
         return .undef;
     }
     fn streamMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const st = base.collection.child_stream.?;
+        const st = base.collection.data.child_stream.?;
         if (comptime eq(u8, name, "on")) {
             const ev = Builtins.arg(args, 0);
             const cb = Builtins.arg(args, 1);

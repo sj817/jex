@@ -373,7 +373,7 @@ const WebSocketRuntime = struct {
         }
     }
     fn pollWs(ws_col: *Collection) bool {
-        const ws = ws_col.web_socket.?;
+        const ws = ws_col.data.web_socket.?;
         const done = ws.worker_done.load(.acquire);
         ws.ev_mutex.lockUncancelable(global_io);
         var batch = ws.events;
@@ -409,8 +409,8 @@ const WebSocketRuntime = struct {
         var list = active_ws;
         active_ws = .empty;
         for (list.items) |col| {
-            col.web_socket.?.stop();
-            col.web_socket.?.clearListeners();
+            col.data.web_socket.?.stop();
+            col.data.web_socket.?.clearListeners();
             col.drop();
         }
         list.deinit(allocator);
@@ -506,7 +506,7 @@ const WebSocketBuiltin = struct {
         return .undef;
     }
     fn setProperty(col: *Collection, name: []const u8, val: V) void {
-        const ws = col.web_socket.?;
+        const ws = col.data.web_socket.?;
         if (eq(u8, name, "binaryType")) {
             if (val == .str and (eq(u8, val.str.bytes, "blob") or eq(u8, val.str.bytes, "arraybuffer"))) ws.f.binary_type_ab = eq(u8, val.str.bytes, "arraybuffer");
             return;
@@ -521,7 +521,7 @@ const WebSocketBuiltin = struct {
         if (args.len < 1) return Flow.throwError("TypeError", "WebSocket.send requires 1 argument");
         var owned_txt: ?[]u8 = null;
         defer if (owned_txt) |t| allocator.free(t);
-        const bin: ?[]const u8 = if (BinaryViews.extractBytes(args[0])) |b| b else if (args[0] == .collection and args[0].collection.kind == .blob) args[0].collection.blob.?.data else null;
+        const bin: ?[]const u8 = if (BinaryViews.extractBytes(args[0])) |b| b else if (args[0] == .collection and args[0].collection.kind == .blob) args[0].collection.data.blob.?.data else null;
         const payload: []const u8 = bin orelse if (args[0] == .str) args[0].str.bytes else blk: {
             owned_txt = RtHelpers.toWebString(args[0]);
             break :blk owned_txt.?;
@@ -567,7 +567,7 @@ const WebSocketBuiltin = struct {
         const ev_type = RtHelpers.toWebString(args[0]);
         defer allocator.free(ev_type);
         const idx = evIndex(ev_type) orelse return .undef;
-        const ws = base.collection.web_socket.?;
+        const ws = base.collection.data.web_socket.?;
         if (comptime is_add) {
             const opt = Builtins.arg(args, 2);
             if (WebEventsBuiltin.isOptionSignalAborted(opt)) return .undef;
@@ -577,7 +577,7 @@ const WebSocketBuiltin = struct {
         return .undef;
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const ws = base.collection.web_socket.?;
+        const ws = base.collection.data.web_socket.?;
         if (comptime eq(u8, name, "send")) return sendOp(ws, args);
         if (comptime eq(u8, name, "close")) return closeOp(ws, args);
         if (comptime eq(u8, name, "addEventListener")) return listenerOp(true, base, args);

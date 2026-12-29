@@ -72,6 +72,16 @@ fn hasNodeDispatch(f: Features, has_stack: bool) bool {
         f.sqlite or f.brotli or f.mbedtls or f.http2 or f.cp_ipc or f.process_binding or f.napi or has_stack;
 }
 
+const rt_helpers_stub =
+    \\const RtHelpers = struct {
+    \\    fn makeStr(s: []const u8) V { return String.copy(s); }
+    \\    fn cloneClosure(code: *const fn (Frame) V, arity: usize, env_slice: []const V, kind: Callable.FnKind) V { const vals = allocator.alloc(V, env_slice.len) catch @panic("out of memory"); defer allocator.free(vals); for (env_slice, 0..) |v, i| vals[i] = v.read(); return Callable.makeKind(code, arity, 0, vals, kind); }
+    \\    fn selfClosure(code: *const fn (Frame) V, arity: usize, self_env: ?*Collection, env_slice: []const V, kind: Callable.FnKind) V { return if (self_env) |e| .{ .callable = .{ .code = code, .arity = @intCast(@min(arity, 65535)), .named = 0, .env = e.read().collection, .fn_kind = kind } } else cloneClosure(code, arity, env_slice, kind); }
+    \\    fn bindClosure(code: *const fn (Frame) V, arity: usize, env_v: V, kind: Callable.FnKind) V { return .{ .callable = .{ .code = code, .arity = @intCast(@min(arity, 65535)), .named = 0, .env = env_v.collection, .fn_kind = kind } }; }
+    \\};
+    \\
+;
+
 pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool) WriteError!void {
     try out.writeAll(@embedFile("runtime.zig"));
     if (has_stack) {
@@ -84,8 +94,9 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool) WriteError
         try emitBool(out, field.name, @field(f, field.name));
     }
     try out.writeAll("};\n");
-    try out.writeAll(@embedFile("rt-helpers.zig"));
+    try out.writeAll(if (hasNodeDispatch(f, has_stack)) @embedFile("rt-helpers.zig") else rt_helpers_stub);
     try out.writeAll(@embedFile("ops.zig"));
+    try out.writeAll(@embedFile("prop-index.zig"));
     try out.writeAll(@embedFile("container.zig"));
     try out.writeAll(@embedFile("container-ops.zig"));
     try out.writeAll(@embedFile("iter-pack.zig"));

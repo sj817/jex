@@ -125,7 +125,7 @@ const NodeConsole = struct {
         line[payload.len] = '\n';
         NodeReadline.writeToOutput(target_col, line);
         if (pending == null and target_col.kind == .node_stream) {
-            const ns = target_col.node_stream.?;
+            const ns = target_col.data.node_stream.?;
             if (ns.isReadable() and ns.flowing and !ns.paused and !ns.destroyed) NodeStreamOps.drainReadable(target_col);
         }
     }
@@ -138,7 +138,7 @@ const NodeConsole = struct {
         writeLineTo(c, target_col, out.items);
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const c = base.collection.console_obj.?;
+        const c = base.collection.data.console_obj.?;
         if (comptime eq(u8, name, "log") or eq(u8, name, "info") or eq(u8, name, "debug")) {
             const txt = formatBorrowed(args);
             defer txt.drop();

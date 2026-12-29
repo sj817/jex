@@ -36,7 +36,7 @@ const ArrayBufferTransfer = struct {
 
     fn resize(base: V, args: []const V) V {
         if (!use_arc) fail("ArrayBuffer.resize requires ARC");
-        const ab = base.collection.array_buffer.?;
+        const ab = base.collection.data.array_buffer.?;
         if (!ab.resizable) return Flow.throwError("TypeError", "ArrayBuffer is not resizable");
         if (ab.detached) return Flow.throwError("TypeError", "Cannot resize a detached ArrayBuffer");
         const new_len = parseIndex(Builtins.arg(args, 0), ab.max_byte_len, "Invalid ArrayBuffer resize length") orelse return .undef;
@@ -51,7 +51,7 @@ const ArrayBufferTransfer = struct {
 
     fn transfer(base: V, args: []const V, fixed: bool) V {
         if (!use_arc) fail("ArrayBuffer.transfer requires ARC");
-        const ab = base.collection.array_buffer.?;
+        const ab = base.collection.data.array_buffer.?;
         if (ab.detached) return Flow.throwError("TypeError", "Cannot transfer a detached ArrayBuffer");
         const old_bytes = ab.storage.data;
         const keep_resizable = !fixed and ab.resizable;
@@ -99,7 +99,7 @@ const ObjectUrlRegistry = struct {
         const first = Builtins.arg(args, 0);
         if (first != .collection or first.collection.kind != .blob)
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"obj\" argument must be an instance of Blob");
-        const b = first.collection.blob.?;
+        const b = first.collection.data.blob.?;
         var rand: [16]u8 = undefined;
         global_io.randomSecure(&rand) catch global_io.random(&rand);
         rand[6] = (rand[6] & 0x0f) | 0x40;
@@ -209,9 +209,9 @@ const BufferEs2025 = struct {
         const first = Builtins.arg(args, 0);
         if (first != .collection or (first.collection.kind != .bytes and first.collection.kind != .typed_array))
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"view\" argument must be an instance of TypedArray");
-        const len: usize = if (first.collection.kind == .bytes) first.collection.bytes.?.len else first.collection.typed_array.?.len;
-        const es: usize = if (first.collection.kind == .bytes) 1 else TypedArrayObj.elemSize(first.collection.typed_array.?.elem_kind);
-        const raw: []const u8 = if (first.collection.kind == .bytes) first.collection.bytes.?.slice() else first.collection.typed_array.?.byteSlice();
+        const len: usize = if (first.collection.kind == .bytes) first.collection.data.bytes.?.len else first.collection.data.typed_array.?.len;
+        const es: usize = if (first.collection.kind == .bytes) 1 else TypedArrayObj.elemSize(first.collection.data.typed_array.?.elem_kind);
+        const raw: []const u8 = if (first.collection.kind == .bytes) first.collection.data.bytes.?.slice() else first.collection.data.typed_array.?.byteSlice();
         const offset = parseCopyArg(Builtins.arg(args, 1), 0, "Invalid offset") orelse return .undef;
         const rem = len -| offset;
         const req_len = parseCopyArg(Builtins.arg(args, 2), rem, "Invalid length") orelse return .undef;

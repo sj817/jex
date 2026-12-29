@@ -18,26 +18,26 @@ const NodeFsWatch = struct {
         }
     }
     fn pushArr(arr: *Collection, item: V) void {
-        const len = arr.items.len;
-        arr.items = allocator.realloc(arr.items, len + 1) catch @panic("out of memory");
-        arr.items[len] = item;
+        arr.pushItem(item);
     }
     fn shiftArr(arr: *Collection) ?V {
         if (arr.items.len == 0) return null;
         const item = arr.items[0];
         std.mem.copyForwards(V, arr.items[0 .. arr.items.len - 1], arr.items[1..]);
-        arr.items = allocator.realloc(arr.items, arr.items.len - 1) catch @panic("out of memory");
+        arr.resizeItems(arr.items.len - 1);
         return item;
     }
     fn drainWaiters(waiters: *Collection, err_opt: ?V) void {
         if (waiters.items.len == 0) return;
         const old = waiters.items;
+        const old_cap = waiters.cap;
         waiters.items = &.{};
+        waiters.cap = 0;
         for (old) |w| {
             if (err_opt) |e| PromiseBuiltin.rejectPromise(w.collection, e.read()) else PromiseBuiltin.resolvePromise(w.collection, GeneratorOps.makeIterResult(.undef, true));
             w.drop();
         }
-        allocator.free(old);
+        if (old_cap > 0) allocator.free(old.ptr[0..old_cap]) else allocator.free(old);
     }
     fn formatStatSig(st: anytype) V {
         const txt = std.fmt.allocPrint(allocator, "{d}:{d}:{d}", .{ st.mtime.nanoseconds, st.ctime.nanoseconds, st.size }) catch @panic("out of memory");
@@ -128,7 +128,7 @@ const NodeFsWatch = struct {
         list.items[i].drop();
         list.items[i + 1].drop();
         std.mem.copyForwards(V, list.items[i .. list.items.len - 3], list.items[i + 3 ..]);
-        list.items = allocator.realloc(list.items, list.items.len - 3) catch @panic("out of memory");
+        list.resizeItems(list.items.len - 3);
     }
     fn emitSyncListeners(st: *Collection, ev_name: []const u8, a0: ?V, a1: ?V) void {
         const list = st.items[7].collection;
@@ -217,7 +217,7 @@ const NodeFsWatch = struct {
         _ = EventLoop.clearTimer(&.{st.items[5]});
         if (comptime feat.events) {
             if (st.items[13] == .collection and st.items[13].collection.kind == .abort_signal and st.items[14] == .callable) {
-                st.items[13].collection.abort_signal.?.removeListener("abort", st.items[14]);
+                st.items[13].collection.data.abort_signal.?.removeListener("abort", st.items[14]);
             }
         }
         st.items[13].replace(.undef);
@@ -241,7 +241,7 @@ const NodeFsWatch = struct {
             if (!st.items[4].boolean) {
                 const list = st.items[7].collection;
                 const len = list.items.len;
-                list.items = allocator.realloc(list.items, len + 3) catch @panic("out of memory");
+                list.resizeItems(len + 3);
                 list.items[len] = String.adopt(RtHelpers.toWebString(Builtins.arg(frame.args, 0)));
                 list.items[len + 1] = cb.read();
                 list.items[len + 2] = boolean(once);
@@ -308,7 +308,7 @@ const NodeFsWatch = struct {
                         _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.signal\" property must be an instance of AbortSignal");
                         return null;
                     }
-                    const sig = ss.collection.abort_signal.?;
+                    const sig = ss.collection.data.abort_signal.?;
                     if (sig.aborted) {
                         res.aborted = true;
                         res.reason = sig.reason.read();
@@ -356,7 +356,7 @@ const NodeFsWatch = struct {
         defer st.drop();
         if (listener_v == .callable) {
             const list = st.collection.items[7].collection;
-            list.items = allocator.realloc(list.items, 3) catch @panic("out of memory");
+            list.resizeItems(3);
             list.items[0] = str("change");
             list.items[1] = listener_v.read();
             list.items[2] = boolean(false);
@@ -364,7 +364,7 @@ const NodeFsWatch = struct {
         if (comptime feat.events) {
             if (opts.sig_col) |sc| {
                 const on_ab = Callable.make(onAbortSync, 1, 0, &.{num(@floatFromInt(id))});
-                sc.abort_signal.?.addListener(sc, "abort", on_ab, true);
+                sc.data.abort_signal.?.addListener(sc, "abort", on_ab, true);
                 st.collection.items[13] = sc.read();
                 st.collection.items[14] = on_ab;
             }
@@ -396,8 +396,8 @@ const NodeFsWatch = struct {
         var reason: V = .undef;
         if (comptime feat.events) {
             if (ev == .collection and ev.collection.kind == .web_event) {
-                const tgt = ev.collection.web_event.?.target;
-                if (tgt == .collection and tgt.collection.kind == .abort_signal) reason = tgt.collection.abort_signal.?.reason.read();
+                const tgt = ev.collection.data.web_event.?.target;
+                if (tgt == .collection and tgt.collection.kind == .abort_signal) reason = tgt.collection.data.abort_signal.?.reason.read();
             }
         }
         st.items[2].replace(.undef);
@@ -435,7 +435,7 @@ const NodeFsWatch = struct {
             _ = EventLoop.clearTimer(&.{st.items[5]});
             if (comptime feat.events) {
                 if (frame.env[1] == .collection and frame.env[1].collection.kind == .abort_signal and frame.env[2] == .callable) {
-                    frame.env[1].collection.abort_signal.?.removeListener("abort", frame.env[2]);
+                    frame.env[1].collection.data.abort_signal.?.removeListener("abort", frame.env[2]);
                 }
             }
             st.items[2].replace(.undef);
@@ -471,7 +471,7 @@ const NodeFsWatch = struct {
         if (comptime feat.events) {
             if (opts.sig_col) |sc| {
                 on_abort_v = Callable.make(onAbortPromise, 1, 0, &.{st.read()});
-                sc.abort_signal.?.addListener(sc, "abort", on_abort_v, true);
+                sc.data.abort_signal.?.addListener(sc, "abort", on_abort_v, true);
             }
         }
         const poll_cb = Callable.make(pollStep, 0, 0, &.{st.read()});

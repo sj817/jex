@@ -12,10 +12,11 @@ fn is(a: S, b: S) bool {
 }
 
 fn emitGenStmt(e: anytype, op: S, args: []const Json) WriteError!bool {
+    const ret_stmt: S = if (e.chunk_mode) "return 2;" else "return;";
     if (is(op, "genYield")) {
         try e.put("{ const yv:V=");
         try e.emit(args[0]);
-        try e.out.print("; GeneratorOps.onYield(af_col,yv,{d}); return; }}\n", .{args[1].integer});
+        try e.out.print("; GeneratorOps.onYield(af_col,yv,{d}); {s} }}\n", .{ args[1].integer, ret_stmt });
     } else if (is(op, "genResume")) {
         const dst = args[0].integer;
         const ret_pc = args[1].integer;
@@ -23,7 +24,7 @@ fn emitGenStmt(e: anytype, op: S, args: []const Json) WriteError!bool {
         if (ret_pc >= 0) {
             try e.out.print("if(af.takeResumeReturn())|ret_v|{{V.replace(&af.slots[{d}],ret_v);af.pc={d};break :exit{d};}}\n", .{ dst, ret_pc, e.zone });
         } else {
-            try e.put("if(af.takeResumeReturn())|ret_v|{af.finishResolve(ret_v);return;}\n");
+            try e.out.print("if(af.takeResumeReturn())|ret_v|{{af.finishResolve(ret_v);{s}}}\n", .{ret_stmt});
         }
         try e.out.print("V.replace(&af.slots[{d}],af.takeResumeVal());\n", .{dst});
     } else if (is(op, "genResumeRaw")) {
@@ -50,7 +51,7 @@ fn emitGenStmt(e: anytype, op: S, args: []const Json) WriteError!bool {
         try e.emit(args[1]);
         try e.put(")); const aarg:V=");
         try e.emit(args[2]);
-        try e.out.print("; const next_p:V=AsyncIterOps.callMethod(af.slots[{d}],am,aarg); af.pc={d}; PromiseBuiltin.awaitValue(af_col,next_p); return; }}\n", .{ it, args[3].integer });
+        try e.out.print("; const next_p:V=AsyncIterOps.callMethod(af.slots[{d}],am,aarg); af.pc={d}; PromiseBuiltin.awaitValue(af_col,next_p); {s} }}\n", .{ it, args[3].integer, ret_stmt });
     } else if (is(op, "asyncForAwaitStep")) {
         const elem = args[0].integer;
         try e.out.print("if(af.takeResumeThrow())|err_v|{{pending=err_v;break :exit{d};}}\n", .{e.zone});
@@ -61,13 +62,14 @@ fn emitGenStmt(e: anytype, op: S, args: []const Json) WriteError!bool {
 
 pub fn emitAsyncStmt(e: anytype, op: S, args: []const Json) WriteError!bool {
     if (try emitGenStmt(e, op, args)) return true;
+    const ret_stmt: S = if (e.chunk_mode) "return 2;" else "return;";
     if (is(op, "asyncResume")) {
         try e.out.print("if(af.takeResumeThrow())|err_v|{{pending=err_v;break :exit{d};}}\n", .{e.zone});
         try e.out.print("V.replace(&af.slots[{d}],af.takeResumeVal());\n", .{args[0].integer});
     } else if (is(op, "asyncAwait")) {
         try e.put("{ const awaited_v:V=");
         try e.emit(args[0]);
-        try e.out.print("; af.pc={d}; PromiseBuiltin.awaitValue(af_col,awaited_v); return; }}\n", .{args[1].integer});
+        try e.out.print("; af.pc={d}; PromiseBuiltin.awaitValue(af_col,awaited_v); {s} }}\n", .{ args[1].integer, ret_stmt });
     } else if (is(op, "asyncGoto")) {
         try e.out.print("af.pc={d}; break :exit{d};\n", .{ args[0].integer, e.zone });
     } else if (is(op, "asyncBranch")) {
@@ -79,7 +81,7 @@ pub fn emitAsyncStmt(e: anytype, op: S, args: []const Json) WriteError!bool {
     } else if (is(op, "asyncReturn")) {
         try e.put("{ const ret_v:V=");
         try e.emit(args[0]);
-        try e.put("; af.finishResolve(ret_v); return; }\n");
+        try e.out.print("; af.finishResolve(ret_v); {s} }}\n", .{ret_stmt});
     } else if (is(op, "asyncThrow")) {
         try e.put("pending=");
         try e.emit(args[0]);
@@ -106,6 +108,15 @@ pub fn emitAsyncStmt(e: anytype, op: S, args: []const Json) WriteError!bool {
     return true;
 }
 
+fn endsState(n: Json) bool {
+    if (n != .array or n.array.items.len == 0) return false;
+    const op = at(n, 0).string;
+    inline for (.{ "asyncGoto", "asyncBranch", "asyncReturn", "asyncAwait", "asyncThrow", "asyncIterNext", "asyncFinDispatch", "asyncForAwaitNext", "asyncForAwaitStep", "genYield", "genDelStep" }) |k| {
+        if (is(op, k)) return true;
+    }
+    return false;
+}
+
 pub fn emitAsyncFunction(e: anytype, n: Json, id: usize) WriteError!void {
     const arity: usize = @intCast(at(n, 0).integer);
     const slots = at(n, 1).integer;
@@ -122,7 +133,7 @@ pub fn emitAsyncFunction(e: anytype, n: Json, id: usize) WriteError!void {
     }
 
     try e.out.print("\nfn jex_init_{d}(af_col: *Collection, frame: Frame) void {{\n", .{id});
-    if (init_body.len > 0) try e.put("const af = af_col.async_frame.?;\n") else try e.put("_ = af_col;\n");
+    if (init_body.len > 0) try e.put("const af = af_col.data.async_frame.?;\n") else try e.put("_ = af_col;\n");
     if (arity > 0) try e.put("var consumed:usize=0; defer frame.releaseExtra(consumed);\n") else try e.put("defer frame.releaseExtra(0);\n");
     e.serial += 1;
     e.zone = e.serial;
@@ -130,14 +141,46 @@ pub fn emitAsyncFunction(e: anytype, n: Json, id: usize) WriteError!void {
     for (init_body) |stmt| try e.emit(stmt);
     try e.put("}\n}\n");
 
+    const chunk_size: usize = 64;
+    for (states, 0..) |st, si| {
+        const stmts = at(st, 2).array.items;
+        if (stmts.len <= chunk_size) continue;
+        const prev_chunk = e.chunk_mode;
+        e.chunk_mode = true;
+        defer e.chunk_mode = prev_chunk;
+        var off: usize = 0;
+        var ci: usize = 0;
+        while (off < stmts.len) : ({
+            off += chunk_size;
+            ci += 1;
+        }) {
+            const end = @min(off + chunk_size, stmts.len);
+            try e.out.print("\nfn jex_chunk_{d}_{d}_{d}(af_col: *Collection) u8 {{\nconst af = af_col.data.async_frame.?;\n_ = &af;\n", .{ id, si, ci });
+            e.serial += 1;
+            e.zone = e.serial;
+            try e.out.print("exit{d}: {{ if(pending!=null) break :exit{d};\n", .{ e.zone, e.zone });
+            for (stmts[off..end]) |stmt| try e.emit(stmt);
+            if (!endsState(stmts[end - 1])) try e.put("return 0;\n");
+            try e.put("}\nreturn 1;\n}\n");
+        }
+    }
+
     try e.out.print("\nfn jex_step_{d}(af_col: *Collection) void {{\n", .{id});
     if (e.exceptions) try e.out.print("CallStack.push({d}); defer CallStack.pop();\n", .{id});
-    try e.put("const af = af_col.async_frame.?;\nwhile(true){\nconst cur = af.pc;\nswitch(cur){\n");
+    try e.put("const af = af_col.data.async_frame.?;\nwhile(true){\nconst cur = af.pc;\nswitch(cur){\n");
     for (states, 0..) |st, si| {
+        const stmts = at(st, 2).array.items;
         e.serial += 1;
         e.zone = e.serial;
         try e.out.print("{d} => exit{d}: {{ if(pending!=null) break :exit{d};\n", .{ si, e.zone, e.zone });
-        for (at(st, 2).array.items) |stmt| try e.emit(stmt);
+        if (stmts.len > chunk_size) {
+            const chunks = (stmts.len + chunk_size - 1) / chunk_size;
+            for (0..chunks) |ci| {
+                try e.out.print("switch(@call(.never_inline, jex_chunk_{d}_{d}_{d}, .{{af_col}})){{ 0=>{{}}, 1=>break :exit{d}, else=>return }}\n", .{ id, si, ci, e.zone });
+            }
+        } else {
+            for (stmts) |stmt| try e.emit(stmt);
+        }
         try e.put("},\n");
     }
     try e.put("else => unreachable,\n}\nif(pending!=null){\nconst err_v = Flow.caught();\nswitch(cur){\n");

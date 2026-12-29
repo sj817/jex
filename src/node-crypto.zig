@@ -179,7 +179,7 @@ const NodeCrypto = struct {
 
     fn extractBytes(v: V, msg: []const u8) ?[]const u8 {
         if (v == .str) return v.str.bytes;
-        if (v == .collection and v.collection.kind == .bytes) return v.collection.bytes.?.slice();
+        if (v == .collection and v.collection.kind == .bytes) return v.collection.data.bytes.?.slice();
         _ = throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", msg);
         return null;
     }
@@ -237,11 +237,11 @@ const NodeCrypto = struct {
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         if (comptime eq(u8, name, "update")) {
-            const h = base.collection.crypto_hash.?;
+            const h = base.collection.data.crypto_hash.?;
             if (h.finalized) return throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
             const data_arg = Builtins.arg(args, 0);
             if (data_arg == .collection and data_arg.collection.kind == .bytes) {
-                h.updateBytes(data_arg.collection.bytes.?.slice());
+                h.updateBytes(data_arg.collection.data.bytes.?.slice());
                 return base.read();
             }
             if (data_arg == .str) {
@@ -261,7 +261,7 @@ const NodeCrypto = struct {
             }
             return throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"data\" argument must be of type string or an instance of Buffer or Uint8Array");
         } else if (comptime eq(u8, name, "digest")) {
-            const h = base.collection.crypto_hash.?;
+            const h = base.collection.data.crypto_hash.?;
             if (h.finalized) return throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
             const out_enc = parseOutputEncoding(Builtins.arg(args, 0), false) orelse
                 return throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
@@ -270,7 +270,7 @@ const NodeCrypto = struct {
             const len = h.finalizeInto(&buf);
             return formatDigest(buf[0..len], out_enc);
         } else if (comptime eq(u8, name, "copy")) {
-            const h = base.collection.crypto_hash.?;
+            const h = base.collection.data.crypto_hash.?;
             if (h.is_hmac) return throwCodeError("TypeError", "ERR_INVALID_STATE", "hmac.copy is not a function");
             if (h.finalized) return throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
             return Collection.makeCryptoHash(h.clone());
@@ -392,8 +392,8 @@ const NodeCrypto = struct {
         const b = Builtins.arg(args, 1);
         if (a != .collection or a.collection.kind != .bytes or b != .collection or b.collection.kind != .bytes)
             return throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"buf1\" and \"buf2\" arguments must be instances of Buffer or Uint8Array");
-        const sa = a.collection.bytes.?.slice();
-        const sb = b.collection.bytes.?.slice();
+        const sa = a.collection.data.bytes.?.slice();
+        const sb = b.collection.data.bytes.?.slice();
         if (sa.len != sb.len)
             return throwCodeError("RangeError", "ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH", "Input buffers must have the same byte length");
         return boolean(std.crypto.timing_safe.compare(u8, sa, sb, .big) == .eq);

@@ -28,10 +28,10 @@ const LangOps = struct {
         if (a == .num and b == .str) return a.num == NumberBuiltin.toNumber(b);
         if (a == .str and b == .num) return NumberBuiltin.toNumber(a) == b.num;
         if (comptime feat.bigint) {
-            if (isBig(a) and b == .num) return bigEqNum(a.collection.bigint.?, b.num);
-            if (a == .num and isBig(b)) return bigEqNum(b.collection.bigint.?, a.num);
-            if (isBig(a) and b == .str) return bigEqStr(a.collection.bigint.?, b.str.bytes);
-            if (a == .str and isBig(b)) return bigEqStr(b.collection.bigint.?, a.str.bytes);
+            if (isBig(a) and b == .num) return bigEqNum(a.collection.data.bigint.?, b.num);
+            if (a == .num and isBig(b)) return bigEqNum(b.collection.data.bigint.?, a.num);
+            if (isBig(a) and b == .str) return bigEqStr(a.collection.data.bigint.?, b.str.bytes);
+            if (a == .str and isBig(b)) return bigEqStr(b.collection.data.bigint.?, a.str.bytes);
         }
         return false;
     }
@@ -43,7 +43,7 @@ const LangOps = struct {
     }
 
     fn lookupAccessor(self: *Collection, prefix: []const u8, name: []const u8) ?*V {
-        if (self.kind != .object) return null;
+        if (self.kind != .object or !self.has_accessor) return null;
         var i: usize = 0;
         while (i < self.items.len) : (i += 2) {
             if (self.items[i] != .str) continue;
@@ -84,7 +84,13 @@ const LangOps = struct {
         const self = base.collection;
         if (self.lookup(key)) |slot| return slot.read();
         if (lookupAccessor(self, "\x00g:", key)) |g| {
-            if (g.* == .callable) return g.callable.callWithReceiver(base, &.{});
+            if (g.* == .callable) {
+                const guard = base.read();
+                defer guard.drop();
+                const gf = g.read();
+                defer gf.drop();
+                return gf.callable.callWithReceiver(base, &.{});
+            }
             return .undef;
         }
         if (lookupAccessor(self, "\x00s:", key) != null) return .undef;
@@ -95,11 +101,7 @@ const LangOps = struct {
         var i: usize = 0;
         while (i < self.items.len) : (i += 2) {
             if (self.items[i] == .str and eq(u8, self.items[i].str.bytes, raw_key)) {
-                self.items[i].drop();
-                self.items[i + 1].drop();
-                const tail = self.items.len - (i + 2);
-                if (tail > 0) std.mem.copyForwards(V, self.items[i .. i + tail], self.items[i + 2 ..]);
-                self.items = allocator.realloc(self.items, self.items.len - 2) catch @panic("out of memory");
+                self.removePairAt(i);
                 return true;
             }
         }
@@ -110,12 +112,8 @@ const LangOps = struct {
         if (comptime !feat.symbol) return false;
         var i: usize = 0;
         while (i < self.items.len) : (i += 2) {
-            if (self.items[i] == .collection and self.items[i].collection.kind == .symbol and self.items[i].collection.symbol.?.id == sym_id) {
-                self.items[i].drop();
-                self.items[i + 1].drop();
-                const tail = self.items.len - (i + 2);
-                if (tail > 0) std.mem.copyForwards(V, self.items[i .. i + tail], self.items[i + 2 ..]);
-                self.items = allocator.realloc(self.items, self.items.len - 2) catch @panic("out of memory");
+            if (self.items[i] == .collection and self.items[i].collection.kind == .symbol and self.items[i].collection.data.symbol.?.id == sym_id) {
+                self.removePairAt(i);
                 return true;
             }
         }
@@ -123,16 +121,13 @@ const LangOps = struct {
     }
 
     fn removePrefixedKey(self: *Collection, prefix: []const u8, name: []const u8) bool {
+        if (!self.has_accessor) return false;
         var i: usize = 0;
         while (i < self.items.len) : (i += 2) {
             if (self.items[i] != .str) continue;
             const s = self.items[i].str.bytes;
             if (s.len == prefix.len + name.len and std.mem.startsWith(u8, s, prefix) and eq(u8, s[prefix.len..], name)) {
-                self.items[i].drop();
-                self.items[i + 1].drop();
-                const tail = self.items.len - (i + 2);
-                if (tail > 0) std.mem.copyForwards(V, self.items[i .. i + tail], self.items[i + 2 ..]);
-                self.items = allocator.realloc(self.items, self.items.len - 2) catch @panic("out of memory");
+                self.removePairAt(i);
                 return true;
             }
         }
@@ -179,7 +174,7 @@ const LangOps = struct {
         }
         if (self.kind != .object) return boolean(true);
         if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
-            const sym_id = key.collection.symbol.?.id;
+            const sym_id = key.collection.data.symbol.?.id;
             if (self.lookupSymbol(sym_id) != null and (self.is_frozen or self.is_sealed)) {
                 return Flow.throwError("TypeError", "Cannot delete property of frozen or sealed object");
             }
@@ -214,7 +209,7 @@ const LangOps = struct {
             if ((comptime feat.symbol) and k == .symbol) return Flow.throwError("TypeError", "Cannot use 'in' operator to search in symbol");
         }
         if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
-            const sid = key.collection.symbol.?.id;
+            const sid = key.collection.data.symbol.?.id;
             if (base == .callable) {
                 const p = CallableProps.getProps(base.callable) orelse return boolean(false);
                 return boolean(p.lookupSymbol(sid) != null or CallableProps.lookupProtoSymbol(p, sid) != null);
@@ -233,7 +228,7 @@ const LangOps = struct {
         }
         const c = base.collection;
         return switch (c.kind) {
-            .array => boolean(eq(u8, prop, "length") or c.lookup(prop) != null or (c.match_index != null and (eq(u8, prop, "index") or eq(u8, prop, "input") or eq(u8, prop, "groups")))),
+            .array => boolean(eq(u8, prop, "length") or c.lookup(prop) != null or ((if (c.arrayExtras()) |ex| ex.match_index != null else false) and (eq(u8, prop, "index") or eq(u8, prop, "input") or eq(u8, prop, "groups")))),
             .object => blk: {
                 if (hasOwnPublic(c, prop)) break :blk boolean(true);
                 if (c.class_id) |cid| {
@@ -255,8 +250,8 @@ const LangOps = struct {
             },
             .map, .set => boolean(eq(u8, prop, "size")),
             .regexp => boolean(eq(u8, prop, "lastIndex") or eq(u8, prop, "source") or eq(u8, prop, "flags")),
-            .bytes => if (comptime feat.binary) boolean(eq(u8, prop, "length") or eq(u8, prop, "byteLength") or eq(u8, prop, "byteOffset") or eq(u8, prop, "buffer") or (if (Objects.arrayIndex(prop)) |idx| idx < c.bytes.?.len else false)) else boolean(false),
-            .typed_array => if (comptime feat.binary) boolean(eq(u8, prop, "length") or eq(u8, prop, "byteLength") or eq(u8, prop, "byteOffset") or eq(u8, prop, "buffer") or (if (Objects.arrayIndex(prop)) |idx| idx < c.typed_array.?.len else false)) else boolean(false),
+            .bytes => if (comptime feat.binary) boolean(eq(u8, prop, "length") or eq(u8, prop, "byteLength") or eq(u8, prop, "byteOffset") or eq(u8, prop, "buffer") or (if (Objects.arrayIndex(prop)) |idx| idx < c.data.bytes.?.len else false)) else boolean(false),
+            .typed_array => if (comptime feat.binary) boolean(eq(u8, prop, "length") or eq(u8, prop, "byteLength") or eq(u8, prop, "byteOffset") or eq(u8, prop, "buffer") or (if (Objects.arrayIndex(prop)) |idx| idx < c.data.typed_array.?.len else false)) else boolean(false),
             else => boolean(false),
         };
     }
@@ -289,23 +284,16 @@ const LangOps = struct {
         if (base != .collection or base.collection.kind != .object) fail("expected plain object or instance");
         const self = base.collection;
         const stored = CallableProps.detachOwnerClosure(self, value) orelse value;
-        if (stored.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(self)) fail("cyclic reference");
-        }
+        CollectionOps.checkCycle(self, stored);
         if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
-            if (self.lookupSymbol(key.collection.symbol.?.id)) |dest| return dest.replace(stored);
-            CallableProps.appendRaw(self, key.read(), stored);
+            if (self.lookupSymbol(key.collection.data.symbol.?.id)) |dest| return dest.replace(stored);
+            self.appendPair(key.read(), stored);
             return;
         };
         var buf: [64]u8 = undefined;
         const prop = Collection.property(key, &buf);
         if (self.lookup(prop)) |dest| return dest.replace(stored);
-        const k = Objects.keyString(key);
-        const len = self.items.len;
-        self.items = allocator.realloc(self.items, len + 2) catch @panic("out of memory");
-        self.items[len] = k;
-        self.items[len + 1] = stored;
+        self.appendPair(Objects.keyString(key), stored);
     }
 
     fn hasBrand(slot: usize, is_static: bool, base: V) bool {

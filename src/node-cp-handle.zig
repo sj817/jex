@@ -226,7 +226,7 @@ const NodeCpHandle = struct {
 
     fn prepareSocketSend(handle_col: *Collection, keep_open: bool, target_pid: u32, cached_proc: ?WinHandle) ?Prepared {
         if (comptime !is_windows or !feat.net) unreachable;
-        const sock = handle_col.net_socket.?;
+        const sock = handle_col.data.net_socket.?;
         sock.io_mutex.lockUncancelable(global_io);
         if (sock.f.destroyed or !sock.connected or sock.stream == null) {
             sock.io_mutex.unlock(global_io);
@@ -259,7 +259,7 @@ const NodeCpHandle = struct {
     }
     fn prepareServerSend(handle_col: *Collection, keep_open: bool, target_pid: u32, cached_proc: ?WinHandle) ?Prepared {
         if (comptime !is_windows or !feat.net) unreachable;
-        const srv = handle_col.net_server.?;
+        const srv = handle_col.data.net_server.?;
         if (!srv.f.listening or srv.f.closed or srv.net_server == null) {
             _ = RtHelpers.throwCodeError("Error", "ERR_SERVER_NOT_RUNNING", "Server is not running");
             return null;
@@ -316,7 +316,7 @@ const NodeCpHandle = struct {
         if (comptime feat.net) {
             if (prep.keep_open) return;
             if (prep.handle_kind == kind_socket) {
-                const sock = prep.handle_col.net_socket.?;
+                const sock = prep.handle_col.data.net_socket.?;
                 sock.io_mutex.lockUncancelable(global_io);
                 const old_stream = sock.stream;
                 sock.stream = null;
@@ -329,7 +329,7 @@ const NodeCpHandle = struct {
                 NetRuntime.addActive(&NetRuntime.active_sockets, prep.handle_col);
                 netWakeLoop();
             } else if (prep.handle_kind == kind_server) {
-                const srv = prep.handle_col.net_server.?;
+                const srv = prep.handle_col.data.net_server.?;
                 if (srv.net_server) |*ns| ns.deinit(global_io);
                 srv.net_server = null;
                 if (srv.unix_fs_path.len > 0) {
@@ -354,13 +354,13 @@ const NodeCpHandle = struct {
         }
         if (comptime feat.net) {
             if (prep.stopped_accept and prep.handle_kind == kind_server) {
-                const srv = prep.handle_col.net_server.?;
+                const srv = prep.handle_col.data.net_server.?;
                 if (srv.net_server != null and !srv.f.closed and srv.accept_thread == null) {
                     srv.stopping.store(false, .release);
                     srv.accept_thread = std.Thread.spawn(.{}, NetServerObj.acceptWorker, .{srv}) catch @panic("thread spawn failed");
                 }
             } else if (prep.stopped_worker and prep.handle_kind == kind_socket) {
-                const sock = prep.handle_col.net_socket.?;
+                const sock = prep.handle_col.data.net_socket.?;
                 if (sock.stream != null and !sock.f.destroyed and sock.worker_thread == null) {
                     inline for (.{ &sock.target_host, &sock.target_unix_path }) |p| {
                         RtHelpers.freeBytes(NetSocketObj.work_alloc, p.*);
@@ -436,14 +436,14 @@ const NodeCpHandle = struct {
         if (comptime feat.net) {
             if (handle_v != .collection) return;
             if (handle_v.collection.kind == .net_socket) {
-                const sock = handle_v.collection.net_socket.?;
+                const sock = handle_v.collection.data.net_socket.?;
                 if (pending != null or sock.f.destroyed or sock.stream == null) {
                     sock.reader_done.store(true, .release);
                 } else if (sock.worker_thread == null) {
                     sock.worker_thread = std.Thread.spawn(.{}, NetSocketObj.socketWorker, .{sock}) catch @panic("thread spawn failed");
                 }
             } else if (handle_v.collection.kind == .net_server) {
-                const srv = handle_v.collection.net_server.?;
+                const srv = handle_v.collection.data.net_server.?;
                 if (pending == null and srv.f.listening and !srv.f.closed and srv.net_server != null and srv.accept_thread == null) {
                     srv.accept_thread = std.Thread.spawn(.{}, NetServerObj.acceptWorker, .{srv}) catch @panic("thread spawn failed");
                 }

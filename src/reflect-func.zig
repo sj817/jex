@@ -68,7 +68,7 @@ const ReflectOps = struct {
     fn setObject(target: V, prop: V, val: V, recv: V) V {
         const c = target.collection;
         if (comptime feat.symbol) if (prop == .collection and prop.collection.kind == .symbol) {
-            if (c.is_frozen or (c.lookupSymbol(prop.collection.symbol.?.id) == null and !c.is_extensible)) return boolean(false);
+            if (c.is_frozen or (c.lookupSymbol(prop.collection.data.symbol.?.id) == null and !c.is_extensible)) return boolean(false);
             CollectionOps.define(target, prop.read(), val.read());
             return if (pending != null) .undef else boolean(true);
         };
@@ -107,7 +107,7 @@ const ReflectOps = struct {
         }
         if (!c.is_extensible) return boolean(false);
         const old_len = c.items.len;
-        c.items = allocator.realloc(c.items, @as(usize, idx) + 1) catch @panic("out of memory");
+        c.resizeItems(@as(usize, idx) + 1);
         for (old_len..idx) |i| c.items[i] = .undef;
         c.items[idx] = val.read();
         return boolean(true);
@@ -147,7 +147,7 @@ const ReflectOps = struct {
         };
         if (comptime feat.lang_ops) return LangOps.hasProp(prop.read(), target.read());
         if (comptime feat.symbol) if (prop == .collection and prop.collection.kind == .symbol) {
-            return boolean(target == .collection and target.collection.kind == .object and target.collection.lookupSymbol(prop.collection.symbol.?.id) != null);
+            return boolean(target == .collection and target.collection.kind == .object and target.collection.lookupSymbol(prop.collection.data.symbol.?.id) != null);
         };
         var buf: [64]u8 = undefined;
         const k = Collection.property(prop, &buf);
@@ -206,11 +206,11 @@ const ReflectOps = struct {
             .array => {
                 for (0..c.items.len) |i| pack.add(Objects.indexKey(i));
                 pack.add(str("length"));
-                if (c.match_index != null) for ([_][]const u8{ "index", "input", "groups" }) |k| pack.add(str(k));
+                if (c.arrayExtras()) |ex| if (ex.match_index != null) for ([_][]const u8{ "index", "input", "groups" }) |k| pack.add(str(k));
             },
             .regexp => pack.add(str("lastIndex")),
-            .bytes => if (comptime feat.binary) for (0..c.bytes.?.len) |i| pack.add(Objects.indexKey(i)),
-            .typed_array => if (comptime feat.binary) for (0..c.typed_array.?.len) |i| pack.add(Objects.indexKey(i)),
+            .bytes => if (comptime feat.binary) for (0..c.data.bytes.?.len) |i| pack.add(Objects.indexKey(i)),
+            .typed_array => if (comptime feat.binary) for (0..c.data.typed_array.?.len) |i| pack.add(Objects.indexKey(i)),
             else => {},
         }
         return Collection.make(true, pack.values.items);
@@ -219,7 +219,7 @@ const ReflectOps = struct {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
         if (comptime feat.proxy) if (ProxyOps.isProxy(target)) {
-            if (!target.collection.proxy.?.is_callable) return Flow.throwError("TypeError", "Reflect.apply target is not callable");
+            if (!target.collection.data.proxy.?.is_callable) return Flow.throwError("TypeError", "Reflect.apply target is not callable");
             const owned = createListFromArrayLike(Builtins.arg(args, 2)) orelse return .undef;
             defer allocator.free(owned);
             return ProxyOps.trapApply(target, Builtins.arg(args, 1), owned);
@@ -234,7 +234,7 @@ const ReflectOps = struct {
         const target = Builtins.arg(args, 0);
         if (comptime feat.proxy) if (ProxyOps.isProxy(target)) {
             const new_target = if (args.len >= 3) args[2] else target;
-            if (!target.collection.proxy.?.is_constructible) return Flow.throwError("TypeError", "Reflect.construct target is not a constructor");
+            if (!target.collection.data.proxy.?.is_constructible) return Flow.throwError("TypeError", "Reflect.construct target is not a constructor");
             if (args.len >= 3 and !ProxyOps.isConstructibleTarget(new_target)) return Flow.throwError("TypeError", "Reflect.construct newTarget is not a constructor");
             const owned = createListFromArrayLike(Builtins.arg(args, 1)) orelse return .undef;
             defer allocator.free(owned);
@@ -264,7 +264,7 @@ const ReflectOps = struct {
         const key_v = Builtins.arg(args, 1);
         const val_slot = desc.collection.lookup("value");
         if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
-            return definePlain(.{ .collection = c }, key_v, c.lookupSymbol(key_v.collection.symbol.?.id) != null, val_slot);
+            return definePlain(.{ .collection = c }, key_v, c.lookupSymbol(key_v.collection.data.symbol.?.id) != null, val_slot);
         };
         const key = Objects.keyString(key_v);
         defer key.drop();
@@ -286,7 +286,7 @@ const ReflectOps = struct {
         if (target == .callable) {
             if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
                 const p = CallableProps.getProps(target.callable) orelse return .undef;
-                if (p.lookupSymbol(key_v.collection.symbol.?.id)) |s| return makeDesc(s.read(), !p.is_frozen, true, !p.is_sealed and !p.is_frozen);
+                if (p.lookupSymbol(key_v.collection.data.symbol.?.id)) |s| return makeDesc(s.read(), !p.is_frozen, true, !p.is_sealed and !p.is_frozen);
                 return .undef;
             };
             var buf: [64]u8 = undefined;
@@ -294,7 +294,7 @@ const ReflectOps = struct {
         }
         const c = target.collection;
         if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
-            if (c.kind == .object) if (c.lookupSymbol(key_v.collection.symbol.?.id)) |s| return makeDesc(s.read(), !c.is_frozen, true, !c.is_sealed and !c.is_frozen);
+            if (c.kind == .object) if (c.lookupSymbol(key_v.collection.data.symbol.?.id)) |s| return makeDesc(s.read(), !c.is_frozen, true, !c.is_sealed and !c.is_frozen);
             return .undef;
         };
         if (comptime feat.obj_extra) return ObjectExtra.getOwnPropertyDescriptor(&.{ target.read(), key_v.read() });
@@ -436,30 +436,30 @@ const ObjectProtoOps = struct {
             .date => "Date",
             .regexp => "RegExp",
             .promise => "Promise",
-            .async_frame => if (comptime feat.async_rt) (if (c.async_frame.?.gen_mode == .async_gen) "AsyncGenerator" else "Generator") else "Object",
+            .async_frame => if (comptime feat.async_rt) (if (c.data.async_frame.?.gen_mode == .async_gen) "AsyncGenerator" else "Generator") else "Object",
             .bytes => "Uint8Array",
             .array_buffer => "ArrayBuffer",
             .data_view => "DataView",
-            .typed_array => if (comptime feat.binary) ta_names[@intFromEnum(c.typed_array.?.elem_kind)] else "Object",
+            .typed_array => if (comptime feat.binary) ta_names[@intFromEnum(c.data.typed_array.?.elem_kind)] else "Object",
             .url => "URL",
             .search_params => "URLSearchParams",
-            .text_codec => if (comptime feat.binary) (if (c.text_codec.?.mode == .encoder) "TextEncoder" else "TextDecoder") else "Object",
+            .text_codec => if (comptime feat.binary) (if (c.data.text_codec.?.mode == .encoder) "TextEncoder" else "TextDecoder") else "Object",
             .headers => "Headers",
             .http_request => "Request",
             .http_response => "Response",
             .form_data => "FormData",
-            .blob => if (comptime feat.binary) (if (c.blob.?.is_file) "File" else "Blob") else "Object",
-            .web_event => if (comptime feat.events) (if (c.web_event.?.is_custom) "CustomEvent" else "Event") else "Object",
+            .blob => if (comptime feat.binary) (if (c.data.blob.?.is_file) "File" else "Blob") else "Object",
+            .web_event => if (comptime feat.events) (if (c.data.web_event.?.is_custom) "CustomEvent" else "Event") else "Object",
             .event_target => "EventTarget",
             .abort_signal => "AbortSignal",
             .abort_controller => "AbortController",
-            .web_stream => if (comptime feat.streams) ws_names[@intFromEnum(c.web_stream.?.kind)] else "Object",
+            .web_stream => if (comptime feat.streams) ws_names[@intFromEnum(c.data.web_stream.?.kind)] else "Object",
             .web_socket => "WebSocket",
             .message_channel => "MessageChannel",
             .message_port => "MessagePort",
             .broadcast_channel => "BroadcastChannel",
             .crypto_key => "CryptoKey",
-            .proxy => if (comptime feat.proxy) (if (c.proxy.?.is_callable) "Function" else "Object") else "Object",
+            .proxy => if (comptime feat.proxy) (if (c.data.proxy.?.is_callable) "Function" else "Object") else "Object",
             else => "Object",
         };
     }
@@ -467,7 +467,7 @@ const ObjectProtoOps = struct {
         if (comptime feat.proxy) {
             const is_arr = ProxyOps.isArray(v);
             if (pending != null) return .undef;
-            const fallback: []const u8 = if (is_arr.truthy()) "Array" else if (v.collection.proxy.?.is_callable) "Function" else "Object";
+            const fallback: []const u8 = if (is_arr.truthy()) "Array" else if (v.collection.data.proxy.?.is_callable) "Function" else "Object";
             if (comptime feat.symbol) {
                 const sym = SymbolRuntime.makeWellKnown(SymbolRuntime.TO_STRING_TAG_ID, "Symbol.toStringTag");
                 defer sym.drop();

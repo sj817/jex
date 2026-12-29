@@ -417,7 +417,7 @@ const NodeCryptoPkcs12 = struct {
             priv_v = decodePrivateKeyObj(der) orelse
                 return NodeCrypto.throwCodeError("Error", "ERR_CRYPTO_UNSUPPORTED_OPERATION", "Unsupported private key algorithm in PKCS#12 bundle");
             if (pending != null) return .undef;
-            priv_key = priv_v.collection.crypto_key.?;
+            priv_key = priv_v.collection.data.crypto_key.?;
         }
         var leaf_idx: ?usize = null;
         if (priv_key) |pk| {

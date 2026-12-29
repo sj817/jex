@@ -76,7 +76,7 @@ const UtilAborted = struct {
                 PromiseBuiltin.rejectPromise(p.collection, err);
                 return p;
             }
-            const sig = sig_v.collection.abort_signal.?;
+            const sig = sig_v.collection.data.abort_signal.?;
             if (sig.aborted) {
                 PromiseBuiltin.resolvePromise(p.collection, .undef);
                 return p;
@@ -134,7 +134,7 @@ const TracingChannelOps = struct {
     }
     fn hasAnySub(tc_col: *Collection) bool {
         if (comptime !feat.als_diag) return false;
-        for (ch_keys) |k| if (getChannel(tc_col, k)) |ch| if (ch.diag_channel.?.subscribers.items.len > 0) return true;
+        for (ch_keys) |k| if (getChannel(tc_col, k)) |ch| if (ch.data.diag_channel.?.subscribers.items.len > 0) return true;
         return false;
     }
     fn hasSubscribersFn(frame: Frame) V {
@@ -305,9 +305,7 @@ const PerfObserverOps = struct {
         return null;
     }
     fn appendV(arr: *Collection, item: V) void {
-        const len = arr.items.len;
-        arr.items = allocator.realloc(arr.items, len + 1) catch @panic("out of memory");
-        arr.items[len] = item;
+        arr.pushItem(item);
     }
     fn hasType(types_arr: *const Collection, et: []const u8) bool {
         for (types_arr.items) |v| if (v == .str and eq(u8, v.str.bytes, et)) return true;

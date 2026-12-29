@@ -40,7 +40,7 @@ const UrlPatternOps = struct {
         return std.mem.concat(allocator, u8, &.{ if (k > 0) base_path[0..k] else "/", rel }) catch @panic("out of memory");
     }
     fn parseBaseVal(v: V) ?*UrlObject {
-        if (v == .collection and v.collection.kind == .url) return v.collection.url.?.clone();
+        if (v == .collection and v.collection.kind == .url) return v.collection.data.url.?.clone();
         const raw = RtHelpers.toWebString(v);
         defer allocator.free(raw);
         return UrlBuiltin.parseUrl(raw, null);
@@ -470,7 +470,7 @@ const UrlPatternOps = struct {
             return if (parseInitObj(a0.collection, false, out)) .ok else .no_match;
         }
         if (a0 == .collection and a0.collection.kind == .url) {
-            fillFromUrl(a0.collection.url.?, out);
+            fillFromUrl(a0.collection.data.url.?, out);
             return .ok;
         }
         var base_u: ?*UrlObject = null;

@@ -287,7 +287,7 @@ const ProcessExtra39 = struct {
             if (a0 == .str) {
                 path = a0.str.bytes;
             } else if ((comptime feat.binary) and a0 == .collection and a0.collection.kind == .bytes) {
-                path = a0.collection.bytes.?.slice();
+                path = a0.collection.data.bytes.?.slice();
             } else {
                 return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"path\" argument must be of type string or an instance of Buffer or URL");
             }
@@ -454,7 +454,7 @@ const ProcessExtra39 = struct {
     fn allowedNodeEnvironmentFlags(args: []const V) V {
         defer Builtins.release(args);
         const set_v = Collection.makeTable(.set);
-        const tbl = set_v.collection.table.?;
+        const tbl = set_v.collection.data.table.?;
         for (allowed_env_flags) |flag| {
             tbl.set(set_v.collection, str(flag), .undef, true);
         }

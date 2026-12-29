@@ -168,7 +168,7 @@ const HeadersObject = struct {
         if (init_v != .collection) return HttpBody.failType("Headers init must be an object, Headers, or iterable");
         const c = init_v.collection;
         if (c.kind == .headers) {
-            for (c.headers.?.entries.items) |e| self.appendRaw(e.name, e.value);
+            for (c.data.headers.?.entries.items) |e| self.appendRaw(e.name, e.value);
             return true;
         }
         if (c.kind == .object) {
@@ -242,7 +242,7 @@ const HeadersBuiltin = struct {
         return .undef;
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const h = base.collection.headers.?;
+        const h = base.collection.data.headers.?;
         if (comptime eq(u8, name, "append") or eq(u8, name, "set")) {
             if (!use_arc) fail("Headers mutation requires ARC");
             if (args.len < 2) return Flow.throwError("TypeError", "Headers mutation requires 2 arguments");
@@ -302,7 +302,7 @@ const HttpBody = struct {
         return if (s.len == 0) str("") else String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
     }
     fn parseUrlArg(v: V) ?[]u8 {
-        if (v == .collection and v.collection.kind == .url) return v.collection.url.?.formatHref();
+        if (v == .collection and v.collection.kind == .url) return v.collection.data.url.?.formatHref();
         if (v == .undef or v == .collection or v == .callable) {
             _ = Flow.throwError("TypeError", "Invalid URL");
             return null;
@@ -317,8 +317,8 @@ const HttpBody = struct {
         return parsed.formatHref();
     }
     fn setDefaultContentType(headers_col: *Collection, ct: ?[]const u8) void {
-        if (ct) |val| if (!headers_col.headers.?.hasName("content-type")) {
-            _ = headers_col.headers.?.appendChecked("content-type", val);
+        if (ct) |val| if (!headers_col.data.headers.?.hasName("content-type")) {
+            _ = headers_col.data.headers.?.appendChecked("content-type", val);
         };
     }
     fn extract(v: V) ?Extracted {
@@ -327,17 +327,17 @@ const HttpBody = struct {
         if (v == .collection) {
             if (v.collection.kind == .search_params) {
                 return .{
-                    .bytes = v.collection.search_params.?.serialize(),
+                    .bytes = v.collection.data.search_params.?.serialize(),
                     .content_type = "application/x-www-form-urlencoded;charset=UTF-8",
                     .has_body = true,
                 };
             }
             if (v.collection.kind == .form_data) {
-                const ser = FormDataBuiltin.serializeMultipart(v.collection.form_data.?);
+                const ser = FormDataBuiltin.serializeMultipart(v.collection.data.form_data.?);
                 return .{ .bytes = ser.bytes, .content_type = ser.content_type, .owned_ct = ser.content_type, .has_body = true };
             }
             if (v.collection.kind == .blob) {
-                const b = v.collection.blob.?;
+                const b = v.collection.data.blob.?;
                 return .{
                     .bytes = UrlObject.dupe(b.data),
                     .content_type = if (b.mime.len > 0) b.mime else null,
@@ -345,8 +345,8 @@ const HttpBody = struct {
                 };
             }
             if (BinaryViews.extractBytes(v)) |bs| return .{ .bytes = UrlObject.dupe(bs), .content_type = null, .has_body = true };
-            if (comptime feat.streams) if (v.collection.kind == .web_stream and v.collection.web_stream.?.kind == .readable) {
-                const ws = v.collection.web_stream.?;
+            if (comptime feat.streams) if (v.collection.kind == .web_stream and v.collection.data.web_stream.?.kind == .readable) {
+                const ws = v.collection.data.web_stream.?;
                 var out: std.ArrayList(u8) = .empty;
                 defer out.deinit(allocator);
                 for (ws.r_queue.items) |chunk| {
@@ -361,7 +361,7 @@ const HttpBody = struct {
                 ws.r_state = .closed;
                 return .{ .bytes = out.toOwnedSlice(allocator) catch @panic("out of memory"), .content_type = null, .has_body = true };
             };
-            if (v.collection.kind == .url) return .{ .bytes = v.collection.url.?.formatHref(), .content_type = "text/plain;charset=UTF-8", .has_body = true };
+            if (v.collection.kind == .url) return .{ .bytes = v.collection.data.url.?.formatHref(), .content_type = "text/plain;charset=UTF-8", .has_body = true };
             _ = Flow.throwError("TypeError", "Unsupported body type");
             return null;
         }
@@ -390,7 +390,7 @@ const HttpBody = struct {
             return p;
         }
         if (comptime eq(u8, name, "blob")) {
-            const raw_ct = headers_col.headers.?.getJoined("content-type");
+            const raw_ct = headers_col.data.headers.?.getJoined("content-type");
             defer if (raw_ct) |ct| allocator.free(ct);
             const mime: []u8 = if (raw_ct) |ct| BlobBuiltin.normalizeType(ct) else &.{};
             const blob = allocator.create(BlobObj) catch @panic("out of memory");
@@ -399,7 +399,7 @@ const HttpBody = struct {
             return p;
         }
         if (comptime eq(u8, name, "formData")) {
-            const raw_ct = headers_col.headers.?.getJoined("content-type");
+            const raw_ct = headers_col.data.headers.?.getJoined("content-type");
             defer if (raw_ct) |ct| allocator.free(ct);
             if (FormDataBuiltin.parseFromBody(body, raw_ct)) |fd| {
                 PromiseBuiltin.resolvePromise(p.collection, Collection.makeFormData(fd));
@@ -448,7 +448,7 @@ const RequestObject = struct {
         r.* = .{
             .url = UrlObject.dupe(self.url),
             .method = UrlObject.dupe(self.method),
-            .headers_col = Collection.makeHeaders(self.headers_col.headers.?.clone()).collection,
+            .headers_col = Collection.makeHeaders(self.headers_col.data.headers.?.clone()).collection,
             .body = UrlObject.dupe(self.body),
             .has_body = self.has_body,
             .redirect = UrlObject.dupe(self.redirect),
@@ -473,7 +473,7 @@ const RequestBuiltin = struct {
     }
     fn initBase(input: V) ?*RequestObject {
         if (input == .collection and input.collection.kind == .http_request) {
-            const src = input.collection.http_request.?;
+            const src = input.collection.data.http_request.?;
             if (src.body_used) {
                 _ = Flow.throwError("TypeError", "Body is unusable");
                 return null;
@@ -558,7 +558,7 @@ const RequestBuiltin = struct {
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         _ = args;
-        const r = base.collection.http_request.?;
+        const r = base.collection.data.http_request.?;
         if (comptime eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "formData")) {
             return HttpBody.consume(name, r.body, r.headers_col, &r.body_used);
         }

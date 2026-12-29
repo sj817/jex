@@ -60,15 +60,10 @@ const ObjectExtra = struct {
     const eq = std.mem.eql;
 
     fn appendPair(c: *Collection, key: V, value: V) void {
-        const len = c.items.len;
-        c.items = allocator.realloc(c.items, len + 2) catch @panic("out of memory");
-        c.items[len] = key;
-        c.items[len + 1] = value;
+        c.appendPair(key, value);
     }
     fn pushItem(arr: *Collection, val: V) void {
-        const len = arr.items.len;
-        arr.items = allocator.realloc(arr.items, len + 1) catch @panic("out of memory");
-        arr.items[len] = val;
+        arr.pushItem(val);
     }
     fn isCyclic(v: V, target: *Collection) bool {
         const node = v.storage() orelse return false;
@@ -186,11 +181,11 @@ const ObjectExtra = struct {
             .array => {
                 for (0..c.items.len) |i| pack.add(Objects.indexKey(i));
                 pack.add(str("length"));
-                if (c.match_index != null) for ([_][]const u8{ "index", "input", "groups" }) |k| pack.add(str(k));
+                if (c.arrayExtras()) |ex| if (ex.match_index != null) for ([_][]const u8{ "index", "input", "groups" }) |k| pack.add(str(k));
             },
             .regexp => pack.add(str("lastIndex")),
-            .bytes => if (comptime feat.binary) for (0..c.bytes.?.len) |i| pack.add(Objects.indexKey(i)),
-            .typed_array => if (comptime feat.binary) for (0..c.typed_array.?.len) |i| pack.add(Objects.indexKey(i)),
+            .bytes => if (comptime feat.binary) for (0..c.data.bytes.?.len) |i| pack.add(Objects.indexKey(i)),
+            .typed_array => if (comptime feat.binary) for (0..c.data.typed_array.?.len) |i| pack.add(Objects.indexKey(i)),
             .proxy => if (comptime feat.proxy) {
                 const keys = ProxyOps.trapOwnKeys(obj) orelse return .undef;
                 defer allocator.free(keys);
@@ -207,7 +202,7 @@ const ObjectExtra = struct {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
         if (obj == .nil or obj == .undef) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
-        if (comptime feat.proxy) if (ProxyOps.isProxy(obj)) return if (obj.collection.proxy.?.checkRevoked()) getOwnPropertyDescriptor(&.{ obj.collection.proxy.?.target.read(), Builtins.arg(args, 1).read() }) else .undef;
+        if (comptime feat.proxy) if (ProxyOps.isProxy(obj)) return if (obj.collection.data.proxy.?.checkRevoked()) getOwnPropertyDescriptor(&.{ obj.collection.data.proxy.?.target.read(), Builtins.arg(args, 1).read() }) else .undef;
         var buf: [64]u8 = undefined;
         const key = Collection.property(Builtins.arg(args, 1), &buf);
         if (obj == .str) {
@@ -246,16 +241,16 @@ const ObjectExtra = struct {
             .array => blk: {
                 if (eq(u8, key, "length")) break :blk makeDescriptor(Builtins.size(c.items.len), wr, false, false);
                 if (c.lookup(key)) |slot| break :blk makeDescriptor(slot.read(), wr, true, cfg);
-                if (c.match_index) |idx| {
+                if (c.arrayExtras()) |ex| if (ex.match_index) |idx| {
                     if (eq(u8, key, "index")) break :blk makeDescriptor(Builtins.size(idx), wr, true, cfg);
-                    if (eq(u8, key, "input")) break :blk makeDescriptor(if (c.match_input) |iv| iv.read() else .undef, wr, true, cfg);
-                    if (eq(u8, key, "groups")) break :blk makeDescriptor(if (c.match_groups) |gv| gv.read() else .undef, wr, true, cfg);
-                }
+                    if (eq(u8, key, "input")) break :blk makeDescriptor(if (ex.match_input) |iv| iv.read() else .undef, wr, true, cfg);
+                    if (eq(u8, key, "groups")) break :blk makeDescriptor(if (ex.match_groups) |gv| gv.read() else .undef, wr, true, cfg);
+                };
                 break :blk .undef;
             },
-            .regexp => if (comptime feat.regex) (if (eq(u8, key, "lastIndex")) makeDescriptor(num(c.regex.?.last_index), true, false, false) else .undef) else .undef,
-            .bytes => if (comptime feat.binary) (if (Objects.arrayIndex(key)) |idx| (if (idx < c.bytes.?.len) makeDescriptor(num(@floatFromInt(c.bytes.?.slice()[idx])), true, true, true) else .undef) else .undef) else .undef,
-            .typed_array => if (comptime feat.binary) (if (Objects.arrayIndex(key)) |idx| (if (idx < c.typed_array.?.len) makeDescriptor(if (BigIntTypedArray.isBigIntKind(c.typed_array.?.elem_kind)) BigIntTypedArray.readElemV(c.typed_array.?, idx) else num(c.typed_array.?.getElem(idx)), true, true, true) else .undef) else .undef) else .undef,
+            .regexp => if (comptime feat.regex) (if (eq(u8, key, "lastIndex")) makeDescriptor(num(c.data.regex.?.last_index), true, false, false) else .undef) else .undef,
+            .bytes => if (comptime feat.binary) (if (Objects.arrayIndex(key)) |idx| (if (idx < c.data.bytes.?.len) makeDescriptor(num(@floatFromInt(c.data.bytes.?.slice()[idx])), true, true, true) else .undef) else .undef) else .undef,
+            .typed_array => if (comptime feat.binary) (if (Objects.arrayIndex(key)) |idx| (if (idx < c.data.typed_array.?.len) makeDescriptor(if (BigIntTypedArray.isBigIntKind(c.data.typed_array.?.elem_kind)) BigIntTypedArray.readElemV(c.data.typed_array.?, idx) else num(c.data.typed_array.?.getElem(idx)), true, true, true) else .undef) else .undef) else .undef,
             else => .undef,
         };
     }
@@ -319,7 +314,7 @@ const ObjectExtra = struct {
             }
             defer raw_key.drop();
             if (as_map) {
-                const table = res.collection.table.?;
+                const table = res.collection.data.table.?;
                 const nk = MapTable.normalizeKey(raw_key);
                 if (table.index.get(nk)) |pos| {
                     pushItem(table.entries.items[pos].value.collection, item.read());
@@ -411,7 +406,7 @@ const SetExtra = struct {
         fn parse(other: V) ?SetLike {
             if (other != .collection) return typeErr("Argument must be a Set or Set-like object");
             const c = other.collection;
-            if (c.kind == .set or c.kind == .map) return .{ .table = c.table.?, .size = @floatFromInt(c.table.?.count) };
+            if (c.kind == .set or c.kind == .map) return .{ .table = c.data.table.?, .size = @floatFromInt(c.data.table.?.count) };
             if (c.kind != .object) return typeErr("Argument must be a Set or Set-like object");
             const size_slot = c.lookup("size") orelse return typeErr("Set-like size is missing");
             if (size_slot.* == .callable or (size_slot.* == .collection and size_slot.collection.kind != .date)) return typeErr("Set-like size must be a number");
@@ -492,7 +487,7 @@ const SetExtra = struct {
                 if (step.collection.lookup("done")) |d| if (d.truthy()) return null;
                 return if (step.collection.lookup("value")) |v| v.read() else .undef;
             }
-            return self.iter_v.collection.iter.?.step();
+            return self.iter_v.collection.data.iter.?.step();
         }
     };
 
@@ -505,7 +500,7 @@ const SetExtra = struct {
     }
     fn cloneSet(src: *MapTable) V {
         const res = Collection.makeTable(.set);
-        for (src.entries.items) |row| if (row.active) res.collection.table.?.set(res.collection, row.key, .undef, true);
+        for (src.entries.items) |row| if (row.active) res.collection.data.table.?.set(res.collection, row.key, .undef, true);
         return res;
     }
     fn scanSrcWithOther(src: *MapTable, rec: SetLike, comptime mode: enum { inter, diff, subset, disjoint }) V {
@@ -525,7 +520,7 @@ const SetExtra = struct {
             defer k.drop();
             const found = rec.has(k) orelse return if (builds_set) abortSet(res) else .undef;
             if (builds_set) {
-                if (found == expect) res.collection.table.?.set(res.collection, k, .undef, true);
+                if (found == expect) res.collection.data.table.?.set(res.collection, k, .undef, true);
             } else if (found != expect) return boolean(false);
         }
         return if (builds_set) res else boolean(true);
@@ -549,7 +544,7 @@ const SetExtra = struct {
         const res = if (comptime op == .inter) Collection.makeTable(.set) else cloneSet(src);
         while (it.next()) |item| {
             defer item.drop();
-            const rt = res.collection.table.?;
+            const rt = res.collection.data.table.?;
             if (comptime op == .uni) {
                 rt.set(res.collection, item, .undef, true);
             } else if (comptime op == .inter) {
@@ -566,7 +561,7 @@ const SetExtra = struct {
         const is_op = comptime eq(u8, name, "union") or eq(u8, name, "intersection") or eq(u8, name, "difference") or eq(u8, name, "symmetricDifference") or eq(u8, name, "isSubsetOf") or eq(u8, name, "isSupersetOf") or eq(u8, name, "isDisjointFrom");
         if (comptime !is_op) return null;
         const rec = SetLike.parse(Builtins.arg(args, 0)) orelse return .undef;
-        const src = base.collection.table.?;
+        const src = base.collection.data.table.?;
         const this_size: f64 = @floatFromInt(src.count);
         if (comptime eq(u8, name, "union")) return setCombine(src, rec, .uni);
         if (comptime eq(u8, name, "intersection")) return setCombine(src, rec, .inter);

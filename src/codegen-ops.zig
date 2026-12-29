@@ -27,9 +27,15 @@ pub fn selection(e: anytype, args: []const Json, id: usize) WriteError!void {
     for (args[1..], 0..) |item, i| {
         const condition = at(item, 1);
         if (is(tag(condition), "none")) continue;
-        try e.out.print("if(case{d}=={d}){{const test{d}:V=", .{ id, args.len, id });
-        try e.emit(condition);
-        try e.out.print("; if(V.equal(selector{d}.read(),test{d}))case{d}={d};}}\n", .{ id, id, id, i });
+        if (e.isBorrowable(condition)) {
+            try e.out.print("if(case{d}=={d}){{if(V.same(selector{d},", .{ id, args.len, id });
+            try e.emitBorrowed(condition);
+            try e.out.print("))case{d}={d};}}\n", .{ id, i });
+        } else {
+            try e.out.print("if(case{d}=={d}){{const test{d}:V=", .{ id, args.len, id });
+            try e.emit(condition);
+            try e.out.print("; defer test{d}.drop(); if(V.same(selector{d},test{d}))case{d}={d};}}\n", .{ id, id, id, id, i });
+        }
     }
     if (fallback != args.len) try e.out.print("if(case{d}=={d})case{d}={d};\n", .{ id, args.len, id, fallback });
     const previous = try e.beginZone();
@@ -216,19 +222,21 @@ pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!
         try e.put("Pack.pattern(");
         try e.emit(args[0]);
         try e.put(if (is(op, "asArray")) ",true)" else ",false)");
-    } else if (is(op, "get") and is(tag(args[0]), "global") and (is(tag(args[1]), "str") or is(tag(args[1]), "num"))) {
-        try e.put("Collection.getBorrowed(globalSlot(");
-        try e.index(at(args[0], 1));
-        try e.put(").*, ");
+    } else if (is(op, "get") and e.isSimpleNonMutating(args[1]) and ((is(tag(args[0]), "global") and (is(tag(args[1]), "str") or is(tag(args[1]), "num"))) or is(tag(args[0]), "env") or is(tag(args[0]), "receiver") or (is(tag(args[0]), "local") and !e.isNumSlot(@intCast(at(args[0], 1).integer))))) {
+        try e.put("Collection.getBorrowed(");
+        try e.emitBorrowed(args[0]);
+        try e.put(", ");
         try e.emit(args[1]);
         try e.put(")");
-    } else if (is(op, "get") and (is(tag(args[0]), "env") or (is(tag(args[0]), "local") and !e.isNumSlot(@intCast(at(args[0], 1).integer))))) {
-        const is_env = is(tag(args[0]), "env");
-        try e.put(if (is_env) (if (e.async_mode) "Collection.getBorrowed(af.env[" else "Collection.getBorrowed(frame.env[") else (if (e.async_mode) "Collection.getBorrowed(af.slots[" else "Collection.getBorrowed(vars["));
-        try e.index(at(args[0], 1));
-        try e.put("], ");
+    } else if (is(op, "write") and e.isBorrowableWriteBase(args[0]) and e.isSimpleNonMutating(args[1]) and e.isSimpleNonMutating(args[2])) {
+        try e.put("Collection.setBorrowed(");
+        try e.emitBorrowed(args[0]);
+        try e.put(", ");
         try e.emit(args[1]);
-        try e.put(")");
+        try e.put(", ");
+        try e.emit(args[2]);
+        try e.put(");\n");
+        if (e.exceptions) try e.propagate();
     } else if (is(op, "get") or is(op, "write")) {
         const write = is(op, "write");
         try e.put(if (write) "Collection.set(" else "Collection.get(");
@@ -324,8 +332,36 @@ pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
     return true;
 }
 
+pub fn emitLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
+    if (is(op, "str")) {
+        try e.put("str(\"");
+        try e.escaped(args[0].string);
+        try e.put("\")");
+    } else if (is(op, "bigint")) {
+        try e.put("BigIntBuiltin.literal(\"");
+        try e.escaped(args[0].string);
+        try e.put("\")");
+    } else if (is(op, "special")) {
+        try e.put(if (is(args[0].string, "NaN")) "num(std.math.nan(f64))" else "num(std.math.inf(f64))");
+    } else if (is(op, "num")) {
+        const f = switch (args[0]) {
+            .float => |v| v,
+            .integer => |v| @as(f64, @floatFromInt(v)),
+            .number_string => |s| std.fmt.parseFloat(f64, s) catch unreachable,
+            else => unreachable,
+        };
+        try e.out.print("num(@bitCast(@as(u64, {d})))", .{@as(u64, @bitCast(f))});
+    } else if (is(op, "bool")) {
+        try e.put(if (args[0].bool) "boolean(true)" else "boolean(false)");
+    } else if (is(op, "null") or is(op, "undefined")) {
+        try e.put(if (is(op, "null")) "V.nil" else "V.undef");
+    } else return false;
+    return true;
+}
+
 fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
     if (!e.async_mode and try native.tryEmitSlotOp(e, op, args)) return true;
+    if (try emitLiteral(e, op, args)) return true;
     if (is(op, "parameter")) {
         if (e.exceptions) try e.out.print("frame.take(&consumed,{d})", .{args[0].integer}) else try e.out.print("Builtins.arg(frame.args,{d})", .{args[0].integer});
     } else if (is(op, "rest")) {
@@ -383,68 +419,87 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
         try e.put(if (is(op, "argv")) "argument(" else if (is(op, "env")) (if (e.async_mode) "af.env[" else "frame.env[") else (if (e.async_mode) "af.slots[" else "vars["));
         try e.index(args[0]);
         try e.put(if (is(op, "argv")) ")" else "].read()");
-    } else if (is(op, "str")) {
-        try e.put("str(\"");
-        try e.escaped(args[0].string);
-        try e.put("\")");
-    } else if (is(op, "bigint")) {
-        try e.put("BigIntBuiltin.literal(\"");
-        try e.escaped(args[0].string);
-        try e.put("\")");
-    } else if (is(op, "special")) {
-        try e.put(if (is(args[0].string, "NaN")) "num(std.math.nan(f64))" else "num(std.math.inf(f64))");
-    } else if (is(op, "num")) {
-        const f = switch (args[0]) {
-            .float => |v| v,
-            .integer => |v| @as(f64, @floatFromInt(v)),
-            .number_string => |s| std.fmt.parseFloat(f64, s) catch unreachable,
-            else => unreachable,
-        };
-        try e.out.print("num(@bitCast(@as(u64, {d})))", .{@as(u64, @bitCast(f))});
-    } else if (is(op, "bool")) {
-        try e.put(if (args[0].bool) "boolean(true)" else "boolean(false)");
-    } else if (is(op, "null") or is(op, "undefined")) {
-        try e.put(if (is(op, "null")) "V.nil" else "V.undef");
     } else return false;
     return true;
+}
+
+fn tryEmitBorrowedExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!bool {
+    if (is(op, "typeof") and args.len == 1 and e.isBorrowable(args[0])) {
+        try e.put("Flow.typeNameBorrowed(");
+        try e.emitBorrowed(args[0]);
+        try e.put(")");
+        return true;
+    }
+    if (is(op, "!") and args.len == 1 and e.isBorrowable(args[0])) {
+        try e.put("boolean(!V.truthy(");
+        try e.emitBorrowed(args[0]);
+        try e.put("))");
+        return true;
+    }
+    if ((is(op, "===") or is(op, "!==") or is(op, "==") or is(op, "!=")) and args.len == 2) {
+        if (e.isBorrowable(args[0]) and e.isBorrowable(args[1])) {
+            try e.put("boolean(");
+            try e.emitEqPrefix(op);
+            try e.emitBorrowed(args[0]);
+            try e.put(", ");
+            try e.emitBorrowed(args[1]);
+            try e.put("))");
+            return true;
+        }
+        if (e.isHeapBorrowable(args[1])) {
+            try e.out.print("eq{d}: {{ const _e{d}: V = ", .{ id, id });
+            try e.emit(args[0]);
+            try e.out.print("; defer _e{d}.drop(); break :eq{d} boolean(", .{ id, id });
+            try e.emitEqPrefix(op);
+            try e.out.print("_e{d}, ", .{id});
+            try e.emitBorrowed(args[1]);
+            try e.put(")); }");
+            return true;
+        }
+    }
+    return false;
+}
+
+fn tryEmitFlowOp(e: anytype, op: S, args: []const Json) WriteError!bool {
+    inline for (.{
+        .{ "typeof", "Flow.typeName(" },                   .{ "void", "Flow.ignore(" },
+        .{ "errorObject", "Flow.makeError(" },             .{ "isError", "Flow.isError(" },
+        .{ "isDomException", "Flow.isDomException(" },     .{ "isEventTarget", "Flow.isEventTarget(" },
+        .{ "isObjectInstance", "Flow.isObjectInstance(" }, .{ "isBuffer", "Flow.isBufferInstance(" },
+        .{ "isTextEncoder", "Flow.isTextCodec(true," },    .{ "isTextDecoder", "Flow.isTextCodec(false," },
+        .{ "isEvent", "Flow.isEvent(false," },             .{ "isCustomEvent", "Flow.isEvent(true," },
+        .{ "isBlob", "Flow.isBlob(false," },               .{ "isFile", "Flow.isBlob(true," },
+        .{ "isCryptoKey", "Flow.isCryptoKey(" },
+    }) |p| if (is(op, p[0])) {
+        try e.put(p[1]);
+        try e.emit(args[0]);
+        try e.put(")");
+        return true;
+    };
+    inline for (.{
+        .{ "isKind", "Flow.isKind" },     .{ "isTypedArray", "Flow.isTypedArray" },
+        .{ "isStream", "Flow.isStream" }, .{ "isWebStream", "Flow.isWebStream" },
+    }) |p| if (is(op, p[0])) {
+        try e.out.print("{s}(.{s},", .{ p[1], args[0].string });
+        try e.emit(args[1]);
+        try e.put(")");
+        return true;
+    };
+    if (is(op, "isErrorNamed") or is(op, "isTagged")) {
+        try e.out.print("{s}(\"{s}\",", .{ if (is(op, "isTagged")) "Flow.isTagged" else "ErrorExtra.isErrorNamed", args[0].string });
+        try e.emit(args[1]);
+        try e.put(")");
+        return true;
+    }
+    return false;
 }
 
 pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!void {
     if (try emitSlotAndLiteral(e, op, args)) return;
     if (!e.async_mode and try native.tryEmitExpr(e, op, args)) return;
-    if (is(op, "typeof") or is(op, "void") or is(op, "errorObject") or is(op, "isError") or is(op, "isDomException") or is(op, "isEventTarget") or is(op, "isObjectInstance") or is(op, "isBuffer") or is(op, "isTextEncoder") or is(op, "isTextDecoder") or is(op, "isEvent") or is(op, "isCustomEvent") or is(op, "isBlob") or is(op, "isFile")) {
-        try e.put(if (is(op, "typeof")) "Flow.typeName(" else if (is(op, "void")) "Flow.ignore(" else if (is(op, "isError")) "Flow.isError(" else if (is(op, "isDomException")) "Flow.isDomException(" else if (is(op, "isEventTarget")) "Flow.isEventTarget(" else if (is(op, "isObjectInstance")) "Flow.isObjectInstance(" else if (is(op, "isBuffer")) "Flow.isBufferInstance(" else if (is(op, "isTextEncoder")) "Flow.isTextCodec(true," else if (is(op, "isTextDecoder")) "Flow.isTextCodec(false," else if (is(op, "isEvent")) "Flow.isEvent(false," else if (is(op, "isCustomEvent")) "Flow.isEvent(true," else if (is(op, "isBlob")) "Flow.isBlob(false," else if (is(op, "isFile")) "Flow.isBlob(true," else "Flow.makeError(");
-        try e.emit(args[0]);
-        try e.put(")");
-    } else if (is(op, "isErrorNamed")) {
-        try e.out.print("ErrorExtra.isErrorNamed(\"{s}\",", .{args[0].string});
-        try e.emit(args[1]);
-        try e.put(")");
-    } else if (is(op, "isKind")) {
-        try e.out.print("Flow.isKind(.{s},", .{args[0].string});
-        try e.emit(args[1]);
-        try e.put(")");
-    } else if (is(op, "isTypedArray")) {
-        try e.out.print("Flow.isTypedArray(.{s},", .{args[0].string});
-        try e.emit(args[1]);
-        try e.put(")");
-    } else if (is(op, "isStream")) {
-        try e.out.print("Flow.isStream(.{s},", .{args[0].string});
-        try e.emit(args[1]);
-        try e.put(")");
-    } else if (is(op, "isWebStream")) {
-        try e.out.print("Flow.isWebStream(.{s},", .{args[0].string});
-        try e.emit(args[1]);
-        try e.put(")");
-    } else if (is(op, "isTagged")) {
-        try e.out.print("Flow.isTagged(\"{s}\",", .{args[0].string});
-        try e.emit(args[1]);
-        try e.put(")");
-    } else if (is(op, "isCryptoKey")) {
-        try e.put("Flow.isCryptoKey(");
-        try e.emit(args[0]);
-        try e.put(")");
-    } else if (is(op, "seq")) {
+    if (try tryEmitBorrowedExpr(e, op, args, id)) return;
+    if (try tryEmitFlowOp(e, op, args)) return;
+    if (is(op, "seq")) {
         try e.out.print("seq{d}: {{ ", .{id});
         for (args[0 .. args.len - 1]) |s| try e.emit(s);
         try e.out.print("break :seq{d} ", .{id});

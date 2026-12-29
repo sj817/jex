@@ -95,7 +95,7 @@ const AbortSignalObj = struct {
             for (snap_deps.items) |dep| dep.drop();
             snap_deps.deinit(allocator);
         }
-        for (snap_deps.items) |dep| dep.abort_signal.?.collectAndMark(dep, self.reason.read(), order);
+        for (snap_deps.items) |dep| dep.data.abort_signal.?.collectAndMark(dep, self.reason.read(), order);
     }
     fn triggerAbort(self: *AbortSignalObj, sig_col: *Collection, reason_opt: ?V) void {
         if (self.aborted) {
@@ -110,7 +110,7 @@ const AbortSignalObj = struct {
         }
         self.collectAndMark(sig_col, reason_val, &order);
         for (order.items) |col| {
-            const sig = col.abort_signal.?;
+            const sig = col.data.abort_signal.?;
             var snap_listeners = sig.listeners;
             sig.listeners = .empty;
             defer {
@@ -158,9 +158,9 @@ const AbortBuiltin = struct {
     }
     fn controllerMethod(comptime name: []const u8, base: V, args: []const V) V {
         if (comptime eq(u8, name, "abort")) {
-            const c = base.collection.abort_controller.?;
+            const c = base.collection.data.abort_controller.?;
             const reason_opt: ?V = if (args.len > 0 and args[0] != .undef) args[0].read() else null;
-            c.signal_col.abort_signal.?.triggerAbort(c.signal_col, reason_opt);
+            c.signal_col.data.abort_signal.?.triggerAbort(c.signal_col, reason_opt);
             return .undef;
         }
         fail("unsupported AbortController method");
@@ -179,7 +179,7 @@ const AbortBuiltin = struct {
         defer frame.releaseExtra(0);
         const sig_col = frame.env[0].collection;
         const err_v = makeDomError("TimeoutError", "The operation was aborted due to timeout", 23);
-        sig_col.abort_signal.?.triggerAbort(sig_col, err_v);
+        sig_col.data.abort_signal.?.triggerAbort(sig_col, err_v);
         return .undef;
     }
     fn signalTimeoutStatic(args: []const V) V {
@@ -219,7 +219,7 @@ const AbortBuiltin = struct {
             sources.append(allocator, item.collection) catch @panic("out of memory");
         }
         for (sources.items) |src_col| {
-            const src_sig = src_col.abort_signal.?;
+            const src_sig = src_col.data.abort_signal.?;
             if (src_sig.aborted) {
                 const pre = AbortSignalObj.create();
                 pre.aborted = true;
@@ -230,7 +230,7 @@ const AbortBuiltin = struct {
         const composite_v = Collection.makeAbortSignal(AbortSignalObj.create());
         const composite_col = composite_v.collection;
         for (sources.items) |src_col| {
-            const src_sig = src_col.abort_signal.?;
+            const src_sig = src_col.data.abort_signal.?;
             if (std.mem.indexOfScalar(*Collection, src_sig.dependents.items, composite_col) == null) {
                 src_sig.dependents.append(allocator, composite_col.read().collection) catch @panic("out of memory");
             }
@@ -246,7 +246,7 @@ const AbortBuiltin = struct {
         return .undef;
     }
     fn signalMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const s = base.collection.abort_signal.?;
+        const s = base.collection.data.abort_signal.?;
         if (comptime eq(u8, name, "throwIfAborted")) {
             if (s.aborted) pending = s.reason.read();
             return .undef;

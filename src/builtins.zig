@@ -285,7 +285,9 @@ const Builtins = struct {
         if (base == .collection and base.collection.kind == .object) {
             if (base.collection.lookup(name)) |slot| return CallableProps.invokeSlot(slot, base, args);
             if (LangOps.lookupAccessor(base.collection, "\x00g:", name)) |g| {
-                const fv = if (g.* == .callable) g.callable.callWithReceiver(base, &.{}) else V.undef;
+                const gf = g.read();
+                defer gf.drop();
+                const fv = if (gf == .callable) gf.callable.callWithReceiver(base, &.{}) else V.undef;
                 return CallableProps.invokeVal(fv, base, args);
             }
             if (base.collection.class_id != null) {
@@ -351,7 +353,7 @@ const Builtins = struct {
                 .crypto_hash => if (comptime feat.crypto) NodeCrypto.method(name, base, args) else unreachable,
                 .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params => NodeDispatch.extendedMethod(name, base, args),
                 .async_frame => if (comptime feat.async_rt) blk: {
-                    if (comptime feat.obj_extra) if (base.collection.async_frame.?.gen_mode == .sync_gen) {
+                    if (comptime feat.obj_extra) if (base.collection.data.async_frame.?.gen_mode == .sync_gen) {
                         if (IteratorHelpers.method(name, base, args)) |res| break :blk res;
                     };
                     break :blk GeneratorOps.method(name, base, args);
@@ -451,7 +453,7 @@ const Builtins = struct {
             const start = position(first, items.len, 0, true);
             const end = position(arg(args, 1), items.len, items.len, true);
             const result = Collection.make(true, &.{});
-            result.collection.items = allocator.alloc(V, end -| start) catch @panic("out of memory");
+            result.collection.allocItems(end -| start);
             for (result.collection.items, 0..) |*slot, i| slot.* = items[start + i].read();
             return result;
         }
@@ -465,25 +467,33 @@ const Builtins = struct {
             return if (includes) boolean(false) else num(-1);
         }
         if (comptime eq(u8, name, "join")) {
+            if (items.len == 0) return str("");
             var sep_buf: [64]u8 = undefined;
             const sep = if (first == .undef) "," else asText(first, &sep_buf);
+            if (items.len == 1) return if (items[0] == .nil or items[0] == .undef) str("") else if (items[0] == .str) items[0].read() else String.copy(asText(items[0], &sep_buf));
+            var est = std.math.mul(usize, sep.len, items.len - 1) catch @panic("out of memory");
+            for (items) |v| est +|= if (v == .str) v.str.bytes.len else if (v == .nil or v == .undef) 0 else 8;
             var buf: std.ArrayList(u8) = .empty;
+            buf.ensureTotalCapacity(allocator, @min(est, 1024 * 1024)) catch @panic("out of memory");
             for (items, 0..) |v, i| {
                 if (i > 0) buf.appendSlice(allocator, sep) catch @panic("out of memory");
                 if (v == .nil or v == .undef) continue;
                 var tmp: [64]u8 = undefined;
                 buf.appendSlice(allocator, asText(v, &tmp)) catch @panic("out of memory");
             }
+            if (buf.items.len <= 1) {
+                const res = String.copy(buf.items);
+                buf.deinit(allocator);
+                return res;
+            }
             return String.adopt(buf.toOwnedSlice(allocator) catch @panic("out of memory"));
         }
         if (comptime eq(u8, name, "push")) {
             if (a.is_frozen or !a.is_extensible) return Flow.throwError("TypeError", "Cannot add property, object is not extensible");
-            for (args) |v| if (v.storage()) |node| {
-                Collection.epoch += 1;
-                if (node.reaches(a)) fail("cyclic reference");
-            };
-            a.items = allocator.realloc(items, items.len + args.len) catch @panic("out of memory");
-            for (args, items.len..) |v, i| a.items[i] = v.read();
+            for (args) |v| CollectionOps.checkCycle(a, v);
+            const old_len = a.items.len;
+            a.resizeItems(old_len + args.len);
+            for (args, old_len..) |v, i| a.items[i] = v.read();
             return size(a.items.len);
         }
         if (comptime eq(u8, name, "keys")) return Collection.makeIterator(a, .keys);
@@ -493,98 +503,48 @@ const Builtins = struct {
             if (a.is_frozen or a.is_sealed) return Flow.throwError("TypeError", "Cannot delete property of frozen or sealed array");
             if (items.len == 0) return .undef;
             const last = items[items.len - 1];
-            a.items = allocator.realloc(items, items.len - 1) catch @panic("out of memory");
+            a.resizeItems(items.len - 1);
             return last;
         }
         fail("unsupported array method");
     }
 
+    inline fn isAscii(bytes: []const u8) bool {
+        for (bytes) |b| if (b >= 0x80) return false;
+        return true;
+    }
     // Text is stored as UTF-8. JavaScript offsets count UTF-16 code units.
     fn units(bytes: []const u8) []u16 {
         return std.unicode.utf8ToUtf16LeAlloc(allocator, bytes) catch fail("invalid UTF-8");
     }
     fn fromUnits(s: []const u16) V {
+        if (s.len == 0) return str("");
+        if (s.len == 1 and s[0] < 128) return str(ascii_chars[s[0]..][0..1]);
         return String.adopt(std.unicode.utf16LeToUtf8Alloc(allocator, s) catch fail("isolated UTF-16 surrogate"));
     }
     fn stringProperty(bytes: []const u8, key: []const u8) V {
-        if (eq(u8, key, "length")) return size(std.unicode.calcUtf16LeLen(bytes) catch fail("invalid UTF-8"));
+        if (eq(u8, key, "length")) return size(if (isAscii(bytes)) bytes.len else std.unicode.calcUtf16LeLen(bytes) catch fail("invalid UTF-8"));
         if (key.len == 0 or (key.len > 1 and key[0] == '0')) return .undef;
         for (key) |c| if (c < '0' or c > '9') return .undef;
         const i = std.fmt.parseInt(usize, key, 10) catch return .undef;
+        if (isAscii(bytes)) return if (i < bytes.len) str(ascii_chars[bytes[i]..][0..1]) else .undef;
         const s = units(bytes);
         defer allocator.free(s);
         return if (i < s.len) fromUnits(s[i..][0..1]) else .undef;
     }
     fn string(comptime name: []const u8, base: V, args: []const V) V {
         const bytes = base.str.bytes;
-        const first = arg(args, 0);
-        const second = arg(args, 1);
-        if (comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toUpperCase") or eq(u8, name, "toLocaleLowerCase") or eq(u8, name, "toLocaleUpperCase")) {
-            const lower = comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toLocaleLowerCase");
-            for (bytes) |byte| if (!std.ascii.isAscii(byte)) fail("case conversion requires ASCII");
-            const out = allocator.dupe(u8, bytes) catch @panic("out of memory");
-            for (out) |*b| b.* = if (lower) std.ascii.toLower(b.*) else std.ascii.toUpper(b.*);
-            return String.adopt(out);
-        }
+        if (comptime eq(u8, name, "toString") or eq(u8, name, "valueOf") or eq(u8, name, "toWellFormed")) return base.read();
+        if (comptime eq(u8, name, "isWellFormed")) return boolean(true);
+        if (comptime eq(u8, name, "repeat")) return StringExtra.repeat(base, args);
+        if (comptime eq(u8, name, "concat")) return StringExtra.concat(base, args);
+        if (comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toUpperCase") or eq(u8, name, "toLocaleLowerCase") or eq(u8, name, "toLocaleUpperCase"))
+            return StringExtra.changeCase(base, comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toLocaleLowerCase"));
+        if (isAscii(bytes)) if (StringExtra.unitMethod(u8, name, base, bytes, args)) |res| return res;
         const s = units(bytes);
         defer allocator.free(s);
+        if (StringExtra.unitMethod(u16, name, base, s, args)) |res| return res;
         if (StringExtra.method(name, base, s, args)) |res| return res;
-        if (comptime eq(u8, name, "trim")) {
-            return fromUnits(std.mem.trim(u16, s, &NumberBuiltin.spaces));
-        }
-        if (comptime eq(u8, name, "slice") or eq(u8, name, "substring")) {
-            const slice = comptime eq(u8, name, "slice");
-            const start = position(first, s.len, 0, slice);
-            const end = position(second, s.len, s.len, slice);
-            return fromUnits(s[if (slice) start else @min(start, end)..@max(start, end)]);
-        }
-        if (comptime eq(u8, name, "at") or eq(u8, name, "charAt") or eq(u8, name, "charCodeAt")) {
-            if (comptime !eq(u8, name, "at")) {
-                const n = integer(first);
-                if (n < 0 or n >= @as(f64, @floatFromInt(s.len))) return if (comptime eq(u8, name, "charAt")) str("") else num(nan);
-            }
-            const i = at(first, s.len) orelse return .undef;
-            if (comptime eq(u8, name, "charCodeAt")) return size(s[i]);
-            return fromUnits(s[i..][0..1]);
-        }
-        if (comptime eq(u8, name, "split")) {
-            const raw_limit = if (second == .undef) 4294967295.0 else integer(second);
-            const limit: usize = if (std.math.isFinite(raw_limit)) @intFromFloat(@mod(raw_limit, 4294967296.0)) else 0;
-            if (limit == 0) return Collection.make(true, &.{});
-            if (first == .undef) return Collection.make(true, &.{String.concat(bytes, "")});
-            if (comptime feat.regex) if (first == .collection and first.collection.kind == .regexp)
-                return RegexBuiltin.stringSplit(s, first.collection.regex.?, limit);
-            var sbuf: [64]u8 = undefined;
-            const sep = units(asText(first, &sbuf));
-            defer allocator.free(sep);
-            var fields: std.ArrayList(V) = .empty;
-            if (sep.len == 0) {
-                for (0..@min(s.len, limit)) |i| fields.append(allocator, fromUnits(s[i..][0..1])) catch @panic("out of memory");
-            } else {
-                var iter = std.mem.splitSequence(u16, s, sep);
-                while (iter.next()) |field| {
-                    fields.append(allocator, fromUnits(field)) catch @panic("out of memory");
-                    if (fields.items.len == limit) break;
-                }
-            }
-            defer fields.deinit(allocator);
-            return Collection.make(true, fields.items);
-        }
-        if (first == .collection and first.collection.kind == .regexp) {
-            if (comptime eq(u8, name, "startsWith") or eq(u8, name, "endsWith") or eq(u8, name, "includes"))
-                return Flow.throwError("TypeError", "First argument must not be a regular expression");
-        }
-        var buf: [64]u8 = undefined;
-        const needle = units(asText(first, &buf));
-        defer allocator.free(needle);
-        const start = position(second, s.len, 0, false);
-        if (comptime eq(u8, name, "startsWith")) return boolean(std.mem.startsWith(u16, s[start..], needle));
-        if (comptime eq(u8, name, "endsWith")) return boolean(std.mem.endsWith(u16, s[0..position(second, s.len, s.len, false)], needle));
-        if (comptime eq(u8, name, "includes") or eq(u8, name, "indexOf")) {
-            const found = if (needle.len == 0) start else std.mem.findPos(u16, s, start, needle);
-            if (comptime eq(u8, name, "includes")) return boolean(found != null);
-            return if (found) |i| size(i) else num(-1);
-        }
         fail("unsupported string method: " ++ name);
     }
 };

@@ -108,7 +108,7 @@ const PromiseComb = struct {
             return out_p;
         }
         const results = Collection.make(true, &.{});
-        results.collection.items = allocator.alloc(V, n) catch @panic("out of memory");
+        results.collection.allocItems(n);
         @memset(results.collection.items, .undef);
         const state = Collection.make(true, &.{ out_p.read(), Builtins.size(n), results, boolean(false) });
         defer state.drop();
@@ -159,7 +159,7 @@ const PromiseComb = struct {
             return out_p;
         }
         const results = Collection.make(true, &.{});
-        results.collection.items = allocator.alloc(V, n) catch @panic("out of memory");
+        results.collection.allocItems(n);
         @memset(results.collection.items, .undef);
         const state = Collection.make(true, &.{ out_p.read(), Builtins.size(n), results });
         defer state.drop();
@@ -265,7 +265,7 @@ const PromiseComb = struct {
             return out_p;
         }
         const errors = Collection.make(true, &.{});
-        errors.collection.items = allocator.alloc(V, n) catch @panic("out of memory");
+        errors.collection.allocItems(n);
         @memset(errors.collection.items, .undef);
         const state = Collection.make(true, &.{ out_p.read(), Builtins.size(n), errors, boolean(false) });
         defer state.drop();

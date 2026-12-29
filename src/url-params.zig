@@ -260,7 +260,7 @@ const UrlParamsBuiltin = struct {
         if (init == .collection) {
             const c = init.collection;
             if (c.kind == .search_params) {
-                for (c.search_params.?.entries.items) |pair| sp.appendCopy(pair.key, pair.value);
+                for (c.data.search_params.?.entries.items) |pair| sp.appendCopy(pair.key, pair.value);
                 return Collection.makeSearchParams(sp);
             }
             if (c.kind == .object) {
@@ -370,7 +370,7 @@ const UrlParamsBuiltin = struct {
         return .undef;
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const sp = base.collection.search_params.?;
+        const sp = base.collection.data.search_params.?;
         if (comptime eq(u8, name, "append")) {
             if (args.len < 2) return throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"name\" and \"value\" arguments must be specified");
             if (!use_arc) fail("URLSearchParams mutation requires ARC");

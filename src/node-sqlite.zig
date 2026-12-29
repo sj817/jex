@@ -270,7 +270,7 @@ const NodeSqlite = struct {
             .collection => |c| blk: {
                 if (comptime feat.bigint) {
                     if (c.kind == .bigint) {
-                        const i = c.bigint.?.toI64Exact() orelse return failBool(throwRange("BigInt value is too large to bind"));
+                        const i = c.data.bigint.?.toI64Exact() orelse return failBool(throwRange("BigInt value is too large to bind"));
                         break :blk sqlite3_bind_int64(stmt, idx, i);
                     }
                 }
@@ -509,7 +509,7 @@ const NodeSqlite = struct {
         };
     }
 
-    fn meth(code: *const fn (Frame) V, arity: usize, id: usize) V {
+    fn meth(code: *const fn (Frame) V, arity: u16, id: u32) V {
         return .{ .callable = .{ .code = code, .arity = arity, .named = id, .env = null } };
     }
     fn makeStmtObject(id: u64) V {

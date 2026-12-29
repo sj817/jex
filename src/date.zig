@@ -158,7 +158,7 @@ const DateBuiltin = struct {
         if (args.len == 0) return Collection.makeDate(nowMs());
         if (args.len == 1) {
             const v = args[0];
-            if (v == .collection and v.collection.kind == .date) return Collection.makeDate(v.collection.time_ms);
+            if (v == .collection and v.collection.kind == .date) return Collection.makeDate(v.collection.data.time_ms);
             if (v == .str) return Collection.makeDate(DateParse.parseString(v.str.bytes));
             return Collection.makeDate(timeClip(NumberBuiltin.toNumber(v)));
         }
@@ -269,11 +269,11 @@ const DateBuiltin = struct {
     fn setComponent(comptime field: []const u8, col: *Collection, args: []const V, is_utc: bool) V {
         if (!use_arc) fail("date mutation requires ARC");
         const allow_nan = comptime eq(u8, field, "FullYear");
-        if (!std.math.isFinite(col.time_ms) and !allow_nan) {
-            col.time_ms = nan;
+        if (!std.math.isFinite(col.data.time_ms) and !allow_nan) {
+            col.data.time_ms = nan;
             return num(nan);
         }
-        const base_ms = if (std.math.isFinite(col.time_ms)) (if (is_utc) col.time_ms else utcToLocal(col.time_ms)) else 0.0;
+        const base_ms = if (std.math.isFinite(col.data.time_ms)) (if (is_utc) col.data.time_ms else utcToLocal(col.data.time_ms)) else 0.0;
         const c = decompose(base_ms);
         var y: f64 = @floatFromInt(c.year);
         var mo: f64 = @floatFromInt(c.month);
@@ -308,31 +308,31 @@ const DateBuiltin = struct {
             ms = a0;
         }
         const combined = makeDay(y, mo, da) * ms_per_day + makeTime(hr, mi, se, ms);
-        col.time_ms = timeClip(if (is_utc) combined else localToUtc(combined));
-        return num(col.time_ms);
+        col.data.time_ms = timeClip(if (is_utc) combined else localToUtc(combined));
+        return num(col.data.time_ms);
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         const col = base.collection;
-        if (comptime eq(u8, name, "getTime") or eq(u8, name, "valueOf")) return num(col.time_ms);
+        if (comptime eq(u8, name, "getTime") or eq(u8, name, "valueOf")) return num(col.data.time_ms);
         if (comptime eq(u8, name, "setTime")) {
             if (!use_arc) fail("date mutation requires ARC");
-            col.time_ms = timeClip(NumberBuiltin.toNumber(Builtins.arg(args, 0)));
-            return num(col.time_ms);
+            col.data.time_ms = timeClip(NumberBuiltin.toNumber(Builtins.arg(args, 0)));
+            return num(col.data.time_ms);
         }
-        if (comptime eq(u8, name, "toISOString")) return formatIso(col.time_ms);
-        if (comptime eq(u8, name, "toUTCString")) return formatUtc(col.time_ms);
-        if (comptime eq(u8, name, "toString")) return formatLocalString(col.time_ms, .full);
-        if (comptime eq(u8, name, "toDateString")) return formatLocalString(col.time_ms, .date_only);
-        if (comptime eq(u8, name, "toTimeString")) return formatLocalString(col.time_ms, .time_only);
-        if (comptime eq(u8, name, "toJSON")) return toJson(col.time_ms);
+        if (comptime eq(u8, name, "toISOString")) return formatIso(col.data.time_ms);
+        if (comptime eq(u8, name, "toUTCString")) return formatUtc(col.data.time_ms);
+        if (comptime eq(u8, name, "toString")) return formatLocalString(col.data.time_ms, .full);
+        if (comptime eq(u8, name, "toDateString")) return formatLocalString(col.data.time_ms, .date_only);
+        if (comptime eq(u8, name, "toTimeString")) return formatLocalString(col.data.time_ms, .time_only);
+        if (comptime eq(u8, name, "toJSON")) return toJson(col.data.time_ms);
         if (comptime eq(u8, name, "getTimezoneOffset")) {
-            if (!std.math.isFinite(col.time_ms)) return num(nan);
-            return num((col.time_ms - utcToLocal(col.time_ms)) / 60_000.0 + 0.0);
+            if (!std.math.isFinite(col.data.time_ms)) return num(nan);
+            return num((col.data.time_ms - utcToLocal(col.data.time_ms)) / 60_000.0 + 0.0);
         }
         inline for (.{ "FullYear", "Month", "Date", "Day", "Hours", "Minutes", "Seconds", "Milliseconds" }) |f| {
-            if (comptime eq(u8, name, "getUTC" ++ f)) return getComponent(f, col.time_ms, true);
-            if (comptime eq(u8, name, "get" ++ f)) return getComponent(f, col.time_ms, false);
+            if (comptime eq(u8, name, "getUTC" ++ f)) return getComponent(f, col.data.time_ms, true);
+            if (comptime eq(u8, name, "get" ++ f)) return getComponent(f, col.data.time_ms, false);
         }
         inline for (.{ "FullYear", "Month", "Date", "Hours", "Minutes", "Seconds", "Milliseconds" }) |f| {
             if (comptime eq(u8, name, "setUTC" ++ f)) return setComponent(f, col, args, true);

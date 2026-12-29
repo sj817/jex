@@ -227,7 +227,7 @@ const TextCodecBuiltin = struct {
         const owned: ?[]u8 = if (src_v == .undef) null else RtHelpers.toWebString(src_v);
         defer if (owned) |s| allocator.free(s);
         const src: []const u8 = owned orelse "";
-        const dst = dst_v.collection.bytes.?.slice();
+        const dst = dst_v.collection.data.bytes.?.slice();
         var pos: usize = 0;
         var read: usize = 0;
         var written: usize = 0;
@@ -304,7 +304,7 @@ const TextCodecBuiltin = struct {
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const tc = base.collection.text_codec.?;
+        const tc = base.collection.data.text_codec.?;
         if (tc.mode == .encoder) {
             if (comptime eq(u8, name, "encode")) {
                 const src = Builtins.arg(args, 0);

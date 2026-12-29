@@ -60,7 +60,7 @@ const ProxyOps = struct {
         trap: ?V,
 
         fn open(proxy_v: V, trap_name: []const u8) ?TrapCtx {
-            const p = proxy_v.collection.proxy.?;
+            const p = proxy_v.collection.data.proxy.?;
             if (!p.checkRevoked()) return null;
             const target = p.target.read();
             const handler = p.handler.read();
@@ -133,13 +133,13 @@ const ProxyOps = struct {
         return !((comptime feat.symbol) and v.collection.kind == .symbol);
     }
     fn isCallableTarget(v: V) bool {
-        return v == .callable or (v == .collection and v.collection.is_class) or (isProxy(v) and v.collection.proxy.?.is_callable);
+        return v == .callable or (v == .collection and v.collection.is_class) or (isProxy(v) and v.collection.data.proxy.?.is_callable);
     }
     fn isConstructibleTarget(v: V) bool {
-        return (v == .collection and v.collection.is_class) or (v == .callable and v.callable.fn_kind == .normal) or (isProxy(v) and v.collection.proxy.?.is_constructible);
+        return (v == .collection and v.collection.is_class) or (v == .callable and v.callable.fn_kind == .normal) or (isProxy(v) and v.collection.data.proxy.?.is_constructible);
     }
     fn isArray(proxy_v: V) V {
-        const p = proxy_v.collection.proxy.?;
+        const p = proxy_v.collection.data.proxy.?;
         if (!p.checkRevoked()) return .undef;
         const target = p.target.read();
         defer target.drop();
@@ -198,7 +198,7 @@ const ProxyOps = struct {
     fn keyEqual(a: V, b: V) bool {
         if (a == .str and b == .str) return eq(u8, a.str.bytes, b.str.bytes);
         if (comptime feat.symbol) if (a == .collection and b == .collection and a.collection.kind == .symbol and b.collection.kind == .symbol)
-            return a.collection.symbol.?.id == b.collection.symbol.?.id;
+            return a.collection.data.symbol.?.id == b.collection.data.symbol.?.id;
         return false;
     }
     fn hasKeyInList(list: []const V, key_v: V) bool {
@@ -251,7 +251,7 @@ const ProxyOps = struct {
 
     fn ownDataSlot(c: *Collection, key_v: V) ?*V {
         if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
-            return if (c.kind == .object) c.lookupSymbol(key_v.collection.symbol.?.id) else null;
+            return if (c.kind == .object) c.lookupSymbol(key_v.collection.data.symbol.?.id) else null;
         };
         var buf: [64]u8 = undefined;
         const name = Collection.property(key_v, &buf);
@@ -466,7 +466,7 @@ const ProxyOps = struct {
 
     // Borrows proxy_v and this_v; CONSUMES elements of args; returns owned V.
     fn trapApply(proxy_v: V, this_v: V, args: []const V) V {
-        if (!proxy_v.collection.proxy.?.is_callable) return releaseAndThrow(args, "Proxy target is not callable");
+        if (!proxy_v.collection.data.proxy.?.is_callable) return releaseAndThrow(args, "Proxy target is not callable");
         const ctx = TrapCtx.open(proxy_v, "apply") orelse {
             Builtins.release(args);
             return .undef;
@@ -479,7 +479,7 @@ const ProxyOps = struct {
     }
     // Borrows proxy_v and new_target; CONSUMES elements of args; returns owned V.
     fn trapConstruct(proxy_v: V, args: []const V, new_target: V) V {
-        if (!proxy_v.collection.proxy.?.is_constructible) return releaseAndThrow(args, "Proxy target is not a constructor");
+        if (!proxy_v.collection.data.proxy.?.is_constructible) return releaseAndThrow(args, "Proxy target is not a constructor");
         const ctx = TrapCtx.open(proxy_v, "construct") orelse {
             Builtins.release(args);
             return .undef;

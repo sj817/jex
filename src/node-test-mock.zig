@@ -91,10 +91,7 @@ const NodeTestMock = struct {
                     if (tgt.lookup(m.target_prop)) |slot| {
                         slot.replace(m.orig_fn.read());
                     } else if (tgt.is_extensible) {
-                        const len = tgt.items.len;
-                        tgt.items = allocator.realloc(tgt.items, len + 2) catch @panic("out of memory");
-                        tgt.items[len] = RtHelpers.makeStr(m.target_prop);
-                        tgt.items[len + 1] = m.orig_fn.read();
+                        tgt.appendPair(RtHelpers.makeStr(m.target_prop), m.orig_fn.read());
                     }
                 }
             }
@@ -105,7 +102,7 @@ const NodeTestMock = struct {
         var i = tracked.items.len;
         while (i > 0) {
             i -= 1;
-            restoreOne(tracked.items[i].test_mock.?);
+            restoreOne(tracked.items[i].data.test_mock.?);
         }
     }
 
@@ -116,7 +113,7 @@ const NodeTestMock = struct {
         while (i > 0) {
             i -= 1;
             const mock_col = saved.items[i];
-            const m = mock_col.test_mock.?;
+            const m = mock_col.data.test_mock.?;
             restoreOne(m);
             clearAllRefs(m);
             mock_col.drop();
@@ -158,7 +155,7 @@ const NodeTestMock = struct {
         const mock_col = frame.env[0].collection;
         const keep_col = mock_col.read();
         defer keep_col.drop();
-        const m = mock_col.test_mock.?;
+        const m = mock_col.data.test_mock.?;
         const args_arr = makeArgsArray(frame.args);
         const call_idx = m.calls.items.len;
         const chosen = pickCallable(m, call_idx) orelse {
@@ -252,7 +249,7 @@ const NodeTestMock = struct {
             mock_fn.drop();
             return .undef;
         }
-        const m = mock_fn.callable.env.?.items[0].collection.test_mock.?;
+        const m = mock_fn.callable.env.?.items[0].collection.data.test_mock.?;
         m.orig_fn = orig.read();
         m.impl_fn = impl.read();
         m.target_obj = obj_v.collection.read().collection;
@@ -273,7 +270,7 @@ const NodeTestMock = struct {
         while (i > 0) {
             i -= 1;
             const mock_col = saved.items[i];
-            restoreOne(mock_col.test_mock.?);
+            restoreOne(mock_col.data.test_mock.?);
             mock_col.drop();
         }
         saved.deinit(allocator);
@@ -347,7 +344,7 @@ const NodeTestMock = struct {
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const m = base.collection.test_mock.?;
+        const m = base.collection.data.test_mock.?;
         if (comptime eq(u8, name, "callCount")) return Builtins.size(m.calls.items.len);
         if (comptime eq(u8, name, "mockImplementation")) {
             const cb = Builtins.arg(args, 0);

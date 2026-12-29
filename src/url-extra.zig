@@ -293,7 +293,7 @@ const UrlExtra = struct {
         defer Builtins.release(args);
         const first = Builtins.arg(args, 0);
         if (first == .collection and first.collection.kind == .url) {
-            return formatUrlObj(first.collection.url.?, Builtins.arg(args, 1));
+            return formatUrlObj(first.collection.data.url.?, Builtins.arg(args, 1));
         }
         if (first == .str) {
             if (UrlBuiltin.parseUrl(first.str.bytes, null)) |u| {
@@ -314,7 +314,7 @@ const UrlExtra = struct {
         if (v != .collection or v.collection.kind != .url) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"url\" argument must be an instance of URL");
         }
-        const u = v.collection.url.?;
+        const u = v.collection.data.url.?;
         const host_raw = if (u.hostname.len >= 2 and u.hostname[0] == '[' and u.hostname[u.hostname.len - 1] == ']')
             u.hostname[1 .. u.hostname.len - 1]
         else
@@ -368,18 +368,13 @@ const UrlExtra = struct {
             const val = RtHelpers.makeStr(pair.value);
             if (obj.collection.lookup(pair.key)) |slot| {
                 if (slot.* == .collection and slot.collection.kind == .array) {
-                    const len = slot.collection.items.len;
-                    slot.collection.items = allocator.realloc(slot.collection.items, len + 1) catch @panic("out of memory");
-                    slot.collection.items[len] = val;
+                    slot.collection.pushItem(val);
                 } else {
                     const prev = slot.read();
                     slot.replace(Collection.make(true, &.{ prev, val }));
                 }
             } else {
-                const len = obj.collection.items.len;
-                obj.collection.items = allocator.realloc(obj.collection.items, len + 2) catch @panic("out of memory");
-                obj.collection.items[len] = RtHelpers.makeStr(pair.key);
-                obj.collection.items[len + 1] = val;
+                obj.collection.appendPair(RtHelpers.makeStr(pair.key), val);
             }
         }
         return obj;
@@ -476,10 +471,7 @@ const UrlExtra = struct {
     fn newLegacyUrl(args: []const V) V {
         defer Builtins.release(args);
         const obj = buildLegacyResult(.nil, .nil, .nil, .nil, .nil, .nil, .nil, .nil, .nil, .nil, .nil, .nil);
-        const pairs = allocator.realloc(obj.collection.items, obj.collection.items.len + 2) catch @panic("out of memory");
-        pairs[pairs.len - 2] = str("\x00tag");
-        pairs[pairs.len - 1] = str("LegacyUrl");
-        obj.collection.items = pairs;
+        obj.collection.appendPair(str("\x00tag"), str("LegacyUrl"));
         return obj;
     }
 

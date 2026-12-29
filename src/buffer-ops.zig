@@ -5,7 +5,7 @@ const BufferOps = struct {
     fn isBuffer(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        return boolean(v == .collection and v.collection.kind == .bytes and v.collection.bytes.?.is_buffer);
+        return boolean(v == .collection and v.collection.kind == .bytes and v.collection.data.bytes.?.is_buffer);
     }
 
     fn byteLength(args: []const V) V {
@@ -34,7 +34,7 @@ const BufferOps = struct {
         const b = Builtins.arg(args, 1);
         if (a != .collection or a.collection.kind != .bytes or b != .collection or b.collection.kind != .bytes)
             return Flow.throwError("TypeError", "Buffer.compare arguments must be Uint8Array or Buffer");
-        return num(compareSlices(a.collection.bytes.?.slice(), b.collection.bytes.?.slice()));
+        return num(compareSlices(a.collection.data.bytes.?.slice(), b.collection.data.bytes.?.slice()));
     }
 
     fn bufferConcat(args: []const V) V {
@@ -46,7 +46,7 @@ const BufferOps = struct {
         for (list.collection.items) |item| {
             if (item != .collection or item.collection.kind != .bytes)
                 return Flow.throwError("TypeError", "Buffer.concat items must be Uint8Array or Buffer");
-            total += item.collection.bytes.?.len;
+            total += item.collection.data.bytes.?.len;
         }
         const raw_len = Builtins.arg(args, 1);
         if (raw_len != .undef) {
@@ -60,7 +60,7 @@ const BufferOps = struct {
         var pos: usize = 0;
         for (list.collection.items) |item| {
             if (pos >= total) break;
-            const s = item.collection.bytes.?.slice();
+            const s = item.collection.data.bytes.?.slice();
             const chunk = @min(s.len, total - pos);
             @memcpy(out[pos..][0..chunk], s[0..chunk]);
             pos += chunk;
@@ -126,7 +126,7 @@ const BufferOps = struct {
             return false;
         }
         if (fill_val == .collection and fill_val.collection.kind == .bytes) {
-            const pat = fill_val.collection.bytes.?.slice();
+            const pat = fill_val.collection.data.bytes.?.slice();
             if (pat.len == 0) return false;
             var pos: usize = 0;
             while (pos < target.len) {
@@ -176,7 +176,7 @@ const BufferOps = struct {
             owned_pat = BufferBuiltin.encodeString(needle_v.str.bytes, enc);
             break :blk owned_pat.?;
         } else if (needle_v == .collection and needle_v.collection.kind == .bytes)
-            needle_v.collection.bytes.?.slice()
+            needle_v.collection.data.bytes.?.slice()
         else
             return Flow.throwError("TypeError", "indexOf value must be string, number or Buffer");
         if (pat.len == 0) return if (is_includes) boolean(true) else Builtins.size(start);
@@ -221,7 +221,7 @@ const BufferOps = struct {
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         const c = base.collection;
-        const view = c.bytes.?;
+        const view = c.data.bytes.?;
         const slice = view.slice();
         if (intMethod(name, slice, args)) |res| return res;
         if (BufferExtra.extraMethod(name, base, slice, args)) |res| return res;
@@ -252,13 +252,13 @@ const BufferOps = struct {
             const other = Builtins.arg(args, 0);
             if (other != .collection or other.collection.kind != .bytes)
                 return Flow.throwError("TypeError", "equals argument must be a Buffer or Uint8Array");
-            return boolean(eq(u8, slice, other.collection.bytes.?.slice()));
+            return boolean(eq(u8, slice, other.collection.data.bytes.?.slice()));
         }
         if (comptime eq(u8, name, "compare")) {
             const other = Builtins.arg(args, 0);
             if (other != .collection or other.collection.kind != .bytes)
                 return Flow.throwError("TypeError", "compare argument must be a Buffer or Uint8Array");
-            return num(compareSlices(slice, other.collection.bytes.?.slice()));
+            return num(compareSlices(slice, other.collection.data.bytes.?.slice()));
         }
         if (comptime eq(u8, name, "indexOf") or eq(u8, name, "includes"))
             return indexOfBytes(slice, args, comptime eq(u8, name, "includes"));
@@ -315,9 +315,9 @@ const BufferOps = struct {
             if (off_f < 0 or !std.math.isFinite(off_f)) return Flow.throwError("RangeError", "Offset is out of bounds");
             const off: usize = @intFromFloat(off_f);
             if (src == .collection and src.collection.kind == .bytes) {
-                const sb = src.collection.bytes.?.slice();
+                const sb = src.collection.data.bytes.?.slice();
                 if (off + sb.len > slice.len) return Flow.throwError("RangeError", "Offset is out of bounds");
-                if (src.collection.bytes.?.storage == view.storage) {
+                if (src.collection.data.bytes.?.storage == view.storage) {
                     const tmp = allocator.dupe(u8, sb) catch @panic("out of memory");
                     defer allocator.free(tmp);
                     @memcpy(slice[off..][0..sb.len], tmp);
@@ -336,7 +336,7 @@ const BufferOps = struct {
             const dst = Builtins.arg(args, 0);
             if (dst != .collection or dst.collection.kind != .bytes)
                 return Flow.throwError("TypeError", "copy target must be a Buffer or Uint8Array");
-            const dslice = dst.collection.bytes.?.slice();
+            const dslice = dst.collection.data.bytes.?.slice();
             const t_start = Builtins.position(Builtins.arg(args, 1), dslice.len, 0, false);
             const s_start = Builtins.position(Builtins.arg(args, 2), slice.len, 0, false);
             const s_end = Builtins.position(Builtins.arg(args, 3), slice.len, slice.len, false);

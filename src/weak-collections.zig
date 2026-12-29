@@ -139,7 +139,7 @@ const WeakCollections = struct {
             defer k.drop();
             const v = Collection.getBorrowed(pair, num(1));
             defer v.drop();
-            if (!result.collection.weak_table.?.set(result.collection, k, v)) {
+            if (!result.collection.data.weak_table.?.set(result.collection, k, v)) {
                 result.drop();
                 return Flow.throwError("TypeError", "Invalid value used as weak map key");
             }
@@ -161,7 +161,7 @@ const WeakCollections = struct {
         defer iter.deinit();
         while (iter.next()) |item| {
             defer item.drop();
-            if (!result.collection.weak_table.?.set(result.collection, item, .undef)) {
+            if (!result.collection.data.weak_table.?.set(result.collection, item, .undef)) {
                 result.drop();
                 return Flow.throwError("TypeError", "Invalid value used in weak set");
             }
@@ -171,7 +171,7 @@ const WeakCollections = struct {
 
     fn weakMapMethod(comptime name: []const u8, base: V, args: []const V) V {
         const c = base.collection;
-        const wt = c.weak_table.?;
+        const wt = c.data.weak_table.?;
         if (comptime eq(u8, name, "set")) {
             if (!use_arc) fail("WeakMap requires ARC");
             if (!wt.set(c, Builtins.arg(args, 0), Builtins.arg(args, 1)))
@@ -189,7 +189,7 @@ const WeakCollections = struct {
 
     fn weakSetMethod(comptime name: []const u8, base: V, args: []const V) V {
         const c = base.collection;
-        const wt = c.weak_table.?;
+        const wt = c.data.weak_table.?;
         if (comptime eq(u8, name, "add")) {
             if (!use_arc) fail("WeakSet requires ARC");
             if (!wt.set(c, Builtins.arg(args, 0), .undef))

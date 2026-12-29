@@ -339,7 +339,7 @@ const IntlBuiltin = struct {
         return formatNumRaw(cfg.locale, cfg.style_idx, curr, cfg.disp_idx, cfg.use_grouping, cfg.min_int, cfg.min_frac, cfg.max_frac, NumberBuiltin.toNumber(base));
     }
     fn dateToLocaleString(base: V, args: []const V, comptime mode: DateMode) V {
-        const ms = base.collection.time_ms;
+        const ms = base.collection.data.time_ms;
         if (!std.math.isFinite(ms)) return str("Invalid Date");
         var cfg = parseDateCfg(Builtins.arg(args, 0), Builtins.arg(args, 1), mode, mode != .time_only, mode != .date_only) catch return .undef;
         defer cfg.deinit();
@@ -410,7 +410,7 @@ const IntlBuiltin = struct {
         defer Builtins.release(frame.args);
         const st = frame.env[0].collection.items;
         const a0 = Builtins.arg(frame.args, 0);
-        const ms: f64 = if (a0 == .undef) @floatFromInt(std.Io.Clock.real.now(global_io).toMilliseconds()) else if (a0 == .collection and a0.collection.kind == .date) a0.collection.time_ms else NumberBuiltin.toNumber(a0);
+        const ms: f64 = if (a0 == .undef) @floatFromInt(std.Io.Clock.real.now(global_io).toMilliseconds()) else if (a0 == .collection and a0.collection.kind == .date) a0.collection.data.time_ms else NumberBuiltin.toNumber(a0);
         if (!std.math.isFinite(ms) or @abs(ms) > 8.64e15) return Flow.throwError("RangeError", "Invalid time value");
         return formatDateRaw(st[0].str.bytes, if (st[1] == .str) st[1].str.bytes else null, if (st[2] == .str) st[2].str.bytes else null, asInt(i32, st[3]), asInt(i32, st[4]), ms);
     }

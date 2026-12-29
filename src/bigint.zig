@@ -247,7 +247,7 @@ const BigIntBuiltin = struct {
         const v = Builtins.arg(args, 1);
         if (!isBigInt(v)) return Flow.throwError("TypeError", "Cannot convert value to a BigInt");
         if (bits == 0) return fromI64V(0);
-        const src = v.collection.bigint.?;
+        const src = v.collection.data.bigint.?;
         const needed: u64 = src.val.toConst().bitCountTwosCompForSignedness(signedness);
         const fits = src.isZero() or ((signedness == .signed or src.val.isPositive()) and bits >= needed);
         if (fits) return v.read();
@@ -274,7 +274,7 @@ const BigIntBuiltin = struct {
                     return Flow.throwError("RangeError", "toString() radix argument must be between 2 and 36");
                 radix = @intFromFloat(int_r);
             }
-            return String.adopt(base.collection.bigint.?.toRadixAlloc(radix));
+            return String.adopt(base.collection.data.bigint.?.toRadixAlloc(radix));
         }
         if (comptime std.mem.eql(u8, name, "valueOf")) return base.read();
         fail("unsupported BigInt method");
@@ -282,7 +282,7 @@ const BigIntBuiltin = struct {
 
     fn stepOne(c: *Collection, inc: bool) V {
         var res = Big.init(allocator) catch @panic("out of memory");
-        res.addScalar(&c.bigint.?.val, if (inc) @as(i32, 1) else @as(i32, -1)) catch @panic("out of memory");
+        res.addScalar(&c.data.bigint.?.val, if (inc) @as(i32, 1) else @as(i32, -1)) catch @panic("out of memory");
         return make(BigIntObj.createManaged(res));
     }
 
@@ -290,8 +290,8 @@ const BigIntBuiltin = struct {
         defer a.drop();
         defer b.drop();
         if (isBigInt(a) and isBigInt(b)) {
-            const av = &a.collection.bigint.?.val;
-            const bv = &b.collection.bigint.?.val;
+            const av = &a.collection.data.bigint.?.val;
+            const bv = &b.collection.data.bigint.?.val;
             var res = Big.init(allocator) catch @panic("out of memory");
             switch (op) {
                 .add => res.add(av, bv) catch @panic("out of memory"),
@@ -318,11 +318,11 @@ const BigIntBuiltin = struct {
         defer a.drop();
         defer b.drop();
         if (isBigInt(a) and isBigInt(b)) {
-            const bv = b.collection.bigint.?;
+            const bv = b.collection.data.bigint.?;
             if (bv.isZero()) return Flow.throwError("RangeError", "Division by zero");
             var q = Big.init(allocator) catch @panic("out of memory");
             var r = Big.init(allocator) catch @panic("out of memory");
-            q.divTrunc(&r, &a.collection.bigint.?.val, &bv.val) catch @panic("out of memory");
+            q.divTrunc(&r, &a.collection.data.bigint.?.val, &bv.val) catch @panic("out of memory");
             if (is_rem) {
                 q.deinit();
                 return make(BigIntObj.createManaged(r));
@@ -368,8 +368,8 @@ const BigIntBuiltin = struct {
         defer a.drop();
         defer b.drop();
         if (isBigInt(a) and isBigInt(b)) {
-            const av = a.collection.bigint.?;
-            const bv = b.collection.bigint.?;
+            const av = a.collection.data.bigint.?;
+            const bv = b.collection.data.bigint.?;
             if (!bv.val.isPositive() and !bv.isZero())
                 return Flow.throwError("RangeError", "Exponent must be positive");
             if (bv.isZero()) return fromI64V(1);
@@ -412,7 +412,7 @@ const BigIntBuiltin = struct {
     fn shiftOp(a: V, b: V, comptime right: bool) V {
         defer a.drop();
         defer b.drop();
-        if (isBigInt(a) and isBigInt(b)) return shiftBig(a.collection.bigint.?, b.collection.bigint.?, right);
+        if (isBigInt(a) and isBigInt(b)) return shiftBig(a.collection.data.bigint.?, b.collection.data.bigint.?, right);
         if (isBigInt(a) or isBigInt(b)) return mixErr();
         const shift: u5 = @truncate(NumberBuiltin.toUint32(b.numeric()));
         const lhs = toInt32(a.numeric());
@@ -438,7 +438,7 @@ const BigIntBuiltin = struct {
     fn neg(a: V) V {
         defer a.drop();
         if (isBigInt(a)) {
-            const obj = a.collection.bigint.?.clone();
+            const obj = a.collection.data.bigint.?.clone();
             if (!obj.isZero()) obj.val.negate();
             return make(obj);
         }
@@ -453,7 +453,7 @@ const BigIntBuiltin = struct {
         defer a.drop();
         if (isBigInt(a)) {
             var res = Big.init(allocator) catch @panic("out of memory");
-            res.addScalar(&a.collection.bigint.?.val, @as(i32, 1)) catch @panic("out of memory");
+            res.addScalar(&a.collection.data.bigint.?.val, @as(i32, 1)) catch @panic("out of memory");
             if (!res.eqlZero()) res.negate();
             return make(BigIntObj.createManaged(res));
         }
@@ -488,7 +488,7 @@ const BigIntBuiltin = struct {
             .nil => 0.0,
             .undef => std.math.nan(f64),
             .collection => |c| if (c.kind == .date)
-                c.time_ms
+                c.data.time_ms
             else
                 return Flow.throwError("TypeError", "Cannot compare BigInt with object"),
             .callable => return Flow.throwError("TypeError", "Cannot compare BigInt with function"),
@@ -504,9 +504,9 @@ const BigIntBuiltin = struct {
         const a_big = isBigInt(a);
         const b_big = isBigInt(b);
         if (a_big and b_big)
-            return boolean(applyOrder(a.collection.bigint.?.order(b.collection.bigint.?), op));
-        if (a_big) return compareBigAndOther(a.collection.bigint.?, b, false, op);
-        if (b_big) return compareBigAndOther(b.collection.bigint.?, a, true, op);
+            return boolean(applyOrder(a.collection.data.bigint.?.order(b.collection.data.bigint.?), op));
+        if (a_big) return compareBigAndOther(a.collection.data.bigint.?, b, false, op);
+        if (b_big) return compareBigAndOther(b.collection.data.bigint.?, a, true, op);
         if (a == .collection and a.collection.kind == .symbol)
             return Flow.throwError("TypeError", "Cannot convert a Symbol value to a number");
         if (b == .collection and b.collection.kind == .symbol)

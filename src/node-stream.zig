@@ -198,7 +198,7 @@ const NodeStream = struct {
     }
     fn formatOutChunk(s: *const NodeStreamObj, chunk: V) V {
         if (s.encoding) |enc| if (chunk == .collection and chunk.collection.kind == .bytes) {
-            const decoded = BufferBuiltin.decodeBytes(chunk.collection.bytes.?.slice(), enc);
+            const decoded = BufferBuiltin.decodeBytes(chunk.collection.data.bytes.?.slice(), enc);
             chunk.drop();
             return decoded;
         };
@@ -289,7 +289,7 @@ const NodeStream = struct {
                     return .undef;
                 };
                 item.drop();
-                if (conv.val.collection.bytes.?.len == 0) conv.val.drop() else s.read_queue.append(allocator, conv.val) catch @panic("out of memory");
+                if (conv.val.collection.data.bytes.?.len == 0) conv.val.drop() else s.read_queue.append(allocator, conv.val) catch @panic("out of memory");
             }
         }
         s.push_eof = true;
@@ -310,7 +310,7 @@ const NodeStream = struct {
     fn emitInternal(col: *Collection, ev_name: []const u8, borrowed_args: []const V) bool {
         const guard = col.read();
         defer guard.drop();
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         var snap: std.ArrayList(V) = .empty;
         defer snap.deinit(allocator);
         var i: usize = 0;
@@ -344,7 +344,7 @@ const NodeStream = struct {
             defer allocator.free(ev_name);
             return boolean(emitInternal(base.collection, ev_name, if (args.len > 1) args[1..] else &.{}));
         }
-        const s = base.collection.node_stream.?;
+        const s = base.collection.data.node_stream.?;
         const is_add = comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or eq(u8, name, "prependListener") or eq(u8, name, "prependOnceListener");
         const is_rm = comptime eq(u8, name, "off") or eq(u8, name, "removeListener");
         if (comptime is_add or is_rm) {
@@ -401,7 +401,7 @@ const NodeStream = struct {
         return Builtins.size(count);
     }
     fn pushInternal(col: *Collection, chunk: V, enc_arg: V) V {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         if (!s.isReadable()) return Flow.throwError("TypeError", "Stream is not readable");
         if (s.destroyed) return boolean(false);
         if (chunk == .nil or chunk == .undef) {
@@ -414,7 +414,7 @@ const NodeStream = struct {
             s.read_queue.append(allocator, chunk.read()) catch @panic("out of memory");
         } else {
             const conv = toBufferChunk(chunk, enc_arg) orelse return .undef;
-            if (conv.val.collection.bytes.?.len == 0) {
+            if (conv.val.collection.data.bytes.?.len == 0) {
                 conv.val.drop();
                 return boolean(StreamBp.readableBufferedLen(s) < s.readable_hwm);
             }
@@ -426,14 +426,14 @@ const NodeStream = struct {
     fn readSizedBytes(s: *NodeStreamObj, want: usize) ?V {
         var total: usize = 0;
         for (s.read_queue.items) |item| if (item == .collection and item.collection.kind == .bytes) {
-            total += item.collection.bytes.?.len;
+            total += item.collection.data.bytes.?.len;
         };
         if (total == 0 or (total < want and !s.push_eof)) return null;
         const take = @min(want, total);
         const out = allocator.alloc(u8, take) catch @panic("out of memory");
         var copied: usize = 0;
         while (copied < take and s.read_queue.items.len > 0) {
-            const slice = s.read_queue.items[0].collection.bytes.?.slice();
+            const slice = s.read_queue.items[0].collection.data.bytes.?.slice();
             const need = take - copied;
             if (slice.len <= need) {
                 @memcpy(out[copied..][0..slice.len], slice);
@@ -448,7 +448,7 @@ const NodeStream = struct {
         return formatOutChunk(s, BufferBuiltin.makeFromRaw(out, true));
     }
     fn readOp(col: *Collection, args: []const V) V {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         if (!s.isReadable()) return Flow.throwError("TypeError", "Stream is not readable");
         if (s.destroyed) return .nil;
         if (s.read_queue.items.len == 0 and !s.push_eof and s.read_hook == .callable and !s.in_read) {
@@ -468,7 +468,7 @@ const NodeStream = struct {
             } else if (s.read_queue.items.len > 0) {
                 var total: usize = 0;
                 for (s.read_queue.items) |item| if (item == .collection and item.collection.kind == .bytes) {
-                    total += item.collection.bytes.?.len;
+                    total += item.collection.data.bytes.?.len;
                 };
                 if (total > 0) if (readSizedBytes(s, total)) |res| return res;
             }
@@ -477,7 +477,7 @@ const NodeStream = struct {
         return .nil;
     }
     fn pipeOp(base: V, args: []const V) V {
-        const s = base.collection.node_stream.?;
+        const s = base.collection.data.node_stream.?;
         if (!s.isReadable()) return Flow.throwError("TypeError", "Stream is not readable");
         const dest = Builtins.arg(args, 0);
         if (!NodeStreamIo.isPipeDest(dest)) {
@@ -487,7 +487,7 @@ const NodeStream = struct {
         return if (pending != null) .undef else dest.read();
     }
     fn unpipeOp(base: V, args: []const V) V {
-        const s = base.collection.node_stream.?;
+        const s = base.collection.data.node_stream.?;
         const target = Builtins.arg(args, 0);
         if (target == .undef) {
             var saved = s.pipe_dests;
@@ -507,7 +507,7 @@ const NodeStream = struct {
                     const dest = s.pipe_dests.orderedRemove(i);
                     if (i < s.pipe_end_flags.items.len) _ = s.pipe_end_flags.orderedRemove(i);
                     NodeStreamIo.pipeEmitDest(dest, "unpipe", base.collection);
-                    if (dest.kind == .node_stream) StreamBp.cancelPipeWaiters(s, dest.node_stream.?);
+                    if (dest.kind == .node_stream) StreamBp.cancelPipeWaiters(s, dest.data.node_stream.?);
                     dest.drop();
                 } else {
                     i += 1;
@@ -539,19 +539,19 @@ const NodeStream = struct {
         return .undef;
     }
     fn scheduleDrain(col: *Collection) void {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         if (s.read_scheduled or s.destroyed) return;
         s.read_scheduled = true;
         StreamRuntime.scheduleCol(.drain, col);
     }
     fn scheduleClose(col: *Collection) void {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         if (s.closed or s.close_scheduled) return;
         s.close_scheduled = true;
         StreamRuntime.scheduleCol(.emit_close, col);
     }
     fn destroyInternal(col: *Collection, err: V) void {
-        const s = col.node_stream.?;
+        const s = col.data.node_stream.?;
         if (s.destroyed) return;
         s.destroyed = true;
         s.flowing = false;

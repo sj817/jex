@@ -432,27 +432,27 @@ const NodeDispatch = struct {
         return switch (self.kind) {
             .headers => if (comptime feat.http_web) blk: {
                 const copy = Collection.create(.headers, 0, self.id);
-                copy.headers = self.headers.?.clone();
+                copy.data = .{ .headers = self.data.headers.?.clone() };
                 break :blk .{ .collection = copy };
             } else unreachable,
             .http_request => if (comptime feat.http_web) blk: {
                 const copy = Collection.create(.http_request, 0, self.id);
-                copy.http_request = self.http_request.?.clone();
+                copy.data = .{ .http_request = self.data.http_request.?.clone() };
                 break :blk .{ .collection = copy };
             } else unreachable,
             .http_response => if (comptime feat.http_web) blk: {
                 const copy = Collection.create(.http_response, 0, self.id);
-                copy.http_response = self.http_response.?.clone();
+                copy.data = .{ .http_response = self.data.http_response.?.clone() };
                 break :blk .{ .collection = copy };
             } else unreachable,
             .web_event => if (comptime feat.events) blk: {
                 const copy = Collection.create(.web_event, 0, self.id);
-                copy.web_event = self.web_event.?.clone();
+                copy.data = .{ .web_event = self.data.web_event.?.clone() };
                 break :blk .{ .collection = copy };
             } else unreachable,
             .abort_signal => if (comptime feat.events) blk: {
                 const copy = Collection.create(.abort_signal, 0, self.id);
-                copy.abort_signal = self.abort_signal.?.clone();
+                copy.data = .{ .abort_signal = self.data.abort_signal.?.clone() };
                 break :blk .{ .collection = copy };
             } else unreachable,
             .http_server, .http_incoming, .http_server_res, .http_client_req => fail("node:http requires ARC"),
@@ -463,52 +463,52 @@ const NodeDispatch = struct {
 
     fn dropExtended(self: *Collection) void {
         switch (self.kind) {
-            .headers => if (comptime feat.http_web) if (self.headers) |h| h.deinit(),
-            .http_request => if (comptime feat.http_web) if (self.http_request) |r| r.deinit(),
-            .http_response => if (comptime feat.http_web) if (self.http_response) |r| r.deinit(),
-            .http_server => if (comptime feat.http_node) if (self.http_server) |s| s.deinit(),
-            .http_incoming => if (comptime feat.http_node) if (self.http_incoming) |inc| inc.deinit(),
-            .http_server_res => if (comptime feat.http_node) if (self.http_server_res) |res| res.deinit(),
-            .http_client_req => if (comptime feat.http_node) if (self.http_client_req) |req| req.deinit(),
-            .event_emitter => if (comptime feat.events) if (self.event_emitter) |e| e.deinit(),
-            .web_event => if (comptime feat.events) if (self.web_event) |ev| ev.deinit(),
-            .event_target => if (comptime feat.events) if (self.event_target) |t| t.deinit(),
-            .abort_signal => if (comptime feat.events) if (self.abort_signal) |s| s.deinit(),
-            .abort_controller => if (comptime feat.events) if (self.abort_controller) |c| c.deinit(),
+            .headers => if (comptime feat.http_web) if (self.data.headers) |h| h.deinit(),
+            .http_request => if (comptime feat.http_web) if (self.data.http_request) |r| r.deinit(),
+            .http_response => if (comptime feat.http_web) if (self.data.http_response) |r| r.deinit(),
+            .http_server => if (comptime feat.http_node) if (self.data.http_server) |s| s.deinit(),
+            .http_incoming => if (comptime feat.http_node) if (self.data.http_incoming) |inc| inc.deinit(),
+            .http_server_res => if (comptime feat.http_node) if (self.data.http_server_res) |res| res.deinit(),
+            .http_client_req => if (comptime feat.http_node) if (self.data.http_client_req) |req| req.deinit(),
+            .event_emitter => if (comptime feat.events) if (self.data.event_emitter) |e| e.deinit(),
+            .web_event => if (comptime feat.events) if (self.data.web_event) |ev| ev.deinit(),
+            .event_target => if (comptime feat.events) if (self.data.event_target) |t| t.deinit(),
+            .abort_signal => if (comptime feat.events) if (self.data.abort_signal) |s| s.deinit(),
+            .abort_controller => if (comptime feat.events) if (self.data.abort_controller) |c| c.deinit(),
             else => NodeDispatchExtra.dropExtended(self),
         }
     }
 
     fn getExtendedProperty(self: *Collection, name: []const u8) ?V {
         return switch (self.kind) {
-            .headers => if (comptime feat.http_web) HeadersBuiltin.getProperty(self.headers.?, name) else unreachable,
-            .http_request => if (comptime feat.http_web) RequestBuiltin.getProperty(self.http_request.?, name) else unreachable,
-            .http_response => if (comptime feat.http_web) ResponseBuiltin.getProperty(self.http_response.?, name) else unreachable,
-            .http_server => if (comptime feat.http_node) NodeHttpServer.serverGetProperty(self.http_server.?, name) else unreachable,
-            .http_incoming => if (comptime feat.http_node) NodeHttpServer.incomingGetProperty(self.http_incoming.?, name) else unreachable,
-            .http_server_res => if (comptime feat.http_node) NodeHttpServer.resGetProperty(self.http_server_res.?, name) else unreachable,
-            .http_client_req => if (comptime feat.http_node) NodeHttpClient.reqGetProperty(self.http_client_req.?, name) else unreachable,
-            .event_emitter => if (comptime feat.events) NodeEvents.emitterGetProperty(self.event_emitter.?, name) else unreachable,
-            .web_event => if (comptime feat.events) WebEventsBuiltin.eventGetProperty(self.web_event.?, name) else unreachable,
-            .event_target => if (comptime feat.events) WebEventsBuiltin.targetGetProperty(self.event_target.?, name) else unreachable,
-            .abort_signal => if (comptime feat.events) AbortBuiltin.signalGetProperty(self.abort_signal.?, name) else unreachable,
-            .abort_controller => if (comptime feat.events) AbortBuiltin.controllerGetProperty(self.abort_controller.?, name) else unreachable,
+            .headers => if (comptime feat.http_web) HeadersBuiltin.getProperty(self.data.headers.?, name) else unreachable,
+            .http_request => if (comptime feat.http_web) RequestBuiltin.getProperty(self.data.http_request.?, name) else unreachable,
+            .http_response => if (comptime feat.http_web) ResponseBuiltin.getProperty(self.data.http_response.?, name) else unreachable,
+            .http_server => if (comptime feat.http_node) NodeHttpServer.serverGetProperty(self.data.http_server.?, name) else unreachable,
+            .http_incoming => if (comptime feat.http_node) NodeHttpServer.incomingGetProperty(self.data.http_incoming.?, name) else unreachable,
+            .http_server_res => if (comptime feat.http_node) NodeHttpServer.resGetProperty(self.data.http_server_res.?, name) else unreachable,
+            .http_client_req => if (comptime feat.http_node) NodeHttpClient.reqGetProperty(self.data.http_client_req.?, name) else unreachable,
+            .event_emitter => if (comptime feat.events) NodeEvents.emitterGetProperty(self.data.event_emitter.?, name) else unreachable,
+            .web_event => if (comptime feat.events) WebEventsBuiltin.eventGetProperty(self.data.web_event.?, name) else unreachable,
+            .event_target => if (comptime feat.events) WebEventsBuiltin.targetGetProperty(self.data.event_target.?, name) else unreachable,
+            .abort_signal => if (comptime feat.events) AbortBuiltin.signalGetProperty(self.data.abort_signal.?, name) else unreachable,
+            .abort_controller => if (comptime feat.events) AbortBuiltin.controllerGetProperty(self.data.abort_controller.?, name) else unreachable,
             else => NodeDispatchExtra.getExtendedProperty(self, name),
         };
     }
 
     fn reachesExtended(self: *Collection, target: *Collection) bool {
         return switch (self.kind) {
-            .http_request => if (comptime feat.http_web) if (self.http_request) |r| r.reaches(target) else false else false,
-            .http_response => if (comptime feat.http_web) if (self.http_response) |r| r.reaches(target) else false else false,
-            .http_server => if (comptime feat.http_node) if (self.http_server) |s| s.reaches(target) else false else false,
-            .http_incoming => if (comptime feat.http_node) if (self.http_incoming) |inc| inc.reaches(target) else false else false,
-            .http_client_req => if (comptime feat.http_node) if (self.http_client_req) |req| req.reaches(target) else false else false,
-            .event_emitter => if (comptime feat.events) if (self.event_emitter) |e| e.reaches(target) else false else false,
-            .web_event => if (comptime feat.events) if (self.web_event) |ev| ev.reaches(target) else false else false,
-            .event_target => if (comptime feat.events) if (self.event_target) |t| t.reaches(target) else false else false,
-            .abort_signal => if (comptime feat.events) if (self.abort_signal) |s| s.reaches(target) else false else false,
-            .abort_controller => if (comptime feat.events) if (self.abort_controller) |c| c.reaches(target) else false else false,
+            .http_request => if (comptime feat.http_web) if (self.data.http_request) |r| r.reaches(target) else false else false,
+            .http_response => if (comptime feat.http_web) if (self.data.http_response) |r| r.reaches(target) else false else false,
+            .http_server => if (comptime feat.http_node) if (self.data.http_server) |s| s.reaches(target) else false else false,
+            .http_incoming => if (comptime feat.http_node) if (self.data.http_incoming) |inc| inc.reaches(target) else false else false,
+            .http_client_req => if (comptime feat.http_node) if (self.data.http_client_req) |req| req.reaches(target) else false else false,
+            .event_emitter => if (comptime feat.events) if (self.data.event_emitter) |e| e.reaches(target) else false else false,
+            .web_event => if (comptime feat.events) if (self.data.web_event) |ev| ev.reaches(target) else false else false,
+            .event_target => if (comptime feat.events) if (self.data.event_target) |t| t.reaches(target) else false else false,
+            .abort_signal => if (comptime feat.events) if (self.data.abort_signal) |s| s.reaches(target) else false else false,
+            .abort_controller => if (comptime feat.events) if (self.data.abort_controller) |c| c.reaches(target) else false else false,
             else => NodeDispatchExtra.reachesExtended(self, target),
         };
     }

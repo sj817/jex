@@ -53,11 +53,11 @@ const NodeCpAsync = struct {
     }
     fn concatChunks(arr_col: *Collection, enc: ?BufferEncoding) V {
         var total: usize = 0;
-        for (arr_col.items) |item| total += item.collection.bytes.?.len;
+        for (arr_col.items) |item| total += item.collection.data.bytes.?.len;
         const raw = allocator.alloc(u8, total) catch @panic("out of memory");
         var pos: usize = 0;
         for (arr_col.items) |item| {
-            const slice = item.collection.bytes.?.slice();
+            const slice = item.collection.data.bytes.?.slice();
             @memcpy(raw[pos..][0..slice.len], slice);
             pos += slice.len;
         }
@@ -77,9 +77,7 @@ const NodeCpAsync = struct {
         defer frame.releaseExtra(1);
         const chunk = Builtins.arg(frame.args, 0);
         if (chunk == .collection and chunk.collection.kind == .bytes) {
-            const arr = frame.env[0].collection;
-            arr.items = allocator.realloc(arr.items, arr.items.len + 1) catch @panic("out of memory");
-            arr.items[arr.items.len - 1] = chunk;
+            frame.env[0].collection.pushItem(chunk);
         } else chunk.drop();
         return .undef;
     }
@@ -125,8 +123,8 @@ const NodeCpAsync = struct {
         const on_close = Callable.make(onClose, 2, 0, &.{ done_flag.read(), cb_v.read(), enc_v, out_chunks.read(), err_chunks.read(), cmd_v.read() });
         inline for (.{ .{ 1, on_stdout }, .{ 2, on_stderr } }) |p| {
             if (cp_obj.stdioCol(p[0])) |col| {
-                col.child_stream.?.data_listeners.append(allocator, p[1]) catch @panic("out of memory");
-                col.child_stream.?.flushBuffered();
+                col.data.child_stream.?.data_listeners.append(allocator, p[1]) catch @panic("out of memory");
+                col.data.child_stream.?.flushBuffered();
             } else p[1].drop();
         }
         cp_obj.listeners[2].add(on_error, false);
@@ -160,7 +158,7 @@ const NodeCpAsync = struct {
         if (!enc_ok) return .undef;
         var spawn_args = [2]V{ cmd_v.read(), makeExecOptions(opts_v) };
         const cp_v = NodeChildProcess.spawn(&spawn_args);
-        if (pending == null and cp_v == .collection and cb_v == .callable) attachCallback(cp_v.collection.child_process.?, cmd_v, cb_v, enc);
+        if (pending == null and cp_v == .collection and cb_v == .callable) attachCallback(cp_v.collection.data.child_process.?, cmd_v, cb_v, enc);
         return cp_v;
     }
     fn execFile(args: []const V) V {
@@ -187,7 +185,7 @@ const NodeCpAsync = struct {
         if (!enc_ok) return .undef;
         var spawn_args = [3]V{ file_v.read(), args_v.read(), opts_v.read() };
         const cp_v = NodeChildProcess.spawn(&spawn_args);
-        if (pending == null and cp_v == .collection and cb_v == .callable) attachCallback(cp_v.collection.child_process.?, file_v, cb_v, enc);
+        if (pending == null and cp_v == .collection and cb_v == .callable) attachCallback(cp_v.collection.data.child_process.?, file_v, cb_v, enc);
         return cp_v;
     }
 };

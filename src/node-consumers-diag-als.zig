@@ -3,9 +3,7 @@ const NodeStreamConsumers = struct {
     const ConsumerKind = enum { text, json, buffer, array_buffer, blob, bytes };
 
     fn appendArr(arr: *Collection, item: V) void {
-        const len = arr.items.len;
-        arr.items = allocator.realloc(arr.items, len + 1) catch @panic("out of memory");
-        arr.items[len] = item;
+        arr.pushItem(item);
     }
     fn pushChunkBytes(chunks_col: *Collection, chunk: V) bool {
         const raw: []const u8 = if (chunk == .str) chunk.str.bytes else BinaryViews.extractBytes(chunk) orelse return false;
@@ -15,12 +13,12 @@ const NodeStreamConsumers = struct {
     }
     fn joinChunks(chunks_col: *Collection) []u8 {
         var total: usize = 0;
-        for (chunks_col.items) |it| total += it.collection.bytes.?.len;
+        for (chunks_col.items) |it| total += it.collection.data.bytes.?.len;
         if (total == 0) return &.{};
         const out = allocator.alloc(u8, total) catch @panic("out of memory");
         var pos: usize = 0;
         for (chunks_col.items) |it| {
-            const sl = it.collection.bytes.?.slice();
+            const sl = it.collection.data.bytes.?.slice();
             @memcpy(out[pos..][0..sl.len], sl);
             pos += sl.len;
         }
@@ -95,7 +93,7 @@ const NodeStreamConsumers = struct {
     }
 
     fn consumeNode(stream_col: *Collection, p: *Collection, comptime kind: ConsumerKind) void {
-        const s = stream_col.node_stream.?;
+        const s = stream_col.data.node_stream.?;
         if (!s.isReadable()) return rejectInvalidType(p, "The \"stream\" argument must be a readable stream");
         if (s.errored != .undef) return PromiseBuiltin.rejectPromise(p, s.errored.read());
         if (s.readable_ended or s.destroyed) return finalizeBytes(p, &.{}, kind);
@@ -128,7 +126,7 @@ const NodeStreamConsumers = struct {
                     if (err_opt) |e| e.drop();
                     return;
                 }
-                if (st.items[0] == .collection) _ = WebStreamOps.releaseLock(st.items[0].collection.web_stream.?);
+                if (st.items[0] == .collection) _ = WebStreamOps.releaseLock(st.items[0].collection.data.web_stream.?);
                 const p_v = st.items[1];
                 const chunks_v = st.items[2];
                 st.items[0].replace(.undef);
@@ -172,7 +170,7 @@ const NodeStreamConsumers = struct {
     }
 
     fn consumeWeb(stream_col: *Collection, p: *Collection, comptime kind: ConsumerKind) void {
-        if (stream_col.web_stream.?.kind != .readable) return rejectInvalidType(p, "The \"stream\" argument must be a ReadableStream");
+        if (stream_col.data.web_stream.?.kind != .readable) return rejectInvalidType(p, "The \"stream\" argument must be a ReadableStream");
         const reader_v = WebStreamOps.acquireLock(stream_col, false);
         if (pending != null) {
             reader_v.drop();
@@ -225,7 +223,7 @@ const DiagChannelRuntime = struct {
     var channels: std.ArrayList(*Collection) = .empty;
 
     fn find(name: []const u8) ?*Collection {
-        for (channels.items) |col| if (std.mem.eql(u8, col.diag_channel.?.name, name)) return col;
+        for (channels.items) |col| if (std.mem.eql(u8, col.data.diag_channel.?.name, name)) return col;
         return null;
     }
     fn getOrCreate(name: []const u8) *Collection {
@@ -238,7 +236,7 @@ const DiagChannelRuntime = struct {
         var saved = channels;
         channels = .empty;
         for (saved.items) |col| {
-            col.diag_channel.?.clearSubscribers();
+            col.data.diag_channel.?.clearSubscribers();
             col.drop();
         }
         saved.deinit(allocator);
@@ -266,11 +264,11 @@ const NodeDiagChannel = struct {
             Collection.epoch += 1;
             if (node.reaches(col)) fail("cyclic reference");
         }
-        col.diag_channel.?.subscribers.append(allocator, on_msg.read()) catch @panic("out of memory");
+        col.data.diag_channel.?.subscribers.append(allocator, on_msg.read()) catch @panic("out of memory");
         return .undef;
     }
     fn removeSubscriber(col: *Collection, on_msg: V) V {
-        const subs = &col.diag_channel.?.subscribers;
+        const subs = &col.data.diag_channel.?.subscribers;
         for (subs.items, 0..) |item, i| if (V.same(item, on_msg)) {
             subs.orderedRemove(i).drop();
             return boolean(true);
@@ -289,7 +287,7 @@ const NodeDiagChannel = struct {
         const name_v = Builtins.arg(args, 0);
         if (name_v != .str) return boolean(false);
         const col = DiagChannelRuntime.find(name_v.str.bytes) orelse return boolean(false);
-        return boolean(col.diag_channel.?.subscribers.items.len > 0);
+        return boolean(col.data.diag_channel.?.subscribers.items.len > 0);
     }
     fn subscribe(args: []const V) V {
         if (!use_arc) fail("node:diagnostics_channel requires ARC");
@@ -322,7 +320,7 @@ const NodeDiagChannel = struct {
             return removeSubscriber(base.collection, on_msg);
         }
         if (comptime eq(u8, name, "publish")) {
-            const ch = base.collection.diag_channel.?;
+            const ch = base.collection.data.diag_channel.?;
             if (ch.subscribers.items.len == 0) return .undef;
             var snap: std.ArrayList(V) = .empty;
             defer RtHelpers.dropList(&snap);
@@ -467,7 +465,7 @@ const NodeAsyncHooks = struct {
         return .undef;
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const als = base.collection.async_local.?;
+        const als = base.collection.data.async_local.?;
         if (comptime eq(u8, name, "getStore")) {
             if (als.disabled) return if (als.has_default) als.default_val.read() else .undef;
             if (AsyncLocalRuntime.current) |cur| {

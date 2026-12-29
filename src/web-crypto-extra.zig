@@ -108,8 +108,8 @@ const WebCryptoExtra = struct {
         if (!key.extractable) return Sub.rejectDom("InvalidAccessError", "key is not extractable");
 
         const exp_prom = Sub.exportKey(&.{ fmt_v.read(), key_v.read() });
-        if (exp_prom.collection.promise.?.status != .fulfilled) return exp_prom;
-        const exported = exp_prom.collection.promise.?.value.read();
+        if (exp_prom.collection.data.promise.?.status != .fulfilled) return exp_prom;
+        const exported = exp_prom.collection.data.promise.?.value.read();
         exp_prom.drop();
 
         if (eq(u8, fmt_v.str.bytes, "jwk")) {
@@ -142,8 +142,8 @@ const WebCryptoExtra = struct {
         if ((unwrap_key.usages & K.USE_UNWRAP_KEY) == 0) return Sub.rejectDom("InvalidAccessError", "unwrappingKey does not support unwrapKey");
 
         const dec_prom = cryptWrapBytes(unwrap_algo_v, unwrap_key, wrapped, true);
-        if (dec_prom.collection.promise.?.status != .fulfilled) return dec_prom;
-        const plain_ab = dec_prom.collection.promise.?.value.read();
+        if (dec_prom.collection.data.promise.?.status != .fulfilled) return dec_prom;
+        const plain_ab = dec_prom.collection.data.promise.?.value.read();
         dec_prom.drop();
 
         var key_data: V = plain_ab;

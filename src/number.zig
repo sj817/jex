@@ -165,15 +165,15 @@ const NumberBuiltin = struct {
         if (args.len == 0) return str("");
         const v = args[0];
         if (v == .str) return v.read();
-        if (comptime feat.bigint) if (v == .collection and v.collection.kind == .bigint) return String.adopt(v.collection.bigint.?.toDecimalAlloc());
-        if (comptime feat.symbol) if (v == .collection and v.collection.kind == .symbol) return String.adopt(v.collection.symbol.?.toStringAlloc());
-        if (comptime feat.regex) if (v == .collection and v.collection.kind == .regexp) return RegexBuiltin.formatRegex(v.collection.regex.?);
+        if (comptime feat.bigint) if (v == .collection and v.collection.kind == .bigint) return String.adopt(v.collection.data.bigint.?.toDecimalAlloc());
+        if (comptime feat.symbol) if (v == .collection and v.collection.kind == .symbol) return String.adopt(v.collection.data.symbol.?.toStringAlloc());
+        if (comptime feat.regex) if (v == .collection and v.collection.kind == .regexp) return RegexBuiltin.formatRegex(v.collection.data.regex.?);
         if (comptime feat.url) {
-            if (v == .collection and v.collection.kind == .url) return String.adopt(v.collection.url.?.formatHref());
-            if (v == .collection and v.collection.kind == .search_params) return String.adopt(v.collection.search_params.?.serialize());
+            if (v == .collection and v.collection.kind == .url) return String.adopt(v.collection.data.url.?.formatHref());
+            if (v == .collection and v.collection.kind == .search_params) return String.adopt(v.collection.data.search_params.?.serialize());
         }
         if (comptime feat.binary) if (v == .collection and v.collection.kind == .bytes) {
-            const view = v.collection.bytes.?;
+            const view = v.collection.data.bytes.?;
             return if (view.is_buffer) BufferBuiltin.decodeBytes(view.slice(), .utf8) else BufferOps.joinBytes(view.slice(), .undef);
         };
         if (v == .collection and v.collection.kind == .object) {

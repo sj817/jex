@@ -41,7 +41,7 @@ const FsHandleExtra = struct {
             if (frame.receiver != .collection or frame.receiver.collection.kind != .fs_handle) {
                 return Flow.throwError("TypeError", "FileHandle[Symbol.asyncDispose] called on incompatible receiver");
             }
-            FsFileHandleObj.closeHandle(frame.receiver.collection.fs_handle.?);
+            FsFileHandleObj.closeHandle(frame.receiver.collection.data.fs_handle.?);
             return NodeFs.wrapAsync(.undef);
         }
     }
@@ -60,7 +60,7 @@ const FsHandleExtra = struct {
         if (frame.receiver != .collection or frame.receiver.collection.kind != .fs_dir) {
             return Flow.throwError("TypeError", "Dir[Symbol.dispose] called on incompatible receiver");
         }
-        frame.receiver.collection.fs_dir.?.closed = true;
+        frame.receiver.collection.data.fs_dir.?.closed = true;
         return .undef;
     }
 
@@ -72,7 +72,7 @@ const FsHandleExtra = struct {
             if (frame.receiver != .collection or frame.receiver.collection.kind != .fs_dir) {
                 return Flow.throwError("TypeError", "Dir[Symbol.asyncDispose] called on incompatible receiver");
             }
-            frame.receiver.collection.fs_dir.?.closed = true;
+            frame.receiver.collection.data.fs_dir.?.closed = true;
             return NodeFs.wrapAsync(.undef);
         }
     }
@@ -82,7 +82,7 @@ const FsHandleExtra = struct {
         if (comptime !feat.async_rt) {
             fail("Promise and async require async runtime");
         } else {
-            const d = frame.env[0].collection.fs_dir.?;
+            const d = frame.env[0].collection.data.fs_dir.?;
             const ent = FsDirObj.readSyncImpl(d);
             if (pending != null) {
                 ent.drop();
@@ -101,7 +101,7 @@ const FsHandleExtra = struct {
         if (comptime !feat.async_rt) {
             fail("Promise and async require async runtime");
         } else {
-            frame.env[0].collection.fs_dir.?.closed = true;
+            frame.env[0].collection.data.fs_dir.?.closed = true;
             return AsyncIterOps.resolvedResult(Builtins.arg(frame.args, 0).read(), true);
         }
     }
@@ -192,7 +192,7 @@ const FsHandleExtra = struct {
     fn handleStreamCloseFn(frame: Frame) V {
         defer Builtins.release(frame.args);
         const st = frame.env[0].collection;
-        if (st.items[1].boolean) FsFileHandleObj.closeHandle(st.items[0].collection.fs_handle.?);
+        if (st.items[1].boolean) FsFileHandleObj.closeHandle(st.items[0].collection.data.fs_handle.?);
         return .undef;
     }
 
@@ -201,8 +201,8 @@ const FsHandleExtra = struct {
         if (comptime !feat.streams) unreachable;
         const col = frame.receiver.collection;
         const st = frame.env[0].collection;
-        if (st.items[5].boolean or col.node_stream.?.destroyed) return .undef;
-        const fh = st.items[0].collection.fs_handle.?;
+        if (st.items[5].boolean or col.data.node_stream.?.destroyed) return .undef;
+        const fh = st.items[0].collection.data.fs_handle.?;
         const ent_opt = if (fh.closed) null else FsFdTable.table.getPtr(fh.fd);
         if (ent_opt == null or !ent_opt.?.readable) {
             st.items[5] = boolean(true);
@@ -301,7 +301,7 @@ const FsHandleExtra = struct {
         const st = frame.env[0].collection;
         const chunk_v = Builtins.arg(frame.args, 0);
         const cb = Builtins.arg(frame.args, 2);
-        const fh = st.items[0].collection.fs_handle.?;
+        const fh = st.items[0].collection.data.fs_handle.?;
         const ent_opt = if (fh.closed) null else FsFdTable.table.getPtr(fh.fd);
         if (ent_opt == null or !ent_opt.?.writable) {
             cb.callable.call(&.{makeEbadfVal("write")}).drop();
@@ -323,7 +323,7 @@ const FsHandleExtra = struct {
         if (comptime !feat.streams) unreachable;
         const st = frame.env[0].collection;
         const cb = Builtins.arg(frame.args, 0);
-        if (st.items[1].boolean) FsFileHandleObj.closeHandle(st.items[0].collection.fs_handle.?);
+        if (st.items[1].boolean) FsFileHandleObj.closeHandle(st.items[0].collection.data.fs_handle.?);
         cb.callable.call(&.{}).drop();
         return .undef;
     }
@@ -368,8 +368,8 @@ const FsHandleExtra = struct {
         defer Builtins.release(frame.args);
         if (comptime !feat.streams) unreachable;
         const st = frame.env[0].collection;
-        const ctrl_ws = Builtins.arg(frame.args, 0).collection.web_stream.?;
-        const fh = st.items[0].collection.fs_handle.?;
+        const ctrl_ws = Builtins.arg(frame.args, 0).collection.data.web_stream.?;
+        const fh = st.items[0].collection.data.fs_handle.?;
         const ent_opt = if (fh.closed) null else FsFdTable.table.getPtr(fh.fd);
         if (ent_opt == null or !ent_opt.?.readable) {
             const err_v = makeEbadfVal("read");
@@ -390,7 +390,7 @@ const FsHandleExtra = struct {
         if (n == 0) {
             allocator.free(buf);
             if (st.items[1].boolean) FsFileHandleObj.closeHandle(fh);
-            if (ctrl_ws.owner) |o| WebStreams.requestCloseReadable(o.web_stream.?);
+            if (ctrl_ws.owner) |o| WebStreams.requestCloseReadable(o.data.web_stream.?);
             return .undef;
         }
         ent.pos += @as(u64, @intCast(n));
@@ -404,7 +404,7 @@ const FsHandleExtra = struct {
     fn handleWebCancelFn(frame: Frame) V {
         defer Builtins.release(frame.args);
         const st = frame.env[0].collection;
-        if (st.items[1].boolean) FsFileHandleObj.closeHandle(st.items[0].collection.fs_handle.?);
+        if (st.items[1].boolean) FsFileHandleObj.closeHandle(st.items[0].collection.data.fs_handle.?);
         return .undef;
     }
 
@@ -468,7 +468,7 @@ const FsHandleExtra = struct {
                 defer st.drop();
                 const close_cb = Callable.make(handleStreamCloseFn, 0, 0, &.{st.read()});
                 defer close_cb.drop();
-                rl_v.collection.readline.?.listeners[1].add(close_cb, true);
+                rl_v.collection.data.readline.?.listeners[1].add(close_cb, true);
             }
             return rl_v;
         }

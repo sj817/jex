@@ -322,7 +322,7 @@ const NodeFsExtra = struct {
 
     fn parseTimeSec(v: V) ?f64 {
         const sec: f64 = if (v == .collection and v.collection.kind == .date)
-            v.collection.time_ms / 1000.0
+            v.collection.data.time_ms / 1000.0
         else if (v == .num)
             v.num
         else if (v == .str) blk: {

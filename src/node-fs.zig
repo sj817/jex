@@ -106,7 +106,7 @@ const NodeFs = struct {
 
     fn encodeInput(data: V, opt: V) ?struct { bytes: []const u8, owned: ?[]u8 } {
         if (data == .collection and data.collection.kind == .bytes) {
-            return .{ .bytes = data.collection.bytes.?.slice(), .owned = null };
+            return .{ .bytes = data.collection.data.bytes.?.slice(), .owned = null };
         }
         if (data == .str) {
             const enc = optEncoding(opt) orelse .utf8;

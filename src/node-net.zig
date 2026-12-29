@@ -281,7 +281,7 @@ const NetRuntime = struct {
         }
     }
     fn pollServer(srv_col: *Collection) bool {
-        const srv = srv_col.net_server.?;
+        const srv = srv_col.data.net_server.?;
         if (srv.pending_err != .undef) {
             deliverPendingErr(&srv.pending_err, &srv.listeners[3]);
             if (!srv.f.listening) {
@@ -322,7 +322,7 @@ const NetRuntime = struct {
         if (std.mem.indexOfScalar(*Collection, active_sockets.items, sock_col)) |i| active_sockets.orderedRemove(i).drop();
     }
     fn pollSocket(sock_col: *Collection) bool {
-        const sock = sock_col.net_socket.?;
+        const sock = sock_col.data.net_socket.?;
         if (!sock.f.has_conn) {
             if (sock.f.destroyed) finishSocketClose(sock_col, sock);
             return sock.f.destroyed;
@@ -389,8 +389,8 @@ const NetRuntime = struct {
             var list = p[0].*;
             p[0].* = .empty;
             for (list.items) |c| {
-                @field(c, p[2]).?.stop(true);
-                @field(c, p[2]).?.clearListeners();
+                @field(c.data, p[2]).?.stop(true);
+                @field(c.data, p[2]).?.clearListeners();
                 c.drop();
             }
             list.deinit(allocator);
@@ -440,7 +440,7 @@ const NodeNet = struct {
         return Collection.makeNetSocket(sock);
     }
     fn startConnect(base: V, args: []const V) V {
-        const sock = base.collection.net_socket.?;
+        const sock = base.collection.data.net_socket.?;
         const target = NetUnix.parseConnectTarget(args) orelse return .undef;
         if (sock.f.has_conn or sock.f.destroyed) return base.read();
         sock.f.has_conn = true;
@@ -479,7 +479,7 @@ const NodeNet = struct {
         return base.read();
     }
     fn serverListen(base: V, args: []const V) V {
-        const srv = base.collection.net_server.?;
+        const srv = base.collection.data.net_server.?;
         if (srv.f.listening) return RtHelpers.throwCodeError("Error", "ERR_SERVER_ALREADY_LISTEN", "Server is already listening");
         const target = NetUnix.parseListenTarget(args) orelse return .undef;
         const cb: ?V = if (target == .tcp) target.tcp.cb else target.unix.cb;
@@ -506,7 +506,7 @@ const NodeNet = struct {
         return base.read();
     }
     fn serverMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const srv = base.collection.net_server.?;
+        const srv = base.collection.data.net_server.?;
         if (comptime eq(u8, name, "listen")) return serverListen(base, args);
         if (comptime eq(u8, name, "address")) return if (!srv.f.listening) .nil else if (srv.unix_path.len > 0) RtHelpers.makeStr(srv.unix_path) else makeAddrObj(srv.bound_addr);
         if (comptime eq(u8, name, "close")) {
@@ -536,7 +536,7 @@ const NodeNet = struct {
         return .undef;
     }
     fn socketWriteEnd(base: V, args: []const V, comptime is_end: bool) V {
-        const sock = base.collection.net_socket.?;
+        const sock = base.collection.data.net_socket.?;
         if (sock.f.write_ended or sock.f.destroyed) return if (is_end) base.read() else RtHelpers.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
         const w = RtHelpers.parseWriteArgs(args, is_end);
         var buf: std.ArrayList(u8) = .empty;
@@ -565,7 +565,7 @@ const NodeNet = struct {
         return if (is_end) base.read() else boolean(true);
     }
     fn socketMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const sock = base.collection.net_socket.?;
+        const sock = base.collection.data.net_socket.?;
         if (comptime eq(u8, name, "connect")) return startConnect(base, args);
         if (comptime eq(u8, name, "write") or eq(u8, name, "end")) return socketWriteEnd(base, args, comptime eq(u8, name, "end"));
         if (comptime eq(u8, name, "destroy")) {

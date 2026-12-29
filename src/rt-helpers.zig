@@ -38,8 +38,11 @@ const RtHelpers = struct {
     fn freeBytes(alloc: std.mem.Allocator, s: []u8) void {
         if (s.len > 0) alloc.free(s);
     }
+    fn freeConstBytes(alloc: std.mem.Allocator, s: []const u8) void {
+        if (s.len > 0) alloc.free(s);
+    }
     fn makeStr(s: []const u8) V {
-        return if (s.len == 0) str("") else String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
+        return String.copy(s);
     }
     fn adoptStr(slot: *[]u8, owned: []u8) void {
         freeBytes(allocator, slot.*);
@@ -74,6 +77,22 @@ const RtHelpers = struct {
             if (comptime feat.async_rt) if (pending == null) Microtasks.drainTick();
         }
     }
+    fn callVList(list: []const V, borrowed: []const V) void {
+        const n = list.len;
+        if (n == 0) return;
+        if (n <= 4) {
+            var stack_snap: [4]V = undefined;
+            for (list, 0..) |cb, i| stack_snap[i] = cb.read();
+            defer for (stack_snap[0..n]) |cb| cb.drop();
+            callListeners(stack_snap[0..n], borrowed);
+            return;
+        }
+        var snap: std.ArrayList(V) = .empty;
+        defer dropList(&snap);
+        snap.ensureTotalCapacity(allocator, n) catch @panic("out of memory");
+        for (list) |cb| snap.appendAssumeCapacity(cb.read());
+        callListeners(snap.items, borrowed);
+    }
     fn cloneClosure(code: *const fn (Frame) V, arity: usize, env_slice: []const V, kind: Callable.FnKind) V {
         const vals = allocator.alloc(V, env_slice.len) catch @panic("out of memory");
         defer allocator.free(vals);
@@ -81,11 +100,11 @@ const RtHelpers = struct {
         return Callable.makeKind(code, arity, 0, vals, kind);
     }
     fn selfClosure(code: *const fn (Frame) V, arity: usize, self_env: ?*Collection, env_slice: []const V, kind: Callable.FnKind) V {
-        if (self_env) |e| return .{ .callable = .{ .code = code, .arity = arity, .named = 0, .env = e.read().collection, .fn_kind = kind } };
+        if (self_env) |e| return .{ .callable = .{ .code = code, .arity = @intCast(@min(arity, 65535)), .named = 0, .env = e.read().collection, .fn_kind = kind } };
         return cloneClosure(code, arity, env_slice, kind);
     }
     fn bindClosure(code: *const fn (Frame) V, arity: usize, env_v: V, kind: Callable.FnKind) V {
-        return .{ .callable = .{ .code = code, .arity = arity, .named = 0, .env = env_v.collection, .fn_kind = kind } };
+        return .{ .callable = .{ .code = code, .arity = @intCast(@min(arity, 65535)), .named = 0, .env = env_v.collection, .fn_kind = kind } };
     }
 
     fn throwCodeError(name: []const u8, code: []const u8, msg: []const u8) V {
@@ -108,17 +127,37 @@ const RtHelpers = struct {
         value.collection.is_dom_exception = true;
         return value;
     }
-    fn toWebString(v: V) []u8 {
-        if (v == .str) return allocator.dupe(u8, v.str.bytes) catch @panic("out of memory");
+    fn toWebStringAlloc(alloc: std.mem.Allocator, v: V) []u8 {
+        if (v == .str) return dupeBytes(alloc, v.str.bytes);
         if (v == .collection) {
             if (comptime feat.url) {
-                if (v.collection.kind == .url) return v.collection.url.?.formatHref();
-                if (v.collection.kind == .search_params) return v.collection.search_params.?.serialize();
+                if (v.collection.kind == .url) {
+                    const s = v.collection.data.url.?.formatHref();
+                    defer allocator.free(s);
+                    return dupeBytes(alloc, s);
+                }
+                if (v.collection.kind == .search_params) {
+                    const s = v.collection.data.search_params.?.serialize();
+                    defer allocator.free(s);
+                    return dupeBytes(alloc, s);
+                }
             }
             fail("expected string-convertible value");
         }
         var buf: [64]u8 = undefined;
-        return allocator.dupe(u8, Builtins.asText(v, &buf)) catch @panic("out of memory");
+        return dupeBytes(alloc, Builtins.asText(v, &buf));
+    }
+    fn toWebString(v: V) []u8 {
+        if (v == .str) return dupeBytes(allocator, v.str.bytes);
+        if (v == .collection) {
+            if (comptime feat.url) {
+                if (v.collection.kind == .url) return v.collection.data.url.?.formatHref();
+                if (v.collection.kind == .search_params) return v.collection.data.search_params.?.serialize();
+            }
+            fail("expected string-convertible value");
+        }
+        var buf: [64]u8 = undefined;
+        return dupeBytes(allocator, Builtins.asText(v, &buf));
     }
 
     fn parsePortOrThrow(v: V) ?u16 {
@@ -161,26 +200,37 @@ const RtHelpers = struct {
         const a2 = Builtins.arg(args, 2);
         return .{ .chunk = a0, .enc = a1, .cb = if (a2 == .callable) a2 else null };
     }
-    fn appendChunk(body: *std.ArrayList(u8), chunk: V, enc_arg: V) bool {
+    fn appendChunkAlloc(alloc: std.mem.Allocator, body: *std.ArrayList(u8), chunk: V, enc_arg: V) bool {
         if (chunk == .undef or chunk == .nil) return true;
         if (comptime feat.binary) {
             if (chunk == .collection and chunk.collection.kind == .bytes) {
-                body.appendSlice(allocator, chunk.collection.bytes.?.slice()) catch @panic("out of memory");
+                body.appendSlice(alloc, chunk.collection.data.bytes.?.slice()) catch @panic("out of memory");
                 return true;
             }
             if (chunk == .str) {
+                if (enc_arg == .undef) {
+                    body.appendSlice(alloc, chunk.str.bytes) catch @panic("out of memory");
+                    return true;
+                }
                 const enc = BufferBuiltin.parseEncoding(enc_arg) orelse {
                     _ = Flow.throwError("TypeError", "Unknown encoding");
                     return false;
                 };
+                if (enc == .utf8) {
+                    body.appendSlice(alloc, chunk.str.bytes) catch @panic("out of memory");
+                    return true;
+                }
                 const bytes = BufferBuiltin.encodeString(chunk.str.bytes, enc);
                 defer allocator.free(bytes);
-                body.appendSlice(allocator, bytes) catch @panic("out of memory");
+                body.appendSlice(alloc, bytes) catch @panic("out of memory");
                 return true;
             }
         }
         _ = Flow.throwError("TypeError", "The \"chunk\" argument must be of type string or an instance of Buffer or Uint8Array");
         return false;
+    }
+    fn appendChunk(body: *std.ArrayList(u8), chunk: V, enc_arg: V) bool {
+        return appendChunkAlloc(allocator, body, chunk, enc_arg);
     }
 };
 
@@ -212,18 +262,86 @@ const NetEventList = struct {
         return false;
     }
     fn emit(self: *NetEventList, borrowed: []const V) void {
-        if (self.items.items.len == 0) return;
+        const len = self.items.items.len;
+        if (len == 0) return;
+        if (len == 1) {
+            const it = self.items.items[0];
+            const cb = if (it.once) self.items.orderedRemove(0).cb else it.cb.read();
+            defer cb.drop();
+            RtHelpers.callListeners(&.{cb}, borrowed);
+            return;
+        }
         var snap: std.ArrayList(V) = .empty;
         defer RtHelpers.dropList(&snap);
+        snap.ensureTotalCapacity(allocator, len) catch @panic("out of memory");
         var i: usize = 0;
         while (i < self.items.items.len) {
             const it = self.items.items[i];
-            snap.append(allocator, it.cb.read()) catch @panic("out of memory");
+            snap.appendAssumeCapacity(it.cb.read());
             if (it.once) self.items.orderedRemove(i).cb.drop() else {
                 i += 1;
             }
         }
         RtHelpers.callListeners(snap.items, borrowed);
+    }
+    fn invokeWithReceiver(cb: V, receiver: V, borrowed: []const V) void {
+        if (borrowed.len <= 8) {
+            var owned: [8]V = undefined;
+            for (borrowed, 0..) |v, j| owned[j] = v.read();
+            cb.callable.callWithReceiver(receiver, owned[0..borrowed.len]).drop();
+        } else {
+            const owned = allocator.alloc(V, borrowed.len) catch @panic("out of memory");
+            defer allocator.free(owned);
+            for (borrowed, 0..) |v, j| owned[j] = v.read();
+            cb.callable.callWithReceiver(receiver, owned).drop();
+        }
+        if (comptime feat.async_rt) if (pending == null) Microtasks.drainTick();
+    }
+    fn emitWithReceiver(self: *NetEventList, receiver: V, borrowed: []const V) bool {
+        const len = self.items.items.len;
+        if (len == 0) return false;
+        const guard = receiver.read();
+        defer guard.drop();
+        if (len == 1) {
+            const it = self.items.items[0];
+            const cb = if (it.once) self.items.orderedRemove(0).cb else it.cb.read();
+            defer cb.drop();
+            if (pending == null) invokeWithReceiver(cb, receiver, borrowed);
+            return true;
+        }
+        var snap: std.ArrayList(V) = .empty;
+        defer RtHelpers.dropList(&snap);
+        snap.ensureTotalCapacity(allocator, len) catch @panic("out of memory");
+        var i: usize = 0;
+        while (i < self.items.items.len) {
+            const it = self.items.items[i];
+            snap.appendAssumeCapacity(it.cb.read());
+            if (it.once) self.items.orderedRemove(i).cb.drop() else i += 1;
+        }
+        for (snap.items) |cb| {
+            if (pending != null) break;
+            invokeWithReceiver(cb, receiver, borrowed);
+        }
+        return true;
+    }
+    fn toArray(self: *const NetEventList) V {
+        const len = self.items.items.len;
+        const arr = Collection.make(true, &.{});
+        if (len > 0) {
+            arr.collection.allocItems(len);
+            for (self.items.items, 0..) |it, i| arr.collection.items[i] = it.cb.read();
+        }
+        return arr;
+    }
+    fn count(self: *const NetEventList, filter: ?V) usize {
+        var n: usize = 0;
+        for (self.items.items) |it| if (filter == null or V.same(it.cb, filter.?)) {
+            n += 1;
+        };
+        return n;
+    }
+    fn addEntry(self: *NetEventList, cb: V, once_flag: bool, prepend: bool) void {
+        if (prepend) self.items.insert(allocator, 0, .{ .cb = cb.read(), .once = once_flag }) catch @panic("out of memory") else self.add(cb, once_flag);
     }
     fn clearAll(lists: []NetEventList) void {
         for (lists) |*l| l.clear();

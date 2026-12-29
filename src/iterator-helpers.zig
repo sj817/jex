@@ -7,7 +7,7 @@ const IteratorHelpers = struct {
         return c.kind == .object and c.lookup(HELPER_KEY) != null;
     }
     fn isSyncGen(c: *Collection) bool {
-        return if (comptime feat.async_rt) c.kind == .async_frame and c.async_frame.?.gen_mode == .sync_gen else false;
+        return if (comptime feat.async_rt) c.kind == .async_frame and c.data.async_frame.?.gen_mode == .sync_gen else false;
     }
     fn makeIterResult(val: V, done: bool) V {
         return Collection.make(false, &.{ str("value"), val, str("done"), boolean(done) });
@@ -138,7 +138,7 @@ const IteratorHelpers = struct {
     fn stepOne(src: V) ?V {
         if (pending != null or src != .collection) return null;
         const c = src.collection;
-        if (c.kind == .iterator) return c.iter.?.step();
+        if (c.kind == .iterator) return c.data.iter.?.step();
         if (comptime feat.async_rt) if (isSyncGen(c)) return GeneratorOps.iterNextStep(src);
         if (c.kind != .object) return null;
         const res = invokeNextRaw(src) orelse return null;

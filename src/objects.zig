@@ -169,23 +169,25 @@ const Objects = struct {
                     };
                     out_items.append(allocator, item) catch @panic("out of memory");
                 }
-                if (c.match_index) |idx| {
-                    const inp: V = if (c.match_input) |iv| iv.read() else .undef;
-                    defer inp.drop();
-                    const grp: V = if (c.match_groups) |gv| gv.read() else .undef;
-                    defer grp.drop();
-                    const extras = [_]struct { k: []const u8, v: V }{
-                        .{ .k = "index", .v = num(@floatFromInt(idx)) },
-                        .{ .k = "input", .v = inp },
-                        .{ .k = "groups", .v = grp },
-                    };
-                    for (extras) |ex| {
-                        const item: V = switch (mode) {
-                            .keys => str(ex.k),
-                            .values => ex.v.read(),
-                            .entries => Collection.make(true, &.{ str(ex.k), ex.v.read() }),
+                if (c.arrayExtras()) |ex| {
+                    if (ex.match_index) |idx| {
+                        const inp: V = if (ex.match_input) |iv| iv.read() else .undef;
+                        defer inp.drop();
+                        const grp: V = if (ex.match_groups) |gv| gv.read() else .undef;
+                        defer grp.drop();
+                        const extras = [_]struct { k: []const u8, v: V }{
+                            .{ .k = "index", .v = num(@floatFromInt(idx)) },
+                            .{ .k = "input", .v = inp },
+                            .{ .k = "groups", .v = grp },
                         };
-                        out_items.append(allocator, item) catch @panic("out of memory");
+                        for (extras) |ex_item| {
+                            const item: V = switch (mode) {
+                                .keys => str(ex_item.k),
+                                .values => ex_item.v.read(),
+                                .entries => Collection.make(true, &.{ str(ex_item.k), ex_item.v.read() }),
+                            };
+                            out_items.append(allocator, item) catch @panic("out of memory");
+                        }
                     }
                 }
             },
@@ -211,7 +213,7 @@ const Objects = struct {
                 }
             },
             .bytes => if (comptime feat.binary) {
-                const slice = c.bytes.?.slice();
+                const slice = c.data.bytes.?.slice();
                 for (slice, 0..) |b, i| {
                     const item: V = switch (mode) {
                         .keys => indexKey(i),
@@ -222,7 +224,7 @@ const Objects = struct {
                 }
             },
             .typed_array => if (comptime feat.binary) {
-                const ta = c.typed_array.?;
+                const ta = c.data.typed_array.?;
                 for (0..ta.len) |i| {
                     const v = if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, i) else num(ta.getElem(i));
                     const item: V = switch (mode) {
@@ -333,14 +335,14 @@ const Objects = struct {
                         dst.assignProp(indexKey(i), item.read());
                         if (pending != null) return .undef;
                     }
-                    if (sc.match_index) |idx| {
+                    if (sc.arrayExtras()) |ex| if (ex.match_index) |idx| {
                         dst.assignProp(str("index"), num(@floatFromInt(idx)));
                         if (pending != null) return .undef;
-                        dst.assignProp(str("input"), if (sc.match_input) |iv| iv.read() else .undef);
+                        dst.assignProp(str("input"), if (ex.match_input) |iv| iv.read() else .undef);
                         if (pending != null) return .undef;
-                        dst.assignProp(str("groups"), if (sc.match_groups) |gv| gv.read() else .undef);
+                        dst.assignProp(str("groups"), if (ex.match_groups) |gv| gv.read() else .undef);
                         if (pending != null) return .undef;
-                    }
+                    };
                 },
                 .object => {
                     if (sc.id == dst.id) continue;
@@ -373,13 +375,13 @@ const Objects = struct {
                     }
                 },
                 .bytes => if (comptime feat.binary) {
-                    for (sc.bytes.?.slice(), 0..) |b, i| {
+                    for (sc.data.bytes.?.slice(), 0..) |b, i| {
                         dst.assignProp(indexKey(i), num(@floatFromInt(b)));
                         if (pending != null) return .undef;
                     }
                 },
                 .typed_array => if (comptime feat.binary) {
-                    const ta = sc.typed_array.?;
+                    const ta = sc.data.typed_array.?;
                     for (0..ta.len) |i| {
                         const elem = if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, i) else num(ta.getElem(i));
                         dst.assignProp(indexKey(i), elem);
@@ -399,16 +401,16 @@ const Objects = struct {
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         const key_v = Builtins.arg(args, 1);
         if (comptime feat.proxy) if (ProxyOps.isProxy(obj)) {
-            const p = obj.collection.proxy.?;
+            const p = obj.collection.data.proxy.?;
             if (!p.checkRevoked()) return .undef;
             return objectHasOwn(&.{ p.target.read(), key_v.read() });
         };
         if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
             if (obj == .callable) {
                 const p = CallableProps.getProps(obj.callable) orelse return boolean(false);
-                return boolean(p.lookupSymbol(key_v.collection.symbol.?.id) != null);
+                return boolean(p.lookupSymbol(key_v.collection.data.symbol.?.id) != null);
             }
-            return boolean(obj == .collection and obj.collection.kind == .object and obj.collection.lookupSymbol(key_v.collection.symbol.?.id) != null);
+            return boolean(obj == .collection and obj.collection.kind == .object and obj.collection.lookupSymbol(key_v.collection.data.symbol.?.id) != null);
         };
         var buf: [64]u8 = undefined;
         const key = Collection.property(key_v, &buf);
@@ -427,11 +429,11 @@ const Objects = struct {
         }
         if (obj != .collection) return boolean(false);
         return switch (obj.collection.kind) {
-            .array => boolean(eq(u8, key, "length") or obj.collection.lookup(key) != null or (obj.collection.match_index != null and (eq(u8, key, "index") or eq(u8, key, "input") or eq(u8, key, "groups")))),
+            .array => boolean(eq(u8, key, "length") or obj.collection.lookup(key) != null or ((if (obj.collection.arrayExtras()) |ex| ex.match_index != null else false) and (eq(u8, key, "index") or eq(u8, key, "input") or eq(u8, key, "groups")))),
             .object => boolean(LangOps.hasOwnPublic(obj.collection, key)),
             .regexp => boolean(eq(u8, key, "lastIndex")),
-            .bytes => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.bytes.?.len else false) else boolean(false),
-            .typed_array => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.typed_array.?.len else false) else boolean(false),
+            .bytes => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.data.bytes.?.len else false) else boolean(false),
+            .typed_array => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.data.typed_array.?.len else false) else boolean(false),
             .map, .set, .weak_map, .weak_set, .bigint, .symbol, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .proxy, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => boolean(false),
         };
     }
@@ -543,7 +545,7 @@ const Objects = struct {
         raw.collection.is_frozen = true;
         raw.collection.is_sealed = true;
         raw.collection.is_extensible = false;
-        cooked.collection.template_raw = raw;
+        cooked.collection.ensureArrayExtras().template_raw = raw;
         cooked.collection.is_frozen = true;
         cooked.collection.is_sealed = true;
         cooked.collection.is_extensible = false;
@@ -559,7 +561,7 @@ const Objects = struct {
             const len: usize = @intFromFloat(n);
             const arr = Collection.make(true, &.{});
             if (len > 0) {
-                arr.collection.items = allocator.alloc(V, len) catch @panic("out of memory");
+                arr.collection.allocItems(len);
                 @memset(arr.collection.items, .undef);
             }
             return arr;

@@ -69,7 +69,7 @@ const BlobBuiltin = struct {
             return;
         }
         if (part == .collection and part.collection.kind == .blob) {
-            out.appendSlice(allocator, part.collection.blob.?.data) catch @panic("out of memory");
+            out.appendSlice(allocator, part.collection.data.blob.?.data) catch @panic("out of memory");
             return;
         }
         const text = RtHelpers.toWebString(part);
@@ -180,7 +180,7 @@ const BlobBuiltin = struct {
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const b = base.collection.blob.?;
+        const b = base.collection.data.blob.?;
         if (comptime eq(u8, name, "slice")) {
             const start = Builtins.position(Builtins.arg(args, 0), b.data.len, 0, true);
             const end = Builtins.position(Builtins.arg(args, 1), b.data.len, b.data.len, true);
@@ -350,15 +350,15 @@ const StringDecoderBuiltin = struct {
     fn extractView(v: V) ?[]const u8 {
         if (v != .collection) return null;
         return switch (v.collection.kind) {
-            .bytes => v.collection.bytes.?.slice(),
-            .typed_array => v.collection.typed_array.?.byteSlice(),
-            .data_view => v.collection.data_view.?.slice(),
+            .bytes => v.collection.data.bytes.?.slice(),
+            .typed_array => v.collection.data.typed_array.?.byteSlice(),
+            .data_view => v.collection.data.data_view.?.slice(),
             else => null,
         };
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const sd = base.collection.string_decoder.?;
+        const sd = base.collection.data.string_decoder.?;
         if (comptime eq(u8, name, "write")) {
             if (!use_arc) fail("StringDecoder mutation requires ARC");
             const first = Builtins.arg(args, 0);

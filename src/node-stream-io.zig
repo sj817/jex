@@ -152,7 +152,7 @@ const NodeStreamIo = struct {
         defer Builtins.release(frame.args);
         const col = frame.env[0].collection;
         const st = frame.env[1].collection;
-        if (col.node_stream.?.destroyed or st.items[4].boolean or st.items[5].boolean) return .undef;
+        if (col.data.node_stream.?.destroyed or st.items[4].boolean or st.items[5].boolean) return .undef;
         const file = openReadableFile(col, st, st.items[0].str.bytes) orelse return .undef;
         file.close(global_io);
         _ = NodeStream.emitInternal(col, "open", &.{num(3)});
@@ -162,7 +162,7 @@ const NodeStreamIo = struct {
         defer Builtins.release(frame.args);
         const col = frame.receiver.collection;
         const st = frame.env[0].collection;
-        if (st.items[4].boolean or col.node_stream.?.destroyed) return .undef;
+        if (st.items[4].boolean or col.data.node_stream.?.destroyed) return .undef;
         const path = st.items[0].str.bytes;
         const offset: u64 = @intFromFloat(st.items[1].num);
         const has_end = st.items[2].num >= 0.0;
@@ -242,7 +242,7 @@ const NodeStreamIo = struct {
         defer Builtins.release(frame.args);
         const col = frame.env[0].collection;
         const st = frame.env[1].collection;
-        if (col.node_stream.?.destroyed or st.items[2].boolean) return .undef;
+        if (col.data.node_stream.?.destroyed or st.items[2].boolean) return .undef;
         if (writeFileChunk(st, &.{})) |err_v| {
             defer err_v.drop();
             NodeStream.destroyInternal(col, err_v);
@@ -298,27 +298,24 @@ const NodeStreamIo = struct {
         const chunks = frame.env[0].collection;
         const chunk_v = Builtins.arg(frame.args, 0);
         const cb = Builtins.arg(frame.args, 2);
-        if (chunk_v == .collection and chunk_v.collection.kind == .bytes and chunk_v.collection.bytes.?.len > 0) {
-            const idx = chunks.items.len;
-            chunks.items = allocator.realloc(chunks.items, idx + 1) catch @panic("out of memory");
-            chunks.items[idx] = chunk_v.read();
+        if (chunk_v == .collection and chunk_v.collection.kind == .bytes and chunk_v.collection.data.bytes.?.len > 0) {
+            chunks.pushItem(chunk_v.read());
         }
         cb.callable.call(&.{}).drop();
         return .undef;
     }
     fn concatAndClearChunks(chunks: *Collection) V {
         var total: usize = 0;
-        for (chunks.items) |item| total += item.collection.bytes.?.len;
+        for (chunks.items) |item| total += item.collection.data.bytes.?.len;
         const out = allocator.alloc(u8, total) catch @panic("out of memory");
         var pos: usize = 0;
         for (chunks.items) |item| {
-            const slice = item.collection.bytes.?.slice();
+            const slice = item.collection.data.bytes.?.slice();
             @memcpy(out[pos..][0..slice.len], slice);
             pos += slice.len;
             item.drop();
         }
-        allocator.free(chunks.items);
-        chunks.items = allocator.alloc(V, 0) catch @panic("out of memory");
+        chunks.freeItems();
         return BufferBuiltin.makeFromRaw(out, true);
     }
     fn zlibFlushImpl(frame: Frame, comptime mode: ZlibStreamMode) V {
@@ -327,7 +324,7 @@ const NodeStreamIo = struct {
         const combined = concatAndClearChunks(frame.env[0].collection);
         const is_decompress = comptime (mode == .gunzip or mode == .inflate or mode == .inflate_raw or mode == .unzip or mode == .zstd_decompress);
         if (comptime is_decompress) {
-            if (combined.collection.bytes.?.len == 0) {
+            if (combined.collection.data.bytes.?.len == 0) {
                 combined.drop();
                 cb.callable.call(&.{}).drop();
                 return .undef;
@@ -412,7 +409,7 @@ const NodeStreamIo = struct {
                 return NodeStream.method(name, frame.receiver, frame.args);
             }
         };
-        return .{ .callable = .{ .code = S.run, .arity = 0, .named = 0x5354_0001 + idx, .env = null } };
+        return .{ .callable = .{ .code = S.run, .arity = 0, .named = @intCast(0x5354_0001 + idx), .env = null } };
     }
 
     fn lookupMethodThunk(name: []const u8) ?V {
@@ -424,7 +421,7 @@ const NodeStreamIo = struct {
 
     fn isPipeDest(v: V) bool {
         if (v != .collection) return false;
-        if (v.collection.kind == .node_stream) return v.collection.node_stream.?.isWritable();
+        if (v.collection.kind == .node_stream) return v.collection.data.node_stream.?.isWritable();
         if (comptime feat.http_node) if (v.collection.kind == .http_server_res or v.collection.kind == .http_client_req) return true;
         return false;
     }
@@ -455,7 +452,7 @@ const NodeStreamIo = struct {
     fn pipeWriteDest(src_col: *Collection, dest_col: *Collection, chunk: V) void {
         if (pending != null) return;
         if (dest_col.kind == .node_stream) {
-            const ds = dest_col.node_stream.?;
+            const ds = dest_col.data.node_stream.?;
             if (ds.destroyed or ds.writable_ended) return;
             _ = NodeStreamOps.writeChunk(dest_col, chunk, .undef, null);
             _ = NodeStream.catchToDestroy(dest_col);
@@ -470,7 +467,7 @@ const NodeStreamIo = struct {
         if (comptime feat.http_node) if (dest_col.kind == .http_server_res) {
             if (comptime @hasDecl(NodeHttpServer, "isResEnded")) {
                 if (NodeHttpServer.isResEnded(dest_col)) return;
-            } else if (dest_col.http_server_res.?.writable_ended) return;
+            } else if (dest_col.data.http_server_res.?.writable_ended) return;
             const dest_v = V{ .collection = dest_col };
             Builtins.method("write", dest_v.read(), &.{chunk.read()}).drop();
             _ = NodeStream.catchToDestroy(src_col);
@@ -480,7 +477,7 @@ const NodeStreamIo = struct {
     fn pipeEndDest(dest_col: *Collection) void {
         if (pending != null) return;
         if (dest_col.kind == .node_stream) {
-            const ds = dest_col.node_stream.?;
+            const ds = dest_col.data.node_stream.?;
             if (!ds.destroyed and !ds.writable_ended) {
                 NodeStreamOps.endOp(dest_col, &.{}).drop();
                 _ = NodeStream.catchToDestroy(dest_col);
@@ -495,7 +492,7 @@ const NodeStreamIo = struct {
             const ended = if (comptime @hasDecl(NodeHttpServer, "isResEnded"))
                 NodeHttpServer.isResEnded(dest_col)
             else
-                dest_col.http_server_res.?.writable_ended;
+                dest_col.data.http_server_res.?.writable_ended;
             if (!ended) {
                 const dest_v = V{ .collection = dest_col };
                 Builtins.method("end", dest_v.read(), &.{}).drop();

@@ -106,7 +106,7 @@ const CryptoEcdhObj = struct {
         return formatOut(sec1[1 .. 1 + slen], out_enc);
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const self = base.collection.crypto_ecdh.?;
+        const self = base.collection.data.crypto_ecdh.?;
         if (comptime eq(u8, name, "generateKeys")) return self.generateKeys(Builtins.arg(args, 0), Builtins.arg(args, 1));
         if (comptime eq(u8, name, "getPublicKey")) {
             if (!self.has_key) return Flow.throwError("Error", "Failed to get ECDH public key");
@@ -341,7 +341,7 @@ const CryptoDhObj = struct {
         return CryptoEcdhObj.formatOut(self.pub_key.?, enc_v);
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const self = base.collection.crypto_dh.?;
+        const self = base.collection.data.crypto_dh.?;
         if (comptime eq(u8, name, "generateKeys")) return self.generateKeys(Builtins.arg(args, 0));
         if (comptime eq(u8, name, "getPrime")) return CryptoEcdhObj.formatOut(self.prime, Builtins.arg(args, 0));
         if (comptime eq(u8, name, "getGenerator")) return CryptoEcdhObj.formatOut(self.gen, Builtins.arg(args, 0));
@@ -484,7 +484,7 @@ const CryptoPrime = struct {
         }
         const cand_v = Builtins.arg(args, 0);
         if (comptime feat.bigint) if (BigIntBuiltin.isBigInt(cand_v)) {
-            const bv = &cand_v.collection.bigint.?.val;
+            const bv = &cand_v.collection.data.bigint.?.val;
             if (!bv.isPositive() and !bv.eqlZero()) return NodeCrypto.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "Candidate cannot be negative");
             return boolean(checkPrimeManaged(bv, checks));
         };
@@ -515,9 +515,9 @@ const CryptoPrime = struct {
     fn keyObjectFrom(args: []const V) V {
         defer Builtins.release(args);
         const key_v = Builtins.arg(args, 0);
-        if (key_v != .collection or key_v.collection.kind != .crypto_key or !key_v.collection.crypto_key.?.is_web_key)
+        if (key_v != .collection or key_v.collection.kind != .crypto_key or !key_v.collection.data.crypto_key.?.is_web_key)
             return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"key\" argument must be an instance of CryptoKey");
-        const src = key_v.collection.crypto_key.?;
+        const src = key_v.collection.data.crypto_key.?;
         return Collection.makeCryptoKey(CryptoKeyObj.create(false, src.key_type, src.algo, src.hash_algo, src.aes_bits, src.extractable, src.usages, src.raw));
     }
     fn sameAsymAlgo(a: CryptoKeyObj.AlgoKind, b: CryptoKeyObj.AlgoKind) bool {
@@ -529,7 +529,7 @@ const CryptoPrime = struct {
     fn keyEquals(self: *const CryptoKeyObj, other_v: V) V {
         if (other_v != .collection or other_v.collection.kind != .crypto_key)
             return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"otherKeyObject\" argument must be an instance of KeyObject");
-        const other = other_v.collection.crypto_key.?;
+        const other = other_v.collection.data.crypto_key.?;
         if (self.key_type != other.key_type or self.raw.len != other.raw.len) return boolean(false);
         if (self.key_type != .secret and !sameAsymAlgo(self.algo, other.algo)) return boolean(false);
         var diff: u8 = 0;

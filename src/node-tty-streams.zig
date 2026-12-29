@@ -246,7 +246,7 @@ const NodeTtyStreams = struct {
         if (cb == .callable) cb.callable.call(&.{}).drop();
         return if (pending != null) .undef else boolean(true);
     }
-    fn evFn(comptime name: []const u8, arity: usize) V {
+    fn evFn(comptime name: []const u8, arity: u16) V {
         const S = struct {
             fn run(frame: Frame) V {
                 defer Builtins.release(frame.args);
@@ -437,7 +437,7 @@ const NodeTtyStreams = struct {
                 break :blk chunk.str.bytes;
             }
             if (comptime feat.binary) {
-                if (chunk == .collection and chunk.collection.kind == .bytes) break :blk chunk.collection.bytes.?.slice();
+                if (chunk == .collection and chunk.collection.kind == .bytes) break :blk chunk.collection.data.bytes.?.slice();
                 if (chunk == .collection and (chunk.collection.kind == .typed_array or chunk.collection.kind == .data_view)) {
                     if (BinaryViews.extractBytes(chunk)) |b| break :blk b;
                 }
@@ -448,7 +448,7 @@ const NodeTtyStreams = struct {
         if (cb == .callable) cb.callable.call(&.{}).drop();
         return if (pending != null) .undef else boolean(true);
     }
-    fn statFn(code: *const fn (Frame) V, arity: usize) V {
+    fn statFn(code: *const fn (Frame) V, arity: u16) V {
         return .{ .callable = .{ .code = code, .arity = arity, .named = 0, .env = null } };
     }
     fn readStreamNew(args: []const V) V {

@@ -1,10 +1,20 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.54`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.55`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.54`）
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.55`）
+
+### `v0.1.0-alpha.55` — 2026-12-29
+
+- **路线 B 第二阶段：深度原生运行时与代码生成性能优化（Express 5 并发反超 Node 24、4 项计算与 4 项 Web 并发全线胜出）**：
+  - **紧缩值与容器内存布局**（`src/runtime.zig`、`src/ops.zig`、`src/container.zig`、`src/prop-index.zig`、`src/container-ops.zig`）：`Callable` 压缩至 24B 使全局动态值 `V` 从 48B 降至 **32B**（-33%）；`Collection` 65 项并列载荷指针与正则/模板稀疏字段折叠为单一 8B `Payload` 联合体与外置 `ArrayExtras`，对象体积从 ~750B 缩减至 **≤ 104B**（~8x）；`String.copy`/`concat` 改为单次分配内联引用计数并内置 128B 静态单字符 ASCII 表；慢路径 `Collection.dropZero`/`String.dropZero` 标记 `never_inline` 避免 LLVM 过度内联。
+  - **大对象 O(1) 属性查找、倍增扩容与环检测剪枝**（`src/prop-index.zig`、`src/container.zig`、`src/container-ops.zig`、`src/lang-ops.zig`、`src/fn-props.zig`）：对象超过 12 键惰性构建开放寻址 `PropIndex`（`delete` 时安全失效）；全仓库 28 处 `Collection.items` 统一采用 `cap` 倍增扩容消除 O(N²) 重分配；新增 `has_accessor`/`has_proto` 位标志跳过无意义的线性扫描；新增单引用与叶子容器 O(1) `checkCycle` 剪枝；同步加固借用读触发 getter/setter 时的接收者与回调引用守卫消除 UAF 风险。
+  - **无装箱 `i32`/`u32` 位运算、ARC 借用读消除与异步大状态分块**（`src/ir.ts`、`src/type-infer.ts`、`src/codegen-bitwise.zig`、`src/codegen-native.zig`、`src/codegen.zig`、`src/codegen-ops.zig`、`src/codegen-async.zig`）：新增 `i32Slots`/`u32Slots`/`bit32Slots` 固定点推断与无装箱整数指令直出，将 `bitwise (30M)` 从 207.3 ms 提速至 **34.9 ms（5.94x 提速、2.55x 快于 Node 24）**；静态字符串字面量与 `typeof` 纳入 `primSlots`；在 `if`/`while`/`!`/`typeof`/`switch`/`===`/`!==`/`==`/`!=` 与纯 `write` 路径全面消除冗余 `.read()`/`.drop()`；超过 64 语句的大型异步状态自动切分为 `never_inline` 分块，解决 144 模块 Express 5 在 `-O ReleaseFast` 下的单函数 LLVM 编译超时问题。
+  - **ASCII 字符串零 UTF-16 转换快路径与 `JSON.stringify` 提速**（`src/builtins.zig`、`src/string-extra.zig`、`src/json.zig`）：对纯 ASCII 字符串跳过 UTF-16 堆分配直跑 `[]const u8`；`JSON.stringify` 新增无转义分块扫描、快速整数格式化及无 `ownVisibleKeys` 堆分配的纯对象直出路径。
+  - **HTTP Server 零拷贝与 O(1) 属性分派**（`src/node-http-server.zig`、`src/node-http-client.zig`、`src/node-http-agent.zig`、`src/rt-helpers.zig`、`src/codegen-rt.zig`）：`PendingExchange` ↔ `HttpIncoming`/`HttpServerRes.body` 全链路零拷贝移交、标准 HTTP 方法/版本及 25 个常用请求头名静态驻留、事件与轮询热循环栈缓冲、`incomingGetProperty`/`resGetProperty` 切换为 `std.StaticStringMap` O(1) 分派，且最小构建自动裁剪 `rt-helpers.zig`（`FIB_ZIG_LINES=5991 < 6000`）。
+  - **实测成绩（`--fast` vs Node 24，全部 100% 输出一致、0 泄漏）**：`express@5.3.0` 全栈并发从 `1492` 飙升至 **`7385 req/s`（4.95x 提速，反超 Node 24 的 `6484 req/s`）**、冷启动 `64.4 ms`（3.6x）；`hono` 并发 **`10035 req/s`**（1.70x）；`polka` 顺序 **`5532` / 并发 `10162 req/s`**（双胜 Node 24）；原生 SQLite API 并发 **`7528 req/s`**；新增 `perf-phase2-55.ts` 与 `perf-phase2-55-noarc.ts` 双模式回归测试。
 
 ### `v0.1.0-alpha.54` — 2026-12-29
 

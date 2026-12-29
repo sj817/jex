@@ -398,7 +398,7 @@ const X509CertObj = struct {
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const self = base.collection.x509_cert.?;
+        const self = base.collection.data.x509_cert.?;
         if (comptime eq(u8, name, "toString") or eq(u8, name, "toJSON")) {
             return String.adopt(NodeCryptoAsym.encodePem("CERTIFICATE", self.der));
         }
@@ -407,7 +407,7 @@ const X509CertObj = struct {
             if (pk_v != .collection or pk_v.collection.kind != .crypto_key) {
                 return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"publicKey\" argument must be an instance of KeyObject");
             }
-            const k = pk_v.collection.crypto_key.?;
+            const k = pk_v.collection.data.crypto_key.?;
             if (comptime feat.mbedtls) if (k.algo == .rsa or k.algo == .rsa_pss) {
                 const h = self.rsaHashForSig() orelse return boolean(false);
                 return boolean(NodeCryptoRsa.verifyRaw(h, self.tbs, k.raw, k.key_type == .private, false, -2, self.sig_bytes));
@@ -420,7 +420,7 @@ const X509CertObj = struct {
             if (other_v != .collection or other_v.collection.kind != .x509_cert) {
                 return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"otherCert\" argument must be an instance of X509Certificate");
             }
-            const other = other_v.collection.x509_cert.?;
+            const other = other_v.collection.data.x509_cert.?;
             if (!eq(u8, self.issuer, other.subject)) return boolean(false);
             if (self.sig_oid_kind != .unknown) {
                 if (decodeSpkiPublicKey(other.spki_der)) |dec| {

@@ -125,15 +125,15 @@ const NodeCryptoSign = struct {
         const ViewInfo = struct { slice: []u8, elem_size: usize, elem_count: usize };
         const info: ViewInfo = switch (buf_v.collection.kind) {
             .bytes => blk: {
-                const bv = buf_v.collection.bytes.?;
+                const bv = buf_v.collection.data.bytes.?;
                 break :blk .{ .slice = bv.slice(), .elem_size = 1, .elem_count = bv.len };
             },
             .typed_array => blk: {
-                const ta = buf_v.collection.typed_array.?;
+                const ta = buf_v.collection.data.typed_array.?;
                 break :blk .{ .slice = ta.byteSlice(), .elem_size = TypedArrayObj.elemSize(ta.elem_kind), .elem_count = ta.len };
             },
             .data_view => blk: {
-                const dv = buf_v.collection.data_view.?;
+                const dv = buf_v.collection.data.data_view.?;
                 break :blk .{ .slice = dv.slice(), .elem_size = 1, .elem_count = dv.byte_len };
             },
             else => return NodeCrypto.throwCodeError(
@@ -307,7 +307,7 @@ const NodeCryptoSign = struct {
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const s = base.collection.crypto_sign.?;
+        const s = base.collection.data.crypto_sign.?;
         if (comptime eq(u8, name, "update")) return methodUpdate(s, base, args);
         if (comptime eq(u8, name, "sign")) return methodSign(s, args);
         if (comptime eq(u8, name, "verify")) return methodVerify(s, args);

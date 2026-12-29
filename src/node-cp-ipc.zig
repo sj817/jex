@@ -139,7 +139,7 @@ const NodeCpIpc = struct {
     var child_pipe: IpcPipe = .{};
     var child_ppid: u32 = 0;
 
-    fn meth(code: *const fn (Frame) V, arity: usize, id: usize) V {
+    fn meth(code: *const fn (Frame) V, arity: u16, id: u32) V {
         return Callable.make(code, arity, id, &.{});
     }
     fn badType(msg: []const u8) bool {

@@ -178,7 +178,7 @@ const PerfHist = struct {
         }
         if (comptime feat.bigint) {
             if (v == .collection and v.collection.kind == .bigint) {
-                const exact = v.collection.bigint.?.toI64Exact() orelse {
+                const exact = v.collection.data.bigint.?.toI64Exact() orelse {
                     _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"" ++ name ++ "\" is out of range");
                     return null;
                 };
@@ -271,7 +271,7 @@ const PerfHist = struct {
         const map_v = Collection.makeTable(.map);
         if (h.samples.items.len == 0) return map_v;
         h.ensureSorted();
-        const tbl = map_v.collection.table.?;
+        const tbl = map_v.collection.data.table.?;
         tbl.set(map_v.collection, num(0.0), num(@floatFromInt(h.samples.items[0])), false);
         const milestones = [_]f64{ 50.0, 75.0, 87.5, 90.0, 95.0, 99.0, 99.9, 100.0 };
         for (milestones) |p| {

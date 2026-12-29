@@ -36,7 +36,7 @@ const UrlObject = struct {
     }
     fn deinit(self: *UrlObject) void {
         if (self.params_col) |pc| {
-            pc.search_params.?.owner_url = null;
+            pc.data.search_params.?.owner_url = null;
             pc.drop();
         }
         inline for (str_fields) |f| if (@field(self, f).len > 0) allocator.free(@field(self, f));
@@ -89,8 +89,8 @@ const UrlObject = struct {
     }
     fn syncToParams(self: *UrlObject) void {
         if (self.params_col) |pc| {
-            pc.search_params.?.clearPairs();
-            pc.search_params.?.parseQueryInto(self.search);
+            pc.data.search_params.?.clearPairs();
+            pc.data.search_params.?.parseQueryInto(self.search);
         }
     }
 };
@@ -360,7 +360,7 @@ const UrlBuiltin = struct {
         const raw = RtHelpers.toWebString(args[0]);
         defer allocator.free(raw);
         if (args.len < 2 or args[1] == .undef) return parseUrl(raw, null);
-        if (args[1] == .collection and args[1].collection.kind == .url) return parseUrl(raw, args[1].collection.url.?);
+        if (args[1] == .collection and args[1].collection.kind == .url) return parseUrl(raw, args[1].collection.data.url.?);
         const base_raw = RtHelpers.toWebString(args[1]);
         defer allocator.free(base_raw);
         const base_u = parseUrl(base_raw, null) orelse return null;
@@ -471,7 +471,7 @@ const UrlBuiltin = struct {
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         _ = args;
-        if (comptime eq(u8, name, "toString") or eq(u8, name, "toJSON")) return String.adopt(base.collection.url.?.formatHref());
+        if (comptime eq(u8, name, "toString") or eq(u8, name, "toJSON")) return String.adopt(base.collection.data.url.?.formatHref());
         fail("unsupported URL method");
     }
     fn toJson(u: *const UrlObject) V {
@@ -493,7 +493,7 @@ const UrlBuiltin = struct {
         var temp_u: ?*UrlObject = null;
         defer if (temp_u) |tu| tu.deinit();
         const u: *const UrlObject = if (first == .collection and first.collection.kind == .url)
-            first.collection.url.?
+            first.collection.data.url.?
         else if (first == .str) blk: {
             temp_u = parseUrl(first.str.bytes, null) orelse return throwErr("TypeError", "ERR_INVALID_URL", "Invalid URL");
             break :blk temp_u.?;

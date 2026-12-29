@@ -111,7 +111,7 @@ const DgramRuntime = struct {
         return count > 0;
     }
     fn pollSocket(ds_col: *Collection) bool {
-        const ds = ds_col.dgram_socket.?;
+        const ds = ds_col.data.dgram_socket.?;
         var did = false;
         if (ds.emit_listening) {
             ds.emit_listening = false;
@@ -168,8 +168,8 @@ const DgramRuntime = struct {
         var socks = active_sockets;
         active_sockets = .empty;
         for (socks.items) |c| {
-            c.dgram_socket.?.stopRecv();
-            c.dgram_socket.?.clearListeners();
+            c.data.dgram_socket.?.stopRecv();
+            c.data.dgram_socket.?.clearListeners();
             c.drop();
         }
         socks.deinit(allocator);
@@ -331,7 +331,7 @@ const NodeDgram = struct {
         return .undef;
     }
     fn bindSocket(base: V, port: u16, host_opt: ?[]const u8, cb: ?V) bool {
-        const ds = base.collection.dgram_socket.?;
+        const ds = base.collection.data.dgram_socket.?;
         const host = host_opt orelse if (ds.family == .ip4) "0.0.0.0" else "::";
         const addr = resolveHostIp(host, port, ds.family) catch {
             _ = RtHelpers.throwCodeError("Error", "EADDRNOTAVAIL", "Invalid bind address");
@@ -360,7 +360,7 @@ const NodeDgram = struct {
         return true;
     }
     fn handleBind(base: V, args: []const V) V {
-        const ds = base.collection.dgram_socket.?;
+        const ds = base.collection.data.dgram_socket.?;
         if (ds.bound) return RtHelpers.throwCodeError("Error", "ERR_SOCKET_ALREADY_BOUND", "Socket is already bound");
         var port: u16 = 0;
         var host: ?[]const u8 = null;
@@ -398,7 +398,7 @@ const NodeDgram = struct {
         return .undef;
     }
     fn handleSend(base: V, args: []const V) V {
-        const ds = base.collection.dgram_socket.?;
+        const ds = base.collection.data.dgram_socket.?;
         if (ds.closed) return RtHelpers.throwCodeError("Error", "ERR_SOCKET_DGRAM_NOT_RUNNING", "Not running");
         const msg_v = Builtins.arg(args, 0);
         const raw: []const u8 = if (msg_v == .str) msg_v.str.bytes else BinaryViews.extractBytes(msg_v) orelse return Flow.throwError("TypeError", "First argument must be a Buffer, TypedArray, DataView, or string");
@@ -530,7 +530,7 @@ const NodeDgram = struct {
         return num(@floatFromInt(sz));
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const ds = base.collection.dgram_socket.?;
+        const ds = base.collection.data.dgram_socket.?;
         if (comptime eq(u8, name, "bind")) return handleBind(base, args);
         if (comptime eq(u8, name, "address")) return if (!ds.bound or ds.closed) RtHelpers.throwCodeError("Error", "EBADF", "getsockname EBADF") else makeAddrObj(ds.bound_addr);
         if (comptime eq(u8, name, "send")) return handleSend(base, args);

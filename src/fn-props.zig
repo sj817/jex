@@ -38,10 +38,7 @@ const CallableProps = struct {
     }
 
     fn appendRaw(c: *Collection, key: V, val: V) void {
-        const len = c.items.len;
-        c.items = allocator.realloc(c.items, len + 2) catch @panic("out of memory");
-        c.items[len] = key;
-        c.items[len + 1] = val;
+        c.appendPair(key, val);
     }
 
     fn ensurePrototype(c: Callable) V {
@@ -53,6 +50,7 @@ const CallableProps = struct {
     }
 
     fn nextProto(cur: *Collection) ?*Collection {
+        if (!cur.has_proto) return null;
         const pslot = cur.lookup("\x00proto") orelse return null;
         if (pslot.* == .collection and pslot.collection.kind == .object) return pslot.collection;
         if (pslot.* == .callable) return getProps(pslot.callable);
@@ -92,9 +90,7 @@ const CallableProps = struct {
             if (comptime feat.obj_extra) if (p.has_weak and eq(u8, key, "constructor")) {
                 if (Es2025Extra.lookupWeakCtor(p.id)) |wc| return wc;
             };
-            if (LangOps.lookupAccessor(p, "\x00g:", key)) |g| {
-                return if (g.* == .callable) g.callable.callWithReceiver(receiver, &.{}) else .undef;
-            }
+            if (LangOps.lookupAccessor(p, "\x00g:", key)) |g| return CollectionOps.callGetter(receiver, g);
             if (LangOps.lookupAccessor(p, "\x00s:", key) != null) return .undef;
             cur = nextProto(p);
         }
@@ -109,7 +105,7 @@ const CallableProps = struct {
             if (depth >= 32) return false;
             if (p.lookup(key) != null) return false;
             if (LangOps.lookupAccessor(p, "\x00s:", key)) |s| {
-                if (s.* == .callable) s.callable.callWithReceiver(receiver, &.{value}).drop() else value.drop();
+                CollectionOps.callSetter(receiver, s, value);
                 return true;
             }
             if (LangOps.lookupAccessor(p, "\x00g:", key) != null) {
@@ -145,9 +141,7 @@ const CallableProps = struct {
         if (key.len > 0 and key[0] == 0) return null;
         const base = V{ .collection = self };
         if (p.lookup(key)) |sl| return sl.read();
-        if (LangOps.lookupAccessor(p, "\x00g:", key)) |g| {
-            return if (g.* == .callable) g.callable.callWithReceiver(base, &.{}) else .undef;
-        }
+        if (LangOps.lookupAccessor(p, "\x00g:", key)) |g| return CollectionOps.callGetter(base, g);
         if (LangOps.lookupAccessor(p, "\x00s:", key) != null) return .undef;
         return lookupProtoProp(base, p, key);
     }
@@ -219,7 +213,7 @@ const CallableProps = struct {
     fn rehydrateOwner(val: V, owner: V) V {
         if (val == .callable) if (val.callable.env) |env| if (env.owner_slots != 0) {
             const copy = Collection.make(true, &.{});
-            copy.collection.items = allocator.alloc(V, env.items.len) catch @panic("out of memory");
+            copy.collection.allocItems(env.items.len);
             for (env.items, 0..) |it, i| {
                 const d_bit: u64 = if (i < 32) (@as(u64, 1) << @as(u6, @intCast(i))) else 0;
                 const b_bit: u64 = if (i < 32) (@as(u64, 1) << @as(u6, @intCast(i + 32))) else 0;
@@ -277,7 +271,7 @@ const CallableProps = struct {
         const c = base.callable;
         if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
             const p = getProps(c) orelse return .undef;
-            const sid = key.collection.symbol.?.id;
+            const sid = key.collection.data.symbol.?.id;
             if (p.lookupSymbol(sid)) |sl| return sl.read();
             if (lookupProtoSymbol(p, sid)) |sl| return sl.read();
             return .undef;
@@ -482,7 +476,7 @@ const CallableProps = struct {
         const key = args[1];
         const rest = args[2..];
         defer key.drop();
-        if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol and key.collection.symbol.?.id == SymbolRuntime.ITERATOR_ID) {
+        if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol and key.collection.data.symbol.?.id == SymbolRuntime.ITERATOR_ID) {
             const is_builtin_iter = base == .str or (base == .collection and switch (base.collection.kind) {
                 .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers, .form_data, .mime_params => true,
                 else => false,

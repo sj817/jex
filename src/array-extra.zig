@@ -205,8 +205,7 @@ const ArrayExtra = struct {
             return Collection.make(true, final);
         }
         for (a.items) |v| v.drop();
-        allocator.free(a.items);
-        a.items = final;
+        a.adoptItems(final);
         return base.read();
     }
 
@@ -242,8 +241,7 @@ const ArrayExtra = struct {
         @memcpy(next[0..p.start], a.items[0..p.start]);
         for (p.ins, 0..) |v, i| next[p.start + i] = v.read();
         @memcpy(next[p.start + p.ins.len ..], a.items[p.start + p.del ..]);
-        allocator.free(a.items);
-        a.items = next;
+        a.adoptItems(next);
         return removed;
     }
 
@@ -268,21 +266,17 @@ const ArrayExtra = struct {
         if (a.items.len == 0) return .undef;
         const first = a.items[0];
         std.mem.copyForwards(V, a.items[0 .. a.items.len - 1], a.items[1..]);
-        a.items = allocator.realloc(a.items, a.items.len - 1) catch @panic("out of memory");
+        a.resizeItems(a.items.len - 1);
         return first;
     }
 
     fn unshift(a: *Collection, args: []const V) V {
         if (!use_arc) fail("array mutation requires ARC");
-        for (args) |v| if (v.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(a)) fail("cyclic reference");
-        };
+        for (args) |v| CollectionOps.checkCycle(a, v);
         const next = allocator.alloc(V, a.items.len + args.len) catch @panic("out of memory");
         for (args, 0..) |v, i| next[i] = v.read();
         @memcpy(next[args.len..], a.items);
-        allocator.free(a.items);
-        a.items = next;
+        a.adoptItems(next);
         return Builtins.size(a.items.len);
     }
 

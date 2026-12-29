@@ -37,7 +37,7 @@ const ResponseObject = struct {
             .url = UrlObject.dupe(self.url),
             .redirected = self.redirected,
             .is_error = self.is_error,
-            .headers_col = Collection.makeHeaders(self.headers_col.headers.?.clone()).collection,
+            .headers_col = Collection.makeHeaders(self.headers_col.data.headers.?.clone()).collection,
             .body = UrlObject.dupe(self.body),
         };
         return r;
@@ -56,10 +56,10 @@ const ResponseBuiltin = struct {
     fn parseInit(r: *ResponseObject, init_v: V) bool {
         if (init_v == .undef or init_v == .nil) return true;
         if (init_v == .collection and init_v.collection.kind == .http_response) {
-            const src = init_v.collection.http_response.?;
+            const src = init_v.collection.data.http_response.?;
             r.status = src.status;
             UrlObject.replace(&r.status_text, UrlObject.dupe(src.status_text));
-            return r.headers_col.headers.?.initFromValue(.{ .collection = src.headers_col });
+            return r.headers_col.data.headers.?.initFromValue(.{ .collection = src.headers_col });
         }
         if (init_v != .collection or init_v.collection.kind != .object) return HttpBody.failType("ResponseInit must be an object");
         const obj = init_v.collection;
@@ -80,7 +80,7 @@ const ResponseBuiltin = struct {
             UrlObject.replace(&r.status_text, raw);
         };
         if (obj.lookup("headers")) |slot| if (slot.* != .undef) {
-            if (!r.headers_col.headers.?.initFromValue(slot.*)) return false;
+            if (!r.headers_col.data.headers.?.initFromValue(slot.*)) return false;
         };
         return true;
     }
@@ -135,7 +135,7 @@ const ResponseBuiltin = struct {
         }
         const r = ResponseObject.createDefault();
         r.status = status;
-        _ = r.headers_col.headers.?.appendChecked("location", href);
+        _ = r.headers_col.data.headers.?.appendChecked("location", href);
         return Collection.makeHttpResponse(r);
     }
     fn errorStatic(args: []const V) V {
@@ -162,7 +162,7 @@ const ResponseBuiltin = struct {
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         _ = args;
-        const r = base.collection.http_response.?;
+        const r = base.collection.data.http_response.?;
         if (comptime eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "formData")) {
             return HttpBody.consume(name, r.body, r.headers_col, &r.body_used);
         }
@@ -207,7 +207,7 @@ const FetchJob = struct {
         if (s.len > 0) work_alloc.free(s);
     }
     fn createFromRequest(req: *const RequestObject, promise_col: *Collection) *FetchJob {
-        const src_hdrs = req.headers_col.headers.?.entries.items;
+        const src_hdrs = req.headers_col.data.headers.?.entries.items;
         const req_headers: []FetchHeader = if (src_hdrs.len > 0)
             work_alloc.alloc(FetchHeader, src_hdrs.len) catch @panic("out of memory")
         else
@@ -274,8 +274,8 @@ const FetchRuntime = struct {
         job.promise_col = null;
         defer p_col.drop();
         if (job.signal_col) |sig| {
-            if (sig.abort_signal.?.aborted) {
-                PromiseBuiltin.rejectPromise(p_col, sig.abort_signal.?.reason.read());
+            if (sig.data.abort_signal.?.aborted) {
+                PromiseBuiltin.rejectPromise(p_col, sig.data.abort_signal.?.reason.read());
                 return;
             }
         }
@@ -313,10 +313,10 @@ const FetchRuntime = struct {
                 if (job.done) {
                     completed.append(work_alloc, job) catch @panic("out of memory");
                 } else {
-                    if (job.promise_col != null and job.signal_col != null and job.signal_col.?.abort_signal.?.aborted) {
+                    if (job.promise_col != null and job.signal_col != null and job.signal_col.?.data.abort_signal.?.aborted) {
                         const p = job.promise_col.?;
                         job.promise_col = null;
-                        PromiseBuiltin.rejectPromise(p, job.signal_col.?.abort_signal.?.reason.read());
+                        PromiseBuiltin.rejectPromise(p, job.signal_col.?.data.abort_signal.?.reason.read());
                         p.drop();
                         did_abort = true;
                     }
@@ -531,8 +531,8 @@ const FetchBuiltin = struct {
                         PromiseBuiltin.rejectPromise(promise_v.collection, Flow.makeNamedError("TypeError", str("Expected signal to be an AbortSignal")));
                         return promise_v;
                     }
-                    if (s.*.collection.abort_signal.?.aborted) {
-                        PromiseBuiltin.rejectPromise(promise_v.collection, s.*.collection.abort_signal.?.reason.read());
+                    if (s.*.collection.data.abort_signal.?.aborted) {
+                        PromiseBuiltin.rejectPromise(promise_v.collection, s.*.collection.data.abort_signal.?.reason.read());
                         return promise_v;
                     }
                     sig_col = s.*.collection.read().collection;
@@ -545,8 +545,8 @@ const FetchBuiltin = struct {
             return promise_v;
         };
         defer req.deinit();
-        if (input == .collection and input.collection.kind == .http_request and input.collection.http_request.?.has_body) {
-            input.collection.http_request.?.body_used = true;
+        if (input == .collection and input.collection.kind == .http_request and input.collection.data.http_request.?.has_body) {
+            input.collection.data.http_request.?.body_used = true;
         }
         const p_col = promise_v.collection.read().collection;
         const job = FetchJob.createFromRequest(req, p_col);

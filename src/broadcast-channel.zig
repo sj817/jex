@@ -60,7 +60,7 @@ const BroadcastRuntime = struct {
     fn cleanup() void {
         while (channels.items.len > 0) {
             const col = channels.pop().?;
-            col.broadcast_channel.?.clearHandlers();
+            col.data.broadcast_channel.?.clearHandlers();
         }
         channels.clearAndFree(allocator);
         pending_count = 0;
@@ -108,7 +108,7 @@ const BroadcastChannelBuiltin = struct {
     }
 
     fn setProperty(col: *Collection, name: []const u8, value: V) void {
-        const bc = col.broadcast_channel.?;
+        const bc = col.data.broadcast_channel.?;
         const is_msg = eq(u8, name, "onmessage");
         if (!is_msg and !eq(u8, name, "onmessageerror")) return;
         if (value == .callable) {
@@ -147,7 +147,7 @@ const BroadcastChannelBuiltin = struct {
         defer Builtins.release(frame.args);
         if (BroadcastRuntime.pending_count > 0) BroadcastRuntime.pending_count -= 1;
         const dst_col = frame.env[0].collection;
-        const dst = dst_col.broadcast_channel.?;
+        const dst = dst_col.data.broadcast_channel.?;
         if (dst.closed or pending != null) return .undef;
         const ev_v = Collection.make(false, &.{
             str("type"),        str("message"),
@@ -188,7 +188,7 @@ const BroadcastChannelBuiltin = struct {
         var used_first = false;
         for (BroadcastRuntime.channels.items) |dst_col| {
             if (dst_col.id == base.collection.id) continue;
-            const dst = dst_col.broadcast_channel.?;
+            const dst = dst_col.data.broadcast_channel.?;
             if (dst.closed or !eq(u8, dst.name, bc.name)) continue;
             const payload = if (!used_first) blk: {
                 used_first = true;
@@ -215,7 +215,7 @@ const BroadcastChannelBuiltin = struct {
     }
 
     fn listenerOp(comptime is_add: bool, base: V, args: []const V) V {
-        const bc = base.collection.broadcast_channel.?;
+        const bc = base.collection.data.broadcast_channel.?;
         if (args.len < 2) {
             return Flow.throwError("TypeError", "BroadcastChannel listener method requires at least 2 arguments");
         }
@@ -262,7 +262,7 @@ const BroadcastChannelBuiltin = struct {
             return Flow.throwError("TypeError", "BroadcastChannel.dispatchEvent requires an Event argument");
         }
         const ev_col = args[0].collection;
-        const ev = ev_col.web_event.?;
+        const ev = ev_col.data.web_event.?;
         if (ev.dispatching) {
             return Flow.throwError("InvalidStateError", "The event is already being dispatched.");
         }
@@ -291,7 +291,7 @@ const BroadcastChannelBuiltin = struct {
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const bc = base.collection.broadcast_channel.?;
+        const bc = base.collection.data.broadcast_channel.?;
         if (comptime eq(u8, name, "postMessage")) return postMessageOp(base, bc, args);
         if (comptime eq(u8, name, "close")) return closeOp(base, bc);
         if (comptime eq(u8, name, "addEventListener")) return listenerOp(true, base, args);

@@ -129,7 +129,7 @@ const NodeSqliteExtra = struct {
             .str => |s| if (s.bytes.len > NodeSqlite.max_c_int) sqlite3_result_error(sctx, "String value is too large", -1) else sqlite3_result_text(sctx, if (s.bytes.len == 0) "".ptr else s.bytes.ptr, @intCast(s.bytes.len), NodeSqlite.SQLITE_TRANSIENT),
             .collection => |c| {
                 if (comptime feat.bigint) if (c.kind == .bigint) {
-                    if (c.bigint.?.toI64Exact()) |i| sqlite3_result_int64(sctx, i) else sqlite3_result_error(sctx, "BigInt value is too large", -1);
+                    if (c.data.bigint.?.toI64Exact()) |i| sqlite3_result_int64(sctx, i) else sqlite3_result_error(sctx, "BigInt value is too large", -1);
                     return;
                 };
                 if (comptime feat.binary) if (BinaryViews.extractBytes(val)) |bytes| {

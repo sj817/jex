@@ -149,7 +149,7 @@ const NodeNetWt39 = struct {
                     "The \"port\" argument must be an instance of MessagePort",
                 );
             }
-            const mp = port_v.collection.message_port.?;
+            const mp = port_v.collection.data.message_port.?;
             if (mp.queue.items.len == 0 and mp.ipc_bridge != null) {
                 if (comptime @hasDecl(WorkerBuiltin, "poll")) _ = WorkerBuiltin.poll();
             }
@@ -286,7 +286,7 @@ const WorkerArgs = if (feat.mc) struct {
         return decoded;
     }
     fn isShareEnv(v: V) bool {
-        if (comptime feat.symbol) if (v == .collection and v.collection.kind == .symbol) return v.collection.symbol.?.id == 93;
+        if (comptime feat.symbol) if (v == .collection and v.collection.kind == .symbol) return v.collection.data.symbol.?.id == 93;
         return v == .str and eq(u8, v.str.bytes, "nodejs.worker_threads.SHARE_ENV");
     }
     fn optVal(opts: *Collection, k: []const u8) ?V {
@@ -310,7 +310,7 @@ const WorkerArgs = if (feat.mc) struct {
     fn parse(spec: *Spec, args: []const V) bool {
         const a0 = Builtins.arg(args, 0);
         if ((comptime feat.url) and a0 == .collection and a0.collection.kind == .url) {
-            const href = a0.collection.url.?.formatHref();
+            const href = a0.collection.data.url.?.formatHref();
             defer allocator.free(href);
             spec.entry_path = parseFileUrlPath(href) orelse return false;
         } else if (a0 == .str) {

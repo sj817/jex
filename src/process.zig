@@ -45,7 +45,7 @@ const ProcessBuiltin = struct {
     fn getArgv() V {
         const total = if (argv.len == 0) 2 else argv.len + 1;
         const arr = Collection.make(true, &.{});
-        arr.collection.items = allocator.alloc(V, total) catch @panic("out of memory");
+        arr.collection.allocItems(total);
         const exe: V = if (argv.len > 0) str(argv[0]) else str("");
         arr.collection.items[0] = exe;
         arr.collection.items[1] = exe;
@@ -124,7 +124,7 @@ const ProcessBuiltin = struct {
         const data = Builtins.arg(args, 0);
         var tmp: [64]u8 = undefined;
         const bytes: []const u8 = if (comptime feat.binary)
-            (if (data == .collection and data.collection.kind == .bytes) data.collection.bytes.?.slice() else Builtins.asText(data, &tmp))
+            (if (data == .collection and data.collection.kind == .bytes) data.collection.data.bytes.?.slice() else Builtins.asText(data, &tmp))
         else
             Builtins.asText(data, &tmp);
         if (is_stderr) {
@@ -146,7 +146,7 @@ const ProcessBuiltin = struct {
     fn getVersions() V {
         return Collection.make(false, &.{
             str("node"), str("24.0.0"),
-            str("jex"),  str("0.1.0-alpha.54"),
+            str("jex"),  str("0.1.0-alpha.55"),
         });
     }
 

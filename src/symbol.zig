@@ -71,7 +71,7 @@ const SymbolRuntime = struct {
         if (v == .str) return .{ .slice = v.str.bytes, .owned = false };
         if (comptime feat.bigint) {
             if (v == .collection and v.collection.kind == .bigint) {
-                return .{ .slice = v.collection.bigint.?.toDecimalAlloc(), .owned = true };
+                return .{ .slice = v.collection.data.bigint.?.toDecimalAlloc(), .owned = true };
             }
         }
         return .{ .slice = Builtins.asText(v, stack_buf), .owned = false };
@@ -114,7 +114,7 @@ const SymbolRuntime = struct {
         if (s != .collection or s.collection.kind != .symbol) {
             return Flow.throwError("TypeError", "Symbol.keyFor requires a symbol argument");
         }
-        const k = rev_reg.get(s.collection.symbol.?.id) orelse return .undef;
+        const k = rev_reg.get(s.collection.data.symbol.?.id) orelse return .undef;
         return String.adopt(allocator.dupe(u8, k) catch @panic("out of memory"));
     }
 
@@ -132,7 +132,7 @@ const SymbolRuntime = struct {
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         _ = args;
         if (comptime std.mem.eql(u8, name, "toString")) {
-            return String.adopt(base.collection.symbol.?.toStringAlloc());
+            return String.adopt(base.collection.data.symbol.?.toStringAlloc());
         }
         if (comptime std.mem.eql(u8, name, "valueOf")) return base.read();
         fail("unsupported Symbol method");

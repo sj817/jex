@@ -157,10 +157,7 @@ const CallStack = struct {
             }
         }
         if (col.lookup(key)) |slot| return slot.replace(val);
-        const len = col.items.len;
-        col.items = allocator.realloc(col.items, len + 2) catch @panic("out of memory");
-        col.items[len] = str(key);
-        col.items[len + 1] = val;
+        col.appendPair(str(key), val);
     }
     fn readErrHeader(col: *Collection) struct { name: []const u8, msg: []const u8 } {
         const n_v = if (col.lookup("name")) |s| s.* else .undef;

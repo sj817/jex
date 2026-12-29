@@ -288,9 +288,9 @@ const BufferBuiltin = struct {
         const first = Builtins.arg(args, 0);
         if (first == .undef or first == .nil) return makeFromRaw(allocator.alloc(u8, 0) catch @panic("out of memory"), false);
         if (first == .collection and first.collection.kind == .array_buffer)
-            return viewFromArrayBuffer(first.collection.array_buffer.?, args, false);
+            return viewFromArrayBuffer(first.collection.data.array_buffer.?, args, false);
         if (first == .collection and first.collection.kind == .bytes) {
-            return makeFromRaw(allocator.dupe(u8, first.collection.bytes.?.slice()) catch @panic("out of memory"), false);
+            return makeFromRaw(allocator.dupe(u8, first.collection.data.bytes.?.slice()) catch @panic("out of memory"), false);
         }
         if (Iterator.canIterate(first) and first != .str) {
             var out: std.ArrayList(u8) = .empty;
@@ -342,9 +342,9 @@ const BufferBuiltin = struct {
             return makeFromRaw(encodeString(first.str.bytes, enc), true);
         }
         if (first == .collection and first.collection.kind == .array_buffer)
-            return viewFromArrayBuffer(first.collection.array_buffer.?, args, true);
+            return viewFromArrayBuffer(first.collection.data.array_buffer.?, args, true);
         if (first == .collection and first.collection.kind == .bytes) {
-            return makeFromRaw(allocator.dupe(u8, first.collection.bytes.?.slice()) catch @panic("out of memory"), true);
+            return makeFromRaw(allocator.dupe(u8, first.collection.data.bytes.?.slice()) catch @panic("out of memory"), true);
         }
         if (Iterator.canIterate(first)) {
             var out: std.ArrayList(u8) = .empty;
@@ -363,7 +363,7 @@ const BufferBuiltin = struct {
     fn toJson(view: *const ByteView) V {
         const slice = view.slice();
         const arr = Collection.make(true, &.{});
-        arr.collection.items = allocator.alloc(V, slice.len) catch @panic("out of memory");
+        arr.collection.allocItems(slice.len);
         for (slice, 0..) |b, i| arr.collection.items[i] = num(@floatFromInt(b));
         return Collection.make(false, &.{ str("type"), str("Buffer"), str("data"), arr });
     }

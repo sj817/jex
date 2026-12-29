@@ -21,15 +21,13 @@ const AsyncIterOps = struct {
         if (waiters.items.len > 0) {
             const p_v = waiters.items[0];
             std.mem.copyForwards(V, waiters.items[0 .. waiters.items.len - 1], waiters.items[1..]);
-            waiters.items = allocator.realloc(waiters.items, waiters.items.len - 1) catch @panic("out of memory");
+            waiters.resizeItems(waiters.items.len - 1);
             defer p_v.drop();
             PromiseBuiltin.resolvePromise(p_v.collection, GeneratorOps.makeIterResult(chunk, false));
             return .undef;
         }
         const chunks = st.items[0].collection;
-        const len = chunks.items.len;
-        chunks.items = allocator.realloc(chunks.items, len + 1) catch @panic("out of memory");
-        chunks.items[len] = chunk;
+        chunks.pushItem(chunk);
         return .undef;
     }
 
@@ -44,8 +42,7 @@ const AsyncIterOps = struct {
             PromiseBuiltin.resolvePromise(waiters.items[i].collection, GeneratorOps.makeIterResult(.undef, true));
             waiters.items[i].drop();
         }
-        allocator.free(waiters.items);
-        waiters.items = &.{};
+        waiters.freeItems();
         return .undef;
     }
 
@@ -62,8 +59,7 @@ const AsyncIterOps = struct {
                 PromiseBuiltin.rejectPromise(waiters.items[i].collection, err.read());
                 waiters.items[i].drop();
             }
-            allocator.free(waiters.items);
-            waiters.items = &.{};
+            waiters.freeItems();
             err.drop();
             return .undef;
         }
@@ -79,7 +75,7 @@ const AsyncIterOps = struct {
         if (chunks.items.len > 0) {
             const val = chunks.items[0];
             std.mem.copyForwards(V, chunks.items[0 .. chunks.items.len - 1], chunks.items[1..]);
-            chunks.items = allocator.realloc(chunks.items, chunks.items.len - 1) catch @panic("out of memory");
+            chunks.resizeItems(chunks.items.len - 1);
             return resolvedResult(val, false);
         }
         if (st.items[4].boolean) {
@@ -91,9 +87,7 @@ const AsyncIterOps = struct {
         if (st.items[2].boolean) return resolvedResult(.undef, true);
         const p = Collection.makePromise();
         const waiters = st.items[1].collection;
-        const len = waiters.items.len;
-        waiters.items = allocator.realloc(waiters.items, len + 1) catch @panic("out of memory");
-        waiters.items[len] = p.read();
+        waiters.pushItem(p.read());
         return p;
     }
 
@@ -121,7 +115,7 @@ const AsyncIterOps = struct {
         defer on_err.drop();
         if (comptime feat.streams) {
             if (is_rl) {
-                const rl = src.collection.readline.?;
+                const rl = src.collection.data.readline.?;
                 if (rl.closed) {
                     st_c.items[2] = boolean(true);
                 } else {
@@ -129,7 +123,7 @@ const AsyncIterOps = struct {
                     rl.listeners[1].add(on_end, true);
                 }
             } else {
-                const ns = src.collection.node_stream.?;
+                const ns = src.collection.data.node_stream.?;
                 if (ns.errored != .undef) {
                     st_c.items[2] = boolean(true);
                     st_c.items[3].replace(ns.errored.read());
@@ -179,7 +173,7 @@ const AsyncIterOps = struct {
             return rejectedPromise(Flow.caught());
         }
         if (ent == .nil) {
-            if (!dir_v.collection.fs_dir.?.closed) FsDirObj.method("closeSync", dir_v, &.{}).drop();
+            if (!dir_v.collection.data.fs_dir.?.closed) FsDirObj.method("closeSync", dir_v, &.{}).drop();
             return resolvedResult(.undef, true);
         }
         return resolvedResult(ent, false);
@@ -189,7 +183,7 @@ const AsyncIterOps = struct {
         defer Builtins.release(frame.args);
         if (comptime !feat.fs_os) unreachable;
         const dir_v = frame.env[0];
-        if (!dir_v.collection.fs_dir.?.closed) FsDirObj.method("closeSync", dir_v, &.{}).drop();
+        if (!dir_v.collection.data.fs_dir.?.closed) FsDirObj.method("closeSync", dir_v, &.{}).drop();
         return resolvedResult(Builtins.arg(frame.args, 0).read(), true);
     }
 
@@ -214,7 +208,7 @@ const AsyncIterOps = struct {
         defer Builtins.release(frame.args);
         const iter_v = frame.env[0];
         const arg = Builtins.arg(frame.args, 0).read();
-        if (iter_v == .collection and iter_v.collection.kind == .async_frame and iter_v.collection.async_frame.?.gen_mode == .sync_gen) {
+        if (iter_v == .collection and iter_v.collection.kind == .async_frame and iter_v.collection.data.async_frame.?.gen_mode == .sync_gen) {
             const res = GeneratorOps.syncStep(iter_v.collection, .ret, arg);
             if (pending != null) {
                 res.drop();
@@ -241,7 +235,7 @@ const AsyncIterOps = struct {
     fn init(src: V) V {
         if (src == .collection) {
             const c = src.collection;
-            if (c.kind == .async_frame and c.async_frame.?.gen_mode == .async_gen) return src;
+            if (c.kind == .async_frame and c.data.async_frame.?.gen_mode == .async_gen) return src;
             if (comptime feat.symbol) if (c.kind == .object) {
                 if (c.lookupSymbol(SymbolRuntime.ASYNC_ITERATOR_ID)) |slot| if (slot.* == .callable) {
                     const it = slot.callable.callWithReceiver(src, &.{});
@@ -256,7 +250,7 @@ const AsyncIterOps = struct {
             if (comptime feat.streams) {
                 if (c.kind == .node_stream) return makeQueueAdapter(src, false);
                 if (c.kind == .readline) return makeQueueAdapter(src, true);
-                if (c.kind == .web_stream and c.web_stream.?.kind == .readable) {
+                if (c.kind == .web_stream and c.data.web_stream.?.kind == .readable) {
                     const reader = WebStreams.method("getReader", src, &.{});
                     src.drop();
                     if (pending != null) {
@@ -290,7 +284,7 @@ const AsyncIterOps = struct {
     }
 
     fn callMethod(iter_v: V, mode: u8, arg: V) V {
-        if (iter_v == .collection and iter_v.collection.kind == .async_frame and iter_v.collection.async_frame.?.gen_mode == .async_gen) {
+        if (iter_v == .collection and iter_v.collection.kind == .async_frame and iter_v.collection.data.async_frame.?.gen_mode == .async_gen) {
             const rk: AsyncFrame.ReqKind = if (mode == 2) .throw else if (mode == 1) .ret else .next;
             return GeneratorOps.asyncEnqueue(iter_v.collection, rk, arg);
         }
@@ -353,9 +347,7 @@ const AsyncIterOps = struct {
     }
 
     fn pushFromAsyncOut(out_arr: *Collection, val: V) void {
-        const len = out_arr.items.len;
-        out_arr.items = allocator.realloc(out_arr.items, len + 1) catch @panic("out of memory");
-        out_arr.items[len] = val;
+        out_arr.pushItem(val);
     }
 
     fn fromAsyncMapOk(frame: Frame) V {
@@ -444,7 +436,7 @@ const AsyncIterOps = struct {
     fn isDirectAsyncIterable(items: V) bool {
         if (items != .collection) return false;
         const c = items.collection;
-        if (c.kind == .async_frame and c.async_frame.?.gen_mode == .async_gen) return true;
+        if (c.kind == .async_frame and c.data.async_frame.?.gen_mode == .async_gen) return true;
         if (comptime feat.symbol) if (c.kind == .object) {
             if (c.lookupSymbol(SymbolRuntime.ASYNC_ITERATOR_ID)) |slot| {
                 if (slot.* == .callable) return true;
@@ -452,7 +444,7 @@ const AsyncIterOps = struct {
         };
         if (comptime feat.streams) {
             if (c.kind == .node_stream or c.kind == .readline) return true;
-            if (c.kind == .web_stream and c.web_stream.?.kind == .readable) return true;
+            if (c.kind == .web_stream and c.data.web_stream.?.kind == .readable) return true;
         }
         if (comptime feat.fs_os) if (c.kind == .fs_dir) return true;
         return false;

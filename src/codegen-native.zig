@@ -1,6 +1,7 @@
 // Native unboxed f64 function codegen, unboxed numeric/boolean expression lowering,
 // and ARC-elided primitive slot emission driven by optional IR nativeMeta.
 const std = @import("std");
+const bitwise = @import("codegen-bitwise.zig");
 const Json = std.json.Value;
 const S = []const u8;
 const WriteError = std.Io.Writer.Error;
@@ -28,15 +29,24 @@ pub const NativeMeta = struct {
     num_fns: []const Json = &.{},
     num_slots: []const Json = &.{},
     prim_slots: []const Json = &.{},
+    i32_slots: []const Json = &.{},
+    u32_slots: []const Json = &.{},
+    bit32_slots: []const Json = &.{},
 
+    fn getArr(o: std.json.ObjectMap, key: S) []const Json {
+        return if (o.get(key)) |v| (if (v == .array) v.array.items else &.{}) else &.{};
+    }
     pub fn fromJson(ir: Json) NativeMeta {
         const mv = ir.object.get("nativeMeta") orelse return .{};
         if (mv != .object) return .{};
         const o = mv.object;
         return .{
-            .num_fns = if (o.get("numFns")) |v| (if (v == .array) v.array.items else &.{}) else &.{},
-            .num_slots = if (o.get("numSlots")) |v| (if (v == .array) v.array.items else &.{}) else &.{},
-            .prim_slots = if (o.get("primSlots")) |v| (if (v == .array) v.array.items else &.{}) else &.{},
+            .num_fns = getArr(o, "numFns"),
+            .num_slots = getArr(o, "numSlots"),
+            .prim_slots = getArr(o, "primSlots"),
+            .i32_slots = getArr(o, "i32Slots"),
+            .u32_slots = getArr(o, "u32Slots"),
+            .bit32_slots = getArr(o, "bit32Slots"),
         };
     }
     fn hasInt(list: []const Json, val: usize) bool {
@@ -56,26 +66,35 @@ pub const NativeMeta = struct {
     pub fn hasPrimSlot(self: NativeMeta, fn_id: usize, slot: usize) bool {
         return hasSlot(self.prim_slots, fn_id, slot);
     }
+    pub fn hasI32Slot(self: NativeMeta, fn_id: usize, slot: usize) bool {
+        return hasSlot(self.i32_slots, fn_id, slot);
+    }
+    pub fn hasU32Slot(self: NativeMeta, fn_id: usize, slot: usize) bool {
+        return hasSlot(self.u32_slots, fn_id, slot);
+    }
+    pub fn hasBit32Slot(self: NativeMeta, fn_id: usize, slot: usize) bool {
+        return hasSlot(self.bit32_slots, fn_id, slot);
+    }
 };
 
 pub fn emitHelpers(out: *std.Io.Writer) WriteError!void {
     try out.writeAll(
         \\const NativeMath = struct {
-        \\    fn cond(b: bool) bool { return b; }
-        \\    fn truth(x: f64) bool { return x != 0.0 and !std.math.isNan(x); }
+        \\    inline fn cond(b: bool) bool { return b; }
+        \\    inline fn truth(x: f64) bool { return x != 0.0 and !std.math.isNan(x); }
         \\    fn pow(x: f64, y: f64) f64 { return if (std.math.isNan(y) or (@abs(x) == 1.0 and std.math.isInf(y))) std.math.nan(f64) else std.math.pow(f64, x, y); }
-        \\    fn u32Of(x: f64) u32 { if (x >= 0.0 and x < 9007199254740992.0) return @truncate(@as(u64, @intFromFloat(x))); if (x > -9007199254740992.0 and x < 0.0) return @bitCast(@as(i32, @truncate(@as(i64, @intFromFloat(x))))); return NumberBuiltin.toUint32(x); }
-        \\    fn i32Of(x: f64) i32 { return @bitCast(u32Of(x)); }
-        \\    fn rem(a: f64, b: f64) f64 { if (b > 0.0 and a >= 0.0 and a < 9007199254740992.0 and b < 9007199254740992.0 and @trunc(a) == a and @trunc(b) == b) return @floatFromInt(@as(u64, @intFromFloat(a)) % @as(u64, @intFromFloat(b))); return @rem(a, b); }
-        \\    fn bnot(x: f64) f64 { return @floatFromInt(~i32Of(x)); }
-        \\    fn band(a: f64, b: f64) f64 { return @floatFromInt(i32Of(a) & i32Of(b)); }
-        \\    fn bor(a: f64, b: f64) f64 { return @floatFromInt(i32Of(a) | i32Of(b)); }
-        \\    fn bxor(a: f64, b: f64) f64 { return @floatFromInt(i32Of(a) ^ i32Of(b)); }
-        \\    fn shl(a: f64, b: f64) f64 { return @floatFromInt(i32Of(a) << @as(u5, @truncate(u32Of(b)))); }
-        \\    fn shr(a: f64, b: f64) f64 { return @floatFromInt(i32Of(a) >> @as(u5, @truncate(u32Of(b)))); }
-        \\    fn ushr(a: f64, b: f64) f64 { return @floatFromInt(u32Of(a) >> @as(u5, @truncate(u32Of(b)))); }
-        \\    fn imul(a: f64, b: f64) f64 { return @floatFromInt(i32Of(a) *% i32Of(b)); }
-        \\    fn clz32(x: f64) f64 { return @floatFromInt(@clz(u32Of(x))); }
+        \\    inline fn u32Of(x: f64) u32 { if (x >= 0.0 and x < 9007199254740992.0) return @truncate(@as(u64, @intFromFloat(x))); if (x > -9007199254740992.0 and x < 0.0) return @bitCast(@as(i32, @truncate(@as(i64, @intFromFloat(x))))); return NumberBuiltin.toUint32(x); }
+        \\    inline fn i32Of(x: f64) i32 { return @bitCast(u32Of(x)); }
+        \\    inline fn rem(a: f64, b: f64) f64 { if (b > 0.0 and a >= 0.0 and a < 9007199254740992.0 and b < 9007199254740992.0 and @trunc(a) == a and @trunc(b) == b) return @floatFromInt(@as(u64, @intFromFloat(a)) % @as(u64, @intFromFloat(b))); return @rem(a, b); }
+        \\    inline fn bnot(x: f64) f64 { return @floatFromInt(~i32Of(x)); }
+        \\    inline fn band(a: f64, b: f64) f64 { return @floatFromInt(i32Of(a) & i32Of(b)); }
+        \\    inline fn bor(a: f64, b: f64) f64 { return @floatFromInt(i32Of(a) | i32Of(b)); }
+        \\    inline fn bxor(a: f64, b: f64) f64 { return @floatFromInt(i32Of(a) ^ i32Of(b)); }
+        \\    inline fn shl(a: f64, b: f64) f64 { return @floatFromInt(i32Of(a) << @as(u5, @truncate(u32Of(b)))); }
+        \\    inline fn shr(a: f64, b: f64) f64 { return @floatFromInt(i32Of(a) >> @as(u5, @truncate(u32Of(b)))); }
+        \\    inline fn ushr(a: f64, b: f64) f64 { return @floatFromInt(u32Of(a) >> @as(u5, @truncate(u32Of(b)))); }
+        \\    inline fn imul(a: f64, b: f64) f64 { return @floatFromInt(i32Of(a) *% i32Of(b)); }
+        \\    inline fn clz32(x: f64) f64 { return @floatFromInt(@clz(u32Of(x))); }
         \\    fn sign(x: f64) f64 { return if (x > 0.0) 1.0 else if (x < 0.0) -1.0 else x; }
         \\    fn fround(x: f64) f64 { return if (std.math.isNan(x) or std.math.isInf(x) or x == 0.0) x else @floatCast(@as(f32, @floatCast(x))); }
         \\    fn round(x: f64) f64 { if (x >= -0.5 and x < 0.0) return -0.0; if (std.math.isNan(x) or std.math.isInf(x) or x == 0.0) return x; const low = @floor(x); return if (x - low >= 0.5) low + 1.0 else low; }
@@ -224,14 +243,20 @@ fn emitNumMath(e: anytype, args: []const Json, pure: bool) WriteError!void {
     }
     try e.put(")");
 }
-fn emitNumExpr(e: anytype, n: Json, pure: bool) WriteError!void {
+pub fn emitNumExpr(e: anytype, n: Json, pure: bool) WriteError!void {
     try emitNumOp(e, tag(n), n.array.items[1..], pure);
 }
-fn emitNumOp(e: anytype, op: S, args: []const Json, pure: bool) WriteError!void {
+pub fn emitNumOp(e: anytype, op: S, args: []const Json, pure: bool) WriteError!void {
+    if (try bitwise.tryEmitBitwiseNum(e, op, args, pure)) return;
     if (is(op, "num")) return e.out.print("@as(f64, @bitCast(@as(u64, {d})))", .{numBits(args[0])});
     if (is(op, "special")) return e.put(if (is(args[0].string, "NaN")) "std.math.nan(f64)" else "std.math.inf(f64)");
     if (is(op, "parameter")) return e.out.print("p{d}", .{args[0].integer});
-    if (is(op, "local")) return e.out.print("n_{d}", .{args[0].integer});
+    if (is(op, "local")) {
+        const s: usize = @intCast(args[0].integer);
+        if (e.isI32Slot(s)) return e.out.print("@as(f64, @floatFromInt(i_{d}))", .{s});
+        if (e.isU32Slot(s) or e.isBit32Slot(s)) return e.out.print("@as(f64, @floatFromInt(u_{d}))", .{s});
+        return e.out.print("n_{d}", .{s});
+    }
     if (is(op, "stepLocal")) return emitNumStepLocal(e, @intCast(args[0].integer), args[1].bool, args[2].bool);
     if (is(op, "neg") or is(op, "pos") or is(op, "~")) {
         try e.put(if (is(op, "neg")) "(-(" else if (is(op, "~")) "NativeMath.bnot(" else "(");
@@ -286,7 +311,7 @@ fn emitBoolPair(e: anytype, pre: S, a: Json, sep: S, b: Json, pure: bool) WriteE
     try emitBoolExpr(e, b, pure);
     try e.put(")");
 }
-fn emitBoolExpr(e: anytype, n: Json, pure: bool) WriteError!void {
+pub fn emitBoolExpr(e: anytype, n: Json, pure: bool) WriteError!void {
     try emitBoolOp(e, tag(n), n.array.items[1..], pure);
 }
 fn emitBoolOp(e: anytype, op: S, args: []const Json, pure: bool) WriteError!void {
@@ -299,6 +324,7 @@ fn emitBoolOp(e: anytype, op: S, args: []const Json, pure: bool) WriteError!void
     if (cmpInfixOp(op)) |cmp| {
         const is_eq = is(cmp, "==") or is(cmp, "!=");
         const bool_eq = is_eq and (if (pure) (isPureBoolNode(args[0]) and isPureBoolNode(args[1])) else (isProvablyBool(e, args[0]) and isProvablyBool(e, args[1])));
+        if (!bool_eq and try bitwise.tryEmitIntCmp(e, cmp, args[0], args[1], pure)) return;
         try e.put("(");
         if (bool_eq) try emitBoolExpr(e, args[0], pure) else try emitNumExpr(e, args[0], pure);
         try e.out.print(" {s} ", .{cmp});
@@ -313,6 +339,7 @@ fn emitBoolOp(e: anytype, op: S, args: []const Json, pure: bool) WriteError!void
         try emitBoolPair(e, ")) (", args[1], ") else (", args[2], pure);
         return e.put(")");
     }
+    if (try bitwise.tryEmitIntTruth(e, op, args, pure)) return;
     try e.put("NativeMath.truth(");
     try emitNumOp(e, op, args, pure);
     try e.put(")");
@@ -341,8 +368,17 @@ fn emitPureStmt(e: anytype, n: Json) WriteError!void {
     const op = tag(n);
     const args = n.array.items[1..];
     if (is(op, "init") or is(op, "set")) {
-        try e.out.print("n_{d} = ", .{args[0].integer});
-        try emitNumExpr(e, args[1], true);
+        const s: usize = @intCast(args[0].integer);
+        if (e.isI32Slot(s)) {
+            try e.out.print("i_{d} = ", .{s});
+            try bitwise.emitI32Expr(e, args[1], true);
+        } else if (e.isU32Slot(s) or e.isBit32Slot(s)) {
+            try e.out.print("u_{d} = ", .{s});
+            try bitwise.emitU32Expr(e, args[1], true);
+        } else {
+            try e.out.print("n_{d} = ", .{s});
+            try emitNumExpr(e, args[1], true);
+        }
         return e.put(";\n");
     }
     if (is(op, "block")) {
@@ -421,7 +457,15 @@ pub fn emitNumFunction(e: anytype, n: Json, id: usize) WriteError!void {
     }
     try e.put(") f64 {\n");
     for (0..arity) |i| if (!usesParam(body, @intCast(i))) try e.out.print("_ = p{d};\n", .{i});
-    for (0..slots) |s| try e.out.print("var n_{d}: f64 = 0.0; _ = &n_{d};\n", .{ s, s });
+    for (0..slots) |s| {
+        if (e.isI32Slot(s)) {
+            try e.out.print("var i_{d}: i32 = 0; _ = &i_{d};\n", .{ s, s });
+        } else if (e.isU32Slot(s) or e.isBit32Slot(s)) {
+            try e.out.print("var u_{d}: u32 = 0; _ = &u_{d};\n", .{ s, s });
+        } else {
+            try e.out.print("var n_{d}: f64 = 0.0; _ = &n_{d};\n", .{ s, s });
+        }
+    }
     var returned = false;
     for (body) |s| {
         try emitPureStmt(e, s);
@@ -466,7 +510,13 @@ pub fn tryEmitSlotOp(e: anytype, op: S, args: []const Json) WriteError!bool {
     if (is(op, "init") or is(op, "set")) {
         const s: usize = @intCast(args[0].integer);
         if (!e.isNumSlot(s) and !e.isPrimSlot(s)) return false;
-        if (e.isNumSlot(s)) {
+        if (e.isI32Slot(s)) {
+            try e.out.print("i_{d} = ", .{s});
+            try bitwise.emitI32Expr(e, args[1], false);
+        } else if (e.isU32Slot(s) or e.isBit32Slot(s)) {
+            try e.out.print("u_{d} = ", .{s});
+            try bitwise.emitU32Expr(e, args[1], false);
+        } else if (e.isNumSlot(s)) {
             try e.out.print("n_{d} = ", .{s});
             if (isProvablyNum(e, args[1])) try emitNumExpr(e, args[1], false) else {
                 try e.put("V.number(");
@@ -482,7 +532,7 @@ pub fn tryEmitSlotOp(e: anytype, op: S, args: []const Json) WriteError!bool {
     } else if (is(op, "local")) {
         const s: usize = @intCast(args[0].integer);
         if (!e.isNumSlot(s) and !e.isPrimSlot(s)) return false;
-        if (e.isNumSlot(s)) try e.out.print("num(n_{d})", .{s}) else try e.out.print("vars[{d}]", .{s});
+        if (e.isI32Slot(s)) try e.out.print("num(@as(f64, @floatFromInt(i_{d})))", .{s}) else if (e.isU32Slot(s) or e.isBit32Slot(s)) try e.out.print("num(@as(f64, @floatFromInt(u_{d})))", .{s}) else if (e.isNumSlot(s)) try e.out.print("num(n_{d})", .{s}) else try e.out.print("vars[{d}]", .{s});
         return true;
     } else if (is(op, "stepLocal") and e.isNumSlot(@intCast(args[0].integer))) {
         try e.put("num(");

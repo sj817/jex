@@ -140,9 +140,9 @@ const FsFdTable = struct {
     }
     fn extractWritableBytes(v: V) ?[]u8 {
         if (comptime feat.binary) if (v == .collection) return switch (v.collection.kind) {
-            .bytes => v.collection.bytes.?.slice(),
-            .typed_array => v.collection.typed_array.?.byteSlice(),
-            .data_view => v.collection.data_view.?.slice(),
+            .bytes => v.collection.data.bytes.?.slice(),
+            .typed_array => v.collection.data.typed_array.?.byteSlice(),
+            .data_view => v.collection.data.data_view.?.slice(),
             else => null,
         };
         return null;
@@ -365,7 +365,7 @@ const FsDirObj = struct {
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         _ = args;
-        const self = base.collection.fs_dir.?;
+        const self = base.collection.data.fs_dir.?;
         if (comptime eq(u8, name, "readSync")) return readSyncImpl(self);
         if (comptime eq(u8, name, "closeSync")) {
             self.closed = true;
@@ -488,7 +488,7 @@ const FsFileHandleObj = struct {
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         if (comptime !feat.async_rt) fail("Promise and async require async runtime");
-        const self = base.collection.fs_handle.?;
+        const self = base.collection.data.fs_handle.?;
         if (comptime eq(u8, name, "read")) return NodeFs.wrapAsync(readHandle(self, args));
         if (comptime eq(u8, name, "write")) return NodeFs.wrapAsync(writeHandle(self, args));
         if (comptime eq(u8, name, "readFile")) return NodeFs.wrapAsync(readFileHandle(self, args));

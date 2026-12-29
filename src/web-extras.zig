@@ -9,10 +9,10 @@ const WebExtras = struct {
         if (chunk != .collection) return .undef;
         const c = chunk.collection;
         return switch (c.kind) {
-            .array_buffer => if (comptime feat.binary) Builtins.size(if (c.array_buffer.?.detached) 0 else c.array_buffer.?.storage.data.len) else .undef,
-            .bytes => if (comptime feat.binary) Builtins.size(c.bytes.?.len) else .undef,
-            .typed_array => if (comptime feat.binary) Builtins.size(c.typed_array.?.byteLen()) else .undef,
-            .data_view => if (comptime feat.binary) Builtins.size(c.data_view.?.byte_len) else .undef,
+            .array_buffer => if (comptime feat.binary) Builtins.size(if (c.data.array_buffer.?.detached) 0 else c.data.array_buffer.?.storage.data.len) else .undef,
+            .bytes => if (comptime feat.binary) Builtins.size(c.data.bytes.?.len) else .undef,
+            .typed_array => if (comptime feat.binary) Builtins.size(c.data.typed_array.?.byteLen()) else .undef,
+            .data_view => if (comptime feat.binary) Builtins.size(c.data.data_view.?.byte_len) else .undef,
             .object => if (c.lookup("byteLength")) |slot| slot.read() else .undef,
             else => .undef,
         };
@@ -50,7 +50,7 @@ const WebExtras = struct {
         }
         const bytes_v = BufferBuiltin.makeFromRaw(text, false);
         defer bytes_v.drop();
-        return WebStreamOps.ctrlEnqueue(Builtins.arg(frame.args, 1).collection.web_stream.?, bytes_v);
+        return WebStreamOps.ctrlEnqueue(Builtins.arg(frame.args, 1).collection.data.web_stream.?, bytes_v);
     }
     fn textEncoderStreamNew(args: []const V) V {
         if (comptime !feat.streams or !feat.binary) unreachable;
@@ -63,7 +63,7 @@ const WebExtras = struct {
             return .undef;
         }
         defer ts_v.drop();
-        const ts = ts_v.collection.web_stream.?;
+        const ts = ts_v.collection.data.web_stream.?;
         return Collection.make(false, &.{
             str("\x00tag"),  str("TextEncoderStream"),
             str("encoding"), str("utf-8"),
@@ -75,7 +75,7 @@ const WebExtras = struct {
         if (comptime !feat.streams or !feat.binary) unreachable;
         defer out_v.drop();
         if (pending != null) return .undef;
-        if (out_v == .str and out_v.str.bytes.len > 0) return WebStreamOps.ctrlEnqueue(ctrl_v.collection.web_stream.?, out_v);
+        if (out_v == .str and out_v.str.bytes.len > 0) return WebStreamOps.ctrlEnqueue(ctrl_v.collection.data.web_stream.?, out_v);
         return .undef;
     }
     fn textDecTransformFn(frame: Frame) V {
@@ -83,12 +83,12 @@ const WebExtras = struct {
         defer Builtins.release(frame.args);
         const opt = Collection.make(false, &.{ str("stream"), boolean(true) });
         defer opt.drop();
-        return textDecEmit(Builtins.arg(frame.args, 1), TextCodecBuiltin.decode(frame.env[0].collection.text_codec.?, &.{ Builtins.arg(frame.args, 0), opt }));
+        return textDecEmit(Builtins.arg(frame.args, 1), TextCodecBuiltin.decode(frame.env[0].collection.data.text_codec.?, &.{ Builtins.arg(frame.args, 0), opt }));
     }
     fn textDecFlushFn(frame: Frame) V {
         if (comptime !feat.streams or !feat.binary) unreachable;
         defer Builtins.release(frame.args);
-        return textDecEmit(Builtins.arg(frame.args, 0), TextCodecBuiltin.decode(frame.env[0].collection.text_codec.?, &.{}));
+        return textDecEmit(Builtins.arg(frame.args, 0), TextCodecBuiltin.decode(frame.env[0].collection.data.text_codec.?, &.{}));
     }
     fn textDecoderStreamNew(args: []const V) V {
         if (comptime !feat.streams or !feat.binary) unreachable;
@@ -99,7 +99,7 @@ const WebExtras = struct {
             return .undef;
         }
         defer dec_v.drop();
-        const tc = dec_v.collection.text_codec.?;
+        const tc = dec_v.collection.data.text_codec.?;
         const transformer = Collection.make(false, &.{
             str("transform"), Callable.make(textDecTransformFn, 2, 0, &.{dec_v.read()}),
             str("flush"),     Callable.make(textDecFlushFn, 1, 0, &.{dec_v.read()}),
@@ -110,7 +110,7 @@ const WebExtras = struct {
             return .undef;
         }
         defer ts_v.drop();
-        const ts = ts_v.collection.web_stream.?;
+        const ts = ts_v.collection.data.web_stream.?;
         return Collection.make(false, &.{
             str("\x00tag"),   str("TextDecoderStream"),
             str("encoding"),  str(if (tc.label == .utf8) "utf-8" else "windows-1252"),

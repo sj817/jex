@@ -443,7 +443,7 @@ const NodeCryptoCipher = struct {
         return base.read();
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const c = base.collection.crypto_cipher.?;
+        const c = base.collection.data.crypto_cipher.?;
         if (comptime eq(u8, name, "update")) return methodUpdate(c, args);
         if (comptime eq(u8, name, "final")) return methodFinal(c, args);
         if (comptime eq(u8, name, "setAAD")) return methodSetAad(c, base, args);

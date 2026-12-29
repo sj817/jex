@@ -14,17 +14,14 @@ const JsonBuiltin = struct {
             .integer => |i| num(@floatFromInt(i)),
             .float => |f| num(f),
             .number_string => |s| num(std.fmt.parseFloat(f64, s) catch unreachable),
-            .string => |s| String.adopt(allocator.dupe(u8, s) catch @panic("out of memory")),
+            .string => |s| String.copy(s),
             .array => |arr| blk: {
                 var pack: Pack = .{};
                 defer pack.free();
-                for (arr.items) |item| {
-                    const converted = fromStdJson(item, depth + 1) orelse {
-                        Builtins.release(pack.values.items);
-                        return null;
-                    };
-                    pack.add(converted);
-                }
+                for (arr.items) |item| pack.add(fromStdJson(item, depth + 1) orelse {
+                    Builtins.release(pack.values.items);
+                    return null;
+                });
                 break :blk Collection.make(true, pack.values.items);
             },
             .object => |obj| blk: {
@@ -36,8 +33,7 @@ const JsonBuiltin = struct {
                         Builtins.release(pack.values.items);
                         return null;
                     };
-                    const key = String.adopt(allocator.dupe(u8, pair.key_ptr.*) catch @panic("out of memory"));
-                    pack.add(key);
+                    pack.add(String.copy(pair.key_ptr.*));
                     pack.add(converted);
                 }
                 break :blk Collection.make(false, pack.values.items);
@@ -50,110 +46,66 @@ const JsonBuiltin = struct {
         var i: usize = 0;
         while (i < c.items.len) : (i += 2) {
             if (c.items[i] == .str and std.mem.eql(u8, c.items[i].str.bytes, key_bytes)) {
-                c.items[i].drop();
-                c.items[i + 1].drop();
-                const tail = c.items.len - (i + 2);
-                if (tail > 0) std.mem.copyForwards(V, c.items[i .. i + tail], c.items[i + 2 ..]);
-                c.items = allocator.realloc(c.items, c.items.len - 2) catch @panic("out of memory");
+                c.removePairAt(i);
                 return;
             }
         }
     }
 
     fn setObjectKey(c: *Collection, key_v: V, val_v: V) void {
-        if (c.is_frozen) {
-            val_v.drop();
-            return;
-        }
-        if (use_arc) if (val_v.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(c)) fail("cyclic reference");
-        };
-        if (c.lookup(key_v.str.bytes)) |slot| {
-            slot.replace(val_v);
-            return;
-        }
-        if (!c.is_extensible) {
-            val_v.drop();
-            return;
-        }
-        const len = c.items.len;
-        c.items = allocator.realloc(c.items, len + 2) catch @panic("out of memory");
-        c.items[len] = key_v.read();
-        c.items[len + 1] = val_v;
+        if (c.is_frozen) return val_v.drop();
+        if (use_arc) CollectionOps.checkCycle(c, val_v);
+        if (c.lookup(key_v.str.bytes)) |slot| return slot.replace(val_v);
+        if (!c.is_extensible) return val_v.drop();
+        c.appendPair(key_v.read(), val_v);
     }
 
     fn setArrayElem(c: *Collection, idx: usize, val_v: V) void {
         if (idx < c.items.len) {
-            if (c.is_frozen) {
-                val_v.drop();
-                return;
-            }
-            if (use_arc) if (val_v.storage()) |node| {
-                Collection.epoch += 1;
-                if (node.reaches(c)) fail("cyclic reference");
-            };
-            c.items[idx].replace(val_v);
-            return;
+            if (c.is_frozen) return val_v.drop();
+            if (use_arc) CollectionOps.checkCycle(c, val_v);
+            return c.items[idx].replace(val_v);
         }
-        if (val_v == .undef or c.is_frozen or !c.is_extensible) {
-            val_v.drop();
-            return;
-        }
-        if (use_arc) if (val_v.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(c)) fail("cyclic reference");
-        };
+        if (val_v == .undef or c.is_frozen or !c.is_extensible) return val_v.drop();
+        if (use_arc) CollectionOps.checkCycle(c, val_v);
         const old_len = c.items.len;
-        c.items = allocator.realloc(c.items, idx + 1) catch @panic("out of memory");
+        c.resizeItems(idx + 1);
         @memset(c.items[old_len..idx], .undef);
         c.items[idx] = val_v;
     }
 
+    fn freeKeys(keys: []V) void {
+        Builtins.release(keys);
+        allocator.free(keys);
+    }
+
     fn reviveWalk(reviver: Callable, holder: V, key: V, depth: usize) V {
         if (depth > max_depth + 2) return Flow.throwError("RangeError", "Maximum JSON depth exceeded");
-        const val = Collection.getBorrowed(holder, key.read());
-        if (pending != null) {
-            val.drop();
-            return .undef;
-        }
+        const val = Flow.checked(Collection.getBorrowed(holder, key.read())) orelse return .undef;
         if (val == .collection and val.collection.kind == .array) {
             const c = val.collection;
             const len = c.items.len;
             for (0..len) |i| {
                 const idx_key = Objects.indexKey(i);
                 defer idx_key.drop();
-                const new_el = reviveWalk(reviver, val, idx_key, depth + 1);
-                if (pending != null) {
-                    new_el.drop();
+                const new_el = Flow.checked(reviveWalk(reviver, val, idx_key, depth + 1)) orelse {
                     val.drop();
                     return .undef;
-                }
+                };
                 if (new_el == .undef) {
                     if (i < c.items.len and !c.is_frozen and !c.is_sealed) c.items[i].replace(.undef);
-                } else {
-                    setArrayElem(c, i, new_el);
-                }
+                } else setArrayElem(c, i, new_el);
             }
         } else if (val == .collection and val.collection.kind == .object and !val.collection.is_class) {
             const c = val.collection;
             const keys = Objects.ownVisibleKeys(c, c.is_error);
-            defer {
-                Builtins.release(keys);
-                allocator.free(keys);
-            }
+            defer freeKeys(keys);
             for (keys) |k| {
-                const new_v = reviveWalk(reviver, val, k, depth + 1);
-                if (pending != null) {
-                    new_v.drop();
+                const new_v = Flow.checked(reviveWalk(reviver, val, k, depth + 1)) orelse {
                     val.drop();
                     return .undef;
-                }
-                if (new_v == .undef) {
-                    removeObjectKey(c, k.str.bytes);
-                } else {
-                    setObjectKey(c, k, new_v);
-                }
+                };
+                if (new_v == .undef) removeObjectKey(c, k.str.bytes) else setObjectKey(c, k, new_v);
             }
         }
         return reviver.callWithReceiver(holder, &.{ key.read(), val });
@@ -165,33 +117,24 @@ const JsonBuiltin = struct {
         if (input == .undef) return Flow.throwError("SyntaxError", "Unexpected end of JSON input");
         if (input == .collection or input == .callable) fail("JSON.parse expects a string");
         var buf: [64]u8 = undefined;
-        const text = Builtins.asText(input, &buf);
+        const parsed = std.json.parseFromSlice(std.json.Value, allocator, Builtins.asText(input, &buf), .{ .duplicate_field_behavior = .use_last, .parse_numbers = false }) catch |err| switch (err) {
+            error.OutOfMemory => @panic("out of memory"),
+            else => return Flow.throwError("SyntaxError", "Invalid JSON"),
+        };
         const parsed_val = blk: {
-            const parsed = std.json.parseFromSlice(std.json.Value, allocator, text, .{
-                .duplicate_field_behavior = .use_last,
-                .parse_numbers = false,
-            }) catch |err| switch (err) {
-                error.OutOfMemory => @panic("out of memory"),
-                else => return Flow.throwError("SyntaxError", "Invalid JSON"),
-            };
             defer parsed.deinit();
             break :blk fromStdJson(parsed.value, 0) orelse return .undef;
         };
         if (args.len >= 2 and args[1] == .callable) {
             const root = Collection.make(false, &.{ str(""), parsed_val });
             defer root.drop();
-            const out = reviveWalk(args[1].callable, root, str(""), 0);
-            if (pending != null) {
-                out.drop();
-                return .undef;
-            }
-            return out;
+            return Flow.checked(reviveWalk(args[1].callable, root, str(""), 0)) orelse .undef;
         }
         return parsed_val;
     }
 
     const Serializer = struct {
-        writer: *std.Io.Writer,
+        out: std.ArrayList(u8) = .empty,
         gap: []const u8,
         replacer_fn: ?Callable = null,
         property_list: ?[]const []const u8 = null,
@@ -199,16 +142,78 @@ const JsonBuiltin = struct {
         indent_depth: usize = 0,
 
         fn deinit(self: *Serializer) void {
+            self.out.deinit(allocator);
             self.stack.deinit(allocator);
         }
+        inline fn putByte(self: *Serializer, b: u8) void {
+            self.out.append(allocator, b) catch @panic("out of memory");
+        }
+        inline fn putSlice(self: *Serializer, s: []const u8) void {
+            self.out.appendSlice(allocator, s) catch @panic("out of memory");
+        }
         fn isOmitted(v: V) bool {
-            if (comptime feat.proxy) if (v == .collection and v.collection.kind == .proxy and v.collection.proxy.?.is_callable) return true;
-            return v == .undef or v == .callable or (v == .collection and (v.collection.is_class or v.collection.kind == .symbol));
+            return switch (v) {
+                .undef, .callable => true,
+                .collection => |c| c.is_class or c.kind == .symbol or (if (comptime feat.proxy) c.kind == .proxy and c.data.proxy.?.is_callable else false),
+                else => false,
+            };
         }
         fn writeIndent(self: *Serializer) void {
             if (self.gap.len == 0) return;
-            self.writer.writeByte('\n') catch @panic("out of memory");
-            for (0..self.indent_depth) |_| self.writer.writeAll(self.gap) catch @panic("out of memory");
+            self.putByte('\n');
+            for (0..self.indent_depth) |_| self.putSlice(self.gap);
+        }
+        fn writeString(self: *Serializer, s: []const u8) void {
+            self.out.ensureUnusedCapacity(allocator, s.len + 2) catch @panic("out of memory");
+            self.out.appendAssumeCapacity('"');
+            var start: usize = 0;
+            for (s, 0..) |b, i| {
+                if (b >= 0x20 and b != '"' and b != '\\') continue;
+                if (i > start) self.putSlice(s[start..i]);
+                const hex = "0123456789abcdef";
+                const ubuf = [6]u8{ '\\', 'u', '0', '0', hex[b >> 4], hex[b & 0xF] };
+                self.putSlice(switch (b) {
+                    '"' => "\\\"",
+                    '\\' => "\\\\",
+                    0x08 => "\\b",
+                    0x0C => "\\f",
+                    '\n' => "\\n",
+                    '\r' => "\\r",
+                    '\t' => "\\t",
+                    else => &ubuf,
+                });
+                start = i + 1;
+            }
+            if (start == 0) {
+                self.out.appendSliceAssumeCapacity(s);
+                self.out.appendAssumeCapacity('"');
+            } else {
+                if (start < s.len) self.putSlice(s[start..]);
+                self.putByte('"');
+            }
+        }
+        fn writePrimitive(self: *Serializer, val: V) void {
+            switch (val) {
+                .nil => self.putSlice("null"),
+                .boolean => |b| self.putSlice(if (b) "true" else "false"),
+                .str => |s| self.writeString(s.bytes),
+                .num => |n| {
+                    if (!std.math.isFinite(n)) return self.putSlice("null");
+                    if (n == 0) return self.putByte('0');
+                    var buf: [64]u8 = undefined;
+                    if (n >= -9007199254740991.0 and n <= 9007199254740991.0 and @trunc(n) == n)
+                        return self.putSlice(std.fmt.bufPrint(&buf, "{d}", .{@as(i64, @intFromFloat(n))}) catch unreachable);
+                    self.putSlice(val.text(&buf));
+                },
+                else => unreachable,
+            }
+        }
+        fn writeKeyPrefix(self: *Serializer, key: []const u8, wrote_any: *bool) void {
+            if (wrote_any.*) self.putByte(',');
+            wrote_any.* = true;
+            if (self.gap.len > 0) self.writeIndent();
+            self.writeString(key);
+            self.putSlice(if (self.gap.len > 0) ": " else ":");
         }
         fn findClassToJson(slot: usize) bool {
             var cursor: ?usize = slot;
@@ -217,74 +222,53 @@ const JsonBuiltin = struct {
             }
             return false;
         }
+        fn needsPrepare(self: *const Serializer, v: V) bool {
+            if (self.replacer_fn != null) return true;
+            if (v != .collection) return false;
+            const c = v.collection;
+            return switch (c.kind) {
+                .date, .url, .x509_cert => true,
+                .bytes => if (comptime feat.binary) c.data.bytes.?.is_buffer else false,
+                .object => !c.is_class and (c.lookup("toJSON") != null or (c.class_id != null and findClassToJson(c.class_id.?))),
+                else => false,
+            };
+        }
         fn prepareValue(self: *Serializer, key: []const u8, raw: V) ?V {
             var current = raw.read();
-            if (comptime feat.date) if (current == .collection and current.collection.kind == .date) {
-                const next = DateBuiltin.toJson(current.collection.time_ms);
-                current.drop();
-                current = next;
-            };
-            if (comptime feat.url) if (current == .collection and current.collection.kind == .url) {
-                const next = UrlBuiltin.toJson(current.collection.url.?);
-                current.drop();
-                current = next;
-            };
-            if (comptime feat.binary) if (current == .collection and current.collection.kind == .bytes and current.collection.bytes.?.is_buffer) {
-                const next = BufferBuiltin.toJson(current.collection.bytes.?);
-                current.drop();
-                current = next;
-            };
-            if (comptime feat.crypto_asym) if (current == .collection and current.collection.kind == .x509_cert) {
-                const next = String.adopt(NodeCryptoAsym.encodePem("CERTIFICATE", current.collection.x509_cert.?.der));
-                current.drop();
-                current = next;
+            if (current == .collection) switch (current.collection.kind) {
+                .date => if (comptime feat.date) current.replace(DateBuiltin.toJson(current.collection.data.time_ms)),
+                .url => if (comptime feat.url) current.replace(UrlBuiltin.toJson(current.collection.data.url.?)),
+                .bytes => if (comptime feat.binary) if (current.collection.data.bytes.?.is_buffer) current.replace(BufferBuiltin.toJson(current.collection.data.bytes.?)),
+                .x509_cert => if (comptime feat.crypto_asym) current.replace(String.adopt(NodeCryptoAsym.encodePem("CERTIFICATE", current.collection.data.x509_cert.?.der))),
+                else => {},
             };
             if (current == .collection and current.collection.kind == .object and !current.collection.is_class) {
                 if (current.collection.lookup("toJSON")) |slot| {
                     if (slot.* == .callable) {
-                        const fn_v = slot.read();
+                        const fn_v = CallableProps.rehydrateOwner(slot.*, current);
                         defer fn_v.drop();
-                        const key_v = String.adopt(allocator.dupe(u8, key) catch @panic("out of memory"));
-                        const next = fn_v.callable.call(&.{key_v});
+                        const next = fn_v.callable.callWithReceiver(current, &.{String.copy(key)});
                         current.drop();
-                        if (pending != null) {
-                            next.drop();
-                            return null;
-                        }
-                        current = next;
+                        current = Flow.checked(next) orelse return null;
                     }
-                } else if (current.collection.class_id) |cid| {
-                    if (findClassToJson(cid)) {
-                        const key_v = String.adopt(allocator.dupe(u8, key) catch @panic("out of memory"));
-                        const next = Class.call("toJSON", cid, current, &.{key_v});
-                        if (pending != null) {
-                            next.drop();
-                            return null;
-                        }
-                        current = next;
-                    }
-                }
+                } else if (current.collection.class_id) |cid| if (findClassToJson(cid)) {
+                    current = Flow.checked(Class.call("toJSON", cid, current, &.{String.copy(key)})) orelse return null;
+                };
             }
             if (self.replacer_fn) |rf| {
-                const key_v = String.adopt(allocator.dupe(u8, key) catch @panic("out of memory"));
+                const key_v = String.copy(key);
                 defer key_v.drop();
                 const next = rf.callback(&.{ key_v, current });
                 current.drop();
-                if (pending != null) {
-                    next.drop();
-                    return null;
-                }
-                current = next;
+                current = Flow.checked(next) orelse return null;
             }
             return current;
         }
         fn pushAncestor(self: *Serializer, id: u64) bool {
-            for (self.stack.items) |active_id| {
-                if (active_id == id) {
-                    _ = Flow.throwError("TypeError", "Converting circular structure to JSON");
-                    return false;
-                }
-            }
+            for (self.stack.items) |active_id| if (active_id == id) {
+                _ = Flow.throwError("TypeError", "Converting circular structure to JSON");
+                return false;
+            };
             if (self.stack.items.len >= max_depth) {
                 _ = Flow.throwError("RangeError", "Maximum JSON depth exceeded");
                 return false;
@@ -292,114 +276,134 @@ const JsonBuiltin = struct {
             self.stack.append(allocator, id) catch @panic("out of memory");
             return true;
         }
+        fn isSimplePlainObject(c: *const Collection) bool {
+            var i: usize = 0;
+            while (i < c.items.len) : (i += 2) {
+                if (c.items[i] != .str) return false;
+                const kb = c.items[i].str.bytes;
+                if (kb.len > 0 and (kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and Objects.arrayIndex(kb) != null))) return false;
+            }
+            return true;
+        }
+        fn writeUnprepared(self: *Serializer, val: V) bool {
+            if (val != .collection) {
+                self.writePrimitive(val);
+                return true;
+            }
+            const hold = if (use_arc) val.read() else val;
+            defer if (use_arc) hold.drop();
+            return self.writeValue(hold);
+        }
+        fn writeObjectFast(self: *Serializer, c: *Collection) bool {
+            self.putByte('{');
+            var wrote_any = false;
+            var i: usize = 0;
+            while (i < c.items.len) : (i += 2) {
+                const raw = c.items[i + 1];
+                if (isOmitted(raw)) continue;
+                if (!self.needsPrepare(raw)) {
+                    self.writeKeyPrefix(c.items[i].str.bytes, &wrote_any);
+                    if (!self.writeUnprepared(raw)) return false;
+                } else {
+                    const key_v = c.items[i].read();
+                    defer key_v.drop();
+                    if (!self.writePreparedField(key_v.str.bytes, raw, &wrote_any)) return false;
+                }
+            }
+            self.putByte('}');
+            return true;
+        }
         fn writeArray(self: *Serializer, c: *Collection) bool {
             if (!self.pushAncestor(c.id)) return false;
             defer _ = self.stack.pop();
             const len = c.items.len;
             if (len == 0) {
-                self.writer.writeAll("[]") catch @panic("out of memory");
+                self.putSlice("[]");
                 return true;
             }
-            self.writer.writeByte('[') catch @panic("out of memory");
+            self.putByte('[');
             self.indent_depth += 1;
             for (0..len) |i| {
-                if (i > 0) self.writer.writeByte(',') catch @panic("out of memory");
-                self.writeIndent();
-                var idx_buf: [32]u8 = undefined;
-                const idx_key = std.fmt.bufPrint(&idx_buf, "{d}", .{i}) catch unreachable;
+                if (i > 0) self.putByte(',');
+                if (self.gap.len > 0) self.writeIndent();
                 const raw_elem: V = if (i < c.items.len) c.items[i] else .undef;
-                const elem = self.prepareValue(idx_key, raw_elem) orelse return false;
+                if (!self.needsPrepare(raw_elem)) {
+                    if (isOmitted(raw_elem)) self.putSlice("null") else if (!self.writeUnprepared(raw_elem)) return false;
+                    continue;
+                }
+                var idx_buf: [32]u8 = undefined;
+                const elem = self.prepareValue(std.fmt.bufPrint(&idx_buf, "{d}", .{i}) catch unreachable, raw_elem) orelse return false;
                 defer elem.drop();
-                if (isOmitted(elem)) {
-                    self.writer.writeAll("null") catch @panic("out of memory");
-                } else if (!self.writeValue(elem)) return false;
+                if (isOmitted(elem)) self.putSlice("null") else if (!self.writeValue(elem)) return false;
             }
             self.indent_depth -= 1;
-            self.writeIndent();
-            self.writer.writeByte(']') catch @panic("out of memory");
+            if (self.gap.len > 0) self.writeIndent();
+            self.putByte(']');
             return true;
+        }
+        fn writePreparedField(self: *Serializer, key: []const u8, raw_val: V, wrote_any: *bool) bool {
+            const prop = self.prepareValue(key, raw_val) orelse return false;
+            defer prop.drop();
+            if (isOmitted(prop)) return true;
+            self.writeKeyPrefix(key, wrote_any);
+            return self.writeValue(prop);
         }
         fn writeObjectField(self: *Serializer, c: *Collection, key: []const u8, wrote_any: *bool) bool {
             const raw_val = LangOps.readOwnProp(.{ .collection = c }, key) orelse return true;
             defer raw_val.drop();
-            if (pending != null) return false;
-            const prop = self.prepareValue(key, raw_val) orelse return false;
-            defer prop.drop();
-            if (isOmitted(prop)) return true;
-            if (wrote_any.*) self.writer.writeByte(',') catch @panic("out of memory");
-            wrote_any.* = true;
-            self.writeIndent();
-            std.json.Stringify.encodeJsonString(key, .{}, self.writer) catch @panic("out of memory");
-            self.writer.writeAll(if (self.gap.len > 0) ": " else ":") catch @panic("out of memory");
-            return self.writeValue(prop);
+            return if (pending != null) false else self.writePreparedField(key, raw_val, wrote_any);
         }
         fn writeObject(self: *Serializer, c: *Collection) bool {
             if (!self.pushAncestor(c.id)) return false;
             defer _ = self.stack.pop();
-            self.writer.writeByte('{') catch @panic("out of memory");
+            if (!c.is_error and !c.has_accessor and self.property_list == null and self.replacer_fn == null and self.gap.len == 0 and isSimplePlainObject(c))
+                return self.writeObjectFast(c);
+            self.putByte('{');
             self.indent_depth += 1;
             var wrote_any = false;
             if (self.property_list) |allow| {
-                for (allow) |key| {
-                    if (LangOps.isErrorHiddenKey(c, key)) continue;
-                    if (!self.writeObjectField(c, key, &wrote_any)) return false;
-                }
+                for (allow) |key| if (!LangOps.isErrorHiddenKey(c, key) and !self.writeObjectField(c, key, &wrote_any)) return false;
             } else {
                 const keys = Objects.ownVisibleKeys(c, c.is_error);
-                defer {
-                    Builtins.release(keys);
-                    allocator.free(keys);
-                }
-                for (keys) |key_v| {
-                    if (!self.writeObjectField(c, key_v.str.bytes, &wrote_any)) return false;
-                }
+                defer freeKeys(keys);
+                for (keys) |key_v| if (!self.writeObjectField(c, key_v.str.bytes, &wrote_any)) return false;
             }
             self.indent_depth -= 1;
             if (wrote_any) self.writeIndent();
-            self.writer.writeByte('}') catch @panic("out of memory");
+            self.putByte('}');
             return true;
-        }
-        fn allowsKey(self: *const Serializer, key: []const u8) bool {
-            const allow = self.property_list orelse return true;
-            for (allow) |a| if (std.mem.eql(u8, a, key)) return true;
-            return false;
         }
         fn writeIndexedField(self: *Serializer, i: usize, raw: V, wrote_any: *bool) bool {
             var kbuf: [32]u8 = undefined;
             const key = std.fmt.bufPrint(&kbuf, "{d}", .{i}) catch unreachable;
-            if (!self.allowsKey(key)) return true;
-            const prop = self.prepareValue(key, raw) orelse return false;
-            defer prop.drop();
-            if (isOmitted(prop)) return true;
-            if (wrote_any.*) self.writer.writeByte(',') catch @panic("out of memory");
-            wrote_any.* = true;
-            self.writeIndent();
-            std.json.Stringify.encodeJsonString(key, .{}, self.writer) catch @panic("out of memory");
-            self.writer.writeAll(if (self.gap.len > 0) ": " else ":") catch @panic("out of memory");
-            return self.writeValue(prop);
+            if (self.property_list) |allow| {
+                var ok = false;
+                for (allow) |a| if (std.mem.eql(u8, a, key)) {
+                    ok = true;
+                    break;
+                };
+                if (!ok) return true;
+            }
+            return self.writePreparedField(key, raw, wrote_any);
         }
-        fn writeBytesObject(self: *Serializer, slice: []const u8) bool {
-            self.writer.writeByte('{') catch @panic("out of memory");
+        fn writeBinaryObject(self: *Serializer, c: *Collection) bool {
+            self.putByte('{');
             self.indent_depth += 1;
             var wrote_any = false;
-            for (slice, 0..) |b, i| if (!self.writeIndexedField(i, num(@floatFromInt(b)), &wrote_any)) return false;
-            self.indent_depth -= 1;
-            if (wrote_any) self.writeIndent();
-            self.writer.writeByte('}') catch @panic("out of memory");
-            return true;
-        }
-        fn writeTypedArrayObject(self: *Serializer, ta: *const TypedArrayObj) bool {
-            self.writer.writeByte('{') catch @panic("out of memory");
-            self.indent_depth += 1;
-            var wrote_any = false;
-            for (0..ta.len) |i| {
-                const elem = if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, i) else num(ta.getElem(i));
+            const len = if (c.kind == .bytes) c.data.bytes.?.slice().len else c.data.typed_array.?.len;
+            for (0..len) |i| {
+                const elem = if (c.kind == .bytes)
+                    num(@floatFromInt(c.data.bytes.?.slice()[i]))
+                else blk: {
+                    const ta = c.data.typed_array.?;
+                    break :blk if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, i) else num(ta.getElem(i));
+                };
                 defer elem.drop();
                 if (!self.writeIndexedField(i, elem, &wrote_any)) return false;
             }
             self.indent_depth -= 1;
             if (wrote_any) self.writeIndent();
-            self.writer.writeByte('}') catch @panic("out of memory");
+            self.putByte('}');
             return true;
         }
         fn writeProxy(self: *Serializer, val: V) bool {
@@ -446,37 +450,24 @@ const JsonBuiltin = struct {
         }
         fn writeValue(self: *Serializer, val: V) bool {
             switch (val) {
-                .nil => self.writer.writeAll("null") catch @panic("out of memory"),
-                .boolean => |b| self.writer.writeAll(if (b) "true" else "false") catch @panic("out of memory"),
-                .num => |n| {
-                    if (!std.math.isFinite(n)) {
-                        self.writer.writeAll("null") catch @panic("out of memory");
-                    } else if (n == 0) {
-                        self.writer.writeByte('0') catch @panic("out of memory");
-                    } else {
-                        var buf: [64]u8 = undefined;
-                        self.writer.writeAll(val.text(&buf)) catch @panic("out of memory");
-                    }
-                },
-                .str => |s| std.json.Stringify.encodeJsonString(s.bytes, .{}, self.writer) catch @panic("out of memory"),
+                .nil, .boolean, .num, .str => self.writePrimitive(val),
                 .collection => |c| switch (c.kind) {
                     .bigint => {
                         _ = Flow.throwError("TypeError", "Do not know how to serialize a BigInt");
                         return false;
                     },
                     .symbol => unreachable,
-                    .map, .set, .weak_map, .weak_set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => self.writer.writeAll("{}") catch @panic("out of memory"),
+                    .map, .set, .weak_map, .weak_set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => self.putSlice("{}"),
                     .array => return self.writeArray(c),
                     .object => {
                         if (isRawJsonObj(val)) {
-                            self.writer.writeAll(c.lookup("rawJSON").?.str.bytes) catch @panic("out of memory");
+                            self.putSlice(c.lookup("rawJSON").?.str.bytes);
                             return true;
                         }
                         return self.writeObject(c);
                     },
                     .proxy => return if (comptime feat.proxy) self.writeProxy(val) else unreachable,
-                    .bytes => return if (comptime feat.binary) self.writeBytesObject(c.bytes.?.slice()) else unreachable,
-                    .typed_array => return if (comptime feat.binary) self.writeTypedArrayObject(c.typed_array.?) else unreachable,
+                    .bytes, .typed_array => return if (comptime feat.binary) self.writeBinaryObject(c) else unreachable,
                 },
                 .undef, .callable => unreachable,
             }
@@ -490,25 +481,24 @@ const JsonBuiltin = struct {
         defer if (gap_owned) |g| allocator.free(g);
         var gap: []const u8 = "";
         const space = Builtins.arg(args, 2);
-        if (space == .num) {
-            if (!std.math.isNan(space.num) and space.num >= 1) {
-                const count: usize = if (space.num >= 10) 10 else @intFromFloat(@trunc(space.num));
-                gap = "          "[0..count];
-            }
+        if (space == .num and !std.math.isNan(space.num) and space.num >= 1) {
+            const n: usize = if (space.num >= 10) 10 else @intFromFloat(@trunc(space.num));
+            gap = "          "[0..n];
         } else if (space == .str and space.str.bytes.len > 0) {
-            const units = Builtins.units(space.str.bytes);
-            defer allocator.free(units);
-            const cap = @min(units.len, 10);
-            gap_owned = std.unicode.utf16LeToUtf8Alloc(allocator, units[0..cap]) catch fail("isolated UTF-16 surrogate");
-            gap = gap_owned.?;
+            if (Builtins.isAscii(space.str.bytes)) {
+                gap = space.str.bytes[0..@min(space.str.bytes.len, 10)];
+            } else {
+                const units = Builtins.units(space.str.bytes);
+                defer allocator.free(units);
+                gap_owned = std.unicode.utf16LeToUtf8Alloc(allocator, units[0..@min(units.len, 10)]) catch fail("isolated UTF-16 surrogate");
+                gap = gap_owned.?;
+            }
         }
 
         var replacer_fn: ?Callable = null;
         var allow_list: std.ArrayList([]const u8) = .empty;
-        var allow_owned: std.ArrayList([]u8) = .empty;
         defer {
-            for (allow_owned.items) |s| allocator.free(s);
-            allow_owned.deinit(allocator);
+            for (allow_list.items) |s| allocator.free(s);
             allow_list.deinit(allocator);
         }
         const rep = Builtins.arg(args, 1);
@@ -517,49 +507,41 @@ const JsonBuiltin = struct {
             replacer_fn = rep.callable;
         } else if (rep == .collection and rep.collection.kind == .array) {
             has_allow = true;
-            for (rep.collection.items) |item| {
+            items_loop: for (rep.collection.items) |item| {
                 var num_buf: [64]u8 = undefined;
                 const key_slice: []const u8 = switch (item) {
                     .str => |s| s.bytes,
                     .num => Builtins.asText(item, &num_buf),
                     else => continue,
                 };
-                var dup = false;
-                for (allow_list.items) |existing| {
-                    if (std.mem.eql(u8, existing, key_slice)) {
-                        dup = true;
-                        break;
-                    }
-                }
-                if (dup) continue;
-                const owned = allocator.dupe(u8, key_slice) catch @panic("out of memory");
-                allow_owned.append(allocator, owned) catch @panic("out of memory");
-                allow_list.append(allocator, owned) catch @panic("out of memory");
+                for (allow_list.items) |ex| if (std.mem.eql(u8, ex, key_slice)) continue :items_loop;
+                allow_list.append(allocator, allocator.dupe(u8, key_slice) catch @panic("out of memory")) catch @panic("out of memory");
             }
         }
 
-        var out_buf: std.Io.Writer.Allocating = .init(allocator);
-        defer out_buf.deinit();
-        var ser: Serializer = .{
-            .writer = &out_buf.writer,
-            .gap = gap,
-            .replacer_fn = replacer_fn,
-            .property_list = if (has_allow) allow_list.items else null,
-        };
+        var ser: Serializer = .{ .gap = gap, .replacer_fn = replacer_fn, .property_list = if (has_allow) allow_list.items else null };
         defer ser.deinit();
 
-        const root = ser.prepareValue("", Builtins.arg(args, 0)) orelse return .undef;
-        defer root.drop();
-        if (Serializer.isOmitted(root)) return .undef;
-        if (!ser.writeValue(root)) return .undef;
-        return String.adopt(out_buf.toOwnedSlice() catch @panic("out of memory"));
+        const arg0 = Builtins.arg(args, 0);
+        if (!ser.needsPrepare(arg0)) {
+            if (Serializer.isOmitted(arg0)) return .undef;
+            if (arg0 == .collection) ser.out.ensureTotalCapacity(allocator, 128) catch @panic("out of memory");
+            if (!ser.writeValue(arg0)) return .undef;
+        } else {
+            const root = ser.prepareValue("", arg0) orelse return .undef;
+            defer root.drop();
+            if (Serializer.isOmitted(root)) return .undef;
+            if (root == .collection) ser.out.ensureTotalCapacity(allocator, 128) catch @panic("out of memory");
+            if (!ser.writeValue(root)) return .undef;
+        }
+        return if (ser.out.items.len <= 1) String.copy(ser.out.items) else String.adopt(ser.out.toOwnedSlice(allocator) catch @panic("out of memory"));
     }
 
     fn isJsonSpace(b: u8) bool {
         return b == ' ' or b == '\t' or b == '\r' or b == '\n';
     }
     fn isRawJsonObj(v: V) bool {
-        if (v != .collection or v.collection.kind != .object) return false;
+        if (v != .collection or v.collection.kind != .object or !v.collection.is_frozen or !v.collection.has_proto) return false;
         const tag = v.collection.lookup("\x00tag") orelse return false;
         return tag.* == .str and std.mem.eql(u8, tag.str.bytes, "RawJSON");
     }

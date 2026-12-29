@@ -304,7 +304,7 @@ const TlsRuntime = struct {
         if (std.mem.indexOfScalar(*Collection, active_sockets.items, sock_col)) |i| active_sockets.orderedRemove(i).drop();
     }
     fn pollSocket(sock_col: *Collection) bool {
-        const sock = sock_col.tls_socket.?;
+        const sock = sock_col.data.tls_socket.?;
         var did = false;
         if (sock.connect_ok.swap(false, .acq_rel) and !sock.f.destroyed) {
             sock.f.connecting = false;
@@ -362,8 +362,8 @@ const TlsRuntime = struct {
         var list = active_sockets;
         active_sockets = .empty;
         for (list.items) |col| {
-            col.tls_socket.?.stop();
-            col.tls_socket.?.clearListeners();
+            col.data.tls_socket.?.stop();
+            col.data.tls_socket.?.clearListeners();
             col.drop();
         }
         list.deinit(allocator);
@@ -482,7 +482,7 @@ const NodeTls = struct {
         return .undef;
     }
     fn socketWriteEnd(base: V, args: []const V, comptime is_end: bool) V {
-        const sock = base.collection.tls_socket.?;
+        const sock = base.collection.data.tls_socket.?;
         if (sock.f.write_ended or sock.f.destroyed) return if (is_end) base.read() else RtHelpers.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
         const w = RtHelpers.parseWriteArgs(args, is_end);
         var buf: std.ArrayList(u8) = .empty;
@@ -510,7 +510,7 @@ const NodeTls = struct {
         return if (is_end) base.read() else boolean(true);
     }
     fn socketMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const sock = base.collection.tls_socket.?;
+        const sock = base.collection.data.tls_socket.?;
         if (comptime eq(u8, name, "write") or eq(u8, name, "end")) return socketWriteEnd(base, args, comptime eq(u8, name, "end"));
         if (comptime eq(u8, name, "destroy")) {
             if (sock.f.destroyed) return base.read();

@@ -77,7 +77,8 @@ const NodeModuleHooks = struct {
             c.items[i].drop();
             c.items[i + 1].drop();
             if (c.items.len > i + 2) std.mem.copyForwards(V, c.items[i .. c.items.len - 2], c.items[i + 2 ..]);
-            c.items = allocator.realloc(c.items, c.items.len - 2) catch @panic("out of memory");
+            c.resizeItems(c.items.len - 2);
+            c.invalidateIndex();
             return;
         };
     }
@@ -323,7 +324,7 @@ const NodeModuleHooks = struct {
         return invokeLoadStep(frame.env[0], @intFromFloat(frame.env[1].num), Builtins.arg(frame.args, 0), ctx_v, frame.env[2]);
     }
 
-    fn wrapFn(comptime target: anytype, arity: usize) V {
+    fn wrapFn(comptime target: anytype, arity: u16) V {
         return .{ .callable = .{ .code = struct {
             fn run(frame: Frame) V {
                 return target(frame.args);
@@ -395,7 +396,7 @@ const NodeModuleHooks = struct {
         if (eq(u8, fmt, "json")) {
             const src = if (load_res.collection.lookup("source")) |ss| ss.* else V.undef;
             if (src == .str) return parseJsonBytes(src.str.bytes);
-            if (src == .collection and src.collection.kind == .bytes) return parseJsonBytes(src.collection.bytes.?.slice());
+            if (src == .collection and src.collection.kind == .bytes) return parseJsonBytes(src.collection.data.bytes.?.slice());
             return if (file_path) |fp| loadViaExtension(fp) else throwErr("TypeError", "ERR_INVALID_RETURN_PROPERTY_VALUE", "Expected JSON source string or Buffer");
         }
         if (eq(u8, fmt, "raw")) if (file_path) |fp| {

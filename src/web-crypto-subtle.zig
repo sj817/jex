@@ -28,7 +28,7 @@ const WebCryptoSubtle = struct {
     }
     fn getWebKey(v: V) ?*const K {
         if (v != .collection or v.collection.kind != .crypto_key) return null;
-        const k = v.collection.crypto_key.?;
+        const k = v.collection.data.crypto_key.?;
         return if (k.is_web_key) k else null;
     }
     const aes_usages: u16 = K.USE_ENCRYPT | K.USE_DECRYPT | K.USE_WRAP_KEY | K.USE_UNWRAP_KEY;

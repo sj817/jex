@@ -133,7 +133,7 @@ export class TestRunner implements RunnerHooks {
           spawnAsync(exe, args, { timeout: 180000 }),
           runOk(process.execPath, [file, ...args]),
         ])
-        assert.equal(p.status, 0, p.stderr)
+        assert.equal(p.status, 0, `${file} ${flags.join(' ')} ${args.join(' ')}\n${p.stderr}`)
         assert.equal(p.stdout, expected)
         const stats = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) peak_live=(\d+)/.exec(p.stderr)
         assert.ok(stats, p.stderr)

@@ -70,14 +70,14 @@ const NodeWorkerWire = struct {
             if (item != .collection) return failBool("Value in transferList is not transferable");
             if (comptime feat.mc) if (NodeNetWt39.isMarkedAsUntransferableVal(item)) return failBool("Cannot transfer object marked as untransferable");
             if (comptime feat.binary) if (item.collection.kind == .array_buffer) {
-                const ab = item.collection.array_buffer.?;
+                const ab = item.collection.data.array_buffer.?;
                 if (isAbDetached(ab)) return failBool("ArrayBuffer is already detached");
                 if (plan.findAb(ab.storage) != null) return failBool("Duplicate ArrayBuffer in transferList");
                 plan.abs.append(allocator, .{ .ab = ab, .old_st = ab.storage }) catch @panic("out of memory");
                 continue;
             };
             if (comptime feat.mc) if (item.collection.kind == .message_port) {
-                const mp = item.collection.message_port.?;
+                const mp = item.collection.data.message_port.?;
                 if (mp.closed) return failBool("MessagePort is already closed");
                 if (source_port) |sp| if (mp == sp or (sp.peer != null and mp == sp.peer.?)) return failBool("Cannot transfer source or target MessagePort");
                 if (plan.findPort(mp) != null) return failBool("Duplicate MessagePort in transferList");
@@ -164,7 +164,7 @@ const NodeWorkerWire = struct {
     fn writeBinary(ctx: *EncCtx, c: *Collection) bool {
         return if (comptime !feat.binary) false else switch (c.kind) {
             .array_buffer => blk: {
-                const ab = c.array_buffer.?;
+                const ab = c.data.array_buffer.?;
                 if (isAbDetached(ab)) break :blk failBool("ArrayBuffer is detached");
                 const sidx = ctx.internStorage(ab.storage) orelse break :blk false;
                 putU8(&ctx.body, @intFromEnum(Tag.array_buffer));
@@ -173,11 +173,11 @@ const NodeWorkerWire = struct {
                 putInt(&ctx.body, u32, @intCast(ab.max_byte_len));
                 break :blk true;
             },
-            .bytes => writeView(ctx, .byte_view, c.bytes.?.storage, null, c.bytes.?.offset, c.bytes.?.logical_offset, c.bytes.?.len, c.bytes.?.len),
-            .typed_array => writeView(ctx, .typed_array, c.typed_array.?.storage, @intFromEnum(c.typed_array.?.elem_kind), c.typed_array.?.byte_offset, c.typed_array.?.logical_offset, c.typed_array.?.len, c.typed_array.?.byteLen()),
-            .data_view => writeView(ctx, .data_view, c.data_view.?.storage, null, c.data_view.?.byte_offset, c.data_view.?.logical_offset, c.data_view.?.byte_len, c.data_view.?.byte_len),
+            .bytes => writeView(ctx, .byte_view, c.data.bytes.?.storage, null, c.data.bytes.?.offset, c.data.bytes.?.logical_offset, c.data.bytes.?.len, c.data.bytes.?.len),
+            .typed_array => writeView(ctx, .typed_array, c.data.typed_array.?.storage, @intFromEnum(c.data.typed_array.?.elem_kind), c.data.typed_array.?.byte_offset, c.data.typed_array.?.logical_offset, c.data.typed_array.?.len, c.data.typed_array.?.byteLen()),
+            .data_view => writeView(ctx, .data_view, c.data.data_view.?.storage, null, c.data.data_view.?.byte_offset, c.data.data_view.?.logical_offset, c.data.data_view.?.byte_len, c.data.data_view.?.byte_len),
             .blob => blk: {
-                const b = c.blob.?;
+                const b = c.data.blob.?;
                 putU8(&ctx.body, @intFromEnum(Tag.blob));
                 putU8(&ctx.body, if (b.is_file) 1 else 0);
                 putInt(&ctx.body, u64, @bitCast(b.last_modified));
@@ -194,7 +194,7 @@ const NodeWorkerWire = struct {
             return true;
         }
         if (comptime feat.mc) if (c.kind == .message_port) {
-            const pidx = ctx.plan.findPort(c.message_port.?) orelse return failBool("MessagePort could not be cloned");
+            const pidx = ctx.plan.findPort(c.data.message_port.?) orelse return failBool("MessagePort could not be cloned");
             putU8(&ctx.body, @intFromEnum(Tag.port));
             putInt(&ctx.body, u32, @intCast(pidx));
             return true;
@@ -202,19 +202,19 @@ const NodeWorkerWire = struct {
         const ok: bool = switch (c.kind) {
             .array_buffer, .bytes, .typed_array, .data_view, .blob => writeBinary(ctx, c),
             .bigint => if (comptime feat.bigint) blk: {
-                const dec = c.bigint.?.toDecimalAlloc();
+                const dec = c.data.bigint.?.toDecimalAlloc();
                 defer allocator.free(dec);
                 putU8(&ctx.body, @intFromEnum(Tag.bigint));
                 break :blk putSlice(&ctx.body, dec);
             } else false,
             .date => blk: {
                 putU8(&ctx.body, @intFromEnum(Tag.date));
-                putInt(&ctx.body, u64, @bitCast(c.time_ms));
+                putInt(&ctx.body, u64, @bitCast(c.data.time_ms));
                 break :blk true;
             },
             .regexp => if (comptime feat.regex) blk: {
                 putU8(&ctx.body, @intFromEnum(Tag.regexp));
-                break :blk putSlice(&ctx.body, c.regex.?.source) and putSlice(&ctx.body, c.regex.?.flags_str);
+                break :blk putSlice(&ctx.body, c.data.regex.?.source) and putSlice(&ctx.body, c.data.regex.?.flags_str);
             } else false,
             .array => blk: {
                 putU8(&ctx.body, @intFromEnum(Tag.array));
@@ -238,7 +238,7 @@ const NodeWorkerWire = struct {
                 break :blk true;
             },
             .map, .set => blk: {
-                const tbl = c.table.?;
+                const tbl = c.data.table.?;
                 putU8(&ctx.body, @intFromEnum(if (c.kind == .map) Tag.map else Tag.set));
                 putInt(&ctx.body, u32, @intCast(tbl.count));
                 for (tbl.entries.items) |row| {
@@ -437,7 +437,7 @@ const NodeWorkerWire = struct {
                 return null;
             });
             defer v.drop();
-            tbl.collection.table.?.set(tbl.collection, k, v, is_set);
+            tbl.collection.data.table.?.set(tbl.collection, k, v, is_set);
         }
         return ctx.record(tbl);
     }

@@ -325,15 +325,14 @@ const NodeTestPro = struct {
     // node:test/reporters (tap, spec, dot).
     fn pushSlotStr(slot: *V, s: V) void {
         if (slot.* == .undef) slot.* = Collection.make(true, &.{});
-        slot.collection.items = allocator.realloc(slot.collection.items, slot.collection.items.len + 1) catch @panic("out of memory");
-        slot.collection.items[slot.collection.items.len - 1] = s;
+        slot.collection.pushItem(s);
     }
     fn shiftSlotStr(slot: *V) ?V {
         if (slot.* != .collection or slot.collection.items.len == 0) return null;
         const arr = slot.collection;
         const first = arr.items[0];
         std.mem.copyForwards(V, arr.items[0 .. arr.items.len - 1], arr.items[1..]);
-        arr.items = allocator.realloc(arr.items, arr.items.len - 1) catch @panic("out of memory");
+        arr.resizeItems(arr.items.len - 1);
         return first;
     }
     fn getStr(obj: *Collection, key: []const u8) []const u8 {
@@ -465,13 +464,13 @@ const NodeTestPro = struct {
         while (shiftSlotStr(fail_slot)) |item| pushSlotStr(out_slot, item);
     }
     fn reporterInit(af_col: *Collection, frame: Frame) void {
-        const af = af_col.async_frame.?;
+        const af = af_col.data.async_frame.?;
         af.slots[0] = frame.env[0];
         af.slots[1] = Builtins.arg(frame.args, 0);
         if (frame.args.len > 1) Builtins.release(frame.args[1..]);
     }
     fn reporterStep(af_col: *Collection) void {
-        const af = af_col.async_frame.?;
+        const af = af_col.data.async_frame.?;
         const kind: RepKind = @enumFromInt(@as(u8, @intFromFloat(af.slots[0].num)));
         while (true) switch (af.pc) {
             0 => {

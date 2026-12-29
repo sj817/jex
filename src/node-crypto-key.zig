@@ -307,7 +307,7 @@ const NodeCryptoAsym = struct {
 
     fn extractKeyInput(v: V, unwrap_key: *?*const CryptoKeyObj) ?KeyInput {
         if (v == .collection and v.collection.kind == .crypto_key) {
-            unwrap_key.* = v.collection.crypto_key.?;
+            unwrap_key.* = v.collection.data.crypto_key.?;
             return .{ .bytes = &.{}, .fmt = null, .key_type = .auto };
         }
         if (v == .str) return .{ .bytes = v.str.bytes, .fmt = .pem, .key_type = .auto };
@@ -317,7 +317,7 @@ const NodeCryptoAsym = struct {
         const obj = v.collection;
         const key_v: V = if (obj.lookup("key")) |s| s.* else return errNull(KeyInput, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"key.key\" property is required");
         if (key_v == .collection and key_v.collection.kind == .crypto_key) {
-            unwrap_key.* = key_v.collection.crypto_key.?;
+            unwrap_key.* = key_v.collection.data.crypto_key.?;
             return .{ .bytes = &.{}, .fmt = null, .key_type = .auto };
         }
         const bytes = extractDataBytes(key_v, "The \"key.key\" property must be a string, Buffer, or TypedArray") orelse return null;
@@ -570,12 +570,12 @@ const NodeCryptoAsym = struct {
 
     fn keyMethod(comptime name: []const u8, base: V, args: []const V) V {
         if (comptime eq(u8, name, "equals")) {
-            const k = base.collection.crypto_key.?;
+            const k = base.collection.data.crypto_key.?;
             if (k.is_web_key) return Flow.throwError("TypeError", "CryptoKey does not support equals()");
             return CryptoPrime.keyEquals(k, Builtins.arg(args, 0));
         }
         if (comptime eq(u8, name, "export")) {
-            const k = base.collection.crypto_key.?;
+            const k = base.collection.data.crypto_key.?;
             if (k.is_web_key) return Flow.throwError("TypeError", "CryptoKey does not support export()");
             if (k.key_type == .secret)
                 return BufferBuiltin.makeFromRaw(allocator.dupe(u8, k.raw) catch @panic("out of memory"), true);

@@ -8,9 +8,7 @@ const DisposableStackOps = struct {
                 fail("cyclic reference");
             }
         }
-        const len = arr.items.len;
-        arr.items = allocator.realloc(arr.items, len + 1) catch @panic("out of memory");
-        arr.items[len] = item;
+        arr.pushItem(item);
     }
     fn getDisposedThunk(frame: Frame) V {
         defer Builtins.release(frame.args);

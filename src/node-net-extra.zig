@@ -227,7 +227,7 @@ const NetBlockListObj = struct {
 
     fn parseAddrArg(addr_v: V, type_v: V) ?ParsedAddr {
         if (addr_v == .collection and addr_v.collection.kind == .net_sockaddr) {
-            const sa = addr_v.collection.net_sockaddr.?;
+            const sa = addr_v.collection.data.net_sockaddr.?;
             const parsed = NetSocketAddrObj.parseIpStrict(sa.address) orelse {
                 _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_IP_ADDRESS", "Invalid IP address");
                 return null;
@@ -411,7 +411,7 @@ const NetBlockListObj = struct {
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const self = base.collection.net_blocklist.?;
+        const self = base.collection.data.net_blocklist.?;
         if (comptime eq(u8, name, "addAddress")) {
             if (!use_arc) fail("BlockList mutation requires ARC");
             const addr = parseAddrArg(Builtins.arg(args, 0), Builtins.arg(args, 1)) orelse return .undef;

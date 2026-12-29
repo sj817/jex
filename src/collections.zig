@@ -13,8 +13,8 @@ const KeyContext = struct {
             },
             .str => |s| std.hash.Wyhash.hash(2, s.bytes),
             .collection => |c| blk: {
-                if (comptime feat.bigint) if (c.kind == .bigint) break :blk c.bigint.?.hash();
-                if (comptime feat.symbol) if (c.kind == .symbol) break :blk std.hash.Wyhash.hash(7, std.mem.asBytes(&c.symbol.?.id));
+                if (comptime feat.bigint) if (c.kind == .bigint) break :blk c.data.bigint.?.hash();
+                if (comptime feat.symbol) if (c.kind == .symbol) break :blk std.hash.Wyhash.hash(7, std.mem.asBytes(&c.data.symbol.?.id));
                 break :blk std.hash.Wyhash.hash(3, std.mem.asBytes(&c.id));
             },
             .callable => |c| if (c.env) |env|
@@ -170,8 +170,8 @@ const IterState = struct {
         };
         if (self.target) |t| {
             if (t.kind == .map or t.kind == .set) {
-                t.table.?.iterators -= 1;
-                t.table.?.compact();
+                t.data.table.?.iterators -= 1;
+                t.data.table.?.compact();
             }
             t.drop();
             self.target = null;
@@ -225,7 +225,7 @@ const IterState = struct {
                 };
             },
             .bytes => if (comptime feat.binary) {
-                const slice = t.bytes.?.slice();
+                const slice = t.data.bytes.?.slice();
                 if (self.cursor >= slice.len) {
                     self.finish();
                     return null;
@@ -240,7 +240,7 @@ const IterState = struct {
                 };
             } else unreachable,
             .typed_array => if (comptime feat.binary) {
-                const ta = t.typed_array.?;
+                const ta = t.data.typed_array.?;
                 if (self.cursor >= ta.len) {
                     self.finish();
                     return null;
@@ -258,7 +258,7 @@ const IterState = struct {
                 };
             } else unreachable,
             .map, .set => {
-                const table = t.table.?;
+                const table = t.data.table.?;
                 while (self.cursor < table.entries.items.len) {
                     const row = table.entries.items[self.cursor];
                     self.cursor += 1;
@@ -279,7 +279,7 @@ const IterState = struct {
                 return null;
             },
             .search_params => if (comptime feat.url) {
-                const pairs = t.search_params.?.entries.items;
+                const pairs = t.data.search_params.?.entries.items;
                 if (self.cursor >= pairs.len) {
                     self.finish();
                     return null;
@@ -330,7 +330,7 @@ const Collections = struct {
             defer k.drop();
             const v = Collection.getBorrowed(pair, num(1));
             defer v.drop();
-            result.collection.table.?.set(result.collection, k, v, false);
+            result.collection.data.table.?.set(result.collection, k, v, false);
         }
         return result;
     }
@@ -347,7 +347,7 @@ const Collections = struct {
         defer iter.deinit();
         while (iter.next()) |item| {
             defer item.drop();
-            result.collection.table.?.set(result.collection, item, .undef, true);
+            result.collection.data.table.?.set(result.collection, item, .undef, true);
         }
         return result;
     }
@@ -357,7 +357,7 @@ const Collections = struct {
         if (args.len > 1 and args[1] != .undef) fail("forEach thisArg is not supported");
         const fn_value = cb.callable;
         const original = V{ .collection = owner };
-        const table = owner.table.?;
+        const table = owner.data.table.?;
         table.iterators += 1;
         defer {
             table.iterators -= 1;
@@ -380,7 +380,7 @@ const Collections = struct {
     }
     fn mapMethod(comptime name: []const u8, base: V, args: []const V) V {
         const c = base.collection;
-        const table = c.table.?;
+        const table = c.data.table.?;
         if (comptime eq(u8, name, "set")) {
             if (!use_arc) fail("collection mutation requires ARC");
             table.set(c, Builtins.arg(args, 0), Builtins.arg(args, 1), false);
@@ -406,7 +406,7 @@ const Collections = struct {
     fn setMethod(comptime name: []const u8, base: V, args: []const V) V {
         if (comptime feat.obj_extra) if (SetExtra.setMethodExtra(name, base, args)) |res| return res;
         const c = base.collection;
-        const table = c.table.?;
+        const table = c.data.table.?;
         if (comptime eq(u8, name, "add")) {
             if (!use_arc) fail("collection mutation requires ARC");
             table.set(c, Builtins.arg(args, 0), .undef, true);
@@ -431,7 +431,7 @@ const Collections = struct {
     fn iteratorMethod(comptime name: []const u8, base: V) V {
         if (comptime eq(u8, name, "next")) {
             if (!use_arc) fail("iterator mutation requires ARC");
-            return base.collection.iter.?.nextObject();
+            return base.collection.data.iter.?.nextObject();
         }
         fail("unsupported iterator method");
     }

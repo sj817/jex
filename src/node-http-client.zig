@@ -115,13 +115,12 @@ const HttpClientRuntime = struct {
             }
         }
         fn freeWorkMemory(self: *ClientJob) void {
-            const U = NodeHttpClient;
             if (self.pre_stream) |ps| HttpAgentPool.closeStreamQuiet(ps);
-            for (self.write_chunks.items) |c| U.freeBytes(work_alloc, c);
+            for (self.write_chunks.items) |c| RtHelpers.freeBytes(work_alloc, c);
             self.write_chunks.deinit(work_alloc);
-            inline for (.{ self.method, self.url, self.host, self.ca_pem, self.servername, self.status_message, self.http_version, self.res_body, self.err_msg }) |s| U.freeBytes(work_alloc, s);
-            U.freePairs(work_alloc, &self.req_headers);
-            U.freePairs(work_alloc, &self.res_headers);
+            inline for (.{ self.method, self.url, self.host, self.ca_pem, self.servername, self.status_message, self.http_version, self.res_body, self.err_msg }) |s| RtHelpers.freeBytes(work_alloc, s);
+            NodeHttpClient.freePairs(work_alloc, &self.req_headers);
+            NodeHttpClient.freePairs(work_alloc, &self.res_headers);
             work_alloc.destroy(self);
         }
     };
@@ -149,7 +148,7 @@ const HttpClientRuntime = struct {
         job.err_msg = std.fmt.allocPrint(work_alloc, "request failed: {s} ({s})", .{ job.err_code, @errorName(err) }) catch @panic("out of memory");
     }
     fn startJob(req_col: *Collection, direct_end: bool, is_write: bool, initial_bytes: []const u8) void {
-        const req = req_col.http_client_req.?;
+        const req = req_col.data.http_client_req.?;
         const U = NodeHttpClient;
         const job = work_alloc.create(ClientJob) catch @panic("out of memory");
         const has_cl = U.hasHeaderName(req.headers.items, "content-length");
@@ -194,7 +193,7 @@ const HttpClientRuntime = struct {
     }
     fn deliverJob(job: *ClientJob) void {
         const U = NodeHttpClient;
-        const req = job.req_col.http_client_req.?;
+        const req = job.req_col.data.http_client_req.?;
         req.reused_socket = job.reused_socket.load(.acquire);
         if (req.active_job == job) req.active_job = null;
         const req_v = V{ .collection = job.req_col };
@@ -202,7 +201,10 @@ const HttpClientRuntime = struct {
         if (pending != null or req.destroyed) return;
         if (job.ok) {
             const inc = allocator.create(HttpIncoming) catch @panic("out of memory");
-            inc.* = .{ .http_version = U.dupeBytes(allocator, job.http_version), .status_code = job.status_code, .status_message = U.dupeBytes(allocator, job.status_message), .headers_obj = U.buildHeadersObj(job.res_headers.items), .body = U.dupeBytes(allocator, job.res_body) };
+            inc.* = .{ .method_owned = false, .http_version = job.http_version, .http_ver_owned = true, .slices_on_work_alloc = true, .status_code = job.status_code, .status_message = job.status_message, .headers_obj = U.buildHeadersObj(job.res_headers.items), .body = job.res_body };
+            job.http_version = &.{};
+            job.status_message = &.{};
+            job.res_body = &.{};
             const res_v = Collection.makeHttpIncoming(inc);
             defer res_v.drop();
             inc.in_dispatch = true;
@@ -211,7 +213,7 @@ const HttpClientRuntime = struct {
             if (pending != null) inc.clearListeners() else if (inc.hasFlowTrigger() and !inc.paused) NodeHttpAgent.flushIncoming(inc, res_v);
             if (pending == null) _ = NodeHttpAgent.emitListWithReceiver(&req.listeners[3], req_v, &.{});
         } else {
-            const err_v = Collection.make(false, &.{ str("name"), str("Error"), str("message"), U.makeStr(job.err_msg), str("code"), str(job.err_code) });
+            const err_v = Collection.make(false, &.{ str("name"), str("Error"), str("message"), RtHelpers.makeStr(job.err_msg), str("code"), str(job.err_code) });
             err_v.collection.is_error = true;
             if (req.listeners[1].items.items.len == 0) {
                 pending = err_v;
@@ -245,7 +247,7 @@ const HttpClientRuntime = struct {
         for (pending_jobs.items) |job| job.abort();
         for (pending_jobs.items) |job| {
             if (job.thread) |t| t.join();
-            if (job.req_col.http_client_req) |r| {
+            if (job.req_col.data.http_client_req) |r| {
                 r.active_job = null;
                 r.clearListeners();
             }
@@ -261,7 +263,6 @@ const HttpClientRuntime = struct {
 
 const NodeHttpClient = struct {
     const eq = std.mem.eql;
-    const AgentMode = enum { default, disabled, custom };
     const TargetSpec = struct {
         protocol: []u8,
         hostname: []u8,
@@ -271,30 +272,34 @@ const NodeHttpClient = struct {
         reject_unauth: bool = true,
         ca_pem: []u8 = &.{},
         servername: []u8 = &.{},
-        agent_mode: AgentMode = .default,
+        agent_mode: enum { default, disabled, custom } = .default,
         agent_obj: ?*Collection = null,
         fn deinit(self: *TargetSpec) void {
-            inline for (.{ self.protocol, self.hostname, self.port, self.path, self.method, self.ca_pem, self.servername }) |s| freeBytes(allocator, s);
+            inline for (.{ self.protocol, self.hostname, self.port, self.path, self.method, self.ca_pem, self.servername }) |s| RtHelpers.freeBytes(allocator, s);
         }
     };
 
-    const dropList = RtHelpers.dropList;
-    const callListeners = RtHelpers.callListeners;
     const dupeBytes = RtHelpers.dupeBytes;
-    const freeBytes = RtHelpers.freeBytes;
-    const makeStr = RtHelpers.makeStr;
-    const parseWriteArgs = RtHelpers.parseWriteArgs;
-    const adoptStr = RtHelpers.adoptStr;
-    const replaceStr = RtHelpers.replaceStr;
+    const statusCodes = NodeHttpAgent.statusCodes;
+    const methodsList = NodeHttpAgent.methodsList;
+    const common_headers = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
+        .{"host"},             .{"connection"},     .{"accept"},         .{"accept-encoding"}, .{"accept-language"}, .{"user-agent"}, .{"content-type"},
+        .{"content-length"},   .{"cookie"},         .{"authorization"},  .{"cache-control"},   .{"origin"},          .{"referer"},    .{"x-forwarded-for"},
+        .{"x-requested-with"}, .{"x-powered-by"},   .{"etag"},           .{"date"},            .{"vary"},            .{"keep-alive"}, .{"transfer-encoding"},
+        .{"sec-fetch-mode"},   .{"sec-fetch-site"}, .{"sec-fetch-dest"}, .{"if-none-match"},   .{"set-cookie"},
+    });
 
+    fn internHeaderName(name: []const u8) ?[]const u8 {
+        return if (common_headers.getIndex(name)) |idx| common_headers.keys()[idx] else null;
+    }
     fn hasHeaderName(items: []const HttpHeaderPair, name: []const u8) bool {
         for (items) |h| if (std.ascii.eqlIgnoreCase(h.name, name)) return true;
         return false;
     }
     fn freePairs(alloc: std.mem.Allocator, list: *std.ArrayList(HttpHeaderPair)) void {
         for (list.items) |p| {
-            freeBytes(alloc, p.name);
-            freeBytes(alloc, p.value);
+            RtHelpers.freeBytes(alloc, p.name);
+            RtHelpers.freeBytes(alloc, p.value);
         }
         list.deinit(alloc);
     }
@@ -316,8 +321,8 @@ const NodeHttpClient = struct {
         while (i < list.items.len) {
             if (std.ascii.eqlIgnoreCase(list.items[i].name, name)) {
                 const rem = list.orderedRemove(i);
-                freeBytes(allocator, rem.name);
-                freeBytes(allocator, rem.value);
+                RtHelpers.freeBytes(allocator, rem.name);
+                RtHelpers.freeBytes(allocator, rem.value);
             } else i += 1;
         }
     }
@@ -343,10 +348,16 @@ const NodeHttpClient = struct {
     }
     fn getHeaderFromList(items: []const HttpHeaderPair, k: V) V {
         if (k != .str) return .undef;
+        var first: ?[]const u8 = null;
         var matches: std.ArrayList(V) = .empty;
         defer matches.deinit(allocator);
-        for (items) |h| if (std.ascii.eqlIgnoreCase(h.name, k.str.bytes)) matches.append(allocator, makeStr(h.value)) catch @panic("out of memory");
-        return if (matches.items.len == 0) .undef else if (matches.items.len == 1) matches.items[0] else Collection.make(true, matches.items);
+        for (items) |h| if (std.ascii.eqlIgnoreCase(h.name, k.str.bytes)) {
+            if (first == null) first = h.value else {
+                if (matches.items.len == 0) matches.append(allocator, String.copy(first.?)) catch @panic("out of memory");
+                matches.append(allocator, String.copy(h.value)) catch @panic("out of memory");
+            }
+        };
+        return if (matches.items.len > 0) Collection.make(true, matches.items) else if (first) |m| String.copy(m) else .undef;
     }
     fn applyHeaderObject(list: *std.ArrayList(HttpHeaderPair), hc: *Collection) bool {
         const order = Objects.ownIndices(hc.items);
@@ -356,75 +367,71 @@ const NodeHttpClient = struct {
     }
     fn buildHeadersObj(pairs: []const HttpHeaderPair) V {
         const obj = Collection.make(false, &.{});
+        if (pairs.len > 0) obj.collection.reserveItems(pairs.len * 2);
         for (pairs) |p| {
-            const low = allocator.alloc(u8, p.name.len) catch @panic("out of memory");
-            for (p.name, 0..) |c, i| low[i] = std.ascii.toLower(c);
+            const static_low = internHeaderName(p.name);
+            var stack_low: [128]u8 = undefined;
+            var heap_low: ?[]u8 = null;
+            defer if (heap_low) |hl| allocator.free(hl);
+            const low: []const u8 = static_low orelse blk: {
+                const dst = if (p.name.len <= stack_low.len) stack_low[0..p.name.len] else hblk: {
+                    heap_low = allocator.alloc(u8, p.name.len) catch @panic("out of memory");
+                    break :hblk heap_low.?;
+                };
+                for (p.name, 0..) |c, i| dst[i] = std.ascii.toLower(c);
+                break :blk dst;
+            };
             if (eq(u8, low, "set-cookie")) {
-                allocator.free(low);
-                if (obj.collection.lookup("set-cookie")) |slot| {
-                    slot.collection.items = allocator.realloc(slot.collection.items, slot.collection.items.len + 1) catch @panic("out of memory");
-                    slot.collection.items[slot.collection.items.len - 1] = makeStr(p.value);
-                } else obj.collection.assignProp(str("set-cookie"), Collection.make(true, &.{makeStr(p.value)}));
+                if (obj.collection.lookup("set-cookie")) |slot| slot.collection.pushItem(String.copy(p.value)) else obj.collection.appendPair(str("set-cookie"), Collection.make(true, &.{String.copy(p.value)}));
             } else if (obj.collection.lookup(low)) |slot| {
                 slot.replace(String.adopt(std.mem.concat(allocator, u8, &.{ slot.str.bytes, if (eq(u8, low, "cookie")) "; " else ", ", p.value }) catch @panic("out of memory")));
-                allocator.free(low);
-            } else obj.collection.assignProp(String.adopt(low), makeStr(p.value));
+            } else {
+                const key_v: V = if (static_low) |sl| str(sl) else if (heap_low) |hl| blk: {
+                    heap_low = null;
+                    break :blk String.adopt(hl);
+                } else String.copy(low);
+                obj.collection.appendPair(key_v, String.copy(p.value));
+            }
         }
         return obj;
-    }
-    fn statusCodes() V {
-        var pack: Pack = .{};
-        defer pack.free();
-        inline for (@typeInfo(std.http.Status).@"enum".fields) |f| {
-            const c: u16 = @intCast(f.value);
-            pack.add(str(comptime &.{ @intCast('0' + (c / 100)), @intCast('0' + ((c / 10) % 10)), @intCast('0' + (c % 10)) }));
-            pack.add(str(NodeHttpServer.statusPhrase(c)));
-        }
-        return Collection.make(false, pack.values.items);
-    }
-    fn methodsList() V {
-        const names = [_][]const u8{ "ACL", "BIND", "CHECKOUT", "CONNECT", "COPY", "DELETE", "GET", "HEAD", "LINK", "LOCK", "M-SEARCH", "MERGE", "MKACTIVITY", "MKCALENDAR", "MKCOL", "MOVE", "NOTIFY", "OPTIONS", "PATCH", "POST", "PROPFIND", "PROPPATCH", "PURGE", "PUT", "QUERY", "REBIND", "REPORT", "SEARCH", "SOURCE", "SUBSCRIBE", "TRACE", "UNBIND", "UNLINK", "UNLOCK", "UNSUBSCRIBE" };
-        var items: [names.len]V = undefined;
-        for (names, 0..) |m, i| items[i] = str(m);
-        return Collection.make(true, &items);
     }
     fn applyUrlToSpec(spec: *TargetSpec, u: *const UrlObject) bool {
         if (!eq(u8, u.protocol, "http:") and !eq(u8, u.protocol, "https:")) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_PROTOCOL", "Protocol not supported");
             return false;
         }
-        replaceStr(&spec.protocol, u.protocol);
-        replaceStr(&spec.hostname, u.hostname);
-        replaceStr(&spec.port, u.port);
-        adoptStr(&spec.path, std.mem.concat(allocator, u8, &.{ if (u.pathname.len > 0) u.pathname else "/", u.search }) catch @panic("out of memory"));
+        RtHelpers.replaceStr(&spec.protocol, u.protocol);
+        RtHelpers.replaceStr(&spec.hostname, u.hostname);
+        RtHelpers.replaceStr(&spec.port, u.port);
+        RtHelpers.adoptStr(&spec.path, std.mem.concat(allocator, u8, &.{ if (u.pathname.len > 0) u.pathname else "/", u.search }) catch @panic("out of memory"));
         return true;
     }
     fn applyOptions(spec: *TargetSpec, headers: *std.ArrayList(HttpHeaderPair), opts: *Collection) bool {
-        if (opts.lookup("protocol")) |s| if (s.* == .str and s.str.bytes.len > 0) adoptStr(&spec.protocol, if (s.str.bytes[s.str.bytes.len - 1] == ':') dupeBytes(allocator, s.str.bytes) else std.mem.concat(allocator, u8, &.{ s.str.bytes, ":" }) catch @panic("out of memory"));
+        if (opts.lookup("protocol")) |s| if (s.* == .str and s.str.bytes.len > 0) RtHelpers.adoptStr(&spec.protocol, if (s.str.bytes[s.str.bytes.len - 1] == ':') dupeBytes(allocator, s.str.bytes) else std.mem.concat(allocator, u8, &.{ s.str.bytes, ":" }) catch @panic("out of memory"));
         const hn = opts.lookup("hostname");
-        if (hn != null and hn.?.* == .str and hn.?.*.str.bytes.len > 0) replaceStr(&spec.hostname, hn.?.*.str.bytes) else if (opts.lookup("host")) |s| if (s.* == .str and s.str.bytes.len > 0) {
+        if (hn != null and hn.?.* == .str and hn.?.*.str.bytes.len > 0) RtHelpers.replaceStr(&spec.hostname, hn.?.*.str.bytes) else if (opts.lookup("host")) |s| if (s.* == .str and s.str.bytes.len > 0) {
             if (UrlBuiltin.splitHostPort(s.str.bytes)) |hp| {
-                if (hp.host.len > 0) replaceStr(&spec.hostname, hp.host);
-                if (hp.port.len > 0) replaceStr(&spec.port, hp.port);
-            } else replaceStr(&spec.hostname, s.str.bytes);
+                if (hp.host.len > 0) RtHelpers.replaceStr(&spec.hostname, hp.host);
+                if (hp.port.len > 0) RtHelpers.replaceStr(&spec.port, hp.port);
+            } else RtHelpers.replaceStr(&spec.hostname, s.str.bytes);
         };
         if (opts.lookup("port")) |s| if (s.* != .undef and s.* != .nil) {
             var pbuf: [64]u8 = undefined;
             const ptxt = Builtins.asText(s.*, &pbuf);
-            if (ptxt.len > 0) replaceStr(&spec.port, ptxt);
+            if (ptxt.len > 0) RtHelpers.replaceStr(&spec.port, ptxt);
         };
-        if (opts.lookup("path")) |s| if (s.* == .str and s.str.bytes.len > 0) adoptStr(&spec.path, if (s.str.bytes[0] == '/') dupeBytes(allocator, s.str.bytes) else std.mem.concat(allocator, u8, &.{ "/", s.str.bytes }) catch @panic("out of memory"));
+        if (opts.lookup("path")) |s| if (s.* == .str and s.str.bytes.len > 0) RtHelpers.adoptStr(&spec.path, if (s.str.bytes[0] == '/') dupeBytes(allocator, s.str.bytes) else std.mem.concat(allocator, u8, &.{ "/", s.str.bytes }) catch @panic("out of memory"));
         if (opts.lookup("method")) |s| if (s.* == .str and s.str.bytes.len > 0) {
             const up = allocator.alloc(u8, s.str.bytes.len) catch @panic("out of memory");
             for (s.str.bytes, 0..) |c, i| up[i] = std.ascii.toUpper(c);
-            adoptStr(&spec.method, up);
+            RtHelpers.adoptStr(&spec.method, up);
         };
         if (opts.lookup("headers")) |s| if (s.* == .collection and s.collection.kind == .object and !applyHeaderObject(headers, s.collection)) return false;
         if (opts.lookup("rejectUnauthorized")) |s| if (s.* == .boolean) {
             spec.reject_unauth = s.boolean;
         };
-        if (opts.lookup("servername")) |s| if (s.* == .str and s.str.bytes.len > 0) replaceStr(&spec.servername, s.str.bytes);
-        if (opts.lookup("ca")) |s| if (s.* == .str and s.str.bytes.len > 0) replaceStr(&spec.ca_pem, s.str.bytes) else if (BinaryViews.extractBytes(s.*)) |b| if (b.len > 0) replaceStr(&spec.ca_pem, b);
+        if (opts.lookup("servername")) |s| if (s.* == .str and s.str.bytes.len > 0) RtHelpers.replaceStr(&spec.servername, s.str.bytes);
+        if (opts.lookup("ca")) |s| if (s.* == .str and s.str.bytes.len > 0) RtHelpers.replaceStr(&spec.ca_pem, s.str.bytes) else if (BinaryViews.extractBytes(s.*)) |b| if (b.len > 0) RtHelpers.replaceStr(&spec.ca_pem, b);
         if (opts.lookup("agent")) |s| {
             if ((s.* == .boolean and !s.boolean) or s.* == .nil) spec.agent_mode = .disabled else if (s.* == .collection and s.collection.kind == .object) {
                 spec.agent_mode = .custom;
@@ -432,21 +439,6 @@ const NodeHttpClient = struct {
             }
         }
         return true;
-    }
-    fn resolveAgentCfg(spec: *const TargetSpec) HttpAgentCfg {
-        if (spec.agent_mode == .disabled) return .{ .use_pool = false, .keep_alive = false, .agent_id = 0 };
-        const ga_v: V = if (spec.agent_mode == .custom) .undef else NodeHttpAgent.globalAgent(eq(u8, spec.protocol, "https:"));
-        defer ga_v.drop();
-        const obj = if (spec.agent_mode == .custom) spec.agent_obj.? else ga_v.collection;
-        var cfg: HttpAgentCfg = .{ .use_pool = true, .agent_id = obj.id, .keep_alive = if (obj.lookup("keepAlive")) |sl| sl.truthy() else false };
-        if (obj.lookup("maxFreeSockets")) |sl| if (sl.* == .num and std.math.isFinite(sl.num) and sl.num >= 0.0) {
-            cfg.max_free_sockets = @min(@as(usize, @intFromFloat(@trunc(sl.num))), 1024);
-        };
-        if (obj.lookup("maxSockets")) |sl| if (sl.* == .num and std.math.isFinite(sl.num) and sl.num >= 1.0) {
-            cfg.max_sockets = @intFromFloat(@trunc(sl.num));
-        };
-        if (obj.lookup("scheduling")) |sl| cfg.fifo = sl.* == .str and eq(u8, sl.str.bytes, "fifo");
-        return cfg;
     }
     fn request(args: []const V, auto_end: bool) V {
         return requestWithProto(args, auto_end, "http:");
@@ -466,7 +458,7 @@ const NodeHttpClient = struct {
         if (a0 == .str or (a0 == .collection and a0.collection.kind == .url)) {
             const parsed = if (a0 == .str) (UrlBuiltin.parseUrl(a0.str.bytes, null) orelse return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_URL", "Invalid URL")) else null;
             defer if (parsed) |p| p.deinit();
-            if (!applyUrlToSpec(&spec, if (parsed) |p| p else a0.collection.url.?)) return .undef;
+            if (!applyUrlToSpec(&spec, if (parsed) |p| p else a0.collection.data.url.?)) return .undef;
             if (a1 == .callable) cb = a1 else if (a1 == .collection and a1.collection.kind == .object) {
                 opts_col = a1.collection;
                 if (Builtins.arg(args, 2) == .callable) cb = args[2];
@@ -478,9 +470,9 @@ const NodeHttpClient = struct {
         if (opts_col) |oc| if (!applyOptions(&spec, &req_headers, oc)) return .undef;
         if (!eq(u8, spec.protocol, "http:") and !eq(u8, spec.protocol, "https:")) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_PROTOCOL", "Protocol not supported");
         const hp = if (std.mem.indexOfScalar(u8, spec.hostname, ':') != null and spec.hostname[0] != '[') std.mem.concat(allocator, u8, &.{ "[", spec.hostname, "]" }) catch @panic("out of memory") else dupeBytes(allocator, spec.hostname);
-        defer freeBytes(allocator, hp);
+        defer RtHelpers.freeBytes(allocator, hp);
         const req = allocator.create(HttpClientReq) catch @panic("out of memory");
-        req.* = .{ .method = dupeBytes(allocator, spec.method), .url = std.mem.concat(allocator, u8, &.{ spec.protocol, "//", hp, if (spec.port.len > 0) ":" else "", spec.port, spec.path }) catch @panic("out of memory"), .headers = req_headers, .reject_unauth = spec.reject_unauth, .ca_pem = dupeBytes(allocator, spec.ca_pem), .servername = dupeBytes(allocator, spec.servername), .agent = resolveAgentCfg(&spec) };
+        req.* = .{ .method = dupeBytes(allocator, spec.method), .url = std.mem.concat(allocator, u8, &.{ spec.protocol, "//", hp, if (spec.port.len > 0) ":" else "", spec.port, spec.path }) catch @panic("out of memory"), .headers = req_headers, .reject_unauth = spec.reject_unauth, .ca_pem = dupeBytes(allocator, spec.ca_pem), .servername = dupeBytes(allocator, spec.servername), .agent = NodeHttpAgent.resolveAgentCfg(spec.agent_mode == .disabled, eq(u8, spec.protocol, "https:"), spec.agent_obj) };
         adopted = true;
         HttpClientRuntime.all_reqs.append(allocator, req) catch @panic("out of memory");
         if (cb) |f| req.listeners[0].add(f, false);
@@ -497,12 +489,12 @@ const NodeHttpClient = struct {
         return null;
     }
     fn isReqEnded(col: *const Collection) bool {
-        return col.http_client_req.?.ended or col.http_client_req.?.destroyed;
+        return col.data.http_client_req.?.ended or col.data.http_client_req.?.destroyed;
     }
     fn emitReqEvent(col: *Collection, ev_name: []const u8, borrowed: []const V) bool {
-        return if (reqEventIdx(ev_name)) |idx| NodeHttpAgent.emitListWithReceiver(&col.http_client_req.?.listeners[idx], .{ .collection = col }, borrowed) else false;
+        return if (reqEventIdx(ev_name)) |idx| NodeHttpAgent.emitListWithReceiver(&col.data.http_client_req.?.listeners[idx], .{ .collection = col }, borrowed) else false;
     }
-    fn reqMethodFn(comptime name: []const u8, arity: usize) V {
+    fn reqMethodFn(comptime name: []const u8, arity: u16) V {
         const S = struct {
             fn run(frame: Frame) V {
                 defer Builtins.release(frame.args);
@@ -517,7 +509,7 @@ const NodeHttpClient = struct {
         if (eq(u8, name, "writableEnded") or eq(u8, name, "finished") or eq(u8, name, "writableFinished")) return boolean(req.ended);
         if (eq(u8, name, "writable")) return boolean(!req.ended and !req.destroyed);
         if (eq(u8, name, "destroyed")) return boolean(req.destroyed);
-        if (eq(u8, name, "method")) return makeStr(req.method);
+        if (eq(u8, name, "method")) return String.copy(req.method);
         if (eq(u8, name, "socket") or eq(u8, name, "connection")) return NodeHttpAgent.getSharedSocket();
         inline for (.{ .{ "setHeader", 2 }, .{ "getHeader", 1 }, .{ "hasHeader", 1 }, .{ "removeHeader", 1 }, .{ "getHeaders", 0 }, .{ "flushHeaders", 0 }, .{ "write", 3 }, .{ "end", 3 }, .{ "destroy", 0 }, .{ "abort", 0 }, .{ "on", 2 }, .{ "once", 2 }, .{ "addListener", 2 }, .{ "off", 2 }, .{ "removeListener", 2 }, .{ "emit", 1 }, .{ "removeAllListeners", 1 } }) |spec| if (eq(u8, name, spec[0])) return reqMethodFn(spec[0], spec[1]);
         return .undef;
@@ -525,14 +517,14 @@ const NodeHttpClient = struct {
     fn reqWriteOrEnd(comptime is_end: bool, base: V, req: *HttpClientReq, args: []const V) V {
         if (req.ended) {
             if (!is_end) return RtHelpers.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
-            if (parseWriteArgs(args, true).cb) |cb| RtHelpers.scheduleCallback(cb, null);
+            if (RtHelpers.parseWriteArgs(args, true).cb) |cb| RtHelpers.scheduleCallback(cb, null);
             return base.read();
         }
         if (req.destroyed) return if (is_end) base.read() else RtHelpers.throwCodeError("Error", "ERR_STREAM_DESTROYED", "Cannot call write after a stream was destroyed");
-        const w = parseWriteArgs(args, is_end);
+        const w = RtHelpers.parseWriteArgs(args, is_end);
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(allocator);
-        if (!NodeHttpAgent.appendBodyChunk(&buf, w.chunk, w.enc)) return .undef;
+        if (!NodeHttpAgent.appendBodyChunk(allocator, &buf, w.chunk, w.enc)) return .undef;
         if (is_end) req.ended = true;
         if (!req.headers_sent) {
             req.headers_sent = true;
@@ -543,7 +535,7 @@ const NodeHttpClient = struct {
         return if (is_end) base.read() else boolean(true);
     }
     fn reqMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const req = base.collection.http_client_req.?;
+        const req = base.collection.data.http_client_req.?;
         if (comptime eq(u8, name, "getHeader")) return getHeaderFromList(req.headers.items, Builtins.arg(args, 0));
         if (comptime eq(u8, name, "getHeaders")) return buildHeadersObj(req.headers.items);
         if (comptime eq(u8, name, "hasHeader")) return boolean(Builtins.arg(args, 0) == .str and hasHeaderName(req.headers.items, args[0].str.bytes));
