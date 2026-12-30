@@ -88,17 +88,12 @@ const Builtins = struct {
                 if (comptime eq(u8, name, "error_new_" ++ en)) return ErrorExtra.makeSpecificError(en, args);
             }
             if (comptime eq(u8, name, "error_new_AggregateError")) return ErrorExtra.makeAggregateError(args);
-            if (comptime eq(u8, name, "error_new_SuppressedError")) return Es2025Extra.makeSuppressedError(args);
-            if (comptime eq(u8, name, "error_isError")) return Es2025Extra.isError(args);
-            if (comptime eq(u8, name, "object_create")) return ObjectExtra.create(args);
-            if (comptime eq(u8, name, "object_defineProperty")) return ObjectExtra.defineProperty(args);
-            if (comptime eq(u8, name, "object_defineProperties")) return Es2025Extra.defineProperties(args);
-            if (comptime eq(u8, name, "object_getOwnPropertyNames")) return ObjectExtra.getOwnPropertyNames(args);
-            if (comptime eq(u8, name, "object_getOwnPropertyDescriptor")) return ObjectExtra.getOwnPropertyDescriptor(args);
-            if (comptime eq(u8, name, "object_getOwnPropertyDescriptors")) return Es2025Extra.getOwnPropertyDescriptors(args);
-            if (comptime eq(u8, name, "object_getPrototypeOf")) return ObjectExtra.getPrototypeOf(args);
-            if (comptime eq(u8, name, "object_setPrototypeOf")) return ObjectExtra.setPrototypeOf(args);
-            if (comptime eq(u8, name, "object_call")) return Es2025Extra.objectCall(args);
+            inline for (.{ .{ "error_new_SuppressedError", "makeSuppressedError" }, .{ "error_isError", "isError" }, .{ "object_defineProperties", "defineProperties" }, .{ "object_getOwnPropertyDescriptors", "getOwnPropertyDescriptors" }, .{ "object_call", "objectCall" } }) |p| {
+                if (comptime eq(u8, name, p[0])) return @field(Es2025Extra, p[1])(args);
+            }
+            inline for (.{ "create", "defineProperty", "getOwnPropertyNames", "getOwnPropertyDescriptor", "getPrototypeOf", "setPrototypeOf", "freeze", "isFrozen", "seal", "isSealed", "preventExtensions", "isExtensible", "groupBy" }) |fn_n| {
+                if (comptime eq(u8, name, "object_" ++ fn_n)) return @field(ObjectExtra, fn_n)(args);
+            }
             if (comptime eq(u8, name, "dispose_check")) {
                 const is_a = arg(args, 1).truthy();
                 const val = arg(args, 0).read();
@@ -106,14 +101,13 @@ const Builtins = struct {
                 return Es2025Extra.checkDisposable(val, is_a);
             }
             if (comptime eq(u8, name, "dispose_sync")) {
+                defer release(args);
                 Es2025Extra.disposeSync(arg(args, 0));
-                release(args);
                 return .undef;
             }
             if (comptime eq(u8, name, "dispose_async")) {
-                const p = Es2025Extra.disposeAsync(arg(args, 0));
-                release(args);
-                return p;
+                defer release(args);
+                return Es2025Extra.disposeAsync(arg(args, 0));
             }
             if (comptime eq(u8, name, "dispose_suppressed")) {
                 const e1 = arg(args, 0).read();
@@ -130,13 +124,6 @@ const Builtins = struct {
             if (comptime eq(u8, name, "global_escape")) return LegacyGlobals.escape(args);
             if (comptime eq(u8, name, "global_unescape")) return LegacyGlobals.unescape(args);
             if (comptime std.mem.startsWith(u8, name, "nav_")) return NavigatorOps.getProperty(name[4..], args);
-            if (comptime eq(u8, name, "object_freeze")) return ObjectExtra.freeze(args);
-            if (comptime eq(u8, name, "object_isFrozen")) return ObjectExtra.isFrozen(args);
-            if (comptime eq(u8, name, "object_seal")) return ObjectExtra.seal(args);
-            if (comptime eq(u8, name, "object_isSealed")) return ObjectExtra.isSealed(args);
-            if (comptime eq(u8, name, "object_preventExtensions")) return ObjectExtra.preventExtensions(args);
-            if (comptime eq(u8, name, "object_isExtensible")) return ObjectExtra.isExtensible(args);
-            if (comptime eq(u8, name, "object_groupBy")) return ObjectExtra.groupBy(args);
             if (comptime eq(u8, name, "map_groupBy")) return SetExtra.mapGroupBy(args);
             if (comptime eq(u8, name, "regex_escape")) return RegexEscape.escape(args);
         }
@@ -149,16 +136,14 @@ const Builtins = struct {
             if (comptime eq(u8, name, "weakset_new")) return WeakCollections.weakSetNew(args);
         }
         if (comptime feat.bigint) {
-            if (comptime eq(u8, name, "global_BigInt")) return BigIntBuiltin.call(args);
-            if (comptime eq(u8, name, "bigint_asIntN")) return BigIntBuiltin.asIntN(args);
-            if (comptime eq(u8, name, "bigint_asUintN")) return BigIntBuiltin.asUintN(args);
-            if (comptime eq(u8, name, "process_hrtime_bigint")) return BigIntBuiltin.hrtimeBigInt(args);
+            inline for (.{ .{ "global_BigInt", "call" }, .{ "bigint_asIntN", "asIntN" }, .{ "bigint_asUintN", "asUintN" }, .{ "process_hrtime_bigint", "hrtimeBigInt" } }) |p| {
+                if (comptime eq(u8, name, p[0])) return @field(BigIntBuiltin, p[1])(args);
+            }
         }
         if (comptime feat.symbol) {
-            if (comptime eq(u8, name, "global_Symbol")) return SymbolRuntime.call(args);
-            if (comptime eq(u8, name, "symbol_for")) return SymbolRuntime.forKey(args);
-            if (comptime eq(u8, name, "symbol_keyFor")) return SymbolRuntime.keyFor(args);
-            if (comptime eq(u8, name, "object_getOwnPropertySymbols")) return SymbolRuntime.getOwnPropertySymbols(args);
+            inline for (.{ .{ "global_Symbol", "call" }, .{ "symbol_for", "forKey" }, .{ "symbol_keyFor", "keyFor" }, .{ "object_getOwnPropertySymbols", "getOwnPropertySymbols" } }) |p| {
+                if (comptime eq(u8, name, p[0])) return @field(SymbolRuntime, p[1])(args);
+            }
             inline for (.{
                 .{ "iterator", SymbolRuntime.ITERATOR_ID, "Symbol.iterator" },
                 .{ "asyncIterator", SymbolRuntime.ASYNC_ITERATOR_ID, "Symbol.asyncIterator" },
@@ -182,21 +167,16 @@ const Builtins = struct {
         if (comptime eq(u8, name, "mapNew")) return Collections.mapNew(args);
         if (comptime eq(u8, name, "setNew")) return Collections.setNew(args);
         if (comptime feat.json) {
-            if (comptime eq(u8, name, "json_parse")) return JsonBuiltin.parse(args);
-            if (comptime eq(u8, name, "json_stringify")) return JsonBuiltin.stringify(args);
-            if (comptime eq(u8, name, "json_rawJSON")) return JsonBuiltin.rawJSON(args);
-            if (comptime eq(u8, name, "json_isRawJSON")) return JsonBuiltin.isRawJSON(args);
+            inline for (.{ "parse", "stringify", "rawJSON", "isRawJSON" }) |fn_n| {
+                if (comptime eq(u8, name, "json_" ++ fn_n)) return @field(JsonBuiltin, fn_n)(args);
+            }
         }
         if (comptime eq(u8, name, "object_keys")) return Objects.objectEnum(.keys, args);
         if (comptime eq(u8, name, "object_values")) return Objects.objectEnum(.values, args);
         if (comptime eq(u8, name, "object_entries")) return Objects.objectEnum(.entries, args);
-        if (comptime eq(u8, name, "object_fromEntries")) return Objects.objectFromEntries(args);
-        if (comptime eq(u8, name, "object_assign")) return Objects.objectAssign(args);
-        if (comptime eq(u8, name, "object_hasOwn")) return Objects.objectHasOwn(args);
-        if (comptime eq(u8, name, "object_is")) return Objects.objectIs(args);
-        if (comptime eq(u8, name, "array_from")) return Objects.arrayFrom(args);
-        if (comptime eq(u8, name, "array_of")) return Objects.arrayOf(args);
-        if (comptime eq(u8, name, "array_new")) return Objects.arrayNew(args);
+        inline for (.{ .{ "object_fromEntries", "objectFromEntries" }, .{ "object_assign", "objectAssign" }, .{ "object_hasOwn", "objectHasOwn" }, .{ "object_is", "objectIs" }, .{ "array_from", "arrayFrom" }, .{ "array_of", "arrayOf" }, .{ "array_new", "arrayNew" }, .{ "template_obj", "templateObj" } }) |p| {
+            if (comptime eq(u8, name, p[0])) return @field(Objects, p[1])(args);
+        }
         if (Objects.protoBuiltin(name, args)) |pv| return pv;
         if (comptime eq(u8, name, "class_def_computed")) return Class.defineComputed(args);
         if (comptime eq(u8, name, "get_callable_member")) return CallableProps.getCallableMember(args);
@@ -212,27 +192,16 @@ const Builtins = struct {
             release(args);
             return .undef;
         }
-        if (comptime eq(u8, name, "template_obj")) return Objects.templateObj(args);
         if (comptime eq(u8, name, "string_fromCharCode")) return StringExtra.fromCharCode(args);
         if (comptime eq(u8, name, "string_fromCodePoint")) return StringExtra.fromCodePoint(args);
         if (comptime feat.obj_extra) if (comptime eq(u8, name, "string_raw")) return NumberFmt.stringRaw(args);
-        if (comptime eq(u8, name, "global_Number")) return NumberBuiltin.numberCall(args);
-        if (comptime eq(u8, name, "global_String")) return NumberBuiltin.stringCall(args);
-        if (comptime eq(u8, name, "global_Boolean")) return NumberBuiltin.booleanCall(args);
-        if (comptime eq(u8, name, "global_isNaN")) return NumberBuiltin.globalIsNaN(args);
-        if (comptime eq(u8, name, "global_isFinite")) return NumberBuiltin.globalIsFinite(args);
-        if (comptime eq(u8, name, "global_parseInt") or eq(u8, name, "number_parseInt")) return NumberBuiltin.parseInt(args);
-        if (comptime eq(u8, name, "global_parseFloat") or eq(u8, name, "number_parseFloat")) return NumberBuiltin.parseFloat(args);
-        if (comptime eq(u8, name, "number_isNaN")) return NumberBuiltin.numberIsNaN(args);
-        if (comptime eq(u8, name, "number_isFinite")) return NumberBuiltin.numberIsFinite(args);
-        if (comptime eq(u8, name, "number_isInteger")) return NumberBuiltin.numberIsInteger(args);
-        if (comptime eq(u8, name, "number_isSafeInteger")) return NumberBuiltin.numberIsSafeInteger(args);
+        inline for (.{ .{ "global_Number", "numberCall" }, .{ "global_String", "stringCall" }, .{ "global_Boolean", "booleanCall" }, .{ "global_isNaN", "globalIsNaN" }, .{ "global_isFinite", "globalIsFinite" }, .{ "global_parseInt", "parseInt" }, .{ "number_parseInt", "parseInt" }, .{ "global_parseFloat", "parseFloat" }, .{ "number_parseFloat", "parseFloat" }, .{ "number_isNaN", "numberIsNaN" }, .{ "number_isFinite", "numberIsFinite" }, .{ "number_isInteger", "numberIsInteger" }, .{ "number_isSafeInteger", "numberIsSafeInteger" } }) |p| {
+            if (comptime eq(u8, name, p[0])) return @field(NumberBuiltin, p[1])(args);
+        }
         if (comptime feat.date) {
-            if (comptime eq(u8, name, "date_new")) return DateBuiltin.dateNew(args);
-            if (comptime eq(u8, name, "date_call")) return DateBuiltin.dateCall(args);
-            if (comptime eq(u8, name, "date_now")) return DateBuiltin.dateNow(args);
-            if (comptime eq(u8, name, "date_UTC")) return DateBuiltin.dateUtc(args);
-            if (comptime eq(u8, name, "date_parse")) return DateBuiltin.dateParse(args);
+            inline for (.{ .{ "date_new", "dateNew" }, .{ "date_call", "dateCall" }, .{ "date_now", "dateNow" }, .{ "date_UTC", "dateUtc" }, .{ "date_parse", "dateParse" } }) |p| {
+                if (comptime eq(u8, name, p[0])) return @field(DateBuiltin, p[1])(args);
+            }
         }
         if (comptime feat.regex) {
             if (comptime eq(u8, name, "regex_new")) return RegexBuiltin.create(args, true);
@@ -241,137 +210,216 @@ const Builtins = struct {
         if (comptime feat.async_rt) {
             if (comptime eq(u8, name, "array_fromAsync")) return AsyncIterOps.arrayFromAsync(args);
             if (comptime eq(u8, name, "promise_new")) return PromiseBuiltin.newPromise(args);
-            if (comptime eq(u8, name, "promise_resolve")) return PromiseComb.resolve(args);
-            if (comptime eq(u8, name, "promise_reject")) return PromiseComb.reject(args);
-            if (comptime eq(u8, name, "promise_try")) return PromiseComb.tryCall(args);
-            if (comptime eq(u8, name, "promise_withResolvers")) return PromiseComb.withResolvers(args);
-            if (comptime eq(u8, name, "promise_all")) return PromiseComb.all(args);
-            if (comptime eq(u8, name, "promise_allSettled")) return PromiseComb.allSettled(args);
-            if (comptime eq(u8, name, "promise_race")) return PromiseComb.race(args);
-            if (comptime eq(u8, name, "promise_any")) return PromiseComb.any(args);
+            inline for (.{ .{ "promise_resolve", "resolve" }, .{ "promise_reject", "reject" }, .{ "promise_try", "tryCall" }, .{ "promise_withResolvers", "withResolvers" }, .{ "promise_all", "all" }, .{ "promise_allSettled", "allSettled" }, .{ "promise_race", "race" }, .{ "promise_any", "any" } }) |p| {
+                if (comptime eq(u8, name, p[0])) return @field(PromiseComb, p[1])(args);
+            }
             if (comptime eq(u8, name, "global_queueMicrotask")) return PromiseBuiltin.queueMicrotask(args);
-            if (comptime eq(u8, name, "global_setTimeout")) return EventLoop.scheduleTimerObj(args, false);
-            if (comptime eq(u8, name, "global_clearTimeout")) return EventLoop.clearTimer(args);
-            if (comptime eq(u8, name, "global_setInterval")) return EventLoop.scheduleTimerObj(args, true);
-            if (comptime eq(u8, name, "global_clearInterval")) return EventLoop.clearTimer(args);
-            if (comptime eq(u8, name, "global_setImmediate")) return EventLoop.scheduleImmediateObj(args);
-            if (comptime eq(u8, name, "global_clearImmediate")) return EventLoop.clearImmediate(args);
-            if (comptime eq(u8, name, "perf_now")) return EventLoop.performanceNow(args);
+            if (comptime eq(u8, name, "global_setTimeout") or eq(u8, name, "global_setInterval")) return EventLoop.scheduleTimerObj(args, comptime eq(u8, name, "global_setInterval"));
+            inline for (.{ .{ "global_clearTimeout", "clearTimer" }, .{ "global_clearInterval", "clearTimer" }, .{ "global_setImmediate", "scheduleImmediateObj" }, .{ "global_clearImmediate", "clearImmediate" }, .{ "perf_now", "performanceNow" } }) |p| {
+                if (comptime eq(u8, name, p[0])) return @field(EventLoop, p[1])(args);
+            }
         }
         if (comptime feat.binary) {
             if (comptime eq(u8, name, "uint8_new")) return BufferBuiltin.uint8New(args);
-            if (comptime eq(u8, name, "uint8_from")) return BufferOps.uint8From(args);
-            if (comptime eq(u8, name, "uint8_of")) return BufferOps.uint8Of(args);
             if (comptime eq(u8, name, "buffer_alloc")) return BufferBuiltin.bufferAlloc(args, true);
             if (comptime eq(u8, name, "buffer_allocUnsafe")) return BufferBuiltin.bufferAlloc(args, false);
             if (comptime eq(u8, name, "buffer_from")) return BufferBuiltin.bufferFrom(args);
-            if (comptime eq(u8, name, "buffer_concat")) return BufferOps.bufferConcat(args);
-            if (comptime eq(u8, name, "buffer_isBuffer")) return BufferOps.isBuffer(args);
+            inline for (.{ .{ "uint8_from", "uint8From" }, .{ "uint8_of", "uint8Of" }, .{ "buffer_concat", "bufferConcat" }, .{ "buffer_isBuffer", "isBuffer" }, .{ "buffer_byteLength", "byteLength" }, .{ "buffer_compare", "bufferCompare" } }) |p| {
+                if (comptime eq(u8, name, p[0])) return @field(BufferOps, p[1])(args);
+            }
             if (comptime eq(u8, name, "buffer_isEncoding")) return BufferVarInt.isEncoding(args);
             if (comptime eq(u8, name, "buffer_of")) return BufferVarInt.bufOf(args);
             if (comptime eq(u8, name, "buffer_poolSize")) {
                 release(args);
                 return num(BufferVarInt.pool_size);
             }
-            if (comptime eq(u8, name, "buffer_byteLength")) return BufferOps.byteLength(args);
-            if (comptime eq(u8, name, "buffer_compare")) return BufferOps.bufferCompare(args);
         }
         if (comptime feat.lang_ops) if (comptime eq(u8, name, "forin_keys")) return LangOps.forInKeys(args);
         if (NodeDispatch.call(name, args)) |res| return res;
         fail("unknown built-in call");
     }
-    fn method(comptime name: []const u8, base: V, args: []const V) V {
-        if (comptime feat.proxy) if (ProxyOps.isProxy(base)) return ProxyHooks.callProxyMethod(name, base, args);
-        if (base == .collection and base.collection.kind == .object) {
-            if (base.collection.lookup(name)) |slot| return CallableProps.invokeSlot(slot, base, args);
-            if (LangOps.lookupAccessor(base.collection, "\x00g:", name)) |g| {
-                const gf = g.read();
-                defer gf.drop();
-                const fv = if (gf == .callable) gf.callable.callWithReceiver(base, &.{}) else V.undef;
-                return CallableProps.invokeVal(fv, base, args);
+    const iter_helpers = "|drop|every|filter|find|flatMap|forEach|map|reduce|some|take|toArray|";
+    fn failMethod() noreturn {
+        fail("method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance");
+    }
+    fn inList(comptime list: []const u8, comptime name: []const u8) bool {
+        return comptime blk: {
+            @setEvalBranchQuota(list.len * 8 + 4000);
+            if (name.len == 0) break :blk false;
+            var i: usize = 1;
+            while (i < list.len) {
+                var j = i;
+                while (j < list.len and list[j] != '|') : (j += 1) {}
+                if (j - i == name.len and eq(u8, list[i..j], name)) break :blk true;
+                i = j + 1;
             }
-            if (base.collection.class_id != null) {
-                if (Class.tryCall(name, base.collection.class_id.?, base, args)) |res| return res;
-                if (CallableProps.lookupProtoProp(base, base.collection, name)) |fv| return CallableProps.invokeVal(fv, base, args);
-                base.drop();
-                release(args);
-                fail("unknown class method");
+            break :blk false;
+        };
+    }
+    fn hasStringMethod(comptime name: []const u8) bool {
+        if (comptime feat.intl and (eq(u8, name, "normalize") or eq(u8, name, "localeCompare"))) return true;
+        if (comptime feat.regex and inList("|match|matchAll|search|", name)) return true;
+        if (comptime feat.obj_extra and eq(u8, name, "substr")) return true;
+        return comptime inList("|at|charAt|charCodeAt|codePointAt|concat|endsWith|includes|indexOf|isWellFormed|lastIndexOf|padEnd|padStart|repeat|replace|replaceAll|slice|split|startsWith|substring|toLocaleLowerCase|toLocaleUpperCase|toLowerCase|toString|toUpperCase|toWellFormed|trim|trimEnd|trimLeft|trimRight|trimStart|valueOf|", name);
+    }
+    fn hasArrayMethod(comptime name: []const u8) bool {
+        if (comptime inList("|at|entries|every|filter|find|findIndex|forEach|includes|indexOf|join|keys|map|pop|push|reduce|slice|some|values|", name)) return true;
+        return comptime feat.array_extra and inList("|concat|copyWithin|fill|findLast|findLastIndex|flat|flatMap|lastIndexOf|reduceRight|reverse|shift|sort|splice|toReversed|toSorted|toSpliced|unshift|with|", name);
+    }
+    fn hasDateMethod(comptime name: []const u8) bool {
+        if (comptime !feat.date) return false;
+        if (comptime (feat.intl and inList("|toLocaleDateString|toLocaleString|toLocaleTimeString|", name)) or inList("|getDay|getTime|getTimezoneOffset|getUTCDay|setTime|toDateString|toISOString|toJSON|toString|toTimeString|toUTCString|valueOf|", name)) return true;
+        const d = "|FullYear|Month|Date|Hours|Minutes|Seconds|Milliseconds|";
+        return comptime (name.len > 6 and (std.mem.startsWith(u8, name, "getUTC") or std.mem.startsWith(u8, name, "setUTC")) and inList(d, name[6..])) or
+            (name.len > 3 and (std.mem.startsWith(u8, name, "get") or std.mem.startsWith(u8, name, "set")) and inList(d, name[3..]));
+    }
+    fn hasBytesMethod(comptime name: []const u8) bool {
+        if (comptime !feat.binary) return false;
+        if (comptime inList("|at|compare|copy|entries|equals|fill|includes|indexOf|join|keys|lastIndexOf|set|slice|subarray|swap16|swap32|swap64|toJSON|toString|values|write|", name)) return true;
+        const n = "|Int8|Int16BE|Int16LE|Int32BE|Int32LE|IntBE|IntLE|UInt8|Uint8|UInt16BE|Uint16BE|UInt16LE|Uint16LE|UInt32BE|Uint32BE|UInt32LE|Uint32LE|UIntBE|UintBE|UIntLE|UintLE|FloatBE|FloatLE|DoubleBE|DoubleLE|BigInt64BE|BigInt64LE|BigUInt64BE|BigUint64BE|BigUInt64LE|BigUint64LE|";
+        if (comptime name.len > 4 and std.mem.startsWith(u8, name, "read") and inList(n, name[4..])) return true;
+        if (comptime name.len > 5 and std.mem.startsWith(u8, name, "write") and inList(n, name[5..])) return true;
+        return comptime name.len > 5 and (std.mem.endsWith(u8, name, "Slice") or std.mem.endsWith(u8, name, "Write")) and inList("|utf8|ascii|latin1|hex|base64|base64url|ucs2|", name[0 .. name.len - 5]);
+    }
+    const col_methods = .{
+        .{ .map, true, Collections, "mapMethod", "|clear|delete|entries|forEach|get|has|keys|set|values|" },
+        .{ .set, true, Collections, "setMethod", "|add|clear|delete|entries|forEach|has|keys|values|" ++ if (feat.obj_extra) "difference|intersection|isDisjointFrom|isSubsetOf|isSupersetOf|symmetricDifference|union|" else "" },
+        .{ .weak_map, feat.weak, WeakCollections, "weakMapMethod", "|delete|get|has|set|" },
+        .{ .weak_set, feat.weak, WeakCollections, "weakSetMethod", "|add|delete|has|" },
+        .{ .bigint, feat.bigint, BigIntBuiltin, "method", "|toString|valueOf|" },
+        .{ .symbol, feat.symbol, SymbolRuntime, "method", "|toString|valueOf|" },
+        .{ .regexp, feat.regex, RegexBuiltin, "method", "|exec|test|toString|" },
+        .{ .promise, feat.async_rt, PromiseBuiltin, "method", "|catch|finally|then|" },
+        .{ .url, feat.url, UrlBuiltin, "method", "|toJSON|toString|" },
+        .{ .search_params, feat.url, UrlParamsBuiltin, "method", "|append|delete|entries|forEach|get|getAll|has|keys|set|sort|toString|values|" },
+        .{ .text_codec, feat.binary, TextCodecBuiltin, "method", "|decode|encode|encodeInto|" },
+        .{ .crypto_hash, feat.crypto, NodeCrypto, "method", "|copy|digest|update|" },
+    };
+    fn hasCollectionMethod(comptime name: []const u8) bool {
+        if (comptime hasArrayMethod(name) or hasDateMethod(name) or hasBytesMethod(name)) return true;
+        inline for (col_methods) |sp| if (comptime sp[1] and inList(sp[4], name)) return true;
+        if (comptime eq(u8, name, "next") or (feat.async_rt and inList("|return|throw|", name)) or (feat.obj_extra and (eq(u8, name, "toString") or eq(u8, name, "valueOf") or inList(iter_helpers, name)))) return true;
+        return comptime if (@hasDecl(NodeDispatch, "hasExtendedMethod")) NodeDispatch.hasExtendedMethod(name) else false;
+    }
+    fn dispatchClassMethod(name: []const u8, base: V, args: []const V) V {
+        const c = base.collection;
+        const kind: Class.Kind = if (c.is_class) .static_method else .method;
+        var cursor = c.class_id;
+        while (cursor) |slot| : (cursor = Class.table[slot].parent) {
+            if (Class.find(slot, kind, name)) |m| {
+                defer base.drop();
+                return m.code(.{ .receiver = base, .args = args });
             }
-            if (CallableProps.lookupProtoProp(base, base.collection, name)) |fv| return CallableProps.invokeVal(fv, base, args);
+            if (!c.is_class) if (globalSlot(slot).collection.props) |p| if (p.lookup(name)) |sl| return CallableProps.invokeSlot(sl, base, args);
         }
-        if (base == .callable) {
+        if (comptime feat.events) if (!c.is_class) if (c.lookup("\x00ee")) |ee_sl| {
+            defer base.drop();
+            defer release(args);
+            inline for (.{ "on", "addListener", "once", "prependListener", "prependOnceListener", "off", "removeListener", "removeAllListeners", "emit", "listenerCount", "eventNames", "listeners", "rawListeners", "setMaxListeners", "getMaxListeners" }) |em| {
+                if (eq(u8, name, em)) return NodeEvents.emitterSubMethod(em, base, ee_sl.*, args);
+            }
+            fail("unsupported EventEmitter method");
+        };
+        if (c.has_proto) if (CallableProps.lookupProtoProp(base, c, name)) |fv| return CallableProps.invokeVal(fv, base, args);
+        base.drop();
+        release(args);
+        fail("unknown class method");
+    }
+    fn dispatchDynamicMethod(name: []const u8, base: V, args: []const V) ?V {
+        if (comptime feat.proxy) if (ProxyOps.isProxy(base)) {
+            defer base.drop();
+            const prop = ProxyOps.trapGet(base, str(name), base);
+            defer prop.drop();
+            if (pending != null) {
+                release(args);
+                return .undef;
+            }
+            if (prop == .callable) return prop.callable.callWithReceiver(base, args);
+            if (ProxyOps.isProxy(prop)) return ProxyOps.trapApply(prop, base, args);
+            release(args);
+            return Flow.throwError("TypeError", "Property is not a function");
+        };
+        if (base == .collection) {
+            const c = base.collection;
+            if (c.kind == .object) {
+                if (c.lookup(name)) |slot| return CallableProps.invokeSlot(slot, base, args);
+                if (c.has_accessor) if (LangOps.lookupAccessor(c, "\x00g:", name)) |g| {
+                    const gf = g.read();
+                    defer gf.drop();
+                    return CallableProps.invokeVal(if (gf == .callable) gf.callable.callWithReceiver(base, &.{}) else V.undef, base, args);
+                };
+                if (c.class_id != null) return dispatchClassMethod(name, base, args);
+                if (c.has_proto) if (CallableProps.lookupProtoProp(base, c, name)) |fv| return CallableProps.invokeVal(fv, base, args);
+            }
+            if (c.props) |p| if (CallableProps.lookupMethodVal(base, p, name)) |fv| return CallableProps.invokeVal(fv, base, args);
+        } else if (base == .callable) {
             if (CallableProps.lookupCallableMethodVal(base, name)) |fv| return CallableProps.invokeVal(fv, base, args);
         }
-        if (base == .collection and base.collection.props != null) {
-            if (CallableProps.lookupMethodVal(base, base.collection.props.?, name)) |fv| return CallableProps.invokeVal(fv, base, args);
-        }
+        return null;
+    }
+    fn dispatchUserMethod(name: []const u8, base: V, args: []const V) V {
+        if (dispatchDynamicMethod(name, base, args)) |res| return res;
+        base.drop();
+        release(args);
+        failMethod();
+    }
+    fn dispatchCollectionMethod(comptime name: []const u8, base: V, args: []const V) V {
+        const k = base.collection.kind;
+        const is_ih = comptime feat.obj_extra and inList(iter_helpers, name);
+        if (comptime hasArrayMethod(name)) if (k == .array) return array(name, base, base.collection, args);
+        if (comptime hasBytesMethod(name)) if (k == .bytes) return BufferOps.method(name, base, args);
+        if (comptime hasDateMethod(name)) if (k == .date) {
+            if (comptime feat.intl and eq(u8, name, "toLocaleString")) return IntlBuiltin.dateToLocaleString(base, args, .full);
+            if (comptime feat.intl and eq(u8, name, "toLocaleDateString")) return IntlBuiltin.dateToLocaleString(base, args, .date_only);
+            if (comptime feat.intl and eq(u8, name, "toLocaleTimeString")) return IntlBuiltin.dateToLocaleString(base, args, .time_only);
+            return DateBuiltin.method(name, base, args);
+        };
+        inline for (col_methods) |sp| if (comptime sp[1] and inList(sp[4], name)) if (k == sp[0]) return @field(sp[2], sp[3])(name, base, args);
+        if (comptime is_ih or eq(u8, name, "next")) if (k == .iterator) {
+            if (comptime is_ih) if (IteratorHelpers.method(name, base, args)) |res| return res;
+            if (comptime eq(u8, name, "next")) return Collections.iteratorMethod(name, base);
+            failMethod();
+        };
+        if (comptime feat.async_rt and (is_ih or inList("|next|return|throw|", name))) if (k == .async_frame) {
+            if (comptime is_ih) if (base.collection.data.async_frame.?.gen_mode == .sync_gen) if (IteratorHelpers.method(name, base, args)) |res| return res;
+            if (comptime inList("|next|return|throw|", name)) return GeneratorOps.method(name, base, args);
+            failMethod();
+        };
+        if (comptime feat.obj_extra and (is_ih or eq(u8, name, "toString") or eq(u8, name, "valueOf"))) if (k == .object) {
+            if (comptime is_ih) if (IteratorHelpers.isHelperObj(base.collection)) if (IteratorHelpers.method(name, base, args)) |res| return res;
+            if (comptime eq(u8, name, "toString")) return ObjectProtoOps.toStringCall(&.{base.read()});
+            if (comptime eq(u8, name, "valueOf")) return base.read();
+            failMethod();
+        };
+        if (comptime if (@hasDecl(NodeDispatch, "hasExtendedMethod")) NodeDispatch.hasExtendedMethod(name) else false) return NodeDispatch.extendedMethod(name, base, args);
+        failMethod();
+    }
+    fn method(comptime name: []const u8, base: V, args: []const V) V {
+        const has_has_own = comptime eq(u8, name, "hasOwnProperty");
+        const has_str = comptime hasStringMethod(name);
+        const has_num = comptime inList("|toFixed|toString|", name) or (feat.obj_extra and inList("|toExponential|toPrecision|", name)) or (feat.intl and eq(u8, name, "toLocaleString"));
+        const has_bool = comptime eq(u8, name, "toString");
+        const has_fn = comptime feat.obj_extra and inList("|apply|bind|call|toString|", name);
+        const has_col = comptime hasCollectionMethod(name);
+        if (comptime !has_has_own and !has_str and !has_num and !has_bool and !has_fn and !has_col)
+            return @call(.never_inline, dispatchUserMethod, .{ name, base, args });
+        if (@call(.never_inline, dispatchDynamicMethod, .{ name, base, args })) |res| return res;
         defer base.drop();
         defer release(args);
-        if (comptime eq(u8, name, "hasOwnProperty")) return Objects.objectHasOwn(&.{ base.read(), arg(args, 0).read() });
-        if (base == .str) {
-            if (comptime feat.intl) {
-                if (comptime eq(u8, name, "normalize")) return IntlBuiltin.stringNormalize(base, args);
-                if (comptime eq(u8, name, "localeCompare")) return IntlBuiltin.stringLocaleCompare(base, args);
-            }
+        if (comptime has_has_own) return Objects.objectHasOwn(&.{ base.read(), arg(args, 0).read() });
+        if (comptime has_str) if (base == .str) {
+            if (comptime feat.intl and eq(u8, name, "normalize")) return IntlBuiltin.stringNormalize(base, args);
+            if (comptime feat.intl and eq(u8, name, "localeCompare")) return IntlBuiltin.stringLocaleCompare(base, args);
             return string(name, base, args);
-        }
-        if (base == .num) {
-            if (comptime feat.intl) if (comptime eq(u8, name, "toLocaleString")) return IntlBuiltin.numberToLocaleString(base, args);
+        };
+        if (comptime has_num) if (base == .num) {
+            if (comptime feat.intl and eq(u8, name, "toLocaleString")) return IntlBuiltin.numberToLocaleString(base, args);
             return NumberBuiltin.numberMethod(name, base.num, args);
-        }
-        if (base == .boolean and comptime eq(u8, name, "toString")) return str(if (base.boolean) "true" else "false");
-        if (base == .callable) {
-            if (comptime feat.obj_extra) return FuncProtoOps.method(name, base, args);
-        }
-        if (base == .collection) {
-            return switch (base.collection.kind) {
-                .array => array(name, base, base.collection, args),
-                .map => Collections.mapMethod(name, base, args),
-                .set => Collections.setMethod(name, base, args),
-                .weak_map => if (comptime feat.weak) WeakCollections.weakMapMethod(name, base, args) else unreachable,
-                .weak_set => if (comptime feat.weak) WeakCollections.weakSetMethod(name, base, args) else unreachable,
-                .bigint => if (comptime feat.bigint) BigIntBuiltin.method(name, base, args) else unreachable,
-                .symbol => if (comptime feat.symbol) SymbolRuntime.method(name, base, args) else unreachable,
-                .iterator => blk: {
-                    if (comptime feat.obj_extra) if (IteratorHelpers.method(name, base, args)) |res| break :blk res;
-                    break :blk Collections.iteratorMethod(name, base);
-                },
-                .date => if (comptime feat.date) blk: {
-                    if (comptime feat.intl) {
-                        if (comptime eq(u8, name, "toLocaleString")) break :blk IntlBuiltin.dateToLocaleString(base, args, .full);
-                        if (comptime eq(u8, name, "toLocaleDateString")) break :blk IntlBuiltin.dateToLocaleString(base, args, .date_only);
-                        if (comptime eq(u8, name, "toLocaleTimeString")) break :blk IntlBuiltin.dateToLocaleString(base, args, .time_only);
-                    }
-                    break :blk DateBuiltin.method(name, base, args);
-                } else unreachable,
-                .regexp => if (comptime feat.regex) RegexBuiltin.method(name, base, args) else unreachable,
-                .promise => if (comptime feat.async_rt) PromiseBuiltin.method(name, base, args) else unreachable,
-                .bytes => if (comptime feat.binary) BufferOps.method(name, base, args) else unreachable,
-                .url => if (comptime feat.url) UrlBuiltin.method(name, base, args) else unreachable,
-                .search_params => if (comptime feat.url) UrlParamsBuiltin.method(name, base, args) else unreachable,
-                .text_codec => if (comptime feat.binary) TextCodecBuiltin.method(name, base, args) else unreachable,
-                .crypto_hash => if (comptime feat.crypto) NodeCrypto.method(name, base, args) else unreachable,
-                .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params => NodeDispatch.extendedMethod(name, base, args),
-                .async_frame => if (comptime feat.async_rt) blk: {
-                    if (comptime feat.obj_extra) if (base.collection.data.async_frame.?.gen_mode == .sync_gen) {
-                        if (IteratorHelpers.method(name, base, args)) |res| break :blk res;
-                    };
-                    break :blk GeneratorOps.method(name, base, args);
-                } else unreachable,
-                .proxy => unreachable,
-                .object => blk: {
-                    if (comptime feat.obj_extra) {
-                        if (IteratorHelpers.isHelperObj(base.collection)) {
-                            if (IteratorHelpers.method(name, base, args)) |res| break :blk res;
-                        }
-                        if (comptime eq(u8, name, "toString")) break :blk ObjectProtoOps.toStringCall(&.{base.read()});
-                        if (comptime eq(u8, name, "valueOf")) break :blk base.read();
-                    }
-                    fail("method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance");
-                },
-            };
-        }
-        fail("method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance");
+        };
+        if (comptime has_bool) if (base == .boolean) return str(if (base.boolean) "true" else "false");
+        if (comptime has_fn) if (base == .callable) return FuncProtoOps.method(name, base, args);
+        if (comptime has_col) if (base == .collection) return dispatchCollectionMethod(name, base, args);
+        failMethod();
     }
 
     // Capture the initial length, never a backing slice. A callback can

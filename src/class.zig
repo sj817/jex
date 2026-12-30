@@ -4,28 +4,66 @@ const Class = struct {
     const Kind = enum { ctor, method, static_method, getter, setter, static_getter, static_setter, fields, statics };
     const Method = struct { kind: Kind, name: []const u8, code: *const fn (Frame) V };
     const Target = struct { kind: enum { construct, base, parent_method }, slot: usize, base: V, key: []const u8 };
-    parent: ?usize,
+    parent: ?usize = null,
     builtin_error: ?[]const u8 = null,
-    methods: []const Method,
-    var table: [@max(1, globals.len)]Class = undefined;
+    methods: []const Method = &.{},
+    inst_shape: u32 = 0,
+    cls_shape: u32 = 0,
+    has_accessors: bool = false,
+    var table: [@max(1, globals.len)]Class = @splat(.{});
+    var reparented: bool = false;
 
+    fn methodsHaveAccessors(methods: []const Method) bool {
+        for (methods) |m| switch (m.kind) {
+            .getter, .setter, .static_getter, .static_setter => return true,
+            else => {},
+        };
+        return false;
+    }
     fn idOf(value: V) usize {
         if (value != .collection or !value.collection.is_class) fail("expected class constructor");
         return value.collection.class_id.?;
     }
     fn create(slot: usize, parent: V, derived: bool, methods: []const Method) V {
         defer parent.drop();
-        table[slot] = .{ .parent = if (derived) idOf(parent) else null, .builtin_error = null, .methods = methods };
+        const next_parent: ?usize = if (derived) idOf(parent) else null;
+        const prev = table[slot];
+        if (prev.cls_shape != 0 and prev.parent != next_parent) reparented = true;
+        const reuse = prev.cls_shape != 0 and prev.parent == next_parent and prev.builtin_error == null;
+        const cls_s = if (reuse) prev.cls_shape else ShapeTable.allocRoot();
+        const inst_s = if (reuse) prev.inst_shape else ShapeTable.allocRoot();
+        table[slot] = .{
+            .parent = next_parent,
+            .builtin_error = null,
+            .methods = methods,
+            .inst_shape = inst_s,
+            .cls_shape = cls_s,
+            .has_accessors = methodsHaveAccessors(methods),
+        };
         const value = Collection.make(false, &.{});
         value.collection.is_class = true;
         value.collection.class_id = slot;
+        value.collection.shape_id = cls_s;
         return value;
     }
     fn createBuiltinError(slot: usize, err_name: []const u8, methods: []const Method) V {
-        table[slot] = .{ .parent = null, .builtin_error = err_name, .methods = methods };
+        const prev = table[slot];
+        if (prev.cls_shape != 0 and prev.parent != null) reparented = true;
+        const reuse = prev.cls_shape != 0 and prev.parent == null and prev.builtin_error != null and std.mem.eql(u8, prev.builtin_error.?, err_name);
+        const cls_s = if (reuse) prev.cls_shape else ShapeTable.allocRoot();
+        const inst_s = if (reuse) prev.inst_shape else ShapeTable.allocRoot();
+        table[slot] = .{
+            .parent = null,
+            .builtin_error = err_name,
+            .methods = methods,
+            .inst_shape = inst_s,
+            .cls_shape = cls_s,
+            .has_accessors = methodsHaveAccessors(methods),
+        };
         const value = Collection.make(false, &.{});
         value.collection.is_class = true;
         value.collection.class_id = slot;
+        value.collection.shape_id = cls_s;
         return value;
     }
     fn createExpr(slot: usize, named: bool, parent: V, derived: bool, methods: []const Method) V {
@@ -64,6 +102,34 @@ const Class = struct {
             if (find(id, want, name)) |m| return m;
         }
         return null;
+    }
+    fn findMethod(start: usize, is_static: bool, name: []const u8) ?Method {
+        const want: Kind = if (is_static) .static_method else .method;
+        var cursor: ?usize = start;
+        while (cursor) |id| : (cursor = table[id].parent) {
+            if (find(id, want, name)) |m| return m;
+        }
+        return null;
+    }
+    fn hasDynProps(start: usize) bool {
+        var cursor: ?usize = start;
+        while (cursor) |id| : (cursor = table[id].parent) {
+            if (comptime globals.len > 0) if (id < globals.len) if (globals[id]) |gv| {
+                if (gv == .collection and gv.collection.props != null) return true;
+            };
+        }
+        return false;
+    }
+    fn canCacheSet(start: usize) bool {
+        if (reparented) return false;
+        var cursor: ?usize = start;
+        while (cursor) |id| : (cursor = table[id].parent) {
+            if (table[id].has_accessors) return false;
+            if (comptime globals.len > 0) if (id < globals.len) if (globals[id]) |gv| {
+                if (gv == .collection and gv.collection.props != null) return false;
+            };
+        }
+        return true;
     }
     fn fields(slot: usize, receiver: V, kind: Kind) void {
         if (find(slot, kind, "")) |init| init.code(.{ .receiver = receiver, .args = &.{} }).drop();
@@ -121,6 +187,7 @@ const Class = struct {
         const key_v = Builtins.arg(args, 3);
         const fn_v = Builtins.arg(args, 4);
         const cls = globalSlot(slot).collection;
+        if (!std.mem.eql(u8, kind, "method")) table[slot].has_accessors = true;
         const dst = if (is_static) cls else CallableProps.ensureExpando(cls);
         if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
             const sid = key_v.collection.data.symbol.?.id;
@@ -235,6 +302,7 @@ const Class = struct {
                 const slot = idOf(target.base);
                 const receiver = Collection.make(false, &.{});
                 receiver.collection.class_id = slot;
+                receiver.collection.shape_id = table[slot].inst_shape;
                 if (run(slot, receiver, args)) |override| {
                     receiver.drop();
                     return override;

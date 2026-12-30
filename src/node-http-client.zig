@@ -286,11 +286,19 @@ const NodeHttpClient = struct {
         .{"host"},             .{"connection"},     .{"accept"},         .{"accept-encoding"}, .{"accept-language"}, .{"user-agent"}, .{"content-type"},
         .{"content-length"},   .{"cookie"},         .{"authorization"},  .{"cache-control"},   .{"origin"},          .{"referer"},    .{"x-forwarded-for"},
         .{"x-requested-with"}, .{"x-powered-by"},   .{"etag"},           .{"date"},            .{"vary"},            .{"keep-alive"}, .{"transfer-encoding"},
-        .{"sec-fetch-mode"},   .{"sec-fetch-site"}, .{"sec-fetch-dest"}, .{"if-none-match"},   .{"set-cookie"},
+        .{"sec-fetch-mode"},   .{"sec-fetch-site"}, .{"sec-fetch-dest"}, .{"if-none-match"},   .{"set-cookie"},      .{"location"},   .{"content-encoding"},
+    });
+    const common_hdr_vals = std.StaticStringMap(void).initComptime(.{
+        .{"keep-alive"}, .{"close"},                    .{"*/*"},               .{"application/json"}, .{"application/json; charset=utf-8"}, .{"text/plain"}, .{"text/plain; charset=utf-8"},
+        .{"text/html"},  .{"text/html; charset=utf-8"}, .{"gzip, deflate, br"}, .{"gzip, deflate"},    .{"gzip"},                            .{"chunked"},    .{"no-cache"},
+        .{"Express"},    .{"Accept-Encoding"},
     });
 
     fn internHeaderName(name: []const u8) ?[]const u8 {
         return if (common_headers.getIndex(name)) |idx| common_headers.keys()[idx] else null;
+    }
+    fn makeHeaderVal(val: []const u8) V {
+        return if (common_hdr_vals.getIndex(val)) |idx| str(common_hdr_vals.keys()[idx]) else String.copy(val);
     }
     fn hasHeaderName(items: []const HttpHeaderPair, name: []const u8) bool {
         for (items) |h| if (std.ascii.eqlIgnoreCase(h.name, name)) return true;
@@ -316,17 +324,17 @@ const NodeHttpClient = struct {
         };
         return true;
     }
-    fn removeHeaderInList(list: *std.ArrayList(HttpHeaderPair), name: []const u8) void {
+    fn removeHeaderInList(alloc: std.mem.Allocator, list: *std.ArrayList(HttpHeaderPair), name: []const u8) void {
         var i: usize = 0;
         while (i < list.items.len) {
             if (std.ascii.eqlIgnoreCase(list.items[i].name, name)) {
                 const rem = list.orderedRemove(i);
-                RtHelpers.freeBytes(allocator, rem.name);
-                RtHelpers.freeBytes(allocator, rem.value);
+                RtHelpers.freeBytes(alloc, rem.name);
+                RtHelpers.freeBytes(alloc, rem.value);
             } else i += 1;
         }
     }
-    fn appendHeaderVal(list: *std.ArrayList(HttpHeaderPair), name: []const u8, val: V) bool {
+    fn appendHeaderVal(alloc: std.mem.Allocator, list: *std.ArrayList(HttpHeaderPair), name: []const u8, val: V) bool {
         if (val == .undef or val == .collection or val == .callable) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_HTTP_INVALID_HEADER_VALUE", "Invalid header value");
             return false;
@@ -334,17 +342,17 @@ const NodeHttpClient = struct {
         var buf: [64]u8 = undefined;
         const txt = Builtins.asText(val, &buf);
         if (!validateHeader(name, txt)) return false;
-        list.append(allocator, .{ .name = dupeBytes(allocator, name), .value = dupeBytes(allocator, txt) }) catch @panic("out of memory");
+        list.append(alloc, .{ .name = dupeBytes(alloc, name), .value = dupeBytes(alloc, txt) }) catch @panic("out of memory");
         return true;
     }
-    fn setHeaderInList(list: *std.ArrayList(HttpHeaderPair), name: []const u8, value: V) bool {
+    fn setHeaderInList(alloc: std.mem.Allocator, list: *std.ArrayList(HttpHeaderPair), name: []const u8, value: V) bool {
         if (!validateHeader(name, "")) return false;
-        removeHeaderInList(list, name);
+        removeHeaderInList(alloc, list, name);
         if (value == .collection and value.collection.kind == .array) {
-            for (value.collection.items) |item| if (!appendHeaderVal(list, name, item)) return false;
+            for (value.collection.items) |item| if (!appendHeaderVal(alloc, list, name, item)) return false;
             return true;
         }
-        return appendHeaderVal(list, name, value);
+        return appendHeaderVal(alloc, list, name, value);
     }
     fn getHeaderFromList(items: []const HttpHeaderPair, k: V) V {
         if (k != .str) return .undef;
@@ -353,16 +361,16 @@ const NodeHttpClient = struct {
         defer matches.deinit(allocator);
         for (items) |h| if (std.ascii.eqlIgnoreCase(h.name, k.str.bytes)) {
             if (first == null) first = h.value else {
-                if (matches.items.len == 0) matches.append(allocator, String.copy(first.?)) catch @panic("out of memory");
-                matches.append(allocator, String.copy(h.value)) catch @panic("out of memory");
+                if (matches.items.len == 0) matches.append(allocator, makeHeaderVal(first.?)) catch @panic("out of memory");
+                matches.append(allocator, makeHeaderVal(h.value)) catch @panic("out of memory");
             }
         };
-        return if (matches.items.len > 0) Collection.make(true, matches.items) else if (first) |m| String.copy(m) else .undef;
+        return if (matches.items.len > 0) Collection.make(true, matches.items) else if (first) |m| makeHeaderVal(m) else .undef;
     }
-    fn applyHeaderObject(list: *std.ArrayList(HttpHeaderPair), hc: *Collection) bool {
+    fn applyHeaderObject(alloc: std.mem.Allocator, list: *std.ArrayList(HttpHeaderPair), hc: *Collection) bool {
         const order = Objects.ownIndices(hc.items);
         defer allocator.free(order);
-        for (order) |pos| if (hc.items[pos + 1] != .undef and !setHeaderInList(list, hc.items[pos].str.bytes, hc.items[pos + 1])) return false;
+        for (order) |pos| if (hc.items[pos + 1] != .undef and !setHeaderInList(alloc, list, hc.items[pos].str.bytes, hc.items[pos + 1])) return false;
         return true;
     }
     fn buildHeadersObj(pairs: []const HttpHeaderPair) V {
@@ -382,7 +390,7 @@ const NodeHttpClient = struct {
                 break :blk dst;
             };
             if (eq(u8, low, "set-cookie")) {
-                if (obj.collection.lookup("set-cookie")) |slot| slot.collection.pushItem(String.copy(p.value)) else obj.collection.appendPair(str("set-cookie"), Collection.make(true, &.{String.copy(p.value)}));
+                if (obj.collection.lookup("set-cookie")) |slot| slot.collection.pushItem(makeHeaderVal(p.value)) else obj.collection.appendPair(str("set-cookie"), Collection.make(true, &.{makeHeaderVal(p.value)}));
             } else if (obj.collection.lookup(low)) |slot| {
                 slot.replace(String.adopt(std.mem.concat(allocator, u8, &.{ slot.str.bytes, if (eq(u8, low, "cookie")) "; " else ", ", p.value }) catch @panic("out of memory")));
             } else {
@@ -390,7 +398,7 @@ const NodeHttpClient = struct {
                     heap_low = null;
                     break :blk String.adopt(hl);
                 } else String.copy(low);
-                obj.collection.appendPair(key_v, String.copy(p.value));
+                obj.collection.appendPair(key_v, makeHeaderVal(p.value));
             }
         }
         return obj;
@@ -426,7 +434,7 @@ const NodeHttpClient = struct {
             for (s.str.bytes, 0..) |c, i| up[i] = std.ascii.toUpper(c);
             RtHelpers.adoptStr(&spec.method, up);
         };
-        if (opts.lookup("headers")) |s| if (s.* == .collection and s.collection.kind == .object and !applyHeaderObject(headers, s.collection)) return false;
+        if (opts.lookup("headers")) |s| if (s.* == .collection and s.collection.kind == .object and !applyHeaderObject(allocator, headers, s.collection)) return false;
         if (opts.lookup("rejectUnauthorized")) |s| if (s.* == .boolean) {
             spec.reject_unauth = s.boolean;
         };
@@ -543,11 +551,11 @@ const NodeHttpClient = struct {
             if (req.headers_sent) return RtHelpers.throwCodeError("Error", "ERR_HTTP_HEADERS_SENT", "Cannot set headers after they are sent to the client");
             const k = Builtins.arg(args, 0);
             if (comptime eq(u8, name, "removeHeader")) {
-                if (k == .str) removeHeaderInList(&req.headers, k.str.bytes);
+                if (k == .str) removeHeaderInList(allocator, &req.headers, k.str.bytes);
                 return .undef;
             }
             if (k != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_HTTP_TOKEN", "Header name must be a string");
-            return if (setHeaderInList(&req.headers, k.str.bytes, Builtins.arg(args, 1))) base.read() else .undef;
+            return if (setHeaderInList(allocator, &req.headers, k.str.bytes, Builtins.arg(args, 1))) base.read() else .undef;
         }
         if (comptime eq(u8, name, "flushHeaders")) {
             if (!req.headers_sent and !req.destroyed) {

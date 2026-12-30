@@ -82,6 +82,7 @@ const Collection = struct {
     has_accessor: bool = false,
     has_proto: bool = false,
     cap: u32 = 0,
+    shape_id: u32 = 0,
     items: []V,
     id: u64,
     refs: if (use_arc) usize else void = if (use_arc) 1 else {},
@@ -122,8 +123,13 @@ const Collection = struct {
     }
     fn noteSpecialKey(self: *Collection, key: []const u8) void {
         if (key.len == 0 or key[0] != 0) return;
-        if (key.len >= 3 and (key[1] == 'g' or key[1] == 's') and key[2] == ':') self.has_accessor = true;
-        if (std.mem.eql(u8, key, "\x00proto")) self.has_proto = true;
+        if (key.len >= 3 and (key[1] == 'g' or key[1] == 's') and key[2] == ':') {
+            self.has_accessor = true;
+            self.shape_id = 0;
+        } else if (std.mem.eql(u8, key, "\x00proto")) {
+            self.has_proto = true;
+            self.shape_id = 0;
+        } else if (ShapeTable.isUnsafeSpecialKey(key)) self.shape_id = 0;
     }
     fn freeItems(self: *Collection) void {
         if (self.cap > 0) {
@@ -143,6 +149,7 @@ const Collection = struct {
     fn allocItems(self: *Collection, len: usize) void {
         self.freeItems();
         self.invalidateIndex();
+        self.shape_id = 0;
         if (len > 0) {
             self.items = allocator.alloc(V, len) catch @panic("out of memory");
             self.cap = @intCast(len);
@@ -151,6 +158,7 @@ const Collection = struct {
     fn adoptItems(self: *Collection, slice: []V) void {
         self.freeItems();
         self.invalidateIndex();
+        self.shape_id = 0;
         self.items = slice;
         self.cap = @intCast(slice.len);
     }
@@ -181,13 +189,17 @@ const Collection = struct {
         self.resizeItems(len + 2);
         self.items[len] = key;
         self.items[len + 1] = value;
-        if (self.kind == .object and key == .str) {
-            self.noteSpecialKey(key.str.bytes);
-            if (self.data.prop_index) |pi| {
-                pi.put(self.items, key.str.bytes, @intCast(len >> 1));
-            } else if (self.items.len >= PropIndex.threshold_items) {
-                self.data.prop_index = PropIndex.createFor(self.items);
-            }
+        if (self.kind == .object) {
+            if (key == .str) {
+                const kb = key.str.bytes;
+                self.noteSpecialKey(kb);
+                if (self.shape_id != 0) self.shape_id = ShapeTable.transition(self.shape_id, kb);
+                if (self.data.prop_index) |pi| {
+                    pi.put(self.items, kb, @intCast(len >> 1));
+                } else if (self.items.len >= PropIndex.threshold_items) {
+                    self.data.prop_index = PropIndex.createFor(self.items);
+                }
+            } else self.shape_id = 0;
         }
     }
     fn removePairAt(self: *Collection, idx: usize) void {
@@ -197,6 +209,7 @@ const Collection = struct {
         if (tail > 0) std.mem.copyForwards(V, self.items[idx .. idx + tail], self.items[idx + 2 ..]);
         self.items = self.items.ptr[0 .. self.items.len - 2];
         self.invalidateIndex();
+        self.shape_id = 0;
     }
     fn arrayExtras(self: *const Collection) ?*ArrayExtras {
         return if (self.kind == .array) self.data.array_extra else null;
@@ -212,13 +225,7 @@ const Collection = struct {
         next_id += 1;
         const self = create(if (array) .array else .object, items.len, next_id);
         if (items.len > 0) @memcpy(self.items, items);
-        if (!array and items.len > 0) {
-            var i: usize = 0;
-            while (i < items.len) : (i += 2) {
-                if (items[i] == .str) self.noteSpecialKey(items[i].str.bytes);
-            }
-            if (items.len >= PropIndex.threshold_items) self.data.prop_index = PropIndex.createFor(self.items);
-        }
+        if (!array) ShapeTable.initObject(self);
         return .{ .collection = self };
     }
     fn makeTable(kind: Kind) V {
@@ -414,43 +421,12 @@ const Collection = struct {
     fn makeForOf(src: V) V {
         return CollectionOps.makeForOf(src);
     }
-    fn cloneCoreNoArc(self: *Collection) ?V {
-        return switch (self.kind) {
-            .iterator => fail("iterator variable requires ARC"),
-            .promise, .async_frame => fail("Promise and async require ARC"),
-            .crypto_hash => fail("stateful crypto Hash/Hmac requires ARC"),
-            .proxy => fail("Proxy requires ARC"),
-            .url => if (comptime feat.url) makePtrId(.url, "url", self.data.url.?.clone(), self.id) else unreachable,
-            .search_params => if (comptime feat.url) makePtrId(.search_params, "search_params", self.data.search_params.?.clone(), self.id) else unreachable,
-            .text_codec => if (comptime feat.binary) makePtrId(.text_codec, "text_codec", self.data.text_codec.?.clone(), self.id) else unreachable,
-            .bytes => if (comptime feat.binary) makePtrId(.bytes, "bytes", self.data.bytes.?.cloneCopy(), self.id) else unreachable,
-            .date => blk: {
-                const c = create(.date, 0, self.id);
-                c.data = .{ .time_ms = self.data.time_ms };
-                break :blk .{ .collection = c };
-            },
-            .regexp => if (comptime feat.regex) makePtrId(.regexp, "regex", self.data.regex.?.clone(), self.id) else unreachable,
-            .map, .set => blk: {
-                const c = create(self.kind, 0, self.id);
-                c.data = .{ .table = self.data.table.?.clone() };
-                break :blk .{ .collection = c };
-            },
-            .bigint => if (comptime feat.bigint) makePtrId(.bigint, "bigint", self.data.bigint.?.clone(), self.id) else unreachable,
-            .symbol => if (comptime feat.symbol) makePtrId(.symbol, "symbol", self.data.symbol.?.clone(), self.id) else unreachable,
-            else => null,
-        };
-    }
-    fn makePtrId(comptime kind: Kind, comptime field: []const u8, ptr: anytype, id: u64) V {
-        const self = create(kind, 0, id);
-        self.data = @unionInit(Payload, field, ptr);
-        return .{ .collection = self };
-    }
     fn read(self: *Collection) V {
         if (use_arc) {
             self.refs += 1;
             return .{ .collection = self };
         }
-        if (cloneCoreNoArc(self)) |copy| return copy;
+        if (ShapeTable.cloneCoreNoArc(self)) |copy| return copy;
         if (NodeDispatch.readExtended(self)) |copy| return copy;
         const copy = create(self.kind, self.items.len, self.id);
         copy.class_id = self.class_id;
@@ -462,6 +438,7 @@ const Collection = struct {
         copy.is_extensible = self.is_extensible;
         copy.has_accessor = self.has_accessor;
         copy.has_proto = self.has_proto;
+        copy.shape_id = self.shape_id;
         if (self.kind == .array) if (self.data.array_extra) |ex| {
             copy.data.array_extra = ex.clone();
         };
@@ -535,6 +512,13 @@ const Collection = struct {
         }
         return null;
     }
+    inline fn slotIndex(self: *const Collection, slot: *const V) usize {
+        return (@intFromPtr(slot) - @intFromPtr(self.items.ptr)) / @sizeOf(V);
+    }
+    fn lookupIdx(self: *Collection, key: []const u8) ?usize {
+        const slot = self.lookup(key) orelse return null;
+        return self.slotIndex(slot);
+    }
     fn lookupSymbol(self: *Collection, sym_id: u64) ?*V {
         if (comptime !feat.symbol) return null;
         if (self.kind != .object) return null;
@@ -556,6 +540,20 @@ const Collection = struct {
     fn getBorrowed(base: V, key: V) V {
         return CollectionOps.getBorrowed(base, key);
     }
+    fn getStrIC(base: V, key: []const u8, ic: *PropIC) V {
+        defer base.drop();
+        return ShapeTable.getStrBorrowedIC(base, key, ic);
+    }
+    fn getStrBorrowedIC(base: V, key: []const u8, ic: *PropIC) V {
+        return ShapeTable.getStrBorrowedIC(base, key, ic);
+    }
+    fn getNum(base: V, idx_f: f64) V {
+        defer base.drop();
+        return ShapeTable.getNumBorrowed(base, idx_f);
+    }
+    fn getNumBorrowed(base: V, idx_f: f64) V {
+        return ShapeTable.getNumBorrowed(base, idx_f);
+    }
     fn reaches(self: *Collection, target: *Collection) bool {
         return CollectionOps.reaches(self, target);
     }
@@ -567,6 +565,24 @@ const Collection = struct {
     fn setBorrowed(base: V, key: V, value: V) void {
         if (!use_arc) @compileError("property writes require ARC");
         CollectionOps.define(base, key, value);
+    }
+    fn setStrIC(base: V, key: []const u8, value: V, ic: *PropIC) void {
+        if (!use_arc) @compileError("property writes require ARC");
+        defer base.drop();
+        ShapeTable.setStrBorrowedIC(base, key, value, ic);
+    }
+    fn setStrBorrowedIC(base: V, key: []const u8, value: V, ic: *PropIC) void {
+        if (!use_arc) @compileError("property writes require ARC");
+        ShapeTable.setStrBorrowedIC(base, key, value, ic);
+    }
+    fn setNum(base: V, idx_f: f64, value: V) void {
+        if (!use_arc) @compileError("property writes require ARC");
+        defer base.drop();
+        ShapeTable.setNumBorrowed(base, idx_f, value);
+    }
+    fn setNumBorrowed(base: V, idx_f: f64, value: V) void {
+        if (!use_arc) @compileError("property writes require ARC");
+        ShapeTable.setNumBorrowed(base, idx_f, value);
     }
     fn stepField(base: V, key: V, inc: bool, prefix: bool) V {
         return CollectionOps.stepField(base, key, inc, prefix);

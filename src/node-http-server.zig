@@ -14,6 +14,8 @@ const PendingExchange = struct {
     cond: std.Io.Condition = .init,
     res_ready: bool = false,
     aborted: bool = false,
+    fast_wait: bool = false,
+    wait_state: std.atomic.Value(u8) = .init(0),
     worker_done: std.atomic.Value(bool) = .init(false),
     refs: std.atomic.Value(u8) = .init(1),
     status_code: u16 = 200,
@@ -30,7 +32,22 @@ const PendingExchange = struct {
         NodeHttpClient.freePairs(work_alloc, &self.res_headers);
         work_alloc.destroy(self);
     }
+    fn signalFast(self: *PendingExchange, target: u8) void {
+        var cur = self.wait_state.load(.acquire);
+        while (cur < 2) {
+            cur = self.wait_state.cmpxchgWeak(cur, target, .acq_rel, .acquire) orelse {
+                if (cur == 1) {
+                    self.mutex.lockUncancelable(global_io);
+                    if (target == 2) self.res_ready = true else self.aborted = true;
+                    self.cond.signal(global_io);
+                    self.mutex.unlock(global_io);
+                }
+                return;
+            };
+        }
+    }
     fn abort(self: *PendingExchange) void {
+        if (self.fast_wait) return self.signalFast(3);
         self.mutex.lockUncancelable(global_io);
         self.aborted = true;
         self.cond.signal(global_io);
@@ -49,6 +66,7 @@ const HttpIncoming = struct {
     slices_on_work_alloc: bool = false,
     status_code: ?u16 = null,
     status_message: ?[]u8 = null,
+    url_v: V = .undef,
     headers_obj: V = .undef,
     body: []u8 = &.{},
     delivered: bool = false,
@@ -73,6 +91,7 @@ const HttpIncoming = struct {
         if (self.http_ver_owned) RtHelpers.freeConstBytes(sa, self.http_version);
         inline for (.{ self.url, self.body }) |s| RtHelpers.freeBytes(sa, s);
         if (self.status_message) |sm| RtHelpers.freeBytes(sa, sm);
+        self.url_v.drop();
         self.headers_obj.drop();
         allocator.destroy(self);
     }
@@ -100,6 +119,7 @@ const HttpServerRes = struct {
     writable_finished: bool = false,
     destroyed: bool = false,
     exchange: ?*PendingExchange = null,
+    finished_ex: ?*PendingExchange = null,
     listeners: [5]NetEventList = .{ .{}, .{}, .{}, .{}, .{} },
 
     fn clearListeners(self: *HttpServerRes) void {
@@ -109,30 +129,13 @@ const HttpServerRes = struct {
         self.clearListeners();
         if (self.exchange) |ex| {
             if (!self.writable_ended) ex.abort();
-            self.exchange = null;
             ex.release();
         }
-        RtHelpers.freeBytes(allocator, self.status_message);
-        NodeHttpClient.freePairs(allocator, &self.headers);
+        if (self.finished_ex) |ex| ex.release();
+        RtHelpers.freeBytes(work_alloc, self.status_message);
+        NodeHttpClient.freePairs(work_alloc, &self.headers);
         self.body.deinit(work_alloc);
         allocator.destroy(self);
-    }
-    fn finish(self: *HttpServerRes) void {
-        const ex = self.exchange orelse return;
-        const U = NodeHttpClient;
-        ex.mutex.lockUncancelable(global_io);
-        ex.status_code = self.status_code;
-        ex.status_message = U.dupeBytes(work_alloc, self.status_message);
-        if (self.headers.items.len > 0) {
-            ex.res_headers.ensureTotalCapacity(work_alloc, self.headers.items.len) catch @panic("out of memory");
-            for (self.headers.items) |h| ex.res_headers.appendAssumeCapacity(.{ .name = U.dupeBytes(work_alloc, h.name), .value = U.dupeBytes(work_alloc, h.value) });
-        }
-        ex.res_body = self.body.toOwnedSlice(work_alloc) catch @panic("out of memory");
-        ex.res_ready = true;
-        ex.cond.signal(global_io);
-        ex.mutex.unlock(global_io);
-        self.exchange = null;
-        ex.release();
     }
 };
 
@@ -169,6 +172,9 @@ const HttpServer = struct {
     net_server: ?std.Io.net.Server = null,
     accept_thread: ?std.Thread = null,
     stopping: std.atomic.Value(bool) = .init(false),
+    active_conns: std.atomic.Value(u32) = .init(0),
+    has_queued: std.atomic.Value(bool) = .init(false),
+    has_dead_conn: std.atomic.Value(bool) = .init(false),
     queue_mutex: std.Io.Mutex = .init,
     incoming_queue: std.ArrayList(*PendingExchange) = .empty,
     conn_slots: std.ArrayList(*ConnSlot) = .empty,
@@ -202,6 +208,7 @@ const HttpServer = struct {
         var slots: std.ArrayList(*ConnSlot) = .empty;
         defer slots.deinit(work_alloc);
         self.queue_mutex.lockUncancelable(global_io);
+        self.has_dead_conn.store(false, .release);
         const stopping = self.stopping.load(.acquire);
         var i: usize = 0;
         while (i < self.conn_slots.items.len) {
@@ -250,6 +257,35 @@ const HttpServer = struct {
     fn reaches(self: *const HttpServer, target: *Collection) bool {
         return RtHelpers.reachesLists(.{ self.request_listeners.items, self.listening_listeners.items, self.close_listeners.items, self.error_listeners.items }, target);
     }
+    fn setTcpNoDelay(stream: std.Io.net.Stream) void {
+        const os_tag = @import("builtin").os.tag;
+        var one: u32 = 1;
+        if (comptime os_tag == .windows) {
+            const w = std.os.windows;
+            const info: w.AFD.SOCKOPT_INFO = .{ .mode = .set, .level = w.ws2_32.IPPROTO.TCP, .optname = w.ws2_32.TCP.NODELAY, .optval = &one, .optlen = @sizeOf(u32) };
+            _ = global_io.operate(.{ .device_io_control = .{ .file = .{ .handle = stream.socket.handle, .flags = .{ .nonblocking = true } }, .code = w.IOCTL.AFD.SOCKOPT, .in = std.mem.asBytes(&info) } }) catch {};
+        } else if (comptime os_tag != .wasi) {
+            std.posix.setsockopt(stream.socket.handle, std.posix.IPPROTO.TCP, std.posix.TCP.NODELAY, std.mem.asBytes(&one)) catch {};
+        }
+    }
+    fn waitForResponse(ex: *PendingExchange, allow_spin: bool) bool {
+        if (allow_spin) {
+            const deadline = std.Io.Clock.awake.now(global_io).nanoseconds + 25 * std.time.ns_per_us;
+            while (true) {
+                for (0..64) |_| {
+                    const st = ex.wait_state.load(.acquire);
+                    if (st >= 2) return st == 2;
+                    std.atomic.spinLoopHint();
+                }
+                if (std.Io.Clock.awake.now(global_io).nanoseconds >= deadline) break;
+            }
+        }
+        ex.mutex.lockUncancelable(global_io);
+        defer ex.mutex.unlock(global_io);
+        if (ex.wait_state.cmpxchgStrong(0, 1, .acq_rel, .acquire)) |st| return st == 2;
+        while (!ex.res_ready and !ex.aborted) ex.cond.waitUncancelable(global_io, &ex.mutex);
+        return ex.res_ready and !ex.aborted;
+    }
     fn acceptWorker(srv: *HttpServer) void {
         while (!srv.stopping.load(.acquire)) {
             const stream = srv.net_server.?.accept(global_io) catch continue;
@@ -257,6 +293,7 @@ const HttpServer = struct {
                 stream.close(global_io);
                 break;
             }
+            setTcpNoDelay(stream);
             const slot = work_alloc.create(ConnSlot) catch {
                 stream.close(global_io);
                 continue;
@@ -266,6 +303,7 @@ const HttpServer = struct {
             const spawned = if (!srv.stopping.load(.acquire)) std.Thread.spawn(.{}, connWorker, .{ srv, slot }) catch null else null;
             if (spawned) |t| {
                 slot.thread = t;
+                _ = srv.active_conns.fetchAdd(1, .monotonic);
                 srv.conn_slots.append(work_alloc, slot) catch @panic("out of memory");
             } else {
                 work_alloc.destroy(slot);
@@ -292,12 +330,7 @@ const HttpServer = struct {
             404 => "HTTP/1.1 404 Not Found\r\n",
             else => null,
         } else null;
-        if (fast_line) |line| {
-            w.writeAll(line) catch return false;
-        } else {
-            const phrase = if (ex.status_message.len > 0) ex.status_message else NodeHttpServer.statusPhrase(ex.status_code);
-            w.print("HTTP/1.1 {d} {s}\r\n", .{ ex.status_code, phrase }) catch return false;
-        }
+        if (fast_line) |line| w.writeAll(line) catch return false else w.print("HTTP/1.1 {d} {s}\r\n", .{ ex.status_code, if (ex.status_message.len > 0) ex.status_message else NodeHttpServer.statusPhrase(ex.status_code) }) catch return false;
         var flags: [3]bool = .{ false, false, false };
         for (ex.res_headers.items) |h| {
             inline for (.{ "content-length", "transfer-encoding", "connection" }, 0..) |nm, k| flags[k] = flags[k] or std.ascii.eqlIgnoreCase(h.name, nm);
@@ -314,9 +347,11 @@ const HttpServer = struct {
     }
     fn connWorker(srv: *HttpServer, slot: *ConnSlot) void {
         defer {
+            _ = srv.active_conns.fetchSub(1, .monotonic);
             srv.queue_mutex.lockUncancelable(global_io);
             slot.closeStreamOnce();
             slot.done.store(true, .release);
+            srv.has_dead_conn.store(true, .release);
             srv.queue_mutex.unlock(global_io);
             if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
         }
@@ -329,9 +364,10 @@ const HttpServer = struct {
         while (!srv.stopping.load(.acquire)) {
             var req = http_srv.receiveHead() catch break;
             const ex = work_alloc.create(PendingExchange) catch @panic("out of memory");
-            ex.* = .{};
+            ex.* = .{ .fast_wait = true };
             defer ex.release();
             defer ex.worker_done.store(true, .release);
+            ex.req_headers.ensureTotalCapacity(work_alloc, 12) catch @panic("out of memory");
             const raw_method = @tagName(req.head.method);
             if (NodeHttpServer.internStaticMethod(raw_method)) |sm| {
                 ex.method = sm;
@@ -368,6 +404,7 @@ const HttpServer = struct {
             slot.active_ex = ex;
             ex.refs.store(2, .release);
             srv.incoming_queue.append(work_alloc, ex) catch @panic("out of memory");
+            srv.has_queued.store(true, .release);
             srv.queue_mutex.unlock(global_io);
             if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
             defer {
@@ -375,11 +412,7 @@ const HttpServer = struct {
                 slot.active_ex = null;
                 srv.queue_mutex.unlock(global_io);
             }
-            ex.mutex.lockUncancelable(global_io);
-            while (!ex.res_ready and !ex.aborted) ex.cond.waitUncancelable(global_io, &ex.mutex);
-            const ready = ex.res_ready and !ex.aborted;
-            ex.mutex.unlock(global_io);
-            if (!ready) break;
+            if (!waitForResponse(ex, srv.active_conns.load(.monotonic) <= 2)) break;
             const keep_alive = client_keep and !srv.stopping.load(.acquire) and !responseSetsConnectionClose(ex.res_headers.items);
             if (!writeResponse(&sw.interface, ex, is_head, keep_alive) or !keep_alive) break;
         }
@@ -399,11 +432,11 @@ const HttpServerRuntime = struct {
         const inc = allocator.create(HttpIncoming) catch @panic("out of memory");
         inc.* = .{ .method = ex.method, .url = ex.url, .http_version = ex.http_version, .method_owned = ex.method_owned, .http_ver_owned = ex.http_ver_owned, .slices_on_work_alloc = true, .headers_obj = NodeHttpClient.buildHeadersObj(ex.req_headers.items), .body = ex.req_body };
         ex.method = &.{};
-        ex.method_owned = false;
         ex.url = &.{};
         ex.http_version = &.{};
-        ex.http_ver_owned = false;
         ex.req_body = &.{};
+        ex.method_owned = false;
+        ex.http_ver_owned = false;
         const res = allocator.create(HttpServerRes) catch @panic("out of memory");
         res.* = .{ .exchange = ex };
         const inc_v = Collection.makeHttpIncoming(inc);
@@ -435,18 +468,20 @@ const HttpServerRuntime = struct {
         for (snap) |srv_col| {
             if (pending != null) break;
             const srv = srv_col.data.http_server.?;
-            _ = srv.reapConns(false);
-            srv.queue_mutex.lockUncancelable(global_io);
-            var batch = srv.incoming_queue;
-            srv.incoming_queue = .empty;
-            srv.queue_mutex.unlock(global_io);
-            defer batch.deinit(work_alloc);
-            if (batch.items.len > 0) did_work = true;
-            for (batch.items) |ex| if (pending != null) {
-                ex.abort();
-                ex.release();
-            } else dispatchExchange(srv, ex);
-            if (srv.reapConns(false) and srv.closed and pending == null) {
+            if (srv.has_dead_conn.load(.acquire)) _ = srv.reapConns(false);
+            if (srv.has_queued.swap(false, .acq_rel)) {
+                srv.queue_mutex.lockUncancelable(global_io);
+                var batch = srv.incoming_queue;
+                srv.incoming_queue = .empty;
+                srv.queue_mutex.unlock(global_io);
+                defer batch.deinit(work_alloc);
+                if (batch.items.len > 0) did_work = true;
+                for (batch.items) |ex| if (pending != null) {
+                    ex.abort();
+                    ex.release();
+                } else dispatchExchange(srv, ex);
+            }
+            if (srv.closed and pending == null and srv.reapConns(false)) {
                 for (srv.close_listeners.items) |cb| scheduleCallback(cb, null);
                 srv.clearListeners();
                 if (std.mem.indexOfScalar(*Collection, active_servers.items, srv_col)) |idx| active_servers.orderedRemove(idx).drop();
@@ -472,10 +507,7 @@ const HttpServerRuntime = struct {
 
 const NodeHttpServer = struct {
     const eq = std.mem.eql;
-    const static_methods = std.StaticStringMap(void).initComptime(.{
-        .{"GET"}, .{"POST"}, .{"PUT"}, .{"DELETE"}, .{"PATCH"}, .{"HEAD"}, .{"OPTIONS"}, .{"CONNECT"}, .{"TRACE"},
-    });
-
+    const static_methods = std.StaticStringMap(void).initComptime(.{ .{"GET"}, .{"POST"}, .{"PUT"}, .{"DELETE"}, .{"PATCH"}, .{"HEAD"}, .{"OPTIONS"}, .{"CONNECT"}, .{"TRACE"} });
     fn internStaticMethod(s: []const u8) ?[]const u8 {
         return if (static_methods.getIndex(s)) |idx| static_methods.keys()[idx] else null;
     }
@@ -561,7 +593,6 @@ const NodeHttpServer = struct {
     const resSetProperty = NodeHttpAgent.resSetProperty;
     const resMethod = NodeHttpAgent.resMethod;
     fn isResEnded(res_col: *const Collection) bool {
-        const res = res_col.data.http_server_res.?;
-        return res.writable_ended or res.destroyed;
+        return res_col.data.http_server_res.?.writable_ended or res_col.data.http_server_res.?.destroyed;
     }
 };

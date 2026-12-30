@@ -274,11 +274,14 @@ const NodeHttpAgent = struct {
         };
         return .{ .callable = .{ .code = S.run, .arity = arity, .named = 0, .env = null } };
     }
-    fn incomingGetProperty(inc: *const HttpIncoming, name: []const u8) V {
+    fn incomingGetProperty(inc: *HttpIncoming, name: []const u8) V {
         const key = incoming_keys.get(name) orelse return .undef;
         return switch (key) {
             .method => if (inc.status_code != null) .nil else if (!inc.method_owned) str(inc.method) else RtHelpers.makeStr(inc.method),
-            .url => if (inc.status_code != null) str("") else RtHelpers.makeStr(inc.url),
+            .url => if (inc.status_code != null) str("") else blk: {
+                if (inc.url_v == .undef) inc.url_v = RtHelpers.makeStr(inc.url);
+                break :blk inc.url_v.read();
+            },
             .httpVersion => if (!inc.http_ver_owned and inc.http_version.len > 0) str(inc.http_version) else if (inc.http_version.len == 0 or eq(u8, inc.http_version, "1.1")) str("1.1") else if (eq(u8, inc.http_version, "1.0")) str("1.0") else RtHelpers.makeStr(inc.http_version),
             .httpVersionMajor => num(1),
             .httpVersionMinor => num(if (eq(u8, inc.http_version, "1.0")) 0 else 1),
@@ -404,7 +407,10 @@ const NodeHttpAgent = struct {
         const key = res_keys.get(name) orelse return .undef;
         return switch (key) {
             .statusCode => num(@floatFromInt(res.status_code)),
-            .statusMessage => if (res.status_message.len > 0) RtHelpers.makeStr(res.status_message) else str(NodeHttpServer.statusPhrase(res.status_code)),
+            .statusMessage => blk: {
+                const sm = if (res.status_message.len > 0) res.status_message else if (res.finished_ex) |ex| ex.status_message else &.{};
+                break :blk if (sm.len > 0) RtHelpers.makeStr(sm) else str(NodeHttpServer.statusPhrase(res.status_code));
+            },
             .headersSent => boolean(res.headers_sent),
             .writableEnded => boolean(res.writable_ended),
             .writableFinished => boolean(res.writable_finished),
@@ -419,11 +425,15 @@ const NodeHttpAgent = struct {
             }),
         };
     }
+    fn resHeaders(res: *const HttpServerRes) []const HttpHeaderPair {
+        return if (res.finished_ex) |ex| ex.res_headers.items else res.headers.items;
+    }
     fn resHeaderNames(res: *const HttpServerRes) V {
+        const hdrs = resHeaders(res);
         const arr = Collection.make(true, &.{});
-        if (res.headers.items.len > 0) {
-            arr.collection.allocItems(res.headers.items.len);
-            for (res.headers.items, 0..) |h, i| {
+        if (hdrs.len > 0) {
+            arr.collection.allocItems(hdrs.len);
+            for (hdrs, 0..) |h, i| {
                 if (NodeHttpClient.internHeaderName(h.name)) |sl| {
                     arr.collection.items[i] = str(sl);
                 } else if (h.name.len <= 128) {
@@ -444,6 +454,7 @@ const NodeHttpAgent = struct {
             const sa = inc.sliceAlloc();
             RtHelpers.freeBytes(sa, inc.url);
             inc.url = RtHelpers.toWebStringAlloc(sa, value);
+            inc.url_v.replace(.undef);
             return true;
         }
         if (eq(u8, name, "method")) {
@@ -467,7 +478,8 @@ const NodeHttpAgent = struct {
             return true;
         }
         if (eq(u8, name, "statusMessage")) {
-            RtHelpers.adoptStr(&res.status_message, RtHelpers.toWebString(value));
+            RtHelpers.freeBytes(HttpServerRes.work_alloc, res.status_message);
+            res.status_message = RtHelpers.toWebStringAlloc(HttpServerRes.work_alloc, value);
             return true;
         }
         return false;
@@ -479,6 +491,25 @@ const NodeHttpAgent = struct {
         res.headers_sent = true;
         return true;
     }
+    fn finishRes(res: *HttpServerRes) void {
+        const ex = res.exchange orelse return;
+        res.exchange = null;
+        res.finished_ex = ex;
+        if (!ex.fast_wait) ex.mutex.lockUncancelable(global_io);
+        ex.status_code = res.status_code;
+        ex.status_message = res.status_message;
+        res.status_message = &.{};
+        ex.res_headers = res.headers;
+        res.headers = .empty;
+        ex.res_body = res.body.toOwnedSlice(HttpServerRes.work_alloc) catch @panic("out of memory");
+        if (!ex.fast_wait) {
+            ex.res_ready = true;
+            ex.cond.signal(global_io);
+            ex.mutex.unlock(global_io);
+            return;
+        }
+        ex.signalFast(2);
+    }
     fn endResponse(res_col: *Collection, chunk: V, enc_arg: V, cb: ?V) void {
         const res = res_col.data.http_server_res.?;
         if (res.writable_ended) {
@@ -489,7 +520,7 @@ const NodeHttpAgent = struct {
         res.headers_sent = true;
         res.writable_ended = true;
         res.writable_finished = true;
-        res.finish();
+        finishRes(res);
         const base: V = .{ .collection = res_col };
         _ = emitListWithReceiver(&res.listeners[0], base, &.{});
         if (cb) |f| RtHelpers.scheduleCallback(f, null);
@@ -499,10 +530,10 @@ const NodeHttpAgent = struct {
     fn resMethod(comptime name: []const u8, base: V, args: []const V) V {
         const res = base.collection.data.http_server_res.?;
         const U = NodeHttpClient;
-        if (comptime eq(u8, name, "getHeader")) return U.getHeaderFromList(res.headers.items, Builtins.arg(args, 0));
-        if (comptime eq(u8, name, "getHeaders")) return U.buildHeadersObj(res.headers.items);
+        if (comptime eq(u8, name, "getHeader")) return U.getHeaderFromList(resHeaders(res), Builtins.arg(args, 0));
+        if (comptime eq(u8, name, "getHeaders")) return U.buildHeadersObj(resHeaders(res));
         if (comptime eq(u8, name, "getHeaderNames")) return resHeaderNames(res);
-        if (comptime eq(u8, name, "hasHeader")) return boolean(Builtins.arg(args, 0) == .str and U.hasHeaderName(res.headers.items, args[0].str.bytes));
+        if (comptime eq(u8, name, "hasHeader")) return boolean(Builtins.arg(args, 0) == .str and U.hasHeaderName(resHeaders(res), args[0].str.bytes));
         if (comptime eq(u8, name, "flushHeaders")) {
             res.headers_sent = true;
             return .undef;
@@ -510,23 +541,24 @@ const NodeHttpAgent = struct {
         if (comptime eq(u8, name, "setHeader") or eq(u8, name, "removeHeader") or eq(u8, name, "writeHead")) {
             if (res.headers_sent) return RtHelpers.throwCodeError("Error", "ERR_HTTP_HEADERS_SENT", "Cannot modify headers after they are sent to the client");
             if (comptime eq(u8, name, "removeHeader")) {
-                if (Builtins.arg(args, 0) == .str) U.removeHeaderInList(&res.headers, args[0].str.bytes);
+                if (Builtins.arg(args, 0) == .str) U.removeHeaderInList(HttpServerRes.work_alloc, &res.headers, args[0].str.bytes);
                 return .undef;
             }
             if (comptime eq(u8, name, "setHeader")) {
                 const k = Builtins.arg(args, 0);
                 if (k != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_HTTP_TOKEN", "Header name must be a string");
-                return if (U.setHeaderInList(&res.headers, k.str.bytes, Builtins.arg(args, 1))) base.read() else .undef;
+                return if (U.setHeaderInList(HttpServerRes.work_alloc, &res.headers, k.str.bytes, Builtins.arg(args, 1))) base.read() else .undef;
             }
             const n = NumberBuiltin.toNumber(Builtins.arg(args, 0));
             if (!std.math.isFinite(n) or n < 100 or n > 999) return RtHelpers.throwCodeError("RangeError", "ERR_HTTP_INVALID_STATUS_CODE", "Invalid status code");
             res.status_code = @intFromFloat(@trunc(n));
             var hdr_arg = Builtins.arg(args, 1);
             if (hdr_arg == .str) {
-                RtHelpers.replaceStr(&res.status_message, hdr_arg.str.bytes);
+                RtHelpers.freeBytes(HttpServerRes.work_alloc, res.status_message);
+                res.status_message = RtHelpers.dupeBytes(HttpServerRes.work_alloc, hdr_arg.str.bytes);
                 hdr_arg = Builtins.arg(args, 2);
             }
-            if (hdr_arg == .collection and hdr_arg.collection.kind == .object and !U.applyHeaderObject(&res.headers, hdr_arg.collection)) return .undef;
+            if (hdr_arg == .collection and hdr_arg.collection.kind == .object and !U.applyHeaderObject(HttpServerRes.work_alloc, &res.headers, hdr_arg.collection)) return .undef;
             res.headers_sent = true;
             return base.read();
         }

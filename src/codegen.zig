@@ -68,6 +68,25 @@ const Emitter = struct {
     native_meta: native.NativeMeta = .{},
     cur_fn_id: usize = 0,
     unbox_locals: bool = true,
+    prop_ic_count: usize = 0,
+    method_ic_count: usize = 0,
+    lit_shape_count: usize = 0,
+
+    pub fn nextPropIC(self: *Emitter) usize {
+        const idx = self.prop_ic_count;
+        self.prop_ic_count += 1;
+        return idx;
+    }
+    pub fn nextMethodIC(self: *Emitter) usize {
+        const idx = self.method_ic_count;
+        self.method_ic_count += 1;
+        return idx;
+    }
+    pub fn nextLitShape(self: *Emitter) usize {
+        const idx = self.lit_shape_count;
+        self.lit_shape_count += 1;
+        return idx;
+    }
 
     pub fn isNumFn(self: *const Emitter, id: usize) bool {
         if (self.async_mode or id == 0 or id >= self.funcs.len) return false;
@@ -466,6 +485,18 @@ const Emitter = struct {
     }
 };
 
+fn hasAnyOp(items: []const Json, ops_list: []const S) bool {
+    for (items) |item| {
+        if (item != .array or item.array.items.len == 0) continue;
+        if (item.array.items[0] == .string) {
+            const op = item.array.items[0].string;
+            for (ops_list) |want| if (is(op, want)) return true;
+        }
+        if (hasAnyOp(item.array.items, ops_list)) return true;
+    }
+    return false;
+}
+
 pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();
     const args = try init.minimal.args.toSlice(a);
@@ -474,6 +505,7 @@ pub fn main(init: std.process.Init) !void {
     const bytes = try dir.readFileAlloc(init.io, args[1], a, .limited(64 * 1024 * 1024));
     const ir = try std.json.parseFromSliceLeaky(Json, a, bytes, .{});
     var buffer = std.Io.Writer.Allocating.init(a);
+    var fn_buf = std.Io.Writer.Allocating.init(a);
     const features = rt_gen.Features.fromJson(ir);
     const funcs = ir.object.get("functions").?.array.items;
     var emitter = Emitter{
@@ -487,7 +519,9 @@ pub fn main(init: std.process.Init) !void {
         .has_proxy = features.proxy,
         .native_meta = native.NativeMeta.fromJson(ir),
     };
-    try rt_gen.emitRuntime(&buffer.writer, features, emitter.exceptions);
+    const has_str_extra = features.obj_extra or features.regex or hasAnyOp(funcs, &.{ "method", "builtin" });
+    const has_class = features.obj_extra or features.json or emitter.exceptions or hasAnyOp(funcs, &.{ "class", "classError", "classExpr", "classExprError", "instance", "target", "initialize" });
+    try rt_gen.emitRuntime(&buffer.writer, features, emitter.exceptions, has_str_extra, has_class);
     if (emitter.exceptions) {
         try emitter.put("\nconst fn_meta = [_]CallStack.Meta{\n");
         if (ir.object.get("fnMeta")) |meta_v| {
@@ -505,6 +539,9 @@ pub fn main(init: std.process.Init) !void {
     const slots = ir.object.get("globals").?.integer;
     try emitter.out.print("var globals: [{d}]?V = @splat(null);\n", .{slots});
     try native.emitHelpers(&buffer.writer);
-    for (ir.object.get("functions").?.array.items, 0..) |n, i| try emitter.function(n, i);
+    emitter.out = &fn_buf.writer;
+    for (funcs, 0..) |n, i| try emitter.function(n, i);
+    try buffer.writer.print("var prop_ics: [{d}]PropIC = @splat(.{{}});\nvar method_ics: [{d}]MethodIC = @splat(.{{}});\nvar lit_shapes: [{d}]u32 = @splat(0);\n", .{ emitter.prop_ic_count, emitter.method_ic_count, emitter.lit_shape_count });
+    try buffer.writer.writeAll(fn_buf.written());
     try dir.writeFile(init.io, .{ .sub_path = args[2], .data = buffer.written() });
 }

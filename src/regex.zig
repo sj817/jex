@@ -2,6 +2,50 @@
 const RegexBuiltin = struct {
     const eq = std.mem.eql;
 
+    const UnitsBuf = struct {
+        stack: [256]u16 = undefined,
+        owned: ?[]u16 = null,
+        ascii: bool = false,
+
+        fn fill(self: *UnitsBuf, bytes: []const u8) []const u16 {
+            self.owned = null;
+            self.ascii = Builtins.isAscii(bytes);
+            if (!self.ascii) {
+                self.owned = Builtins.units(bytes);
+                return self.owned.?;
+            }
+            const dst = if (bytes.len <= self.stack.len) self.stack[0..bytes.len] else blk: {
+                const heap = allocator.alloc(u16, bytes.len) catch @panic("out of memory");
+                self.owned = heap;
+                break :blk heap;
+            };
+            for (bytes, 0..) |b, i| dst[i] = b;
+            return dst;
+        }
+        fn deinit(self: *UnitsBuf) void {
+            if (self.owned) |buf| allocator.free(buf);
+        }
+    };
+
+    inline fn sliceToV(input_v: V, units: []const u16, ascii: bool, start: usize, end: usize) V {
+        if (start == 0 and end == units.len) return input_v.read();
+        return if (ascii) String.copy(input_v.str.bytes[start..end]) else Builtins.fromUnits(units[start..end]);
+    }
+
+    fn unitsToV(units: []const u16) V {
+        if (units.len == 0) return str("");
+        if (units.len == 1 and units[0] < 128) return str(ascii_chars[units[0]..][0..1]);
+        if (units.len <= 256) {
+            var stack: [256]u8 = undefined;
+            for (units, 0..) |u, i| {
+                if (u >= 128) return Builtins.fromUnits(units);
+                stack[i] = @intCast(u);
+            }
+            return String.copy(stack[0..units.len]);
+        }
+        return Builtins.fromUnits(units);
+    }
+
     fn parseFlags(raw: []const u8) ?struct { flags: RegexFlags, str: []u8 } {
         var f: RegexFlags = .{};
         for (raw) |c| {
@@ -48,15 +92,7 @@ const RegexBuiltin = struct {
                 continue;
             }
             if (c == '[' and (unicode_sets or cls_depth == 0)) cls_depth += 1 else if (c == ']' and cls_depth > 0) cls_depth -= 1;
-            if (c == '/' and cls_depth == 0) {
-                out.appendSlice(allocator, "\\/") catch @panic("out of memory");
-            } else if (c == '\n') {
-                out.appendSlice(allocator, "\\n") catch @panic("out of memory");
-            } else if (c == '\r') {
-                out.appendSlice(allocator, "\\r") catch @panic("out of memory");
-            } else {
-                out.append(allocator, c) catch @panic("out of memory");
-            }
+            if (c == '/' and cls_depth == 0) out.appendSlice(allocator, "\\/") catch @panic("out of memory") else if (c == '\n') out.appendSlice(allocator, "\\n") catch @panic("out of memory") else if (c == '\r') out.appendSlice(allocator, "\\r") catch @panic("out of memory") else out.append(allocator, c) catch @panic("out of memory");
         }
         return out.toOwnedSlice(allocator) catch @panic("out of memory");
     }
@@ -88,15 +124,13 @@ const RegexBuiltin = struct {
         return compileOrThrow(pat, flags);
     }
 
-    fn buildGroupsObject(re: *const RegexObject, input_u16: []const u16, m: RegexVm.Match) V {
-        var pack: Pack = .{};
-        defer pack.free();
+    fn buildGroupsObject(re: *const RegexObject, input_v: V, input_u16: []const u16, ascii: bool, m: RegexVm.Match) V {
+        const obj = Collection.make(false, &.{});
         for (re.group_names, 0..) |gn, i| {
             const name = gn orelse continue;
-            pack.add(RtHelpers.makeStr(name));
-            pack.add(if (m.groups[i]) |sp| Builtins.fromUnits(input_u16[sp.start..sp.end]) else .undef);
+            obj.collection.appendPair(String.copy(name), if (m.groups[i]) |sp| sliceToV(input_v, input_u16, ascii, sp.start, sp.end) else .undef);
         }
-        return Collection.make(false, pack.values.items);
+        return obj;
     }
 
     fn makeIndexPair(start: usize, end: usize) V {
@@ -104,42 +138,32 @@ const RegexBuiltin = struct {
     }
 
     fn buildIndicesArray(m: RegexVm.Match) V {
-        var pack: Pack = .{};
-        defer pack.free();
-        pack.add(makeIndexPair(m.start, m.end));
-        var gpack: Pack = .{};
-        defer gpack.free();
+        const idx_arr = Collection.make(true, &.{});
+        idx_arr.collection.allocItems(1 + m.groups.len);
+        idx_arr.collection.items[0] = makeIndexPair(m.start, m.end);
         const has_named = m.re.has_named_groups;
-        if (has_named) {
-            gpack.add(str("\x00proto"));
-            gpack.add(V.nil);
-        }
+        const idx_groups: V = if (has_named) Collection.make(false, &.{ str("\x00proto"), V.nil }) else .undef;
         for (m.groups, 0..) |g, i| {
             const pair: V = if (g) |sp| makeIndexPair(sp.start, sp.end) else .undef;
-            pack.add(pair);
-            if (has_named) if (m.re.group_names[i]) |name| {
-                gpack.add(RtHelpers.makeStr(name));
-                gpack.add(pair.read());
-            };
+            idx_arr.collection.items[1 + i] = pair;
+            if (has_named) if (m.re.group_names[i]) |name| idx_groups.collection.appendPair(String.copy(name), pair.read());
         }
-        const idx_arr = Collection.make(true, pack.values.items);
-        const idx_groups: V = if (has_named) Collection.make(false, gpack.values.items) else .undef;
         idx_arr.collection.props = Collection.make(false, &.{ str("groups"), idx_groups }).collection;
         return idx_arr;
     }
 
     fn buildMatchArray(input_v: V, input_u16: []const u16, m: RegexVm.Match) V {
-        var pack: Pack = .{};
-        defer pack.free();
-        pack.add(Builtins.fromUnits(input_u16[m.start..m.end]));
-        for (m.groups) |g| {
-            if (g) |sp| pack.add(Builtins.fromUnits(input_u16[sp.start..sp.end])) else pack.add(.undef);
+        const ascii = input_v.str.bytes.len == input_u16.len;
+        const arr = Collection.make(true, &.{});
+        arr.collection.allocItems(1 + m.groups.len);
+        arr.collection.items[0] = sliceToV(input_v, input_u16, ascii, m.start, m.end);
+        for (m.groups, 0..) |g, i| {
+            arr.collection.items[1 + i] = if (g) |sp| sliceToV(input_v, input_u16, ascii, sp.start, sp.end) else .undef;
         }
-        const arr = Collection.make(true, pack.values.items);
         const ex = arr.collection.ensureArrayExtras();
         ex.match_index = m.start;
         ex.match_input = input_v.read();
-        ex.match_groups = if (m.re.has_named_groups) buildGroupsObject(m.re, input_u16, m) else null;
+        ex.match_groups = if (m.re.has_named_groups) buildGroupsObject(m.re, input_v, input_u16, ascii, m) else null;
         if (m.re.flags.has_indices) {
             arr.collection.props = Collection.make(false, &.{ str("indices"), buildIndicesArray(m) }).collection;
         }
@@ -158,38 +182,46 @@ const RegexBuiltin = struct {
         return pos - 1;
     }
 
-    fn execRegex(re: *RegexObject, input_v: V, input_u16: []const u16) ?RegexVm.Match {
-        const stateful = re.flags.global or re.flags.sticky;
-        if (stateful and !use_arc) fail("stateful RegExp exec/test requires ARC");
-        var start_idx: usize = 0;
-        if (stateful) {
-            const raw = if (std.math.isNan(re.last_index)) 0.0 else @trunc(re.last_index);
-            if (raw < 0) start_idx = 0 else if (raw > @as(f64, @floatFromInt(input_u16.len))) {
-                re.last_index = 0;
-                return null;
-            } else start_idx = @intFromFloat(raw);
+    fn startIndexFor(re: *RegexObject, len: usize) ?usize {
+        if (!re.flags.global and !re.flags.sticky) return 0;
+        if (!use_arc) fail("stateful RegExp exec/test requires ARC");
+        const raw = if (std.math.isNan(re.last_index)) 0.0 else @trunc(re.last_index);
+        if (raw < 0) return 0;
+        if (raw > @as(f64, @floatFromInt(len))) {
+            re.last_index = 0;
+            return null;
         }
-        _ = input_v;
+        return @intFromFloat(raw);
+    }
+
+    fn testRegexSpan(re: *RegexObject, input_u16: []const u16) ?RegexVm.Span {
+        const start_idx = startIndexFor(re, input_u16.len) orelse return null;
+        const found = RegexVm.testAt(re, input_u16, start_idx, re.flags.sticky);
+        if (re.flags.global or re.flags.sticky) re.last_index = if (found) |sp| @floatFromInt(sp.end) else 0.0;
+        return found;
+    }
+
+    fn execRegex(re: *RegexObject, input_u16: []const u16) ?RegexVm.Match {
+        const start_idx = startIndexFor(re, input_u16.len) orelse return null;
         const found = RegexVm.execAt(re, input_u16, start_idx, re.flags.sticky);
-        if (stateful) {
-            re.last_index = if (found) |m| @floatFromInt(m.end) else 0.0;
-        }
+        if (re.flags.global or re.flags.sticky) re.last_index = if (found) |m| @floatFromInt(m.end) else 0.0;
         return found;
     }
 
     fn formatRegex(re: *const RegexObject) V {
         const total = 2 + re.source.len + re.flags_str.len;
-        const out = allocator.alloc(u8, total) catch @panic("out of memory");
+        var stack: [256]u8 = undefined;
+        const out = if (total <= 256) stack[0..total] else allocator.alloc(u8, total) catch @panic("out of memory");
         out[0] = '/';
         @memcpy(out[1..][0..re.source.len], re.source);
         out[1 + re.source.len] = '/';
         @memcpy(out[2 + re.source.len ..], re.flags_str);
-        return String.adopt(out);
+        return if (total <= 256) String.copy(out) else String.adopt(out);
     }
 
     fn getProperty(re: *const RegexObject, name: []const u8) V {
-        if (eq(u8, name, "source")) return String.adopt(allocator.dupe(u8, re.source) catch @panic("out of memory"));
-        if (eq(u8, name, "flags")) return String.adopt(allocator.dupe(u8, re.flags_str) catch @panic("out of memory"));
+        if (eq(u8, name, "source")) return String.copy(re.source);
+        if (eq(u8, name, "flags")) return String.copy(re.flags_str);
         if (eq(u8, name, "hasIndices")) return boolean(re.flags.has_indices);
         if (eq(u8, name, "global")) return boolean(re.flags.global);
         if (eq(u8, name, "ignoreCase")) return boolean(re.flags.ignore_case);
@@ -206,18 +238,27 @@ const RegexBuiltin = struct {
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         const re = base.collection.data.regex.?;
         if (comptime eq(u8, name, "toString")) return formatRegex(re);
-        if (comptime eq(u8, name, "test") or eq(u8, name, "exec")) {
+        if (comptime eq(u8, name, "test")) {
+            var buf: [64]u8 = undefined;
+            var ubuf: UnitsBuf = .{};
+            defer ubuf.deinit();
+            return boolean(testRegexSpan(re, ubuf.fill(Builtins.asText(Builtins.arg(args, 0), &buf))) != null);
+        }
+        if (comptime eq(u8, name, "exec")) {
             const raw_in = Builtins.arg(args, 0);
-            const in_v: V = if (raw_in == .str) raw_in.read() else blk: {
+            var owned_in: ?V = null;
+            defer if (owned_in) |v| v.drop();
+            const in_v: V = if (raw_in == .str) raw_in else blk: {
                 var buf: [64]u8 = undefined;
-                break :blk String.adopt(allocator.dupe(u8, Builtins.asText(raw_in, &buf)) catch @panic("out of memory"));
+                const s = String.copy(Builtins.asText(raw_in, &buf));
+                owned_in = s;
+                break :blk s;
             };
-            defer in_v.drop();
-            const units = Builtins.units(in_v.str.bytes);
-            defer allocator.free(units);
-            const found = execRegex(re, in_v, units) orelse return if (comptime eq(u8, name, "test")) boolean(false) else V.nil;
+            var ubuf: UnitsBuf = .{};
+            defer ubuf.deinit();
+            const units = ubuf.fill(in_v.str.bytes);
+            const found = execRegex(re, units) orelse return V.nil;
             defer found.deinit();
-            if (comptime eq(u8, name, "test")) return boolean(true);
             return buildMatchArray(in_v, units, found);
         }
         fail("unsupported RegExp method");
@@ -233,15 +274,13 @@ const RegexBuiltin = struct {
     fn stringSearch(s: []const u16, args: []const V) V {
         const arg = Builtins.arg(args, 0);
         if (arg == .collection and arg.collection.kind == .regexp) {
-            const m = RegexVm.execAt(arg.collection.data.regex.?, s, 0, false) orelse return num(-1);
-            defer m.deinit();
-            return Builtins.size(m.start);
+            const sp = RegexVm.testAt(arg.collection.data.regex.?, s, 0, false) orelse return num(-1);
+            return Builtins.size(sp.start);
         }
         const temp = compileFromArg(arg, "") orelse return Flow.throwError("SyntaxError", "Invalid regular expression");
         defer temp.deinit();
-        const m = RegexVm.execAt(temp, s, 0, false) orelse return num(-1);
-        defer m.deinit();
-        return Builtins.size(m.start);
+        const sp = RegexVm.testAt(temp, s, 0, false) orelse return num(-1);
+        return Builtins.size(sp.start);
     }
 
     fn stringMatch(base: V, s: []const u16, args: []const V) V {
@@ -253,22 +292,21 @@ const RegexBuiltin = struct {
             break :blk temp.?;
         };
         if (!re.flags.global) {
-            const m = execRegex(re, base, s) orelse return V.nil;
+            const m = execRegex(re, s) orelse return V.nil;
             defer m.deinit();
             return buildMatchArray(base, s, m);
         }
         if (use_arc and temp == null) re.last_index = 0;
-        var pack: Pack = .{};
-        defer pack.free();
+        const ascii = base.str.bytes.len == s.len;
+        var res: ?V = null;
         var pos: usize = 0;
         while (pos <= s.len) {
-            const m = RegexVm.execAt(re, s, pos, re.flags.sticky) orelse break;
-            defer m.deinit();
-            pack.add(Builtins.fromUnits(s[m.start..m.end]));
-            pos = if (m.end == m.start) advanceIndex(s, m.end, re.flags.isUnicode()) else m.end;
+            const sp = RegexVm.testAt(re, s, pos, re.flags.sticky) orelse break;
+            if (res == null) res = Collection.make(true, &.{});
+            res.?.collection.pushItem(sliceToV(base, s, ascii, sp.start, sp.end));
+            pos = if (sp.end == sp.start) advanceIndex(s, sp.end, re.flags.isUnicode()) else sp.end;
         }
-        if (pack.values.items.len == 0) return V.nil;
-        return Collection.make(true, pack.values.items);
+        return res orelse V.nil;
     }
 
     fn stringMatchAll(base: V, args: []const V) V {
@@ -281,7 +319,7 @@ const RegexBuiltin = struct {
                 return Flow.throwError("TypeError", "String.prototype.matchAll called with a non-global RegExp argument");
             cloned = orig.clone();
             const raw = if (std.math.isNan(orig.last_index)) 0.0 else @trunc(orig.last_index);
-            const u16_len = std.unicode.calcUtf16LeLen(base.str.bytes) catch fail("invalid UTF-8");
+            const u16_len = if (Builtins.isAscii(base.str.bytes)) base.str.bytes.len else std.unicode.calcUtf16LeLen(base.str.bytes) catch fail("invalid UTF-8");
             start_pos = if (raw <= 0) 0 else if (raw > @as(f64, @floatFromInt(u16_len))) u16_len + 1 else @intFromFloat(raw);
         } else {
             cloned = compileFromArg(arg, "g") orelse return Flow.throwError("SyntaxError", "Invalid regular expression");
@@ -340,82 +378,105 @@ const RegexBuiltin = struct {
         }
     }
 
-    fn applyRegexReplace(out: *std.ArrayList(u16), base: V, s: []const u16, m: RegexVm.Match, rep_arg: V, rep_units: ?[]const u16) bool {
+    fn applyRegexReplace(out: *std.ArrayList(u16), base: V, s: []const u16, ascii: bool, m: RegexVm.Match, rep_arg: V, rep_units: ?[]const u16) bool {
         if (rep_units) |ru| {
             appendRegexSub(out, s, m, ru);
             return true;
         }
-        var cb_args: std.ArrayList(V) = .empty;
-        defer {
-            Builtins.release(cb_args.items);
-            cb_args.deinit(allocator);
+        var cb_stack: [16]V = undefined;
+        const need = 3 + m.groups.len + @intFromBool(m.re.has_named_groups);
+        const cb_args = if (need <= cb_stack.len) cb_stack[0..need] else allocator.alloc(V, need) catch @panic("out of memory");
+        defer if (need > cb_stack.len) allocator.free(cb_args);
+        cb_args[0] = sliceToV(base, s, ascii, m.start, m.end);
+        for (m.groups, 0..) |g, i| {
+            cb_args[1 + i] = if (g) |sp| sliceToV(base, s, ascii, sp.start, sp.end) else .undef;
         }
-        cb_args.append(allocator, Builtins.fromUnits(s[m.start..m.end])) catch @panic("out of memory");
-        for (m.groups) |g| {
-            cb_args.append(allocator, if (g) |sp| Builtins.fromUnits(s[sp.start..sp.end]) else .undef) catch @panic("out of memory");
-        }
-        cb_args.append(allocator, Builtins.size(m.start)) catch @panic("out of memory");
-        cb_args.append(allocator, base.read()) catch @panic("out of memory");
-        if (m.re.has_named_groups) {
-            cb_args.append(allocator, buildGroupsObject(m.re, s, m)) catch @panic("out of memory");
-        }
-        const res = rep_arg.callable.callback(cb_args.items);
+        cb_args[1 + m.groups.len] = Builtins.size(m.start);
+        cb_args[2 + m.groups.len] = base.read();
+        if (m.re.has_named_groups) cb_args[3 + m.groups.len] = buildGroupsObject(m.re, base, s, ascii, m);
+        defer Builtins.release(cb_args);
+        const res = rep_arg.callable.callback(cb_args);
         defer res.drop();
         if (pending != null) return false;
         var buf: [64]u8 = undefined;
-        const piece = Builtins.units(Builtins.asText(res, &buf));
-        defer allocator.free(piece);
-        out.appendSlice(allocator, piece) catch @panic("out of memory");
+        var pbuf: UnitsBuf = .{};
+        defer pbuf.deinit();
+        out.appendSlice(allocator, pbuf.fill(Builtins.asText(res, &buf))) catch @panic("out of memory");
         return true;
+    }
+
+    fn replaceSinglePlain(s: []const u16, sp: RegexVm.Span, rep: []const u16) V {
+        const total = sp.start + rep.len + (s.len - sp.end);
+        var stack: [256]u16 = undefined;
+        const dst = if (total <= 256) stack[0..total] else allocator.alloc(u16, total) catch @panic("out of memory");
+        defer if (total > 256) allocator.free(dst);
+        @memcpy(dst[0..sp.start], s[0..sp.start]);
+        @memcpy(dst[sp.start..][0..rep.len], rep);
+        @memcpy(dst[sp.start + rep.len ..], s[sp.end..]);
+        return unitsToV(dst);
     }
 
     fn stringReplace(base: V, s: []const u16, re: *RegexObject, rep_arg: V, require_global: bool) V {
         if (require_global and !re.flags.global)
             return Flow.throwError("TypeError", "String.prototype.replaceAll called with a non-global RegExp argument");
-        var rep_units: ?[]u16 = null;
-        defer if (rep_units) |ru| allocator.free(ru);
-        if (rep_arg != .callable) {
+        const ascii = base.str.bytes.len == s.len;
+        var rep_buf: UnitsBuf = .{};
+        defer rep_buf.deinit();
+        const rep_units: ?[]const u16 = if (rep_arg != .callable) blk: {
             var rbuf: [64]u8 = undefined;
-            rep_units = Builtins.units(Builtins.asText(rep_arg, &rbuf));
-        }
+            break :blk rep_buf.fill(Builtins.asText(rep_arg, &rbuf));
+        } else null;
+        const plain_rep = rep_units != null and std.mem.indexOfScalar(u16, rep_units.?, '$') == null;
         if (!re.flags.global) {
-            const m = execRegex(re, base, s) orelse return Builtins.fromUnits(s);
+            if (plain_rep) {
+                const sp = testRegexSpan(re, s) orelse return base.read();
+                return replaceSinglePlain(s, sp, rep_units.?);
+            }
+            const m = execRegex(re, s) orelse return base.read();
             defer m.deinit();
             var out: std.ArrayList(u16) = .empty;
             defer out.deinit(allocator);
             out.appendSlice(allocator, s[0..m.start]) catch @panic("out of memory");
-            if (!applyRegexReplace(&out, base, s, m, rep_arg, rep_units)) return .undef;
+            if (!applyRegexReplace(&out, base, s, ascii, m, rep_arg, rep_units)) return .undef;
             out.appendSlice(allocator, s[m.end..]) catch @panic("out of memory");
-            return Builtins.fromUnits(out.items);
+            return unitsToV(out.items);
         }
         if (use_arc) re.last_index = 0;
         var out: std.ArrayList(u16) = .empty;
         defer out.deinit(allocator);
         var last_end: usize = 0;
         var pos: usize = 0;
+        var matched = false;
         while (pos <= s.len) {
+            if (plain_rep) {
+                const sp = RegexVm.testAt(re, s, pos, re.flags.sticky) orelse break;
+                matched = true;
+                out.appendSlice(allocator, s[last_end..sp.start]) catch @panic("out of memory");
+                out.appendSlice(allocator, rep_units.?) catch @panic("out of memory");
+                last_end = sp.end;
+                pos = if (sp.end == sp.start) advanceIndex(s, sp.end, re.flags.isUnicode()) else sp.end;
+                continue;
+            }
             const m = RegexVm.execAt(re, s, pos, re.flags.sticky) orelse break;
             defer m.deinit();
+            matched = true;
             out.appendSlice(allocator, s[last_end..m.start]) catch @panic("out of memory");
-            if (!applyRegexReplace(&out, base, s, m, rep_arg, rep_units)) return .undef;
+            if (!applyRegexReplace(&out, base, s, ascii, m, rep_arg, rep_units)) return .undef;
             last_end = m.end;
             pos = if (m.end == m.start) advanceIndex(s, m.end, re.flags.isUnicode()) else m.end;
         }
+        if (!matched) return base.read();
         out.appendSlice(allocator, s[last_end..]) catch @panic("out of memory");
-        return Builtins.fromUnits(out.items);
+        return unitsToV(out.items);
     }
 
     fn stringSplit(s: []const u16, re: *RegexObject, limit: usize) V {
         if (limit == 0) return Collection.make(true, &.{});
-        var fields: std.ArrayList(V) = .empty;
-        defer fields.deinit(allocator);
         if (s.len == 0) {
-            if (RegexVm.execAt(re, s, 0, true)) |m| {
-                m.deinit();
-                return Collection.make(true, &.{});
-            }
+            if (RegexVm.testAt(re, s, 0, true) != null) return Collection.make(true, &.{});
             return Collection.make(true, &.{str("")});
         }
+        const res = Collection.make(true, &.{});
         var last_end: usize = 0;
         var pos: usize = 0;
         while (pos < s.len) {
@@ -426,17 +487,17 @@ const RegexBuiltin = struct {
                 pos = advanceIndex(s, m.end, re.flags.isUnicode());
                 continue;
             }
-            fields.append(allocator, Builtins.fromUnits(s[last_end..m.start])) catch @panic("out of memory");
-            if (fields.items.len == limit) return Collection.make(true, fields.items);
+            res.collection.pushItem(unitsToV(s[last_end..m.start]));
+            if (res.collection.items.len == limit) return res;
             for (m.groups) |g| {
-                fields.append(allocator, if (g) |sp| Builtins.fromUnits(s[sp.start..sp.end]) else .undef) catch @panic("out of memory");
-                if (fields.items.len == limit) return Collection.make(true, fields.items);
+                res.collection.pushItem(if (g) |sp| unitsToV(s[sp.start..sp.end]) else .undef);
+                if (res.collection.items.len == limit) return res;
             }
             last_end = m.end;
             pos = if (m.end == m.start) advanceIndex(s, m.end, re.flags.isUnicode()) else m.end;
         }
-        fields.append(allocator, Builtins.fromUnits(s[last_end..])) catch @panic("out of memory");
-        return Collection.make(true, fields.items);
+        res.collection.pushItem(unitsToV(s[last_end..]));
+        return res;
     }
 };
 
@@ -469,26 +530,9 @@ const RegexProps = struct {
         for ([_][]const u8{ "sc=", "Script=", "scx=", "Script_Extensions=" }) |pfx| {
             if (std.mem.startsWith(u8, name, pfx)) return appendScriptProp(name[pfx.len..], out);
         }
-        const prop = if (std.mem.startsWith(u8, name, "gc="))
-            name[3..]
-        else if (std.mem.startsWith(u8, name, "General_Category="))
-            name[17..]
-        else
-            name;
-        const id_start: []const CharRange = &.{
-            .{ .lo = 'A', .hi = 'Z' },       .{ .lo = 'a', .hi = 'z' },
-            .{ .lo = 0x00AA, .hi = 0x00AA }, .{ .lo = 0x00B5, .hi = 0x00B5 },
-            .{ .lo = 0x00BA, .hi = 0x00BA }, .{ .lo = 0x00C0, .hi = 0x00D6 },
-            .{ .lo = 0x00D8, .hi = 0x00F6 }, .{ .lo = 0x00F8, .hi = 0x02C1 },
-            .{ .lo = 0x0370, .hi = 0x0377 }, .{ .lo = 0x0386, .hi = 0x03FF },
-            .{ .lo = 0x0400, .hi = 0x052F }, .{ .lo = 0x3041, .hi = 0x3096 },
-            .{ .lo = 0x30A1, .hi = 0x30FA }, .{ .lo = 0x4E00, .hi = 0x9FFF },
-            .{ .lo = 0xAC00, .hi = 0xD7A3 },
-        };
-        const id_extra: []const CharRange = &.{
-            .{ .lo = '0', .hi = '9' },       .{ .lo = '_', .hi = '_' },
-            .{ .lo = 0x0300, .hi = 0x036F }, .{ .lo = 0x200C, .hi = 0x200D },
-        };
+        const prop = if (std.mem.startsWith(u8, name, "gc=")) name[3..] else if (std.mem.startsWith(u8, name, "General_Category=")) name[17..] else name;
+        const id_start: []const CharRange = &.{ .{ .lo = 'A', .hi = 'Z' }, .{ .lo = 'a', .hi = 'z' }, .{ .lo = 0x00AA, .hi = 0x00AA }, .{ .lo = 0x00B5, .hi = 0x00B5 }, .{ .lo = 0x00BA, .hi = 0x00BA }, .{ .lo = 0x00C0, .hi = 0x00D6 }, .{ .lo = 0x00D8, .hi = 0x00F6 }, .{ .lo = 0x00F8, .hi = 0x02C1 }, .{ .lo = 0x0370, .hi = 0x0377 }, .{ .lo = 0x0386, .hi = 0x03FF }, .{ .lo = 0x0400, .hi = 0x052F }, .{ .lo = 0x3041, .hi = 0x3096 }, .{ .lo = 0x30A1, .hi = 0x30FA }, .{ .lo = 0x4E00, .hi = 0x9FFF }, .{ .lo = 0xAC00, .hi = 0xD7A3 } };
+        const id_extra: []const CharRange = &.{ .{ .lo = '0', .hi = '9' }, .{ .lo = '_', .hi = '_' }, .{ .lo = 0x0300, .hi = 0x036F }, .{ .lo = 0x200C, .hi = 0x200D } };
         const slices: []const CharRange = if (eq(u8, prop, "Any"))
             &.{.{ .lo = 0x00, .hi = RegexSet.max_cp }}
         else if (eq(u8, prop, "ASCII"))
@@ -496,13 +540,7 @@ const RegexProps = struct {
         else if (eq(u8, prop, "ASCII_Hex_Digit") or eq(u8, prop, "AHex") or eq(u8, prop, "Hex_Digit") or eq(u8, prop, "Hex"))
             &.{ .{ .lo = '0', .hi = '9' }, .{ .lo = 'A', .hi = 'F' }, .{ .lo = 'a', .hi = 'f' } }
         else if (eq(u8, prop, "White_Space") or eq(u8, prop, "space") or eq(u8, prop, "Z") or eq(u8, prop, "Separator"))
-            &.{
-                .{ .lo = 0x09, .hi = 0x0D },     .{ .lo = 0x20, .hi = 0x20 },
-                .{ .lo = 0xA0, .hi = 0xA0 },     .{ .lo = 0x1680, .hi = 0x1680 },
-                .{ .lo = 0x2000, .hi = 0x200A }, .{ .lo = 0x2028, .hi = 0x2029 },
-                .{ .lo = 0x202F, .hi = 0x202F }, .{ .lo = 0x205F, .hi = 0x205F },
-                .{ .lo = 0x3000, .hi = 0x3000 }, .{ .lo = 0xFEFF, .hi = 0xFEFF },
-            }
+            &.{ .{ .lo = 0x09, .hi = 0x0D }, .{ .lo = 0x20, .hi = 0x20 }, .{ .lo = 0xA0, .hi = 0xA0 }, .{ .lo = 0x1680, .hi = 0x1680 }, .{ .lo = 0x2000, .hi = 0x200A }, .{ .lo = 0x2028, .hi = 0x2029 }, .{ .lo = 0x202F, .hi = 0x202F }, .{ .lo = 0x205F, .hi = 0x205F }, .{ .lo = 0x3000, .hi = 0x3000 }, .{ .lo = 0xFEFF, .hi = 0xFEFF } }
         else if (eq(u8, prop, "Lu") or eq(u8, prop, "Uppercase_Letter") or eq(u8, prop, "Uppercase") or eq(u8, prop, "Upper"))
             &.{ .{ .lo = 'A', .hi = 'Z' }, .{ .lo = 0x00C0, .hi = 0x00D6 }, .{ .lo = 0x00D8, .hi = 0x00DE } }
         else if (eq(u8, prop, "Ll") or eq(u8, prop, "Lowercase_Letter") or eq(u8, prop, "Lowercase") or eq(u8, prop, "Lower"))
@@ -510,22 +548,9 @@ const RegexProps = struct {
         else if (eq(u8, prop, "N") or eq(u8, prop, "Number") or eq(u8, prop, "Nd") or eq(u8, prop, "Decimal_Number"))
             &.{.{ .lo = '0', .hi = '9' }}
         else if (eq(u8, prop, "P") or eq(u8, prop, "Punctuation"))
-            &.{
-                .{ .lo = 0x21, .hi = 0x23 },     .{ .lo = 0x25, .hi = 0x2A },
-                .{ .lo = 0x2C, .hi = 0x2F },     .{ .lo = 0x3A, .hi = 0x3B },
-                .{ .lo = 0x3F, .hi = 0x40 },     .{ .lo = 0x5B, .hi = 0x5D },
-                .{ .lo = 0x5F, .hi = 0x5F },     .{ .lo = 0x7B, .hi = 0x7B },
-                .{ .lo = 0x7D, .hi = 0x7D },     .{ .lo = 0x2010, .hi = 0x2027 },
-                .{ .lo = 0x3001, .hi = 0x3003 }, .{ .lo = 0x3008, .hi = 0x3011 },
-            }
+            &.{ .{ .lo = 0x21, .hi = 0x23 }, .{ .lo = 0x25, .hi = 0x2A }, .{ .lo = 0x2C, .hi = 0x2F }, .{ .lo = 0x3A, .hi = 0x3B }, .{ .lo = 0x3F, .hi = 0x40 }, .{ .lo = 0x5B, .hi = 0x5D }, .{ .lo = 0x5F, .hi = 0x5F }, .{ .lo = 0x7B, .hi = 0x7B }, .{ .lo = 0x7D, .hi = 0x7D }, .{ .lo = 0x2010, .hi = 0x2027 }, .{ .lo = 0x3001, .hi = 0x3003 }, .{ .lo = 0x3008, .hi = 0x3011 } }
         else if (eq(u8, prop, "S") or eq(u8, prop, "Symbol"))
-            &.{
-                .{ .lo = '$', .hi = '$' },       .{ .lo = '+', .hi = '+' },
-                .{ .lo = '<', .hi = '>' },       .{ .lo = '^', .hi = '^' },
-                .{ .lo = '`', .hi = '`' },       .{ .lo = '|', .hi = '|' },
-                .{ .lo = '~', .hi = '~' },       .{ .lo = 0x00A2, .hi = 0x00A6 },
-                .{ .lo = 0x20A0, .hi = 0x20CF },
-            }
+            &.{ .{ .lo = '$', .hi = '$' }, .{ .lo = '+', .hi = '+' }, .{ .lo = '<', .hi = '>' }, .{ .lo = '^', .hi = '^' }, .{ .lo = '`', .hi = '`' }, .{ .lo = '|', .hi = '|' }, .{ .lo = '~', .hi = '~' }, .{ .lo = 0x00A2, .hi = 0x00A6 }, .{ .lo = 0x20A0, .hi = 0x20CF } }
         else if (eq(u8, prop, "Emoji"))
             &.{ .{ .lo = 0x231A, .hi = 0x231B }, .{ .lo = 0x2600, .hi = 0x27BF }, .{ .lo = 0x1F300, .hi = 0x1FAFF } }
         else if (eq(u8, prop, "L") or eq(u8, prop, "Letter") or eq(u8, prop, "Alphabetic") or eq(u8, prop, "Alpha") or eq(u8, prop, "ID_Start") or eq(u8, prop, "IDS") or eq(u8, prop, "XID_Start"))

@@ -8,6 +8,7 @@ const CallableProps = struct {
         while (it.next()) |ptr| ptr.*.drop();
         named_props.deinit(allocator);
         named_props = .empty;
+        ShapeTable.cleanup();
     }
 
     fn getProps(c: Callable) ?*Collection {

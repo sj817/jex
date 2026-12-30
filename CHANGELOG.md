@@ -1,10 +1,19 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.55`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.56`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.55`）
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.56`）
+
+### `v0.1.0-alpha.56` — 2026-12-29
+
+- **路线 B 第三阶段：隐藏类 Shape、单态内联缓存（IC）、RegExp 零堆分配快路径、HTTP 低延迟与方法派发裁剪**：
+  - **隐藏类 `ShapeTable` + 单态 `PropIC` / `MethodIC` / `lit_shapes` + 数值索引直达**（`src/prop-shape.zig`、`src/container.zig`、`src/container-ops.zig`、`src/class.zig`、`src/object-extra.zig`、`src/fn-props.zig`、`src/codegen.zig`、`src/codegen-ops.zig`）：在维持 `Collection <= 104B` 不变的前提下引入 `shape_id: u32` 与隐藏类转移树（含 `#private` 私有字段保 Shape 与类根 Shape 区分）；代码生成使用模块级静态 `prop_ics`/`method_ics`/`lit_shapes` 数组（零匿名 struct 膨胀），静态字符串属性读写走 3~4 指令单态 `PropIC`（含可能抛异常的 `emitOwnedBinary` 写路径），静态对象字面量通过 `ShapeTable.makeObjCached` 缓存 Shape，`arr[i]`/`arr[i]=v` 数值索引直达 `getNum`/`setNum`（彻底消除 `f64 → 字符串 → parseInt` 往返），慢路径切换为 O(1) `switch (self.kind)` 分派。
+  - **RegExp 栈缓冲与 ASCII 零堆分配快路径**（`src/regex.zig`、`src/regex-vm.zig`）：新增 256 单元栈上 `UnitsBuf`、`RegexVm.testAt` 零分组堆分配执行、栈上 VM 状态与 `CapSave` 回溯保存、非多行 `^` 首锚快速失败与首字面量 `indexOfScalarPos` 跳扫，以及零 `Pack` 匹配数组直建。
+  - **HTTP Server 低延迟与零拷贝响应头**（`src/node-http-server.zig`、`src/node-http-agent.zig`、`src/node-http-client.zig`、`src/timers.zig`）：接入 Zig 0.16.0 原生 Windows AFD `IOCTL.AFD.SOCKOPT` 与 POSIX `TCP_NODELAY = 1`；`HttpServerRes.headers`/`status_message` 直接分配在 `work_alloc` 并借 `finished_ex` 零拷贝移交（完整保留 `end()` 后 `getHeader()`/`statusMessage` 语义）；`HttpIncoming` 缓存 `url_v`；`HttpServerRuntime.poll()` 引入原子标志跳过冗余锁；`EventLoop` 与 `connWorker` 实现并发感知自适应短自旋唤醒（低并发降延迟、高并发零争用、空闲 0% CPU）。
+  - **`Builtins.method` 三层编译期裁剪与类型推断扩展**（`src/builtins.zig`、`src/node-dispatch.zig`、`src/node-dispatch-extra.zig`、`src/type-infer.ts`、`src/codegen-rt.zig`）：补齐 `Builtins.method` 缺失的 `has_accessor`/`has_proto` 1-bit 守卫，将对象/类/代理动态方法派发抽离为共享非 comptime 函数，并建立覆盖全仓 827/827 个内置方法名的三层编译期裁剪表消除用户方法名 300x 单态化膨胀；按需裁剪 `string-extra.zig` 与 `class.zig`（`FIB_ZIG_LINES = 5858 < 6000`）；`src/type-infer.ts` 新增 50+ 纯数值/布尔内置返回值推断、0 参纯数值函数与完整 `Math` 家族覆盖。
+  - **实测成绩（`--fast` vs Node 24，全部 0 泄漏）**：`polka@0.5.2` 体积缩至 **2.91 MB**、冷启动 **16.2 ms**（9.9x）、顺序 **7380 req/s（1.38x）**、并发 **12667 req/s（1.25x）**；`hono@4.13.28` 体积缩至 **5.19 MB**、冷启动 **24.9 ms**（9.2x）、顺序 **3663 req/s（1.33x）**、并发 **7892 req/s（1.31x）**；`express@5.3.0` 体积缩至 **13.39 MB**、顺序提速至 **2715 req/s**（距 Node 2770 仅 2%）、并发 **7062 req/s（1.49x）**；4 项计算基准全面胜出（`fib(38)` 1.74x、`mandelbrot` 1.40x、`sum_loop` 1.38x、`bitwise` 2.56x）；新增 `perf-phase3-56.ts` 与 `perf-phase3-56-noarc.ts` 双模式回归测试。
 
 ### `v0.1.0-alpha.55` — 2026-12-29
 

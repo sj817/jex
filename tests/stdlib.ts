@@ -141,12 +141,20 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   stage25Wave3GreenTests(hooks)
   stage26Wave4GreenTests(hooks)
   perfPhase2Tests(hooks)
+  perfPhase3Tests(hooks)
 }
 
 function perfPhase2Tests({ checkCollections }: RunnerHooks) {
   checkCollections('tests/fixtures/perf-phase2-55.ts', [], [[], ['long']])
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/perf-phase2-55-noarc.ts', flags, [[], ['long']])
+  }
+}
+
+function perfPhase3Tests({ checkCollections }: RunnerHooks) {
+  checkCollections('tests/fixtures/perf-phase3-56.ts', [], [[], ['long']])
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/perf-phase3-56-noarc.ts', flags, [[], ['long']])
   }
 }
 

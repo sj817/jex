@@ -531,43 +531,60 @@ const NodeDispatchExtra = struct {
         };
     }
 
+    const extra_methods = .{
+        .{ .array_buffer, feat.binary, BinaryViews, "abMethod", "|resize|slice|transfer|transferToFixedLength|" },
+        .{ .typed_array, feat.binary, BinaryViews, "taMethod", "|at|copyWithin|entries|every|fill|filter|find|findIndex|forEach|includes|indexOf|join|keys|lastIndexOf|map|reduce|reverse|set|slice|some|sort|subarray|toReversed|toSorted|toString|values|" },
+        .{ .data_view, feat.binary, BinaryViews, "dvMethod", "@dv" },
+        .{ .blob, feat.binary, BlobBuiltin, "method", "|arrayBuffer|bytes|slice|stream|text|" },
+        .{ .string_decoder, feat.binary, StringDecoderBuiltin, "method", "|end|write|" },
+        .{ .child_process, feat.child_proc, NodeChildProcess, "procMethod", "|kill|off|on|once|ref|removeListener|unref|" },
+        .{ .child_stream, feat.child_proc, NodeChildProcess, "streamMethod", "|end|on|write|" },
+        .{ .node_stream, feat.streams, NodeStream, "method", "|addListener|cork|destroy|emit|end|eventNames|isPaused|listenerCount|listeners|off|on|once|pause|pipe|prependListener|prependOnceListener|push|rawListeners|read|removeAllListeners|removeListener|resume|setEncoding|uncork|unpipe|write|" },
+        .{ .net_server, feat.net, NodeNet, "serverMethod", "|address|close|listen|off|on|once|removeListener|" },
+        .{ .net_socket, feat.net, NodeNet, "socketMethod", "|connect|destroy|end|off|on|once|removeListener|setEncoding|write|" },
+        .{ .dgram_socket, feat.net, NodeDgram, "method", "|addMembership|address|bind|close|dropMembership|getRecvBufferSize|getSendBufferSize|off|on|once|removeListener|send|setBroadcast|setMulticastInterface|setMulticastLoopback|setMulticastTTL|setRecvBufferSize|setSendBufferSize|setTTL|" },
+        .{ .readline, feat.streams, NodeReadline, "method", "|addListener|close|off|on|once|pause|question|removeAllListeners|removeListener|resume|write|" },
+        .{ .web_stream, feat.streams, WebStreams, "method", "|abort|cancel|close|enqueue|error|getReader|getWriter|pipeThrough|pipeTo|read|releaseLock|respond|respondWithNewView|tee|terminate|write|" },
+        .{ .form_data, feat.http_web, FormDataBuiltin, "method", "|append|delete|entries|forEach|get|getAll|has|keys|set|values|" },
+        .{ .crypto_cipher, feat.crypto, NodeCryptoCipher, "method", "|final|getAuthTag|setAAD|setAuthTag|setAutoPadding|update|" },
+        .{ .console_obj, feat.util_web and feat.streams, NodeConsole, "method", "|assert|count|countReset|debug|dir|error|group|groupCollapsed|groupEnd|info|log|table|time|timeEnd|timeLog|warn|" },
+        .{ .crypto_key, feat.crypto_asym, NodeCryptoAsym, "keyMethod", "|equals|export|" },
+        .{ .crypto_sign, feat.crypto_asym, NodeCryptoSign, "method", "|sign|update|verify|" },
+        .{ .crypto_ecdh, feat.crypto_asym, CryptoEcdhObj, "method", "|computeSecret|generateKeys|getPrivateKey|getPublicKey|setPrivateKey|" },
+        .{ .crypto_dh, feat.crypto_asym, CryptoDhObj, "method", "|computeSecret|generateKeys|getGenerator|getPrime|getPrivateKey|getPublicKey|setPrivateKey|setPublicKey|" },
+        .{ .x509_cert, feat.crypto_asym, X509CertObj, "method", "|checkIssued|toJSON|toString|verify|" },
+        .{ .diag_channel, feat.als_diag, NodeDiagChannel, "method", "|publish|subscribe|unsubscribe|" },
+        .{ .async_local, feat.als_diag, NodeAsyncHooks, "method", "|disable|enterWith|exit|getStore|run|" },
+        .{ .web_socket, feat.ws, WebSocketBuiltin, "method", "|addEventListener|close|removeEventListener|send|" },
+        .{ .message_port, feat.mc, MessageChannelBuiltin, "portMethod", "|addEventListener|addListener|close|dispatchEvent|listenerCount|off|on|once|postMessage|ref|removeAllListeners|removeEventListener|removeListener|start|unref|" },
+        .{ .tls_socket, feat.tls, NodeTls, "socketMethod", "|addListener|destroy|end|getProtocol|off|on|once|removeAllListeners|removeListener|setEncoding|write|" },
+        .{ .test_ctx, feat.test_rt, NodeTest, "ctxMethod", "|diagnostic|plan|skip|test|todo|" },
+        .{ .fs_dir, feat.fs_os, FsDirObj, "method", "|close|closeSync|read|readSync|" },
+        .{ .fs_handle, feat.fs_os, FsFileHandleObj, "method", "|appendFile|chmod|chown|close|createReadStream|createWriteStream|datasync|read|readableWebStream|readFile|readLines|readv|stat|sync|truncate|utimes|write|writeFile|writev|" },
+        .{ .mime_type, feat.util_web, MimeTypeObj, "method", "|toJSON|toString|" },
+        .{ .mime_params, feat.util_web, MimeParamsObj, "method", "|delete|entries|get|has|keys|set|toString|values|" },
+        .{ .net_blocklist, feat.net, NetBlockListObj, "method", "|addAddress|addRange|addSubnet|check|" },
+        .{ .broadcast_channel, feat.mc, BroadcastChannelBuiltin, "method", "|addEventListener|close|dispatchEvent|postMessage|ref|removeEventListener|unref|" },
+        .{ .test_mock, feat.test_rt, NodeTestMock, "method", "|callCount|mockImplementation|mockImplementationOnce|resetCalls|restore|" },
+    };
+    fn matchMethod(comptime spec: []const u8, comptime name: []const u8) bool {
+        if (comptime eq(u8, spec, "@dv")) {
+            return comptime name.len >= 7 and (std.mem.startsWith(u8, name, "get") or std.mem.startsWith(u8, name, "set")) and
+                Builtins.inList("|Int8|Uint8|Int16|Uint16|Int32|Uint32|Float16|Float32|Float64|BigInt64|BigUint64|", name[3..]);
+        }
+        return comptime Builtins.inList(spec, name);
+    }
+    fn hasExtendedMethod(comptime name: []const u8) bool {
+        inline for (extra_methods) |sp| if (comptime sp[1] and matchMethod(sp[4], name)) return true;
+        return false;
+    }
     fn extendedMethod(comptime name: []const u8, base: V, args: []const V) V {
-        return switch (base.collection.kind) {
-            .array_buffer => if (comptime feat.binary) BinaryViews.abMethod(name, base, args) else unreachable,
-            .typed_array => if (comptime feat.binary) BinaryViews.taMethod(name, base, args) else unreachable,
-            .data_view => if (comptime feat.binary) BinaryViews.dvMethod(name, base, args) else unreachable,
-            .blob => if (comptime feat.binary) BlobBuiltin.method(name, base, args) else unreachable,
-            .string_decoder => if (comptime feat.binary) StringDecoderBuiltin.method(name, base, args) else unreachable,
-            .child_process => if (comptime feat.child_proc) NodeChildProcess.procMethod(name, base, args) else unreachable,
-            .child_stream => if (comptime feat.child_proc) NodeChildProcess.streamMethod(name, base, args) else unreachable,
-            .node_stream => if (comptime feat.streams) NodeStream.method(name, base, args) else unreachable,
-            .net_server => if (comptime feat.net) NodeNet.serverMethod(name, base, args) else unreachable,
-            .net_socket => if (comptime feat.net) NodeNet.socketMethod(name, base, args) else unreachable,
-            .dgram_socket => if (comptime feat.net) NodeDgram.method(name, base, args) else unreachable,
-            .readline => if (comptime feat.streams) NodeReadline.method(name, base, args) else unreachable,
-            .web_stream => if (comptime feat.streams) WebStreams.method(name, base, args) else unreachable,
-            .form_data => if (comptime feat.http_web) FormDataBuiltin.method(name, base, args) else unreachable,
-            .crypto_cipher => if (comptime feat.crypto) NodeCryptoCipher.method(name, base, args) else unreachable,
-            .console_obj => if (comptime feat.util_web and feat.streams) NodeConsole.method(name, base, args) else unreachable,
-            .crypto_key => if (comptime feat.crypto_asym) NodeCryptoAsym.keyMethod(name, base, args) else unreachable,
-            .crypto_sign => if (comptime feat.crypto_asym) NodeCryptoSign.method(name, base, args) else unreachable,
-            .crypto_ecdh => if (comptime feat.crypto_asym) CryptoEcdhObj.method(name, base, args) else unreachable,
-            .crypto_dh => if (comptime feat.crypto_asym) CryptoDhObj.method(name, base, args) else unreachable,
-            .x509_cert => if (comptime feat.crypto_asym) X509CertObj.method(name, base, args) else unreachable,
-            .diag_channel => if (comptime feat.als_diag) NodeDiagChannel.method(name, base, args) else unreachable,
-            .async_local => if (comptime feat.als_diag) NodeAsyncHooks.method(name, base, args) else unreachable,
-            .web_socket => if (comptime feat.ws) WebSocketBuiltin.method(name, base, args) else unreachable,
-            .message_port => if (comptime feat.mc) MessageChannelBuiltin.portMethod(name, base, args) else unreachable,
-            .tls_socket => if (comptime feat.tls) NodeTls.socketMethod(name, base, args) else unreachable,
-            .test_ctx => if (comptime feat.test_rt) NodeTest.ctxMethod(name, base, args) else unreachable,
-            .fs_dir => if (comptime feat.fs_os) FsDirObj.method(name, base, args) else unreachable,
-            .fs_handle => if (comptime feat.fs_os) FsFileHandleObj.method(name, base, args) else unreachable,
-            .mime_type => if (comptime feat.util_web) MimeTypeObj.method(name, base, args) else unreachable,
-            .mime_params => if (comptime feat.util_web) MimeParamsObj.method(name, base, args) else unreachable,
-            .net_blocklist => if (comptime feat.net) NetBlockListObj.method(name, base, args) else unreachable,
-            .broadcast_channel => if (comptime feat.mc) BroadcastChannelBuiltin.method(name, base, args) else unreachable,
-            .test_mock => if (comptime feat.test_rt) NodeTestMock.method(name, base, args) else unreachable,
-            else => unreachable,
-        };
+        const k = base.collection.kind;
+        inline for (extra_methods) |sp| {
+            if (comptime sp[1] and matchMethod(sp[4], name)) {
+                if (k == sp[0]) return @field(sp[2], sp[3])(name, base, args);
+            }
+        }
+        Builtins.failMethod();
     }
 };

@@ -50,20 +50,44 @@ const EventLoop = struct {
     var wake_state: std.atomic.Value(u32) = .init(0);
 
     fn wake() void {
-        if (wake_state.swap(2, .seq_cst) == 1) {
-            global_io.futexWake(u32, &wake_state.raw, 1);
-        }
+        if (wake_state.swap(2, .seq_cst) == 1) global_io.futexWake(u32, &wake_state.raw, 1);
     }
 
-    fn waitForWork(max_ns: i64) void {
-        if (max_ns <= 0) return;
+    fn hasFastWakeIo() bool {
+        if (comptime feat.http_node) if (HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive()) return true;
+        if (comptime feat.fetch) if (FetchRuntime.hasActive()) return true;
+        if (comptime feat.net) if (NetRuntime.hasActive() or DgramRuntime.hasActive()) return true;
+        return false;
+    }
+
+    fn waitForWork(max_ns: i64, allow_spin: bool) void {
+        var wait_ns = max_ns;
+        if (wait_ns <= 0) return;
+        if (allow_spin) {
+            const spin_ns: i96 = @min(@as(i96, wait_ns), 120 * std.time.ns_per_us);
+            const deadline = monotonicNs() + spin_ns;
+            while (true) {
+                for (0..64) |_| {
+                    if (wake_state.load(.acquire) == 2) {
+                        _ = wake_state.swap(0, .seq_cst);
+                        return;
+                    }
+                    std.atomic.spinLoopHint();
+                }
+                const now = monotonicNs();
+                if (now >= deadline) {
+                    const rem = @as(i96, wait_ns) - (spin_ns + (now - deadline));
+                    if (rem <= 0) return;
+                    wait_ns = @intCast(rem);
+                    break;
+                }
+            }
+        }
         if (wake_state.cmpxchgStrong(0, 1, .seq_cst, .acquire) != null) {
             _ = wake_state.swap(0, .seq_cst);
             return;
         }
-        const timeout: std.Io.Timeout = .{
-            .duration = .{ .raw = .fromNanoseconds(max_ns), .clock = .awake },
-        };
+        const timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromNanoseconds(wait_ns), .clock = .awake } };
         global_io.futexWaitTimeout(u32, &wake_state.raw, 1, timeout) catch {};
         _ = wake_state.swap(0, .seq_cst);
     }
@@ -420,22 +444,14 @@ const EventLoop = struct {
 
     fn pollNetwork() bool {
         var did = RtHelpers.drainPendingCalls();
-        if (comptime feat.fetch) if (pending == null and FetchRuntime.poll()) {
-            did = true;
-        };
+        if (comptime feat.fetch) did = (pending == null and FetchRuntime.poll()) or did;
         if (comptime feat.http_node) {
             if (pending == null and HttpServerRuntime.poll()) did = true;
             if (pending == null and HttpClientRuntime.poll()) did = true;
-            if (comptime feat.tls and feat.mbedtls) if (pending == null and NodeHttpsServer.pump()) {
-                did = true;
-            };
+            if (comptime feat.tls and feat.mbedtls) did = (pending == null and NodeHttpsServer.pump()) or did;
         }
-        if (comptime feat.child_proc) if (pending == null and ChildProcessRuntime.poll()) {
-            did = true;
-        };
-        if (comptime feat.cp_ipc) if (pending == null and NodeCpIpc.pump()) {
-            did = true;
-        };
+        if (comptime feat.child_proc) did = (pending == null and ChildProcessRuntime.poll()) or did;
+        if (comptime feat.cp_ipc) did = (pending == null and NodeCpIpc.pump()) or did;
         if (comptime feat.streams) {
             if (pending == null and StreamRuntime.poll()) did = true;
             if (pending == null and WebStreamRuntime.poll()) did = true;
@@ -446,30 +462,23 @@ const EventLoop = struct {
             if (pending == null and DnsRuntime.poll()) did = true;
             if (pending == null and DnsRecordRuntime.poll()) did = true;
         }
-        if (comptime feat.ws) if (pending == null and WebSocketRuntime.poll()) {
-            did = true;
-        };
+        if (comptime feat.ws) did = (pending == null and WebSocketRuntime.poll()) or did;
         if (comptime feat.mc) {
             if (pending == null and WorkerBuiltin.poll()) did = true;
             if (pending == null and MessageChannelRuntime.poll()) did = true;
         }
         if (comptime feat.tls) {
             if (pending == null and TlsRuntime.poll()) did = true;
-            if (comptime feat.mbedtls) if (pending == null and NodeTlsServer.pump()) {
-                did = true;
-            };
+            if (comptime feat.mbedtls) did = (pending == null and NodeTlsServer.pump()) or did;
         }
-        if (comptime feat.http2) if (pending == null and NodeHttp2.pump()) {
-            did = true;
-        };
-        if (comptime feat.test_rt) if (pending == null and TestRuntime.poll()) {
-            did = true;
-        };
+        if (comptime feat.http2) did = (pending == null and NodeHttp2.pump()) or did;
+        if (comptime feat.test_rt) did = (pending == null and TestRuntime.poll()) or did;
         return did;
     }
 
     fn run() void {
         Microtasks.drainTick();
+        var just_did_work = false;
         while (pending == null) {
             purgeCancelled();
             if (!hasRefedWork()) {
@@ -485,12 +494,14 @@ const EventLoop = struct {
             }
             if (Microtasks.hasPending()) {
                 Microtasks.drainTick();
+                just_did_work = true;
                 continue;
             }
             if (wake_state.load(.monotonic) != 0) _ = wake_state.swap(0, .seq_cst);
             if (pollNetwork()) {
                 if (pending != null) break;
                 Microtasks.drainTick();
+                just_did_work = true;
                 continue;
             }
             const ran_timers = runTimersPhase();
@@ -498,12 +509,17 @@ const EventLoop = struct {
             const ran_imms = runImmediatesPhase();
             if (pending != null) break;
             purgeCancelled();
-            if (ran_timers or ran_imms or Microtasks.hasPending() or immediates.items.len > 0 or RtHelpers.hasPendingCalls()) continue;
+            if (ran_timers or ran_imms or Microtasks.hasPending() or immediates.items.len > 0 or RtHelpers.hasPendingCalls()) {
+                just_did_work = true;
+                continue;
+            }
+            const allow_spin = just_did_work and hasFastWakeIo();
+            just_did_work = false;
             const wait_cap: i96 = if (hasPollingNetworkWork()) 250 * std.time.ns_per_us else 50 * std.time.ns_per_ms;
             if (nextWaitNs()) |wait_ns| {
-                if (wait_ns > 0) waitForWork(@intCast(@min(wait_ns, wait_cap)));
+                if (wait_ns > 0) waitForWork(@intCast(@min(wait_ns, wait_cap)), allow_spin);
             } else if (hasNetworkWork()) {
-                waitForWork(@intCast(wait_cap));
+                waitForWork(@intCast(wait_cap), allow_spin);
             }
         }
         cleanup();

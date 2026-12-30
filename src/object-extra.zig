@@ -259,7 +259,10 @@ const ObjectExtra = struct {
         const out = Builtins.arg(args, 0).read();
         const target_c: ?*Collection = if (out == .collection) out.collection else if (out == .callable) CallableProps.ensureProps(out.callable) else null;
         if (target_c) |c| {
-            if (frz) c.is_frozen = true;
+            if (frz) {
+                c.is_frozen = true;
+                c.shape_id = 0;
+            }
             if (sl) c.is_sealed = true;
             c.is_extensible = false;
         }
@@ -386,6 +389,7 @@ const ObjectExtra = struct {
         }
         if (isCyclic(proto, t.props) or (t.owner != null and isCyclic(proto, t.owner.?))) return Flow.throwError("TypeError", "Cyclic __proto__ value");
         if (t.props.lookup("\x00proto")) |sl| sl.replace(proto.read()) else appendPair(t.props, str("\x00proto"), proto.read());
+        t.props.shape_id = 0;
         return obj.read();
     }
 };

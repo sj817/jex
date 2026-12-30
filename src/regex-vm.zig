@@ -7,7 +7,7 @@ const RegexVm = struct {
         end: usize,
         groups: []?Span,
         fn deinit(self: Match) void {
-            allocator.free(self.groups);
+            if (self.groups.len > 0) allocator.free(self.groups);
         }
     };
 
@@ -22,8 +22,42 @@ const RegexVm = struct {
     backward: bool = false,
 
     const max_steps: usize = 500_000;
+    const max_stack_caps: usize = 16;
+    const max_stack_reps: usize = 8;
 
-    fn foldChar(u: u16, ignore_case: bool, unicode: bool) u16 {
+    const CapSave = struct {
+        s_buf: [max_stack_caps]?usize = undefined,
+        e_buf: [max_stack_caps]?usize = undefined,
+        s: []?usize = &.{},
+        e: []?usize = &.{},
+        heap: bool = false,
+
+        fn save(self: *CapSave, starts: []const ?usize, ends: []const ?usize) void {
+            const n = starts.len;
+            if (n > max_stack_caps) {
+                self.heap = true;
+                self.s = allocator.dupe(?usize, starts) catch @panic("out of memory");
+                self.e = allocator.dupe(?usize, ends) catch @panic("out of memory");
+            } else {
+                @memcpy(self.s_buf[0..n], starts);
+                @memcpy(self.e_buf[0..n], ends);
+                self.s = self.s_buf[0..n];
+                self.e = self.e_buf[0..n];
+            }
+        }
+        fn restore(self: *const CapSave, starts: []?usize, ends: []?usize) void {
+            @memcpy(starts, self.s);
+            @memcpy(ends, self.e);
+        }
+        fn deinit(self: *const CapSave) void {
+            if (self.heap) {
+                allocator.free(self.s);
+                allocator.free(self.e);
+            }
+        }
+    };
+
+    inline fn foldChar(u: u16, ignore_case: bool, unicode: bool) u16 {
         if (!ignore_case) return u;
         if (u >= 'A' and u <= 'Z') return u + 32;
         if ((u >= 0x00C0 and u <= 0x00D6) or (u >= 0x00D8 and u <= 0x00DE)) return u + 32;
@@ -33,13 +67,13 @@ const RegexVm = struct {
         }
         return u;
     }
-    fn isLineTerminator(cp: u32) bool {
+    inline fn isLineTerminator(cp: u32) bool {
         return cp == '\n' or cp == '\r' or cp == 0x2028 or cp == 0x2029;
     }
-    fn isWordChar(cp: u32) bool {
+    inline fn isWordChar(cp: u32) bool {
         return (cp >= 'a' and cp <= 'z') or (cp >= 'A' and cp <= 'Z') or (cp >= '0' and cp <= '9') or cp == '_';
     }
-    fn matchShorthand(kind: Shorthand, cp: u32) bool {
+    inline fn matchShorthand(kind: Shorthand, cp: u32) bool {
         if (cp > 0xFFFF) return kind == .not_digit or kind == .not_word or kind == .not_space;
         const u: u16 = @intCast(cp);
         return switch (kind) {
@@ -97,29 +131,46 @@ const RegexVm = struct {
         const saved_cnt = self.counters[r.slot];
         const saved_mark = self.marks[r.slot];
         const cap_n = r.cap_count;
-        var saved_s: []?usize = &.{};
-        var saved_e: []?usize = &.{};
-        if (cap_n > 0) {
-            const first = r.first_cap - 1;
-            saved_s = allocator.dupe(?usize, self.starts[first..][0..cap_n]) catch @panic("out of memory");
-            saved_e = allocator.dupe(?usize, self.ends[first..][0..cap_n]) catch @panic("out of memory");
-            @memset(self.starts[first..][0..cap_n], null);
-            @memset(self.ends[first..][0..cap_n], null);
+        if (cap_n == 0) {
+            self.counters[r.slot] = iter + 1;
+            self.marks[r.slot] = pos;
+            if (self.run(r.body, pos)) return true;
+            self.counters[r.slot] = saved_cnt;
+            self.marks[r.slot] = saved_mark;
+            return false;
         }
-        defer if (cap_n > 0) {
-            allocator.free(saved_s);
-            allocator.free(saved_e);
-        };
-        self.counters[r.slot] = iter + 1;
-        self.marks[r.slot] = pos;
-        if (self.run(r.body, pos)) return true;
-        self.counters[r.slot] = saved_cnt;
-        self.marks[r.slot] = saved_mark;
-        if (cap_n > 0) {
+        if (cap_n == 1) {
             const first = r.first_cap - 1;
-            @memcpy(self.starts[first..][0..cap_n], saved_s);
-            @memcpy(self.ends[first..][0..cap_n], saved_e);
+            const saved_s = self.starts[first];
+            const saved_e = self.ends[first];
+            self.starts[first] = null;
+            self.ends[first] = null;
+            self.counters[r.slot] = iter + 1;
+            self.marks[r.slot] = pos;
+            if (self.run(r.body, pos)) return true;
+            self.counters[r.slot] = saved_cnt;
+            self.marks[r.slot] = saved_mark;
+            self.starts[first] = saved_s;
+            self.ends[first] = saved_e;
+            return false;
         }
+        return @call(.never_inline, runRepeatBodyCaps, .{ self, r.slot, r.body, r.first_cap - 1, cap_n, pos, iter });
+    }
+
+    fn runRepeatBodyCaps(self: *RegexVm, slot: usize, body: usize, first: usize, cap_n: usize, pos: usize, iter: usize) bool {
+        const saved_cnt = self.counters[slot];
+        const saved_mark = self.marks[slot];
+        var snap: CapSave = .{};
+        snap.save(self.starts[first..][0..cap_n], self.ends[first..][0..cap_n]);
+        defer snap.deinit();
+        @memset(self.starts[first..][0..cap_n], null);
+        @memset(self.ends[first..][0..cap_n], null);
+        self.counters[slot] = iter + 1;
+        self.marks[slot] = pos;
+        if (self.run(body, pos)) return true;
+        self.counters[slot] = saved_cnt;
+        self.marks[slot] = saved_mark;
+        snap.restore(self.starts[first..][0..cap_n], self.ends[first..][0..cap_n]);
         return false;
     }
 
@@ -186,27 +237,30 @@ const RegexVm = struct {
     }
 
     fn runAssertion(self: *RegexVm, positive: bool, body: usize, next: usize, pos: usize, is_behind: bool) bool {
-        const cap_n = self.starts.len;
-        const saved_s = allocator.dupe(?usize, self.starts) catch @panic("out of memory");
-        const saved_e = allocator.dupe(?usize, self.ends) catch @panic("out of memory");
-        defer allocator.free(saved_s);
-        defer allocator.free(saved_e);
+        if (self.starts.len > 0) return @call(.never_inline, runAssertionCaps, .{ self, positive, body, next, pos, is_behind });
+        const prev_dir = self.backward;
+        self.backward = is_behind;
+        const matched = self.run(body, pos);
+        self.backward = prev_dir;
+        if (self.steps > max_steps or matched != positive) return false;
+        return self.run(next, pos);
+    }
+
+    fn runAssertionCaps(self: *RegexVm, positive: bool, body: usize, next: usize, pos: usize, is_behind: bool) bool {
+        var snap: CapSave = .{};
+        snap.save(self.starts, self.ends);
+        defer snap.deinit();
         const prev_dir = self.backward;
         self.backward = is_behind;
         const matched = self.run(body, pos);
         self.backward = prev_dir;
         if (self.steps > max_steps or matched != positive) {
-            @memcpy(self.starts[0..cap_n], saved_s);
-            @memcpy(self.ends[0..cap_n], saved_e);
+            snap.restore(self.starts, self.ends);
             return false;
         }
-        if (!positive) {
-            @memcpy(self.starts[0..cap_n], saved_s);
-            @memcpy(self.ends[0..cap_n], saved_e);
-        }
+        if (!positive) snap.restore(self.starts, self.ends);
         if (self.run(next, pos)) return true;
-        @memcpy(self.starts[0..cap_n], saved_s);
-        @memcpy(self.ends[0..cap_n], saved_e);
+        snap.restore(self.starts, self.ends);
         return false;
     }
 
@@ -283,43 +337,73 @@ const RegexVm = struct {
         }
     }
 
-    fn execAt(re: *const RegexObject, input: []const u16, from: usize, anchored: bool) ?Match {
-        const starts = allocator.alloc(?usize, re.capture_count) catch @panic("out of memory");
-        const ends = allocator.alloc(?usize, re.capture_count) catch @panic("out of memory");
-        const counters = allocator.alloc(usize, re.rep_slots) catch @panic("out of memory");
-        const marks = allocator.alloc(usize, re.rep_slots) catch @panic("out of memory");
-        defer {
+    fn execCore(re: *const RegexObject, input: []const u16, from: usize, anchored: bool, comptime with_groups: bool) ?(if (with_groups) Match else Span) {
+        const start_anchored = !re.flags.multiline and re.code.len > 0 and re.code[0] == .anchor_start;
+        if (start_anchored and from > 0) return null;
+        const only_once = anchored or start_anchored;
+        const lead_char: ?u16 = if (!re.flags.ignore_case and re.code.len > 0 and re.code[0] == .char) blk: {
+            const c = re.code[0].char;
+            break :blk if (!re.flags.isUnicode() or c < 0xD800 or c > 0xDFFF) c else null;
+        } else null;
+        if (lead_char) |ch| if (only_once and (from >= input.len or input[from] != ch)) return null;
+        const cap_n = re.capture_count;
+        const rep_n = re.rep_slots;
+        var starts_buf: [max_stack_caps]?usize = undefined;
+        var ends_buf: [max_stack_caps]?usize = undefined;
+        var cnt_buf: [max_stack_reps]usize = undefined;
+        var mark_buf: [max_stack_reps]usize = undefined;
+        const heap_caps = cap_n > max_stack_caps;
+        const heap_reps = rep_n > max_stack_reps;
+        const starts = if (heap_caps) allocator.alloc(?usize, cap_n) catch @panic("out of memory") else starts_buf[0..cap_n];
+        const ends = if (heap_caps) allocator.alloc(?usize, cap_n) catch @panic("out of memory") else ends_buf[0..cap_n];
+        const counters = if (heap_reps) allocator.alloc(usize, rep_n) catch @panic("out of memory") else cnt_buf[0..rep_n];
+        const marks = if (heap_reps) allocator.alloc(usize, rep_n) catch @panic("out of memory") else mark_buf[0..rep_n];
+        defer if (heap_caps) {
             allocator.free(starts);
             allocator.free(ends);
+        };
+        defer if (heap_reps) {
             allocator.free(counters);
             allocator.free(marks);
-        }
+        };
         var pos = from;
         while (pos <= input.len) {
-            @memset(starts, null);
-            @memset(ends, null);
-            @memset(counters, 0);
-            @memset(marks, std.math.maxInt(usize));
-            var vm = RegexVm{
-                .re = re,
-                .input = input,
-                .starts = starts,
-                .ends = ends,
-                .counters = counters,
-                .marks = marks,
+            if (lead_char) |ch| if (!only_once) {
+                pos = std.mem.indexOfScalarPos(u16, input, pos, ch) orelse return null;
             };
+            if (cap_n > 0) {
+                @memset(starts, null);
+                @memset(ends, null);
+            }
+            if (rep_n > 0) {
+                @memset(counters, 0);
+                @memset(marks, std.math.maxInt(usize));
+            }
+            var vm = RegexVm{ .re = re, .input = input, .starts = starts, .ends = ends, .counters = counters, .marks = marks };
             if (vm.run(0, pos)) {
-                const groups = allocator.alloc(?Span, re.capture_count) catch @panic("out of memory");
-                for (0..re.capture_count) |i| {
-                    groups[i] = if (starts[i] != null and ends[i] != null) .{ .start = starts[i].?, .end = ends[i].? } else null;
-                }
+                if (comptime !with_groups) return .{ .start = pos, .end = vm.end_pos };
+                const groups: []?Span = if (cap_n == 0) &.{} else blk: {
+                    const g = allocator.alloc(?Span, cap_n) catch @panic("out of memory");
+                    for (0..cap_n) |i| {
+                        g[i] = if (starts[i] != null and ends[i] != null) .{ .start = starts[i].?, .end = ends[i].? } else null;
+                    }
+                    break :blk g;
+                };
                 return .{ .re = re, .start = pos, .end = vm.end_pos, .groups = groups };
             }
-            if (anchored) return null;
+            if (only_once) return null;
             if (pos == input.len) break;
             pos = RegexBuiltin.advanceIndex(input, pos, re.flags.isUnicode());
         }
         return null;
+    }
+
+    fn execAt(re: *const RegexObject, input: []const u16, from: usize, anchored: bool) ?Match {
+        return execCore(re, input, from, anchored, true);
+    }
+
+    fn testAt(re: *const RegexObject, input: []const u16, from: usize, anchored: bool) ?Span {
+        return execCore(re, input, from, anchored, false);
     }
 };
 
@@ -345,13 +429,7 @@ const RegexSet = struct {
         while (lo < hi) {
             const mid = lo + (hi - lo) / 2;
             const r = ranges[mid];
-            if (cp < r.lo) {
-                hi = mid;
-            } else if (cp > r.hi) {
-                lo = mid + 1;
-            } else {
-                return true;
-            }
+            if (cp < r.lo) hi = mid else if (cp > r.hi) lo = mid + 1 else return true;
         }
         return false;
     }
@@ -410,9 +488,7 @@ const RegexSet = struct {
         for (orig) |r| {
             const lo = @max(r.lo, src_lo);
             const hi = @min(r.hi, src_hi);
-            if (lo <= hi) {
-                list.append(allocator, .{ .lo = dst_lo + (lo - src_lo), .hi = dst_lo + (hi - src_lo) }) catch @panic("out of memory");
-            }
+            if (lo <= hi) list.append(allocator, .{ .lo = dst_lo + (lo - src_lo), .hi = dst_lo + (hi - src_lo) }) catch @panic("out of memory");
         }
     }
 
@@ -463,17 +539,15 @@ const RegexSet = struct {
         for (rhs.strings.items) |s| addStrUnique(&dst.strings, s, ignore_case);
     }
 
-    fn intersectInto(dst: *ClassSet, rhs: *const ClassSet, ignore_case: bool) void {
-        dst.may_contain_strings = dst.may_contain_strings and rhs.may_contain_strings;
-        replaceChars(dst, intersectRanges(dst.chars.items, rhs.chars.items));
+    fn filterStrings(dst: *ClassSet, rhs: []const []u16, ignore_case: bool, keep_matched: bool) void {
         var write: usize = 0;
         for (dst.strings.items) |s| {
-            var keep = false;
-            for (rhs.strings.items) |t| if (foldStrEql(s, t, ignore_case)) {
-                keep = true;
+            var matched = false;
+            for (rhs) |t| if (foldStrEql(s, t, ignore_case)) {
+                matched = true;
                 break;
             };
-            if (keep) {
+            if (matched == keep_matched) {
                 dst.strings.items[write] = s;
                 write += 1;
             } else allocator.free(s);
@@ -481,23 +555,15 @@ const RegexSet = struct {
         dst.strings.items.len = write;
     }
 
+    fn intersectInto(dst: *ClassSet, rhs: *const ClassSet, ignore_case: bool) void {
+        dst.may_contain_strings = dst.may_contain_strings and rhs.may_contain_strings;
+        replaceChars(dst, intersectRanges(dst.chars.items, rhs.chars.items));
+        filterStrings(dst, rhs.strings.items, ignore_case, true);
+    }
+
     fn subtractInto(dst: *ClassSet, rhs: *const ClassSet, ignore_case: bool) void {
         replaceChars(dst, subtractRanges(dst.chars.items, rhs.chars.items));
-        var write: usize = 0;
-        for (dst.strings.items) |s| {
-            var drop = false;
-            for (rhs.strings.items) |t| if (foldStrEql(s, t, ignore_case)) {
-                drop = true;
-                break;
-            };
-            if (drop) {
-                allocator.free(s);
-            } else {
-                dst.strings.items[write] = s;
-                write += 1;
-            }
-        }
-        dst.strings.items.len = write;
+        filterStrings(dst, rhs.strings.items, ignore_case, false);
     }
 
     fn negateInPlace(dst: *ClassSet) RegexParser.ParseErr!void {
@@ -506,13 +572,7 @@ const RegexSet = struct {
     }
 
     fn shorthandRanges(esc: u16, ignore_case: bool) []CharRange {
-        const ws: []const CharRange = &.{
-            .{ .lo = 0x09, .hi = 0x0D },     .{ .lo = 0x20, .hi = 0x20 },
-            .{ .lo = 0xA0, .hi = 0xA0 },     .{ .lo = 0x1680, .hi = 0x1680 },
-            .{ .lo = 0x2000, .hi = 0x200A }, .{ .lo = 0x2028, .hi = 0x2029 },
-            .{ .lo = 0x202F, .hi = 0x202F }, .{ .lo = 0x205F, .hi = 0x205F },
-            .{ .lo = 0x3000, .hi = 0x3000 }, .{ .lo = 0xFEFF, .hi = 0xFEFF },
-        };
+        const ws: []const CharRange = &.{ .{ .lo = 0x09, .hi = 0x0D }, .{ .lo = 0x20, .hi = 0x20 }, .{ .lo = 0xA0, .hi = 0xA0 }, .{ .lo = 0x1680, .hi = 0x1680 }, .{ .lo = 0x2000, .hi = 0x200A }, .{ .lo = 0x2028, .hi = 0x2029 }, .{ .lo = 0x202F, .hi = 0x202F }, .{ .lo = 0x205F, .hi = 0x205F }, .{ .lo = 0x3000, .hi = 0x3000 }, .{ .lo = 0xFEFF, .hi = 0xFEFF } };
         const base: []const CharRange = switch (esc) {
             'd', 'D' => &.{.{ .lo = '0', .hi = '9' }},
             'w', 'W' => &.{ .{ .lo = '0', .hi = '9' }, .{ .lo = 'A', .hi = 'Z' }, .{ .lo = '_', .hi = '_' }, .{ .lo = 'a', .hi = 'z' } },

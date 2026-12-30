@@ -82,7 +82,27 @@ const rt_helpers_stub =
     \\
 ;
 
-pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool) WriteError!void {
+const class_stub =
+    \\const Class = struct {
+    \\    const Kind = enum { ctor, method, static_method, getter, setter, static_getter, static_setter, fields, statics };
+    \\    const Method = struct { kind: Kind, name: []const u8, code: *const fn (Frame) V };
+    \\    parent: ?usize = null, builtin_error: ?[]const u8 = null, methods: []const Method = &.{}, inst_shape: u32 = 0, cls_shape: u32 = 0, has_accessors: bool = false,
+    \\    var table: [1]Class = @splat(.{});
+    \\    var reparented: bool = false;
+    \\    fn find(_: usize, _: Kind, _: []const u8) ?Method { return null; }
+    \\    fn findMethod(_: usize, _: bool, _: []const u8) ?Method { return null; }
+    \\    fn call(_: []const u8, _: usize, base: V, args: []const V) V { base.drop(); Builtins.release(args); return .undef; }
+    \\    fn instance(v: V, c: V) V { v.drop(); c.drop(); return boolean(false); }
+    \\    fn findAccessor(_: usize, _: bool, _: bool, _: []const u8) ?Method { return null; }
+    \\    fn hasDynProps(_: usize) bool { return false; }
+    \\    fn canCacheSet(_: usize) bool { return false; }
+    \\    fn lookupSymbol(_: *Collection, _: u64, _: V) ?V { return null; }
+    \\    fn lookupDynProp(_: *Collection, _: []const u8, _: V) ?V { return null; }
+    \\};
+    \\
+;
+
+pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool, has_str_extra: bool, has_class: bool) WriteError!void {
     try out.writeAll(@embedFile("runtime.zig"));
     if (has_stack) {
         try out.writeAll(@embedFile("error-stack.zig"));
@@ -97,10 +117,11 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool) WriteError
     try out.writeAll(if (hasNodeDispatch(f, has_stack)) @embedFile("rt-helpers.zig") else rt_helpers_stub);
     try out.writeAll(@embedFile("ops.zig"));
     try out.writeAll(@embedFile("prop-index.zig"));
+    try out.writeAll(@embedFile("prop-shape.zig"));
     try out.writeAll(@embedFile("container.zig"));
     try out.writeAll(@embedFile("container-ops.zig"));
     try out.writeAll(@embedFile("iter-pack.zig"));
-    try out.writeAll(@embedFile("class.zig"));
+    try out.writeAll(if (has_class) @embedFile("class.zig") else class_stub);
     try out.writeAll(@embedFile("fn-props.zig"));
     if (f.lang_ops) {
         try out.writeAll(@embedFile("lang-ops.zig"));
@@ -125,7 +146,11 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool) WriteError
     }
     try out.writeAll(@embedFile("builtins.zig"));
     try out.writeAll(@embedFile("number.zig"));
-    try out.writeAll(@embedFile("string-extra.zig"));
+    if (has_str_extra) {
+        try out.writeAll(@embedFile("string-extra.zig"));
+    } else {
+        try out.writeAll("const StringExtra = struct {};\n");
+    }
     if (f.array_extra) {
         try out.writeAll(@embedFile("array-extra.zig"));
     } else {

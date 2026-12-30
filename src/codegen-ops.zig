@@ -92,25 +92,35 @@ pub fn expanded(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
         try e.escaped(at(args[3], 1).string);
         try e.put("\",");
     } else if (method) {
-        try e.put("Builtins.method(\"");
+        try e.put("ShapeTable.methodIC(\"");
         try e.escaped(args[0].string);
         try e.out.print("\",base{d},", .{id});
     } else if (is(op, "builtin")) try e.out.print("Builtins.call(\"{s}\",", .{args[0].string}) else if (is(op, "math")) try e.out.print("Builtins.math(\"{s}\",", .{args[0].string}) else if (is(op, "isArray")) try e.put("Builtins.isArray(") else try e.put("log(");
     try e.out.print("pack{d}.values.items", .{id});
+    if (method) try e.out.print(",&method_ics[{d}]", .{e.nextMethodIC()});
     if (is(op, "call")) try e.put("}");
     try e.put("); }");
 }
 
 pub fn emitOwnedBinary(e: anytype, op: S, args: []const Json, id: usize) WriteError!void {
     const write = is(op, "write");
+    const static_write = write and args.len == 3 and args[1] == .array and is(tag(args[1]), "str");
     if (write) try e.put("{") else try e.out.print("operands{d}: {{", .{id});
     try e.out.print("var sent{d}=false;\n", .{id});
     for (args, 0..) |arg, i| {
+        if (static_write and i == 1) continue;
         try e.out.print("const op{d}_{d}:V=", .{ id, i });
         try e.emit(arg);
         try e.out.print("; defer if(!sent{d}) op{d}_{d}.drop();\n", .{ id, id, i });
     }
     try e.out.print("sent{d}=true; ", .{id});
+    if (static_write) {
+        try e.out.print("Collection.setStrIC(op{d}_0, \"", .{id});
+        try e.escaped(at(args[1], 1).string);
+        try e.out.print("\", op{d}_2, &prop_ics[{d}]); }}", .{ id, e.nextPropIC() });
+        if (e.exceptions) try e.propagate();
+        return;
+    }
     if (!write) try e.out.print("break :operands{d} ", .{id});
     const equality = is(op, "===") or is(op, "!==") or is(op, "==") or is(op, "!=");
     const helper: S = if (write) "Collection.set(" else if (is(op, "get")) "Collection.get(" else if (is(op, "in")) "LangOps.hasProp(" else if (is(op, "delete")) "LangOps.deleteProp(" else if (is(op, "instance")) "Class.instance(" else if (is(op, "+")) "plus(" else if (is(op, "===")) "boolean(V.equal(" else if (is(op, "!==")) "boolean(!V.equal(" else if (is(op, "==")) "boolean(LangOps.looseEqual(" else if (is(op, "!=")) "boolean(!LangOps.looseEqual(" else if (is(op, "-")) "Ops.sub(" else if (is(op, "*")) "Ops.mul(" else if (is(op, "/")) "Ops.div(" else if (is(op, "%")) "Ops.rem(" else if (is(op, "**")) "Ops.pow(" else if (is(op, "&")) "Ops.band(" else if (is(op, "|")) "Ops.bor(" else if (is(op, "^")) "Ops.bxor(" else if (is(op, "<<")) "Ops.shl(" else if (is(op, ">>")) "Ops.shr(" else if (is(op, ">>>")) "Ops.ushr(" else if (is(op, "<")) "Ops.lt(" else if (is(op, "<=")) "Ops.le(" else if (is(op, ">")) "Ops.gt(" else "Ops.ge(";
@@ -164,6 +174,48 @@ fn emitPrivOp(e: anytype, op: S, args: []const Json) WriteError!bool {
         try e.put("})");
     } else return false;
     return true;
+}
+
+fn canCacheObjLit(args: []const Json) bool {
+    if (args.len == 0 or args.len >= 24 or (args.len & 1) != 0) return false;
+    var i: usize = 0;
+    while (i < args.len) : (i += 2) {
+        if (args[i] != .array or !is(tag(args[i]), "str")) return false;
+        const k = at(args[i], 1).string;
+        if (k.len == 0 or k[0] == 0) return false;
+    }
+    return true;
+}
+
+fn isBorrowableGetBase(e: anytype, base: Json, key: Json) bool {
+    if (!e.isSimpleNonMutating(key)) return false;
+    const bt = tag(base);
+    if (is(bt, "global")) return is(tag(key), "str") or is(tag(key), "num");
+    return is(bt, "env") or is(bt, "receiver") or (is(bt, "local") and !e.isNumSlot(@intCast(at(base, 1).integer)));
+}
+
+fn emitGetOrWrite(e: anytype, write: bool, args: []const Json) WriteError!void {
+    const borrow = if (write) e.isBorrowableWriteBase(args[0]) and e.isSimpleNonMutating(args[1]) and e.isSimpleNonMutating(args[2]) else isBorrowableGetBase(e, args[0], args[1]);
+    const is_str = args[1] == .array and is(tag(args[1]), "str");
+    const is_num = !is_str and !e.async_mode and native.isProvablyNum(e, args[1]);
+    const fn_name: S = if (write) (if (is_str) (if (borrow) "Collection.setStrBorrowedIC(" else "Collection.setStrIC(") else if (is_num) (if (borrow) "Collection.setNumBorrowed(" else "Collection.setNum(") else if (borrow) "Collection.setBorrowed(" else "Collection.set(") else (if (is_str) (if (borrow) "Collection.getStrBorrowedIC(" else "Collection.getStrIC(") else if (is_num) (if (borrow) "Collection.getNumBorrowed(" else "Collection.getNum(") else if (borrow) "Collection.getBorrowed(" else "Collection.get(");
+    try e.put(fn_name);
+    if (borrow) try e.emitBorrowed(args[0]) else try e.emit(args[0]);
+    try e.put(", ");
+    if (is_str) {
+        try e.put("\"");
+        try e.escaped(at(args[1], 1).string);
+        try e.put("\"");
+    } else if (is_num) {
+        try native.emitNumExpr(e, args[1], false);
+    } else try e.emit(args[1]);
+    if (write) {
+        try e.put(", ");
+        try e.emit(args[2]);
+    }
+    if (is_str) try e.out.print(", &prop_ics[{d}]", .{e.nextPropIC()});
+    try e.put(if (write) ");\n" else ")");
+    if (write and e.exceptions) try e.propagate();
 }
 
 pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!bool {
@@ -222,37 +274,16 @@ pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!
         try e.put("Pack.pattern(");
         try e.emit(args[0]);
         try e.put(if (is(op, "asArray")) ",true)" else ",false)");
-    } else if (is(op, "get") and e.isSimpleNonMutating(args[1]) and ((is(tag(args[0]), "global") and (is(tag(args[1]), "str") or is(tag(args[1]), "num"))) or is(tag(args[0]), "env") or is(tag(args[0]), "receiver") or (is(tag(args[0]), "local") and !e.isNumSlot(@intCast(at(args[0], 1).integer))))) {
-        try e.put("Collection.getBorrowed(");
-        try e.emitBorrowed(args[0]);
-        try e.put(", ");
-        try e.emit(args[1]);
-        try e.put(")");
-    } else if (is(op, "write") and e.isBorrowableWriteBase(args[0]) and e.isSimpleNonMutating(args[1]) and e.isSimpleNonMutating(args[2])) {
-        try e.put("Collection.setBorrowed(");
-        try e.emitBorrowed(args[0]);
-        try e.put(", ");
-        try e.emit(args[1]);
-        try e.put(", ");
-        try e.emit(args[2]);
-        try e.put(");\n");
-        if (e.exceptions) try e.propagate();
     } else if (is(op, "get") or is(op, "write")) {
-        const write = is(op, "write");
-        try e.put(if (write) "Collection.set(" else "Collection.get(");
-        for (args, 0..) |arg, i| {
-            if (i != 0) try e.put(", ");
-            try e.emit(arg);
-        }
-        try e.put(if (write) ");\n" else ")");
-        if (write and e.exceptions) try e.propagate();
+        try emitGetOrWrite(e, is(op, "write"), args);
     } else if (is(op, "array") or is(op, "object")) {
-        try e.put(if (is(op, "array")) "Collection.make(true, &.{" else "Collection.make(false, &.{");
+        const cached_obj = is(op, "object") and canCacheObjLit(args);
+        try e.put(if (is(op, "array")) "Collection.make(true, &.{" else if (cached_obj) "ShapeTable.makeObjCached(&.{" else "Collection.make(false, &.{");
         for (args, 0..) |arg, i| {
             if (i != 0) try e.put(", ");
             try e.emit(arg);
         }
-        try e.put("})");
+        if (cached_obj) try e.out.print("}}, &lit_shapes[{d}])", .{e.nextLitShape()}) else try e.put("})");
     } else return false;
     return true;
 }
@@ -265,7 +296,7 @@ pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
         if (test_array) {
             try e.put("Builtins.isArray(");
         } else {
-            try e.put(if (method) "Builtins.method(\"" else if (is(op, "builtin")) "Builtins.call(\"" else "Builtins.math(\"");
+            try e.put(if (method) "ShapeTable.methodIC(\"" else if (is(op, "builtin")) "Builtins.call(\"" else "Builtins.math(\"");
             try e.escaped(args[0].string);
             try e.put("\", ");
             if (method) {
@@ -279,7 +310,7 @@ pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
             if (i != 0) try e.put(", ");
             try e.emit(arg);
         }
-        try e.put("})");
+        if (method) try e.out.print("}}, &method_ics[{d}])", .{e.nextMethodIC()}) else try e.put("})");
     } else if (is(op, "named") or is(op, "closure")) {
         const fk = e.fnKindTag(@intCast(args[0].integer));
         const custom = !is(fk, "normal");

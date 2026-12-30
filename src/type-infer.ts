@@ -9,25 +9,36 @@ type ValType = 'unseen' | 'num' | 'bool' | 'prim' | 'prim_str' | 'any'
 type NumFnVal = 'num' | 'bool'
 type BitKind = 'unseen' | 'u31' | 'i32' | 'u32' | 'bit32' | 'bad'
 
-const unaryNativeMath = new Set(
-  'abs floor ceil round trunc sqrt sin cos tan log exp clz32 sign fround'.split(' '),
+const words = (s: string) => new Set(s.split(' '))
+const unaryNativeMath = words(
+  'abs floor ceil round trunc sqrt sin cos tan log log2 log10 exp clz32 sign fround cbrt expm1 log1p asin acos atan sinh cosh tanh asinh acosh atanh',
 )
-const binaryNativeMath = new Set(['pow', 'imul', 'min', 'max'])
-const bitI32Ops = new Set(['&', '|', '^', '<<', '>>'])
-const arithBinaryOps = new Set('- * / % ** & | ^ << >> >>>'.split(' '))
-const relBinaryOps = new Set(['<', '<=', '>', '>='])
-const boolOps = new Set([
-  ...'! == != === !== < <= > >= in delete instance isArray hasPriv'.split(' '),
-  ...'isError isDomException isEventTarget isObjectInstance isBuffer isTextEncoder'.split(' '),
-  ...'isTextDecoder isEvent isCustomEvent isBlob isFile isCryptoKey isErrorNamed'.split(' '),
-  ...'isKind isTypedArray isStream isWebStream isTagged'.split(' '),
-])
-const baseDisq1 = new Set('get write invoke stepCell stepField tryDispose delete'.split(' '))
-const baseDisq2 = new Set(['method', 'in'])
-const baseDisq3 = new Set('getPriv setPriv callPriv stepPriv hasPriv target'.split(' '))
-const stepOtherOps = new Set(['stepGlobal', 'stepCell', 'stepField', 'stepPriv'])
+const binaryNativeMath = words('pow imul atan2')
+const bitI32Ops = words('& | ^ << >>')
+const arithBinaryOps = words('- * / % ** & | ^ << >> >>>')
+const relBinaryOps = words('< <= > >=')
+const numBuiltins = words(
+  'date_now date_UTC date_parse perf_now perf_timeOrigin buffer_byteLength buffer_compare buffer_poolSize buffer_kMaxLength buffer_kStringMaxLength global_Number global_parseInt number_parseInt global_parseFloat number_parseFloat process_pid process_uptime os_totalmem os_freemem os_uptime os_availableParallelism net_isIP zlib_crc32 wt_threadId',
+)
+const boolBuiltins = words(
+  'global_Boolean global_isNaN global_isFinite number_isNaN number_isFinite number_isInteger number_isSafeInteger object_hasOwn object_is object_isFrozen object_isSealed object_isExtensible buffer_isBuffer buffer_isEncoding buffer_isAscii buffer_isUtf8 arraybuffer_isView json_isRawJSON error_isError url_canParse fs_existsSync path_isAbsolute posix_isAbsolute win32_isAbsolute path_matchesGlob posix_matchesGlob win32_matchesGlob net_isIPv4 net_isIPv6 net_blocklist_isBlockList mod_isBuiltin tty_isatty wt_isMainThread util_isDeepStrictEqual crypto_timingSafeEqual dc_hasSubscribers',
+)
+const boolOps = words(
+  '! == != === !== < <= > >= in delete instance isArray hasPriv isError isDomException isEventTarget isObjectInstance isBuffer isTextEncoder isTextDecoder isEvent isCustomEvent isBlob isFile isCryptoKey isErrorNamed isKind isTypedArray isStream isWebStream isTagged',
+)
+const baseDisq1 = words('write invoke stepCell stepField tryDispose delete')
+const baseDisq3 = words('getPriv setPriv callPriv stepPriv hasPriv target')
+const stepOtherOps = words('stepGlobal stepCell stepField stepPriv')
+const singleExprStmts = words('return throw discard globalInit globalSet')
+const multiExprStmts = words('write define defineOwn setPriv')
 
 const isIR = (v: unknown): v is IR => Array.isArray(v) && typeof v[0] === 'string'
+const isNativeMathArity = (name: string, n: number): boolean =>
+  name === 'random'
+    ? n === 0
+    : name === 'min' ||
+      name === 'max' ||
+      (unaryNativeMath.has(name) ? n === 1 : binaryNativeMath.has(name) && n === 2)
 
 function joinType(a: ValType, b: ValType): ValType {
   if (a === 'unseen') return b
@@ -40,9 +51,7 @@ function joinBit(a: BitKind, b: BitKind): BitKind {
   if (a === 'unseen') return b
   if (b === 'unseen' || a === b) return a
   if (a === 'bad' || b === 'bad') return 'bad'
-  if (a === 'u31') return b
-  if (b === 'u31') return a
-  return 'bit32'
+  return a === 'u31' ? b : b === 'u31' ? a : 'bit32'
 }
 
 function loopCoreEnd(ir: IR): number {
@@ -88,10 +97,7 @@ const inferNumArg = (node: unknown, ctx: NumFnCtx): NumFnVal | null =>
 
 function inferNumFnCallOrMath(ir: IR, ctx: NumFnCtx): NumFnVal | null {
   if (ir[0] === 'math') {
-    const name = ir[1]
-    if (typeof name !== 'string') return null
-    const want = unaryNativeMath.has(name) ? 1 : binaryNativeMath.has(name) ? 2 : 0
-    if (!want || ir.length !== want + 2) return null
+    if (typeof ir[1] !== 'string' || !isNativeMathArity(ir[1], ir.length - 2)) return null
   } else {
     const callee = ir[1]
     if (typeof callee !== 'number' || !ctx.candidates.has(callee)) return null
@@ -121,14 +127,16 @@ function inferNumFnExpr(ir: IR, ctx: NumFnCtx): NumFnVal | null {
       return null
     return relBinaryOps.has(op) ? 'bool' : 'num'
   }
-  if (op === '===' || op === '!==') {
+  if (op === '===' || op === '!==' || op === '==' || op === '!=') {
     if (ir.length !== 3) return null
     const lt = inferNumArg(ir[1], ctx)
     return lt !== null && lt === inferNumArg(ir[2], ctx) ? 'bool' : null
   }
   if (op === 'lazy') {
-    if (ir.length !== 4 || (ir[1] !== '&&' && ir[1] !== '||')) return null
-    return inferNumArg(ir[2], ctx) === 'bool' && inferNumArg(ir[3], ctx) === 'bool' ? 'bool' : null
+    if (ir.length !== 4 || (ir[1] !== '&&' && ir[1] !== '||' && ir[1] !== '??')) return null
+    const lt = inferNumArg(ir[2], ctx)
+    if (lt === null || lt !== inferNumArg(ir[3], ctx)) return null
+    return ir[1] === '??' ? (lt === 'num' ? 'num' : null) : lt
   }
   if (op === '?:') {
     if (ir.length !== 4 || inferNumArg(ir[1], ctx) === null) return null
@@ -180,7 +188,7 @@ function findNumFns(functions: readonly Compiled[]): Set<number> {
   const candidates = new Set<number>()
   for (let id = 1; id < functions.length; id++) {
     const fn = functions[id]
-    if (fn.length === 3 && fn[0] >= 1 && fn[0] <= 8) candidates.add(id)
+    if (fn.length === 3 && fn[0] >= 0 && fn[0] <= 8) candidates.add(id)
   }
   let changed = true
   while (changed) {
@@ -209,16 +217,20 @@ type SlotCtx = {
 function collectSlotFacts(ir: IR, hasInit: boolean[], disq: boolean[], slots: number): void {
   const op = ir[0]
   const s1 = ir[1]
-  if (op === 'init' && typeof s1 === 'number' && s1 >= 0 && s1 < slots) {
-    hasInit[s1] = true
-  } else if ((op === 'each' || op === 'guard') && typeof s1 === 'number') {
-    if (s1 >= 0 && s1 < slots) disq[s1] = true
-  } else {
-    const idx = baseDisq1.has(op) ? 1 : baseDisq2.has(op) ? 2 : baseDisq3.has(op) ? 3 : 0
+  if (op === 'init' && typeof s1 === 'number' && s1 >= 0 && s1 < slots) hasInit[s1] = true
+  else if ((op === 'each' || op === 'guard') && typeof s1 === 'number' && s1 >= 0 && s1 < slots)
+    disq[s1] = true
+  else {
+    const idx = baseDisq1.has(op) ? 1 : op === 'in' ? 2 : baseDisq3.has(op) ? 3 : 0
     const base = idx ? ir[idx] : null
-    if (isIR(base) && base[0] === 'local' && typeof base[1] === 'number') {
-      if (base[1] >= 0 && base[1] < slots) disq[base[1]] = true
-    }
+    if (
+      isIR(base) &&
+      base[0] === 'local' &&
+      typeof base[1] === 'number' &&
+      base[1] >= 0 &&
+      base[1] < slots
+    )
+      disq[base[1]] = true
   }
   for (let i = 1; i < ir.length; i++) {
     const item = ir[i]
@@ -272,6 +284,13 @@ function inferSlotSpecialExpr(ir: IR, ctx: SlotCtx): ValType {
     }
     return allNum ? 'num' : 'any'
   }
+  if (op === 'builtin') {
+    visitAllChildren(ir, 2, ctx)
+    const name = ir[1]
+    if (typeof name !== 'string') return 'any'
+    if (numBuiltins.has(name)) return 'num'
+    return boolBuiltins.has(name) || name.startsWith('util_types_') ? 'bool' : 'any'
+  }
   visitAllChildren(ir, 1, ctx)
   return 'any'
 }
@@ -300,14 +319,16 @@ function inferSlotExpr(ir: IR, ctx: SlotCtx): ValType {
     updateSlot(slot, res, ctx)
     return res
   }
-  if (op === 'neg' || op === 'pos' || op === '~')
-    return !ctx.hasBigInt || inferChild(ir[1], ctx) !== 'any' ? 'num' : 'any'
+  if (op === 'neg' || op === 'pos' || op === '~') {
+    const t = inferChild(ir[1], ctx)
+    return op === 'pos' || !ctx.hasBigInt || t !== 'any' ? 'num' : 'any'
+  }
   if (op === '+' || arithBinaryOps.has(op)) {
     const lt = inferChild(ir[1], ctx)
     const rt = inferChild(ir[2], ctx)
     if (op === '+')
       return lt !== 'any' && rt !== 'any' && lt !== 'prim_str' && rt !== 'prim_str' ? 'num' : 'any'
-    return !ctx.hasBigInt || (lt !== 'any' && rt !== 'any') ? 'num' : 'any'
+    return op === '>>>' || !ctx.hasBigInt || (lt !== 'any' && rt !== 'any') ? 'num' : 'any'
   }
   if (boolOps.has(op)) {
     visitAllChildren(ir, 1, ctx)
@@ -357,15 +378,9 @@ function visitSlotStmt(stmt: IR, ctx: SlotCtx): void {
       if (isIR(branch[1]) && branch[1][0] !== 'none') inferSlotExpr(branch[1], ctx)
       visitStmtChild(branch[2], ctx)
     }
-  } else if (
-    op === 'return' ||
-    op === 'throw' ||
-    op === 'discard' ||
-    op === 'globalInit' ||
-    op === 'globalSet'
-  ) {
+  } else if (singleExprStmts.has(op)) {
     inferChild(stmt[op === 'globalInit' || op === 'globalSet' ? 2 : 1], ctx)
-  } else if (op === 'write' || op === 'define' || op === 'defineOwn' || op === 'setPriv') {
+  } else if (multiExprStmts.has(op)) {
     visitAllChildren(stmt, 1, ctx)
   } else if (op !== 'stop' && op !== 'next' && op !== 'initialize') {
     inferSlotExpr(stmt, ctx)
@@ -442,14 +457,9 @@ function isPureNumTs(node: unknown, ctx: BitCtx): boolean {
       node.slice(2).every((arg) => isPureNumTs(arg, ctx))
     )
   if (op !== 'math' || typeof a !== 'string') return false
-  const n = node.length - 2
-  const ok =
-    a === 'random'
-      ? n === 0
-      : a === 'min' ||
-        a === 'max' ||
-        (unaryNativeMath.has(a) ? n === 1 : binaryNativeMath.has(a) && n === 2)
-  return ok && node.slice(2).every((arg) => isPureNumTs(arg, ctx))
+  return (
+    isNativeMathArity(a, node.length - 2) && node.slice(2).every((arg) => isPureNumTs(arg, ctx))
+  )
 }
 
 function inferBitExpr(node: unknown, ctx: BitCtx): BitKind {
@@ -493,10 +503,7 @@ function walkBitWrites(ir: IR, ctx: BitCtx): void {
       ctx.changed = true
     }
   }
-  for (let i = 1; i < ir.length; i++) {
-    const child = ir[i]
-    if (isIR(child)) walkBitWrites(child, ctx)
-  }
+  for (let i = 1; i < ir.length; i++) if (isIR(ir[i])) walkBitWrites(ir[i] as IR, ctx)
 }
 
 function checkBit32Reads(ir: IR, inBit: boolean, ctx: BitCtx, escaped: Set<number>): void {
@@ -512,25 +519,19 @@ function checkBit32Reads(ir: IR, inBit: boolean, ctx: BitCtx, escaped: Set<numbe
     (op === '~' || bitI32Ops.has(op) || op === '>>>' || bitMath)
   ) {
     for (let i = bitMath ? 2 : 1; i < ir.length; i++) go(ir[i], true)
-    return
-  }
-  if (inBit && op === 'pos' && ir.length === 2) {
+  } else if (inBit && op === 'pos' && ir.length === 2) {
     go(ir[1], true)
-    return
-  }
-  if (inBit && (op === '+' || op === '-') && ir.length === 3) {
+  } else if (inBit && (op === '+' || op === '-') && ir.length === 3) {
     const exact = isSmallExactIntTs(ir[1], ctx, 8) && isSmallExactIntTs(ir[2], ctx, 8)
     go(ir[1], exact)
     go(ir[2], exact)
-    return
-  }
-  if (inBit && ctx.isNumFn && op === '?:' && ir.length === 4) {
+  } else if (inBit && ctx.isNumFn && op === '?:' && ir.length === 4) {
     go(ir[1], false)
     go(ir[2], true)
     go(ir[3], true)
-    return
+  } else {
+    for (let i = 1; i < ir.length; i++) go(ir[i], false)
   }
-  for (let i = 1; i < ir.length; i++) go(ir[i], false)
 }
 
 function analyzeFnIntSlots(

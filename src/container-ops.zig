@@ -17,86 +17,13 @@ const CollectionOps = struct {
         return null;
     }
 
-    fn getBorrowed(base: V, key: V) V {
-        defer key.drop();
-        if (comptime feat.proxy) if (ProxyOps.isProxy(base)) return ProxyOps.trapGet(base, key, base);
-        if (base == .callable) return CallableProps.getProp(base, key);
-        if (comptime feat.symbol) {
-            if (key == .collection and key.collection.kind == .symbol) {
-                const sid = key.collection.data.symbol.?.id;
-                if (base == .collection and base.collection.kind == .object) {
-                    if (base.collection.lookupSymbol(sid)) |slot| return slot.read();
-                    if (base.collection.class_id != null) {
-                        if (Class.lookupSymbol(base.collection, sid, base)) |sv| return sv;
-                    }
-                    if (CallableProps.lookupProtoSymbol(base.collection, sid)) |slot| return slot.read();
-                } else if (base == .collection) if (base.collection.props) |p| {
-                    if (p.lookupSymbol(sid)) |slot| return slot.read();
-                    if (CallableProps.lookupProtoSymbol(p, sid)) |slot| return slot.read();
-                };
-                if (comptime feat.async_rt) if (base == .collection and base.collection.kind == .async_frame) {
-                    const gm = base.collection.data.async_frame.?.gen_mode;
-                    if ((gm == .sync_gen and sid == SymbolRuntime.ITERATOR_ID) or (gm == .async_gen and sid == SymbolRuntime.ASYNC_ITERATOR_ID)) {
-                        return Callable.make(GeneratorOps.selfIterThunk, 0, 0, &.{base.read()});
-                    }
-                };
-                return .undef;
-            }
-        }
-        var buf: [64]u8 = undefined;
-        const name = Collection.property(key, &buf);
-        if (base == .str) return Builtins.stringProperty(base.str.bytes, name);
-        if (base == .nil or base == .undef) return Flow.throwError("TypeError", if (base == .nil) "Cannot read properties of null" else "Cannot read properties of undefined");
-        if (base == .num or base == .boolean) {
-            if (comptime feat.obj_extra) {
-                if (base == .num) {
-                    const np = Objects.protoSentinel(3, &.{});
-                    defer np.drop();
-                    if (np.collection.lookup(name)) |sl| return sl.read();
-                }
-                const op = Objects.protoSentinel(0, &.{});
-                defer op.drop();
-                if (op.collection.lookup(name)) |sl| return sl.read();
-            }
-            return .undef;
-        }
-        if (base != .collection) fail("expected a string, array or plain object");
-        const self = base.collection;
-        if (comptime feat.symbol) if (self.kind == .symbol) return SymbolRuntime.getProperty(self.data.symbol.?, name);
-        if (comptime feat.bigint) if (self.kind == .bigint) {
-            if (std.mem.eql(u8, name, "toString") or std.mem.eql(u8, name, "valueOf")) fail("BigInt methods require direct calls");
-            return .undef;
-        };
-        if (self.kind == .array) {
-            if (getArrayProp(self, name)) |v| return v;
-        }
-        if (self.kind == .regexp) {
-            if (comptime !feat.regex) unreachable;
-            if (std.mem.eql(u8, name, "toString")) fail("prototype property");
-            return RegexBuiltin.getProperty(self.data.regex.?, name);
-        }
-        if (self.kind == .promise) {
-            if (std.mem.eql(u8, name, "then") or std.mem.eql(u8, name, "catch") or std.mem.eql(u8, name, "finally"))
-                fail("promise methods require direct calls");
-            return .undef;
-        }
-        if (comptime feat.binary) if (self.kind == .bytes) return BufferBuiltin.getProperty(self.data.bytes.?, name);
-        if (comptime feat.url) {
-            if (self.kind == .url) return UrlBuiltin.getProperty(self.data.url.?, name);
-            if (self.kind == .search_params) return UrlParamsBuiltin.getProperty(self.data.search_params.?, name);
-        }
-        if (comptime feat.binary) if (self.kind == .text_codec) return TextCodecBuiltin.getProperty(self.data.text_codec.?, name);
-        if (comptime feat.crypto) if (self.kind == .crypto_hash) return NodeCrypto.getProperty(self.data.crypto_hash.?, name);
-        if (comptime feat.weak) if (self.kind == .weak_map or self.kind == .weak_set) return WeakCollections.getProperty(name);
-        if (NodeDispatch.getExtendedProperty(self, name)) |res| {
-            if (res == .undef and self.props != null) {
-                if (CallableProps.lookupExpandoProp(self, name)) |ev| return ev;
-            }
-            return res;
-        }
-        if ((self.kind == .map or self.kind == .set) and std.mem.eql(u8, name, "size")) return num(@floatFromInt(self.data.table.?.count));
+    fn getObjectProp(base: V, self: *Collection, name: []const u8, ic: ?*PropIC) V {
         if (name.len > 0 and name[0] == 0) return .undef;
         if (self.lookup(name)) |slot| {
+            if (ic) |cache| if (self.shape_id != 0) {
+                const idx = self.slotIndex(slot);
+                if (idx < std.math.maxInt(u32)) cache.* = .{ .shape_id = self.shape_id, .slot_idx = @intCast(idx) };
+            };
             if (slot.* == .callable) if (slot.callable.env) |env| if (env.owner_slots != 0)
                 return CallableProps.rehydrateOwner(slot.*, base);
             return slot.read();
@@ -129,43 +56,90 @@ const CollectionOps = struct {
             }
             if (Class.lookupDynProp(self, name, base)) |dv| return dv;
         }
-        if (self.kind == .object and self.has_proto) {
+        if (self.has_proto) {
             if (CallableProps.lookupProtoProp(base, self, name)) |pv| return pv;
         }
-        return fallbackProperty(self, name);
+        return ShapeTable.fallbackProperty(self, name);
     }
 
-    fn fallbackProperty(self: *Collection, name: []const u8) V {
-        if (self.kind == .object and self.has_proto) {
-            if (self.lookup("\x00proto")) |ps| if (ps.* == .nil) return .undef;
-        }
-        if (comptime feat.obj_extra) {
-            if (std.mem.eql(u8, name, "__proto__")) return ObjectExtra.getPrototypeOf(&.{(V{ .collection = self }).read()});
-            if (std.mem.eql(u8, name, "toString") or std.mem.eql(u8, name, "hasOwnProperty") or std.mem.eql(u8, name, "valueOf") or std.mem.eql(u8, name, "propertyIsEnumerable")) {
-                const proto = Objects.protoSentinel(0, &.{});
-                defer proto.drop();
-                if (proto.collection.lookup(name)) |sl| return sl.read();
+    fn getCollectionProp(base: V, self: *Collection, name: []const u8, ic: ?*PropIC) V {
+        return switch (self.kind) {
+            .object => getObjectProp(base, self, name, ic),
+            .array => blk: {
+                if (getArrayProp(self, name)) |v| break :blk v;
+                if (name.len > 0 and name[0] == 0) break :blk .undef;
+                if (self.lookup(name)) |slot| {
+                    if (slot.* == .callable) if (slot.callable.env) |env| if (env.owner_slots != 0)
+                        break :blk CallableProps.rehydrateOwner(slot.*, base);
+                    break :blk slot.read();
+                }
+                break :blk ShapeTable.fallbackProperty(self, name);
+            },
+            .proxy => if (comptime feat.proxy) ProxyOps.trapGet(base, str(name), base) else unreachable,
+            .symbol => if (comptime feat.symbol) SymbolRuntime.getProperty(self.data.symbol.?, name) else unreachable,
+            .bigint => if (comptime feat.bigint) blk: {
+                if (std.mem.eql(u8, name, "toString") or std.mem.eql(u8, name, "valueOf")) fail("BigInt methods require direct calls");
+                break :blk .undef;
+            } else unreachable,
+            .regexp => if (comptime feat.regex) blk: {
+                if (std.mem.eql(u8, name, "toString")) fail("prototype property");
+                break :blk RegexBuiltin.getProperty(self.data.regex.?, name);
+            } else unreachable,
+            .promise => blk: {
+                if (std.mem.eql(u8, name, "then") or std.mem.eql(u8, name, "catch") or std.mem.eql(u8, name, "finally"))
+                    fail("promise methods require direct calls");
+                break :blk .undef;
+            },
+            .bytes => if (comptime feat.binary) BufferBuiltin.getProperty(self.data.bytes.?, name) else unreachable,
+            .url => if (comptime feat.url) UrlBuiltin.getProperty(self.data.url.?, name) else unreachable,
+            .search_params => if (comptime feat.url) UrlParamsBuiltin.getProperty(self.data.search_params.?, name) else unreachable,
+            .text_codec => if (comptime feat.binary) TextCodecBuiltin.getProperty(self.data.text_codec.?, name) else unreachable,
+            .crypto_hash => if (comptime feat.crypto) NodeCrypto.getProperty(self.data.crypto_hash.?, name) else unreachable,
+            .weak_map, .weak_set => if (comptime feat.weak) WeakCollections.getProperty(name) else unreachable,
+            .map, .set => if (std.mem.eql(u8, name, "size")) num(@floatFromInt(self.data.table.?.count)) else ShapeTable.fallbackProperty(self, name),
+            .iterator, .date, .async_frame => ShapeTable.fallbackProperty(self, name),
+            else => blk: {
+                if (NodeDispatch.getExtendedProperty(self, name)) |res| {
+                    if (res == .undef and self.props != null) {
+                        if (CallableProps.lookupExpandoProp(self, name)) |ev| break :blk ev;
+                    }
+                    break :blk res;
+                }
+                break :blk ShapeTable.fallbackProperty(self, name);
+            },
+        };
+    }
+
+    fn getStrSlow(base: V, name: []const u8, ic: ?*PropIC) V {
+        if (base == .collection) return getCollectionProp(base, base.collection, name, ic);
+        if (base == .callable) return CallableProps.getProp(base, str(name));
+        if (base == .str) return Builtins.stringProperty(base.str.bytes, name);
+        if (base == .nil or base == .undef) return Flow.throwError("TypeError", if (base == .nil) "Cannot read properties of null" else "Cannot read properties of undefined");
+        if (base == .num or base == .boolean) {
+            if (comptime feat.obj_extra) {
+                if (base == .num) {
+                    const np = Objects.protoSentinel(3, &.{});
+                    defer np.drop();
+                    if (np.collection.lookup(name)) |sl| return sl.read();
+                }
+                const op = Objects.protoSentinel(0, &.{});
+                defer op.drop();
+                if (op.collection.lookup(name)) |sl| return sl.read();
             }
-        }
-        const inherited = [_][]const u8{ "toString", "valueOf", "constructor", "__proto__", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "hasOwnProperty" };
-        for (inherited) |s| if (std.mem.eql(u8, name, s)) return .undef;
-        if (self.kind == .map or self.kind == .set or self.kind == .iterator) {
-            const members = [_][]const u8{ "set", "get", "has", "delete", "clear", "add", "keys", "values", "entries", "forEach", "next" };
-            for (members) |s| if (std.mem.eql(u8, name, s)) fail("collection methods require direct calls");
             return .undef;
         }
-        if (self.kind == .date) {
-            const dm = [_][]const u8{
-                "getTime",     "setTime",        "toISOString", "toUTCString",   "toDateString",    "toTimeString",       "toJSON",          "getTimezoneOffset",
-                "getFullYear", "getUTCFullYear", "getMonth",    "getUTCMonth",   "getDate",         "getUTCDate",         "getDay",          "getUTCDay",
-                "getHours",    "getUTCHours",    "getMinutes",  "getUTCMinutes", "getSeconds",      "getUTCSeconds",      "getMilliseconds", "getUTCMilliseconds",
-                "setFullYear", "setUTCFullYear", "setMonth",    "setUTCMonth",   "setDate",         "setUTCDate",         "setHours",        "setUTCHours",
-                "setMinutes",  "setUTCMinutes",  "setSeconds",  "setUTCSeconds", "setMilliseconds", "setUTCMilliseconds",
-            };
-            for (dm) |s| if (std.mem.eql(u8, name, s)) fail("date methods require direct calls");
-            return .undef;
-        }
-        return .undef;
+        fail("expected a string, array or plain object");
+    }
+
+    fn getBorrowed(base: V, key: V) V {
+        defer key.drop();
+        if (comptime feat.proxy) if (ProxyOps.isProxy(base)) return ProxyOps.trapGet(base, key, base);
+        if (base == .callable) return CallableProps.getProp(base, key);
+        if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
+            return ShapeTable.getSymbolProp(base, key.collection.data.symbol.?.id);
+        };
+        var buf: [64]u8 = undefined;
+        return getStrSlow(base, Collection.property(key, &buf), null);
     }
 
     fn checkCycle(self: *Collection, value: V) void {
@@ -301,97 +275,141 @@ const CollectionOps = struct {
     }
 
     fn tryDefineSpecial(base: V, key: V, value: V) bool {
-        if (comptime feat.proxy) if (ProxyOps.isProxy(base)) {
-            ProxyHooks.defineProxy(base, key, value);
-            return true;
-        };
         if (base == .callable) {
             CallableProps.setProp(base, key, value);
             return true;
         }
-        if (comptime feat.regex) if (base == .collection and base.collection.kind == .regexp) {
-            defer value.drop();
-            var buf: [64]u8 = undefined;
-            if (!std.mem.eql(u8, Collection.property(key, &buf), "lastIndex")) fail("write requires lastIndex on RegExp");
-            base.collection.data.regex.?.last_index = NumberBuiltin.toNumber(value);
-            return true;
-        };
-        if (comptime feat.binary) {
-            if (base == .collection and base.collection.kind == .bytes) {
+        if (base != .collection) return false;
+        const c = base.collection;
+        switch (c.kind) {
+            .array, .object => return false,
+            .proxy => if (comptime feat.proxy) {
+                ProxyHooks.defineProxy(base, key, value);
+                return true;
+            },
+            .regexp => if (comptime feat.regex) {
+                defer value.drop();
+                var buf: [64]u8 = undefined;
+                if (!std.mem.eql(u8, Collection.property(key, &buf), "lastIndex")) fail("write requires lastIndex on RegExp");
+                c.data.regex.?.last_index = NumberBuiltin.toNumber(value);
+                return true;
+            },
+            .bytes => if (comptime feat.binary) {
                 defer value.drop();
                 var buf: [64]u8 = undefined;
                 if (Objects.arrayIndex(Collection.property(key, &buf))) |idx| {
-                    const s = base.collection.data.bytes.?.slice();
+                    const s = c.data.bytes.?.slice();
                     if (idx < s.len) s[idx] = BufferBuiltin.toByte(value);
                 }
                 return true;
-            }
-            if (base == .collection and base.collection.kind == .typed_array) {
+            },
+            .typed_array => if (comptime feat.binary) {
                 defer value.drop();
                 var buf: [64]u8 = undefined;
-                BinaryViews.taSetProperty(base.collection.data.typed_array.?, Collection.property(key, &buf), value);
+                BinaryViews.taSetProperty(c.data.typed_array.?, Collection.property(key, &buf), value);
                 return true;
-            }
-        }
-        if (comptime feat.url) if (base == .collection and base.collection.kind == .url) {
-            defer value.drop();
-            var buf: [64]u8 = undefined;
-            UrlBuiltin.setProperty(base.collection.data.url.?, Collection.property(key, &buf), value);
-            return true;
-        };
-        if (comptime feat.http_node) {
-            if (base == .collection and base.collection.kind == .http_server_res) {
+            },
+            .url => if (comptime feat.url) {
+                defer value.drop();
                 var buf: [64]u8 = undefined;
-                if (NodeHttpServer.resSetProperty(base.collection.data.http_server_res.?, Collection.property(key, &buf), value)) {
+                UrlBuiltin.setProperty(c.data.url.?, Collection.property(key, &buf), value);
+                return true;
+            },
+            .http_server_res => if (comptime feat.http_node) {
+                var buf: [64]u8 = undefined;
+                if (NodeHttpServer.resSetProperty(c.data.http_server_res.?, Collection.property(key, &buf), value)) {
                     value.drop();
-                    return true;
-                }
-                CallableProps.defineExpando(base.collection, key, value);
+                } else CallableProps.defineExpando(c, key, value);
                 return true;
-            }
-            if (base == .collection and (base.collection.kind == .http_incoming or base.collection.kind == .http_server)) {
-                if (base.collection.kind == .http_incoming) {
-                    var buf: [64]u8 = undefined;
-                    if (NodeHttpServer.incomingSetProperty(base.collection.data.http_incoming.?, Collection.property(key, &buf), value)) {
-                        value.drop();
-                        return true;
-                    }
-                }
-                CallableProps.defineExpando(base.collection, key, value);
+            },
+            .http_incoming => if (comptime feat.http_node) {
+                var buf: [64]u8 = undefined;
+                if (NodeHttpServer.incomingSetProperty(c.data.http_incoming.?, Collection.property(key, &buf), value)) {
+                    value.drop();
+                } else CallableProps.defineExpando(c, key, value);
                 return true;
-            }
-        }
-        if (comptime feat.events) if (base == .collection and base.collection.kind == .event_emitter) {
-            CallableProps.defineExpando(base.collection, key, value);
-            return true;
-        };
-        if (comptime feat.ws) if (base == .collection and base.collection.kind == .web_socket) {
-            defer value.drop();
-            var buf: [64]u8 = undefined;
-            WebSocketBuiltin.setProperty(base.collection, Collection.property(key, &buf), value);
-            return true;
-        };
-        if (comptime feat.mc) {
-            if (base == .collection and base.collection.kind == .message_port) {
+            },
+            .http_server => if (comptime feat.http_node) {
+                CallableProps.defineExpando(c, key, value);
+                return true;
+            },
+            .event_emitter => if (comptime feat.events) {
+                CallableProps.defineExpando(c, key, value);
+                return true;
+            },
+            .web_socket => if (comptime feat.ws) {
                 defer value.drop();
                 var buf: [64]u8 = undefined;
-                MessageChannelBuiltin.portSetProperty(base.collection, Collection.property(key, &buf), value);
+                WebSocketBuiltin.setProperty(c, Collection.property(key, &buf), value);
                 return true;
-            }
-            if (base == .collection and base.collection.kind == .broadcast_channel) {
+            },
+            .message_port => if (comptime feat.mc) {
                 defer value.drop();
                 var buf: [64]u8 = undefined;
-                BroadcastChannelBuiltin.setProperty(base.collection, Collection.property(key, &buf), value);
+                MessageChannelBuiltin.portSetProperty(c, Collection.property(key, &buf), value);
                 return true;
-            }
+            },
+            .broadcast_channel => if (comptime feat.mc) {
+                defer value.drop();
+                var buf: [64]u8 = undefined;
+                BroadcastChannelBuiltin.setProperty(c, Collection.property(key, &buf), value);
+                return true;
+            },
+            .mime_type => if (comptime feat.util_web) {
+                defer value.drop();
+                var buf: [64]u8 = undefined;
+                c.data.mime_type.?.setProperty(Collection.property(key, &buf), value);
+                return true;
+            },
+            else => return false,
         }
-        if (comptime feat.util_web) if (base == .collection and base.collection.kind == .mime_type) {
-            defer value.drop();
-            var buf: [64]u8 = undefined;
-            base.collection.data.mime_type.?.setProperty(Collection.property(key, &buf), value);
-            return true;
-        };
         return false;
+    }
+
+    fn cacheSetSlot(self: *Collection, prop_name: []const u8, idx: usize, ic: *PropIC) void {
+        if (self.kind != .object or self.shape_id == 0 or self.is_frozen) return;
+        if (std.mem.eql(u8, prop_name, "constructor") or idx >= std.math.maxInt(u32)) return;
+        if (self.class_id) |cid| if (!Class.canCacheSet(cid)) return;
+        ic.* = .{ .shape_id = self.shape_id, .slot_idx = @intCast(idx) };
+    }
+
+    fn definePropKey(base: V, key: ?V, prop_name: []const u8, value: V, ic: ?*PropIC) void {
+        const self = base.collection;
+        if (trySetAccessor(base, self, prop_name, value)) return;
+        const slot = self.lookup(prop_name);
+        if (self.is_frozen) {
+            value.drop();
+            _ = Flow.throwError("TypeError", "Cannot assign to read only property of object");
+            return;
+        }
+        if (comptime feat.obj_extra) if (self.kind == .object and std.mem.eql(u8, prop_name, "constructor") and Es2025Extra.tryAssignWeakCtor(self, value)) {
+            self.shape_id = 0;
+            if (slot) |dest| dest.replace(.undef);
+            return;
+        };
+        const stored = CallableProps.detachOwnerClosure(self, value) orelse value;
+        checkCycle(self, stored);
+        if (slot) |dest| {
+            dest.replace(stored);
+            if (ic) |cache| cacheSetSlot(self, prop_name, self.slotIndex(dest), cache);
+            return;
+        }
+        if (self.kind == .array) return ShapeTable.defineArrayProp(self, prop_name, stored);
+        if (!self.is_extensible) {
+            stored.drop();
+            _ = Flow.throwError("TypeError", "Cannot add property, object is not extensible");
+            return;
+        }
+        self.appendPair(if (key) |kv| Objects.keyString(kv) else str(prop_name), stored);
+        if (ic) |cache| cacheSetSlot(self, prop_name, self.items.len - 1, cache);
+    }
+
+    fn setStrSlow(base: V, prop_name: []const u8, value: V, ic: ?*PropIC) void {
+        if (base != .collection or (base.collection.kind != .object and base.collection.kind != .array)) {
+            if (tryDefineSpecial(base, str(prop_name), value)) return;
+            fail("expected an array or plain object");
+        }
+        definePropKey(base, null, prop_name, value, ic);
     }
 
     fn define(base: V, key: V, value: V) void {
@@ -419,66 +437,7 @@ const CollectionOps = struct {
             return;
         };
         var buf: [64]u8 = undefined;
-        const prop_name = Collection.property(key, &buf);
-        if (trySetAccessor(base, self, prop_name, value)) return;
-        const slot = self.lookup(prop_name);
-        if (self.is_frozen) {
-            value.drop();
-            _ = Flow.throwError("TypeError", "Cannot assign to read only property of object");
-            return;
-        }
-        if (comptime feat.obj_extra) if (self.kind == .object and std.mem.eql(u8, prop_name, "constructor") and Es2025Extra.tryAssignWeakCtor(self, value)) {
-            if (slot) |dest| dest.replace(.undef);
-            return;
-        };
-        const stored = CallableProps.detachOwnerClosure(self, value) orelse value;
-        checkCycle(self, stored);
-        if (slot) |dest| return dest.replace(stored);
-        if (self.kind == .array) {
-            if (std.mem.eql(u8, prop_name, "length")) {
-                defer stored.drop();
-                const n = NumberBuiltin.toNumber(stored);
-                if (!std.math.isFinite(n) or n < 0 or n > 4294967295.0 or @trunc(n) != n) {
-                    _ = Flow.throwError("RangeError", "Invalid array length");
-                    return;
-                }
-                const new_len: usize = @intFromFloat(n);
-                if (new_len < self.items.len) {
-                    for (self.items[new_len..]) |it| it.drop();
-                    self.resizeItems(new_len);
-                } else if (new_len > self.items.len) {
-                    const old_len = self.items.len;
-                    self.resizeItems(new_len);
-                    @memset(self.items[old_len..], .undef);
-                }
-                return;
-            }
-            if (Objects.arrayIndex(prop_name)) |idx| {
-                if (idx >= 1_048_576) {
-                    stored.drop();
-                    fail("write requires an existing property or array index");
-                }
-                if (!self.is_extensible) {
-                    stored.drop();
-                    _ = Flow.throwError("TypeError", "Cannot add property, object is not extensible");
-                    return;
-                }
-                const old_len = self.items.len;
-                const new_len = @as(usize, idx) + 1;
-                self.resizeItems(new_len);
-                if (idx > old_len) @memset(self.items[old_len..idx], .undef);
-                self.items[idx] = stored;
-                return;
-            }
-            stored.drop();
-            fail("write requires an existing property or array index");
-        }
-        if (!self.is_extensible) {
-            stored.drop();
-            _ = Flow.throwError("TypeError", "Cannot add property, object is not extensible");
-            return;
-        }
-        self.appendPair(Objects.keyString(key), stored);
+        definePropKey(base, key, Collection.property(key, &buf), value, null);
     }
 
     fn assignProp(self: *Collection, key: V, value: V) void {

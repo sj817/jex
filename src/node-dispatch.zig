@@ -513,22 +513,37 @@ const NodeDispatch = struct {
         };
     }
 
+    const node_methods = .{
+        .{ .headers, feat.http_web, HeadersBuiltin, "method", "|append|delete|entries|forEach|get|getSetCookie|has|keys|set|values|" },
+        .{ .http_request, feat.http_web, RequestBuiltin, "method", "|arrayBuffer|blob|bytes|clone|formData|json|text|" },
+        .{ .http_response, feat.http_web, ResponseBuiltin, "method", "|arrayBuffer|blob|bytes|clone|formData|json|text|" },
+        .{ .http_server, feat.http_node, NodeHttpServer, "serverMethod", "|addListener|address|close|listen|off|on|once|removeListener|" },
+        .{ .http_incoming, feat.http_node, NodeHttpServer, "incomingMethod", "|addListener|destroy|emit|listenerCount|listeners|off|on|once|pause|pipe|prependListener|prependOnceListener|removeAllListeners|removeListener|resume|setEncoding|unpipe|" },
+        .{ .http_server_res, feat.http_node, NodeHttpServer, "resMethod", "|addListener|destroy|emit|end|flushHeaders|getHeader|getHeaderNames|getHeaders|hasHeader|listenerCount|listeners|off|on|once|prependListener|prependOnceListener|removeAllListeners|removeHeader|removeListener|setHeader|write|writeHead|" },
+        .{ .http_client_req, feat.http_node, NodeHttpClient, "reqMethod", "|abort|addListener|destroy|emit|end|flushHeaders|getHeader|getHeaders|hasHeader|off|on|once|removeAllListeners|removeHeader|removeListener|setHeader|write|" },
+        .{ .event_emitter, feat.events, NodeEvents, "emitterMethod", "|addListener|emit|eventNames|getMaxListeners|listenerCount|listeners|off|on|once|prependListener|prependOnceListener|rawListeners|removeAllListeners|removeListener|setMaxListeners|" },
+        .{ .web_event, feat.events, WebEventsBuiltin, "eventMethod", "|preventDefault|stopImmediatePropagation|stopPropagation|" },
+        .{ .event_target, feat.events, WebEventsBuiltin, "targetMethod", "|addEventListener|dispatchEvent|removeEventListener|" },
+        .{ .abort_signal, feat.events, AbortBuiltin, "signalMethod", "|addEventListener|removeEventListener|throwIfAborted|" },
+        .{ .abort_controller, feat.events, AbortBuiltin, "controllerMethod", "|abort|" },
+    };
+
+    fn hasExtendedMethod(comptime name: []const u8) bool {
+        inline for (node_methods) |sp| if (comptime sp[1] and Builtins.inList(sp[4], name)) return true;
+        return comptime if (@hasDecl(NodeDispatchExtra, "hasExtendedMethod")) NodeDispatchExtra.hasExtendedMethod(name) else false;
+    }
+
     fn extendedMethod(comptime name: []const u8, base: V, args: []const V) V {
-        return switch (base.collection.kind) {
-            .headers => if (comptime feat.http_web) HeadersBuiltin.method(name, base, args) else unreachable,
-            .http_request => if (comptime feat.http_web) RequestBuiltin.method(name, base, args) else unreachable,
-            .http_response => if (comptime feat.http_web) ResponseBuiltin.method(name, base, args) else unreachable,
-            .http_server => if (comptime feat.http_node) NodeHttpServer.serverMethod(name, base, args) else unreachable,
-            .http_incoming => if (comptime feat.http_node) NodeHttpServer.incomingMethod(name, base, args) else unreachable,
-            .http_server_res => if (comptime feat.http_node) NodeHttpServer.resMethod(name, base, args) else unreachable,
-            .http_client_req => if (comptime feat.http_node) NodeHttpClient.reqMethod(name, base, args) else unreachable,
-            .event_emitter => if (comptime feat.events) NodeEvents.emitterMethod(name, base, args) else unreachable,
-            .web_event => if (comptime feat.events) WebEventsBuiltin.eventMethod(name, base, args) else unreachable,
-            .event_target => if (comptime feat.events) WebEventsBuiltin.targetMethod(name, base, args) else unreachable,
-            .abort_signal => if (comptime feat.events) AbortBuiltin.signalMethod(name, base, args) else unreachable,
-            .abort_controller => if (comptime feat.events) AbortBuiltin.controllerMethod(name, base, args) else unreachable,
-            else => NodeDispatchExtra.extendedMethod(name, base, args),
-        };
+        const k = base.collection.kind;
+        inline for (node_methods) |sp| {
+            if (comptime sp[1] and Builtins.inList(sp[4], name)) {
+                if (k == sp[0]) return @field(sp[2], sp[3])(name, base, args);
+            }
+        }
+        if (comptime if (@hasDecl(NodeDispatchExtra, "hasExtendedMethod")) NodeDispatchExtra.hasExtendedMethod(name) else false) {
+            return NodeDispatchExtra.extendedMethod(name, base, args);
+        }
+        Builtins.failMethod();
     }
 
     fn call(comptime name: []const u8, args: []const V) ?V {
