@@ -33,6 +33,14 @@ const win = process.platform === 'win32'
 
 const WORKLOADS: readonly Workload[] = [
   {
+    id: 'cold_boot',
+    label: 'cold_boot (noop)',
+    source: `const ms = performance.now()
+console.log('RESULT', 1)
+console.log('BENCH_MS', ms.toFixed(3))
+`,
+  },
+  {
     id: 'fib',
     label: 'fib(38)',
     source: `function fib(n: number): number {
@@ -296,10 +304,14 @@ function fmtSpeedup(nodeMs: number, targetMs: number): string {
   return `${(nodeMs / targetMs).toFixed(2)}x`
 }
 
+function fmtComputeMs(ms: number): string {
+  return ms < 10 ? ms.toFixed(3) : ms.toFixed(1)
+}
+
 function fmtTarget(nodeMs: number, stats: RunStats | null): string {
   if (!stats) return '-'
   if (!stats.ok) return 'FAIL'
-  return `${stats.computeMs.toFixed(1)} (${fmtSpeedup(nodeMs, stats.computeMs)})`
+  return `${fmtComputeMs(stats.computeMs)} (${fmtSpeedup(nodeMs, stats.computeMs)})`
 }
 
 function parityCell(row: BenchRow): string {
@@ -322,7 +334,7 @@ function printMarkdown(rows: readonly BenchRow[], withFast: boolean): boolean {
     const rowOk = r.node.ok && r.small.ok && (!r.fast || r.fast.ok)
     if (!rowOk) allOk = false
     const size = `${r.smallKb > 0 ? r.smallKb : '-'} / ${r.fastKb > 0 ? r.fastKb : '-'}`
-    const nodeCompute = r.node.ok ? r.node.computeMs.toFixed(1) : 'FAIL'
+    const nodeCompute = r.node.ok ? fmtComputeMs(r.node.computeMs) : 'FAIL'
     const wallTarget = withFast ? r.fast : r.small
     const wall =
       r.node.ok && wallTarget?.ok

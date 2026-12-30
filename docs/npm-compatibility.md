@@ -1,8 +1,8 @@
 # Jex npm 生态兼容性与实测基准
 
-> 测试环境：Windows x64 · Node.js v24.22.1 · Zig 0.16.0 · Jex `v0.1.0-alpha.60`
+> 测试环境：Windows x64 · Node.js v24.22.1 · Zig 0.16.0 · Jex `v0.1.0-alpha.61`
 >
-> 复现命令：`node scripts/npm-bench.ts --compat`（31 包矩阵）与 `node scripts/npm-bench-web.ts --fast`（8 组 Web 框架与全栈 API `--fast` 基准；所有测试包均隔离安装于 `.jex/cache/`，不会修改仓库 `package.json` 或 `node_modules/`）
+> 复现命令：`node scripts/npm-bench.ts --fast`（31 包原生矩阵；加 `--compat` 运行 `compat/` 对照）与 `node scripts/npm-bench-web.ts --fast`（8 组 Web 框架与全栈 API `--fast` 基准；所有测试包均隔离安装于 `.jex/cache/`，不会修改仓库 `package.json` 或 `node_modules/`）
 
 ## 一、31 个真实主流 npm 包实测矩阵
 
@@ -57,18 +57,18 @@
 
 ## 二、经典 Web 框架（含 Express 4/5、Koa 2/3 与 Fastify 4/5 多版本）端到端实测
 
-通过 `node scripts/npm-bench-web.ts --fast` 对 7 个真实 Web 框架（含 **Express 4.21.2 / 5.3.0**、**Koa 2.16.4 / 3.3.1** 与 **Fastify 5.12.10** 多框架多版本）及零依赖原生全栈 SQLite API 进行了本地 TCP `http.createServer` + `fetch` 端到端实测（`-O ReleaseFast`，与 Node 24 逐字节比对 stdout，冷启动取 3 次中位数，另测 300 次顺序请求与 10×30 并发吞吐，开启 `--memory-stats` 验证零泄漏）：
+通过 `node scripts/npm-bench-web.ts --fast` 对 7 个真实 Web 框架（含 **Express 4.21.2 / 5.3.0**、**Koa 2.16.4 / 3.3.1** 与 **Fastify 5.12.10** 多框架多版本）及零依赖原生全栈 SQLite API 进行了本地 TCP `http.createServer` + `fetch` 端到端实测（`-O ReleaseFast`，与 Node 24 逐字节比对 stdout，新增 `READY <port> <bootMs>` 内部启动计时，冷启动取 3 次中位数，另测 300 次顺序请求与 10×30 并发吞吐，开启 `--memory-stats` 验证零泄漏）：
 
-| 框架 / 应用 | 版本 | 模式 | 产物体积 | Node 冷启动 | Jex 冷启动 | 顺序 req/s (Node / Jex) | 并发 req/s (Node / Jex) | 内存/集合统计 | 验证内容 |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| **`polka`** | 0.5.2 | **零修改直编**（`--no-builtin-compat`） | 2.93 MB | 160.9 ms | **18.3 ms** (8.8x) | 5549 / **8132** (1.47x) | 9198 / **12311** (1.34x) | 137/137 · `0B` | `trouter` + `@polka/url`、中间件、`GET /users/:id?role=admin`、`404` |
-| **`hono`** | 4.13.28 | **零修改直编**（`--no-builtin-compat`） | 5.20 MB | 198.0 ms | **28.0 ms** (7.1x) | 2696 / **4481** (1.66x) | 6026 / **10379** (1.72x) | 761/761 · `0B` | 中间件、`GET /hello/:name?lang=zh`、`POST /echo` JSON、`404` |
-| **`fastify` 5** | 5.12.10 | **内置 `compat/` `>=4 <6` 零配置** | 3.64 MB | 362.7 ms | **21.0 ms** (17.3x) | 2861 / **4235** (1.48x) | 5481 / **9880** (1.80x) | 494/494 · `0B` | 插件封装与前缀隔离（`register`）、7 阶段 Hooks、JSON Schema 校验（201/400）、`app.inject()` 与真实 TCP 服务 |
-| **`koa` 2** | 2.16.4 | **内置 `compat/` `^2.0.0` 零配置** | 3.49 MB | 357.3 ms | **29.9 ms** (11.9x) | 2472 / **3394** (1.37x) | 4130 / **4776** (1.16x) | 927/927 · `0B` | 异步洋葱中间件、`GET /hello/:name?lang=zh`、`POST /echo`、`ctx.cookies`/`redirect('back')`/`ctx.throw`、`404`（另验证零修改 `@koa/router@13.1.1` 100% 通过） |
-| **`koa` 3** | 3.3.1 | **内置 `compat/` `^3.0.0` 零配置** | 3.49 MB | 299.4 ms | **26.9 ms** (11.1x) | 2696 / **3307** (1.23x) | 3982 / **7157** (1.80x) | 928/928 · `0B` | 异步洋葱中间件、`ctx.origin`/`ctx.back()`/严格 `ctx.throw`/`HttpError`、`GET /hello/:name?lang=zh`、`POST /echo`、`404` |
-| **`express` 4 全栈** | 4.21.2 | **内置 `compat/` `^4.0.0` 零配置** | 11.80 MB | 300.4 ms | **59.2 ms** (5.07x) | 2675 / **2830** (1.06x) | 5440 / **7815** (1.44x) | 9761/9761 · `0B` | 142 模块真实 `express/lib/router`、`express/lib/application`、`body-parser@1.20`、`raw-body@2.5`、`iconv-lite@0.4`、`destroy@1.2`、`qs`、`express.static()`、`express.Router()`、`finalhandler` |
-| **`express` 5 全栈** | 5.3.0 | **内置 `compat/` `^5.0.0` 零配置** | 13.33 MB | 285.2 ms | **86.4 ms** (3.30x) | 2337 / **3089** (1.32x) | 4867 / **6739** (1.38x) | 13902/13902 · `0B` | 145 模块真实 `express/lib/*`、`router`、55 模块 `qs`、`express.json()`、`express.static()`、`express.Router()`、`finalhandler`（单请求集合分配 -35.8%） |
-| **原生全栈 SQLite API** | - | 零依赖原生（`examples/fullstack-api-50.ts`） | 4.18 MB | 199.1 ms | **26.9 ms** (7.4x) | 4029 / **4666** (1.16x) | 4717 / **7351** (1.56x) | 338/338 · `0B` | `node:http` + `node:sqlite` + `node:crypto` HMAC-SHA256 Bearer 鉴权与完整 CRUD |
+| 框架 / 应用 | 版本 | 模式 | 产物体积 | 内部 Boot (Node / Jex) | Node 冷启动 | Jex 冷启动 | 顺序 req/s (Node / Jex) | 并发 req/s (Node / Jex) | 内存/集合统计 | 验证内容 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| **`polka`** | 0.5.2 | **零修改直编**（`--no-builtin-compat`） | 2.67 MB | 247.84 / **3.19 ms** | 385.1 ms | **51.1 ms** (7.5x) | 871 / **1247** (1.43x) | 1059 / **1593** (1.50x) | 137/137 · `0B` | `trouter` + `@polka/url`、中间件、`GET /users/:id?role=admin`、`404` |
+| **`hono`** | 4.13.28 | **零修改直编**（`--no-builtin-compat`） | 5.12 MB | 740.28 / **1.44 ms** | 346.7 ms | **74.1 ms** (4.7x) | 182 / **956** (5.25x) | 799 / **2816** (3.52x) | 763/763 · `0B` | 中间件、`GET /hello/:name?lang=zh`、`POST /echo` JSON、`404` |
+| **`fastify` 5** | 5.12.10 | **内置 `compat/` `>=4 <6` 零配置** | 3.51 MB | 925.42 / **5.36 ms** | 1025.3 ms | **97.8 ms** (10.5x) | 729 / **986** (1.35x) | 1163 / 1091 (0.94x) | 494/494 · `0B` | 插件封装与前缀隔离（`register`）、7 阶段 Hooks、JSON Schema 校验（201/400）、`app.inject()` 与真实 TCP 服务 |
+| **`koa` 2** | 2.16.4 | **内置 `compat/` `^2.0.0` 零配置** | 3.33 MB | 358.07 / **3.52 ms** | 866.9 ms | **62.6 ms** (13.8x) | 1101 / **1402** (1.27x) | 1375 / **1945** (1.41x) | 927/927 · `0B` | 异步洋葱中间件、`GET /hello/:name?lang=zh`、`POST /echo`、`ctx.cookies`/`redirect('back')`/`ctx.throw`、`404`（另验证零修改 `@koa/router@13.1.1` 100% 通过） |
+| **`koa` 3** | 3.3.1 | **内置 `compat/` `^3.0.0` 零配置** | 3.32 MB | 440.90 / **4.66 ms** | 895.6 ms | **104.9 ms** (8.5x) | 284 / **729** (2.57x) | 1118 / 1113 (1.00x) | 928/928 · `0B` | 异步洋葱中间件、`ctx.origin`/`ctx.back()`/严格 `ctx.throw`/`HttpError`、`GET /hello/:name?lang=zh`、`POST /echo`、`404` |
+| **`express` 4 全栈** | 4.21.2 | **内置 `compat/` `^4.0.0` 零配置** | 10.21 MB | 404.85 / **20.60 ms** | 767.9 ms | **178.5 ms** (4.30x) | 793 / 784 (0.99x) | 1330 / **1996** (1.50x) | 8567/8567 · `0B` | 142 模块真实 `express/lib/router`、`express/lib/application`、`body-parser@1.20`、`raw-body@2.5`、`iconv-lite@0.4`、`destroy@1.2`、`qs`、`express.static()`、`express.Router()`、`finalhandler` |
+| **`express` 5 全栈** | 5.3.0 | **内置 `compat/` `^5.0.0` 零配置** | 12.05 MB | 346.28 / **38.01 ms** | 862.2 ms | **138.9 ms** (6.21x) | 1102 / 598 (0.54x) | 1438 / **1766** (1.23x) | 12707/12707 · `0B` | 145 模块真实 `express/lib/*`、`router`、55 模块 `qs`、`express.json()`、`express.static()`、`express.Router()`、`finalhandler` |
+| **原生全栈 SQLite API** | - | 零依赖原生（`examples/fullstack-api-50.ts`） | 3.94 MB | - | 782.5 ms | **102.5 ms** (7.6x) | 1456 / 1392 (0.96x) | 1727 / **2147** (1.24x) | 338/338 · `0B` | `node:http` + `node:sqlite` + `node:crypto` HMAC-SHA256 Bearer 鉴权与完整 CRUD |
 
 > 注：`express@4.21.2` 在默认 `ReleaseSmall` 档位下体积极小（仅 **6.12 MB**），冷启动 **46.4 ms**（5.3x）、并发 **7212 vs Node 6279 req/s（1.15x）**、`0B (9720/9720)`。
 

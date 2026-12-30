@@ -6,12 +6,27 @@ const ProcessBuiltin = struct {
         extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
     } else struct {};
 
-    var environ_map: *std.process.Environ.Map = undefined;
+    var raw_environ: std.process.Environ = .empty;
+    var lazy_env_map: ?std.process.Environ.Map = null;
     var start_ns: i96 = 0;
 
-    fn init(env_map: *std.process.Environ.Map) void {
-        environ_map = env_map;
+    fn initMinimal(env: std.process.Environ) void {
+        raw_environ = env;
         start_ns = std.Io.Clock.awake.now(global_io).nanoseconds;
+    }
+
+    fn envMap() *std.process.Environ.Map {
+        if (lazy_env_map == null) {
+            lazy_env_map = raw_environ.createMap(allocator) catch @panic("out of memory");
+        }
+        return &lazy_env_map.?;
+    }
+
+    fn cleanup() void {
+        if (lazy_env_map) |*m| {
+            m.deinit();
+            lazy_env_map = null;
+        }
     }
 
     fn platformName() []const u8 {
@@ -43,14 +58,15 @@ const ProcessBuiltin = struct {
     }
 
     fn getArgv() V {
-        const total = if (argv.len == 0) 2 else argv.len + 1;
+        const args = ensureArgv();
+        const total = if (args.len == 0) 2 else args.len + 1;
         const arr = Collection.make(true, &.{});
         arr.collection.allocItems(total);
-        const exe: V = if (argv.len > 0) str(argv[0]) else str("");
+        const exe: V = if (args.len > 0) str(args[0]) else str("");
         arr.collection.items[0] = exe;
         arr.collection.items[1] = exe;
-        if (argv.len > 1) {
-            for (argv[1..], 2..) |a, i| arr.collection.items[i] = str(a);
+        if (args.len > 1) {
+            for (args[1..], 2..) |a, i| arr.collection.items[i] = str(a);
         }
         return arr;
     }
@@ -58,7 +74,7 @@ const ProcessBuiltin = struct {
     fn getEnvObject() V {
         var pack: Pack = .{};
         defer pack.free();
-        var it = environ_map.iterator();
+        var it = envMap().iterator();
         while (it.next()) |pair| {
             const k = String.adopt(allocator.dupe(u8, pair.key_ptr.*) catch @panic("out of memory"));
             const v = String.adopt(allocator.dupe(u8, pair.value_ptr.*) catch @panic("out of memory"));
@@ -72,7 +88,7 @@ const ProcessBuiltin = struct {
         defer Builtins.release(args);
         var buf: [64]u8 = undefined;
         const key = Collection.property(Builtins.arg(args, 0), &buf);
-        const found = environ_map.get(key) orelse return .undef;
+        const found = envMap().get(key) orelse return .undef;
         return String.adopt(allocator.dupe(u8, found) catch @panic("out of memory"));
     }
 
@@ -83,7 +99,7 @@ const ProcessBuiltin = struct {
         var vbuf: [64]u8 = undefined;
         const key = Collection.property(Builtins.arg(args, 0), &kbuf);
         const val = Builtins.asText(Builtins.arg(args, 1), &vbuf);
-        environ_map.put(key, val) catch @panic("out of memory");
+        envMap().put(key, val) catch @panic("out of memory");
         return String.adopt(allocator.dupe(u8, val) catch @panic("out of memory"));
     }
 
@@ -146,12 +162,13 @@ const ProcessBuiltin = struct {
     fn getVersions() V {
         return Collection.make(false, &.{
             str("node"), str("24.0.0"),
-            str("jex"),  str("0.1.0-alpha.60"),
+            str("jex"),  str("0.1.0-alpha.61"),
         });
     }
 
     fn getExecPath() V {
-        return if (argv.len > 0) str(argv[0]) else str("");
+        const args = ensureArgv();
+        return if (args.len > 0) str(args[0]) else str("");
     }
 
     fn getTitle() V {

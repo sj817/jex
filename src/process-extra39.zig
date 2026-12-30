@@ -304,8 +304,8 @@ const ProcessExtra39 = struct {
         parseEnvContentInto(bytes, &parsed);
         var it = parsed.iterator();
         while (it.next()) |kv| {
-            if (ProcessBuiltin.environ_map.get(kv.key_ptr.*) == null) {
-                ProcessBuiltin.environ_map.put(kv.key_ptr.*, kv.value_ptr.*) catch @panic("out of memory");
+            if (ProcessBuiltin.envMap().get(kv.key_ptr.*) == null) {
+                ProcessBuiltin.envMap().put(kv.key_ptr.*, kv.value_ptr.*) catch @panic("out of memory");
             }
         }
         return .undef;

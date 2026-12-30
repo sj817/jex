@@ -86,9 +86,9 @@ const NodeUtilExtra = struct {
     }
 
     fn shouldEnableStyle() bool {
-        if (ProcessBuiltin.environ_map.get("NO_COLOR")) |v| if (v.len > 0) return false;
-        if (ProcessBuiltin.environ_map.get("NODE_DISABLE_COLORS") != null) return false;
-        if (ProcessBuiltin.environ_map.get("FORCE_COLOR")) |v| return !eq(u8, v, "0");
+        if (ProcessBuiltin.envMap().get("NO_COLOR")) |v| if (v.len > 0) return false;
+        if (ProcessBuiltin.envMap().get("NODE_DISABLE_COLORS") != null) return false;
+        if (ProcessBuiltin.envMap().get("FORCE_COLOR")) |v| return !eq(u8, v, "0");
         const tty_v = NodeTty.isatty(&.{num(1)});
         defer tty_v.drop();
         return tty_v.boolean;

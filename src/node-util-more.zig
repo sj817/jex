@@ -218,7 +218,7 @@ const NodeUtilMore = struct {
         return pi == pat.len;
     }
     fn isDebugEnabled(sec: []const u8) bool {
-        const raw = ProcessBuiltin.environ_map.get("NODE_DEBUG") orelse return false;
+        const raw = ProcessBuiltin.envMap().get("NODE_DEBUG") orelse return false;
         if (raw.len == 0) return false;
         var it = std.mem.splitScalar(u8, raw, ',');
         while (it.next()) |pat| if (debugMatchPattern(pat, sec)) return true;

@@ -1,10 +1,25 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.60`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.61`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.60`）
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.61`）
+
+### `v0.1.0-alpha.61` — 2026-12-30
+
+- **C 级极简启动、`.rodata` 惰性 JSON 模块、单趟流式 `JSON.parse` 与 13 项粒度运行时裁剪（`cold_boot` 内部启动 0.001–0.017 ms，Express 4/5 体积缩减至 10.21 MB / 12.05 MB）**：
+  - **C 级极简入口与生产快速退出**（`src/runtime.zig`、`src/process.zig`、`jex.ts`）：
+    - 入口切换为 `pub fn main(init: std.process.Init.Minimal)`，全局切换 `std.heap.smp_allocator`，按 `needs_threaded_io` 编译期条件选择 `.init_single_threaded` 或 `.init(allocator, .{ .environ = init.environ })`；`argv`（`ensureArgv()` / `argv_arena`）与 `process.env`（`ProcessBuiltin.envMap()`）全面惰性化，仅在访问时解析构造；非 `--memory-stats` 生产构建执行 `std.process.exit(code)` 即时退出跳过全局对象卸载；`jex.ts` 对 `zig build-exe` 统一传入 `-fstrip` 剥离调试符号。
+    - `cold_boot (noop)` 产物体积缩至 **561 KB**（`ReleaseSmall`）/ **694 KB**（`--fast`），内部启动耗时 **0.001 ms**（`ReleaseSmall`）/ **0.017 ms**（`--fast`），端到端进程墙钟 **43.2 ms**（Node 24 为 **569.8 ms**）。
+  - **单趟 `std.json.Scanner` `JSON.parse` 与 `.rodata` 惰性 `.json` 模块**（`src/json.zig`、`src/modules.ts`、`src/frontend.ts`、`src/ir.ts`、`src/codegen.zig`、`src/runtime.zig`）：
+    - `JsonBuiltin.parseSlice` 改用 `std.json.Scanner.initCompleteInput` 单趟直读流式构造 JS 值，消除中间 `std.json.Value` 语法树分配，完整保留重复键（先出现顺序 + 后值覆盖）、`-0`、UTF-16 代理对、`"__proto__"` 自有键、`reviver`、`SyntaxError` 与 `JSON.rawJSON`。
+    - 静态 `.json` 模块改为由 `emitLazyGlobals` 写入 `.rodata` 字符串常量并在首次读取 `globalSlot(i)` 时冷路径调用 `JsonBuiltin.parseStatic(raw)` 惰性物化（键/值静态字符串零拷贝切片）；`collectReferencedGlobals` 自动裁剪未引用的死 `.json` 模块且不触发 `features.json`。
+  - **13 项粒度运行时裁剪与热文件解耦**（`src/codegen-rt.zig`、`src/features.ts`、`src/feature-tables.ts`、`src/ops.zig`、`src/prop-index.zig`、`src/iter-pack.zig`、`src/container-ops.zig`、`src/builtins.zig`）：
+    - 将原粗粒度特征拆分为 `obj_core`、`number_fmt`、`iter_helpers`、`disposable`、`gen_rt`、`promise_comb`、`timers_obj`、`perf_extra`、`node_path`、`node_os`、`fs_core`、`fs_async`、`stack_api` 等 13 项独立裁剪开关与传递闭包，按需生成极简 stub，并修复 `hasNodeExtra` 对 `f.events` 的覆盖确保 `p-limit` 零修改直编 0 泄漏通过；按职责拆出 `ops.zig`、`prop-index.zig`、`iter-pack.zig` 控制单文件行数（`FIB_ZIG_LINES = 5952 < 6000`）。
+  - **Web 启动指标与回归测试补全**（`scripts/perf-bench.ts`、`scripts/npm-bench-web.ts`、`examples/c-startup-json-61.ts`、`tests/c-startup-json-61.ts`、`docs/npm-compatibility.md`、`README.md`）：
+    - `scripts/perf-bench.ts` 新增 `cold_boot (noop)`（7/7 计算基准全数 100% 一致、0 泄漏）；`scripts/npm-bench-web.ts` 接入 `READY <port> <bootMs>` 内部启动测量：`express@4.21.2` `--fast` 体积降至 **10.21 MB（10458 KB）**、内部启动 **20.60 ms vs Node 404.85 ms**（19.65x）、外部冷启动 **178.5 ms vs 767.9 ms**、并发 **1996 vs 1330 req/s**（`0B 8567/8567`）；`express@5.3.0` `--fast` 体积降至 **12.05 MB（12344 KB）**、内部启动 **38.01 ms vs Node 346.28 ms**（9.11x）、外部冷启动 **138.9 ms vs 862.2 ms**、并发 **1766 vs 1438 req/s**（`0B 12707/12707`）。
+    - 新增 `examples/c-startup-json-61.ts`、`tests/c-startup-json-61.ts` 及 ARC / `--no-arc` / 死 `.json` 裁剪回归测试。
 
 ### `v0.1.0-alpha.60` — 2026-12-30
 

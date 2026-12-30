@@ -6,6 +6,7 @@ import {
   type CompilerState,
   type FnMeta,
   type IR,
+  type LazyJsonEntry,
   runtimeParams,
 } from './ir.ts'
 import { compileAsyncFunction, compileTopLevelAsync } from './lower-async.ts'
@@ -170,6 +171,25 @@ function pruneFunctions(
   return { functions, fnMeta, removed: nextId - ids.size }
 }
 
+function collectReferencedGlobals(functions: Compiled[]): Set<number> {
+  const used = new Set<number>()
+  function walk(ir: IR) {
+    const op = ir[0]
+    if (
+      (op === 'global' || op === 'globalSet' || op === 'stepGlobal') &&
+      typeof ir[1] === 'number'
+    ) {
+      used.add(ir[1])
+    }
+    for (const item of ir) if (Array.isArray(item)) walk(item)
+  }
+  for (const fn of functions) {
+    for (const stmt of fn[2]) walk(stmt)
+    if (fn[3]) for (const st of fn[3]) for (const stmt of st[2]) walk(stmt)
+  }
+  return used
+}
+
 export type LowerOptions = {
   readonly noArc?: boolean
   readonly builtinCompat?: boolean
@@ -237,7 +257,12 @@ export function lower(
     state.fnMeta,
     state.nextId,
   )
+  const usedGlobals = graph.lazyJson.length > 0 ? collectReferencedGlobals(functions) : null
+  const lazyJson: readonly LazyJsonEntry[] = usedGlobals
+    ? graph.lazyJson.filter(([id]) => usedGlobals.has(id))
+    : []
   const features = collectFeatures(functions)
+  if (lazyJson.length > 0) features.json = true
   const nativeMeta = analyzeNativeTypes(functions, {
     hasBigInt: features.bigint,
     hasSymbol: features.symbol,
@@ -248,6 +273,7 @@ export function lower(
     fnMeta,
     features,
     nativeMeta,
+    lazyJson,
     control: state.control || needsEx,
     exceptions: needsEx,
     hasAccessors: state.hasAccessors,

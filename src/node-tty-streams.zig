@@ -122,7 +122,7 @@ const NodeTtyStreams = struct {
         return if (ok and ws.col > 0 and ws.row > 0) .{ .cols = ws.col, .rows = ws.row } else null;
     }
     fn parseEnvDim(key: []const u8, fallback: u32) u32 {
-        const raw = ProcessBuiltin.environ_map.get(key) orelse return fallback;
+        const raw = ProcessBuiltin.envMap().get(key) orelse return fallback;
         const val = std.fmt.parseInt(u32, std.mem.trim(u8, raw, " \t\r\n"), 10) catch return fallback;
         return if (val > 0) val else fallback;
     }
@@ -135,7 +135,7 @@ const NodeTtyStreams = struct {
             if (sl.* == .undef or sl.* == .nil) return null;
             return if (sl.* == .str) sl.str.bytes else Builtins.asText(sl.*, buf);
         }
-        return ProcessBuiltin.environ_map.get(key);
+        return ProcessBuiltin.envMap().get(key);
     }
     fn hasCi(hay: []const u8, needle: []const u8) bool {
         if (needle.len == 0 or needle.len > hay.len) return false;

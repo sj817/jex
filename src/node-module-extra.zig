@@ -253,7 +253,7 @@ const NodeModuleExtra = struct {
             if (a0.collection.lookup("portable")) |ps| if (ps.* != .undef and ps.* != .boolean) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.portable\" property must be of type boolean");
         } else if (a0 != .undef) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"cacheDir\" argument must be of type string or an instance of Object");
         if (compile_cache_enabled) return Collection.make(false, &.{ str("status"), num(2), str("directory"), RtHelpers.makeStr(compile_cache_dir orelse "") });
-        const target = if (req_dir) |rd| normalizeAbsPath(rd) else joinParts(&.{ if (native_win) (ProcessBuiltin.environ_map.get("TEMP") orelse ProcessBuiltin.environ_map.get("TMP") orelse "C:\\Windows\\Temp") else (ProcessBuiltin.environ_map.get("TMPDIR") orelse ProcessBuiltin.environ_map.get("TMP") orelse ProcessBuiltin.environ_map.get("TEMP") orelse "/tmp"), "jex-compile-cache" });
+        const target = if (req_dir) |rd| normalizeAbsPath(rd) else joinParts(&.{ if (native_win) (ProcessBuiltin.envMap().get("TEMP") orelse ProcessBuiltin.envMap().get("TMP") orelse "C:\\Windows\\Temp") else (ProcessBuiltin.envMap().get("TMPDIR") orelse ProcessBuiltin.envMap().get("TMP") orelse ProcessBuiltin.envMap().get("TEMP") orelse "/tmp"), "jex-compile-cache" });
         std.Io.Dir.cwd().createDirPath(global_io, target) catch {
             allocator.free(target);
             return Collection.make(false, &.{ str("status"), num(0), str("message"), str("Failed to create compile cache directory") });

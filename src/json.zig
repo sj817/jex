@@ -3,55 +3,110 @@
 const JsonBuiltin = struct {
     const max_depth: usize = 512;
 
-    fn fromStdJson(val: std.json.Value, depth: usize) ?V {
-        if (depth > max_depth) {
-            _ = Flow.throwError("RangeError", "Maximum JSON depth exceeded");
-            return null;
-        }
-        return switch (val) {
-            .null => V.nil,
-            .bool => |b| boolean(b),
-            .integer => |i| num(@floatFromInt(i)),
-            .float => |f| num(f),
-            .number_string => |s| num(std.fmt.parseFloat(f64, s) catch unreachable),
-            .string => |s| String.copy(s),
-            .array => |arr| blk: {
-                var pack: Pack = .{};
-                defer pack.free();
-                for (arr.items) |item| pack.add(fromStdJson(item, depth + 1) orelse {
-                    Builtins.release(pack.values.items);
-                    return null;
-                });
-                break :blk Collection.make(true, pack.values.items);
-            },
-            .object => |obj| blk: {
-                var pack: Pack = .{};
-                defer pack.free();
-                var it = obj.iterator();
-                while (it.next()) |pair| {
-                    const converted = fromStdJson(pair.value_ptr.*, depth + 1) orelse {
-                        Builtins.release(pack.values.items);
-                        return null;
-                    };
-                    pack.add(String.copy(pair.key_ptr.*));
-                    pack.add(converted);
-                }
-                break :blk Collection.make(false, pack.values.items);
-            },
+    const ParseErr = error{ SyntaxError, DepthExceeded };
+
+    fn nextTok(sc: *std.json.Scanner) ParseErr!std.json.Token {
+        return sc.nextAllocMax(allocator, .alloc_if_needed, std.math.maxInt(usize)) catch |err| switch (err) {
+            error.OutOfMemory => @panic("out of memory"),
+            else => error.SyntaxError,
         };
     }
-
+    fn freeTok(tok: std.json.Token) void {
+        switch (tok) {
+            .allocated_string, .allocated_number => |s| allocator.free(s),
+            else => {},
+        }
+    }
+    fn tokStr(tok: std.json.Token, comptime static_in: bool) V {
+        return switch (tok) {
+            .string => |s| if (static_in) str(s) else String.copy(s),
+            .allocated_string => |s| String.adopt(s),
+            else => unreachable,
+        };
+    }
+    fn parseNum(s: []const u8) V {
+        if (s.len <= 15 and s[0] >= '0' and s[0] <= '9') {
+            var acc: u64 = 0;
+            for (s) |b| {
+                if (b < '0' or b > '9') return num(std.fmt.parseFloat(f64, s) catch unreachable);
+                acc = acc * 10 + (b - '0');
+            }
+            return num(@floatFromInt(acc));
+        }
+        return num(std.fmt.parseFloat(f64, s) catch unreachable);
+    }
+    fn parseVal(sc: *std.json.Scanner, tok: std.json.Token, depth: usize, comptime static_in: bool) ParseErr!V {
+        switch (tok) {
+            .null => return V.nil,
+            .true => return boolean(true),
+            .false => return boolean(false),
+            .number => |s| return parseNum(s),
+            .allocated_number => |s| {
+                defer allocator.free(s);
+                return parseNum(s);
+            },
+            .string, .allocated_string => return tokStr(tok, static_in),
+            .array_begin => {
+                if (depth >= max_depth) return error.DepthExceeded;
+                const arr = Collection.make(true, &.{});
+                errdefer arr.drop();
+                while (true) {
+                    const next = try nextTok(sc);
+                    if (next == .array_end) return arr;
+                    arr.collection.pushItem(try parseVal(sc, next, depth + 1, static_in));
+                }
+            },
+            .object_begin => {
+                if (depth >= max_depth) return error.DepthExceeded;
+                const obj = Collection.make(false, &.{});
+                errdefer obj.drop();
+                while (true) {
+                    const kt = try nextTok(sc);
+                    if (kt == .object_end) return obj;
+                    const kb: []const u8 = switch (kt) {
+                        .string, .allocated_string => |s| s,
+                        else => return error.SyntaxError,
+                    };
+                    errdefer freeTok(kt);
+                    const val = try parseVal(sc, try nextTok(sc), depth + 1, static_in);
+                    if (obj.collection.lookup(kb)) |slot| {
+                        freeTok(kt);
+                        slot.replace(val);
+                    } else {
+                        if (obj.collection.items.len >= 64) obj.collection.shape_id = ShapeTable.dict_shape;
+                        obj.collection.appendPair(tokStr(kt, static_in), val);
+                    }
+                }
+            },
+            else => return error.SyntaxError,
+        }
+    }
+    fn parseSlice(text: []const u8, comptime static_in: bool) ParseErr!V {
+        var sc = std.json.Scanner.initCompleteInput(allocator, text);
+        defer sc.deinit();
+        const first = try nextTok(&sc);
+        if (first == .end_of_document) return error.SyntaxError;
+        const val = try parseVal(&sc, first, 0, static_in);
+        errdefer val.drop();
+        const tail = try nextTok(&sc);
+        if (tail != .end_of_document) {
+            freeTok(tail);
+            return error.SyntaxError;
+        }
+        return val;
+    }
+    fn parseStatic(raw: []const u8) V {
+        const val = parseSlice(raw, true) catch fail("corrupt static JSON");
+        if (pending != null) fail("corrupt static JSON");
+        return val;
+    }
     fn removeObjectKey(c: *Collection, key_bytes: []const u8) void {
         if (c.is_frozen or c.is_sealed) return;
         var i: usize = 0;
         while (i < c.items.len) : (i += 2) {
-            if (c.items[i] == .str and std.mem.eql(u8, c.items[i].str.bytes, key_bytes)) {
-                c.removePairAt(i);
-                return;
-            }
+            if (c.items[i] == .str and std.mem.eql(u8, c.items[i].str.bytes, key_bytes)) return c.removePairAt(i);
         }
     }
-
     fn setObjectKey(c: *Collection, key_v: V, val_v: V) void {
         if (c.is_frozen) return val_v.drop();
         if (use_arc) CollectionOps.checkCycle(c, val_v);
@@ -59,7 +114,6 @@ const JsonBuiltin = struct {
         if (!c.is_extensible) return val_v.drop();
         c.appendPair(key_v.read(), val_v);
     }
-
     fn setArrayElem(c: *Collection, idx: usize, val_v: V) void {
         if (idx < c.items.len) {
             if (c.is_frozen) return val_v.drop();
@@ -73,7 +127,6 @@ const JsonBuiltin = struct {
         @memset(c.items[old_len..idx], .undef);
         c.items[idx] = val_v;
     }
-
     fn freeKeys(keys: []V) void {
         Builtins.release(keys);
         allocator.free(keys);
@@ -117,13 +170,9 @@ const JsonBuiltin = struct {
         if (input == .undef) return Flow.throwError("SyntaxError", "Unexpected end of JSON input");
         if (input == .collection or input == .callable) fail("JSON.parse expects a string");
         var buf: [64]u8 = undefined;
-        const parsed = std.json.parseFromSlice(std.json.Value, allocator, Builtins.asText(input, &buf), .{ .duplicate_field_behavior = .use_last, .parse_numbers = false }) catch |err| switch (err) {
-            error.OutOfMemory => @panic("out of memory"),
-            else => return Flow.throwError("SyntaxError", "Invalid JSON"),
-        };
-        const parsed_val = blk: {
-            defer parsed.deinit();
-            break :blk fromStdJson(parsed.value, 0) orelse return .undef;
+        const parsed_val = parseSlice(Builtins.asText(input, &buf), false) catch |err| return switch (err) {
+            error.DepthExceeded => Flow.throwError("RangeError", "Maximum JSON depth exceeded"),
+            error.SyntaxError => Flow.throwError("SyntaxError", "Invalid JSON"),
         };
         if (args.len >= 2 and args[1] == .callable) {
             const root = Collection.make(false, &.{ str(""), parsed_val });
@@ -170,18 +219,12 @@ const JsonBuiltin = struct {
             for (s, 0..) |b, i| {
                 if (b >= 0x20 and b != '"' and b != '\\') continue;
                 if (i > start) self.putSlice(s[start..i]);
-                const hex = "0123456789abcdef";
-                const ubuf = [6]u8{ '\\', 'u', '0', '0', hex[b >> 4], hex[b & 0xF] };
-                self.putSlice(switch (b) {
-                    '"' => "\\\"",
-                    '\\' => "\\\\",
-                    0x08 => "\\b",
-                    0x0C => "\\f",
-                    '\n' => "\\n",
-                    '\r' => "\\r",
-                    '\t' => "\\t",
-                    else => &ubuf,
-                });
+                if (std.mem.indexOfScalar(u8, "\"\\\x08\x0C\n\r\t", b)) |idx| {
+                    self.putSlice(&.{ '\\', "\"\\bfnrt"[idx] });
+                } else {
+                    const hex = "0123456789abcdef";
+                    self.putSlice(&.{ '\\', 'u', '0', '0', hex[b >> 4], hex[b & 0xF] });
+                }
                 start = i + 1;
             }
             if (start == 0) {
@@ -377,12 +420,8 @@ const JsonBuiltin = struct {
             var kbuf: [32]u8 = undefined;
             const key = std.fmt.bufPrint(&kbuf, "{d}", .{i}) catch unreachable;
             if (self.property_list) |allow| {
-                var ok = false;
-                for (allow) |a| if (std.mem.eql(u8, a, key)) {
-                    ok = true;
-                    break;
-                };
-                if (!ok) return true;
+                for (allow) |a| if (std.mem.eql(u8, a, key)) return self.writePreparedField(key, raw, wrote_any);
+                return true;
             }
             return self.writePreparedField(key, raw, wrote_any);
         }
@@ -392,12 +431,7 @@ const JsonBuiltin = struct {
             var wrote_any = false;
             const len = if (c.kind == .bytes) c.data.bytes.?.slice().len else c.data.typed_array.?.len;
             for (0..len) |i| {
-                const elem = if (c.kind == .bytes)
-                    num(@floatFromInt(c.data.bytes.?.slice()[i]))
-                else blk: {
-                    const ta = c.data.typed_array.?;
-                    break :blk if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, i) else num(ta.getElem(i));
-                };
+                const elem = if (c.kind == .bytes) num(@floatFromInt(c.data.bytes.?.slice()[i])) else if (BigIntTypedArray.isBigIntKind(c.data.typed_array.?.elem_kind)) BigIntTypedArray.readElemV(c.data.typed_array.?, i) else num(c.data.typed_array.?.getElem(i));
                 defer elem.drop();
                 if (!self.writeIndexedField(i, elem, &wrote_any)) return false;
             }
@@ -416,36 +450,28 @@ const JsonBuiltin = struct {
                 defer lv.drop();
                 if (pending != null) return false;
                 const n: usize = if (lv == .num and std.math.isFinite(lv.num) and lv.num > 0) @intFromFloat(@trunc(lv.num)) else 0;
-                const items = allocator.alloc(V, n) catch @panic("out of memory");
-                defer allocator.free(items);
-                for (0..n) |i| {
-                    items[i] = ProxyOps.trapGet(val, num(@floatFromInt(i)), val);
-                    if (pending != null) {
-                        Builtins.release(items[0 .. i + 1]);
-                        return false;
-                    }
-                }
-                const tmp = Collection.make(true, items);
+                const tmp = Collection.make(true, &.{});
                 defer tmp.drop();
+                for (0..n) |i| {
+                    const elem = ProxyOps.trapGet(val, num(@floatFromInt(i)), val);
+                    tmp.collection.pushItem(elem);
+                    if (pending != null) return false;
+                }
                 return self.writeArray(tmp.collection);
             }
             const kv = Objects.objectEnum(.keys, &.{val.read()});
             defer kv.drop();
             if (pending != null) return false;
-            const pairs = allocator.alloc(V, kv.collection.items.len * 2) catch @panic("out of memory");
-            defer allocator.free(pairs);
-            for (kv.collection.items, 0..) |k, i| {
+            const tmp = Collection.make(false, &.{});
+            defer tmp.drop();
+            for (kv.collection.items) |k| {
                 const v = ProxyOps.trapGet(val, k, val);
                 if (pending != null) {
                     v.drop();
-                    Builtins.release(pairs[0 .. i * 2]);
                     return false;
                 }
-                pairs[i * 2] = k.read();
-                pairs[i * 2 + 1] = v;
+                tmp.collection.appendPair(k.read(), v);
             }
-            const tmp = Collection.make(false, pairs);
-            defer tmp.drop();
             return self.writeObject(tmp.collection);
         }
         fn writeValue(self: *Serializer, val: V) bool {
@@ -459,13 +485,10 @@ const JsonBuiltin = struct {
                     .symbol => unreachable,
                     .map, .set, .weak_map, .weak_set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => self.putSlice("{}"),
                     .array => return self.writeArray(c),
-                    .object => {
-                        if (isRawJsonObj(val)) {
-                            self.putSlice(c.lookup("rawJSON").?.str.bytes);
-                            return true;
-                        }
-                        return self.writeObject(c);
-                    },
+                    .object => return if (isRawJsonObj(val)) blk: {
+                        self.putSlice(c.lookup("rawJSON").?.str.bytes);
+                        break :blk true;
+                    } else self.writeObject(c),
                     .proxy => return if (comptime feat.proxy) self.writeProxy(val) else unreachable,
                     .bytes, .typed_array => return if (comptime feat.binary) self.writeBinaryObject(c) else unreachable,
                 },
@@ -482,8 +505,7 @@ const JsonBuiltin = struct {
         var gap: []const u8 = "";
         const space = Builtins.arg(args, 2);
         if (space == .num and !std.math.isNan(space.num) and space.num >= 1) {
-            const n: usize = if (space.num >= 10) 10 else @intFromFloat(@trunc(space.num));
-            gap = "          "[0..n];
+            gap = "          "[0..if (space.num >= 10) @as(usize, 10) else @intFromFloat(@trunc(space.num))];
         } else if (space == .str and space.str.bytes.len > 0) {
             if (Builtins.isAscii(space.str.bytes)) {
                 gap = space.str.bytes[0..@min(space.str.bytes.len, 10)];
@@ -494,7 +516,6 @@ const JsonBuiltin = struct {
                 gap = gap_owned.?;
             }
         }
-
         var replacer_fn: ?Callable = null;
         var allow_list: std.ArrayList([]const u8) = .empty;
         defer {
@@ -503,9 +524,7 @@ const JsonBuiltin = struct {
         }
         const rep = Builtins.arg(args, 1);
         var has_allow = false;
-        if (rep == .callable) {
-            replacer_fn = rep.callable;
-        } else if (rep == .collection and rep.collection.kind == .array) {
+        if (rep == .callable) replacer_fn = rep.callable else if (rep == .collection and rep.collection.kind == .array) {
             has_allow = true;
             items_loop: for (rep.collection.items) |item| {
                 var num_buf: [64]u8 = undefined;
@@ -518,22 +537,15 @@ const JsonBuiltin = struct {
                 allow_list.append(allocator, allocator.dupe(u8, key_slice) catch @panic("out of memory")) catch @panic("out of memory");
             }
         }
-
         var ser: Serializer = .{ .gap = gap, .replacer_fn = replacer_fn, .property_list = if (has_allow) allow_list.items else null };
         defer ser.deinit();
-
         const arg0 = Builtins.arg(args, 0);
-        if (!ser.needsPrepare(arg0)) {
-            if (Serializer.isOmitted(arg0)) return .undef;
-            if (arg0 == .collection) ser.out.ensureTotalCapacity(allocator, 128) catch @panic("out of memory");
-            if (!ser.writeValue(arg0)) return .undef;
-        } else {
-            const root = ser.prepareValue("", arg0) orelse return .undef;
-            defer root.drop();
-            if (Serializer.isOmitted(root)) return .undef;
-            if (root == .collection) ser.out.ensureTotalCapacity(allocator, 128) catch @panic("out of memory");
-            if (!ser.writeValue(root)) return .undef;
-        }
+        const prep = ser.needsPrepare(arg0);
+        const root = if (prep) (ser.prepareValue("", arg0) orelse return .undef) else arg0;
+        defer if (prep) root.drop();
+        if (Serializer.isOmitted(root)) return .undef;
+        if (root == .collection) ser.out.ensureTotalCapacity(allocator, 128) catch @panic("out of memory");
+        if (!ser.writeValue(root)) return .undef;
         return if (ser.out.items.len <= 1) String.copy(ser.out.items) else String.adopt(ser.out.toOwnedSlice(allocator) catch @panic("out of memory"));
     }
 
@@ -549,6 +561,15 @@ const JsonBuiltin = struct {
         defer Builtins.release(args);
         return boolean(isRawJsonObj(Builtins.arg(args, 0)));
     }
+    fn isValidRawPrimitive(bytes: []const u8) bool {
+        var sc = std.json.Scanner.initCompleteInput(allocator, bytes);
+        defer sc.deinit();
+        const kind = sc.peekNextTokenType() catch return false;
+        if (kind == .object_begin or kind == .array_begin or kind == .end_of_document) return false;
+        sc.skipValue() catch |e| return if (e == error.OutOfMemory) @panic("out of memory") else false;
+        const tail = sc.next() catch |e| return if (e == error.OutOfMemory) @panic("out of memory") else false;
+        return tail == .end_of_document;
+    }
     fn rawJSON(args: []const V) V {
         defer Builtins.release(args);
         const a0 = Builtins.arg(args, 0);
@@ -558,17 +579,7 @@ const JsonBuiltin = struct {
         if (a0 == .callable or !ok_col) return Flow.throwError("SyntaxError", "Invalid raw JSON");
         const s_v = if (a0 == .str) a0.read() else NumberBuiltin.stringCall(&.{a0.read()});
         const bytes = s_v.str.bytes;
-        if (bytes.len == 0 or isJsonSpace(bytes[0]) or isJsonSpace(bytes[bytes.len - 1])) {
-            s_v.drop();
-            return Flow.throwError("SyntaxError", "Invalid raw JSON");
-        }
-        const parsed = std.json.parseFromSlice(std.json.Value, allocator, bytes, .{ .parse_numbers = false }) catch |err| {
-            s_v.drop();
-            if (err == error.OutOfMemory) @panic("out of memory");
-            return Flow.throwError("SyntaxError", "Invalid raw JSON");
-        };
-        defer parsed.deinit();
-        if (parsed.value == .object or parsed.value == .array) {
+        if (bytes.len == 0 or isJsonSpace(bytes[0]) or isJsonSpace(bytes[bytes.len - 1]) or !isValidRawPrimitive(bytes)) {
             s_v.drop();
             return Flow.throwError("SyntaxError", "Invalid raw JSON");
         }

@@ -21,6 +21,8 @@ type MemoryCheck = { readonly memOk: boolean; readonly colOk: boolean; readonly 
 const ZERO_METRICS = {
   buildMs: 0,
   exeKb: 0,
+  nodeBootMs: 0,
+  jexBootMs: 0,
   nodeColdMs: 0,
   jexColdMs: 0,
   nodeRps: 0,
@@ -53,10 +55,15 @@ let resolveShutdown: (() => void) | null = null
 const shutdownSignal = serveMode ? new Promise<void>((r) => { resolveShutdown = r }) : null
 const fireShutdown = () => { if (!resolveShutdown) return; const d = resolveShutdown; resolveShutdown = null; d() }`
 
+const READ_BODY = `const readBody = (req: any) => new Promise<string>((resolve, reject) => {
+  const chunks: Buffer[] = []; req.on('data', (c: Buffer) => chunks.push(c))
+  req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8'))); req.on('error', reject)
+})`
+
 function wrapServeFooter(srvExpr: string, selfTest: string): string {
   return `const addr = ${srvExpr}.address() as { port: number }
 try {
-  if (serveMode && shutdownSignal) { console.log(\`READY \${addr.port}\`); await shutdownSignal; await new Promise<void>((r) => setTimeout(r, 10)) }
+  if (serveMode && shutdownSignal) { console.log(\`READY \${addr.port} \${performance.now().toFixed(2)}\`); await shutdownSignal; await new Promise<void>((r) => setTimeout(r, 10)) }
   else { const base = \`http://127.0.0.1:\${addr.port}\`\n${selfTest} }
 } finally { await new Promise<void>((r) => ${srvExpr}.close(() => r())) }\n`
 }
@@ -68,10 +75,7 @@ const app = new Hono()
 app.use('*', async (c, next) => { await next(); c.header('x-powered-by', 'jex-hono') })
 app.get('/hello/:name', (c) => c.json({ ok: true, greeting: \`hello \${c.req.param('name')}\`, lang: c.req.query('lang') ?? 'en' }))
 app.post('/echo', async (c) => c.json({ received: await c.req.json(), method: c.req.method }, 201))
-const readBody = (req: http.IncomingMessage) => new Promise<string>((resolve, reject) => {
-  const chunks: Buffer[] = []; req.on('data', (c: Buffer) => chunks.push(c))
-  req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8'))); req.on('error', reject)
-})
+${READ_BODY}
 const server = http.createServer(async (req, res) => {
   const method = req.method ?? 'GET'
   if (serveMode && method === 'POST' && req.url === '/__shutdown') {
@@ -148,10 +152,7 @@ ${wrapServeFooter(
 
 const KOA_SRC = `import Koa from 'koa'
 ${SHUTDOWN_HEAD}
-const readBody = (req: any) => new Promise<string>((resolve, reject) => {
-  const chunks: Buffer[] = []; req.on('data', (c: Buffer) => chunks.push(c))
-  req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8'))); req.on('error', reject)
-})
+${READ_BODY}
 const app = new Koa()
 app.use(async (ctx: any, next: () => Promise<void>) => {
   ctx.set('x-powered-by', 'jex-koa')
@@ -216,7 +217,7 @@ if (serveMode) app.post('/__shutdown', async (_req: any, reply: any) => {
 const addrStr = await app.listen({ port: 0, host: '127.0.0.1' })
 const port = Number(addrStr.split(':').pop())
 try {
-  if (serveMode && shutdownSignal) { console.log(\`READY \${port}\`); await shutdownSignal; await new Promise<void>((r) => setTimeout(r, 10)) }
+  if (serveMode && shutdownSignal) { console.log(\`READY \${port} \${performance.now().toFixed(2)}\`); await shutdownSignal; await new Promise<void>((r) => setTimeout(r, 10)) }
   else {
     const base = \`http://127.0.0.1:\${port}\`
     const r1 = await fetch(\`\${base}/hello/jex?lang=zh\`), r3 = await fetch(\`\${base}/api/v1/items\`), r4 = await fetch(\`\${base}/missing\`)
@@ -230,91 +231,70 @@ try {
 `
 
 function buildWebSpecs(rootDir: string): readonly WebAppSpec[] {
-  const express4Cache = join(rootDir, '.jex', 'cache', 'npm-bench-web-express4')
-  const koa2Cache = join(rootDir, '.jex', 'cache', 'npm-bench-web-koa2')
-  const koa3Cache = join(rootDir, '.jex', 'cache', 'npm-bench-web-koa3')
-  const fastify5Cache = join(rootDir, '.jex', 'cache', 'npm-bench-web-fastify5')
+  const cache = (name: string) => join(rootDir, '.jex', 'cache', `npm-bench-web-${name}`)
+  const mk = (
+    id: string,
+    label: string,
+    mode: string,
+    benchPath: string,
+    extra: Partial<WebAppSpec> = {},
+  ): WebAppSpec => ({ id, label, mode, noBuiltinCompat: false, benchPath, ...extra })
   return [
-    {
-      id: 'hono',
-      label: 'Hono',
-      mode: 'zero-mod',
+    mk('hono', 'Hono', 'zero-mod', '/hello/bench?lang=en', {
       noBuiltinCompat: true,
-      benchPath: '/hello/bench?lang=en',
       pkg: 'hono',
       source: HONO_SRC,
-    },
-    {
-      id: 'polka',
-      label: 'Polka',
-      mode: 'zero-mod',
+    }),
+    mk('polka', 'Polka', 'zero-mod', '/users/42?role=admin', {
       noBuiltinCompat: true,
-      benchPath: '/users/42?role=admin',
       pkg: 'polka',
       source: POLKA_SRC,
-    },
-    {
-      id: 'express4',
-      label: 'Express 4 (4.21.2)',
-      mode: 'built-in compat (^4.0.0)',
-      noBuiltinCompat: false,
-      benchPath: '/hello/bench?lang=zh&filter[role]=admin',
-      pkg: 'express',
-      pkgInstallSpec: 'express@4.21.2',
-      cacheDir: express4Cache,
-      source: EXPRESS_SRC,
-    },
-    {
-      id: 'express',
-      label: 'Express 5 (5.3.0)',
-      mode: 'built-in compat (^5.0.0)',
-      noBuiltinCompat: false,
-      benchPath: '/hello/bench?lang=zh&filter[role]=admin',
-      pkg: 'express',
-      pkgInstallSpec: 'express@^5.1.0',
-      source: EXPRESS_SRC,
-    },
-    {
-      id: 'koa2',
-      label: 'Koa 2 (2.16.4)',
-      mode: 'built-in compat (^2.0.0)',
-      noBuiltinCompat: false,
-      benchPath: '/hello/bench?lang=zh',
+    }),
+    mk(
+      'express4',
+      'Express 4 (4.21.2)',
+      'built-in compat (^4.0.0)',
+      '/hello/bench?lang=zh&filter[role]=admin',
+      {
+        pkg: 'express',
+        pkgInstallSpec: 'express@4.21.2',
+        cacheDir: cache('express4'),
+        source: EXPRESS_SRC,
+      },
+    ),
+    mk(
+      'express',
+      'Express 5 (5.3.0)',
+      'built-in compat (^5.0.0)',
+      '/hello/bench?lang=zh&filter[role]=admin',
+      {
+        pkg: 'express',
+        pkgInstallSpec: 'express@^5.1.0',
+        source: EXPRESS_SRC,
+      },
+    ),
+    mk('koa2', 'Koa 2 (2.16.4)', 'built-in compat (^2.0.0)', '/hello/bench?lang=zh', {
       pkg: 'koa',
       pkgInstallSpec: 'koa@2.16.4',
-      cacheDir: koa2Cache,
+      cacheDir: cache('koa2'),
       source: KOA_SRC,
-    },
-    {
-      id: 'koa3',
-      label: 'Koa 3 (3.3.1)',
-      mode: 'built-in compat (^3.0.0)',
-      noBuiltinCompat: false,
-      benchPath: '/hello/bench?lang=zh',
+    }),
+    mk('koa3', 'Koa 3 (3.3.1)', 'built-in compat (^3.0.0)', '/hello/bench?lang=zh', {
       pkg: 'koa',
       pkgInstallSpec: 'koa@3.3.1',
-      cacheDir: koa3Cache,
+      cacheDir: cache('koa3'),
       source: KOA_SRC,
-    },
-    {
-      id: 'fastify5',
-      label: 'Fastify 5 (5.12.10)',
-      mode: 'built-in compat (>=4 <6)',
-      noBuiltinCompat: false,
-      benchPath: '/hello/bench?lang=zh',
+    }),
+    mk('fastify5', 'Fastify 5 (5.12.10)', 'built-in compat (>=4 <6)', '/hello/bench?lang=zh', {
       pkg: 'fastify',
       pkgInstallSpec: 'fastify@5.12.10',
-      cacheDir: fastify5Cache,
+      cacheDir: cache('fastify5'),
       source: FASTIFY_SRC,
-    },
-    {
-      id: 'fullstack',
-      label: 'Full-Stack Native API',
-      mode: 'zero-dep native',
+    }),
+    mk('fullstack', 'Full-Stack Native API', 'zero-dep native', '/items', {
       noBuiltinCompat: true,
-      benchPath: '/items',
       entryPath: join(rootDir, 'examples', 'fullstack-api-50.ts'),
-    },
+    }),
   ]
 }
 
@@ -341,7 +321,7 @@ function summarizeErr(raw: string): string {
   return line ? line.slice(0, 120) : 'unknown error'
 }
 
-function runTimed(cmd: string, args: readonly string[], cwd: string, timeout = 360000) {
+function runTimed(cmd: string, args: readonly string[], cwd: string, timeout = 900000) {
   const t0 = performance.now()
   const r = spawnSync(cmd, [...args], { cwd, encoding: 'utf8', timeout })
   return {
@@ -387,17 +367,20 @@ function measureCold(
   return { ok: true, medianMs: median(times), stdout, mem, error: '' }
 }
 
-function waitReady(child: ChildProcess, getErr: () => string): Promise<number | string> {
-  return new Promise<number>((resolvePort, reject) => {
+function waitReady(
+  child: ChildProcess,
+  getErr: () => string,
+): Promise<{ port: number; bootMs: number } | string> {
+  return new Promise<{ port: number; bootMs: number }>((resolveReady, reject) => {
     let outBuf = ''
     const timer = setTimeout(() => reject(new Error('server start timeout')), 15000)
     child.stdout?.setEncoding('utf8')
     child.stdout?.on('data', (chunk: string) => {
       outBuf += chunk
-      const m = /READY (\d+)/.exec(outBuf)
+      const m = /READY (\d+)(?: ([0-9.]+))?/.exec(outBuf)
       if (m) {
         clearTimeout(timer)
-        resolvePort(Number(m[1]))
+        resolveReady({ port: Number(m[1]), bootMs: m[2] ? Number(m[2]) : 0 })
       }
     })
     child.once('exit', (code) => {
@@ -435,8 +418,9 @@ async function measureThroughput(
   child.stderr.on('data', (chunk: string) => {
     errBuf += chunk
   })
-  const port = await waitReady(child, () => errBuf)
-  if (typeof port === 'string') return { ok: false, rps: 0, concRps: 0, error: port }
+  const ready = await waitReady(child, () => errBuf)
+  if (typeof ready === 'string') return { ok: false, bootMs: 0, rps: 0, concRps: 0, error: ready }
+  const { port, bootMs } = ready
 
   const base = `http://127.0.0.1:${port}`
   const hit = async (n: number, label: string) => {
@@ -456,10 +440,11 @@ async function measureThroughput(
       Array.from({ length: CONC_WORKERS }, () => hit(CONC_PER_WORKER, 'bench-conc')),
     )
     const concRps = CONC_REQS / ((performance.now() - t1) / 1000)
-    return { ok: true, rps, concRps, error: '' }
+    return { ok: true, bootMs, rps, concRps, error: '' }
   } catch (err: unknown) {
     return {
       ok: false,
+      bootMs,
       rps: 0,
       concRps: 0,
       error: err instanceof Error ? err.message : String(err),
@@ -520,6 +505,8 @@ async function runWebApp(spec: WebAppSpec, ctx: BenchCtx): Promise<WebBenchRow> 
     {
       buildMs: buildRes.ms,
       exeKb,
+      nodeBootMs: nodeTp.bootMs,
+      jexBootMs: jexTp.bootMs,
       nodeColdMs: nodeCold.medianMs,
       jexColdMs: jexCold.medianMs,
       nodeRps: nodeTp.rps,
@@ -533,16 +520,18 @@ async function runWebApp(spec: WebAppSpec, ctx: BenchCtx): Promise<WebBenchRow> 
 
 function printWebMarkdown(rows: readonly WebBenchRow[], fast: boolean) {
   const hdr =
-    '| App | Mode | Status | Build (ms) | Binary (KB) | Node Cold (ms) | Jex Cold (ms) | Seq req/s (Node/Jex) | Conc req/s (Node/Jex) | Memory | Notes |'
+    '| App | Mode | Status | Build (ms) | Binary (KB) | Boot (Node/Jex ms) | Node Cold (ms) | Jex Cold (ms) | Seq req/s (Node/Jex) | Conc req/s (Node/Jex) | Memory | Notes |'
   console.log(`\n${hdr}`)
-  console.log('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |')
+  console.log('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |')
   const fmt = (n: number, d = 1) => (n > 0 ? n.toFixed(d) : '-')
   for (const r of rows) {
     const size = r.exeKb > 0 ? String(r.exeKb) : '-'
+    const boot =
+      r.nodeBootMs > 0 || r.jexBootMs > 0 ? `${fmt(r.nodeBootMs, 2)} / ${fmt(r.jexBootMs, 2)}` : '-'
     const seq = `${fmt(r.nodeRps, 0)} / ${fmt(r.jexRps, 0)}`
     const conc = `${fmt(r.nodeConcRps, 0)} / ${fmt(r.jexConcRps, 0)}`
     console.log(
-      `| ${r.label} | ${r.mode} | **${r.status}** | ${fmt(r.buildMs, 0)} | ${size} | ${fmt(r.nodeColdMs)} | ${fmt(r.jexColdMs)} | ${seq} | ${conc} | ${r.memory} | ${r.detail} |`,
+      `| ${r.label} | ${r.mode} | **${r.status}** | ${fmt(r.buildMs, 0)} | ${size} | ${boot} | ${fmt(r.nodeColdMs)} | ${fmt(r.jexColdMs)} | ${seq} | ${conc} | ${r.memory} | ${r.detail} |`,
     )
   }
   const pass = rows.filter((r) => r.status === 'PASS').length

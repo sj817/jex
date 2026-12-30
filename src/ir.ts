@@ -63,6 +63,7 @@ export type CompileOptions = {
   isGenerator?: boolean
 }
 export type FnMeta = [string, string, number]
+export type LazyJsonEntry = readonly [number, string]
 export type NativeMeta = {
   /** Sorted fn IDs (id >= 1) with a pure raw-f64 fast path `jex_num_<id>(p0: f64, ...) f64` */
   readonly numFns: number[]

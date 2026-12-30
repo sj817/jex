@@ -3,6 +3,10 @@ export type RuntimeFeatures = {
   array_extra: boolean
   weak: boolean
   obj_extra: boolean
+  obj_core: boolean
+  number_fmt: boolean
+  iter_helpers: boolean
+  disposable: boolean
   bigint: boolean
   symbol: boolean
   v8: boolean
@@ -10,8 +14,16 @@ export type RuntimeFeatures = {
   date: boolean
   regex: boolean
   async_rt: boolean
+  gen_rt: boolean
+  promise_comb: boolean
+  timers_obj: boolean
+  perf_extra: boolean
   binary: boolean
   fs_os: boolean
+  node_path: boolean
+  node_os: boolean
+  fs_core: boolean
+  fs_async: boolean
   url: boolean
   events: boolean
   crypto: boolean
@@ -42,6 +54,7 @@ export type RuntimeFeatures = {
   cp_ipc: boolean
   process_binding: boolean
   napi: boolean
+  stack_api: boolean
 }
 
 export function emptyFeatures(): RuntimeFeatures {
@@ -50,6 +63,10 @@ export function emptyFeatures(): RuntimeFeatures {
     array_extra: false,
     weak: false,
     obj_extra: false,
+    obj_core: false,
+    number_fmt: false,
+    iter_helpers: false,
+    disposable: false,
     bigint: false,
     symbol: false,
     v8: false,
@@ -57,8 +74,16 @@ export function emptyFeatures(): RuntimeFeatures {
     date: false,
     regex: false,
     async_rt: false,
+    gen_rt: false,
+    promise_comb: false,
+    timers_obj: false,
+    perf_extra: false,
     binary: false,
     fs_os: false,
+    node_path: false,
+    node_os: false,
+    fs_core: false,
+    fs_async: false,
     url: false,
     events: false,
     crypto: false,
@@ -89,10 +114,11 @@ export function emptyFeatures(): RuntimeFeatures {
     cp_ipc: false,
     process_binding: false,
     napi: false,
+    stack_api: false,
   }
 }
 
-export function closeFeatures(f: RuntimeFeatures): RuntimeFeatures {
+function closeNodeFeatures(f: RuntimeFeatures): void {
   if (f.ws) {
     f.tls = true
     f.url = true
@@ -128,6 +154,7 @@ export function closeFeatures(f: RuntimeFeatures): RuntimeFeatures {
   if (f.test_rt) {
     f.async_rt = true
     f.util_web = true
+    f.gen_rt = true
   }
   if (f.als_diag) {
     f.async_rt = true
@@ -138,6 +165,7 @@ export function closeFeatures(f: RuntimeFeatures): RuntimeFeatures {
     f.binary = true
     f.async_rt = true
     f.events = true
+    f.gen_rt = true
   }
   if (f.child_proc) {
     f.binary = true
@@ -157,8 +185,12 @@ export function closeFeatures(f: RuntimeFeatures): RuntimeFeatures {
     f.lang_ops = true
     f.mbedtls = true
   }
+}
+
+export function closeFeatures(f: RuntimeFeatures): RuntimeFeatures {
+  closeNodeFeatures(f)
   if (f.proxy) {
-    f.obj_extra = true
+    f.obj_core = true
     f.lang_ops = true
   }
   if (f.napi) {
@@ -167,7 +199,8 @@ export function closeFeatures(f: RuntimeFeatures): RuntimeFeatures {
   }
   if (f.mod_builtin) {
     f.json = true
-    f.fs_os = true
+    f.fs_core = true
+    f.node_os = true
     f.url = true
   }
   if (f.cp_ipc) {
@@ -185,14 +218,39 @@ export function closeFeatures(f: RuntimeFeatures): RuntimeFeatures {
   if (f.events) f.async_rt = true
   if (f.util_web) {
     f.async_rt = true
+    f.timers_obj = true
     f.binary = true
     f.json = true
   }
   if (f.intl) f.symbol = true
   if (f.v8) f.binary = true
   if (f.url) f.binary = true
-  if (f.fs_os) f.binary = true
-  if (f.obj_extra) f.array_extra = true
+  if (f.perf_extra) {
+    f.timers_obj = true
+    f.async_rt = true
+  }
+  if (f.fs_async) {
+    f.fs_core = true
+    f.async_rt = true
+    f.timers_obj = true
+  }
+  if (f.fs_core) {
+    f.node_path = true
+    f.binary = true
+  }
+  if (f.node_path || f.node_os || f.fs_core || f.fs_async) f.fs_os = true
+  if (f.gen_rt || f.promise_comb || f.timers_obj || f.perf_extra) f.async_rt = true
+  if (f.disposable) {
+    f.obj_core = true
+    f.symbol = true
+    f.lang_ops = true
+  }
+  if (f.iter_helpers) f.symbol = true
+  if (f.obj_core) {
+    f.array_extra = true
+    f.number_fmt = true
+  }
+  if (f.obj_core || f.number_fmt || f.iter_helpers || f.disposable) f.obj_extra = true
   return f
 }
 
@@ -291,4 +349,85 @@ export const baseObjectOps = new Set([
   'object_hasOwn',
   'object_is',
   'object_getOwnPropertySymbols',
+])
+
+export const arrayExtraMethods = new Set([
+  'concat',
+  'flat',
+  'flatMap',
+  'reduceRight',
+  'findLast',
+  'findLastIndex',
+  'lastIndexOf',
+  'reverse',
+  'toReversed',
+  'sort',
+  'toSorted',
+  'shift',
+  'unshift',
+  'splice',
+  'toSpliced',
+  'fill',
+  'copyWithin',
+  'with',
+])
+
+export const statBigIntOps = new Set([
+  'fs_statSync',
+  'fs_lstatSync',
+  'fs_fstatSync',
+  'fsp_stat',
+  'fsp_lstat',
+  'fs_cb_stat',
+  'fs_cb_lstat',
+  'fs_cb_fstat',
+])
+
+export const iterHelperMethods = new Set([
+  'map',
+  'filter',
+  'flatMap',
+  'reduce',
+  'forEach',
+  'some',
+  'every',
+  'find',
+])
+
+export const genIrOps = new Set([
+  'genYield',
+  'genResume',
+  'genResumeRaw',
+  'genDelInit',
+  'genDelStep',
+  'asyncForAwaitInit',
+  'asyncForAwaitNext',
+  'asyncForAwaitStep',
+  'asyncIterNext',
+])
+
+export const promiseCombOps = new Set([
+  'promise_all',
+  'promise_allSettled',
+  'promise_race',
+  'promise_any',
+  'promise_withResolvers',
+  'promise_try',
+])
+
+export const timersObjOps = new Set([
+  'global_setTimeout',
+  'global_clearTimeout',
+  'global_setInterval',
+  'global_clearInterval',
+  'global_setImmediate',
+  'global_clearImmediate',
+])
+
+export const stackApiOps = new Set([
+  'error_captureStackTrace',
+  'error_get_stackTraceLimit',
+  'error_set_stackTraceLimit',
+  'error_get_prepareStackTrace',
+  'error_set_prepareStackTrace',
 ])

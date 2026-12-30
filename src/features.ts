@@ -1,24 +1,42 @@
 import {
+  arrayExtraMethods,
   baseObjectOps,
   closeFeatures,
   cryptoAsymOps,
   emptyFeatures,
+  genIrOps,
+  iterHelperMethods,
   procEventOps,
   procMoreOps,
+  promiseCombOps,
   type RuntimeFeatures,
+  stackApiOps,
+  statBigIntOps,
+  timersObjOps,
 } from './feature-tables.ts'
 import type { Compiled, IR } from './ir.ts'
 
 export type { RuntimeFeatures }
 
 function markObjExtraOp(f: RuntimeFeatures, op: string): boolean {
+  if (op === 'string_raw') {
+    f.number_fmt = true
+    return true
+  }
+  if (op === 'iter_from') {
+    f.iter_helpers = true
+    f.symbol = true
+    return true
+  }
+  if (op === 'dstack_new' || op === 'adstack_new') {
+    f.disposable = true
+    if (op === 'adstack_new') f.async_rt = true
+    return true
+  }
   if (
     op.startsWith('error_new_') ||
     op === 'error_isError' ||
     op.startsWith('dispose_') ||
-    op === 'dstack_new' ||
-    op === 'adstack_new' ||
-    op === 'iter_from' ||
     op.startsWith('reflect_') ||
     op.startsWith('objproto_') ||
     op.startsWith('proto_') ||
@@ -28,20 +46,11 @@ function markObjExtraOp(f: RuntimeFeatures, op: string): boolean {
     op === 'global_unescape' ||
     op === 'map_groupBy' ||
     op === 'regex_escape' ||
-    op === 'string_raw' ||
     (op.startsWith('object_') && !baseObjectOps.has(op))
   ) {
-    f.obj_extra = true
+    f.obj_core = true
+    if (op.startsWith('dispose_')) f.symbol = true
     if (
-      op.startsWith('dispose_') ||
-      op === 'dstack_new' ||
-      op === 'adstack_new' ||
-      op === 'iter_from'
-    )
-      f.symbol = true
-    if (
-      op === 'dstack_new' ||
-      op === 'adstack_new' ||
       op.startsWith('reflect_') ||
       op === 'global_this_obj' ||
       op === 'object_defineProperty' ||
@@ -53,48 +62,48 @@ function markObjExtraOp(f: RuntimeFeatures, op: string): boolean {
     if (op === 'proto_regexp') f.regex = true
     if (op === 'proto_date') f.date = true
     if (op === 'proto_weakmap' || op === 'proto_weakset') f.weak = true
-    if (op === 'dispose_async' || op === 'adstack_new') f.async_rt = true
+    if (op === 'dispose_async') f.async_rt = true
     return true
   }
   return false
 }
 
 function markFsOsOp(f: RuntimeFeatures, op: string): boolean {
-  if (
-    !op.startsWith('path_') &&
-    !op.startsWith('posix_') &&
-    !op.startsWith('win32_') &&
-    !op.startsWith('os_') &&
-    !op.startsWith('fs_') &&
-    !op.startsWith('fsp_') &&
-    op !== 'process_chdir'
-  )
-    return false
-  if (op === 'fs_constants' || op === 'os_constants') f.constants = true
-  else {
-    f.fs_os = true
-    if (
-      op.startsWith('fsp_') ||
-      op.startsWith('fs_cb_') ||
-      op === 'fs_watch' ||
-      op === 'fs_watchFile' ||
-      op === 'fs_unwatchFile' ||
-      op === 'fs_openAsBlob'
-    )
-      f.async_rt = true
-    if (op === 'fs_watch' || op === 'fsp_watch') f.events = true
-    if (
-      op === 'fsp_watch' ||
-      op === 'fsp_open' ||
-      op === 'fsp_opendir' ||
-      op === 'fs_opendirSync' ||
-      op === 'fs_mkdtempDisposableSync' ||
-      op === 'fsp_mkdtempDisposable'
-    )
-      f.symbol = true
-    if (op === 'fs_openAsBlob') f.date = true
-    if (op === 'fs_createReadStream' || op === 'fs_createWriteStream') f.streams = true
+  if (op === 'fs_constants' || op === 'os_constants') {
+    f.constants = true
+    return true
   }
+  if (op.startsWith('path_') || op.startsWith('posix_') || op.startsWith('win32_')) {
+    f.node_path = true
+    return true
+  }
+  if (op.startsWith('os_')) {
+    f.node_os = true
+    if (op === 'os_userInfo') f.binary = true
+    return true
+  }
+  if (!op.startsWith('fs_') && !op.startsWith('fsp_') && op !== 'process_chdir') return false
+  f.fs_core = true
+  if (op.startsWith('fs_cb_') || op === 'fs_watch' || op === 'fsp_watch') f.fs_async = true
+  if (
+    op.startsWith('fsp_') ||
+    op === 'fs_watchFile' ||
+    op === 'fs_unwatchFile' ||
+    op === 'fs_openAsBlob'
+  )
+    f.async_rt = true
+  if (op === 'fs_watchFile' || op === 'fs_unwatchFile') f.timers_obj = true
+  if (op === 'fs_watch' || op === 'fsp_watch') {
+    f.events = true
+    f.gen_rt = true
+  }
+  if (op === 'fsp_watch' || op === 'fsp_open' || op === 'fsp_opendir' || op === 'fs_opendirSync') {
+    f.symbol = true
+    f.gen_rt = true
+  }
+  if (op === 'fs_mkdtempDisposableSync' || op === 'fsp_mkdtempDisposable') f.symbol = true
+  if (op === 'fs_openAsBlob') f.date = true
+  if (op === 'fs_createReadStream' || op === 'fs_createWriteStream') f.streams = true
   return true
 }
 
@@ -129,8 +138,19 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
     op === 'process_nextTick'
   ) {
     f.async_rt = true
+    if (op === 'array_fromAsync') {
+      f.gen_rt = true
+      f.symbol = true
+    }
+    if (promiseCombOps.has(op)) f.promise_comb = true
+    if (timersObjOps.has(op) || op.startsWith('tp_') || op === 'perf_timeOrigin')
+      f.timers_obj = true
     if (op.startsWith('tp_')) f.events = true
-    if (op === 'tp_setInterval' || op === 'array_fromAsync') f.symbol = true
+    if (op === 'tp_setInterval') {
+      f.symbol = true
+      f.gen_rt = true
+    }
+    if (op.startsWith('perf_') && op !== 'perf_now' && op !== 'perf_timeOrigin') f.perf_extra = true
     if (op === 'perf_createHistogram' || op === 'perf_monitorEventLoopDelay') f.lang_ops = true
   } else if (
     op.startsWith('uint8_') ||
@@ -159,7 +179,7 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
       op === 'url_pathToFileURL' ||
       op === 'url_fileURLToPathBuffer'
     )
-      f.fs_os = true
+      f.node_path = true
     if (
       op === 'url_domainToASCII' ||
       op === 'url_domainToUnicode' ||
@@ -186,6 +206,7 @@ function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
       op === 'events_captureRejectionSymbol'
     )
       f.symbol = true
+    if (op === 'events_on') f.gen_rt = true
   } else return false
   return true
 }
@@ -324,13 +345,14 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
     f.process_binding = true
     if (op === 'process_binding') {
       f.constants = true
-      f.fs_os = true
+      f.fs_core = true
+      f.node_os = true
     }
   } else if (op === 'process_dlopen') {
     f.napi = true
   } else if (procMoreOps.has(op)) {
     f.proc_more = true
-    if (op === 'process_loadEnvFile') f.fs_os = true
+    if (op === 'process_loadEnvFile') f.fs_core = true
   } else if (op.startsWith('intl_')) {
     f.intl = true
   } else if (op.startsWith('tls_')) {
@@ -349,7 +371,7 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
     f.test_rt = true
     if (op === 'test_rep_spec') f.streams = true
     if (op === 'test_snapshot_setDefaultSerializers' || op === 'test_snapshot_setResolvePath')
-      f.fs_os = true
+      f.fs_core = true
   } else if (op === 'constants_all' || op === 'dom_exception_new') {
     f.constants = true
   } else if (op.startsWith('mod_')) {
@@ -360,49 +382,23 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
 function markBuiltinOp(f: RuntimeFeatures, op: string): void {
   if (op.startsWith('process_')) f.proc_base = true
   if (op === 'call_computed') f.array_extra = true
+  if (stackApiOps.has(op)) f.stack_api = true
   if (!markCoreBuiltinOp(f, op)) markNodeBuiltinOp(f, op)
 }
-
-const arrayExtraMethods = new Set([
-  'concat',
-  'flat',
-  'flatMap',
-  'reduceRight',
-  'findLast',
-  'findLastIndex',
-  'lastIndexOf',
-  'reverse',
-  'toReversed',
-  'sort',
-  'toSorted',
-  'shift',
-  'unshift',
-  'splice',
-  'toSpliced',
-  'fill',
-  'copyWithin',
-  'with',
-])
 
 function markMethodFeature(f: RuntimeFeatures, m: string): void {
   if (arrayExtraMethods.has(m)) f.array_extra = true
   if (m === 'stream' && (f.binary || f.http_web)) f.streams = true
   if (m === 'match' || m === 'matchAll' || m === 'search') f.regex = true
+  if (m === 'toExponential' || m === 'toPrecision' || m === 'substr') f.number_fmt = true
+  if (m === 'take' || m === 'drop' || m === 'toArray') {
+    f.iter_helpers = true
+    f.symbol = true
+  }
   if (
-    m === 'take' ||
-    m === 'drop' ||
-    m === 'toArray' ||
     m === 'call' ||
     m === 'apply' ||
     m === 'bind' ||
-    m === 'toExponential' ||
-    m === 'toPrecision' ||
-    m === 'substr'
-  ) {
-    f.obj_extra = true
-    if (m === 'take' || m === 'drop' || m === 'toArray') f.symbol = true
-  }
-  if (
     m === 'union' ||
     m === 'intersection' ||
     m === 'difference' ||
@@ -411,7 +407,7 @@ function markMethodFeature(f: RuntimeFeatures, m: string): void {
     m === 'isSupersetOf' ||
     m === 'isDisjointFrom'
   )
-    f.obj_extra = true
+    f.obj_core = true
   if (
     m === 'normalize' ||
     m === 'localeCompare' ||
@@ -430,12 +426,12 @@ function markMethodFeature(f: RuntimeFeatures, m: string): void {
 }
 
 function markTaggedFeature(f: RuntimeFeatures, tagName: unknown): void {
-  if (tagName === 'DisposableStack' || tagName === 'AsyncDisposableStack') f.obj_extra = true
+  if (tagName === 'DisposableStack' || tagName === 'AsyncDisposableStack') f.disposable = true
   else if (tagName === 'MessageEvent' || tagName === 'CloseEvent') f.events = true
   else if (tagName === 'URLPattern') f.url = true
-  else if (tagName === 'PerformanceObserver') f.async_rt = true
+  else if (tagName === 'PerformanceObserver') f.perf_extra = true
   else if (tagName === 'DnsResolver') f.net = true
-  else if (tagName === 'FsStats' || tagName === 'FsDirent') f.fs_os = true
+  else if (tagName === 'FsStats' || tagName === 'FsDirent') f.fs_core = true
   else if (
     tagName === 'HttpAgent' ||
     tagName === 'HttpsAgent' ||
@@ -455,38 +451,16 @@ function markTaggedFeature(f: RuntimeFeatures, tagName: unknown): void {
   else f.streams = true
 }
 
-const statBigIntOps = new Set([
-  'fs_statSync',
-  'fs_lstatSync',
-  'fs_fstatSync',
-  'fsp_stat',
-  'fsp_lstat',
-  'fs_cb_stat',
-  'fs_cb_lstat',
-  'fs_cb_fstat',
-])
-
-const iterHelperMethods = new Set([
-  'map',
-  'filter',
-  'flatMap',
-  'reduce',
-  'forEach',
-  'some',
-  'every',
-  'find',
-])
-
 function runSecondPass(f: RuntimeFeatures, functions: Compiled[]): void {
-  let hasIterSrc = f.async_rt
+  let hasIterSrc = f.gen_rt
   let hasIterHelper = false
   const checkSecond = (ir: IR) => {
     if (ir[0] === 'method' && typeof ir[1] === 'string') {
       const m = ir[1]
       if (m === 'stream' && (f.binary || f.http_web)) f.streams = true
-      if (f.fs_os && m === 'stat' && ir.length >= 4) f.bigint = true
+      if (f.fs_core && m === 'stat' && ir.length >= 4) f.bigint = true
       if (
-        f.fs_os &&
+        f.fs_core &&
         (m === 'createReadStream' ||
           m === 'createWriteStream' ||
           m === 'readableWebStream' ||
@@ -507,30 +481,32 @@ function runSecondPass(f: RuntimeFeatures, functions: Compiled[]): void {
     if (fn[3]) for (const st of fn[3]) for (const stmt of st[2]) checkSecond(stmt)
   }
   if (hasIterSrc && hasIterHelper) {
-    f.obj_extra = true
+    f.iter_helpers = true
     f.symbol = true
   }
 }
 
 export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
   const f = emptyFeatures()
+  let hasGlobalThis = false
   function walk(ir: IR) {
     const op = ir[0]
     if (op === 'bigint') f.bigint = true
-    else if (op === 'isErrorNamed') f.obj_extra = true
+    else if (op === 'isErrorNamed') f.obj_core = true
     else if (op === 'isTagged') markTaggedFeature(f, ir[1])
     else if (op === 'tryDispose') {
-      f.obj_extra = true
+      f.obj_core = true
       f.symbol = true
     } else if (op === 'classError' || op === 'classExprError') {
-      f.obj_extra = true
+      f.obj_core = true
       f.lang_ops = true
       const baseIr = op === 'classError' ? ir[2] : ir[3]
       if (Array.isArray(baseIr) && baseIr[0] === 'str' && baseIr[1] === 'EventEmitter')
         f.events = true
       if (Array.isArray(baseIr) && baseIr[0] === 'str' && baseIr[1] === 'AsyncResource')
         f.als_diag = true
-    } else if (
+    } else if (genIrOps.has(op)) f.gen_rt = true
+    else if (
       op === '==' ||
       op === '!=' ||
       op === 'in' ||
@@ -546,6 +522,7 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
     else if (op === 'str' && typeof ir[1] === 'string' && ir[1].startsWith('\x00'))
       f.lang_ops = true
     else if (op === 'builtin' && typeof ir[1] === 'string') {
+      if (ir[1] === 'global_this_obj') hasGlobalThis = true
       if (ir[1] === 'forin_keys' || ir[1] === 'error_ctor_call') f.lang_ops = true
       else markBuiltinOp(f, ir[1])
       if (
@@ -568,9 +545,12 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
   }
   for (const fn of functions) {
     if (fn[3]) f.async_rt = true
+    if (fn[4] === 'gen' || fn[4] === 'async_gen') f.gen_rt = true
     for (const stmt of fn[2]) walk(stmt)
     if (fn[3]) for (const st of fn[3]) for (const stmt of st[2]) walk(stmt)
   }
   runSecondPass(f, functions)
-  return closeFeatures(f)
+  closeFeatures(f)
+  if (hasGlobalThis && f.async_rt) f.promise_comb = true
+  return f
 }

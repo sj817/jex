@@ -395,7 +395,7 @@ const NodeCpIpc = struct {
             inline for (p2c) |h| closePipe(h);
             return Flow.throwError("Error", "Failed to create IPC pipe");
         };
-        var env_map = if (spec.custom_env) |m| m else ProcessBuiltin.environ_map.clone(allocator) catch @panic("out of memory");
+        var env_map = if (spec.custom_env) |m| m else ProcessBuiltin.envMap().clone(allocator) catch @panic("out of memory");
         spec.custom_env = null;
         defer env_map.deinit();
         var bufs: [2][32]u8 = undefined;
@@ -433,22 +433,22 @@ const NodeCpIpc = struct {
     }
     pub fn processHasChannel() bool {
         if (child_f.checked) return child_f.has_channel;
-        return parseHandle(ProcessBuiltin.environ_map.get("JEX_IPC_IN") orelse return false) != null and parseHandle(ProcessBuiltin.environ_map.get("JEX_IPC_OUT") orelse return false) != null;
+        return parseHandle(ProcessBuiltin.envMap().get("JEX_IPC_IN") orelse return false) != null and parseHandle(ProcessBuiltin.envMap().get("JEX_IPC_OUT") orelse return false) != null;
     }
     pub fn ensureChildIpc() void {
         if (child_f.checked) return;
         child_f.checked = true;
-        const in_h = parseHandle(ProcessBuiltin.environ_map.get("JEX_IPC_IN") orelse return) orelse return;
-        const out_h = parseHandle(ProcessBuiltin.environ_map.get("JEX_IPC_OUT") orelse return) orelse return;
+        const in_h = parseHandle(ProcessBuiltin.envMap().get("JEX_IPC_IN") orelse return) orelse return;
+        const out_h = parseHandle(ProcessBuiltin.envMap().get("JEX_IPC_OUT") orelse return) orelse return;
         if (!use_arc) fail("process IPC requires ARC");
         child_f = .{ .checked = true, .has_channel = true, .connected = true };
         child_pipe = .{ .in_h = in_h, .out_h = out_h };
         inline for (.{ in_h, out_h }) |h| clearInherit(h);
-        _ = ProcessBuiltin.environ_map.orderedRemove("JEX_IPC_IN");
-        _ = ProcessBuiltin.environ_map.orderedRemove("JEX_IPC_OUT");
-        if (ProcessBuiltin.environ_map.get("JEX_IPC_PPID")) |raw_ppid| {
+        _ = ProcessBuiltin.envMap().orderedRemove("JEX_IPC_IN");
+        _ = ProcessBuiltin.envMap().orderedRemove("JEX_IPC_OUT");
+        if (ProcessBuiltin.envMap().get("JEX_IPC_PPID")) |raw_ppid| {
             child_ppid = std.fmt.parseInt(u32, raw_ppid, 10) catch 0;
-            _ = ProcessBuiltin.environ_map.orderedRemove("JEX_IPC_PPID");
+            _ = ProcessBuiltin.envMap().orderedRemove("JEX_IPC_PPID");
         }
         child_pipe.thread = std.Thread.spawn(.{}, IpcPipe.readLoop, .{ &child_pipe, false }) catch @panic("thread spawn failed");
     }

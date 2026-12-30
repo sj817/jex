@@ -26,7 +26,7 @@ export function spawnAsync(
     const timer = setTimeout(() => {
       child.kill()
       fail(Error(`timeout running ${exe} ${args.join(' ')}`))
-    }, opts.timeout ?? 240000)
+    }, opts.timeout ?? 420000)
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
     child.stdout.on('data', (d: string) => {

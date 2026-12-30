@@ -2,6 +2,9 @@ const std = @import("std");
 fn globalSlot(i: usize) *V {
     if (globals.len == 0) unreachable;
     if (globals[i]) |*value| return value;
+    if (comptime @hasDecl(@This(), "initLazyGlobal")) {
+        if (@This().initLazyGlobal(i)) |value| return value;
+    }
     fail("module variable used before initialization");
 }
 fn dropGlobals() void {
@@ -382,135 +385,26 @@ const Flow = struct {
         value.drop();
         return .undef;
     }
-    fn typeNameBorrowed(value: V) V {
-        return str(switch (value) {
-            .nil => "object",
-            .undef => "undefined",
-            .str => "string",
-            .boolean => "boolean",
-            .num => "number",
-            .collection => |obj| blk: {
-                if (comptime feat.bigint) if (obj.kind == .bigint) break :blk "bigint";
-                if (comptime feat.symbol) if (obj.kind == .symbol) break :blk "symbol";
-                if (comptime feat.proxy) if (obj.kind == .proxy) break :blk if (obj.data.proxy.?.is_callable) "function" else "object";
-                break :blk if (obj.is_class) "function" else "object";
-            },
-            .callable => "function",
-        });
-    }
-    fn typeName(value: V) V {
-        defer value.drop();
-        return typeNameBorrowed(value);
-    }
-    fn isError(value: V) V {
-        defer value.drop();
-        return boolean(value == .collection and value.collection.is_error);
-    }
-    fn isDomException(value: V) V {
-        defer value.drop();
-        return boolean(value == .collection and value.collection.is_dom_exception);
-    }
-    fn isEventTarget(value: V) V {
-        defer value.drop();
-        return boolean(value == .collection and (value.collection.kind == .event_target or value.collection.kind == .message_port or value.collection.kind == .broadcast_channel or value.collection.kind == .abort_signal or value.collection.kind == .web_socket));
-    }
-    fn isKind(comptime kind: Collection.Kind, value: V) V {
-        defer value.drop();
-        if (value != .collection) return boolean(false);
-        if (value.collection.kind == kind) return boolean(true);
-        if (comptime kind == .event_emitter and feat.events) {
-            if (value.collection.kind == .object and value.collection.lookup("\x00ee") != null) return boolean(true);
-        }
-        return boolean(false);
-    }
-    fn isEvent(comptime custom_only: bool, value: V) V {
-        defer value.drop();
-        if (comptime !feat.events) return boolean(false);
-        if (value == .collection and value.collection.kind == .web_event)
-            return boolean(!custom_only or value.collection.data.web_event.?.is_custom);
-        if (!custom_only and value == .collection and value.collection.kind == .object) {
-            if (value.collection.lookup("\x00tag")) |t| if (t.* == .str and (std.mem.eql(u8, t.str.bytes, "MessageEvent") or std.mem.eql(u8, t.str.bytes, "CloseEvent"))) return boolean(true);
-        }
-        return boolean(false);
-    }
-    fn isTagged(comptime tag_name: []const u8, value: V) V {
-        defer value.drop();
-        if (comptime feat.http_node) if (NodeHttpAgent.isHttpClassInstance(tag_name, value)) return boolean(true);
-        if (value == .collection) {
-            const p = if (value.collection.kind == .object) value.collection else value.collection.props;
-            if (p) |props| if (props.lookup("\x00tag")) |t| if (t.* == .str and std.mem.eql(u8, t.str.bytes, tag_name)) return boolean(true);
-        }
-        return boolean(false);
-    }
-    fn isBufferInstance(value: V) V {
-        defer value.drop();
-        return boolean((comptime feat.binary) and value == .collection and value.collection.kind == .bytes and value.collection.data.bytes.?.is_buffer);
-    }
-    fn isTextCodec(comptime is_encoder: bool, value: V) V {
-        defer value.drop();
-        return boolean((comptime feat.binary) and value == .collection and value.collection.kind == .text_codec and value.collection.data.text_codec.?.mode == (if (is_encoder) TextCodec.Mode.encoder else TextCodec.Mode.decoder));
-    }
-    fn isBlob(comptime file_only: bool, value: V) V {
-        defer value.drop();
-        return boolean((comptime feat.binary) and value == .collection and value.collection.kind == .blob and (!file_only or value.collection.data.blob.?.is_file));
-    }
-    fn isTypedArray(comptime kind: TypedArrayObj.ElemKind, value: V) V {
-        defer value.drop();
-        return boolean((comptime feat.binary) and value == .collection and value.collection.kind == .typed_array and value.collection.data.typed_array.?.elem_kind == kind);
-    }
-    fn isStream(comptime role: NodeStreamObj.Role, value: V) V {
-        defer value.drop();
-        return boolean((comptime feat.streams) and value == .collection and value.collection.kind == .node_stream and value.collection.data.node_stream.?.matchesRole(role));
-    }
-    fn isWebStream(comptime kind: WebStreamObj.Kind, value: V) V {
-        defer value.drop();
-        return boolean((comptime feat.streams) and value == .collection and value.collection.kind == .web_stream and value.collection.data.web_stream.?.kind == kind);
-    }
-    fn isCryptoKey(value: V) V {
-        defer value.drop();
-        return boolean((comptime feat.crypto_asym) and value == .collection and value.collection.kind == .crypto_key and value.collection.data.crypto_key.?.is_web_key);
-    }
-    fn isObjectInstance(value: V) V {
-        defer value.drop();
-        if (value == .callable) return boolean(true);
-        if (value != .collection) return boolean(false);
-        const k = value.collection.kind;
-        return boolean(k != .bigint and k != .symbol);
-    }
-    fn makeNamedError(name: []const u8, message: V) V {
-        const text = if (message == .undef) str("") else if (message == .str) message else plus(str(""), message);
-        const value = Collection.make(false, &.{ str("name"), str(name), str("message"), text });
-        value.collection.is_error = true;
-        CallStack.attach(value.collection);
-        return value;
-    }
-    fn makeError(message: V) V {
-        return makeNamedError("Error", message);
-    }
-    fn throwError(name: []const u8, msg: []const u8) V {
-        const e = makeNamedError(name, str(msg));
-        if (pending == null) pending = e else e.drop();
-        return .undef;
-    }
-    fn report(value: V) void {
-        defer value.drop();
-        var buf: [64]u8 = undefined;
-        if (value == .collection and value.collection.is_error) {
-            const name_s: ?[]const u8 = if (value.collection.lookup("name")) |sl|
-                (if (sl.* == .str) sl.str.bytes else null)
-            else
-                LangOps.builtinErrorName(value.collection);
-            const message = if (value.collection.lookup("message")) |sl| sl.* else V.undef;
-            if (name_s != null and message == .str)
-                return std.debug.print("Uncaught {s}: {s}\n", .{ name_s.?, message.str.bytes });
-        }
-        const text = switch (value) {
-            .collection => "[object]",
-            .callable => "[function]",
-            else => value.text(&buf),
-        };
-        std.debug.print("Uncaught {s}\n", .{text});
-    }
+    const typeNameBorrowed = Ops.typeNameBorrowed;
+    const typeName = Ops.typeName;
+    const isError = Ops.isError;
+    const isDomException = Ops.isDomException;
+    const isEventTarget = Ops.isEventTarget;
+    const isKind = Ops.isKind;
+    const isEvent = Ops.isEvent;
+    const isTagged = Ops.isTagged;
+    const isBufferInstance = Ops.isBufferInstance;
+    const isTextCodec = Ops.isTextCodec;
+    const isBlob = Ops.isBlob;
+    const isTypedArray = Ops.isTypedArray;
+    const isStream = Ops.isStream;
+    const isWebStream = Ops.isWebStream;
+    const isCryptoKey = Ops.isCryptoKey;
+    const isObjectInstance = Ops.isObjectInstance;
+    const makeNamedError = Ops.makeNamedError;
+    const makeError = Ops.makeError;
+    const throwError = Ops.throwError;
+    const report = Ops.report;
 };
 fn fail(msg: []const u8) noreturn {
     std.debug.print("Jex 0.1 unsupported: {s}\n", .{msg});
@@ -532,57 +426,89 @@ comptime {
     if (@sizeOf(Callable) != 24) @compileError("Callable must stay compact (24 bytes)");
     if (@sizeOf(V) != 32) @compileError("V must stay compact (32 bytes)");
 }
+var raw_args: std.process.Args = undefined;
 var argv: []const [:0]const u8 = &.{};
-fn argument(i: usize) V {
-    return if (i < argv.len) str(argv[i]) else .undef;
+var argv_ready: bool = false;
+var argv_arena: ?std.heap.ArenaAllocator = null;
+fn ensureArgv() []const [:0]const u8 {
+    if (!argv_ready) {
+        argv_arena = std.heap.ArenaAllocator.init(allocator);
+        argv = raw_args.toSlice(argv_arena.?.allocator()) catch @panic("out of memory");
+        argv_ready = true;
+    }
+    return argv;
 }
-pub fn main(init: std.process.Init) !void {
-    allocator = init.gpa;
-    global_io = init.io;
-    ProcessBuiltin.init(init.environ_map);
-    if (comptime feat.mc) WorkerBuiltin.initWorkerSide();
-    if (comptime feat.async_rt) {
-        EventLoop.initClock();
-        PerfHooks.init();
+fn freeArgv() void {
+    if (argv_arena) |*arena| {
+        arena.deinit();
+        argv_arena = null;
     }
-    argv = try init.minimal.args.toSlice(init.arena.allocator());
-    var buf: [4096]u8 = undefined;
-    var file = std.Io.File.Writer.init(.stdout(), init.io, &buf);
-    output = &file.interface;
-    {
-        defer dropGlobals();
-        entry().drop();
-        if (comptime feat.async_rt) {
-            if (pending == null) EventLoop.run() else {
-                EventLoop.cleanup();
-                Microtasks.cleanup();
-            }
-        }
-        if (comptime feat.proc_more) if (pending != null) {
-            const err = Flow.caught();
-            if (ProcessExtra39.tryHandleUncaught(err)) {
-                err.drop();
-                if (comptime feat.async_rt) if (pending == null) EventLoop.run();
-            } else if (pending == null) pending = err else err.drop();
-        };
-        if (comptime feat.events) if (pending == null) ProcessEvents.emitExit(ProcessExtra.exit_code orelse 0);
-    }
+    argv = &.{};
+    argv_ready = false;
+}
+fn argument(i: usize) V {
+    const args = ensureArgv();
+    return if (i < args.len) str(args[i]) else .undef;
+}
+fn runCleanup() void {
+    dropGlobals();
     inline for (.{
         .{ feat.proc_more, ProcessExtra39 }, .{ feat.process_binding, NodeProcessBinding }, .{ feat.napi, NodeNapi },               .{ feat.async_rt, PerfHist },
         .{ feat.http_node, NodeHttpAgent },  .{ feat.net or feat.mc, NodeNetWt39 },         .{ feat.sqlite, NodeSqlite },           .{ feat.brotli, NodeZlibBrotli },
         .{ feat.events, ProcessEvents },     .{ feat.binary, ObjectUrlRegistry },           .{ feat.fs_os, NodeFs37 },              .{ feat.fs_os, FsFdTable },
         .{ feat.proxy, ProxyOps },           .{ feat.weak, WeakRuntime },                   .{ feat.symbol, SymbolRuntime },        .{ feat.util_web, ConsoleExtra },
-        .{ feat.util_web, NodeTtyStreams },  .{ feat.als_diag, AsyncHooksRuntime },         .{ feat.mod_builtin, NodeModuleHooks }, .{ true, CallStack },
-        .{ true, Objects },                  .{ true, CallableProps },
+        .{ feat.util_web, NodeTtyStreams },  .{ feat.als_diag, AsyncHooksRuntime },         .{ feat.mod_builtin, NodeModuleHooks }, .{ @hasDecl(ProcessBuiltin, "cleanup"), ProcessBuiltin },
+        .{ true, CallStack },                .{ true, Objects },                            .{ true, CallableProps },
     }) |entry_c| if (comptime entry_c[0]) entry_c[1].cleanup();
+}
+pub fn main(init: std.process.Init.Minimal) !void {
+    allocator = std.heap.smp_allocator;
+    const needs_threaded_io = feat.async_rt or feat.http_node or feat.net or feat.fetch or feat.http_web or feat.child_proc or feat.cp_ipc or feat.mc or feat.fs_os or feat.crypto or feat.crypto_asym or feat.tls or feat.ws or feat.http2 or feat.sqlite;
+    var threaded_io: std.Io.Threaded = if (comptime needs_threaded_io)
+        .init(allocator, .{ .environ = init.environ })
+    else
+        .init_single_threaded;
+    global_io = threaded_io.io();
+    raw_args = init.args;
+    if (comptime @hasDecl(ProcessBuiltin, "initMinimal")) ProcessBuiltin.initMinimal(init.environ);
+    if (comptime feat.mc) WorkerBuiltin.initWorkerSide();
+    if (comptime feat.async_rt) {
+        EventLoop.initClock();
+        PerfHooks.init();
+    }
+    if (comptime (feat.net or feat.mc or feat.test_rt or feat.util_web or feat.cp_ipc or feat.proc_more)) _ = ensureArgv();
+    var buf: [4096]u8 = undefined;
+    var file = std.Io.File.Writer.init(.stdout(), global_io, &buf);
+    output = &file.interface;
+    entry().drop();
+    if (comptime feat.async_rt) {
+        if (pending == null) EventLoop.run() else {
+            EventLoop.cleanup();
+            Microtasks.cleanup();
+        }
+    }
+    if (comptime feat.proc_more) if (pending != null) {
+        const err = Flow.caught();
+        if (ProcessExtra39.tryHandleUncaught(err)) {
+            err.drop();
+            if (comptime feat.async_rt) if (pending == null) EventLoop.run();
+        } else if (pending == null) pending = err else err.drop();
+    };
+    if (comptime feat.events) if (pending == null) ProcessEvents.emitExit(ProcessExtra.exit_code orelse 0);
+    if (comptime report_memory) runCleanup();
     const failed = pending != null;
     if (failed) if (comptime feat.mc) (if (WorkerBuiltin.isMainThread()) Flow.report(Flow.caught()) else Flow.caught().drop()) else Flow.report(Flow.caught());
     const exit_fail = failed or (if (comptime feat.test_rt) TestRuntime.hasFailure() else false);
-    if (report_memory) {
-        std.debug.print("JEX_MEMORY mode={s} allocated={d} freed={d} live_bytes={d} peak_bytes={d}\n", .{ if (use_arc) "arc" else "no-arc", allocated, freed, live_bytes, peak_bytes });
-        if (Collection.created > 0) std.debug.print("JEX_COLLECTIONS created={d} destroyed={d} peak_live={d}\n", .{ Collection.created, Collection.destroyed, Collection.peak });
-        if (allocated != freed or live_bytes != 0 or Collection.created != Collection.destroyed) std.process.exit(3);
+    output.flush() catch {};
+    if (comptime !report_memory) {
+        const code: u8 = if (exit_fail) 1 else ProcessExtra.exit_code orelse 0;
+        std.process.exit(code);
     }
+    freeArgv();
+    if (comptime needs_threaded_io) threaded_io.deinit();
+    std.debug.print("JEX_MEMORY mode={s} allocated={d} freed={d} live_bytes={d} peak_bytes={d}\n", .{ if (use_arc) "arc" else "no-arc", allocated, freed, live_bytes, peak_bytes });
+    if (Collection.created > 0) std.debug.print("JEX_COLLECTIONS created={d} destroyed={d} peak_live={d}\n", .{ Collection.created, Collection.destroyed, Collection.peak });
+    if (allocated != freed or live_bytes != 0 or Collection.created != Collection.destroyed) std.process.exit(3);
     if (exit_fail) std.process.exit(1);
     if (ProcessExtra.exit_code) |code| if (code != 0) std.process.exit(code);
 }

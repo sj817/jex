@@ -265,9 +265,9 @@ const ProcessMore = struct {
     fn callEnvRemove(comptime func: anytype, key: []const u8) void {
         const Ret = @typeInfo(@TypeOf(func)).@"fn".return_type.?;
         if (comptime Ret == void) {
-            func(ProcessBuiltin.environ_map, key);
+            func(ProcessBuiltin.envMap(), key);
         } else {
-            _ = func(ProcessBuiltin.environ_map, key);
+            _ = func(ProcessBuiltin.envMap(), key);
         }
     }
 
@@ -294,7 +294,7 @@ const ProcessMore = struct {
         if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) return boolean(false);
         var kbuf: [64]u8 = undefined;
         const key = Collection.property(key_v, &kbuf);
-        return boolean(ProcessBuiltin.environ_map.get(key) != null);
+        return boolean(ProcessBuiltin.envMap().get(key) != null);
     }
 
     fn call(comptime name: []const u8, args: []const V) ?V {

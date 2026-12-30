@@ -422,7 +422,7 @@ const NodeChildProcess = struct {
     fn runSyncProcess(spec: *const ExecSpec, bufs: *[2]std.ArrayList(u8), use_stdio: bool) struct { pid: i64 = 0, status: ?i64 = null, signal: ?[]const u8 = null, err_code: ?[]const u8 = null } {
         var modes = spec.stdio_modes;
         if (!use_stdio) modes[0..3].* = .{ if (spec.input != null) .pipe else .ignore, .pipe, .pipe } else if (spec.input != null) modes[0] = .pipe;
-        const env_ptr = if (spec.custom_env) |*m| m else ProcessBuiltin.environ_map;
+        const env_ptr = if (spec.custom_env) |*m| m else ProcessBuiltin.envMap();
         var spawned = CpSpawnExtra.spawn(spec.argv.items, spec.cwd, env_ptr, &modes, 3, false) catch |err| return .{ .err_code = CpSpawnExtra.mapErrCode(err) };
         const pid = SpawnJob.getChildPid(spawned.child.id.?);
         const pipes = detachPipes(&spawned.child);
@@ -495,7 +495,7 @@ const NodeChildProcess = struct {
         const cp_v = Collection.makeChildProcess(cp);
         const job = SpawnJob.work_alloc.create(SpawnJob) catch @panic("out of memory");
         job.* = .{ .cp_col = cp_v.read().collection, .detached = spec.detached };
-        const env_ptr = if (spec.custom_env) |*m| m else ProcessBuiltin.environ_map;
+        const env_ptr = if (spec.custom_env) |*m| m else ProcessBuiltin.envMap();
         if (CpSpawnExtra.spawn(spec.argv.items, spec.cwd, env_ptr, &spec.stdio_modes, spec.stdio_len, spec.detached)) |spawned| {
             var child = spawned.child;
             cp.pid = SpawnJob.getChildPid(child.id.?);

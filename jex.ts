@@ -121,6 +121,7 @@ async function main([cmd, file, ...options]: string[]) {
         input,
         '-O',
         optMode,
+        '-fstrip',
         `-femit-bin=${output}`,
         ...extraLibs,
         ...linkFlags,

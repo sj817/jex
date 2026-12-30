@@ -328,7 +328,7 @@ const WorkerBuiltin = struct {
             inline for (p2w) |h| closePipe(h);
             return Flow.throwError("Error", "Failed to create worker pipe");
         };
-        var env_map = if (spec.custom_env) |m| m else ProcessBuiltin.environ_map.clone(allocator) catch @panic("out of memory");
+        var env_map = if (spec.custom_env) |m| m else ProcessBuiltin.envMap().clone(allocator) catch @panic("out of memory");
         spec.custom_env = null;
         defer env_map.deinit();
         const tid = wl.next_tid;
@@ -381,11 +381,11 @@ const WorkerBuiltin = struct {
     fn initWorkerSide() void {
         if (wl.inited) return;
         wl.inited = true;
-        const in_h = parseHandle(ProcessBuiltin.environ_map.get("JEX_WORKER_IN") orelse return) orelse return;
-        const out_h = parseHandle(ProcessBuiltin.environ_map.get("JEX_WORKER_OUT") orelse return) orelse return;
-        const tid = std.fmt.parseInt(u64, ProcessBuiltin.environ_map.get("JEX_WORKER_TID") orelse "1", 10) catch 1;
+        const in_h = parseHandle(ProcessBuiltin.envMap().get("JEX_WORKER_IN") orelse return) orelse return;
+        const out_h = parseHandle(ProcessBuiltin.envMap().get("JEX_WORKER_OUT") orelse return) orelse return;
+        const tid = std.fmt.parseInt(u64, ProcessBuiltin.envMap().get("JEX_WORKER_TID") orelse "1", 10) catch 1;
         inline for (.{ in_h, out_h }) |h| clearInherit(h);
-        inline for (.{ "JEX_WORKER_IN", "JEX_WORKER_OUT", "JEX_WORKER_TID", "JEX_WORKER_NAME", "JEX_WORKER_ENTRY" }) |k| _ = ProcessBuiltin.environ_map.orderedRemove(k);
+        inline for (.{ "JEX_WORKER_IN", "JEX_WORKER_OUT", "JEX_WORKER_TID", "JEX_WORKER_NAME", "JEX_WORKER_ENTRY" }) |k| _ = ProcessBuiltin.envMap().orderedRemove(k);
         if (!use_arc) fail("worker_threads.Worker requires ARC");
         wl.is_main = false;
         wl.cur_tid = tid;

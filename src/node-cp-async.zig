@@ -463,7 +463,7 @@ const CpSpawnExtra = struct {
         };
         const frc = std.posix.system.fork();
         if (std.posix.errno(frc) != .SUCCESS) return error.SystemResources;
-        if (frc == 0) posixChildRun(&p_fds, &c_fds, modes, stdio_len, err_pipe[1], detached, cwd_z, argv_z.ptr, @ptrCast(env_block.slice.ptr), argv_list[0], ProcessBuiltin.environ_map.get("PATH") orelse "/usr/local/bin:/usr/bin:/bin");
+        if (frc == 0) posixChildRun(&p_fds, &c_fds, modes, stdio_len, err_pipe[1], detached, cwd_z, argv_z.ptr, @ptrCast(env_block.slice.ptr), argv_list[0], ProcessBuiltin.envMap().get("PATH") orelse "/usr/local/bin:/usr/bin:/bin");
         const pid: std.posix.pid_t = @intCast(frc);
         closeFd(err_pipe[1]);
         for (0..stdio_len) |i| {

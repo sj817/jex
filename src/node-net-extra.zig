@@ -460,7 +460,7 @@ const NetUnix = struct {
                     const b: u8 = if (c == '/') '\\' else std.ascii.toLower(c);
                     h = (h ^ b) *% 0x100000001b3;
                 }
-                const tmp_dir = ProcessBuiltin.environ_map.get("TEMP") orelse ProcessBuiltin.environ_map.get("TMP") orelse ".";
+                const tmp_dir = ProcessBuiltin.envMap().get("TEMP") orelse ProcessBuiltin.envMap().get("TMP") orelse ".";
                 return std.fmt.allocPrint(alloc, "{s}\\jex-ipc-{x:0>16}.sock", .{ tmp_dir, h }) catch @panic("out of memory");
             }
         }

@@ -76,6 +76,7 @@ type LinkerState = {
   records: Map<string, ModuleRecord>
   path: string[]
   order: ModuleRecord[]
+  lazyJson: Array<readonly [number, string]>
   globals: number
   functions: number
 }
@@ -83,7 +84,6 @@ export type LinkOptions = {
   readonly builtinCompat?: boolean
 }
 type LoadMeta = {
-  isJsonSynth?: boolean
   compatNote?: string
   originDir?: string
   pkgDir?: string
@@ -138,10 +138,6 @@ function isJsonImportAttr(n: ImportDeclaration): boolean {
   )
 }
 
-function esmParseName(file: string): string {
-  return file.replace(/\.cjs$/i, '.mjs').replace(/\.cts$/i, '.mts')
-}
-
 function isBareSpecifier(spec: string): boolean {
   return !spec.startsWith('.') && !spec.startsWith('/') && !isAbsolute(spec)
 }
@@ -152,46 +148,82 @@ function isInsideDir(filePath: string, dirPath: string): boolean {
   return norm(filePath).startsWith(base.endsWith(sep) ? base : base + sep)
 }
 
-function resolveSpec(
-  state: LinkerState,
-  fromFile: string,
-  originDir: string | undefined,
-  pkgDir: string | undefined,
-  spec: string,
-) {
-  if (originDir && isBareSpecifier(spec)) {
-    const primary = state.resolver.sync(originDir, spec)
-    if (primary.path || primary.builtin || !pkgDir) return primary
-    return state.resolver.sync(pkgDir, spec)
+type ResolveCtx = { file: string; originDir?: string; pkgDir?: string }
+
+function resolveSpec(state: LinkerState, rec: ResolveCtx, spec: string) {
+  if (rec.originDir && isBareSpecifier(spec)) {
+    const primary = state.resolver.sync(rec.originDir, spec)
+    if (primary.path || primary.builtin || !rec.pkgDir) return primary
+    return state.resolver.sync(rec.pkgDir, spec)
   }
-  return state.resolver.resolveFileSync(fromFile, spec)
+  return state.resolver.resolveFileSync(rec.file, spec)
 }
 
-function probeInstalledPackage(
-  state: LinkerState,
-  fromFile: string,
-  originDir: string | undefined,
-  pkgDir: string | undefined,
-  spec: string,
-): { version: string | null; dir: string } | null {
+function probeInstalledPackage(state: LinkerState, rec: ResolveCtx, spec: string) {
   if (!isBareSpecifier(spec) || isBuiltinSpecifier(spec)) return null
-  const res = resolveSpec(state, fromFile, originDir, pkgDir, spec)
-  if (!res.path) return null
-  return { version: findNodeModulesPackage(res.path)?.version ?? null, dir: dirname(res.path) }
+  const res = resolveSpec(state, rec, spec)
+  return res.path
+    ? { version: findNodeModulesPackage(res.path)?.version ?? null, dir: dirname(res.path) }
+    : null
+}
+
+function createRecord(
+  file: string,
+  importChain: string[],
+  fail: Unit['fail'],
+  lineOf: Unit['lineOf'],
+  meta: LoadMeta = {},
+  cjsExports?: string[],
+): ModuleRecord {
+  const unit: Unit = {
+    file,
+    fail,
+    lineOf,
+    names: new Map(),
+    own: new Set(),
+    functions: [],
+    body: [],
+    cjsExports,
+    varGlobals: [],
+    importChain,
+  }
+  return {
+    file,
+    originDir: meta.originDir,
+    pkgDir: meta.pkgDir,
+    unit,
+    exports: new Map(),
+    stars: [],
+    localExports: [],
+    reexports: [],
+    imports: [],
+  }
+}
+
+function registerJsonModule(state: LinkerState, file: string, compact: string): Exports {
+  const id = state.globals++
+  const chain = [...state.path, file]
+  const fail: Unit['fail'] = (_site, msg = 'invalid JSON module') => {
+    throw Error(formatModuleError(file, 1, 1, msg, chain))
+  }
+  const jsonRec = createRecord(file, chain, fail, () => 1)
+  jsonRec.exports.set('default', { kind: 'value', id, mutable: false })
+  state.records.set(file, jsonRec)
+  state.order.push(jsonRec)
+  state.lazyJson.push([id, compact])
+  return jsonRec.exports
 }
 
 function resolveDependency(state: LinkerState, rec: ModuleRecord, site: StringLiteral): Exports {
   const spec = site.value
-  const installed = state.compat
-    ? probeInstalledPackage(state, rec.file, rec.originDir, rec.pkgDir, spec)
-    : null
+  const installed = state.compat ? probeInstalledPackage(state, rec, spec) : null
   const compatRes = resolveCompatRule(state.compat, spec, installed?.version ?? null)
   const effective = compatRes.target ?? spec
   const builtin = resolveBuiltinModule(effective)
   if (builtin) return builtin
   if (isBuiltinSpecifier(effective))
     rec.unit.fail(site, `unsupported Node.js built-in module "${effective}"`)
-  const result = resolveSpec(state, rec.file, rec.originDir, rec.pkgDir, effective)
+  const result = resolveSpec(state, rec, effective)
   if (!result.path || result.builtin) rec.unit.fail(site, `cannot resolve module "${spec}"`)
   const dest = realpathSync.native(result.path)
   const isJson = dest.toLowerCase().endsWith('.json')
@@ -200,38 +232,30 @@ function resolveDependency(state: LinkerState, rec: ModuleRecord, site: StringLi
   const cached = state.records.get(dest)
   if (cached) return cached.exports
   const raw = readFileSync(dest, 'utf8')
-  const inBuiltin = compatRes.builtin === true || isInsideDir(dest, state.builtinCompatDir)
-  const nextOrigin = compatRes.builtin
-    ? (rec.originDir ?? dirname(rec.file))
-    : inBuiltin
-      ? rec.originDir
-      : undefined
-  const nextPkg = compatRes.builtin
-    ? (installed?.dir ?? rec.pkgDir)
-    : inBuiltin
-      ? rec.pkgDir
-      : undefined
   if (isJson) {
+    let compact: string
     try {
-      JSON.parse(raw)
+      compact = JSON.stringify(JSON.parse(raw))
     } catch (err) {
       rec.unit.fail(
         site,
         `invalid JSON module "${spec}": ${err instanceof Error ? err.message : String(err)}`,
       )
     }
-    return loadModule(state, dest, `export default (${raw.trim()})\n`, {
-      isJsonSynth: true,
-      compatNote: compatRes.skippedReason,
-      originDir: nextOrigin,
-      pkgDir: nextPkg,
-    })
+    return registerJsonModule(state, dest, compact)
   }
-  return loadModule(state, dest, raw, {
-    compatNote: compatRes.skippedReason,
-    originDir: nextOrigin,
-    pkgDir: nextPkg,
-  })
+  const inBuiltin = compatRes.builtin === true || isInsideDir(dest, state.builtinCompatDir)
+  const originDir = compatRes.builtin
+    ? (rec.originDir ?? dirname(rec.file))
+    : inBuiltin
+      ? rec.originDir
+      : undefined
+  const pkgDir = compatRes.builtin
+    ? (installed?.dir ?? rec.pkgDir)
+    : inBuiltin
+      ? rec.pkgDir
+      : undefined
+  return loadModule(state, dest, raw, { compatNote: compatRes.skippedReason, originDir, pkgDir })
 }
 
 function declareStmt(state: LinkerState, rec: ModuleRecord, n: Stmt, publish = false) {
@@ -316,20 +340,19 @@ function registerNamedExport(state: LinkerState, rec: ModuleRecord, n: ExportNam
 }
 
 function makeCanResolve(state: LinkerState, file: string, originDir?: string, pkgDir?: string) {
+  const ctx: ResolveCtx = { file, originDir, pkgDir }
   return (spec: string) => {
-    const ver = state.compat
-      ? (probeInstalledPackage(state, file, originDir, pkgDir, spec)?.version ?? null)
-      : null
+    const ver = state.compat ? (probeInstalledPackage(state, ctx, spec)?.version ?? null) : null
     const eff = resolveCompatRule(state.compat, spec, ver).target ?? spec
     if (resolveBuiltinModule(eff)) return true
     if (isBuiltinSpecifier(eff)) return false
-    const r = resolveSpec(state, file, originDir, pkgDir, eff)
+    const r = resolveSpec(state, ctx, eff)
     return Boolean(r.path && !r.builtin)
   }
 }
 
 function loadModule(state: LinkerState, file: string, code: string, meta: LoadMeta = {}): Exports {
-  const { isJsonSynth = false, compatNote, originDir, pkgDir } = meta
+  const { compatNote, originDir, pkgDir } = meta
   let curCode = code
   let cjsExports: string[] | undefined
   const importChain = [...state.path, file]
@@ -343,59 +366,34 @@ function loadModule(state: LinkerState, file: string, code: string, meta: LoadMe
     return curCode.slice(0, offset).split('\n').length
   }
   const parseEsm = (src: string) => {
-    const parsed = parseSync(isJsonSynth ? `${file}.mjs` : esmParseName(file), src, {
-      sourceType: 'module',
-      showSemanticErrors: true,
-    })
+    const esmName = file.replace(/\.cjs$/i, '.mjs').replace(/\.cts$/i, '.mts')
+    const parsed = parseSync(esmName, src, { sourceType: 'module', showSemanticErrors: true })
     if (parsed.errors[0])
       fail({ start: parsed.errors[0].labels?.[0]?.start }, parsed.errors[0].message)
     return parsed
   }
-  let ast = isJsonSynth ? parseEsm(curCode) : parseSync(file, curCode, { showSemanticErrors: true })
+  let ast = parseSync(file, curCode, { showSemanticErrors: true })
   if (ast.errors[0]) fail({ start: ast.errors[0].labels?.[0]?.start }, ast.errors[0].message)
-  if (!isJsonSynth) {
-    const crCode = rewriteCreateRequire(file, curCode, ast.program)
-    if (crCode !== null) {
-      curCode = crCode
+  const crCode = rewriteCreateRequire(file, curCode, ast.program)
+  if (crCode !== null) {
+    curCode = crCode
+    ast = parseEsm(curCode)
+  }
+  const hasEsm = ast.program.body.some(
+    (s) => s.type.startsWith('Import') || s.type.startsWith('Export'),
+  )
+  if (detectCommonJs(ast.program) || (isExplicitCjsExt(file) && !hasEsm)) {
+    const canRes = makeCanResolve(state, file, originDir, pkgDir)
+    const res = transformCommonJs(file, curCode, ast.program, canRes)
+    curCode = res.code
+    cjsExports = res.hasNamedExports
+    ast = parseEsm(curCode)
+    if (!ast.program.body.some((s) => s.type === 'ExportDefaultDeclaration')) {
+      curCode += '\nexport default {};\n'
       ast = parseEsm(curCode)
     }
-    const hasEsm = ast.program.body.some(
-      (s) => s.type.startsWith('Import') || s.type.startsWith('Export'),
-    )
-    if (detectCommonJs(ast.program) || (isExplicitCjsExt(file) && !hasEsm)) {
-      const canRes = makeCanResolve(state, file, originDir, pkgDir)
-      const res = transformCommonJs(file, curCode, ast.program, canRes)
-      curCode = res.code
-      cjsExports = res.hasNamedExports
-      ast = parseEsm(curCode)
-      if (!ast.program.body.some((s) => s.type === 'ExportDefaultDeclaration')) {
-        curCode += '\nexport default {};\n'
-        ast = parseEsm(curCode)
-      }
-    }
   }
-  const rec: ModuleRecord = {
-    file,
-    originDir,
-    pkgDir,
-    unit: {
-      file,
-      fail,
-      lineOf,
-      names: new Map(),
-      own: new Set(),
-      functions: [],
-      body: [],
-      cjsExports,
-      varGlobals: [],
-      importChain,
-    },
-    exports: new Map(),
-    stars: [],
-    localExports: [],
-    reexports: [],
-    imports: [],
-  }
+  const rec = createRecord(file, importChain, fail, lineOf, meta, cjsExports)
   state.records.set(file, rec)
   state.path.push(file)
 
@@ -567,6 +565,7 @@ export function link(entry: string, source?: string, { builtinCompat = true }: L
     records: new Map(),
     path: [],
     order: [],
+    lazyJson: [],
     globals: 0,
     functions: 0,
   }
@@ -574,6 +573,7 @@ export function link(entry: string, source?: string, { builtinCompat = true }: L
   linkGraph(state.order)
   return {
     units: state.order.map((r) => r.unit),
+    lazyJson: state.lazyJson,
     globals: state.globals,
     functions: state.functions,
   }

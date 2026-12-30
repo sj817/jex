@@ -88,32 +88,32 @@ const NodeOs = struct {
     fn tmpdir(args: []const V) V {
         defer Builtins.release(args);
         if (builtin.os.tag == .windows) {
-            const raw = ProcessBuiltin.environ_map.get("TEMP") orelse
-                ProcessBuiltin.environ_map.get("TMP") orelse blk: {
-                if (ProcessBuiltin.environ_map.get("SystemRoot") orelse ProcessBuiltin.environ_map.get("windir")) |root| {
+            const raw = ProcessBuiltin.envMap().get("TEMP") orelse
+                ProcessBuiltin.envMap().get("TMP") orelse blk: {
+                if (ProcessBuiltin.envMap().get("SystemRoot") orelse ProcessBuiltin.envMap().get("windir")) |root| {
                     return String.concat(trimTrailingSep(root), "\\temp");
                 }
                 break :blk "C:\\Windows\\Temp";
             };
             return String.adopt(allocator.dupe(u8, trimTrailingSep(raw)) catch @panic("out of memory"));
         }
-        const raw = ProcessBuiltin.environ_map.get("TMPDIR") orelse
-            ProcessBuiltin.environ_map.get("TMP") orelse
-            ProcessBuiltin.environ_map.get("TEMP") orelse "/tmp";
+        const raw = ProcessBuiltin.envMap().get("TMPDIR") orelse
+            ProcessBuiltin.envMap().get("TMP") orelse
+            ProcessBuiltin.envMap().get("TEMP") orelse "/tmp";
         return String.adopt(allocator.dupe(u8, trimTrailingSep(raw)) catch @panic("out of memory"));
     }
 
     fn homedirOwned() []u8 {
         if (builtin.os.tag == .windows) {
-            if (ProcessBuiltin.environ_map.get("USERPROFILE")) |p|
+            if (ProcessBuiltin.envMap().get("USERPROFILE")) |p|
                 return allocator.dupe(u8, p) catch @panic("out of memory");
-            const drv = ProcessBuiltin.environ_map.get("HOMEDRIVE") orelse "";
-            const hp = ProcessBuiltin.environ_map.get("HOMEPATH") orelse "";
+            const drv = ProcessBuiltin.envMap().get("HOMEDRIVE") orelse "";
+            const hp = ProcessBuiltin.envMap().get("HOMEPATH") orelse "";
             if (drv.len + hp.len > 0)
                 return std.mem.concat(allocator, u8, &.{ drv, hp }) catch @panic("out of memory");
             return allocator.dupe(u8, "") catch @panic("out of memory");
         }
-        const raw = ProcessBuiltin.environ_map.get("HOME") orelse "";
+        const raw = ProcessBuiltin.envMap().get("HOME") orelse "";
         return allocator.dupe(u8, raw) catch @panic("out of memory");
     }
 
@@ -125,7 +125,7 @@ const NodeOs = struct {
     fn hostname(args: []const V) V {
         defer Builtins.release(args);
         if (builtin.os.tag == .windows) {
-            const raw = ProcessBuiltin.environ_map.get("COMPUTERNAME") orelse "localhost";
+            const raw = ProcessBuiltin.envMap().get("COMPUTERNAME") orelse "localhost";
             return String.adopt(allocator.dupe(u8, raw) catch @panic("out of memory"));
         }
         var buf: [256]u8 = undefined;
@@ -246,7 +246,7 @@ const NodeOs = struct {
         const as_buf = wantsBuffer(Builtins.arg(args, 0));
         const home_v = strOrBuf(homedirOwned(), as_buf);
         if (builtin.os.tag == .windows) {
-            const uname = ProcessBuiltin.environ_map.get("USERNAME") orelse "user";
+            const uname = ProcessBuiltin.envMap().get("USERNAME") orelse "user";
             const uname_v = strOrBuf(allocator.dupe(u8, uname) catch @panic("out of memory"), as_buf);
             return Collection.make(false, &.{
                 str("uid"),      num(-1),
@@ -256,10 +256,10 @@ const NodeOs = struct {
                 str("shell"),    V.nil,
             });
         } else {
-            const uname = ProcessBuiltin.environ_map.get("USER") orelse
-                ProcessBuiltin.environ_map.get("LOGNAME") orelse "";
+            const uname = ProcessBuiltin.envMap().get("USER") orelse
+                ProcessBuiltin.envMap().get("LOGNAME") orelse "";
             const uname_v = strOrBuf(allocator.dupe(u8, uname) catch @panic("out of memory"), as_buf);
-            const shell_v: V = if (ProcessBuiltin.environ_map.get("SHELL")) |sh|
+            const shell_v: V = if (ProcessBuiltin.envMap().get("SHELL")) |sh|
                 strOrBuf(allocator.dupe(u8, sh) catch @panic("out of memory"), as_buf)
             else
                 V.nil;

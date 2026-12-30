@@ -42,16 +42,6 @@ fn hasDynamicObjKey(op: S, args: []const Json) bool {
     }
     return false;
 }
-// A call can propagate an explicit throw. Keep direct argument passing when
-// evaluating the operands cannot leave the expression early.
-fn containsCall(items: []const Json) bool {
-    for (items) |item| {
-        if (item != .array) continue;
-        const op = tag(item);
-        if (canThrow(op) or containsCall(item.array.items[1..])) return true;
-    }
-    return false;
-}
 
 const Emitter = struct {
     out: *std.Io.Writer,
@@ -527,6 +517,18 @@ fn hasAnyOp(items: []const Json, ops_list: []const S) bool {
     return false;
 }
 
+fn emitLazyGlobals(emitter: *Emitter, ir: Json) WriteError!void {
+    const items: []const Json = if (ir.object.get("lazyJson")) |v| v.array.items else &.{};
+    if (items.len == 0) return emitter.put("fn initLazyGlobal(_: usize) ?*V { return null; }\n");
+    try emitter.put("fn initLazyGlobal(i: usize) ?*V {\n    @branchHint(.cold);\n    const raw: []const u8 = switch (i) {\n");
+    for (items) |entry| {
+        try emitter.out.print("        {d} => \"", .{at(entry, 0).integer});
+        try emitter.escaped(at(entry, 1).string);
+        try emitter.put("\",\n");
+    }
+    try emitter.put("        else => return null,\n    };\n    globals[i] = JsonBuiltin.parseStatic(raw);\n    return &globals[i].?;\n}\n");
+}
+
 pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();
     const args = try init.minimal.args.toSlice(a);
@@ -568,6 +570,7 @@ pub fn main(init: std.process.Init) !void {
     try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });
     const slots = ir.object.get("globals").?.integer;
     try emitter.out.print("var globals: [{d}]?V = @splat(null);\n", .{slots});
+    try emitLazyGlobals(&emitter, ir);
     emitter.out = &fn_buf.writer;
     for (funcs, 0..) |n, i| try emitter.function(n, i);
     try native_fn.emitHelpers(&buffer.writer, fn_buf.written());
