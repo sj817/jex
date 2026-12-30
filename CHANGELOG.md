@@ -1,10 +1,24 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.56`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.57`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.56`）
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.57`）
+
+### `v0.1.0-alpha.57` — 2026-12-30
+
+- **路线 A + 路线 B 第四阶段联合落地：多版本 SemVer 兼容体系（Express 4 & Express 5 双大版本 + Commander）、成环属性路径 X 光诊断与静态布尔/数值原生去装箱直算**：
+  - **成环属性路径 X 光诊断**（`src/container-ops.zig`、`src/fn-props.zig`、`src/prop-shape.zig`）：坚持纯 ARC 严格确定性释放与零热路径开销，在触发环拒绝的冷路径（`@call(.never_inline, ...)`）执行 8 跳受限栈缓冲路径追踪，直接输出完整闭环属性链（如 `cyclic reference: Object.res -> Object.req`、`cyclic reference: Function.back -> self`、`cyclic reference: Array[0] -> Object.configDotenv -> Closure[5]`），同时在 `detachOwnerClosure` 中补齐 1 元装箱宿主参数槽（`b_bit`）的原生宿主去环，使 `iconv-lite@0.4` 等 ES5 CJS 插件模式零垫片直通。
+  - **多版本 SemVer `compat/` 注册表 + Express 4 & 5 双大版本 + Commander + 底层遗留习语原生补齐**（`src/compat-config.ts`、`compat/jex.compat.json`、`compat/express-v4.ts`、`compat/commander.ts`、`src/blob-decoder.zig`、`src/node-builtins-extra.ts`、`src/node-stream-io.zig`、`src/node-zlib-brotli.zig`、`src/lower-builtin.ts`、`src/lower-process.ts`、`src/ir-tables.ts`、`src/lang-ops.zig`、`src/runtime.zig`）：
+    - `jex.compat.json` 升级支持**有序多版本规则数组**及通配符（`4.x` / `4.*` / `4`）与连字符范围（`4.0.0 - 4.99.99`），实现 `express@4.x` 与 `express@5.x` 精确按版本分派且不误用未知大版本。
+    - 底层原生补齐 `RegExp` 实例扩展属性（`re.fast_star` / `in` / `delete`）、`node:buffer` `SlowBuffer`、`node:zlib` 11 个流构造器及精确 `\x00tag` `instanceof`、`StringDecoder.call(this, enc)` 与 `StringDecoder.prototype.write/end` ES5 继承；新增 `compat/express-v4.ts`（142 模块真实 `express@4.21.2`）与 `compat/commander.ts`（`>=10.0.0 <16.0.0`），16 包矩阵内置兼容通过率提升至 **14/16**。
+  - **路线 B 第四阶段：静态布尔/数值原生去装箱直算**（`src/ir.ts`、`src/type-infer.ts`、`src/type-infer-int.ts`、`src/codegen.zig`、`src/codegen-ops.zig`、`src/codegen-native.zig`、`src/codegen-native-fn.zig`、`src/codegen-bitwise.zig`）：
+    - 按职责拆分 `type-infer-int.ts` 与 `codegen-native-fn.zig`，扩展 `NativeMeta` 新增 `boolFns`、`boolSlots`、`strSlots`、`arrSlots`；支持纯布尔特化函数 `jex_bool_<id>(p0: f64, ...) bool`、原生 `var b_<s>: bool` 局部槽（同步支持纯数值/布尔函数内混用布尔与 32 位整数局部变量及非数值动态回退）、常量正整数取模 `NativeMath.remConst`（触发 LLVM 魔数乘法强度削减并完整保留 `-0.0` 符号）、无装箱 `Math.hypot` 与 10 项纯数值/布尔内建（`Number.isNaN`/`isFinite`/`isInteger`/`isSafeInteger`/`Number`/`Boolean`/`Date.now`/`performance.now`），以及 `strSlots`/`arrSlots` 的免 `PropIC` 免装箱 `.length` 直读（最小构建 `FIB_ZIG_LINES = 5831 < 6000`）。
+  - **实测成绩（`--fast` vs Node 24，全部 100% 一致、0 泄漏）**：
+    - 计算基准：`fib(38)` 提速至 **108.8 vs 211.5 ms（1.94x）**、`mandelbrot` **6.5 vs 9.4 ms（1.46x）**、`sum_loop` **36.6 vs 50.0 ms（1.37x）**、`bitwise` **35.8 vs 89.9 ms（2.51x）**。
+    - 5 组 Web 全栈框架：`polka@0.5.2` 顺序 **8132 req/s（1.47x）** / 并发 **12311 req/s（1.34x）**；`hono@4.13.28` 顺序 **4481 req/s（1.66x）** / 并发 **10379 req/s（1.72x）**；**`express@4.21.2` 全栈**冷启动 **57.6 vs 241.1 ms（4.2x）** / 顺序 **3218 vs 2962 req/s（1.09x）** / 并发 **8983 vs 5873 req/s（1.53x）**（`0B 9720/9720`）；`express@5.3.0` 全栈冷启动 **67.2 vs 247.7 ms（3.7x）**（`0B 14009/14009`）；原生 SQLite API 顺序 **4666 req/s（1.16x）** / 并发 **7351 req/s（1.56x）**。
+    - 新增 `examples/unboxed-compat-57.ts`、`tests/fixtures/perf-phase4-57.ts`、`tests/fixtures/perf-phase4-57-noarc.ts` 及多版本 SemVer / 成环 X 光路径回归测试，并同步更新 `docs/npm-compatibility.md` 与 `README.md`。
 
 ### `v0.1.0-alpha.56` — 2026-12-29
 

@@ -238,7 +238,7 @@ const ShapeTable = struct {
                     @call(.never_inline, setNumSlow, .{ base, idx_f, value });
                     return;
                 }
-                CollectionOps.checkCycle(c, value);
+                CollectionOps.checkCycleIdx(c, idx, value);
                 c.items[idx].replace(value);
                 return;
             }
@@ -286,7 +286,7 @@ const ShapeTable = struct {
             if (c.kind == .array and !c.is_frozen and c.is_extensible and idx_f >= 0.0 and @trunc(idx_f) == idx_f and idx_f < 1_048_576.0) {
                 const idx: usize = @intFromFloat(idx_f);
                 if (idx >= c.items.len) {
-                    CollectionOps.checkCycle(c, value);
+                    CollectionOps.checkCycleIdx(c, idx, value);
                     const old_len = c.items.len;
                     c.resizeItems(idx + 1);
                     if (idx > old_len) @memset(c.items[old_len..idx], .undef);

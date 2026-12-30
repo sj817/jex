@@ -232,6 +232,25 @@ function makeZlibModule(): Exports {
     ],
     ['constants', { kind: 'builtin_val', op: 'zlib_constants' }],
   ])
+  for (const k of [
+    'Gzip',
+    'Gunzip',
+    'Deflate',
+    'Inflate',
+    'DeflateRaw',
+    'InflateRaw',
+    'Unzip',
+    'ZstdCompress',
+    'ZstdDecompress',
+    'BrotliCompress',
+    'BrotliDecompress',
+  ]) {
+    root.set(k, {
+      kind: 'builtin_ctor',
+      name: `Zlib${k}`,
+      call: fn(`zlib_create${k}`, 1, true, true, 'node:stream requires ARC'),
+    })
+  }
   root.set('default', { kind: 'namespace', exports: root })
   return root
 }
@@ -239,6 +258,7 @@ function makeZlibModule(): Exports {
 function makeBufferModule(): Exports {
   const root: Exports = new Map<string, Binding | null>([
     ['Buffer', { kind: 'builtin_ctor', name: 'Buffer' }],
+    ['SlowBuffer', { kind: 'builtin_ctor', name: 'SlowBuffer', call: fn('buffer_allocUnsafe', 1) }],
     ['Blob', { kind: 'builtin_ctor', name: 'Blob' }],
     ['File', { kind: 'builtin_ctor', name: 'File' }],
     ['atob', fn('global_atob', 1)],

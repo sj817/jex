@@ -512,3 +512,60 @@ export function stage26Wave4GreenTests({ tmp, add, pass, checkCollections }: Run
     }
   })
 }
+
+export function stage27MultiVersionCompatTests({ tmp, add, pass }: RunnerHooks) {
+  add(async () => {
+    const base = join(tmp, 'semver-multi-57')
+    for (const [sub, ver, expectOut] of [
+      ['v4', '4.21.2', 'shim-v4\n'],
+      ['v5', '5.3.0', 'shim-v5\n'],
+      ['v3', '3.1.0', 'raw-v3\n'],
+    ] as const) {
+      const dir = join(base, sub)
+      const pkg = join(dir, 'node_modules', 'demo-fw')
+      mkdirSync(pkg, { recursive: true })
+      writeFileSync(
+        join(pkg, 'package.json'),
+        JSON.stringify({ name: 'demo-fw', version: ver, main: 'index.js' }),
+      )
+      writeFileSync(join(pkg, 'index.js'), "module.exports = 'raw-v3'\n")
+      writeFileSync(join(dir, 'fw4.ts'), "export default 'shim-v4'\n")
+      writeFileSync(join(dir, 'fw5.ts'), "export default 'shim-v5'\n")
+      writeFileSync(
+        join(dir, 'jex.compat.json'),
+        JSON.stringify({
+          overrides: {
+            'demo-fw': [
+              { target: './fw5.ts', versions: '5.x', exact: true },
+              { target: './fw4.ts', versions: '4.0.0 - 4.99.99', exact: true },
+            ],
+          },
+        }),
+      )
+      const app = join(dir, 'app.ts')
+      writeFileSync(app, "import fw from 'demo-fw'\nconsole.log(fw)\n")
+      const exe = join(dir, `app${win ? '.exe' : ''}`)
+      await runOk(process.execPath, [cli, 'build', app, '--memory-stats', '-o', exe])
+      assert.equal(await runOk(exe, []), expectOut)
+    }
+
+    // Built-in commander compat zero-config test
+    const cmdDir = join(base, 'commander-15')
+    const cmdPkg = join(cmdDir, 'node_modules', 'commander')
+    mkdirSync(cmdPkg, { recursive: true })
+    writeFileSync(
+      join(cmdPkg, 'package.json'),
+      JSON.stringify({ name: 'commander', version: '15.1.0', main: 'index.js' }),
+    )
+    writeFileSync(join(cmdPkg, 'index.js'), 'module.exports = eval("bad")\n')
+    const cmdApp = join(cmdDir, 'cli.ts')
+    writeFileSync(
+      cmdApp,
+      "import { Command } from 'commander'\nconst p = new Command().name('jex')\nlet got = ''\np.option('-v, --verbose').command('serve <port>').action((port: unknown) => { got = String(port) })\np.parse(['node', 'jex', '--verbose', 'serve', '9000'])\nconsole.log(p.opts().verbose, got)\n",
+    )
+    const cmdExe = join(cmdDir, `cli${win ? '.exe' : ''}`)
+    await runOk(process.execPath, [cli, 'build', cmdApp, '--memory-stats', '-o', cmdExe])
+    assert.equal(await runOk(cmdExe, []), 'true 9000\n')
+    pass('SemVer multi-version jex.compat.json array dispatch & built-in commander@15')
+  })
+}

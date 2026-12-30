@@ -436,8 +436,9 @@ const Flow = struct {
     fn isTagged(comptime tag_name: []const u8, value: V) V {
         defer value.drop();
         if (comptime feat.http_node) if (NodeHttpAgent.isHttpClassInstance(tag_name, value)) return boolean(true);
-        if (value == .collection and value.collection.kind == .object) {
-            if (value.collection.lookup("\x00tag")) |t| if (t.* == .str and std.mem.eql(u8, t.str.bytes, tag_name)) return boolean(true);
+        if (value == .collection) {
+            const p = if (value.collection.kind == .object) value.collection else value.collection.props;
+            if (p) |props| if (props.lookup("\x00tag")) |t| if (t.* == .str and std.mem.eql(u8, t.str.bytes, tag_name)) return boolean(true);
         }
         return boolean(false);
     }

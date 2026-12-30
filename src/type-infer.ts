@@ -1,28 +1,40 @@
 import type { Compiled, IR, NativeMeta } from './ir.ts'
+import {
+  analyzeFnIntSlots,
+  arithBinaryOps,
+  detectProxy,
+  eqBinaryOps,
+  isIR,
+  isNativeMathArity,
+  loopCoreEnd,
+  type PureVal,
+  pureBoolBuiltins1,
+  pureNumBuiltins0,
+  relBinaryOps,
+  seedFnRetKind,
+  seqDefinitelyReturns,
+  words,
+} from './type-infer-int.ts'
 
 export type NativeTypeOpts = {
   readonly hasBigInt: boolean
   readonly hasSymbol: boolean
+  readonly hasProxy?: boolean
 }
 
-type ValType = 'unseen' | 'num' | 'bool' | 'prim' | 'prim_str' | 'any'
-type NumFnVal = 'num' | 'bool'
-type BitKind = 'unseen' | 'u31' | 'i32' | 'u32' | 'bit32' | 'bad'
+type PrimVal = 'num' | 'bool' | 'prim_other' | 'lit_str' | 'prim_mix'
+type ValType = 'unseen' | PrimVal | 'str' | 'arr' | 'any'
+type FnSlots = { num: number[]; bool: number[]; prim: number[]; str: number[]; arr: number[] }
+type ResolvedOpts = { hasBigInt: boolean; hasSymbol: boolean; hasProxy: boolean }
+type PureSets = { numFns: ReadonlySet<number>; boolFns: ReadonlySet<number> }
 
-const words = (s: string) => new Set(s.split(' '))
-const unaryNativeMath = words(
-  'abs floor ceil round trunc sqrt sin cos tan log log2 log10 exp clz32 sign fround cbrt expm1 log1p asin acos atan sinh cosh tanh asinh acosh atanh',
-)
-const binaryNativeMath = words('pow imul atan2')
-const bitI32Ops = words('& | ^ << >>')
-const arithBinaryOps = words('- * / % ** & | ^ << >> >>>')
-const relBinaryOps = words('< <= > >=')
 const numBuiltins = words(
   'date_now date_UTC date_parse perf_now perf_timeOrigin buffer_byteLength buffer_compare buffer_poolSize buffer_kMaxLength buffer_kStringMaxLength global_Number global_parseInt number_parseInt global_parseFloat number_parseFloat process_pid process_uptime os_totalmem os_freemem os_uptime os_availableParallelism net_isIP zlib_crc32 wt_threadId',
 )
 const boolBuiltins = words(
   'global_Boolean global_isNaN global_isFinite number_isNaN number_isFinite number_isInteger number_isSafeInteger object_hasOwn object_is object_isFrozen object_isSealed object_isExtensible buffer_isBuffer buffer_isEncoding buffer_isAscii buffer_isUtf8 arraybuffer_isView json_isRawJSON error_isError url_canParse fs_existsSync path_isAbsolute posix_isAbsolute win32_isAbsolute path_matchesGlob posix_matchesGlob win32_matchesGlob net_isIPv4 net_isIPv6 net_blocklist_isBlockList mod_isBuiltin tty_isatty wt_isMainThread util_isDeepStrictEqual crypto_timingSafeEqual dc_hasSubscribers',
 )
+const strBuiltins = words('global_String string_fromCharCode string_fromCodePoint')
 const boolOps = words(
   '! == != === !== < <= > >= in delete instance isArray hasPriv isError isDomException isEventTarget isObjectInstance isBuffer isTextEncoder isTextDecoder isEvent isCustomEvent isBlob isFile isCryptoKey isErrorNamed isKind isTypedArray isStream isWebStream isTagged',
 )
@@ -32,137 +44,114 @@ const stepOtherOps = words('stepGlobal stepCell stepField stepPriv')
 const singleExprStmts = words('return throw discard globalInit globalSet')
 const multiExprStmts = words('write define defineOwn setPriv')
 
-const isIR = (v: unknown): v is IR => Array.isArray(v) && typeof v[0] === 'string'
-const isNativeMathArity = (name: string, n: number): boolean =>
-  name === 'random'
-    ? n === 0
-    : name === 'min' ||
-      name === 'max' ||
-      (unaryNativeMath.has(name) ? n === 1 : binaryNativeMath.has(name) && n === 2)
+const isStrType = (t: ValType): boolean => t === 'lit_str' || t === 'str'
+const isNonStrPrim = (t: ValType): boolean => t === 'num' || t === 'bool' || t === 'prim_other'
+const isPrimOrStr = (t: ValType): boolean => isStrType(t) || isNonStrPrim(t) || t === 'prim_mix'
 
 function joinType(a: ValType, b: ValType): ValType {
   if (a === 'unseen') return b
   if (b === 'unseen' || a === b) return a
-  if (a === 'any' || b === 'any') return 'any'
-  return a === 'prim_str' || b === 'prim_str' ? 'prim_str' : 'prim'
+  if (a === 'any' || b === 'any' || a === 'arr' || b === 'arr') return 'any'
+  if (a === 'str' || b === 'str') return a === 'lit_str' || b === 'lit_str' ? 'str' : 'any'
+  return 'prim_mix'
 }
 
-function joinBit(a: BitKind, b: BitKind): BitKind {
-  if (a === 'unseen') return b
-  if (b === 'unseen' || a === b) return a
-  if (a === 'bad' || b === 'bad') return 'bad'
-  return a === 'u31' ? b : b === 'u31' ? a : 'bit32'
+type PureFnCtx = {
+  arity: number
+  slots: number
+  ret: PureVal
+  fns: readonly Compiled[]
+  numFns: ReadonlySet<number>
+  boolFns: ReadonlySet<number>
+  init: Set<number>
+  types: Map<number, PureVal>
 }
 
-function loopCoreEnd(ir: IR): number {
-  const last = ir[ir.length - 1]
-  return ir.length >= 4 && isIR(last) && last[0] === 'loopLabels' ? ir.length - 1 : ir.length
+const inferPureArg = (node: unknown, ctx: PureFnCtx): PureVal | null =>
+  isIR(node) ? inferPureFnExpr(node, ctx) : null
+
+function inferPureBuiltin(ir: IR, ctx: PureFnCtx): PureVal | null {
+  const name = ir[1]
+  const n = ir.length - 2
+  if (typeof name !== 'string') return null
+  if (pureBoolBuiltins1.has(name))
+    return n === 1 && inferPureArg(ir[2], ctx) !== null ? 'bool' : null
+  if (pureNumBuiltins0.has(name)) return n === 0 ? 'num' : null
+  if (name !== 'global_Boolean' && name !== 'global_Number') return null
+  const ok = n === 0 || (n === 1 && inferPureArg(ir[2], ctx) !== null)
+  return ok ? (name === 'global_Boolean' ? 'bool' : 'num') : null
 }
 
-function hasUnboundJump(stmt: IR): boolean {
-  const op = stmt[0]
-  if (op === 'stop' || op === 'next') return true
-  if (op === 'while' || op === 'do') return false
-  if (op === 'if')
-    return (isIR(stmt[2]) && hasUnboundJump(stmt[2])) || (isIR(stmt[3]) && hasUnboundJump(stmt[3]))
-  return op === 'block' && stmt.slice(1).some((c) => isIR(c) && hasUnboundJump(c))
-}
-
-function stmtDefinitelyReturns(stmt: IR): boolean {
-  const op = stmt[0]
-  if (op === 'return') return true
-  if (op === 'block') return seqDefinitelyReturns(stmt.slice(1).filter(isIR))
-  if (op !== 'if' || stmt.length !== 4 || !isIR(stmt[2]) || !isIR(stmt[3])) return false
-  return stmtDefinitelyReturns(stmt[2]) && stmtDefinitelyReturns(stmt[3])
-}
-
-function seqDefinitelyReturns(stmts: readonly IR[]): boolean {
-  for (const s of stmts) {
-    if (stmtDefinitelyReturns(s)) return true
-    if (hasUnboundJump(s)) return false
-  }
-  return false
-}
-
-type NumFnCtx = {
-  readonly arity: number
-  readonly slots: number
-  readonly functions: readonly Compiled[]
-  readonly candidates: ReadonlySet<number>
-  readonly initialized: Set<number>
-}
-
-const inferNumArg = (node: unknown, ctx: NumFnCtx): NumFnVal | null =>
-  isIR(node) ? inferNumFnExpr(node, ctx) : null
-
-function inferNumFnCallOrMath(ir: IR, ctx: NumFnCtx): NumFnVal | null {
+function inferPureCallOrMath(ir: IR, ctx: PureFnCtx): PureVal | null {
+  let ret: PureVal | null = 'num'
   if (ir[0] === 'math') {
     if (typeof ir[1] !== 'string' || !isNativeMathArity(ir[1], ir.length - 2)) return null
   } else {
-    const callee = ir[1]
-    if (typeof callee !== 'number' || !ctx.candidates.has(callee)) return null
-    if (ir.length - 2 !== ctx.functions[callee][0]) return null
+    const c = ir[1]
+    if (typeof c !== 'number') return null
+    ret = ctx.numFns.has(c) ? 'num' : ctx.boolFns.has(c) ? 'bool' : null
+    if (ret === null || ir.length - 2 !== ctx.fns[c][0]) return null
   }
-  for (let i = 2; i < ir.length; i++) if (inferNumArg(ir[i], ctx) !== 'num') return null
-  return 'num'
+  for (let i = 2; i < ir.length; i++) if (inferPureArg(ir[i], ctx) !== 'num') return null
+  return ret
 }
 
-function inferNumFnExpr(ir: IR, ctx: NumFnCtx): NumFnVal | null {
+function inferPureFnExpr(ir: IR, ctx: PureFnCtx): PureVal | null {
   const op = ir[0]
   if (op === 'num' || op === 'special') return 'num'
   if (op === 'bool') return 'bool'
   if (op === 'parameter')
     return typeof ir[1] === 'number' && ir[1] >= 0 && ir[1] < ctx.arity ? 'num' : null
   if (op === 'local' || op === 'stepLocal') {
-    if (typeof ir[1] !== 'number' || !ctx.initialized.has(ir[1])) return null
-    return op === 'local' || (typeof ir[2] === 'boolean' && typeof ir[3] === 'boolean')
-      ? 'num'
-      : null
+    if (typeof ir[1] !== 'number' || !ctx.init.has(ir[1])) return null
+    const st = ctx.types.get(ir[1]) ?? null
+    if (op === 'local') return ir.length === 2 ? st : null
+    const okStep = ir.length === 4 && typeof ir[2] === 'boolean' && typeof ir[3] === 'boolean'
+    return okStep && st === 'num' ? 'num' : null
   }
   if (op === 'neg' || op === 'pos' || op === '~')
-    return ir.length === 2 && inferNumArg(ir[1], ctx) === 'num' ? 'num' : null
-  if (op === '!') return ir.length === 2 && inferNumArg(ir[1], ctx) !== null ? 'bool' : null
+    return ir.length === 2 && inferPureArg(ir[1], ctx) === 'num' ? 'num' : null
+  if (op === '!') return ir.length === 2 && inferPureArg(ir[1], ctx) !== null ? 'bool' : null
   if (op === '+' || arithBinaryOps.has(op) || relBinaryOps.has(op)) {
-    if (ir.length !== 3 || inferNumArg(ir[1], ctx) !== 'num' || inferNumArg(ir[2], ctx) !== 'num')
+    if (ir.length !== 3 || inferPureArg(ir[1], ctx) !== 'num' || inferPureArg(ir[2], ctx) !== 'num')
       return null
     return relBinaryOps.has(op) ? 'bool' : 'num'
   }
-  if (op === '===' || op === '!==' || op === '==' || op === '!=') {
-    if (ir.length !== 3) return null
-    const lt = inferNumArg(ir[1], ctx)
-    return lt !== null && lt === inferNumArg(ir[2], ctx) ? 'bool' : null
+  if (eqBinaryOps.has(op)) {
+    const lt = ir.length === 3 ? inferPureArg(ir[1], ctx) : null
+    return lt !== null && lt === inferPureArg(ir[2], ctx) ? 'bool' : null
   }
-  if (op === 'lazy') {
-    if (ir.length !== 4 || (ir[1] !== '&&' && ir[1] !== '||' && ir[1] !== '??')) return null
-    const lt = inferNumArg(ir[2], ctx)
-    if (lt === null || lt !== inferNumArg(ir[3], ctx)) return null
-    return ir[1] === '??' ? (lt === 'num' ? 'num' : null) : lt
+  if (
+    (op === 'lazy' && (ir[1] === '&&' || ir[1] === '||' || ir[1] === '??')) ||
+    (op === '?:' && inferPureArg(ir[1], ctx) !== null)
+  ) {
+    const lt = ir.length === 4 ? inferPureArg(ir[2], ctx) : null
+    return lt !== null && lt === inferPureArg(ir[3], ctx) ? lt : null
   }
-  if (op === '?:') {
-    if (ir.length !== 4 || inferNumArg(ir[1], ctx) === null) return null
-    const tt = inferNumArg(ir[2], ctx)
-    return tt !== null && tt === inferNumArg(ir[3], ctx) ? tt : null
-  }
-  return op === 'math' || op === 'call' ? inferNumFnCallOrMath(ir, ctx) : null
+  if (op === 'builtin') return inferPureBuiltin(ir, ctx)
+  return op === 'math' || op === 'call' ? inferPureCallOrMath(ir, ctx) : null
 }
 
-function checkNumFnScoped(items: readonly unknown[], ctx: NumFnCtx): boolean {
+function checkPureFnScoped(items: readonly unknown[], ctx: PureFnCtx): boolean {
   const added: number[] = []
   try {
-    return items.every((item) => isIR(item) && checkNumFnStmt(item, ctx, added))
+    return items.every((item) => isIR(item) && checkPureFnStmt(item, ctx, added))
   } finally {
-    for (const s of added) ctx.initialized.delete(s)
+    for (const s of added) ctx.init.delete(s)
   }
 }
 
-function checkNumFnStmt(stmt: IR, ctx: NumFnCtx, added: number[]): boolean {
+function checkPureFnStmt(stmt: IR, ctx: PureFnCtx, added: number[]): boolean {
   const op = stmt[0]
-  if (op === 'block') return checkNumFnScoped(stmt.slice(1), ctx)
+  if (op === 'block') return checkPureFnScoped(stmt.slice(1), ctx)
   if (op === 'init') {
     const slot = stmt[1]
     if (stmt.length !== 3 || typeof slot !== 'number' || slot < 0 || slot >= ctx.slots) return false
-    if (ctx.initialized.has(slot) || inferNumArg(stmt[2], ctx) !== 'num') return false
-    ctx.initialized.add(slot)
+    const vt = inferPureArg(stmt[2], ctx)
+    const prev = ctx.types.get(slot)
+    if (ctx.init.has(slot) || vt === null || (prev !== undefined && prev !== vt)) return false
+    ctx.types.set(slot, vt)
+    ctx.init.add(slot)
     added.push(slot)
     return true
   }
@@ -170,71 +159,91 @@ function checkNumFnStmt(stmt: IR, ctx: NumFnCtx, added: number[]): boolean {
     return (
       stmt.length === 3 &&
       typeof stmt[1] === 'number' &&
-      ctx.initialized.has(stmt[1]) &&
-      inferNumArg(stmt[2], ctx) === 'num'
+      ctx.init.has(stmt[1]) &&
+      inferPureArg(stmt[2], ctx) === ctx.types.get(stmt[1])
     )
   if (op === 'if' || op === 'while' || op === 'do') {
     const end = op === 'if' ? stmt.length : loopCoreEnd(stmt)
-    if (end < 3 || end > 4 || inferNumArg(stmt[1], ctx) === null) return false
-    return checkNumFnScoped([stmt[2]], ctx) && (end === 3 || checkNumFnScoped([stmt[3]], ctx))
+    if (end < 3 || end > 4 || inferPureArg(stmt[1], ctx) === null) return false
+    return checkPureFnScoped([stmt[2]], ctx) && (end === 3 || checkPureFnScoped([stmt[3]], ctx))
   }
   if (op === 'stop' || op === 'next') return stmt.length === 1 || stmt[1] === 0
-  if (op === 'return') return stmt.length === 2 && inferNumArg(stmt[1], ctx) === 'num'
-  if (op === 'discard') return stmt.length === 2 && inferNumArg(stmt[1], ctx) !== null
-  return false
+  if (op === 'return') return stmt.length === 2 && inferPureArg(stmt[1], ctx) === ctx.ret
+  return op === 'discard' && stmt.length === 2 && inferPureArg(stmt[1], ctx) !== null
 }
 
-function findNumFns(functions: readonly Compiled[]): Set<number> {
-  const candidates = new Set<number>()
-  for (let id = 1; id < functions.length; id++) {
-    const fn = functions[id]
-    if (fn.length === 3 && fn[0] >= 0 && fn[0] <= 8) candidates.add(id)
+function findPureFns(fns: readonly Compiled[]) {
+  const eligible: number[] = []
+  for (let id = 1; id < fns.length; id++) {
+    const fn = fns[id]
+    if (fn.length === 3 && fn[0] >= 0 && fn[0] <= 8 && seqDefinitelyReturns(fn[2]))
+      eligible.push(id)
   }
-  let changed = true
-  while (changed) {
-    changed = false
-    for (const id of [...candidates]) {
-      const [arity, slots, body] = functions[id]
-      const ctx: NumFnCtx = { arity, slots, functions, candidates, initialized: new Set() }
-      if (!seqDefinitelyReturns(body) || !checkNumFnScoped(body, ctx)) {
-        candidates.delete(id)
-        changed = true
+  const retKinds = new Map<number, PureVal>()
+  for (let progressed = true; progressed; ) {
+    progressed = false
+    for (const id of eligible) {
+      if (retKinds.has(id)) continue
+      const k = seedFnRetKind(fns[id][2], retKinds)
+      if (k) {
+        retKinds.set(id, k)
+        progressed = true
       }
     }
   }
-  return candidates
+  const numFns = new Set<number>()
+  const boolFns = new Set<number>()
+  for (const [id, k] of retKinds) (k === 'num' ? numFns : boolFns).add(id)
+  const pureSlots = new Map<number, Map<number, PureVal>>()
+  for (let changed = true; changed; ) {
+    changed = false
+    for (const id of [...numFns, ...boolFns]) {
+      const [arity, slots, body] = fns[id]
+      const ret: PureVal = numFns.has(id) ? 'num' : 'bool'
+      const types = new Map<number, PureVal>()
+      const ctx: PureFnCtx = { arity, slots, ret, fns, numFns, boolFns, init: new Set(), types }
+      if (!checkPureFnScoped(body, ctx)) {
+        numFns.delete(id)
+        boolFns.delete(id)
+        pureSlots.delete(id)
+        changed = true
+      } else pureSlots.set(id, types)
+    }
+  }
+  return { numFns, boolFns, pureSlots }
 }
 
+type SlotFacts = { n: number; init: boolean[]; hard: boolean[]; prim: boolean[]; sw: boolean[] }
+
 type SlotCtx = {
-  readonly slots: number
-  readonly types: ValType[]
-  readonly numFns: ReadonlySet<number>
-  readonly functions: readonly Compiled[]
-  readonly hasBigInt: boolean
+  slots: number
+  types: ValType[]
+  f: SlotFacts
+  pure: PureSets
+  fns: readonly Compiled[]
+  opts: ResolvedOpts
   changed: boolean
 }
 
-function collectSlotFacts(ir: IR, hasInit: boolean[], disq: boolean[], slots: number): void {
-  const op = ir[0]
-  const s1 = ir[1]
-  if (op === 'init' && typeof s1 === 'number' && s1 >= 0 && s1 < slots) hasInit[s1] = true
-  else if ((op === 'each' || op === 'guard') && typeof s1 === 'number' && s1 >= 0 && s1 < slots)
-    disq[s1] = true
-  else {
+function collectSlotFacts(ir: IR, inSw: boolean, f: SlotFacts): void {
+  const [op, s1] = ir
+  const validS1 = typeof s1 === 'number' && s1 >= 0 && s1 < f.n
+  if (op === 'init' && validS1) {
+    f.init[s1] = true
+    if (inSw) f.sw[s1] = true
+  } else if ((op === 'each' || op === 'guard') && validS1) {
+    f.hard[s1] = f.prim[s1] = true
+  } else {
     const idx = baseDisq1.has(op) ? 1 : op === 'in' ? 2 : baseDisq3.has(op) ? 3 : 0
-    const base = idx ? ir[idx] : null
-    if (
-      isIR(base) &&
-      base[0] === 'local' &&
-      typeof base[1] === 'number' &&
-      base[1] >= 0 &&
-      base[1] < slots
-    )
-      disq[base[1]] = true
+    const b = idx ? ir[idx] : null
+    if (isIR(b) && b[0] === 'local' && typeof b[1] === 'number' && b[1] >= 0 && b[1] < f.n) {
+      f.prim[b[1]] = true
+      if (op === 'tryDispose') f.hard[b[1]] = true
+    }
   }
   for (let i = 1; i < ir.length; i++) {
     const item = ir[i]
-    if (isIR(item)) collectSlotFacts(item, hasInit, disq, slots)
+    if (isIR(item)) collectSlotFacts(item, inSw || (op === 'switch' && i >= 2), f)
   }
 }
 
@@ -247,113 +256,119 @@ function updateSlot(slot: number, valueType: ValType, ctx: SlotCtx): void {
   }
 }
 
-const inferChild = (node: unknown, ctx: SlotCtx): ValType =>
-  isIR(node) ? inferSlotExpr(node, ctx) : 'any'
+const inferChild = (n: unknown, ctx: SlotCtx): ValType => (isIR(n) ? inferSlotExpr(n, ctx) : 'any')
 const visitStmtChild = (node: unknown, ctx: SlotCtx): void => {
   if (isIR(node)) visitSlotStmt(node, ctx)
 }
-const visitAllChildren = (ir: IR, start: number, ctx: SlotCtx): void => {
+const visitAll = (ir: IR, start: number, ctx: SlotCtx, res: ValType = 'any'): ValType => {
   for (let i = start; i < ir.length; i++) inferChild(ir[i], ctx)
+  return res
+}
+
+function isLengthGet(ir: IR, bt: ValType, ctx: SlotCtx): boolean {
+  const [, base, key] = ir
+  if (ir.length !== 3 || ctx.opts.hasProxy || !isIR(base) || !isIR(key)) return false
+  if (base[0] !== 'local' || typeof base[1] !== 'number') return false
+  if (base[1] < 0 || base[1] >= ctx.slots || ctx.f.sw[base[1]]) return false
+  return key[0] === 'str' && key[1] === 'length' && (isStrType(bt) || bt === 'arr')
+}
+
+function inferSlotCall(ir: IR, ctx: SlotCtx): ValType {
+  const c = ir[1]
+  const m = typeof c === 'number' && ir.length - 2 === ctx.fns[c]?.[0]
+  const ret: ValType =
+    m && ctx.pure.numFns.has(c) ? 'num' : m && ctx.pure.boolFns.has(c) ? 'bool' : 'any'
+  let ok = ret !== 'any'
+  for (let i = 2; i < ir.length; i++) {
+    const arg = ir[i]
+    const t = inferChild(arg, ctx)
+    if (!isIR(arg) || arg[0] === 'spread' || t !== 'num') ok = false
+  }
+  return ok ? ret : 'any'
 }
 
 function inferSlotSpecialExpr(ir: IR, ctx: SlotCtx): ValType {
   const op = ir[0]
-  if (op === '?:') {
-    inferChild(ir[1], ctx)
+  if (op === '?:' || op === 'lazy') {
+    if (op === '?:') inferChild(ir[1], ctx)
     return joinType(inferChild(ir[2], ctx), inferChild(ir[3], ctx))
   }
-  if (op === 'lazy') return joinType(inferChild(ir[2], ctx), inferChild(ir[3], ctx))
   if (op === 'guard') {
     inferChild(ir[2], ctx)
-    return joinType('prim', inferChild(ir[3], ctx))
+    return joinType('prim_other', inferChild(ir[3], ctx))
   }
   if (op === 'seq') {
     for (let i = 1; i < ir.length - 1; i++) visitStmtChild(ir[i], ctx)
     return inferChild(ir[ir.length - 1], ctx)
   }
-  if (op === 'call') {
-    const callee = ir[1]
-    let allNum =
-      typeof callee === 'number' &&
-      ctx.numFns.has(callee) &&
-      ir.length - 2 === ctx.functions[callee][0]
-    for (let i = 2; i < ir.length; i++) {
-      const arg = ir[i]
-      const t = inferChild(arg, ctx)
-      if (!isIR(arg) || arg[0] === 'spread' || t !== 'num') allNum = false
-    }
-    return allNum ? 'num' : 'any'
+  if (op === 'array') return visitAll(ir, 1, ctx, ctx.opts.hasProxy ? 'any' : 'arr')
+  if (op === 'get') {
+    const bt = inferChild(ir[1], ctx)
+    inferChild(ir[2], ctx)
+    return isLengthGet(ir, bt, ctx) ? 'num' : 'any'
   }
+  if (op === 'call') return inferSlotCall(ir, ctx)
   if (op === 'builtin') {
-    visitAllChildren(ir, 2, ctx)
-    const name = ir[1]
-    if (typeof name !== 'string') return 'any'
-    if (numBuiltins.has(name)) return 'num'
-    return boolBuiltins.has(name) || name.startsWith('util_types_') ? 'bool' : 'any'
+    visitAll(ir, 2, ctx)
+    const n = ir[1]
+    if (typeof n !== 'string') return 'any'
+    if (strBuiltins.has(n)) return 'str'
+    return numBuiltins.has(n)
+      ? 'num'
+      : boolBuiltins.has(n) || n.startsWith('util_types_')
+        ? 'bool'
+        : 'any'
   }
-  visitAllChildren(ir, 1, ctx)
-  return 'any'
+  return visitAll(ir, 1, ctx)
 }
 
 function inferSlotExpr(ir: IR, ctx: SlotCtx): ValType {
   const op = ir[0]
   if (op === 'num' || op === 'special') return 'num'
   if (op === 'bool') return 'bool'
-  if (op === 'null' || op === 'undefined') return 'prim'
-  if (op === 'str') return 'prim_str'
-  if (op === 'typeof') {
-    inferChild(ir[1], ctx)
-    return 'prim_str'
-  }
+  if (op === 'null' || op === 'undefined') return 'prim_other'
+  if (op === 'str') return 'lit_str'
+  if (op === 'typeof') return visitAll(ir, 1, ctx, 'lit_str')
   if (op === 'local') {
-    const slot = ir[1]
-    if (typeof slot !== 'number' || slot < 0 || slot >= ctx.slots) return 'any'
-    return ctx.types[slot] === 'unseen' ? 'any' : ctx.types[slot]
+    const s = ir[1]
+    return typeof s === 'number' && s >= 0 && s < ctx.slots && ctx.types[s] !== 'unseen'
+      ? ctx.types[s]
+      : 'any'
   }
   if (op === 'stepLocal') {
-    const slot = ir[1]
-    if (typeof slot !== 'number' || slot < 0 || slot >= ctx.slots)
-      return ctx.hasBigInt ? 'any' : 'num'
-    const res: ValType =
-      ctx.hasBigInt && (ctx.types[slot] === 'any' || ctx.types[slot] === 'unseen') ? 'any' : 'num'
-    updateSlot(slot, res, ctx)
+    const s = ir[1]
+    if (typeof s !== 'number' || s < 0 || s >= ctx.slots) return ctx.opts.hasBigInt ? 'any' : 'num'
+    const res: ValType = ctx.opts.hasBigInt && !isPrimOrStr(ctx.types[s]) ? 'any' : 'num'
+    updateSlot(s, res, ctx)
     return res
   }
-  if (op === 'neg' || op === 'pos' || op === '~') {
-    const t = inferChild(ir[1], ctx)
-    return op === 'pos' || !ctx.hasBigInt || t !== 'any' ? 'num' : 'any'
-  }
+  if (op === 'neg' || op === 'pos' || op === '~')
+    return op === 'pos' || !ctx.opts.hasBigInt || isPrimOrStr(inferChild(ir[1], ctx))
+      ? 'num'
+      : 'any'
   if (op === '+' || arithBinaryOps.has(op)) {
     const lt = inferChild(ir[1], ctx)
     const rt = inferChild(ir[2], ctx)
-    if (op === '+')
-      return lt !== 'any' && rt !== 'any' && lt !== 'prim_str' && rt !== 'prim_str' ? 'num' : 'any'
-    return op === '>>>' || !ctx.hasBigInt || (lt !== 'any' && rt !== 'any') ? 'num' : 'any'
+    if (op === '+') {
+      if (isNonStrPrim(lt) && isNonStrPrim(rt)) return 'num'
+      const strConcat = (isStrType(lt) && isPrimOrStr(rt)) || (isStrType(rt) && isPrimOrStr(lt))
+      return !ctx.opts.hasSymbol && strConcat ? 'str' : 'any'
+    }
+    return op === '>>>' || !ctx.opts.hasBigInt || (isPrimOrStr(lt) && isPrimOrStr(rt))
+      ? 'num'
+      : 'any'
   }
-  if (boolOps.has(op)) {
-    visitAllChildren(ir, 1, ctx)
-    return 'bool'
-  }
-  if (op === 'void' || op === 'log') {
-    visitAllChildren(ir, 1, ctx)
-    return 'prim'
-  }
-  if (op === 'math') {
-    visitAllChildren(ir, 2, ctx)
-    return 'num'
-  }
-  if (stepOtherOps.has(op)) {
-    visitAllChildren(ir, 1, ctx)
-    return ctx.hasBigInt ? 'any' : 'num'
-  }
+  if (boolOps.has(op)) return visitAll(ir, 1, ctx, 'bool')
+  if (op === 'void' || op === 'log') return visitAll(ir, 1, ctx, 'prim_other')
+  if (op === 'math') return visitAll(ir, 2, ctx, 'num')
+  if (stepOtherOps.has(op)) return visitAll(ir, 1, ctx, ctx.opts.hasBigInt ? 'any' : 'num')
   return inferSlotSpecialExpr(ir, ctx)
 }
 
 function visitSlotStmt(stmt: IR, ctx: SlotCtx): void {
   const op = stmt[0]
-  if (op === 'block') {
-    for (let i = 1; i < stmt.length; i++) visitStmtChild(stmt[i], ctx)
-  } else if (op === 'init' || op === 'set') {
+  if (op === 'block') for (let i = 1; i < stmt.length; i++) visitStmtChild(stmt[i], ctx)
+  else if (op === 'init' || op === 'set') {
     const t = inferChild(stmt[2], ctx)
     if (typeof stmt[1] === 'number') updateSlot(stmt[1], t, ctx)
   } else if (op === 'if' || op === 'while' || op === 'do') {
@@ -368,224 +383,78 @@ function visitSlotStmt(stmt: IR, ctx: SlotCtx): void {
     visitStmtChild(stmt[1], ctx)
     if (isIR(stmt[2]) && stmt[2][0] !== 'none') visitSlotStmt(stmt[2], ctx)
     if (isIR(stmt[3]) && stmt[3][0] !== 'none') visitSlotStmt(stmt[3], ctx)
-  } else if (op === 'labeled') {
-    visitStmtChild(stmt[2], ctx)
-  } else if (op === 'switch') {
+  } else if (op === 'labeled') visitStmtChild(stmt[2], ctx)
+  else if (op === 'switch') {
     inferChild(stmt[1], ctx)
     for (let i = 2; i < stmt.length; i++) {
-      const branch = stmt[i]
-      if (!isIR(branch)) continue
-      if (isIR(branch[1]) && branch[1][0] !== 'none') inferSlotExpr(branch[1], ctx)
-      visitStmtChild(branch[2], ctx)
+      const br = stmt[i]
+      if (!isIR(br)) continue
+      if (isIR(br[1]) && br[1][0] !== 'none') inferSlotExpr(br[1], ctx)
+      visitStmtChild(br[2], ctx)
     }
-  } else if (singleExprStmts.has(op)) {
+  } else if (singleExprStmts.has(op))
     inferChild(stmt[op === 'globalInit' || op === 'globalSet' ? 2 : 1], ctx)
-  } else if (multiExprStmts.has(op)) {
-    visitAllChildren(stmt, 1, ctx)
-  } else if (op !== 'stop' && op !== 'next' && op !== 'initialize') {
-    inferSlotExpr(stmt, ctx)
-  }
+  else if (multiExprStmts.has(op)) visitAll(stmt, 1, ctx)
+  else if (op !== 'stop' && op !== 'next' && op !== 'initialize') inferSlotExpr(stmt, ctx)
 }
 
-function analyzeFnSlots(
-  fn: Compiled,
-  functions: readonly Compiled[],
-  numFns: ReadonlySet<number>,
-  hasBigInt: boolean,
-): { num: number[]; prim: number[] } {
-  if (fn.length !== 3 || fn[1] <= 0) return { num: [], prim: [] }
+function analyzeFnSlots(fn: Compiled, fns: readonly Compiled[], p: PureSets, o: ResolvedOpts) {
+  const res: FnSlots = { num: [], bool: [], prim: [], str: [], arr: [] }
+  if (fn.length !== 3 || fn[1] <= 0) return res
   const [, slots, body] = fn
-  const hasInit = new Array<boolean>(slots).fill(false)
-  const disq = new Array<boolean>(slots).fill(false)
-  for (const stmt of body) collectSlotFacts(stmt, hasInit, disq, slots)
+  const flags = () => new Array<boolean>(slots).fill(false)
+  const f: SlotFacts = { n: slots, init: flags(), hard: flags(), prim: flags(), sw: flags() }
+  for (const stmt of body) collectSlotFacts(stmt, false, f)
   const types = new Array<ValType>(slots).fill('unseen')
-  for (let s = 0; s < slots; s++) if (disq[s] || !hasInit[s]) types[s] = 'any'
-  const ctx: SlotCtx = { slots, types, numFns, functions, hasBigInt, changed: true }
+  for (let s = 0; s < slots; s++) if (f.hard[s] || !f.init[s]) types[s] = 'any'
+  const ctx: SlotCtx = { slots, types, f, pure: p, fns, opts: o, changed: true }
   while (ctx.changed) {
     ctx.changed = false
     for (const stmt of body) visitSlotStmt(stmt, ctx)
   }
-  const num: number[] = []
-  const prim: number[] = []
   for (let s = 0; s < slots; s++) {
-    if (disq[s] || !hasInit[s]) continue
-    if (types[s] === 'num') num.push(s)
-    else if (types[s] === 'bool' || types[s] === 'prim' || types[s] === 'prim_str') prim.push(s)
-  }
-  return { num, prim }
-}
-
-type BitCtx = {
-  readonly isNumFn: boolean
-  readonly numSlots: ReadonlySet<number>
-  readonly numFns: ReadonlySet<number>
-  readonly functions: readonly Compiled[]
-  readonly types: BitKind[]
-  changed: boolean
-}
-
-function literalBitKind(v: unknown): BitKind {
-  if (typeof v !== 'number' || !Number.isInteger(v) || Object.is(v, -0)) return 'bad'
-  if (v >= 0 && v <= 0x7fffffff) return 'u31'
-  return v >= -0x80000000 && v < 0 ? 'i32' : v > 0x7fffffff && v <= 0xffffffff ? 'u32' : 'bad'
-}
-
-function isNegIntLit(ir: IR): boolean {
-  const v = ir.length === 2 && isIR(ir[1]) && ir[1][0] === 'num' ? ir[1][1] : null
-  return typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 0x80000000
-}
-
-const isBitMathNode = (ir: IR): boolean =>
-  ir[0] === 'math' &&
-  ((ir[1] === 'imul' && ir.length === 4) || (ir[1] === 'clz32' && ir.length === 3))
-
-function isPureNumTs(node: unknown, ctx: BitCtx): boolean {
-  if (!isIR(node)) return false
-  const [op, a, b] = node
-  if (op === 'num' || op === 'special') return true
-  if (op === 'parameter') return ctx.isNumFn
-  if (op === 'local' || op === 'stepLocal')
-    return typeof a === 'number' && (ctx.isNumFn || ctx.numSlots.has(a))
-  if (op === 'neg' || op === 'pos' || op === '~') return node.length === 2 && isPureNumTs(a, ctx)
-  if (op === '+' || arithBinaryOps.has(op))
-    return node.length === 3 && isPureNumTs(a, ctx) && isPureNumTs(b, ctx)
-  if (op === 'call')
-    return (
-      typeof a === 'number' &&
-      ctx.numFns.has(a) &&
-      node.length - 2 === ctx.functions[a][0] &&
-      node.slice(2).every((arg) => isPureNumTs(arg, ctx))
-    )
-  if (op !== 'math' || typeof a !== 'string') return false
-  return (
-    isNativeMathArity(a, node.length - 2) && node.slice(2).every((arg) => isPureNumTs(arg, ctx))
-  )
-}
-
-function inferBitExpr(node: unknown, ctx: BitCtx): BitKind {
-  if (!isIR(node)) return 'bad'
-  const op = node[0]
-  if (op === 'num') return literalBitKind(node[1])
-  if (op === 'neg') return isNegIntLit(node) ? 'i32' : 'bad'
-  if (op === 'local')
-    return typeof node[1] === 'number' && node[1] >= 0 && node[1] < ctx.types.length
-      ? ctx.types[node[1]]
-      : 'bad'
-  if (op === 'pos') return node.length === 2 ? inferBitExpr(node[1], ctx) : 'bad'
-  const pureBit = ctx.isNumFn || isPureNumTs(node, ctx)
-  if (op === '~' || bitI32Ops.has(op)) return pureBit ? 'i32' : 'bad'
-  if (op === '>>>') return pureBit ? 'u32' : 'bad'
-  if (isBitMathNode(node)) return pureBit ? (node[1] === 'clz32' ? 'u31' : 'i32') : 'bad'
-  if (op === '?:' && ctx.isNumFn && node.length === 4)
-    return joinBit(inferBitExpr(node[2], ctx), inferBitExpr(node[3], ctx))
-  return 'bad'
-}
-
-function isSmallExactIntTs(node: unknown, ctx: BitCtx, depth: number): boolean {
-  if (!isIR(node)) return false
-  if ((node[0] === '+' || node[0] === '-') && depth > 0 && node.length === 3)
-    return isSmallExactIntTs(node[1], ctx, depth - 1) && isSmallExactIntTs(node[2], ctx, depth - 1)
-  const k = inferBitExpr(node, ctx)
-  return k !== 'bad' && k !== 'unseen'
-}
-
-function walkBitWrites(ir: IR, ctx: BitCtx): void {
-  const [op, s] = ir
-  if (typeof s === 'number' && s >= 0 && s < ctx.types.length) {
-    const next =
-      op === 'init' || op === 'set'
-        ? joinBit(ctx.types[s], inferBitExpr(ir[2], ctx))
-        : op === 'stepLocal'
-          ? 'bad'
-          : ctx.types[s]
-    if (next !== ctx.types[s]) {
-      ctx.types[s] = next
-      ctx.changed = true
+    if (f.hard[s] || !f.init[s]) continue
+    const t = types[s]
+    if (!f.prim[s]) {
+      if (t === 'num') res.num.push(s)
+      else if (t === 'bool') res.bool.push(s)
+      else if (t === 'prim_other' || t === 'lit_str' || t === 'prim_mix') res.prim.push(s)
     }
-  }
-  for (let i = 1; i < ir.length; i++) if (isIR(ir[i])) walkBitWrites(ir[i] as IR, ctx)
-}
-
-function checkBit32Reads(ir: IR, inBit: boolean, ctx: BitCtx, escaped: Set<number>): void {
-  const op = ir[0]
-  if (op === 'local') {
-    if (!inBit && typeof ir[1] === 'number') escaped.add(ir[1])
-    return
-  }
-  const bitMath = isBitMathNode(ir)
-  const go = (x: unknown, b: boolean) => isIR(x) && checkBit32Reads(x, b, ctx, escaped)
-  if (
-    (ctx.isNumFn || isPureNumTs(ir, ctx)) &&
-    (op === '~' || bitI32Ops.has(op) || op === '>>>' || bitMath)
-  ) {
-    for (let i = bitMath ? 2 : 1; i < ir.length; i++) go(ir[i], true)
-  } else if (inBit && op === 'pos' && ir.length === 2) {
-    go(ir[1], true)
-  } else if (inBit && (op === '+' || op === '-') && ir.length === 3) {
-    const exact = isSmallExactIntTs(ir[1], ctx, 8) && isSmallExactIntTs(ir[2], ctx, 8)
-    go(ir[1], exact)
-    go(ir[2], exact)
-  } else if (inBit && ctx.isNumFn && op === '?:' && ir.length === 4) {
-    go(ir[1], false)
-    go(ir[2], true)
-    go(ir[3], true)
-  } else {
-    for (let i = 1; i < ir.length; i++) go(ir[i], false)
-  }
-}
-
-function analyzeFnIntSlots(
-  fn: Compiled,
-  functions: readonly Compiled[],
-  numFns: ReadonlySet<number>,
-  numSlots: readonly number[],
-  isNumFn: boolean,
-): { i32: number[]; u32: number[]; bit32: number[] } {
-  if (fn.length !== 3 || fn[1] <= 0) return { i32: [], u32: [], bit32: [] }
-  const [, slots, body] = fn
-  const numSet = new Set(numSlots)
-  const types = new Array<BitKind>(slots).fill('unseen')
-  if (!isNumFn) for (let s = 0; s < slots; s++) if (!numSet.has(s)) types[s] = 'bad'
-  const ctx: BitCtx = { isNumFn, numSlots: numSet, numFns, functions, types, changed: true }
-  while (ctx.changed) {
-    ctx.changed = false
-    for (const stmt of body) walkBitWrites(stmt, ctx)
-  }
-  for (let demoted = true; demoted; ) {
-    demoted = false
-    const escaped = new Set<number>()
-    for (const stmt of body) checkBit32Reads(stmt, false, ctx, escaped)
-    for (const s of escaped) {
-      if (types[s] === 'bit32') {
-        types[s] = 'bad'
-        demoted = true
-      }
+    if (!f.sw[s]) {
+      if (isStrType(t)) res.str.push(s)
+      else if (t === 'arr' && !o.hasProxy) res.arr.push(s)
     }
-  }
-  const res = { i32: [] as number[], u32: [] as number[], bit32: [] as number[] }
-  for (let s = 0; s < slots; s++) {
-    if (types[s] === 'u31' || types[s] === 'i32') res.i32.push(s)
-    else if (types[s] === 'u32') res.u32.push(s)
-    else if (types[s] === 'bit32') res.bit32.push(s)
   }
   return res
 }
 
-export function analyzeNativeTypes(
-  functions: readonly Compiled[],
-  opts: NativeTypeOpts,
-): NativeMeta {
-  const numFnSet = findNumFns(functions)
-  const perFn = functions.map((fn) => analyzeFnSlots(fn, functions, numFnSet, opts.hasBigInt))
-  const intFn = functions.map((fn, id) =>
-    analyzeFnIntSlots(fn, functions, numFnSet, perFn[id].num, numFnSet.has(id)),
+function extractPureFnSlots(slots: number, m: ReadonlyMap<number, PureVal>): FnSlots {
+  const res: FnSlots = { num: [], bool: [], prim: [], str: [], arr: [] }
+  for (let s = 0; s < slots; s++) if (m.has(s)) res[m.get(s) === 'num' ? 'num' : 'bool'].push(s)
+  return res
+}
+
+export function analyzeNativeTypes(fns: readonly Compiled[], opts: NativeTypeOpts): NativeMeta {
+  const resolved: ResolvedOpts = { ...opts, hasProxy: Boolean(opts.hasProxy) || detectProxy(fns) }
+  const { numFns, boolFns, pureSlots } = findPureFns(fns)
+  const pure: PureSets = { numFns, boolFns }
+  const perFn = fns.map((fn, id) => {
+    const m = pureSlots.get(id)
+    return m ? extractPureFnSlots(fn[1], m) : analyzeFnSlots(fn, fns, pure, resolved)
+  })
+  const intFn = fns.map((fn, id) =>
+    analyzeFnIntSlots(fn, fns, numFns, perFn[id].num, pureSlots.has(id)),
   )
   return {
-    numFns: [...numFnSet].sort((a, b) => a - b),
+    numFns: [...numFns].sort((a, b) => a - b),
+    boolFns: [...boolFns].sort((a, b) => a - b),
     numSlots: perFn.map((r) => r.num),
+    boolSlots: perFn.map((r) => r.bool),
     primSlots: perFn.map((r) => r.prim),
     i32Slots: intFn.map((r) => r.i32),
     u32Slots: intFn.map((r) => r.u32),
     bit32Slots: intFn.map((r) => r.bit32),
+    strSlots: perFn.map((r) => r.str),
+    arrSlots: perFn.map((r) => r.arr),
   }
 }

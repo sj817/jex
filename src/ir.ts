@@ -66,9 +66,13 @@ export type FnMeta = [string, string, number]
 export type NativeMeta = {
   /** Sorted fn IDs (id >= 1) with a pure raw-f64 fast path `jex_num_<id>(p0: f64, ...) f64` */
   readonly numFns: number[]
+  /** Sorted fn IDs (id >= 1) with a pure raw-f64->bool fast path `jex_bool_<id>(p0: f64, ...) bool` */
+  readonly boolFns: number[]
   /** Per-function (len === functions.length): sorted local slots always holding f64 */
   readonly numSlots: number[][]
-  /** Per-function (len === functions.length): sorted local slots holding non-heap primitives */
+  /** Per-function (len === functions.length): sorted local slots always holding bool (emitted as `var b_<s>: bool`) */
+  readonly boolSlots: number[][]
+  /** Per-function (len === functions.length): sorted local slots holding other non-heap primitives (vars[s] without ARC drop) */
   readonly primSlots: number[][]
   /** Per-function (len === functions.length): sorted local slots always holding exact i32 */
   readonly i32Slots: number[][]
@@ -76,6 +80,10 @@ export type NativeMeta = {
   readonly u32Slots: number[][]
   /** Per-function (len === functions.length): sorted local slots holding 32-bit ints read only by bitwise ops */
   readonly bit32Slots: number[][]
+  /** Per-function (len === functions.length): sorted local slots in vars[s] provably holding .str */
+  readonly strSlots: number[][]
+  /** Per-function (len === functions.length): sorted local slots in vars[s] provably holding plain .array */
+  readonly arrSlots: number[][]
 }
 export type CompilerState = {
   noArc: boolean

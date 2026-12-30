@@ -46,6 +46,7 @@ const NodeDispatchExtra = struct {
             if (comptime eq(u8, name, "blob_new")) return BlobBuiltin.create(args, false);
             if (comptime eq(u8, name, "file_new")) return BlobBuiltin.create(args, true);
             if (comptime eq(u8, name, "string_decoder_new")) return StringDecoderBuiltin.create(args);
+            if (comptime eq(u8, name, "string_decoder_ctor")) return StringDecoderBuiltin.ctorObject(args);
             if (comptime eq(u8, name, "buffer_kMaxLength")) {
                 Builtins.release(args);
                 return num(@floatFromInt(BufferBuiltin.max_bytes));

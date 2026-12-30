@@ -172,7 +172,10 @@ const LangOps = struct {
             }
             return boolean(true);
         }
-        if (self.kind != .object) return boolean(true);
+        if (self.kind != .object) {
+            if (CallableProps.canHaveExpando(self.kind)) if (self.props) |p| return deleteProp(.{ .collection = p.read().collection }, key.read());
+            return boolean(true);
+        }
         if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
             const sym_id = key.collection.data.symbol.?.id;
             if (self.lookupSymbol(sym_id) != null and (self.is_frozen or self.is_sealed)) {
@@ -249,7 +252,7 @@ const LangOps = struct {
                 break :blk boolean(false);
             },
             .map, .set => boolean(eq(u8, prop, "size")),
-            .regexp => boolean(eq(u8, prop, "lastIndex") or eq(u8, prop, "source") or eq(u8, prop, "flags")),
+            .regexp => boolean(eq(u8, prop, "lastIndex") or eq(u8, prop, "source") or eq(u8, prop, "flags") or (if (c.props) |p| hasOwnPublic(p, prop) else false)),
             .bytes => if (comptime feat.binary) boolean(eq(u8, prop, "length") or eq(u8, prop, "byteLength") or eq(u8, prop, "byteOffset") or eq(u8, prop, "buffer") or (if (Objects.arrayIndex(prop)) |idx| idx < c.data.bytes.?.len else false)) else boolean(false),
             .typed_array => if (comptime feat.binary) boolean(eq(u8, prop, "length") or eq(u8, prop, "byteLength") or eq(u8, prop, "byteOffset") or eq(u8, prop, "buffer") or (if (Objects.arrayIndex(prop)) |idx| idx < c.data.typed_array.?.len else false)) else boolean(false),
             else => boolean(false),

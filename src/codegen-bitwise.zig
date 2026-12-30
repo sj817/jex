@@ -15,7 +15,7 @@ fn is(a: S, b: S) bool {
     return std.mem.eql(u8, a, b);
 }
 
-fn exactIntLiteral(v: Json, allow_neg_zero: bool) ?i64 {
+pub fn exactIntLiteral(v: Json, allow_neg_zero: bool) ?i64 {
     switch (v) {
         .integer => |x| return if (x >= -2147483648 and x <= 4294967295) x else null,
         .float => |x| {
@@ -133,6 +133,7 @@ pub fn emitI32Op(e: anytype, op: S, args: []const Json, pure: bool) WriteError!v
         const s: usize = @intCast(args[0].integer);
         if (e.isI32Slot(s)) return e.out.print("i_{d}", .{s});
         if (e.isU32Slot(s) or e.isBit32Slot(s)) return e.out.print("@as(i32, @bitCast(u_{d}))", .{s});
+        if (e.isBoolSlot(s)) return e.out.print("@as(i32, @intFromBool(b_{d}))", .{s});
         return e.out.print("NativeMath.i32Of(n_{d})", .{s});
     }
     if (is(op, "pos")) return emitI32Expr(e, args[0], pure);
@@ -217,6 +218,7 @@ pub fn emitU32Op(e: anytype, op: S, args: []const Json, pure: bool) WriteError!v
         const s: usize = @intCast(args[0].integer);
         if (e.isU32Slot(s) or e.isBit32Slot(s)) return e.out.print("u_{d}", .{s});
         if (e.isI32Slot(s)) return e.out.print("@as(u32, @bitCast(i_{d}))", .{s});
+        if (e.isBoolSlot(s)) return e.out.print("@as(u32, @intFromBool(b_{d}))", .{s});
         return e.out.print("NativeMath.u32Of(n_{d})", .{s});
     }
     if (is(op, "pos")) return emitU32Expr(e, args[0], pure);
@@ -316,6 +318,10 @@ pub fn tryEmitIntTruth(e: anytype, op: S, args: []const Json, pure: bool) WriteE
         }
         if (e.isU32Slot(s)) {
             try e.out.print("(u_{d} != 0)", .{s});
+            return true;
+        }
+        if (e.isBoolSlot(s)) {
+            try e.out.print("b_{d}", .{s});
             return true;
         }
     }

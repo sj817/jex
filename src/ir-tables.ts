@@ -37,44 +37,11 @@ export const typedArraySpecs: readonly (readonly [string, string, number])[] = [
   ['BigUint64Array', 'biguint64', 8],
 ]
 
-export const mathCalls = new Set([
-  'abs',
-  'ceil',
-  'floor',
-  'trunc',
-  'round',
-  'sqrt',
-  'pow',
-  'min',
-  'max',
-  'sign',
-  'sin',
-  'cos',
-  'tan',
-  'asin',
-  'acos',
-  'atan',
-  'atan2',
-  'sinh',
-  'cosh',
-  'tanh',
-  'asinh',
-  'acosh',
-  'atanh',
-  'exp',
-  'expm1',
-  'log',
-  'log1p',
-  'log2',
-  'log10',
-  'cbrt',
-  'hypot',
-  'clz32',
-  'imul',
-  'fround',
-  'f16round',
-  'random',
-])
+export const mathCalls = new Set(
+  'abs ceil floor trunc round sqrt pow min max sign sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh atanh exp expm1 log log1p log2 log10 cbrt hypot clz32 imul fround f16round random'.split(
+    ' ',
+  ),
+)
 
 export const jsonCalls = new Set(['parse', 'stringify', 'rawJSON', 'isRawJSON'])
 export const objectCalls = new Set([
@@ -574,6 +541,18 @@ export const importedCtorNewOps: readonly (readonly [string, string, string | nu
   ['SourceMap', 'mod_sourcemap_new', null],
   ['Worker', 'wt_worker_new', 'worker_threads.Worker requires ARC'],
   ['LegacyUrl', 'url_legacy_new', null],
+  ['SlowBuffer', 'buffer_allocUnsafe', null],
+  ['ZlibGzip', 'zlib_createGzip', 'node:stream requires ARC'],
+  ['ZlibGunzip', 'zlib_createGunzip', 'node:stream requires ARC'],
+  ['ZlibDeflate', 'zlib_createDeflate', 'node:stream requires ARC'],
+  ['ZlibInflate', 'zlib_createInflate', 'node:stream requires ARC'],
+  ['ZlibDeflateRaw', 'zlib_createDeflateRaw', 'node:stream requires ARC'],
+  ['ZlibInflateRaw', 'zlib_createInflateRaw', 'node:stream requires ARC'],
+  ['ZlibUnzip', 'zlib_createUnzip', 'node:stream requires ARC'],
+  ['ZlibZstdCompress', 'zlib_createZstdCompress', 'node:stream requires ARC'],
+  ['ZlibZstdDecompress', 'zlib_createZstdDecompress', 'node:stream requires ARC'],
+  ['ZlibBrotliCompress', 'zlib_createBrotliCompress', 'node:stream requires ARC'],
+  ['ZlibBrotliDecompress', 'zlib_createBrotliDecompress', 'node:stream requires ARC'],
 ]
 
 export const streamRoles: readonly (readonly [string, string])[] = [

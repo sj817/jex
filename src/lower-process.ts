@@ -78,6 +78,9 @@ export function materializeBuiltinCtor(env: ScopeEnv, site: Node, name: string):
     }
     return ['call', initId]
   }
+  if (name === 'StringDecoder' && !env.state.noArc) {
+    return ['builtin', 'string_decoder_ctor']
+  }
   const ctorSpec = importedCtorNewOpMap.get(name)
   if (ctorSpec) {
     const [op, arcMsg] = ctorSpec

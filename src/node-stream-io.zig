@@ -389,7 +389,20 @@ const NodeStreamIo = struct {
         s.transform_hook = Callable.make(zlibTransformHook, 3, 0, &.{chunks.read()});
         s.flush_hook = Callable.make(zlibFlushFor(mode), 1, 0, &.{ chunks.read(), saved_opts.read() });
         StreamRuntime.all_streams.append(allocator, s) catch @panic("out of memory");
-        return Collection.makeNodeStream(s);
+        const res = Collection.makeNodeStream(s);
+        const ztag = switch (mode) {
+            .gzip => "ZlibGzip",
+            .gunzip => "ZlibGunzip",
+            .deflate => "ZlibDeflate",
+            .inflate => "ZlibInflate",
+            .deflate_raw => "ZlibDeflateRaw",
+            .inflate_raw => "ZlibInflateRaw",
+            .unzip => "ZlibUnzip",
+            .zstd_compress => "ZlibZstdCompress",
+            .zstd_decompress => "ZlibZstdDecompress",
+        };
+        CallableProps.ensureExpando(res.collection).appendPair(str("\x00tag"), str(ztag));
+        return res;
     }
 
     const stream_methods = [_][]const u8{

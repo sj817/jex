@@ -40,6 +40,7 @@ import {
   stage24Wave2GreenTests,
   stage25Wave3GreenTests,
   stage26Wave4GreenTests,
+  stage27MultiVersionCompatTests,
 } from './npm-compat.ts'
 import { type RunnerHooks, spawnAsync } from './runner.ts'
 
@@ -140,8 +141,10 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   stage24Wave2GreenTests(hooks)
   stage25Wave3GreenTests(hooks)
   stage26Wave4GreenTests(hooks)
+  stage27MultiVersionCompatTests(hooks)
   perfPhase2Tests(hooks)
   perfPhase3Tests(hooks)
+  perfPhase4Tests(hooks)
 }
 
 function perfPhase2Tests({ checkCollections }: RunnerHooks) {
@@ -155,6 +158,19 @@ function perfPhase3Tests({ checkCollections }: RunnerHooks) {
   checkCollections('tests/fixtures/perf-phase3-56.ts', [], [[], ['long']])
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/perf-phase3-56-noarc.ts', flags, [[], ['long']])
+  }
+}
+
+function perfPhase4Tests({ compare, checkCollections, rejectCall }: RunnerHooks) {
+  compare('examples/unboxed-compat-57.ts')
+  checkCollections('tests/fixtures/perf-phase4-57.ts', [], [[], ['long']], async (bin) => {
+    await rejectCall(bin, 'xray-obj', /cyclic reference: Object\.res -> Object\.req/)
+    await rejectCall(bin, 'xray-self', /cyclic reference: Object\.self -> self/)
+    await rejectCall(bin, 'xray-fn', /cyclic reference: Function\.back -> self/)
+    await rejectCall(bin, 'xray-arr', /cyclic reference: Array\[0\] -> self/)
+  })
+  for (const flags of [[], ['--no-arc']]) {
+    checkCollections('tests/fixtures/perf-phase4-57-noarc.ts', flags, [[], ['long']])
   }
 }
 

@@ -97,24 +97,6 @@ const CASES: readonly BenchCase[] = [
     version: '18.0.10',
     entryCode:
       "import dotenv from 'dotenv'\nconsole.log(JSON.stringify(dotenv.parse('A=1\\nB=hello\\n')))\n",
-    compatNotes: 'Acyclic ESM shim avoiding esbuild __commonJS object-closure cycle',
-    compatShim: `export function parse(src: string): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const raw of src.split(/\\r?\\n/)) {
-    const line = raw.trim()
-    if (!line || line.startsWith('#')) continue
-    const eq = line.indexOf('=')
-    if (eq <= 0) continue
-    const k = line.slice(0, eq).trim()
-    let v = line.slice(eq + 1).trim()
-    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))
-      v = v.slice(1, -1)
-    out[k] = v
-  }
-  return out
-}
-export default { parse }
-`,
   },
   {
     pkg: 'commander',
@@ -139,10 +121,6 @@ export default { parse }
     version: '6.0.1',
     entryCode:
       "import chalk from 'chalk'\nconst out = chalk.red('err')\nconsole.log(typeof out, out.includes('err'))\n",
-    compatNotes: 'Pure acyclic ESM ANSI shim replacing Function.prototype chain',
-    compatShim: `const wrap = (open: string, close: string) => (s: string) => \`\\x1b[\${open}m\${s}\\x1b[\${close}m\`
-export default { red: wrap('31', '39'), green: wrap('32', '39'), bold: wrap('1', '22') }
-`,
   },
   {
     pkg: 'zod',

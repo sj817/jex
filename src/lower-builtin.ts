@@ -126,6 +126,17 @@ export function lowerInstanceof(
     'SourceMap',
     'Worker',
     'LegacyUrl',
+    'ZlibGzip',
+    'ZlibGunzip',
+    'ZlibDeflate',
+    'ZlibInflate',
+    'ZlibDeflateRaw',
+    'ZlibInflateRaw',
+    'ZlibUnzip',
+    'ZlibZstdCompress',
+    'ZlibZstdDecompress',
+    'ZlibBrotliCompress',
+    'ZlibBrotliDecompress',
   ]) {
     if (env.importedCtor(right, tag)) return ['isTagged', tag, expr(env, left)]
   }

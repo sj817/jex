@@ -2,7 +2,6 @@
 const CollectionOps = struct {
     const callGetter = PropIndex.callGetter;
     const callSetter = PropIndex.callSetter;
-
     fn getArrayProp(self: *Collection, name: []const u8) ?V {
         if (std.mem.eql(u8, name, "length")) return num(@floatFromInt(self.items.len));
         if (self.data.array_extra) |ex| {
@@ -16,7 +15,6 @@ const CollectionOps = struct {
         if (self.props) |p| if (p.lookup(name)) |slot| return slot.read();
         return null;
     }
-
     fn getObjectProp(base: V, self: *Collection, name: []const u8, ic: ?*PropIC) V {
         if (name.len > 0 and name[0] == 0) return .undef;
         if (self.lookup(name)) |slot| {
@@ -28,9 +26,7 @@ const CollectionOps = struct {
                 return CallableProps.rehydrateOwner(slot.*, base);
             return slot.read();
         }
-        if (comptime feat.obj_extra) if (self.has_weak and std.mem.eql(u8, name, "constructor")) {
-            if (Es2025Extra.lookupWeakCtor(self.id)) |wc| return wc;
-        };
+        if (comptime feat.obj_extra) if (self.has_weak and std.mem.eql(u8, name, "constructor")) if (Es2025Extra.lookupWeakCtor(self.id)) |wc| return wc;
         if (self.has_accessor) {
             if (LangOps.lookupAccessor(self, "\x00g:", name)) |g| return callGetter(base, g);
             if (LangOps.lookupAccessor(self, "\x00s:", name) != null) return .undef;
@@ -38,9 +34,7 @@ const CollectionOps = struct {
         if (self.class_id != null) {
             var next = self.class_id;
             while (next) |id| : (next = Class.table[id].parent) {
-                if (self.is_class and id != self.class_id.?) {
-                    if (globalSlot(id).collection.lookup(name)) |slot| return slot.read();
-                }
+                if (self.is_class and id != self.class_id.?) if (globalSlot(id).collection.lookup(name)) |slot| return slot.read();
                 const gk: Class.Kind = if (self.is_class) .static_getter else .getter;
                 if (Class.find(id, gk, name)) |m| {
                     const guard = base.read();
@@ -56,12 +50,9 @@ const CollectionOps = struct {
             }
             if (Class.lookupDynProp(self, name, base)) |dv| return dv;
         }
-        if (self.has_proto) {
-            if (CallableProps.lookupProtoProp(base, self, name)) |pv| return pv;
-        }
+        if (self.has_proto) if (CallableProps.lookupProtoProp(base, self, name)) |pv| return pv;
         return ShapeTable.fallbackProperty(self, name);
     }
-
     fn getCollectionProp(base: V, self: *Collection, name: []const u8, ic: ?*PropIC) V {
         return switch (self.kind) {
             .object => getObjectProp(base, self, name, ic),
@@ -83,7 +74,9 @@ const CollectionOps = struct {
             } else unreachable,
             .regexp => if (comptime feat.regex) blk: {
                 if (std.mem.eql(u8, name, "toString")) fail("prototype property");
-                break :blk RegexBuiltin.getProperty(self.data.regex.?, name);
+                const rv = RegexBuiltin.getProperty(self.data.regex.?, name);
+                if (rv == .undef and self.props != null) if (CallableProps.lookupExpandoProp(self, name)) |ev| break :blk ev;
+                break :blk rv;
             } else unreachable,
             .promise => blk: {
                 if (std.mem.eql(u8, name, "then") or std.mem.eql(u8, name, "catch") or std.mem.eql(u8, name, "finally"))
@@ -100,16 +93,13 @@ const CollectionOps = struct {
             .iterator, .date, .async_frame => ShapeTable.fallbackProperty(self, name),
             else => blk: {
                 if (NodeDispatch.getExtendedProperty(self, name)) |res| {
-                    if (res == .undef and self.props != null) {
-                        if (CallableProps.lookupExpandoProp(self, name)) |ev| break :blk ev;
-                    }
+                    if (res == .undef and self.props != null) if (CallableProps.lookupExpandoProp(self, name)) |ev| break :blk ev;
                     break :blk res;
                 }
                 break :blk ShapeTable.fallbackProperty(self, name);
             },
         };
     }
-
     fn getStrSlow(base: V, name: []const u8, ic: ?*PropIC) V {
         if (base == .collection) return getCollectionProp(base, base.collection, name, ic);
         if (base == .callable) return CallableProps.getProp(base, str(name));
@@ -130,32 +120,114 @@ const CollectionOps = struct {
         }
         fail("expected a string, array or plain object");
     }
-
     fn getBorrowed(base: V, key: V) V {
         defer key.drop();
         if (comptime feat.proxy) if (ProxyOps.isProxy(base)) return ProxyOps.trapGet(base, key, base);
         if (base == .callable) return CallableProps.getProp(base, key);
-        if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
-            return ShapeTable.getSymbolProp(base, key.collection.data.symbol.?.id);
-        };
+        if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) return ShapeTable.getSymbolProp(base, key.collection.data.symbol.?.id);
         var buf: [64]u8 = undefined;
         return getStrSlow(base, Collection.property(key, &buf), null);
     }
-
-    fn checkCycle(self: *Collection, value: V) void {
-        const node = value.storage() orelse return;
-        if (node.id == self.id) fail("cyclic reference");
-        if (use_arc and self.refs == 1 and !self.has_weak and self.kind != .proxy) return;
+    const CycleHop = struct { edge: []const u8, next: *Collection, is_fn: bool, is_prop: bool };
+    fn kindLabel(c: *const Collection) []const u8 {
+        if (c.kind == .object) return if (c.is_class) "Class" else if (c.class_id != null) "Instance" else "Object";
+        if (c.kind == .array) return if (c.owner_slots != 0 or c.props != null) "Closure" else "Array";
+        return if (c.kind == .map) "Map" else if (c.kind == .set) "Set" else if (c.kind == .promise) "Promise" else @tagName(c.kind);
+    }
+    fn putFmt(buf: []u8, pos: usize, comptime fmt: []const u8, args: anytype) usize {
+        const s = std.fmt.bufPrint(buf[pos..], fmt, args) catch fail("cyclic reference");
+        return pos + s.len;
+    }
+    fn failFmt(buf: []u8, pos: usize, comptime fmt: []const u8, args: anytype) noreturn {
+        const end = putFmt(buf, pos, fmt, args);
+        fail(buf[0..end]);
+    }
+    fn putHop(buf: []u8, pos: usize, pre: []const u8, kind: []const u8, is_arr: bool, edge: []const u8) usize {
+        if (edge.len == 0 or edge[0] == '[') return putFmt(buf, pos, "{s}{s}{s}", .{ pre, kind, edge });
+        if (is_arr) return putFmt(buf, pos, "{s}{s}[{s}]", .{ pre, kind, edge });
+        if (edge[0] != 0) return putFmt(buf, pos, "{s}{s}.{s}", .{ pre, kind, edge });
+        if (edge.len >= 3 and (edge[1] == 'g' or edge[1] == 's') and edge[2] == ':') return putFmt(buf, pos, "{s}{s}.{s} {s}", .{ pre, kind, if (edge[1] == 'g') "get" else "set", edge[3..] });
+        if (std.mem.indexOfScalar(u8, edge, ':')) |ci| if (std.mem.startsWith(u8, edge, "\x00#s") or std.mem.startsWith(u8, edge, "\x00p:")) return putFmt(buf, pos, "{s}{s}.#{s}", .{ pre, kind, edge[ci + 1 ..] });
+        return putFmt(buf, pos, "{s}{s}.{s}", .{ pre, kind, if (std.mem.eql(u8, edge, "\x00proto")) "__proto__" else "[internal]" });
+    }
+    fn stepTo(v: V, target: *Collection, seen: []const u64) ?*Collection {
+        const n = v.storage() orelse return null;
+        if (n.id == target.id) return n;
+        for (seen) |sid| if (sid == n.id) return null;
+        Collection.epoch += 1;
+        return if (n.reaches(target)) n else null;
+    }
+    fn findNextHop(cur: *Collection, target: *Collection, seen: []const u64, ibuf: *[24]u8) ?CycleHop {
+        for ([_]?*Collection{ cur.props, if (cur.kind == .object) cur else null }) |mo| if (mo) |obj| {
+            if (obj.id == target.id) return .{ .edge = "[props]", .next = obj, .is_fn = false, .is_prop = false };
+            var i: usize = 0;
+            while (i + 1 < obj.items.len) : (i += 2) {
+                if (stepTo(obj.items[i + 1], target, seen)) |n| return .{ .edge = if (obj.items[i] == .str) obj.items[i].str.bytes else "[symbol]", .next = n, .is_fn = obj.items[i + 1] == .callable, .is_prop = true };
+            }
+        };
+        if (cur.kind == .array) {
+            for (cur.items, 0..) |val, idx| if (stepTo(val, target, seen)) |n| return .{ .edge = std.fmt.bufPrint(ibuf, "{d}", .{idx}) catch "[item]", .next = n, .is_fn = val == .callable, .is_prop = false };
+            if (cur.data.array_extra) |ex| {
+                if (ex.match_groups) |g| if (stepTo(g, target, seen)) |n| return .{ .edge = "groups", .next = n, .is_fn = false, .is_prop = true };
+                if (ex.template_raw) |r| if (stepTo(r, target, seen)) |n| return .{ .edge = "raw", .next = n, .is_fn = false, .is_prop = true };
+            }
+        }
+        if (cur.kind == .map or cur.kind == .set) for (cur.data.table.?.entries.items) |row| if (row.active) {
+            for ([_]V{ row.key, row.value }) |v| if (stepTo(v, target, seen)) |n| return .{ .edge = "[entry]", .next = n, .is_fn = v == .callable, .is_prop = false };
+        };
+        return null;
+    }
+    fn failCycleImpl(owner_kind: []const u8, edge: []const u8, self: *Collection, node: *Collection, node_is_fn: bool) noreturn {
+        var buf: [320]u8 = undefined;
+        var pos = putHop(&buf, 0, "cyclic reference: ", owner_kind, self.kind == .array and !std.mem.eql(u8, owner_kind, "Function"), edge);
+        if (node.id == self.id) failFmt(&buf, pos, " -> self", .{});
+        var seen: [8]u64 = undefined;
+        var cur = node;
+        var cur_fn = node_is_fn or (cur.kind == .array and (cur.owner_slots != 0 or cur.props != null));
+        for (0..seen.len) |d| {
+            seen[d] = cur.id;
+            const cur_kind = if (cur_fn) "Closure" else kindLabel(cur);
+            var ibuf: [24]u8 = undefined;
+            const hop = findNextHop(cur, self, seen[0 .. d + 1], &ibuf) orelse failFmt(&buf, pos, " -> {s} -> {s}", .{ cur_kind, owner_kind });
+            pos = putHop(&buf, pos, " -> ", cur_kind, cur.kind == .array and !hop.is_prop, hop.edge);
+            if (hop.next.id == self.id) fail(buf[0..pos]);
+            cur = hop.next;
+            cur_fn = hop.is_fn;
+        }
+        failFmt(&buf, pos, " -> {s}", .{owner_kind});
+    }
+    fn failCycleFrom(owner_kind: []const u8, edge: []const u8, self: *Collection, node: *Collection) noreturn {
+        failCycleImpl(owner_kind, edge, self, node, false);
+    }
+    fn failCycle(self: *Collection, edge: []const u8, node: *Collection) noreturn {
+        failCycleImpl(kindLabel(self), edge, self, node, false);
+    }
+    fn failCycleIdx(self: *Collection, idx: usize, node: *Collection, is_fn: bool) noreturn {
+        var ibuf: [24]u8 = undefined;
+        failCycleImpl(kindLabel(self), std.fmt.bufPrint(&ibuf, "{d}", .{idx}) catch "[item]", self, node, is_fn);
+    }
+    inline fn findCycleNode(self: *Collection, value: V) ?*Collection {
+        const node = value.storage() orelse return null;
+        if (node.id == self.id) return node;
+        if (use_arc and self.refs == 1 and !self.has_weak and self.kind != .proxy) return null;
         if (node.props == null) switch (node.kind) {
-            .array => if (node.items.len == 0 and node.data.array_extra == null) return,
-            .object => if (node.items.len == 0) return,
-            .date, .bigint, .symbol, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .net_blocklist, .net_sockaddr, .async_local, .test_ctx, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .fs_dir, .fs_handle, .mime_params => return,
+            .array => if (node.items.len == 0 and node.data.array_extra == null) return null,
+            .object => if (node.items.len == 0) return null,
+            .date, .bigint, .symbol, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .net_blocklist, .net_sockaddr, .async_local, .test_ctx, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .fs_dir, .fs_handle, .mime_params => return null,
             else => {},
         };
         Collection.epoch += 1;
-        if (node.reaches(self)) fail("cyclic reference");
+        return if (node.reaches(self)) node else null;
     }
-
+    fn checkCycleNamed(self: *Collection, edge: []const u8, value: V) void {
+        if (findCycleNode(self, value)) |node| @call(.never_inline, failCycleImpl, .{ kindLabel(self), edge, self, node, value == .callable });
+    }
+    fn checkCycleIdx(self: *Collection, idx: usize, value: V) void {
+        if (findCycleNode(self, value)) |node| @call(.never_inline, failCycleIdx, .{ self, idx, node, value == .callable });
+    }
+    fn checkCycle(self: *Collection, value: V) void {
+        checkCycleNamed(self, "", value);
+    }
     fn reaches(self: *Collection, target: *Collection) bool {
         if (self.id == target.id) return true;
         if (self.visited == Collection.epoch) return false;
@@ -202,7 +274,6 @@ const CollectionOps = struct {
         }
         return false;
     }
-
     fn stepField(base: V, key: V, inc: bool, prefix: bool) V {
         defer base.drop();
         defer key.drop();
@@ -242,7 +313,6 @@ const CollectionOps = struct {
         const slot = self.lookup(prop) orelse fail("expected existing field");
         return V.step(slot, inc, prefix);
     }
-
     fn trySetAccessor(base: V, self: *Collection, prop_name: []const u8, value: V) bool {
         if (self.kind != .object or (prop_name.len > 0 and prop_name[0] == 0)) return false;
         if (!self.has_accessor and self.class_id == null and !self.has_proto) return false;
@@ -273,7 +343,6 @@ const CollectionOps = struct {
         if (self.has_proto and self.lookup(prop_name) == null and CallableProps.trySetProtoAccessor(base, self, prop_name, value)) return true;
         return false;
     }
-
     fn tryDefineSpecial(base: V, key: V, value: V) bool {
         if (base == .callable) {
             CallableProps.setProp(base, key, value);
@@ -281,22 +350,23 @@ const CollectionOps = struct {
         }
         if (base != .collection) return false;
         const c = base.collection;
+        if (c.kind == .array or c.kind == .object) return false;
+        var buf: [64]u8 = undefined;
+        _ = &buf;
         switch (c.kind) {
-            .array, .object => return false,
             .proxy => if (comptime feat.proxy) {
                 ProxyHooks.defineProxy(base, key, value);
                 return true;
             },
             .regexp => if (comptime feat.regex) {
-                defer value.drop();
-                var buf: [64]u8 = undefined;
-                if (!std.mem.eql(u8, Collection.property(key, &buf), "lastIndex")) fail("write requires lastIndex on RegExp");
-                c.data.regex.?.last_index = NumberBuiltin.toNumber(value);
+                if (std.mem.eql(u8, Collection.property(key, &buf), "lastIndex")) {
+                    defer value.drop();
+                    c.data.regex.?.last_index = NumberBuiltin.toNumber(value);
+                } else CallableProps.defineExpando(c, key, value);
                 return true;
             },
             .bytes => if (comptime feat.binary) {
                 defer value.drop();
-                var buf: [64]u8 = undefined;
                 if (Objects.arrayIndex(Collection.property(key, &buf))) |idx| {
                     const s = c.data.bytes.?.slice();
                     if (idx < s.len) s[idx] = BufferBuiltin.toByte(value);
@@ -305,25 +375,21 @@ const CollectionOps = struct {
             },
             .typed_array => if (comptime feat.binary) {
                 defer value.drop();
-                var buf: [64]u8 = undefined;
                 BinaryViews.taSetProperty(c.data.typed_array.?, Collection.property(key, &buf), value);
                 return true;
             },
             .url => if (comptime feat.url) {
                 defer value.drop();
-                var buf: [64]u8 = undefined;
                 UrlBuiltin.setProperty(c.data.url.?, Collection.property(key, &buf), value);
                 return true;
             },
             .http_server_res => if (comptime feat.http_node) {
-                var buf: [64]u8 = undefined;
                 if (NodeHttpServer.resSetProperty(c.data.http_server_res.?, Collection.property(key, &buf), value)) {
                     value.drop();
                 } else CallableProps.defineExpando(c, key, value);
                 return true;
             },
             .http_incoming => if (comptime feat.http_node) {
-                var buf: [64]u8 = undefined;
                 if (NodeHttpServer.incomingSetProperty(c.data.http_incoming.?, Collection.property(key, &buf), value)) {
                     value.drop();
                 } else CallableProps.defineExpando(c, key, value);
@@ -339,25 +405,21 @@ const CollectionOps = struct {
             },
             .web_socket => if (comptime feat.ws) {
                 defer value.drop();
-                var buf: [64]u8 = undefined;
                 WebSocketBuiltin.setProperty(c, Collection.property(key, &buf), value);
                 return true;
             },
             .message_port => if (comptime feat.mc) {
                 defer value.drop();
-                var buf: [64]u8 = undefined;
                 MessageChannelBuiltin.portSetProperty(c, Collection.property(key, &buf), value);
                 return true;
             },
             .broadcast_channel => if (comptime feat.mc) {
                 defer value.drop();
-                var buf: [64]u8 = undefined;
                 BroadcastChannelBuiltin.setProperty(c, Collection.property(key, &buf), value);
                 return true;
             },
             .mime_type => if (comptime feat.util_web) {
                 defer value.drop();
-                var buf: [64]u8 = undefined;
                 c.data.mime_type.?.setProperty(Collection.property(key, &buf), value);
                 return true;
             },
@@ -365,14 +427,12 @@ const CollectionOps = struct {
         }
         return false;
     }
-
     fn cacheSetSlot(self: *Collection, prop_name: []const u8, idx: usize, ic: *PropIC) void {
         if (self.kind != .object or self.shape_id == 0 or self.is_frozen) return;
         if (std.mem.eql(u8, prop_name, "constructor") or idx >= std.math.maxInt(u32)) return;
         if (self.class_id) |cid| if (!Class.canCacheSet(cid)) return;
         ic.* = .{ .shape_id = self.shape_id, .slot_idx = @intCast(idx) };
     }
-
     fn definePropKey(base: V, key: ?V, prop_name: []const u8, value: V, ic: ?*PropIC) void {
         const self = base.collection;
         if (trySetAccessor(base, self, prop_name, value)) return;
@@ -388,7 +448,7 @@ const CollectionOps = struct {
             return;
         };
         const stored = CallableProps.detachOwnerClosure(self, value) orelse value;
-        checkCycle(self, stored);
+        checkCycleNamed(self, prop_name, stored);
         if (slot) |dest| {
             dest.replace(stored);
             if (ic) |cache| cacheSetSlot(self, prop_name, self.slotIndex(dest), cache);
@@ -403,7 +463,6 @@ const CollectionOps = struct {
         self.appendPair(if (key) |kv| Objects.keyString(kv) else str(prop_name), stored);
         if (ic) |cache| cacheSetSlot(self, prop_name, self.items.len - 1, cache);
     }
-
     fn setStrSlow(base: V, prop_name: []const u8, value: V, ic: ?*PropIC) void {
         if (base != .collection or (base.collection.kind != .object and base.collection.kind != .array)) {
             if (tryDefineSpecial(base, str(prop_name), value)) return;
@@ -411,7 +470,6 @@ const CollectionOps = struct {
         }
         definePropKey(base, null, prop_name, value, ic);
     }
-
     fn define(base: V, key: V, value: V) void {
         defer key.drop();
         if (tryDefineSpecial(base, key, value)) return;
@@ -426,7 +484,7 @@ const CollectionOps = struct {
                 _ = Flow.throwError("TypeError", "Cannot assign to read only property of object");
                 return;
             }
-            checkCycle(self, value);
+            checkCycleNamed(self, "[symbol]", value);
             if (sslot) |dest| return dest.replace(value);
             if (!self.is_extensible) {
                 value.drop();
@@ -439,7 +497,6 @@ const CollectionOps = struct {
         var buf: [64]u8 = undefined;
         definePropKey(base, key, Collection.property(key, &buf), value, null);
     }
-
     fn assignProp(self: *Collection, key: V, value: V) void {
         defer key.drop();
         if (comptime feat.proxy) if (self.kind == .proxy) return ProxyHooks.defineProxy(.{ .collection = self }, key, value);
@@ -456,11 +513,10 @@ const CollectionOps = struct {
             _ = Flow.throwError("TypeError", "Cannot add property, object is not extensible");
             return;
         }
-        checkCycle(self, value);
+        checkCycleNamed(self, if (is_sym) "[symbol]" else key.str.bytes, value);
         if (existing) |dest| return dest.replace(value);
         self.appendPair(key.read(), value);
     }
-
     fn makeForOf(src: V) V {
         if (src == .str) {
             Collection.next_id += 1;
@@ -477,11 +533,7 @@ const CollectionOps = struct {
         const c = src.collection;
         switch (c.kind) {
             .iterator => return src,
-            .async_frame => {
-                if (comptime feat.async_rt) if (c.data.async_frame.?.gen_mode == .sync_gen) return src;
-                src.drop();
-                fail("expected iterable value");
-            },
+            .async_frame => if (comptime feat.async_rt) if (c.data.async_frame.?.gen_mode == .sync_gen) return src,
             .array, .set, .bytes, .typed_array => {
                 defer src.drop();
                 return Collection.makeIterator(c, .values);
@@ -509,38 +561,25 @@ const CollectionOps = struct {
                 if (comptime !feat.util_web) unreachable;
                 return MimeParamsObj.method("entries", src, &.{});
             },
-            .object => {
-                if (comptime feat.symbol) {
-                    const it_fn: ?V = if (c.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot|
-                        slot.read()
-                    else if (c.class_id != null)
-                        Class.lookupSymbol(c, SymbolRuntime.ITERATOR_ID, src)
-                    else
-                        null;
-                    if (it_fn) |fn_v| {
-                        defer fn_v.drop();
-                        if (fn_v == .callable) {
-                            const iter_obj = fn_v.callable.callWithReceiver(src, &.{});
-                            src.drop();
-                            if (pending != null) {
-                                iter_obj.drop();
-                                return .undef;
-                            }
-                            return iter_obj;
+            .object => if (comptime feat.symbol) {
+                const it_fn: ?V = if (c.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| slot.read() else if (c.class_id != null) Class.lookupSymbol(c, SymbolRuntime.ITERATOR_ID, src) else null;
+                if (it_fn) |fn_v| {
+                    defer fn_v.drop();
+                    if (fn_v == .callable) {
+                        const iter_obj = fn_v.callable.callWithReceiver(src, &.{});
+                        src.drop();
+                        if (pending != null) {
+                            iter_obj.drop();
+                            return .undef;
                         }
+                        return iter_obj;
                     }
                 }
-                src.drop();
-                fail("expected iterable value");
             },
-            .proxy => if (comptime feat.proxy) return ProxyHooks.makeForOfProxy(src) else {
-                src.drop();
-                fail("expected iterable value");
-            },
-            else => {
-                src.drop();
-                fail("expected iterable value");
-            },
+            .proxy => if (comptime feat.proxy) return ProxyHooks.makeForOfProxy(src),
+            else => {},
         }
+        src.drop();
+        fail("expected iterable value");
     }
 };

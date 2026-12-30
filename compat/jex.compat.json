@@ -1,9 +1,24 @@
 {
   "overrides": {
-    "express": {
-      "target": "./express.ts",
+    "express": [
+      {
+        "target": "./express.ts",
+        "exact": true,
+        "versions": "^5.0.0",
+        "notes": "Built-in acyclic Express 5 bootstrapper keeping real router, application, request, response, body-parser, serve-static, and finalhandler"
+      },
+      {
+        "target": "./express-v4.ts",
+        "exact": true,
+        "versions": "^4.0.0",
+        "notes": "Built-in acyclic Express 4 bootstrapper keeping real express/lib/router, application, request, response, query, body-parser, serve-static, and finalhandler"
+      }
+    ],
+    "commander": {
+      "target": "./commander.ts",
       "exact": true,
-      "notes": "Built-in acyclic Express 5 bootstrapper keeping real router, application, request, response, body-parser, serve-static, and finalhandler"
+      "versions": ">=10.0.0 <16.0.0",
+      "notes": "Built-in acyclic Commander CLI shim avoiding parent-child and EventEmitter option listener cycles"
     },
     "debug": {
       "target": "./debug.ts",
@@ -26,6 +41,16 @@
     "proxy-addr": {
       "target": "./proxy-addr.ts",
       "notes": "Built-in proxy-addr shim avoiding ipaddr.js prototype-instance cycle"
+    },
+    "safe-buffer": {
+      "target": "node:buffer",
+      "exact": true,
+      "notes": "Zero-code redirect to native node:buffer avoiding legacy Node 0.12 SlowBuffer access"
+    },
+    "safer-buffer": {
+      "target": "node:buffer",
+      "exact": true,
+      "notes": "Zero-code redirect to native node:buffer"
     },
     "dotenv": {
       "target": "./dotenv.ts",

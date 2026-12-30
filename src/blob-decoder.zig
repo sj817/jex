@@ -389,4 +389,52 @@ const StringDecoderBuiltin = struct {
         }
         fail("unsupported StringDecoder method");
     }
+
+    fn ctorThunk(frame: Frame) V {
+        const sd_v = create(frame.args);
+        if (pending != null) return .undef;
+        if (use_arc and frame.receiver == .collection and frame.receiver.collection.kind == .object) {
+            Collection.define(frame.receiver, str("\x00sd"), sd_v.read());
+            Collection.define(frame.receiver, str("encoding"), str(encodingName(sd_v.collection.data.string_decoder.?.enc)));
+        }
+        return sd_v;
+    }
+
+    fn invokeProto(comptime name: []const u8, frame: Frame) V {
+        defer Builtins.release(frame.args);
+        if (frame.receiver == .collection) {
+            const c = frame.receiver.collection;
+            if (c.kind == .string_decoder) return method(name, frame.receiver, frame.args);
+            if (c.kind == .object) {
+                if (c.lookup("\x00sd")) |sl| if (sl.* == .collection and sl.collection.kind == .string_decoder)
+                    return method(name, sl.*, frame.args);
+                const sd = allocator.create(StringDecoderObj) catch @panic("out of memory");
+                sd.* = .{ .enc = .utf8 };
+                const fresh = Collection.makeStringDecoder(sd);
+                defer fresh.drop();
+                return method(name, fresh, frame.args);
+            }
+        }
+        return Flow.throwError("TypeError", "StringDecoder method called on incompatible receiver");
+    }
+
+    fn writeThunk(frame: Frame) V {
+        return invokeProto("write", frame);
+    }
+
+    fn endThunk(frame: Frame) V {
+        return invokeProto("end", frame);
+    }
+
+    fn ctorObject(args: []const V) V {
+        Builtins.release(args);
+        const ctor = Callable.make(ctorThunk, 1, 0, &.{});
+        const proto = Collection.make(false, &.{
+            str("write"), Callable.make(writeThunk, 1, 0, &.{}),
+            str("end"),   Callable.make(endThunk, 1, 0, &.{}),
+        });
+        const p = CallableProps.ensureProps(ctor.callable);
+        p.appendPair(str("prototype"), proto);
+        return ctor;
+    }
 };

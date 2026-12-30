@@ -1,12 +1,15 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 type WebAppSpec = {
   readonly id: string
   readonly label: string
   readonly mode: string
   readonly pkg?: string
+  readonly pkgInstallSpec?: string
+  readonly cacheDir?: string
   readonly noBuiltinCompat: boolean
   readonly benchPath: string
   readonly entryPath?: string
@@ -38,7 +41,6 @@ type BenchCtx = {
   rootDir: string
   cliPath: string
   webDir: string
-  workDir: string
   fast: boolean
 }
 
@@ -145,30 +147,56 @@ ${wrapServeFooter(
 )}`
 
 function buildWebSpecs(rootDir: string): readonly WebAppSpec[] {
-  const rows: readonly (readonly [string, string, string, boolean, string, string?, string?])[] = [
-    ['hono', 'Hono', 'zero-mod', true, '/hello/bench?lang=en', 'hono', HONO_SRC],
-    ['polka', 'Polka', 'zero-mod', true, '/users/42?role=admin', 'polka', POLKA_SRC],
-    [
-      'express',
-      'Express 5',
-      'built-in compat',
-      false,
-      '/hello/bench?lang=zh&filter[role]=admin',
-      'express',
-      EXPRESS_SRC,
-    ],
-    ['fullstack', 'Full-Stack Native API', 'zero-dep native', true, '/items'],
+  const express4Cache = join(rootDir, '.jex', 'cache', 'npm-bench-web-express4')
+  return [
+    {
+      id: 'hono',
+      label: 'Hono',
+      mode: 'zero-mod',
+      noBuiltinCompat: true,
+      benchPath: '/hello/bench?lang=en',
+      pkg: 'hono',
+      source: HONO_SRC,
+    },
+    {
+      id: 'polka',
+      label: 'Polka',
+      mode: 'zero-mod',
+      noBuiltinCompat: true,
+      benchPath: '/users/42?role=admin',
+      pkg: 'polka',
+      source: POLKA_SRC,
+    },
+    {
+      id: 'express4',
+      label: 'Express 4 (4.21.2)',
+      mode: 'built-in compat (^4.0.0)',
+      noBuiltinCompat: false,
+      benchPath: '/hello/bench?lang=zh&filter[role]=admin',
+      pkg: 'express',
+      pkgInstallSpec: 'express@4.21.2',
+      cacheDir: express4Cache,
+      source: EXPRESS_SRC,
+    },
+    {
+      id: 'express',
+      label: 'Express 5 (5.3.0)',
+      mode: 'built-in compat (^5.0.0)',
+      noBuiltinCompat: false,
+      benchPath: '/hello/bench?lang=zh&filter[role]=admin',
+      pkg: 'express',
+      pkgInstallSpec: 'express@^5.1.0',
+      source: EXPRESS_SRC,
+    },
+    {
+      id: 'fullstack',
+      label: 'Full-Stack Native API',
+      mode: 'zero-dep native',
+      noBuiltinCompat: true,
+      benchPath: '/items',
+      entryPath: join(rootDir, 'examples', 'fullstack-api-50.ts'),
+    },
   ]
-  return rows.map(([id, label, mode, noBuiltinCompat, benchPath, pkg, source]) => ({
-    id,
-    label,
-    mode,
-    noBuiltinCompat,
-    benchPath,
-    pkg,
-    source,
-    entryPath: source ? undefined : join(rootDir, 'examples', 'fullstack-api-50.ts'),
-  }))
 }
 
 function makeRow(
@@ -241,7 +269,7 @@ function measureCold(
 }
 
 function waitReady(child: ChildProcess, getErr: () => string): Promise<number | string> {
-  return new Promise<number>((resolve, reject) => {
+  return new Promise<number>((resolvePort, reject) => {
     let outBuf = ''
     const timer = setTimeout(() => reject(new Error('server start timeout')), 15000)
     child.stdout?.setEncoding('utf8')
@@ -250,7 +278,7 @@ function waitReady(child: ChildProcess, getErr: () => string): Promise<number | 
       const m = /READY (\d+)/.exec(outBuf)
       if (m) {
         clearTimeout(timer)
-        resolve(Number(m[1]))
+        resolvePort(Number(m[1]))
       }
     })
     child.once('exit', (code) => {
@@ -264,14 +292,14 @@ function waitReady(child: ChildProcess, getErr: () => string): Promise<number | 
 }
 
 function waitChildExit(child: ChildProcess): Promise<void> {
-  return new Promise<void>((resolve) => {
+  return new Promise<void>((done) => {
     const timer = setTimeout(() => {
       child.kill()
-      resolve()
+      done()
     }, 3000)
     child.once('exit', () => {
       clearTimeout(timer)
-      resolve()
+      done()
     })
   })
 }
@@ -326,17 +354,23 @@ async function measureThroughput(
 }
 
 async function runWebApp(spec: WebAppSpec, ctx: BenchCtx): Promise<WebBenchRow> {
-  if (spec.pkg && !existsSync(join(ctx.webDir, 'node_modules', spec.pkg)))
-    return makeRow(spec, 'SKIPPED', `missing ${spec.pkg} in .jex/cache/npm-web/`)
+  const appCacheDir = spec.cacheDir ?? ctx.webDir
+  const relCache = relative(ctx.rootDir, appCacheDir).replaceAll('\\', '/')
+  if (spec.pkg && !existsSync(join(appCacheDir, 'node_modules', spec.pkg)))
+    return makeRow(spec, 'SKIPPED', `missing ${spec.pkg} in ${relCache}/`)
 
-  const entry = spec.entryPath ?? join(ctx.workDir, `${spec.id}-bench.ts`)
+  const workDir = join(appCacheDir, 'bench')
+  mkdirSync(join(workDir, 'public'), { recursive: true })
+  writeFileSync(join(workDir, 'public', 'hello.txt'), 'hello-from-express-static\n')
+
+  const entry = spec.entryPath ?? join(workDir, `${spec.id}-bench.ts`)
   if (spec.source) writeFileSync(entry, spec.source)
-  const runCwd = spec.entryPath ? ctx.rootDir : ctx.workDir
+  const runCwd = spec.entryPath ? ctx.rootDir : workDir
 
   const nodeCold = measureCold(process.execPath, [entry], runCwd, null, false)
   if (!nodeCold.ok) return makeRow(spec, 'COMPILE_LIMIT', `Node baseline failed: ${nodeCold.error}`)
 
-  const exe = join(ctx.workDir, `${spec.id}-bench${ctx.fast ? '-fast' : ''}${win ? '.exe' : ''}`)
+  const exe = join(workDir, `${spec.id}-bench${ctx.fast ? '-fast' : ''}${win ? '.exe' : ''}`)
   const buildArgs = [ctx.cliPath, 'build', entry, '--memory-stats', '-o', exe]
   if (spec.noBuiltinCompat) buildArgs.splice(3, 0, '--no-builtin-compat')
   if (ctx.fast) buildArgs.splice(3, 0, '--fast')
@@ -401,28 +435,29 @@ function printWebMarkdown(rows: readonly WebBenchRow[], fast: boolean) {
 
 export async function runWebBench(rootDir: string, cliPath: string, args: readonly string[]) {
   const webDir = join(rootDir, '.jex', 'cache', 'npm-web')
-  const workDir = join(webDir, 'bench')
-  mkdirSync(join(workDir, 'public'), { recursive: true })
-  writeFileSync(join(workDir, 'public', 'hello.txt'), 'hello-from-express-static\n')
-
   const fast = args.includes('--fast')
   const filter = args.filter((a) => !a.startsWith('--'))
   const specs = buildWebSpecs(rootDir)
   const selected = filter.length ? specs.filter((s) => filter.includes(s.id)) : specs
-  const missing = selected
-    .map((s) => s.pkg)
-    .filter((p): p is string => p !== undefined)
-    .filter((p) => !existsSync(join(webDir, 'node_modules', p)))
-  if (missing.length > 0) {
-    console.log(`Missing web packages in .jex/cache/npm-web/: ${missing.join(', ')}`)
-    console.log('Install into the isolated cache (does NOT modify repo package.json):')
-    console.log(
-      `  npm --prefix .jex/cache/npm-web install --no-audit --no-fund ${missing.join(' ')}`,
-    )
+
+  for (const spec of selected) {
+    if (!spec.pkg) continue
+    const cacheDir = spec.cacheDir ?? webDir
+    if (!existsSync(join(cacheDir, 'node_modules', spec.pkg))) {
+      const rel = relative(rootDir, cacheDir).replaceAll('\\', '/')
+      const pkgArg = spec.pkgInstallSpec ?? spec.pkg
+      console.log(`Missing ${spec.pkg} in ${rel}/ — install into isolated cache:`)
+      console.log(`  npm --prefix ${rel} install --no-audit --no-fund ${pkgArg}`)
+    }
   }
 
-  const ctx: BenchCtx = { rootDir, cliPath, webDir, workDir, fast }
+  const ctx: BenchCtx = { rootDir, cliPath, webDir, fast }
   const rows: WebBenchRow[] = []
   for (const spec of selected) rows.push(await runWebApp(spec, ctx))
   printWebMarkdown(rows, fast)
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+  const root = resolve(import.meta.dirname, '..')
+  await runWebBench(root, join(root, 'jex.ts'), process.argv.slice(2))
 }

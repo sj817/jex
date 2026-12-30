@@ -1,6 +1,6 @@
 # Jex
 
-`JavaScript → Executable` · **`v0.1.0-alpha.56`** · Windows x64
+`JavaScript → Executable` · **`v0.1.0-alpha.57`** · Windows x64
 
 将 TypeScript / JavaScript 提前编译（AOT）为独立原生机器码可执行文件
 
@@ -37,7 +37,7 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 | 能力 | 范围 |
 | --- | --- |
 | 语法与控制流 | TS 擦除、`let`/`const`/`var`/`using`、解构展开、模板字面量、`try`/`catch`/`finally` |
-| 模块与依赖 | ESM、`tsconfig` `paths`、`node_modules`、静态 CJS/JSON、循环导入、内置 `compat/` 与 `jex.compat.json` |
+| 模块与依赖 | ESM、`tsconfig` `paths`、`node_modules`、静态 CJS/JSON、循环导入、内置多版本 SemVer `compat/` 与 `jex.compat.json` |
 | 类与原型 | `class`、`#private`、`get`/`set`、`static {}`、计算与 Symbol 成员、ES5 构造、`{ __proto__ }` |
 | 函数与异步 | 词法闭包、自引用与互递归、`this`/`arguments`、`Promise`、`async`/`await`、生成器 |
 | 内存模式 | 默认 ARC 支持共享可变与环检测，`--no-arc` 禁用引用计数并限制同步只读子集 |
@@ -110,28 +110,29 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 | V8 C++ 原生插件 | ❌ | 依赖 V8 内部 C++ ABI，原生插件请使用 N-API `.node`（`process.dlopen` 已支持） |
 | `SharedArrayBuffer` / `Atomics` | ❌ | 依赖多线程共享内存，当前为单线程运行时 |
 | `WeakRef` / `FinalizationRegistry` | ❌ | 依赖追踪式 GC 终结语义，Jex 不使用追踪式 GC |
-| ARC 强引用闭环 | ❌ | 无追踪式 GC，触发环检测拒绝，可用 `jex.compat.json` 解环 |
+| ARC 强引用闭环 | ❌ | 无追踪式 GC，触发成环属性路径诊断拒绝，可用 `jex.compat.json` 多版本规则解环 |
 | 装饰器 / TS 参数属性 / 稀疏数组 / 自定义 thenable | ❌ | 暂未实现对应语法或动态协议 |
 
 ## 实测基准
 
-> 当前已完成对象紧缩、隐藏类与单态内联缓存、无装箱数值/位运算、RegExp 栈缓冲与 HTTP 零拷贝热路径优化，尚未实施全量静态对象去装箱与跨模块特化，以下数据不代表最终性能
+> 当前已完成对象紧缩、隐藏类与单态内联缓存、无装箱数值/布尔/位运算、RegExp 栈缓冲与 HTTP 零拷贝热路径优化，尚未实施全量静态对象去装箱与跨模块特化，以下数据不代表最终性能
 
-16 包基准：**11/16** 零修改直编通过，内置 `compat/` 零配置 **13/16** 通过，另含 55 模块 `qs` 零修改直编通过
+16 包基准：**11/16** 零修改直编通过，内置 `compat/` 零配置 **14/16** 通过，另含 55 模块 `qs` 零修改直编通过
 
 | 计算基准（`--fast`） | Node 24 计算 | Jex 计算 | 提速 | 端到端（Node / Jex） |
 | --- | ---: | ---: | ---: | ---: |
-| `fib(38)` | 212.9 ms | 122.4 ms | 1.74x | 323.6 ms / 131.4 ms |
-| `mandelbrot (400×400)` | 9.5 ms | 6.8 ms | 1.40x | 156.2 ms / 14.9 ms |
-| `sum_loop (50M)` | 50.4 ms | 36.4 ms | 1.38x | 155.3 ms / 44.4 ms |
-| `bitwise (30M)` | 90.4 ms | 35.4 ms | 2.56x | 219.6 ms / 44.2 ms |
+| `fib(38)` | 211.5 ms | 108.8 ms | 1.94x | 311.7 ms / 118.7 ms |
+| `mandelbrot (400×400)` | 9.4 ms | 6.5 ms | 1.46x | 107.8 ms / 13.7 ms |
+| `sum_loop (50M)` | 50.0 ms | 36.6 ms | 1.37x | 147.3 ms / 45.0 ms |
+| `bitwise (30M)` | 89.9 ms | 35.8 ms | 2.51x | 195.8 ms / 43.7 ms |
 
 | Web 框架 / 应用 | 模式 | 体积 | Node 冷启动 | Jex 冷启动 | 顺序 req/s（Node / Jex） | 并发 req/s（Node / Jex） |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `polka@0.5.2` | 零修改 `--fast` | 2.91 MB | 160.5 ms | 16.2 ms | 5334 / 7380 | 10139 / 12667 |
-| `hono@4.13.28` | 零修改 `--fast` | 5.19 MB | 228.7 ms | 24.9 ms | 2757 / 3663 | 6024 / 7892 |
-| `express@5.3.0` 全栈 | 内置 `compat/` `--fast` | 13.39 MB | 239.4 ms | 69.0 ms | 2770 / 2715 | 4736 / 7062 |
-| 原生 SQLite API | 零依赖 `--fast` | 4.17 MB | 182.3 ms | 26.4 ms | 3664 / 3942 | 7152 / 7528 |
+| `polka@0.5.2` | 零修改 `--fast` | 2.93 MB | 160.9 ms | 18.3 ms | 5549 / 8132 | 9198 / 12311 |
+| `hono@4.13.28` | 零修改 `--fast` | 5.20 MB | 198.0 ms | 28.0 ms | 2696 / 4481 | 6026 / 10379 |
+| `express@4.21.2` 全栈 | 内置 `compat/` `--fast` | 11.80 MB | 241.1 ms | 57.6 ms | 2962 / 3218 | 5873 / 8983 |
+| `express@5.3.0` 全栈 | 内置 `compat/` `--fast` | 13.33 MB | 247.7 ms | 67.2 ms | 2949 / 2858 | 7302 / 6001 |
+| 原生 SQLite API | 零依赖 `--fast` | 4.18 MB | 199.1 ms | 26.9 ms | 4029 / 4666 | 4717 / 7351 |
 
 ## 文档
 

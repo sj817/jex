@@ -2,6 +2,7 @@ const std = @import("std");
 const ops = @import("codegen-ops.zig");
 const async_gen = @import("codegen-async.zig");
 const native = @import("codegen-native.zig");
+const native_fn = @import("codegen-native-fn.zig");
 const rt_gen = @import("codegen-rt.zig");
 const Json = std.json.Value;
 const S = []const u8;
@@ -65,7 +66,7 @@ const Emitter = struct {
     async_mode: bool = false,
     chunk_mode: bool = false,
     zone: usize = 0,
-    native_meta: native.NativeMeta = .{},
+    native_meta: native_fn.NativeMeta = .{},
     cur_fn_id: usize = 0,
     unbox_locals: bool = true,
     prop_ic_count: usize = 0,
@@ -88,37 +89,47 @@ const Emitter = struct {
         return idx;
     }
 
+    fn canUnboxFn(self: *const Emitter, id: usize) bool {
+        return !self.async_mode and id != 0 and id < self.funcs.len and self.funcs[id].array.items.len < 4;
+    }
     pub fn isNumFn(self: *const Emitter, id: usize) bool {
-        if (self.async_mode or id == 0 or id >= self.funcs.len) return false;
-        if (self.funcs[id].array.items.len >= 4) return false;
-        return self.native_meta.hasNumFn(id);
+        return self.canUnboxFn(id) and self.native_meta.hasNumFn(id);
+    }
+    pub fn isBoolFn(self: *const Emitter, id: usize) bool {
+        return self.canUnboxFn(id) and !self.native_meta.hasNumFn(id) and self.native_meta.hasBoolFn(id);
     }
     pub fn fnArity(self: *const Emitter, id: usize) usize {
-        if (id >= self.funcs.len) return 0;
-        return @intCast(at(self.funcs[id], 0).integer);
+        return if (id < self.funcs.len) @intCast(at(self.funcs[id], 0).integer) else 0;
+    }
+    fn canUnboxSlots(self: *const Emitter) bool {
+        return !self.async_mode and self.unbox_locals;
     }
     pub fn isI32Slot(self: *const Emitter, slot: usize) bool {
-        if (self.async_mode or !self.unbox_locals) return false;
-        return self.native_meta.hasI32Slot(self.cur_fn_id, slot);
+        return self.canUnboxSlots() and self.native_meta.hasI32Slot(self.cur_fn_id, slot);
     }
     pub fn isU32Slot(self: *const Emitter, slot: usize) bool {
-        if (self.async_mode or !self.unbox_locals) return false;
-        return self.native_meta.hasU32Slot(self.cur_fn_id, slot);
+        return self.canUnboxSlots() and self.native_meta.hasU32Slot(self.cur_fn_id, slot);
     }
     pub fn isBit32Slot(self: *const Emitter, slot: usize) bool {
-        if (self.async_mode or !self.unbox_locals) return false;
-        return self.native_meta.hasBit32Slot(self.cur_fn_id, slot);
+        return self.canUnboxSlots() and self.native_meta.hasBit32Slot(self.cur_fn_id, slot);
     }
     pub fn isNumSlot(self: *const Emitter, slot: usize) bool {
-        if (self.async_mode or !self.unbox_locals) return false;
-        return self.native_meta.hasNumSlot(self.cur_fn_id, slot) or
+        return self.canUnboxSlots() and (self.native_meta.hasNumSlot(self.cur_fn_id, slot) or
             self.native_meta.hasI32Slot(self.cur_fn_id, slot) or
             self.native_meta.hasU32Slot(self.cur_fn_id, slot) or
-            self.native_meta.hasBit32Slot(self.cur_fn_id, slot);
+            self.native_meta.hasBit32Slot(self.cur_fn_id, slot));
+    }
+    pub fn isBoolSlot(self: *const Emitter, slot: usize) bool {
+        return self.canUnboxSlots() and !self.isNumSlot(slot) and self.native_meta.hasBoolSlot(self.cur_fn_id, slot);
     }
     pub fn isPrimSlot(self: *const Emitter, slot: usize) bool {
-        if (self.async_mode or !self.unbox_locals) return false;
-        return self.native_meta.hasPrimSlot(self.cur_fn_id, slot);
+        return self.canUnboxSlots() and self.native_meta.hasPrimSlot(self.cur_fn_id, slot);
+    }
+    pub fn isStrSlot(self: *const Emitter, slot: usize) bool {
+        return self.canUnboxSlots() and self.native_meta.hasStrSlot(self.cur_fn_id, slot);
+    }
+    pub fn isArrSlot(self: *const Emitter, slot: usize) bool {
+        return self.canUnboxSlots() and self.native_meta.hasArrSlot(self.cur_fn_id, slot);
     }
 
     pub fn fnKindTag(self: *const Emitter, id: usize) S {
@@ -211,7 +222,7 @@ const Emitter = struct {
         const args = n.array.items[1..];
         if (is(op, "local")) {
             const s: usize = @intCast(args[0].integer);
-            return !self.isNumSlot(s) and !self.isPrimSlot(s);
+            return !self.isNumSlot(s) and !self.isBoolSlot(s) and !self.isPrimSlot(s);
         }
         if (is(op, "env") or is(op, "global") or is(op, "receiver")) return true;
         return is(op, "typeof") and args.len == 1 and self.isBorrowable(args[0]);
@@ -219,7 +230,10 @@ const Emitter = struct {
     pub fn isBorrowableWriteBase(self: *const Emitter, n: Json) bool {
         if (n != .array or n.array.items.len == 0) return false;
         const op = tag(n);
-        if (is(op, "local")) return !self.isNumSlot(@intCast(at(n, 1).integer));
+        if (is(op, "local")) {
+            const s: usize = @intCast(at(n, 1).integer);
+            return !self.isNumSlot(s) and !self.isBoolSlot(s);
+        }
         if (is(op, "env") or is(op, "receiver")) return true;
         return is(op, "global") and !self.has_accessors and !self.has_proxy;
     }
@@ -265,6 +279,7 @@ const Emitter = struct {
             if (self.isI32Slot(s)) return self.out.print("num(@as(f64, @floatFromInt(i_{d})))", .{s});
             if (self.isU32Slot(s)) return self.out.print("num(@as(f64, @floatFromInt(u_{d})))", .{s});
             if (self.isNumSlot(s)) return self.out.print("num(n_{d})", .{s});
+            if (self.isBoolSlot(s)) return self.out.print("boolean(b_{d})", .{s});
             return self.out.print("{s}[{d}]", .{ if (self.async_mode) "af.slots" else "vars", s });
         }
         if (is(op, "env")) return self.out.print("{s}[{d}]", .{ if (self.async_mode) "af.env" else "frame.env", args[0].integer });
@@ -396,7 +411,7 @@ const Emitter = struct {
             for (args) |s| try self.emit(s);
             try self.put("}\n");
         } else if (is(op, "discard")) {
-            if (!self.async_mode and try native.tryEmitDiscard(self, args[0])) return true;
+            if (!self.async_mode and try native_fn.tryEmitDiscard(self, args[0])) return true;
             try self.put("V.drop(");
             try self.emit(args[0]);
             try self.put(");\n");
@@ -447,32 +462,24 @@ const Emitter = struct {
         const arity: usize = @intCast(at(n, 0).integer);
         const slots: usize = @intCast(at(n, 1).integer);
         const is_num_fn = self.isNumFn(id);
-        if (is_num_fn) try native.emitNumFunction(self, n, id);
+        const is_bool_fn = !is_num_fn and self.isBoolFn(id);
+        if (is_num_fn) try native_fn.emitNumFunction(self, n, id);
+        if (is_bool_fn) try native_fn.emitBoolFunction(self, n, id);
         if (id == 0) try self.put("\nfn entry(") else try self.out.print("\nfn jex_fn_{d}(", .{id});
         if (id != 0) try self.put("frame: Frame");
         try self.put(") V {\n");
-        if (is_num_fn) {
-            try native.emitFastGuard(self, arity, id);
+        if (is_num_fn or is_bool_fn) {
+            try native_fn.emitFastGuard(self, arity, id, is_bool_fn);
             if (arity == 0) return self.put("}\n");
         }
         const prev_unbox = self.unbox_locals;
-        if (is_num_fn) self.unbox_locals = false;
+        if (is_num_fn or is_bool_fn) self.unbox_locals = false;
         defer self.unbox_locals = prev_unbox;
         if (self.exceptions) try self.out.print("CallStack.push({d}); defer CallStack.pop();\n", .{id});
         if (id != 0) {
             if (self.exceptions and arity > 0) try self.put("var consumed:usize=0; defer frame.releaseExtra(consumed);\n") else try self.out.print("defer frame.releaseExtra({d});\n", .{arity});
         }
-        var has_v_slot = false;
-        for (0..slots) |s| {
-            if (self.isI32Slot(s)) {
-                try self.out.print("var i_{d}: i32 = 0; _ = &i_{d};\n", .{ s, s });
-            } else if (self.isU32Slot(s) or self.isBit32Slot(s)) {
-                try self.out.print("var u_{d}: u32 = 0; _ = &u_{d};\n", .{ s, s });
-            } else if (self.isNumSlot(s)) {
-                try self.out.print("var n_{d}: f64 = 0.0; _ = &n_{d};\n", .{ s, s });
-            } else has_v_slot = true;
-        }
-        if (has_v_slot) try self.out.print("var vars: [{d}]V = undefined; _ = &vars;\n", .{slots});
+        try native_fn.emitSlotDecls(self, slots);
         const body = at(n, 2).array.items;
         if (self.control) try self.put("var flow:Flow=.{}; _=&flow;\n");
         const previous = if (self.control) try self.beginZone() else 0;
@@ -517,7 +524,7 @@ pub fn main(init: std.process.Init) !void {
         .has_symbol = features.symbol,
         .has_accessors = if (ir.object.get("hasAccessors")) |v| v.bool else false,
         .has_proxy = features.proxy,
-        .native_meta = native.NativeMeta.fromJson(ir),
+        .native_meta = native_fn.NativeMeta.fromJson(ir),
     };
     const has_str_extra = features.obj_extra or features.regex or hasAnyOp(funcs, &.{ "method", "builtin" });
     const has_class = features.obj_extra or features.json or emitter.exceptions or hasAnyOp(funcs, &.{ "class", "classError", "classExpr", "classExprError", "instance", "target", "initialize" });
@@ -538,7 +545,7 @@ pub fn main(init: std.process.Init) !void {
     try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });
     const slots = ir.object.get("globals").?.integer;
     try emitter.out.print("var globals: [{d}]?V = @splat(null);\n", .{slots});
-    try native.emitHelpers(&buffer.writer);
+    try native_fn.emitHelpers(&buffer.writer);
     emitter.out = &fn_buf.writer;
     for (funcs, 0..) |n, i| try emitter.function(n, i);
     try buffer.writer.print("var prop_ics: [{d}]PropIC = @splat(.{{}});\nvar method_ics: [{d}]MethodIC = @splat(.{{}});\nvar lit_shapes: [{d}]u32 = @splat(0);\n", .{ emitter.prop_ic_count, emitter.method_ic_count, emitter.lit_shape_count });

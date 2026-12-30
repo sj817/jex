@@ -395,7 +395,9 @@ const NodeZlibBrotli = struct {
         s.transform_hook = Callable.make(transformHook, 3, 0, &.{num(@floatFromInt(id))});
         s.flush_hook = Callable.make(flushHook, 1, 0, &.{num(@floatFromInt(id))});
         StreamRuntime.all_streams.append(allocator, s) catch @panic("out of memory");
-        return Collection.makeNodeStream(s);
+        const res = Collection.makeNodeStream(s);
+        CallableProps.ensureExpando(res.collection).appendPair(str("\x00tag"), str(if (comptime is_decompress) "ZlibBrotliDecompress" else "ZlibBrotliCompress"));
+        return res;
     }
 
     fn createCompress(args: []const V) V {

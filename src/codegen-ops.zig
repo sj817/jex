@@ -1,5 +1,6 @@
 const std = @import("std");
 const native = @import("codegen-native.zig");
+const native_fn = @import("codegen-native-fn.zig");
 const Json = std.json.Value;
 const S = []const u8;
 const WriteError = std.Io.Writer.Error;
@@ -191,10 +192,13 @@ fn isBorrowableGetBase(e: anytype, base: Json, key: Json) bool {
     if (!e.isSimpleNonMutating(key)) return false;
     const bt = tag(base);
     if (is(bt, "global")) return is(tag(key), "str") or is(tag(key), "num");
-    return is(bt, "env") or is(bt, "receiver") or (is(bt, "local") and !e.isNumSlot(@intCast(at(base, 1).integer)));
+    if (!is(bt, "local")) return is(bt, "env") or is(bt, "receiver");
+    const s: usize = @intCast(at(base, 1).integer);
+    return !e.isNumSlot(s) and !e.isBoolSlot(s);
 }
 
 fn emitGetOrWrite(e: anytype, write: bool, args: []const Json) WriteError!void {
+    if (!write and try native.tryEmitGet(e, args)) return;
     const borrow = if (write) e.isBorrowableWriteBase(args[0]) and e.isSimpleNonMutating(args[1]) and e.isSimpleNonMutating(args[2]) else isBorrowableGetBase(e, args[0], args[1]);
     const is_str = args[1] == .array and is(tag(args[1]), "str");
     const is_num = !is_str and !e.async_mode and native.isProvablyNum(e, args[1]);
@@ -391,7 +395,7 @@ pub fn emitLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
 }
 
 fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
-    if (!e.async_mode and try native.tryEmitSlotOp(e, op, args)) return true;
+    if (!e.async_mode and try native_fn.tryEmitSlotOp(e, op, args)) return true;
     if (try emitLiteral(e, op, args)) return true;
     if (is(op, "parameter")) {
         if (e.exceptions) try e.out.print("frame.take(&consumed,{d})", .{args[0].integer}) else try e.out.print("Builtins.arg(frame.args,{d})", .{args[0].integer});

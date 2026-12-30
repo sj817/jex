@@ -28,7 +28,7 @@ const CallableProps = struct {
     }
 
     fn canHaveExpando(k: Collection.Kind) bool {
-        return k == .http_incoming or k == .http_server_res or k == .http_server or k == .event_emitter;
+        return k == .http_incoming or k == .http_server_res or k == .http_server or k == .event_emitter or k == .regexp;
     }
 
     fn ensureExpando(self: *Collection) *Collection {
@@ -190,11 +190,15 @@ const CallableProps = struct {
         const lim = @min(env.items.len, 32);
         var mask: u64 = 0;
         for (env.items[0..lim], 0..) |it, i| {
-            if (it == .collection and it.collection.id == self.id) mask |= (@as(u64, 1) << @as(u6, @intCast(i)));
+            if (it == .collection and it.collection.id == self.id) {
+                mask |= (@as(u64, 1) << @as(u6, @intCast(i)));
+            } else if (it == .collection and it.collection.kind == .array and it.collection.items.len == 1 and it.collection.items[0] == .collection and it.collection.items[0].collection.id == self.id) {
+                mask |= (@as(u64, 1) << @as(u6, @intCast(i + 32)));
+            }
         }
         if (mask == 0) return null;
         for (env.items, 0..) |it, i| {
-            if (i < 32 and (mask & (@as(u64, 1) << @as(u6, @intCast(i)))) != 0) continue;
+            if (i < 32 and (mask & ((@as(u64, 1) << @as(u6, @intCast(i))) | (@as(u64, 1) << @as(u6, @intCast(i + 32))))) != 0) continue;
             if (it.storage()) |n| {
                 Collection.epoch += 1;
                 if (n.reaches(self)) return null;
@@ -205,7 +209,7 @@ const CallableProps = struct {
             if (p.reaches(self)) return null;
         }
         for (env.items[0..lim], 0..) |*slot, i| {
-            if ((mask & (@as(u64, 1) << @as(u6, @intCast(i)))) != 0) slot.replace(.undef);
+            if ((mask & ((@as(u64, 1) << @as(u6, @intCast(i))) | (@as(u64, 1) << @as(u6, @intCast(i + 32))))) != 0) slot.replace(.undef);
         }
         env.owner_slots |= mask;
         return value;
@@ -304,7 +308,7 @@ const CallableProps = struct {
         if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
             if (owner) |o| if (value.storage()) |node| {
                 Collection.epoch += 1;
-                if (node.reaches(o)) fail("cyclic reference");
+                if (node.reaches(o)) @call(.never_inline, CollectionOps.failCycleFrom, .{ if (receiver == .callable) "Function" else CollectionOps.kindLabel(o), "[symbol]", o, node });
             };
             CollectionOps.define(.{ .collection = p }, key.read(), value);
             return;
@@ -321,7 +325,7 @@ const CallableProps = struct {
             };
             if (value.storage()) |node| {
                 Collection.epoch += 1;
-                if (node.reaches(o)) fail("cyclic reference");
+                if (node.reaches(o)) @call(.never_inline, CollectionOps.failCycleFrom, .{ if (receiver == .callable) "Function" else CollectionOps.kindLabel(o), name, o, node });
             }
         }
         CollectionOps.define(.{ .collection = p }, key.read(), value);
