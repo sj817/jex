@@ -22,11 +22,11 @@ type ListenCb = (err: Error | null, address: string) => void
 type RequestInput = {
   method: string
   url: string
-  headers: C.HeaderMap
+  headers?: C.HeaderMap
   rawReq: IncomingMessage | C.InjectRawReq
   rawRes: ServerResponse | C.InjectRawRes
   injectRes?: C.InjectRawRes
-  ip: string
+  ip?: string
   protocol: string
   preloadedBody?: Buffer
 }
@@ -40,6 +40,9 @@ function makeScope(prefix: string, parent?: C.ScopeConfig): C.ScopeConfig {
     decorators: parent ? { ...parent.decorators } : {},
     reqDecorators: parent ? { ...parent.reqDecorators } : {},
     replyDecorators: parent ? { ...parent.replyDecorators } : {},
+    _hasReqDec: parent?._hasReqDec ?? false,
+    _hasReplyDec: parent?._hasReplyDec ?? false,
+    _ctx: parent ? { ...parent._ctx } : {},
     errorHandler: parent?.errorHandler ?? null,
     notFoundHandler: parent?.notFoundHandler ?? null,
   }
@@ -49,17 +52,19 @@ const toHooks = (v?: C.HookInput): C.HookFn[] =>
   !v ? [] : Array.isArray(v) ? (v as readonly C.HookFn[]).slice() : [v as C.HookFn]
 
 const isThenable = (v: unknown): v is PromiseLike<unknown> =>
-  v !== null &&
-  (typeof v === 'object' || typeof v === 'function') &&
-  typeof (v as { then?: unknown }).then === 'function'
+  v instanceof Promise ||
+  (v !== null &&
+    (typeof v === 'object' || typeof v === 'function') &&
+    typeof (v as { then?: unknown }).then === 'function')
 
 function invokeCbAware(
   fn: (...a: unknown[]) => unknown,
   ctx: C.Rec | undefined,
   args: readonly unknown[],
 ): Promise<unknown> {
-  if (fn.length <= args.length)
-    return Promise.resolve().then(() => fn.apply(ctx, args as unknown[]))
+  if (fn.length <= args.length) {
+    try { return Promise.resolve(fn.apply(ctx, args as unknown[])) } catch (e) { return Promise.reject(e) }
+  }
   return new Promise<unknown>((resolve, reject) => {
     let settled = false
     const done = (err?: unknown, val?: unknown) => {
@@ -121,6 +126,20 @@ async function runPayloadHooks(
   return cur
 }
 
+function getMerged(route: C.RouteRecord): Record<C.RouteHookName, C.HookFn[]> {
+  if (!route.merged) {
+    const sh = route.scope.hooks
+    const rh = route.routeHooks
+    route.merged = {
+      preParsing: rh.preParsing.length ? [...sh.preParsing, ...rh.preParsing] : sh.preParsing,
+      preValidation: rh.preValidation.length ? [...sh.preValidation, ...rh.preValidation] : sh.preValidation,
+      preHandler: rh.preHandler.length ? [...sh.preHandler, ...rh.preHandler] : sh.preHandler,
+      onSend: rh.onSend.length ? [...sh.onSend, ...rh.onSend] : sh.onSend,
+      onResponse: rh.onResponse.length ? [...sh.onResponse, ...rh.onResponse] : sh.onResponse,
+    }
+  }
+  return route.merged
+}
 async function runRoutePipeline(
   route: C.RouteRecord,
   req: C.FastifyRequest,
@@ -128,19 +147,19 @@ async function runRoutePipeline(
   rawBody: Buffer,
   ctx: C.Rec,
 ): Promise<void> {
-  const { scope, routeHooks: rh, schema: sc } = route
-  const preP = [...scope.hooks.preParsing, ...rh.preParsing]
-  const raw = preP.length ? await runPayloadHooks(preP, req, reply, rawBody, ctx) : rawBody
+  const m = getMerged(route)
+  const sc = route.schema
+  const raw = m.preParsing.length ? await runPayloadHooks(m.preParsing, req, reply, rawBody, ctx) : rawBody
   if (reply._sent || reply._hijacked) return
   req.body = Buffer.isBuffer(raw)
-    ? C.parseBody(raw, C.headerString(req.headers, 'content-type'))
+    ? (raw.byteLength ? C.parseBody(raw, C.headerString(req.headers, 'content-type')) : undefined)
     : raw
-  if (await runHooks([...scope.hooks.preValidation, ...rh.preValidation], req, reply, ctx)) return
+  if (m.preValidation.length && (await runHooks(m.preValidation, req, reply, ctx))) return
   if (sc?.params) C.validateSection('params', sc.params, req.params, true)
   if (sc?.querystring) C.validateSection('querystring', sc.querystring, req.query, true)
   if (sc?.headers) C.validateSection('headers', sc.headers, req.headers, true)
   if (sc?.body) C.validateSection('body', sc.body, req.body, false)
-  if (await runHooks([...scope.hooks.preHandler, ...rh.preHandler], req, reply, ctx)) return
+  if (m.preHandler.length && (await runHooks(m.preHandler, req, reply, ctx))) return
   const res = await Promise.resolve(route.handler.call(ctx, req, reply))
   if (!reply._sent && !reply._hijacked && res !== reply) reply.send(res)
 }
@@ -184,14 +203,15 @@ async function finalizePayload(
   req: C.FastifyRequest,
   reply: C.FastifyReply,
   ctx: C.Rec,
-): Promise<Buffer> {
-  const onSend = route ? [...scope.hooks.onSend, ...route.routeHooks.onSend] : scope.hooks.onSend
+): Promise<string | Buffer> {
+  const onSend = route ? getMerged(route).onSend : scope.hooks.onSend
   let out: unknown = C.serializePayload(reply, reply._payload)
   if (onSend.length) out = await runPayloadHooks(onSend, req, reply, out, ctx)
-  if (out == null) return Buffer.alloc(0)
+  if (out == null) return C.EMPTY_BUF
+  if (typeof out === 'string') return out
   if (Buffer.isBuffer(out) || out instanceof Uint8Array)
     return Buffer.isBuffer(out) ? out : Buffer.from(out)
-  return Buffer.from(typeof out === 'string' ? out : JSON.stringify(out), 'utf8')
+  return JSON.stringify(out)
 }
 
 function findNotFoundScope(root: C.FastifyRoot, pathname: string): C.ScopeConfig {
@@ -213,24 +233,52 @@ function resolveReqId(root: C.FastifyRoot, headers: C.HeaderMap, rawReq: unknown
   return h || `req-${++root.reqSeq}`
 }
 
-function flushReplyOut(input: RequestInput, method: string, reply: C.FastifyReply, buf: Buffer) {
+function flushReplyOut(
+  input: RequestInput,
+  method: string,
+  reply: C.FastifyReply,
+  payload: string | Buffer,
+) {
   const code = reply._statusCode
   const empty = method === 'HEAD' || code === 204 || code === 304
-  if (code !== 204 && code !== 304 && !reply.hasHeader('content-length'))
-    reply.header('content-length', String(buf.byteLength))
+  const isStr = typeof payload === 'string'
+  const len = isStr ? C.fastByteLength(payload) : payload.byteLength
+  const hdrs = reply._headers
+  const needCl = code !== 204 && code !== 304 && (!reply._hasHeaders || !Object.hasOwn(hdrs, 'content-length'))
   if (input.injectRes) {
+    if (needCl) hdrs['content-length'] = String(len)
     input.injectRes.statusCode = code
-    input.injectRes.headers = { ...reply._headers }
-    input.injectRes.body = empty ? Buffer.alloc(0) : buf
+    input.injectRes.headers = { ...hdrs }
+    input.injectRes.body = empty ? C.EMPTY_BUF : isStr ? Buffer.from(payload, 'utf8') : payload
     return
   }
   const res = input.rawRes as ServerResponse
   res.statusCode = code
-  for (const [k, v] of Object.entries(reply._headers)) res.setHeader(k, v)
-  res.end(empty ? undefined : buf)
+  if (reply._hasHeaders) for (const k in hdrs) res.setHeader(k, hdrs[k])
+  if (needCl) res.setHeader('content-length', String(len))
+  res.end(empty ? undefined : payload)
 }
 
-async function executeRequest(root: C.FastifyRoot, input: RequestInput): Promise<void> {
+function fastOut(inp: RequestInput, m: string, r: C.FastifyReply, out: unknown): void {
+  if (r._hijacked) return
+  flushReplyOut(inp, m, r, out == null ? C.EMPTY_BUF : typeof out === 'string' || Buffer.isBuffer(out) ? out : out instanceof Uint8Array ? Buffer.from(out) : JSON.stringify(out))
+}
+async function fastErr(e: unknown, sc: C.ScopeConfig, q: C.FastifyRequest, r: C.FastifyReply, c: C.Rec, inp: RequestInput, m: string, rt: C.RouteRecord): Promise<void> {
+  await handleError(e, sc, q, r, c)
+  if (!r._hijacked) flushReplyOut(inp, m, r, await finalizePayload(sc, rt, q, r, c))
+}
+function fastFinish(v: unknown, sc: C.ScopeConfig, rt: C.RouteRecord, q: C.FastifyRequest, r: C.FastifyReply, c: C.Rec, inp: RequestInput, m: string, os?: C.HookFn): void {
+  if (!r._sent && !r._hijacked && v !== r) r.send(v)
+  if (r._hijacked) return
+  const ser = C.serializePayload(r, r._payload)
+  if (!os) return fastOut(inp, m, r, ser)
+  try {
+    const nx = os.call(c, q, r, ser)
+    if (isThenable(nx)) Promise.resolve(nx).then((x) => fastOut(inp, m, r, x !== undefined && x !== r ? x : ser), (e) => fastErr(e, sc, q, r, c, inp, m, rt))
+    else fastOut(inp, m, r, nx !== undefined && nx !== r ? nx : ser)
+  } catch (e) { fastErr(e, sc, q, r, c, inp, m, rt) }
+}
+function executeRequest(root: C.FastifyRoot, input: RequestInput): Promise<void> | void {
   const qIdx = input.url.indexOf('?')
   const pathname = qIdx === -1 ? input.url || '/' : input.url.slice(0, qIdx) || '/'
   const qs = qIdx === -1 ? '' : input.url.slice(qIdx + 1)
@@ -239,27 +287,37 @@ async function executeRequest(root: C.FastifyRoot, input: RequestInput): Promise
   const scope = route ? route.scope : findNotFoundScope(root, pathname)
   const method = input.method.toUpperCase()
   const routerPath = route ? route.url : pathname
-  const req = new C.FastifyRequest({
-    method,
-    url: input.url || '/',
-    routerPath,
-    routeOptions: { method: route?.method ?? method, url: routerPath, schema: route?.schema },
-    params: matched?.params ?? {},
-    query: C.parseQueryString(qs),
-    headers: input.headers,
-    id: resolveReqId(root, input.headers, input.rawReq),
-    ip: input.ip,
-    hostname: C.headerString(input.headers, 'host').replace(/:\d+$/, ''),
-    protocol: input.protocol,
-    raw: input.rawReq,
-    log: root.log,
-  })
+  const req = new C.FastifyRequest(
+    method, input.url || '/', routerPath,
+    route ? route.routeOptions : { method, url: routerPath },
+    matched?.params ?? {}, qs ? C.parseQueryString(qs) : {}, input.protocol, input.rawReq, root.log,
+    input.headers, input.headers ? resolveReqId(root, input.headers, input.rawReq) : undefined, input.ip,
+    input.headers ? C.headerString(input.headers, 'host').replace(/:\d+$/, '') : undefined,
+    input.headers ? undefined : root,
+  )
   const reply = new C.FastifyReply(input.rawRes, root.log)
-  Object.assign(req, scope.reqDecorators)
-  Object.assign(reply, scope.replyDecorators)
-  const ctx: C.Rec = { ...scope.decorators, log: root.log }
+  if (scope._hasReqDec) Object.assign(req, scope.reqDecorators)
+  if (scope._hasReplyDec) Object.assign(reply, scope.replyDecorators)
+  const ctx: C.Rec = scope._ctx
+  const bodiless = (method === 'GET' || method === 'HEAD') && (input.rawReq as { _hasBody?: boolean })._hasBody === false
+  if (route && bodiless && input.preloadedBody === undefined && !route.schema && !scope.hooks.onRequest.length) {
+    const m = getMerged(route)
+    if (!m.preParsing.length && !m.preValidation.length && !m.preHandler.length && !m.onResponse.length && (m.onSend.length === 0 || (m.onSend.length === 1 && m.onSend[0].length <= 3))) {
+      const os = m.onSend[0]
+      try {
+        const ret = route.handler.call(ctx, req, reply)
+        if (isThenable(ret)) Promise.resolve(ret).then((v) => fastFinish(v, scope, route, req, reply, ctx, input, method, os), (e) => fastErr(e, scope, req, reply, ctx, input, method, route))
+        else fastFinish(ret, scope, route, req, reply, ctx, input, method, os)
+        return
+      } catch (e) { fastErr(e, scope, req, reply, ctx, input, method, route); return }
+    }
+  }
+  return executeRequestSlow(root, input, route, scope, method, req, reply, ctx)
+}
+async function executeRequestSlow(root: C.FastifyRoot, input: RequestInput, route: C.RouteRecord | null, scope: C.ScopeConfig, method: string, req: C.FastifyRequest, reply: C.FastifyReply, ctx: C.Rec): Promise<void> {
   try {
-    if (!(await runHooks(scope.hooks.onRequest, req, reply, ctx))) {
+    const onReq = scope.hooks.onRequest
+    if (!onReq.length || !(await runHooks(onReq, req, reply, ctx))) {
       if (!route && scope.notFoundHandler) {
         const nf = await Promise.resolve(scope.notFoundHandler.call(ctx, req, reply))
         if (!reply._sent && !reply._hijacked && nf !== reply) reply.send(nf)
@@ -270,9 +328,12 @@ async function executeRequest(root: C.FastifyRoot, input: RequestInput): Promise
           statusCode: 404,
         })
       } else {
+        const bodiless = (method === 'GET' || method === 'HEAD') && (input.rawReq as { _hasBody?: boolean })._hasBody === false
         const raw =
           input.preloadedBody ??
-          (await C.readRawBody(input.rawReq as IncomingMessage, root.options.bodyLimit))
+          (bodiless
+            ? C.EMPTY_BUF
+            : await C.readRawBody(input.rawReq as IncomingMessage, root.options.bodyLimit))
         await runRoutePipeline(route, req, reply, raw, ctx)
       }
     }
@@ -281,9 +342,7 @@ async function executeRequest(root: C.FastifyRoot, input: RequestInput): Promise
   }
   if (!reply._hijacked)
     flushReplyOut(input, method, reply, await finalizePayload(scope, route, req, reply, ctx))
-  const onResp = route
-    ? [...scope.hooks.onResponse, ...route.routeHooks.onResponse]
-    : scope.hooks.onResponse
+  const onResp = route ? getMerged(route).onResponse : scope.hooks.onResponse
   for (const fn of onResp) {
     try {
       await invokeCbAware(fn, ctx, [req, reply])
@@ -293,18 +352,7 @@ async function executeRequest(root: C.FastifyRoot, input: RequestInput): Promise
 
 function createHttpServer(root: C.FastifyRoot): Server {
   return http.createServer((req: IncomingMessage, res: ServerResponse) => {
-    const headers: C.HeaderMap = {}
-    for (const [k, v] of Object.entries(req.headers)) headers[k.toLowerCase()] = v
-    const sock = req.socket as { remoteAddress?: string; encrypted?: boolean } | undefined
-    void executeRequest(root, {
-      method: req.method || 'GET',
-      url: req.url || '/',
-      headers,
-      rawReq: req,
-      rawRes: res,
-      ip: sock?.remoteAddress || '127.0.0.1',
-      protocol: sock?.encrypted ? 'https' : 'http',
-    })
+    void executeRequest(root, { method: req.method || 'GET', url: req.url || '/', rawReq: req, rawRes: res, protocol: 'http' })
   })
 }
 
@@ -372,14 +420,10 @@ export class FastifyInstance {
       onResponse: toHooks(opts.onResponse),
     }
     for (const m of Array.isArray(opts.method) ? opts.method : [opts.method]) {
+      const up = m.toUpperCase()
       this._root.routes.push({
-        method: m.toUpperCase(),
-        url: fullUrl,
-        segments,
-        schema: opts.schema,
-        routeHooks,
-        handler: opts.handler,
-        scope: this._scope,
+        method: up, url: fullUrl, segments, schema: opts.schema, routeHooks,
+        handler: opts.handler, scope: this._scope, routeOptions: { method: up, url: fullUrl, schema: opts.schema },
       })
     }
     return this
@@ -434,10 +478,11 @@ export class FastifyInstance {
   }
   addHook(name: C.HookName, fn: C.HookFn): this {
     this._scope.hooks[name].push(fn)
+    for (const r of this._root.routes) r.merged = undefined
     return this
   }
   decorate(name: string, value: unknown): this {
-    this._scope.decorators[name] = value
+    this._scope.decorators[name] = value; this._scope._ctx[name] = value
     ;(this as unknown as C.Rec)[name] = value
     return this
   }
@@ -445,14 +490,14 @@ export class FastifyInstance {
     return Object.hasOwn(this._scope.decorators, name)
   }
   decorateRequest(name: string, value: unknown): this {
-    this._scope.reqDecorators[name] = value
+    this._scope.reqDecorators[name] = value; this._scope._hasReqDec = true
     return this
   }
   hasRequestDecorator(name: string): boolean {
     return Object.hasOwn(this._scope.reqDecorators, name)
   }
   decorateReply(name: string, value: unknown): this {
-    this._scope.replyDecorators[name] = value
+    this._scope.replyDecorators[name] = value; this._scope._hasReplyDec = true
     return this
   }
   hasReplyDecorator(name: string): boolean {
@@ -537,6 +582,7 @@ export class FastifyInstance {
 export function fastify(opts?: C.FastifyOptions): FastifyInstance {
   const { resolved, log } = C.resolveOptions(opts)
   const rootScope = makeScope('')
+  rootScope._ctx = { log }
   return new FastifyInstance(
     { options: resolved, routes: [], scopes: [], rootScope, pending: [], reqSeq: 0, log },
     rootScope,

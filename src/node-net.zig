@@ -335,21 +335,27 @@ const NetRuntime = struct {
             sock.listeners[0].emit(&.{});
             did = true;
         }
-        sock.ev_mutex.lockUncancelable(global_io);
-        var chunks = sock.in_chunks;
-        sock.in_chunks = .empty;
-        sock.ev_mutex.unlock(global_io);
-        defer chunks.deinit(work_alloc);
-        for (chunks.items) |c| {
-            defer work_alloc.free(c);
-            if (pending == null and !sock.f.destroyed) {
-                sock.bytes_read += c.len;
-                sock.buffered_in.append(allocator, allocator.dupe(u8, c) catch @panic("out of memory")) catch @panic("out of memory");
-                sock.flushBuffered();
-                did = true;
+        while (true) {
+            const done = sock.reader_done.load(.acquire);
+            sock.ev_mutex.lockUncancelable(global_io);
+            var chunks = sock.in_chunks;
+            sock.in_chunks = .empty;
+            sock.ev_mutex.unlock(global_io);
+            defer chunks.deinit(work_alloc);
+            if (chunks.items.len == 0) {
+                if (!done) return did;
+                break;
+            }
+            for (chunks.items) |c| {
+                defer work_alloc.free(c);
+                if (pending == null and !sock.f.destroyed) {
+                    sock.bytes_read += c.len;
+                    sock.buffered_in.append(allocator, allocator.dupe(u8, c) catch @panic("out of memory")) catch @panic("out of memory");
+                    sock.flushBuffered();
+                    did = true;
+                }
             }
         }
-        if (!sock.reader_done.load(.acquire)) return did;
         if (sock.err_code) |code| {
             if (pending == null and sock.pending_err == .undef) sock.pending_err = makeNetErr(code, sock.err_syscall, sock.err_msg);
         } else {

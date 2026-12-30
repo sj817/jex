@@ -199,8 +199,17 @@ const HttpClientRuntime = struct {
             defer err_v.drop();
             _ = NodeHttpAgent.emitListWithReceiver(&req.listeners[1], req_v, &.{err_v});
         } else {
-            const inc = allocator.create(HttpIncoming) catch @panic("out of memory");
-            inc.* = .{ .method_owned = false, .http_version = job.http_version, .http_ver_owned = true, .slices_on_work_alloc = true, .status_code = job.status_code, .status_message = job.status_message, .raw_headers = job.res_headers, .body = job.res_body };
+            const inc = HttpObjPool.acquireIncoming();
+            inc.raw_headers.deinit(allocator);
+            inc.method_owned = false;
+            inc.url_owned = false;
+            inc.http_version = job.http_version;
+            inc.http_ver_owned = true;
+            inc.slices_on_work_alloc = true;
+            inc.status_code = job.status_code;
+            inc.status_message = job.status_message;
+            inc.raw_headers = job.res_headers;
+            inc.body = job.res_body;
             job.http_version = &.{};
             job.status_message = &.{};
             job.res_headers = .empty;
@@ -265,10 +274,10 @@ const NodeHttpClient = struct {
         .{"sec-fetch-mode"},   .{"sec-fetch-site"}, .{"sec-fetch-dest"}, .{"if-none-match"},   .{"set-cookie"},      .{"location"},   .{"content-encoding"},
     });
     const static_raw_headers = std.StaticStringMap(void).initComptime(.{
-        .{"Host"}, .{"host"}, .{"Connection"}, .{"connection"}, .{"Content-Type"}, .{"content-type"}, .{"Content-Length"}, .{"content-length"}, .{"User-Agent"}, .{"user-agent"}, .{"Accept"}, .{"accept"}, .{"Accept-Encoding"}, .{"accept-encoding"}, .{"Authorization"}, .{"authorization"}, .{"Cookie"}, .{"cookie"}, .{"Cache-Control"}, .{"cache-control"}, .{"Keep-Alive"}, .{"keep-alive"}, .{"Transfer-Encoding"}, .{"transfer-encoding"}, .{"Set-Cookie"}, .{"set-cookie"},
+        .{"Host"}, .{"host"}, .{"Connection"}, .{"connection"}, .{"Content-Type"}, .{"content-type"}, .{"Content-Length"}, .{"content-length"}, .{"User-Agent"}, .{"user-agent"}, .{"Accept"}, .{"accept"}, .{"Accept-Encoding"}, .{"accept-encoding"}, .{"Authorization"}, .{"authorization"}, .{"Cookie"}, .{"cookie"}, .{"Cache-Control"}, .{"cache-control"}, .{"Keep-Alive"}, .{"keep-alive"}, .{"Transfer-Encoding"}, .{"transfer-encoding"}, .{"Set-Cookie"}, .{"set-cookie"}, .{"X-Powered-By"}, .{"x-powered-by"}, .{"ETag"}, .{"etag"}, .{"Vary"}, .{"vary"}, .{"Date"}, .{"date"},
     });
     const common_hdr_vals = std.StaticStringMap(void).initComptime(.{
-        .{"keep-alive"}, .{"close"}, .{"*/*"}, .{"application/json"}, .{"application/json; charset=utf-8"}, .{"text/plain"}, .{"text/plain; charset=utf-8"}, .{"text/html"}, .{"text/html; charset=utf-8"}, .{"gzip, deflate, br"}, .{"gzip, deflate"}, .{"gzip"}, .{"chunked"}, .{"no-cache"}, .{"Express"}, .{"Accept-Encoding"},
+        .{"keep-alive"}, .{"close"}, .{"*/*"}, .{"application/json"}, .{"application/json; charset=utf-8"}, .{"text/plain"}, .{"text/plain; charset=utf-8"}, .{"text/html"}, .{"text/html; charset=utf-8"}, .{"gzip, deflate, br"}, .{"gzip, deflate"}, .{"gzip"}, .{"chunked"}, .{"no-cache"}, .{"Express"}, .{"Accept-Encoding"}, .{"jex-express"}, .{"jex-koa"}, .{"jex-hono"}, .{"jex-polka"}, .{"jex-fastify"}, .{"0"},
     });
 
     fn makePair(alloc: std.mem.Allocator, name: []const u8, val: []const u8) HttpHeaderPair {

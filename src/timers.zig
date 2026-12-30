@@ -55,7 +55,7 @@ const EventLoop = struct {
         if (wake_state.swap(2, .seq_cst) == 1) global_io.futexWake(u32, &wake_state.raw, 1);
     }
     fn hasFastWakeIo() bool {
-        if (comptime feat.http_node) if (HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive()) return true;
+        if (comptime feat.http_node) if (HttpClientRuntime.hasActive()) return true;
         if (comptime feat.fetch) if (FetchRuntime.hasActive()) return true;
         if (comptime feat.net) if (NetRuntime.hasActive() or DgramRuntime.hasActive()) return true;
         return false;
@@ -490,6 +490,24 @@ const EventLoop = struct {
             purgeCancelled();
             if (ran_timers or ran_imms or Microtasks.hasPending() or immediates.items.len > 0 or RtHelpers.hasPendingCalls()) {
                 just_did_work = true;
+                continue;
+            }
+            if ((comptime feat.http_node) and HttpServerRuntime.hasActive()) {
+                just_did_work = false;
+                const other_io = (if (comptime feat.http_node) HttpClientRuntime.hasActive() else false) or (if (comptime feat.fetch) FetchRuntime.hasActive() else false) or hasPollingNetworkWork();
+                var cap_ms: i32 = if (HttpServerRuntime.hasPendingPipeline()) 0 else if (other_io) 1 else 50;
+                if (nextWaitNs()) |wait_ns| {
+                    if (wait_ns <= 0) cap_ms = 0 else {
+                        const t_ms: i32 = @intCast(@min(@divTrunc(wait_ns + std.time.ns_per_ms - 1, std.time.ns_per_ms), @as(i96, cap_ms)));
+                        cap_ms = t_ms;
+                    }
+                }
+                if (HttpServerRuntime.pollWait(cap_ms)) {
+                    if (pending != null) break;
+                    Microtasks.drainTick();
+                    just_did_work = true;
+                    continue;
+                }
                 continue;
             }
             const allow_spin = just_did_work and hasFastWakeIo();

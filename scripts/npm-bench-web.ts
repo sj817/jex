@@ -2,6 +2,12 @@ import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  DEFAULT_CONC_CONNS,
+  DEFAULT_CONC_PER_CONN,
+  DEFAULT_SEQ_REQS,
+  runKeepAliveBench,
+} from './http-keepalive-load.ts'
 
 type WebAppSpec = {
   readonly id: string
@@ -47,8 +53,7 @@ type BenchCtx = {
 }
 
 const win = process.platform === 'win32'
-const [COLD_RUNS, WARMUP_REQS, BENCH_REQS, CONC_WORKERS, CONC_PER_WORKER] = [3, 20, 300, 10, 30]
-const CONC_REQS = CONC_WORKERS * CONC_PER_WORKER
+const COLD_RUNS = 3
 
 const SHUTDOWN_HEAD = `const serveMode = process.argv[2] === '--serve'
 let resolveShutdown: (() => void) | null = null
@@ -423,23 +428,8 @@ async function measureThroughput(
   const { port, bootMs } = ready
 
   const base = `http://127.0.0.1:${port}`
-  const hit = async (n: number, label: string) => {
-    for (let i = 0; i < n; i++) {
-      const r = await fetch(`${base}${benchPath}`)
-      await r.text()
-      if (r.status !== 200) throw new Error(`${label} status ${r.status}`)
-    }
-  }
   try {
-    await hit(WARMUP_REQS, 'warmup')
-    const t0 = performance.now()
-    await hit(BENCH_REQS, 'bench')
-    const rps = BENCH_REQS / ((performance.now() - t0) / 1000)
-    const t1 = performance.now()
-    await Promise.all(
-      Array.from({ length: CONC_WORKERS }, () => hit(CONC_PER_WORKER, 'bench-conc')),
-    )
-    const concRps = CONC_REQS / ((performance.now() - t1) / 1000)
+    const { rps, concRps } = await runKeepAliveBench(port, benchPath)
     return { ok: true, bootMs, rps, concRps, error: '' }
   } catch (err: unknown) {
     return {
@@ -537,7 +527,7 @@ function printWebMarkdown(rows: readonly WebBenchRow[], fast: boolean) {
   const pass = rows.filter((r) => r.status === 'PASS').length
   const profile = fast ? 'ReleaseFast (--fast)' : 'ReleaseSmall'
   console.log(
-    `\nWeb summary (${profile}): ${pass}/${rows.length} HTTP apps passed Node 24 parity, 0-leak ARC, cold start (median of ${COLD_RUNS}), ${BENCH_REQS}-req seq & ${CONC_WORKERS}x${CONC_PER_WORKER} conc throughput.`,
+    `\nWeb summary (${profile}): ${pass}/${rows.length} HTTP apps passed Node 24 parity, 0-leak ARC, cold start (median of ${COLD_RUNS}), ${DEFAULT_SEQ_REQS}-req keep-alive seq & ${DEFAULT_CONC_CONNS}x${DEFAULT_CONC_PER_CONN} persistent keep-alive conc throughput.`,
   )
 }
 

@@ -344,9 +344,11 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
             "const FormDataBuiltin = struct {}; const FetchBuiltin = struct {}; const FetchRuntime = struct {};\n",
     );
     if (f.http_node) {
+        try out.writeAll(@embedFile("node-http-io.zig"));
         try out.writeAll(@embedFile("node-http-server.zig"));
         try out.writeAll(@embedFile("node-http-pool.zig"));
         try out.writeAll(@embedFile("node-http-client.zig"));
+        try out.writeAll(@embedFile("node-http-objs.zig"));
         try out.writeAll(@embedFile("node-http-agent.zig"));
     } else try out.writeAll(
         "const HttpServer = opaque {}; const HttpIncoming = opaque {}; const HttpServerRes = opaque {}; const HttpClientReq = opaque {}; " ++

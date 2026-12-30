@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { lower } from '../src/frontend.ts'
 import { stage33CDirectSubstrHttp63Tests } from './c-direct-substr-http-63.ts'
+import { stage35CNbHttpExpress65Tests } from './c-nb-http-express-65.ts'
 import { stage32CSlabPicHttp62Tests } from './c-slab-pic-http-62.ts'
 import { stage34CSraSoaDefineIc64Tests } from './c-sra-soa-defineic-64.ts'
 import { stage31CStartupJson61Tests } from './c-startup-json-61.ts'
@@ -255,6 +256,7 @@ try {
   stage32CSlabPicHttp62Tests(runner)
   stage33CDirectSubstrHttp63Tests(runner)
   stage34CSraSoaDefineIc64Tests(runner)
+  stage35CNbHttpExpress65Tests(runner)
 
   const mutation = join(tmp, 'mutation.ts')
   const source = `

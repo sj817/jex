@@ -9,44 +9,23 @@ import Route from 'express/lib/router/route'
 import finalhandler from 'finalhandler'
 import mixin from 'merge-descriptors'
 import serveStatic from 'serve-static'
-
-interface ExpressReq {
-  app?: unknown
-  [key: string]: unknown
-}
-
-interface ExpressRes {
-  req?: unknown
-  app?: unknown
-  locals?: Record<string, unknown>
-  setHeader(name: string, value: string): void
-  [key: string]: unknown
-}
-
-interface ExpressRouter {
-  use(fn: unknown): void
-  handle(req: ExpressReq, res: ExpressRes, done: unknown): void
-}
+import {
+  type BodyParserFactory,
+  configureFastPrototypes,
+  createFastJson,
+  createFastSetHeader,
+  type ExpressApp,
+  type ExpressReq,
+  type ExpressRes,
+  type ExpressRouter,
+  installFastRouter,
+  type ProtoJsonFn,
+  type ProtoSetFn,
+  tryFastHandle,
+  wrapBodyParser,
+} from './express-fast.ts'
 
 type RouterCreator = (options?: { caseSensitive?: boolean; strict?: boolean }) => ExpressRouter
-
-interface ExpressApp {
-  (req: ExpressReq, res: ExpressRes, next?: unknown): void
-  init(): void
-  lazyrouter(): void
-  get(name: string): unknown
-  enabled(name: string): boolean
-  handle(req: ExpressReq, res: ExpressRes, callback?: unknown): void
-  on?: (ev: string, fn: (...args: unknown[]) => void) => unknown
-  once?: (ev: string, fn: (...args: unknown[]) => void) => unknown
-  off?: (ev: string, fn: (...args: unknown[]) => void) => unknown
-  addListener?: (ev: string, fn: (...args: unknown[]) => void) => unknown
-  removeListener?: (ev: string, fn: (...args: unknown[]) => void) => unknown
-  emit?: (ev: string, ...args: unknown[]) => boolean
-  request: object
-  response: object
-  _router?: ExpressRouter
-}
 
 interface ExpressV4Factory {
   (): ExpressApp
@@ -64,7 +43,13 @@ interface ExpressV4Factory {
 }
 
 const makeRouter = Router as unknown as RouterCreator
-const makeQuery = query as unknown as (fn: unknown) => unknown
+const protoSet = (resProto as { set: ProtoSetFn }).set
+const protoJson = (resProto as { json: ProtoJsonFn }).json
+const protoSend = (resProto as { send: unknown }).send
+const fastSetHeader = createFastSetHeader(protoSet)
+const fastJson = createFastJson(protoJson, protoSend, fastSetHeader)
+
+function noop(): void {}
 
 function attachFallbackEmitter(app: ExpressApp): void {
   const ee = new EventEmitter()
@@ -89,66 +74,81 @@ function createApplication(): ExpressApp {
   const rawApp = (req: ExpressReq, res: ExpressRes, next?: unknown): void => {
     ;(rawApp as unknown as ExpressApp).handle(req, res, next)
   }
-  const app = rawApp as unknown as ExpressApp
+  const app = rawApp as unknown as ExpressApp & { lazyrouter(): void }
   mixin(app, EventEmitter.prototype, false)
   if (typeof app.on !== 'function') attachFallbackEmitter(app)
   mixin(app, proto, false)
-  app.request = Object.create(reqProto)
-  // Acyclic ARC accessors: avoid req.next -> next -> done -> req and req.res <-> res.req cycles.
-  Object.defineProperty(app.request, 'next', {
-    configurable: true,
-    get() {
-      return undefined
-    },
-    set() {},
-  })
-  Object.defineProperty(app.request, 'fresh', {
-    configurable: true,
-    get() {
-      return false
-    },
-  })
-  app.response = Object.create(resProto)
+  configureFastPrototypes(app, reqProto, resProto, fastSetHeader, fastJson)
+  app.enabled = function enabled(this: ExpressApp, name: string): boolean {
+    return Boolean(this.settings[name])
+  }
+  app.disabled = function disabled(this: ExpressApp, name: string): boolean {
+    return !this.settings[name]
+  }
   // Override lazyrouter so middleware.init(this) does not form an app -> _router -> stack -> app cycle.
+  // Also skip mounting express/lib/middleware/query because app.request.query is now lazy & memoized.
   app.lazyrouter = function lazyrouter(this: ExpressApp) {
     if (!this._router) {
-      const r = makeRouter({
-        caseSensitive: this.enabled('case sensitive routing'),
-        strict: this.enabled('strict routing'),
+      this._router = makeRouter({
+        caseSensitive: Boolean(this.settings['case sensitive routing']),
+        strict: Boolean(this.settings['strict routing']),
       })
-      r.use(makeQuery(this.get('query parser fn')))
-      this._router = r
     }
   }
+  installFastRouter(app)
   app.handle = function handle(
     this: ExpressApp,
     req: ExpressReq,
     res: ExpressRes,
     callback?: unknown,
   ) {
-    const done =
-      typeof callback === 'function'
-        ? (callback as (err?: unknown) => void)
-        : (finalhandler(req, res, {
-            env: this.get('env'),
-            onerror() {},
-          }) as (err?: unknown) => void)
-    if (!this._router) {
-      done()
-      return
+    const appRef = this
+    const settings = this.settings
+    if (settings ? settings['x-powered-by'] : this.enabled('x-powered-by')) {
+      res.setHeader('X-Powered-By', 'Express')
     }
-    if (this.enabled('x-powered-by')) res.setHeader('X-Powered-By', 'Express')
     res.req = req
     req.app = this
     res.app = this
     Object.setPrototypeOf(req, this.request)
     Object.setPrototypeOf(res, this.response)
-    if (!res.locals) res.locals = Object.create(null)
-    this._router.handle(req, res, done)
+    let doneFn = typeof callback === 'function' ? (callback as (err?: unknown) => void) : null
+    const getDone = (): ((err?: unknown) => void) => {
+      if (!doneFn) {
+        doneFn = (err?: unknown) => {
+          finalhandler(req, res, {
+            env: (settings ? settings.env : appRef.get('env')) as string | undefined,
+            onerror: noop,
+          })(err)
+        }
+      }
+      return doneFn
+    }
+    const runFallback = (err?: unknown): void => {
+      if (err !== undefined) {
+        getDone()(err)
+        return
+      }
+      const router = this._router
+      if (!router) {
+        getDone()()
+        return
+      }
+      router.handle(req, res, getDone())
+    }
+    if (this === app && tryFastHandle(this, req, res, runFallback)) return
+    runFallback()
   }
   app.init()
+  app._jexDefaultEtagFn = app.settings['etag fn']
+  app._jexDefaultQueryFn = app.settings['query parser fn']
   return app
 }
+
+const jsonParser = wrapBodyParser(bodyParser.json as BodyParserFactory, true)
+const rawParser = wrapBodyParser(bodyParser.raw as BodyParserFactory, true)
+const textParser = wrapBodyParser(bodyParser.text as BodyParserFactory, true)
+const urlencodedParser = wrapBodyParser(bodyParser.urlencoded as BodyParserFactory, true)
 
 const factory = createApplication as unknown as ExpressV4Factory
 factory.application = proto
@@ -156,20 +156,20 @@ factory.request = reqProto
 factory.response = resProto
 factory.Route = Route
 factory.Router = Router
-factory.json = bodyParser.json
+factory.json = jsonParser
 factory.query = query
-factory.raw = bodyParser.raw
+factory.raw = rawParser
 factory.static = serveStatic
-factory.text = bodyParser.text
-factory.urlencoded = bodyParser.urlencoded
+factory.text = textParser
+factory.urlencoded = urlencodedParser
 
 export const application = proto
 export const request = reqProto
 export const response = resProto
 export { query, Route, Router }
-export const json = bodyParser.json
-export const raw = bodyParser.raw
+export const json = jsonParser
+export const raw = rawParser
 export { serveStatic as static }
-export const text = bodyParser.text
-export const urlencoded = bodyParser.urlencoded
+export const text = textParser
+export const urlencoded = urlencodedParser
 export default createApplication

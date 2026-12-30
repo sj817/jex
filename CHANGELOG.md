@@ -1,10 +1,17 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.64`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.65`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.64`）
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.65`）
+
+### `v0.1.0-alpha.65` — 2026-12-31
+
+- **非阻塞 `WSAPoll`/`poll` HTTP/1.1 引擎、对象/缓冲池化、栈上轮询缓冲与 Web 框架热路径提速**：
+  - **非阻塞 HTTP/1.1 I/O 与对象池化（`src/node-http-io.zig`、`src/node-http-objs.zig`、`src/node-http-server.zig`、`src/node-http-agent.zig`、`src/node-http-client.zig`、`src/node-net.zig`、`src/timers.zig`、`src/codegen-rt.zig`）**：新增基于 `WSAPoll`/`poll` 的非阻塞 HTTP/1.1 连接多路复用器与零冗余拷贝 `HttpObjPool`（兼容 `NodeHttpsServer` `from_pool == false` 双来源）；`writeDirectChunk` 直传 `self.status_message` 以命中 `"HTTP/1.1 200 OK\r\n"` 常量快路径；`pollWait` 对 `<= 64` 句柄改用栈上 `PollFd`/`PollEntry` 缓冲消除每轮堆分配；同步优化 `HttpIncoming` 客户端响应头驻留与池化（`FIB_ZIG_LINES = 5987 < 6000`）。
+  - **Express 4/5 零正则路由、Koa 2/3 与 Fastify 4/5 热路径精简（`compat/express-fast.ts`、`compat/express-v4.ts`、`compat/express.ts`、`compat/koa-v3.ts`、`compat/fastify-core.ts`、`compat/fastify-http.ts`、`compat/fastify.ts`）**：Express 4/5 接入零正则快速路由匹配；Koa 2/3 消除 `createContext` 临时对象与多次 `Object.assign`，落地惰性 `ctx.state`、`indexOf('?')` 零数组拆分、同请求缓存 `query` 与纯 ASCII `parseQs`、`Object.hasOwn(MIME, input)` 快查及 1/2 中间件 `compose` 快路径；Fastify 4/5 拆分 `compat/fastify-http.ts`，落地 `matchSegmentsFast` 游标匹配、缓存合并生命周期钩子数组与惰性请求属性 getter（`headers`/`id`/`ip`/`hostname`）。
+  - **回归验证与官方基准（`examples/c-nb-http-express-65.ts`、`tests/c-nb-http-express-65.ts`、`tests/fixtures/c-nb-http-65-noarc.ts`、`scripts/npm-bench-web.ts`、`scripts/http-keepalive-load.ts`）**：`npm run check` **444** 项测试 + **250** 项无效源码 / **273** 项 no-ARC 写入 / **87** 项运行期拒绝 / **10** 项未捕获异常 100% 通过、0 泄漏；`perf-bench.ts --fast` **8/8** 通过（`cold_boot` **0.005 vs 35.2 ms [7031.40x]**、`fib(38)` **108.5 vs 212.2 ms [1.96x]**、`vec_sra (20M)` **17.8 vs 84.7 ms [4.76x]**）；`npm-bench-web.ts --fast` 持久连接 Keep-Alive **8/8** 通过（`polka` 顺序 **16767** / 32 并发 **39128 req/s**、`hono` **13357 / 27212 req/s**、`koa@2` **16698 / 33350 req/s**、`koa@3` **16575 / 33490 req/s**、`express@4` **11935 / 25648 req/s**、`fastify@5` **13071 / 30427 req/s**、`express@5` **9601 / 18557 req/s**、原生 SQLite API **18312 / 38081 req/s**，全部 **0B**）；`npm-bench.ts` **23/31** 零修改直编通过、0 泄漏。
 
 ### `v0.1.0-alpha.64` — 2026-12-30
 

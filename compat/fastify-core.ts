@@ -2,7 +2,7 @@
 // logger, and completely decoupled FastifyRequest & FastifyReply (zero cross-references).
 
 import { Buffer } from 'node:buffer'
-import http, { type IncomingMessage, type ServerResponse } from 'node:http'
+import http, { type IncomingMessage } from 'node:http'
 
 export type Rec = Record<string, unknown>
 export type HeaderVal = string | string[]
@@ -100,6 +100,9 @@ export type ScopeConfig = {
   decorators: Rec
   reqDecorators: Rec
   replyDecorators: Rec
+  _hasReqDec: boolean
+  _hasReplyDec: boolean
+  _ctx: Rec
   errorHandler: ErrorHandler | null
   notFoundHandler: NotFoundHandler | null
 }
@@ -112,6 +115,8 @@ export type RouteRecord = {
   routeHooks: RouteHookSet
   handler: RouteHandler
   scope: ScopeConfig
+  routeOptions: { method: string; url: string; schema?: RouteSchema }
+  merged?: Record<RouteHookName, HookFn[]>
 }
 export type PendingPlugin = {
   parentScope: ScopeConfig
@@ -135,7 +140,12 @@ export type InjectRawReq = {
 }
 export type InjectRawRes = { statusCode: number; headers: Record<string, HeaderVal>; body: Buffer }
 
+export const EMPTY_BUF = Buffer.alloc(0)
 export const statusText = (code: number): string => http.STATUS_CODES[code] ?? 'Unknown'
+export function fastByteLength(s: string): number {
+  for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) >= 128) return Buffer.byteLength(s)
+  return s.length
+}
 
 export function createFastifyError(
   statusCode: number,
@@ -243,6 +253,35 @@ function matchSegments(
   return segs.length === normParts.length ? params : null
 }
 
+function matchSegmentsFast(
+  segs: readonly RouteSegment[],
+  pathname: string,
+): Record<string, string> | null {
+  const len = pathname.length
+  if (segs.length === 0) return len <= 1 ? {} : null
+  const params: Record<string, string> = {}
+  let pos = pathname.charCodeAt(0) === 47 ? 1 : 0
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i]
+    if (seg.kind === 'wildcard') {
+      const rest = pos <= len ? pathname.slice(pos) : ''
+      params['*'] = rest.indexOf('%') === -1 ? rest : decodeURIComponent(rest)
+      return params
+    }
+    if (pos > len || (pos === len && len > 0)) return null
+    let slash = pathname.indexOf('/', pos)
+    if (slash === -1) slash = len
+    if (seg.kind === 'param') {
+      const val = pathname.slice(pos, slash)
+      params[seg.value] = val.indexOf('%') === -1 ? val : decodeURIComponent(val)
+    } else if (slash - pos !== seg.value.length || !pathname.startsWith(seg.value, pos)) {
+      return null
+    }
+    pos = slash + 1
+  }
+  return pos === len + 1 ? params : null
+}
+
 export function matchRoute(
   routes: readonly RouteRecord[],
   method: string,
@@ -250,18 +289,25 @@ export function matchRoute(
   opts: ResolvedOptions,
 ): { route: RouteRecord; params: Record<string, string> } | null {
   const upper = method.toUpperCase()
-  const rawTrim =
-    opts.ignoreTrailingSlash && pathname.length > 1 && pathname.endsWith('/')
-      ? pathname.slice(0, -1)
-      : pathname || '/'
-  const norm = opts.caseSensitive ? rawTrim : rawTrim.toLowerCase()
-  const rawParts = rawTrim === '/' ? [] : rawTrim.slice(1).split('/')
-  const normParts = norm === '/' ? [] : norm.slice(1).split('/')
+  const fast = opts.caseSensitive && !opts.ignoreTrailingSlash
+  const p = pathname || '/'
+  let rawParts: string[] | null = null
+  let normParts: string[] | null = null
   let fallback: { route: RouteRecord; params: Record<string, string> } | null = null
   for (const route of routes) {
     const exact = route.method === upper
     if (!exact && !(upper === 'HEAD' && route.method === 'GET') && route.method !== '*') continue
-    const params = matchSegments(route.segments, rawParts, normParts)
+    let params: Record<string, string> | null
+    if (fast) params = matchSegmentsFast(route.segments, p)
+    else {
+      if (!rawParts) {
+        const rawTrim = opts.ignoreTrailingSlash && p.length > 1 && p.endsWith('/') ? p.slice(0, -1) : p
+        const norm = opts.caseSensitive ? rawTrim : rawTrim.toLowerCase()
+        rawParts = rawTrim === '/' ? [] : rawTrim.slice(1).split('/')
+        normParts = norm === '/' ? [] : norm.slice(1).split('/')
+      }
+      params = matchSegments(route.segments, rawParts, normParts!)
+    }
     if (!params) continue
     if (exact) return { route, params }
     if (!fallback) fallback = { route, params }
@@ -269,13 +315,28 @@ export function matchRoute(
   return fallback
 }
 
+function putQs(out: Record<string, HeaderVal>, k: string, v: string): void {
+  const p = Object.hasOwn(out, k) ? out[k] : undefined
+  out[k] = p === undefined ? v : Array.isArray(p) ? [...p, v] : [p, v]
+}
 export function parseQueryString(qs: string): Record<string, HeaderVal> {
   const out: Record<string, HeaderVal> = {}
   if (!qs) return out
-  for (const [k, v] of new URLSearchParams(qs)) {
-    const prev = Object.hasOwn(out, k) ? out[k] : undefined
-    out[k] = prev === undefined ? v : Array.isArray(prev) ? [...prev, v] : [prev, v]
+  if (qs.indexOf('%') === -1 && qs.indexOf('+') === -1) {
+    for (let s = 0, len = qs.length; s <= len; ) {
+      let a = qs.indexOf('&', s)
+      if (a === -1) a = len
+      if (a > s) {
+        const eq = qs.indexOf('=', s)
+        if (eq === -1 || eq > a) putQs(out, qs.slice(s, a), '')
+        else putQs(out, qs.slice(s, eq), qs.slice(eq + 1, a))
+      }
+      if (a === len) break
+      s = a + 1
+    }
+    return out
   }
+  for (const [k, v] of new URLSearchParams(qs)) putQs(out, k, v)
   return out
 }
 
@@ -423,122 +484,4 @@ export function parseBody(buf: Buffer, contentType: string): unknown {
       : buf
 }
 
-export function headerString(headers: HeaderMap, name: string): string {
-  const v = headers[name.toLowerCase()]
-  return Array.isArray(v) ? v.join(', ') : typeof v === 'string' ? v : ''
-}
-
-// Acyclic per-request object: NEVER references FastifyReply, FastifyInstance, or FastifyRoot.
-export class FastifyRequest {
-  method!: string
-  url!: string
-  routerPath!: string
-  routeOptions!: { method: string; url: string; schema?: RouteSchema }
-  params!: Record<string, string>
-  query!: Record<string, HeaderVal>
-  headers!: HeaderMap
-  body: unknown = undefined
-  id!: string
-  ip!: string
-  hostname!: string
-  protocol!: string
-  raw!: IncomingMessage | InjectRawReq
-  log!: FastifyLogger
-
-  constructor(init: Omit<FastifyRequest, 'body'>) {
-    Object.assign(this, init)
-  }
-}
-
-// Acyclic per-reply object: NEVER references FastifyRequest, FastifyInstance, or FastifyRoot.
-export class FastifyReply {
-  raw: ServerResponse | InjectRawRes
-  log: FastifyLogger
-  _statusCode = 200
-  _headers: Record<string, HeaderVal> = {}
-  _sent = false
-  _hijacked = false
-  _payload: unknown = undefined
-  _hasPayload = false
-  _startTime: number
-
-  constructor(raw: ServerResponse | InjectRawRes, log: FastifyLogger) {
-    this.raw = raw
-    this.log = log
-    this._startTime = Date.now()
-  }
-  get statusCode(): number {
-    return this._statusCode
-  }
-  set statusCode(code: number) {
-    this._statusCode = code
-  }
-  get sent(): boolean {
-    return this._sent
-  }
-  get elapsedTime(): number {
-    return Date.now() - this._startTime
-  }
-  code(statusCode: number): this {
-    this._statusCode = statusCode
-    return this
-  }
-  status(statusCode: number): this {
-    return this.code(statusCode)
-  }
-  header(key: string, value: unknown): this {
-    this._headers[key.toLowerCase()] = Array.isArray(value) ? value.map(String) : String(value)
-    return this
-  }
-  headers(values: Rec): this {
-    for (const [k, v] of Object.entries(values)) if (v !== undefined) this.header(k, v)
-    return this
-  }
-  getHeader(key: string): HeaderVal | undefined {
-    return this._headers[key.toLowerCase()]
-  }
-  getHeaders(): Record<string, HeaderVal> {
-    return { ...this._headers }
-  }
-  removeHeader(key: string): this {
-    delete this._headers[key.toLowerCase()]
-    return this
-  }
-  hasHeader(key: string): boolean {
-    return Object.hasOwn(this._headers, key.toLowerCase())
-  }
-  type(contentType: string): this {
-    return this.header('content-type', contentType)
-  }
-  send(payload?: unknown): this {
-    this._payload = payload
-    this._hasPayload = true
-    this._sent = true
-    return this
-  }
-  redirect(urlOrCode: string | number, urlOrCode2?: string | number): this {
-    const isNum = typeof urlOrCode === 'number'
-    this._statusCode = isNum ? urlOrCode : typeof urlOrCode2 === 'number' ? urlOrCode2 : 302
-    return this.header('location', isNum ? String(urlOrCode2 ?? '/') : urlOrCode).send(undefined)
-  }
-  hijack(): this {
-    this._hijacked = true
-    this._sent = true
-    return this
-  }
-}
-
-export function serializePayload(reply: FastifyReply, payload: unknown): string | Buffer | null {
-  const code = reply._statusCode
-  if (code === 204 || code === 304 || payload === undefined) return null
-  if (Buffer.isBuffer(payload) || payload instanceof Uint8Array) {
-    if (!reply.hasHeader('content-type')) reply.type('application/octet-stream')
-    return Buffer.isBuffer(payload) ? payload : Buffer.from(payload)
-  }
-  if (typeof payload === 'string') {
-    if (!reply.hasHeader('content-type')) reply.type('text/plain; charset=utf-8')
-    return payload
-  }
-  if (!reply.hasHeader('content-type')) reply.type('application/json; charset=utf-8')
-  return JSON.stringify(payload)
-}
+export * from './fastify-http.ts'

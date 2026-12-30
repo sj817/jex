@@ -60,7 +60,6 @@ const head = (v: unknown, sep = ';') =>
   String(v ?? '')
     .split(sep, 1)[0]
     .trim()
-const mk = (proto: Rec, p: Rec) => Object.assign(Object.create(proto) as Rec, p)
 const escHtml = (s: string) => s.replace(/[&<>"']/g, (c) => HTML_ESC['&<>"\''.indexOf(c)])
 const hdr = (req: Req, f: string): string => {
   const k = f.toLowerCase()
@@ -126,13 +125,36 @@ function runStep(s: Step, idx: number): Promise<void> {
     return Promise.reject(err)
   }
 }
+const callMw = (fn: Mw, c: KoaContext, n: KoaNext): Promise<void> => {
+  try { return Promise.resolve(fn(c, n)).then(() => undefined) } catch (e) { return Promise.reject(e) }
+}
+const singleNext = (next?: KoaNext): KoaNext => {
+  let d = false
+  return () => (d ? Promise.reject(new Error('next() called multiple times')) : ((d = true), Promise.resolve(next?.())))
+}
 export function compose(mw: readonly Mw[]) {
   if (!Array.isArray(mw) || mw.some((f) => typeof f !== 'function'))
     throw new TypeError('Middleware must be composed of functions!')
   const stack = mw.slice()
+  if (stack.length === 1) {
+    const f0 = stack[0]
+    return (ctx: KoaContext, next?: KoaNext) => callMw(f0, ctx, singleNext(next))
+  }
+  if (stack.length === 2) {
+    const [f0, f1] = stack
+    return (ctx: KoaContext, next?: KoaNext) => {
+      let called = false
+      return callMw(f0, ctx, () => {
+        if (called) return Promise.reject(new Error('next() called multiple times'))
+        called = true
+        return callMw(f1, ctx, singleNext(next))
+      })
+    }
+  }
   return (ctx: KoaContext, next?: KoaNext) => runStep({ stack, ctx, next, i: -1 }, 0)
 }
 function resolveMime(input: string): string {
+  if (Object.hasOwn(MIME, input)) return MIME[input]
   const raw = input.trim()
   const k = raw.replace(/^\./, '').toLowerCase()
   if (!raw || (!MIME[k] && !raw.includes('/'))) return ''
@@ -231,12 +253,28 @@ function delegate(p: Rec, tgt: string, spec: string): void {
   }
   defAcc(p, gs, ss)
 }
+function putQ(out: Record<string, string | string[]>, k: string, v: string): void {
+  const p = Object.hasOwn(out, k) ? out[k] : undefined
+  out[k] = p === undefined ? v : Array.isArray(p) ? [...p, v] : [p, v]
+}
 function parseQs(qs: string): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {}
-  for (const [k, v] of new URLSearchParams(qs)) {
-    const p = Object.hasOwn(out, k) ? out[k] : undefined
-    out[k] = p === undefined ? v : Array.isArray(p) ? [...p, v] : [p, v]
+  if (!qs) return out
+  if (qs.indexOf('%') === -1 && qs.indexOf('+') === -1) {
+    for (let s = 0, len = qs.length; s <= len; ) {
+      let a = qs.indexOf('&', s)
+      if (a === -1) a = len
+      if (a > s) {
+        const eq = qs.indexOf('=', s)
+        if (eq === -1 || eq > a) putQ(out, qs.slice(s, a), '')
+        else putQ(out, qs.slice(s, eq), qs.slice(eq + 1, a))
+      }
+      if (a === len) break
+      s = a + 1
+    }
+    return out
   }
+  for (const [k, v] of new URLSearchParams(qs)) putQ(out, k, v)
   return out
 }
 const fullUrl = (r: Rec, fb = '') => {
@@ -256,10 +294,25 @@ delegate(reqProto, 'req', 'header:headers headers* method* url* socket')
 defAcc<Rec>(
   reqProto,
   {
-    path: (r) => head(r.url || '/', '?') || '/',
-    querystring: (r) => String(r.url || '/').split('?')[1] ?? '',
-    search: (r) => (r.querystring ? `?${String(r.querystring)}` : ''),
-    query: (r) => parseQs(String(r.querystring)),
+    path: (r) => {
+      const u = String(r.url || '/')
+      const qi = u.indexOf('?')
+      return qi < 0 ? u || '/' : u.slice(0, qi) || '/'
+    },
+    querystring: (r) => {
+      const u = String(r.url || '/')
+      const qi = u.indexOf('?')
+      return qi === -1 ? '' : u.slice(qi + 1)
+    },
+    search: (r) => {
+      const qs = r.querystring as string
+      return qs ? `?${qs}` : ''
+    },
+    query: (r) => {
+      const qs = r.querystring as string
+      if (r._qStr === qs && r._qVal) return r._qVal
+      return ((r._qStr = qs), (r._qVal = parseQs(qs)))
+    },
     host: (r) => getHost(rq(r), ap(r).proxy),
     hostname: (r) => String(r.host).replace(/:\d+$|^\[|\]$/g, ''),
     protocol: (r) => getProto(rq(r), ap(r).proxy),
@@ -366,10 +419,14 @@ defAcc<Rec>(
         throw new RangeError(`invalid status code: ${code}`)
       r._explicitStatus = true
       res.statusCode = code
-      if ((q(r).httpVersionMajor ?? 1) < 2) res.statusMessage = statusText(code)
+      if ((q(r).httpVersionMajor ?? 1) < 2 && (r._customMsg || (code !== 200 && code !== 201 && code !== 204 && code !== 404)))
+        res.statusMessage = statusText(code)
       if (r._body != null && isEmpty(code)) r.body = null
     },
-    message: (r, v) => void (rs(r).statusMessage = String(v)),
+    message: (r, v) => {
+      r._customMsg = true
+      rs(r).statusMessage = String(v)
+    },
     body: setResBody,
     length: (r, v) => {
       if (!rs(r).hasHeader('Transfer-Encoding')) rs(r).setHeader('Content-Length', String(v))
@@ -405,8 +462,14 @@ const REQ_SPEC =
   'method* url* path* querystring* search* query header headers host hostname protocol secure origin href URL socket get() is()'
 const RES_SPEC =
   'status* message* body* length* type* headerSent writable has() set() append() remove() flushHeaders() redirect()'
-const CK_G: GetMap<KoaContext> = { cookies: (c) => (c._cookies ??= makeCookies(c.req, c.res)) }
-const CK_S: SetMap<KoaContext> = { cookies: (c, v) => void (c._cookies = v) }
+const CK_G: GetMap<KoaContext> = {
+  cookies: (c) => (c._cookies ??= makeCookies(c.req, c.res)),
+  state: (c) => (c._state ??= {}),
+}
+const CK_S: SetMap<KoaContext> = {
+  cookies: (c, v) => void (c._cookies = v),
+  state: (c, v) => void (c._state = v),
+}
 function makeCtxProto(includeBack: boolean): Rec {
   const p: Rec = { onerror: ctxOnError }
   defFn<KoaContext>(p, {
@@ -489,10 +552,15 @@ export class Application extends EventEmitter {
   createContext(req: Req, res: Res): KoaContext {
     const m = this._mode
     const u = req.url || '/'
-    const request = mk(reqProto, { req, originalUrl: u, _app: this, _mode: m })
-    const response = mk(resProto, { res, _req: req, _app: this, _mode: m })
-    const base = { app: this, req, res, _mode: m, originalUrl: u, state: {}, respond: true }
-    return Object.assign(mk(ctxProtos[m], base), { request, response }, this.context) as KoaContext
+    const request = Object.create(reqProto) as Rec
+    request.req = req; request.originalUrl = u; request._app = this; request._mode = m
+    const response = Object.create(resProto) as Rec
+    response.res = res; response._req = req; response._app = this; response._mode = m
+    const ctx = Object.create(ctxProtos[m]) as KoaContext
+    ctx.app = this; ctx.req = req; ctx.res = res; ctx._mode = m
+    ctx.originalUrl = u; ctx.respond = true; ctx.request = request; ctx.response = response
+    for (const _ in this.context) { Object.assign(ctx, this.context); break }
+    return ctx
   }
   handleRequest(ctx: KoaContext, fn: (c: KoaContext, n?: KoaNext) => Promise<void>) {
     ctx.res.statusCode = 404

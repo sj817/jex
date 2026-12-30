@@ -1,0 +1,419 @@
+// Pooled HTTP server/client message objects with single-copy head scratch buffers.
+const HttpIncoming = struct {
+    const work_alloc = std.heap.smp_allocator;
+    // 0=data, 1=end, 2=close, 3=error, 4=aborted
+    method: []const u8 = &.{},
+    url: []const u8 = &.{},
+    http_version: []const u8 = &.{},
+    method_owned: bool = true,
+    url_owned: bool = true,
+    http_ver_owned: bool = true,
+    slices_on_work_alloc: bool = false,
+    from_pool: bool = false,
+    status_code: ?u16 = null,
+    status_message: ?[]u8 = null,
+    url_v: V = .undef,
+    headers_obj: V = .undef,
+    raw_headers: std.ArrayList(HttpHeaderPair) = .empty,
+    scratch: std.ArrayList(u8) = .empty,
+    body: []u8 = &.{},
+    delivered: bool = false,
+    destroyed: bool = false,
+    paused: bool = false,
+    resumed: bool = false,
+    in_dispatch: bool = false,
+    flush_scheduled: bool = false,
+    encoding: ?BufferEncoding = null,
+    listeners: [5]NetEventList = .{ .{}, .{}, .{}, .{}, .{} },
+
+    fn sliceAlloc(self: *const HttpIncoming) std.mem.Allocator {
+        return if (self.slices_on_work_alloc) work_alloc else allocator;
+    }
+    fn ensureHeaders(self: *HttpIncoming) V {
+        if (self.headers_obj == .undef) self.headers_obj = NodeHttpClient.buildHeadersObj(self.raw_headers.items);
+        return self.headers_obj;
+    }
+    fn clearListeners(self: *HttpIncoming) void {
+        NetEventList.clearAll(&self.listeners);
+    }
+    fn resetFields(self: *HttpIncoming, retain: bool) void {
+        self.clearListeners();
+        const sa = self.sliceAlloc();
+        if (self.method_owned) RtHelpers.freeConstBytes(sa, self.method);
+        if (self.url_owned) RtHelpers.freeConstBytes(sa, self.url);
+        if (self.http_ver_owned) RtHelpers.freeConstBytes(sa, self.http_version);
+        RtHelpers.freeBytes(sa, self.body);
+        if (self.status_message) |sm| RtHelpers.freeBytes(sa, sm);
+        if (self.slices_on_work_alloc) {
+            ExchangePool.recycleHdrBuf(&self.raw_headers);
+        } else if (retain) {
+            NodeHttpClient.resetPairs(allocator, &self.raw_headers, HttpObjPool.max_hdr_cap);
+        } else {
+            NodeHttpClient.freePairs(allocator, &self.raw_headers);
+        }
+        if (retain and self.scratch.capacity <= HttpObjPool.max_scratch_cap) {
+            self.scratch.clearRetainingCapacity();
+        } else {
+            self.scratch.deinit(allocator);
+            self.scratch = .empty;
+        }
+        self.url_v.drop();
+        self.headers_obj.drop();
+        self.method = &.{};
+        self.url = &.{};
+        self.http_version = &.{};
+        self.method_owned = true;
+        self.url_owned = true;
+        self.http_ver_owned = true;
+        self.slices_on_work_alloc = false;
+        self.status_code = null;
+        self.status_message = null;
+        self.url_v = .undef;
+        self.headers_obj = .undef;
+        self.body = &.{};
+        self.delivered = false;
+        self.destroyed = false;
+        self.paused = false;
+        self.resumed = false;
+        self.in_dispatch = false;
+        self.flush_scheduled = false;
+        self.encoding = null;
+    }
+    fn deinit(self: *HttpIncoming) void {
+        if (self.from_pool) return HttpObjPool.releaseIncoming(self);
+        self.resetFields(false);
+        allocator.destroy(self);
+    }
+    fn reaches(self: *const HttpIncoming, target: *Collection) bool {
+        return (if (self.headers_obj.storage()) |n| n.reaches(target) else false) or NetEventList.reachesAll(&self.listeners, target);
+    }
+    fn hasFlowTrigger(self: *const HttpIncoming) bool {
+        return self.resumed or self.listeners[0].items.items.len > 0 or self.listeners[1].items.items.len > 0;
+    }
+    fn flushStreamEvents(self: *HttpIncoming) void {
+        if (self.hasFlowTrigger() and !self.paused) NodeHttpAgent.flushIncoming(self, .undef);
+    }
+};
+
+const HttpServerRes = struct {
+    // 0=finish, 1=close, 2=drain, 3=pipe, 4=error
+    const work_alloc = std.heap.smp_allocator;
+    const scratch_cap: usize = 512;
+    status_code: u16 = 200,
+    status_message: []u8 = &.{},
+    headers: std.ArrayList(HttpHeaderPair) = .empty,
+    body: std.ArrayList(u8) = .empty,
+    scratch_buf: [scratch_cap]u8 = undefined,
+    scratch_used: usize = 0,
+    headers_sent: bool = false,
+    wire_head_flushed: bool = false,
+    stream_chunked: bool = false,
+    writable_ended: bool = false,
+    writable_finished: bool = false,
+    destroyed: bool = false,
+    from_pool: bool = false,
+    direct_conn: ?*HttpNbConn = null,
+    exchange: ?*PendingExchange = null,
+    finished_ex: ?*PendingExchange = null,
+    listeners: [5]NetEventList = .{ .{}, .{}, .{}, .{}, .{} },
+
+    const Interned = struct { ptr: []const u8, owned: bool };
+
+    fn internOrCopy(self: *HttpServerRes, src: []const u8, comptime is_name: bool) Interned {
+        if (comptime is_name) {
+            if (NodeHttpClient.static_raw_headers.getIndex(src)) |i| return .{ .ptr = NodeHttpClient.static_raw_headers.keys()[i], .owned = false };
+        } else {
+            if (NodeHttpClient.common_hdr_vals.getIndex(src)) |i| return .{ .ptr = NodeHttpClient.common_hdr_vals.keys()[i], .owned = false };
+        }
+        if (self.scratch_used + src.len <= scratch_cap) {
+            const dst = self.scratch_buf[self.scratch_used .. self.scratch_used + src.len];
+            @memcpy(dst, src);
+            self.scratch_used += src.len;
+            return .{ .ptr = dst, .owned = false };
+        }
+        return .{ .ptr = RtHelpers.dupeBytes(work_alloc, src), .owned = true };
+    }
+    fn appendResHeaderVal(self: *HttpServerRes, name: []const u8, val: V) bool {
+        if (val == .undef or val == .collection or val == .callable) return RtHelpers.throwCodeError("TypeError", "ERR_HTTP_INVALID_HEADER_VALUE", "Invalid header value") != .undef;
+        var buf: [64]u8 = undefined;
+        const txt = Builtins.asText(val, &buf);
+        if (!NodeHttpClient.validateHeader(name, txt)) return false;
+        const kn = self.internOrCopy(name, true);
+        const kv = self.internOrCopy(txt, false);
+        self.headers.append(work_alloc, .{ .name = kn.ptr, .value = kv.ptr, .name_owned = kn.owned, .value_owned = kv.owned }) catch @panic("out of memory");
+        return true;
+    }
+    fn setResHeader(self: *HttpServerRes, name: []const u8, value: V) bool {
+        if (!NodeHttpClient.validateHeader(name, "")) return false;
+        if (value == .collection and value.collection.kind == .array) {
+            NodeHttpClient.removeHeaderInList(work_alloc, &self.headers, name);
+            for (value.collection.items) |item| if (!self.appendResHeaderVal(name, item)) return false;
+            return true;
+        }
+        if (value == .undef or value == .collection or value == .callable) return RtHelpers.throwCodeError("TypeError", "ERR_HTTP_INVALID_HEADER_VALUE", "Invalid header value") != .undef;
+        var buf: [64]u8 = undefined;
+        const txt = Builtins.asText(value, &buf);
+        if (!NodeHttpClient.validateHeader(name, txt)) return false;
+        var found: ?usize = null;
+        var i: usize = 0;
+        while (i < self.headers.items.len) {
+            if (std.ascii.eqlIgnoreCase(self.headers.items[i].name, name)) {
+                if (found == null) {
+                    const slot = &self.headers.items[i];
+                    if (slot.value_owned) RtHelpers.freeConstBytes(work_alloc, slot.value);
+                    const kv = self.internOrCopy(txt, false);
+                    slot.value = kv.ptr;
+                    slot.value_owned = kv.owned;
+                    found = i;
+                    i += 1;
+                } else {
+                    const p = self.headers.orderedRemove(i);
+                    if (p.name_owned) RtHelpers.freeConstBytes(work_alloc, p.name);
+                    if (p.value_owned) RtHelpers.freeConstBytes(work_alloc, p.value);
+                }
+            } else i += 1;
+        }
+        if (found != null) return true;
+        const kn = self.internOrCopy(name, true);
+        const kv = self.internOrCopy(txt, false);
+        self.headers.append(work_alloc, .{ .name = kn.ptr, .value = kv.ptr, .name_owned = kn.owned, .value_owned = kv.owned }) catch @panic("out of memory");
+        return true;
+    }
+    fn applyResHeaderObject(self: *HttpServerRes, hc: *Collection) bool {
+        const order = Objects.ownIndices(hc.items);
+        defer allocator.free(order);
+        for (order) |pos| if (hc.items[pos + 1] != .undef and !self.setResHeader(hc.items[pos].str.bytes, hc.items[pos + 1])) return false;
+        return true;
+    }
+    fn isUtf8Encoding(enc_arg: V) bool {
+        if (enc_arg == .undef) return true;
+        return enc_arg == .str and (std.ascii.eqlIgnoreCase(enc_arg.str.bytes, "utf8") or std.ascii.eqlIgnoreCase(enc_arg.str.bytes, "utf-8"));
+    }
+    fn writeDirectChunk(self: *HttpServerRes, conn: *HttpNbConn, bytes: []const u8, is_end: bool) void {
+        if (!self.wire_head_flushed) {
+            self.stream_chunked = conn.writeHeadAndChunk(self.status_code, self.status_message, self.headers.items, bytes, is_end);
+            self.wire_head_flushed = true;
+        } else conn.writeMoreChunk(bytes, is_end, self.stream_chunked);
+    }
+    fn borrowChunkBytes(chunk: V, enc_arg: V, tmp: *std.ArrayList(u8)) ?[]const u8 {
+        if (chunk == .undef) return &.{};
+        if (chunk == .str and isUtf8Encoding(enc_arg)) return chunk.str.bytes;
+        if (chunk == .collection and (chunk.collection.kind == .typed_array or chunk.collection.kind == .data_view)) if (BinaryViews.extractBytes(chunk)) |b| return b;
+        return if (RtHelpers.appendChunkAlloc(allocator, tmp, chunk, enc_arg)) tmp.items else null;
+    }
+    fn finishExchange(self: *HttpServerRes) void {
+        const ex = self.exchange orelse return;
+        self.exchange = null;
+        self.finished_ex = ex;
+        if (!ex.fast_wait) ex.mutex.lockUncancelable(global_io);
+        ex.status_code = self.status_code;
+        ex.status_message = self.status_message;
+        self.status_message = &.{};
+        if (ex.res_headers.capacity > 0) NodeHttpClient.freePairs(work_alloc, &ex.res_headers);
+        ex.res_headers = self.headers;
+        self.headers = .empty;
+        ex.res_body = self.body.toOwnedSlice(work_alloc) catch @panic("out of memory");
+        if (ex.fast_wait) return ex.signalFast(2);
+        ex.res_ready = true;
+        ex.cond.signal(global_io);
+        ex.mutex.unlock(global_io);
+    }
+    fn writeChunk(self: *HttpServerRes, chunk: V, enc_arg: V) bool {
+        if (self.direct_conn) |conn| {
+            var tmp: std.ArrayList(u8) = .empty;
+            defer tmp.deinit(allocator);
+            const bytes = borrowChunkBytes(chunk, enc_arg, &tmp) orelse return false;
+            self.headers_sent = true;
+            self.writeDirectChunk(conn, bytes, false);
+            return true;
+        }
+        if (!NodeHttpAgent.appendBodyChunk(work_alloc, &self.body, chunk, enc_arg)) return false;
+        self.headers_sent = true;
+        return true;
+    }
+    fn endBody(self: *HttpServerRes, chunk: V, enc_arg: V) bool {
+        if (self.direct_conn) |conn| {
+            var tmp: std.ArrayList(u8) = .empty;
+            defer tmp.deinit(allocator);
+            const bytes = borrowChunkBytes(chunk, enc_arg, &tmp) orelse return false;
+            self.headers_sent = true;
+            self.writable_ended = true;
+            self.writable_finished = true;
+            self.writeDirectChunk(conn, bytes, true);
+            self.direct_conn = null;
+            conn.release();
+            return true;
+        }
+        const fast_str = (comptime feat.binary) and self.body.items.len == 0 and chunk == .str and enc_arg == .undef;
+        if (fast_str and chunk.str.bytes.len > 0) {
+            self.body.ensureTotalCapacityPrecise(work_alloc, chunk.str.bytes.len) catch @panic("out of memory");
+            self.body.appendSliceAssumeCapacity(chunk.str.bytes);
+        } else if (!fast_str and !NodeHttpAgent.appendBodyChunk(work_alloc, &self.body, chunk, enc_arg)) return false;
+        self.headers_sent = true;
+        self.writable_ended = true;
+        self.writable_finished = true;
+        self.finishExchange();
+        return true;
+    }
+    fn closeHandles(self: *HttpServerRes) void {
+        if (self.direct_conn) |conn| {
+            if (!self.writable_ended) conn.abortResponse();
+            self.direct_conn = null;
+            conn.release();
+        }
+        if (self.exchange) |ex| {
+            if (!self.writable_ended) ex.abort();
+            self.exchange = null;
+            ex.release();
+        }
+    }
+    fn setProp(self: *HttpServerRes, name: []const u8, value: V) bool {
+        if (std.mem.eql(u8, name, "statusCode")) {
+            const n = NumberBuiltin.toNumber(value);
+            if (!std.math.isFinite(n) or n < 100 or n > 999) _ = RtHelpers.throwCodeError("RangeError", "ERR_HTTP_INVALID_STATUS_CODE", "Invalid status code") else self.status_code = @intFromFloat(@trunc(n));
+            return true;
+        }
+        if (std.mem.eql(u8, name, "statusMessage")) {
+            RtHelpers.freeBytes(work_alloc, self.status_message);
+            self.status_message = RtHelpers.toWebStringAlloc(work_alloc, value);
+            return true;
+        }
+        return false;
+    }
+    fn resetFields(self: *HttpServerRes, retain: bool) void {
+        NetEventList.clearAll(&self.listeners);
+        self.closeHandles();
+        if (self.finished_ex) |ex| {
+            ex.release();
+            self.finished_ex = null;
+        }
+        RtHelpers.freeBytes(work_alloc, self.status_message);
+        self.status_message = &.{};
+        if (retain) {
+            NodeHttpClient.resetPairs(work_alloc, &self.headers, HttpObjPool.max_hdr_cap);
+        } else {
+            ExchangePool.recycleHdrBuf(&self.headers);
+        }
+        if (retain and self.body.capacity <= HttpObjPool.max_scratch_cap) {
+            self.body.clearRetainingCapacity();
+        } else {
+            self.body.deinit(work_alloc);
+            self.body = .empty;
+        }
+        self.status_code = 200;
+        self.scratch_used = 0;
+        self.headers_sent = false;
+        self.wire_head_flushed = false;
+        self.stream_chunked = false;
+        self.writable_ended = false;
+        self.writable_finished = false;
+        self.destroyed = false;
+    }
+    fn deinit(self: *HttpServerRes) void {
+        if (self.from_pool) return HttpObjPool.releaseRes(self);
+        self.resetFields(false);
+        allocator.destroy(self);
+    }
+};
+
+const HttpServerPair = struct { inc: *HttpIncoming, res: *HttpServerRes };
+
+const HttpObjPool = struct {
+    const max_pool: usize = 128;
+    const max_scratch_cap: usize = 4096;
+    const max_hdr_cap: usize = 64;
+    var inc_pool: std.ArrayList(*HttpIncoming) = .empty;
+    var res_pool: std.ArrayList(*HttpServerRes) = .empty;
+
+    fn acquireIncoming() *HttpIncoming {
+        if (inc_pool.pop()) |inc| return inc;
+        const inc = allocator.create(HttpIncoming) catch @panic("out of memory");
+        inc.* = .{ .from_pool = true };
+        return inc;
+    }
+    fn acquireRes() *HttpServerRes {
+        if (res_pool.pop()) |res| return res;
+        const res = allocator.create(HttpServerRes) catch @panic("out of memory");
+        res.* = .{ .from_pool = true };
+        return res;
+    }
+    fn releaseIncoming(inc: *HttpIncoming) void {
+        if (inc_pool.items.len < max_pool) {
+            inc.resetFields(true);
+            inc_pool.append(allocator, inc) catch {
+                inc.resetFields(false);
+                allocator.destroy(inc);
+            };
+            return;
+        }
+        inc.resetFields(false);
+        allocator.destroy(inc);
+    }
+    fn releaseRes(res: *HttpServerRes) void {
+        if (res_pool.items.len < max_pool) {
+            res.resetFields(true);
+            res_pool.append(allocator, res) catch {
+                res.resetFields(false);
+                allocator.destroy(res);
+            };
+            return;
+        }
+        res.resetFields(false);
+        allocator.destroy(res);
+    }
+    fn acquireServerPair(
+        conn: *HttpNbConn,
+        raw_head: []const u8,
+        method_raw: []const u8,
+        url_off: usize,
+        url_len: usize,
+        is_http10: bool,
+        spans: []const HttpHdrSpan,
+        body_owned_main: []u8,
+    ) HttpServerPair {
+        const inc = acquireIncoming();
+        inc.scratch.clearRetainingCapacity();
+        inc.scratch.appendSlice(allocator, raw_head) catch @panic("out of memory");
+        const buf = inc.scratch.items;
+        inc.method = NodeHttpServer.internStaticMethod(method_raw) orelse buf[0..method_raw.len];
+        inc.method_owned = false;
+        inc.url = buf[url_off .. url_off + url_len];
+        inc.url_owned = false;
+        inc.http_version = if (is_http10) "1.0" else "1.1";
+        inc.http_ver_owned = false;
+        inc.slices_on_work_alloc = false;
+        inc.raw_headers.clearRetainingCapacity();
+        inc.raw_headers.ensureTotalCapacity(allocator, spans.len) catch @panic("out of memory");
+        for (spans) |sp| {
+            inc.raw_headers.appendAssumeCapacity(.{
+                .name = buf[sp.name_off .. sp.name_off + sp.name_len],
+                .value = buf[sp.val_off .. sp.val_off + sp.val_len],
+                .name_owned = false,
+                .value_owned = false,
+            });
+        }
+        inc.body = body_owned_main;
+
+        const res = acquireRes();
+        conn.retain();
+        res.direct_conn = conn;
+        res.wire_head_flushed = false;
+        res.stream_chunked = false;
+        res.scratch_used = 0;
+        return .{ .inc = inc, .res = res };
+    }
+    fn cleanup() void {
+        while (inc_pool.pop()) |inc| {
+            inc.resetFields(false);
+            allocator.destroy(inc);
+        }
+        inc_pool.deinit(allocator);
+        inc_pool = .empty;
+        while (res_pool.pop()) |res| {
+            res.resetFields(false);
+            allocator.destroy(res);
+        }
+        res_pool.deinit(allocator);
+        res_pool = .empty;
+    }
+};
