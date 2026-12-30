@@ -77,7 +77,43 @@ export function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
   return ['invoke', ['target', 'construct', 0, lowerExpr(env, n.callee), ['str', '']], ...args]
 }
 
+const errorCtorCallNames = [...errorSubclasses, 'DOMException'] as const
+
+function lowerErrorCtorCall(
+  env: ScopeEnv,
+  c: MemberExpression,
+  name: string,
+  rawArgs: Node[],
+): IR | null {
+  if (name !== 'call' && name !== 'apply') return null
+  for (const errName of errorCtorCallNames) {
+    if (!env.builtin(c.object, errName)) continue
+    env.state.control = env.state.exceptions = true
+    const thisArg: IR = rawArgs.length > 0 ? lowerExpr(env, rawArgs[0]) : ['undefined']
+    if (name === 'call') {
+      return [
+        'builtin',
+        'error_ctor_call',
+        ['str', errName],
+        thisArg,
+        ...rawArgs.slice(1).map((a) => lowerExpr(env, a)),
+      ]
+    }
+    const argsArr = rawArgs.length > 1 ? rawArgs[1] : null
+    return [
+      'builtin',
+      'error_ctor_call',
+      ['str', errName],
+      thisArg,
+      ...(argsArr ? ([['spread', lowerExpr(env, argsArr)]] as IR[]) : []),
+    ]
+  }
+  return null
+}
+
 function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, name: string): IR {
+  const errCtorCall = lowerErrorCtorCall(env, c, name, n.arguments)
+  if (errCtorCall) return errCtorCall
   const args = n.arguments.map((a) => lowerExpr(env, a))
   const builtinCall = lowerBuiltinMemberCall(env, n, c.object, name, args)
   if (builtinCall) return builtinCall
@@ -106,8 +142,12 @@ function lowerDirectBuiltinCall(env: ScopeEnv, n: CallExpression): IR | null {
   const c = n.callee
   const errCtor = lowerErrorCtor(env, c, n.arguments)
   if (errCtor) return errCtor
+  if (env.importedCtor(c, 'SlowBuffer')) {
+    env.state.control = env.state.exceptions = true
+    return ['builtin', 'buffer_alloc_unsafe_slow', ...n.arguments.map((a) => lowerExpr(env, a))]
+  }
   for (const [name] of importedCtorNewOps) {
-    if (name === 'TestSpecReporter') continue
+    if (name === 'TestSpecReporter' || name === 'SlowBuffer') continue
     if (env.importedCtor(c, name)) env.unit.fail(n, `${name} requires new`)
   }
   for (const name of bareNewOnlyNames)

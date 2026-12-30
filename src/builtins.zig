@@ -234,7 +234,8 @@ const Builtins = struct {
                 return num(BufferVarInt.pool_size);
             }
         }
-        if (comptime feat.lang_ops) if (comptime eq(u8, name, "forin_keys")) return LangOps.forInKeys(args);
+        if (comptime feat.lang_ops and eq(u8, name, "forin_keys")) return LangOps.forInKeys(args);
+        if (comptime feat.lang_ops and eq(u8, name, "error_ctor_call")) return LangOps.errorCtorCall(args);
         if (NodeDispatch.call(name, args)) |res| return res;
         fail("unknown built-in call");
     }
@@ -359,9 +360,7 @@ const Builtins = struct {
     }
     fn dispatchUserMethod(name: []const u8, base: V, args: []const V) V {
         if (dispatchDynamicMethod(name, base, args)) |res| return res;
-        base.drop();
-        release(args);
-        failMethod();
+        CallableProps.failMethod(name, base);
     }
     fn dispatchCollectionMethod(comptime name: []const u8, base: V, args: []const V) V {
         const k = base.collection.kind;
@@ -378,21 +377,21 @@ const Builtins = struct {
         if (comptime is_ih or eq(u8, name, "next")) if (k == .iterator) {
             if (comptime is_ih) if (IteratorHelpers.method(name, base, args)) |res| return res;
             if (comptime eq(u8, name, "next")) return Collections.iteratorMethod(name, base);
-            failMethod();
+            CallableProps.failMethod(name, base);
         };
         if (comptime feat.async_rt and (is_ih or inList("|next|return|throw|", name))) if (k == .async_frame) {
             if (comptime is_ih) if (base.collection.data.async_frame.?.gen_mode == .sync_gen) if (IteratorHelpers.method(name, base, args)) |res| return res;
             if (comptime inList("|next|return|throw|", name)) return GeneratorOps.method(name, base, args);
-            failMethod();
+            CallableProps.failMethod(name, base);
         };
-        if (comptime feat.obj_extra and (is_ih or eq(u8, name, "toString") or eq(u8, name, "valueOf"))) if (k == .object) {
+        if (comptime feat.obj_extra and (is_ih or eq(u8, name, "toString"))) if (k == .object) {
             if (comptime is_ih) if (IteratorHelpers.isHelperObj(base.collection)) if (IteratorHelpers.method(name, base, args)) |res| return res;
             if (comptime eq(u8, name, "toString")) return ObjectProtoOps.toStringCall(&.{base.read()});
-            if (comptime eq(u8, name, "valueOf")) return base.read();
-            failMethod();
+            CallableProps.failMethod(name, base);
         };
+        if (comptime eq(u8, name, "valueOf")) return base.read();
         if (comptime if (@hasDecl(NodeDispatch, "hasExtendedMethod")) NodeDispatch.hasExtendedMethod(name) else false) return NodeDispatch.extendedMethod(name, base, args);
-        failMethod();
+        CallableProps.failMethod(name, base);
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         const has_has_own = comptime eq(u8, name, "hasOwnProperty");
@@ -419,7 +418,7 @@ const Builtins = struct {
         if (comptime has_bool) if (base == .boolean) return str(if (base.boolean) "true" else "false");
         if (comptime has_fn) if (base == .callable) return FuncProtoOps.method(name, base, args);
         if (comptime has_col) if (base == .collection) return dispatchCollectionMethod(name, base, args);
-        failMethod();
+        CallableProps.failMethod(name, base);
     }
 
     // Capture the initial length, never a backing slice. A callback can

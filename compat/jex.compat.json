@@ -14,6 +14,20 @@
         "notes": "Built-in acyclic Express 4 bootstrapper keeping real express/lib/router, application, request, response, query, body-parser, serve-static, and finalhandler"
       }
     ],
+    "koa": [
+      {
+        "target": "./koa-v3.ts",
+        "exact": true,
+        "versions": "^3.0.0",
+        "notes": "Built-in acyclic Koa 3 bootstrapper with onion middleware, ctx.back(), strict ctx.throw, cookies, and HttpError"
+      },
+      {
+        "target": "./koa-v2.ts",
+        "exact": true,
+        "versions": "^2.0.0",
+        "notes": "Built-in acyclic Koa 2 bootstrapper with onion middleware, redirect('back'), legacy ctx.throw, cookies, and @koa/router support"
+      }
+    ],
     "commander": {
       "target": "./commander.ts",
       "exact": true,
@@ -59,6 +73,11 @@
     "chalk": {
       "target": "./chalk.ts",
       "notes": "Built-in acyclic chainable ANSI chalk shim replacing Function.prototype cached builder cycle"
+    },
+    "zod": {
+      "target": "./zod.ts",
+      "versions": ">=3.0.0 <5.0.0",
+      "notes": "Built-in acyclic immutable-chain Zod v3/v4 schema validator compatible with ARC and --no-arc"
     }
   }
 }

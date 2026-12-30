@@ -239,6 +239,26 @@ const Class = struct {
         }
         return null;
     }
+    fn ensurePrototype(cls: *Collection) V {
+        const p = CallableProps.ensureExpando(cls);
+        p.class_id = cls.class_id;
+        return (V{ .collection = p }).read();
+    }
+    fn protoOf(c: *Collection) ?V {
+        const cid = c.class_id orelse return null;
+        if (comptime globals.len == 0) return null;
+        if (cid >= globals.len) return null;
+        if (c.is_class) {
+            const pid = table[cid].parent orelse return null;
+            return if (pid < globals.len and globals[pid] != null) globals[pid].?.read() else null;
+        }
+        const cls_v = globals[cid] orelse return null;
+        if (cls_v.collection.props != null and cls_v.collection.props.?.id == c.id) {
+            const pid = table[cid].parent orelse return null;
+            return if (pid < globals.len and globals[pid] != null) ensurePrototype(globals[pid].?.collection) else null;
+        }
+        return ensurePrototype(cls_v.collection);
+    }
     fn lookupDynProp(self: *Collection, name: []const u8, base: V) ?V {
         if (self.is_class) return null;
         var cursor = self.class_id;

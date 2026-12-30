@@ -394,7 +394,7 @@ const ShapeTable = struct {
         }
         if (comptime feat.obj_extra) {
             if (std.mem.eql(u8, name, "__proto__")) return ObjectExtra.getPrototypeOf(&.{(V{ .collection = self }).read()});
-            if (std.mem.eql(u8, name, "toString") or std.mem.eql(u8, name, "hasOwnProperty") or std.mem.eql(u8, name, "valueOf") or std.mem.eql(u8, name, "propertyIsEnumerable")) {
+            if (std.mem.eql(u8, name, "toString") or std.mem.eql(u8, name, "hasOwnProperty") or std.mem.eql(u8, name, "valueOf") or std.mem.eql(u8, name, "propertyIsEnumerable") or std.mem.eql(u8, name, "constructor")) {
                 const proto = Objects.protoSentinel(0, &.{});
                 defer proto.drop();
                 if (proto.collection.lookup(name)) |sl| return sl.read();
@@ -456,8 +456,13 @@ const ShapeTable = struct {
             self.items[idx] = stored;
             return;
         }
-        stored.drop();
-        fail("write requires an existing property or array index");
+        if (!self.is_extensible) {
+            stored.drop();
+            _ = Flow.throwError("TypeError", "Cannot add property, object is not extensible");
+            return;
+        }
+        const props = CallableProps.ensureExpando(self);
+        if (props.lookup(prop_name)) |dest| dest.replace(stored) else props.appendPair(str(prop_name), stored);
     }
 
     fn makePtrId(comptime kind: Collection.Kind, comptime field: []const u8, ptr: anytype, id: u64) V {

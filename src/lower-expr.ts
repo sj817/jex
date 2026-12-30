@@ -18,7 +18,13 @@ import { lowerCallExpr, lowerNewExpr } from './lower-call.ts'
 import { lowerClassExpression } from './lower-class.ts'
 import { materializeBuiltinCtor } from './lower-process.ts'
 import { lowerBind } from './lower-stmt.ts'
-import { evalStaticTypeofGuard, lowerFunctionExpr, lowerGlobalIdentValue } from './lower-values.ts'
+import {
+  evalStaticTypeofGuard,
+  isFalsyTypeofChain,
+  lowerBuiltinStaticFnValue,
+  lowerFunctionExpr,
+  lowerGlobalIdentValue,
+} from './lower-values.ts'
 import {
   isProcessEnvMember,
   lowerProcessMember,
@@ -252,6 +258,10 @@ function lowerMemberExpr(env: ScopeEnv, n: MemberExpression): IR {
     env.state.control = env.state.exceptions = true
     return ['getPriv', info.slot, info.isStatic, lowerExpr(env, n.object), ['str', info.mangled]]
   }
+  if (!n.computed && n.property.type === 'Identifier' && env.builtin(n.object, 'performance')) {
+    const perfFn = lowerBuiltinStaticFnValue(env, n, n.object, n.property.name)
+    if (perfFn) return perfFn
+  }
   const builtinStatic = lowerBuiltinStaticMember(env, n)
   if (builtinStatic) return builtinStatic
   const b = env.namespace(n)
@@ -291,6 +301,39 @@ function lowerIdentifier(env: ScopeEnv, n: Extract<Node, { type: 'Identifier' }>
   return env.unit.fail(n, `unknown binding ${n.name}`)
 }
 
+function lowerMetaProp(env: ScopeEnv, n: Extract<Node, { type: 'MetaProperty' }>): IR {
+  if (n.meta.name === 'new' && n.property.name === 'target') {
+    if (env.home?.kind === 'ctor') return ['global', env.home.slot]
+    if (env.ready) {
+      const self = env.lookup('#this')
+      if (self && !self.pending) {
+        const slot = env.allocSlot()
+        return ['guard', slot, env.load(self), ['get', ['local', slot], ['str', 'constructor']]]
+      }
+    }
+    return ['undefined']
+  }
+  return lowerMetaProperty(env, n)
+}
+
+function lowerLiteral(env: ScopeEnv, n: Extract<Node, { type: 'Literal' }>): IR {
+  if ('regex' in n && n.regex) {
+    if (!n.regex.pattern.isWellFormed()) env.unit.fail(n, 'invalid RegExp literal')
+    env.state.control = env.state.exceptions = true
+    return ['builtin', 'regex_new', ['str', n.regex.pattern], ['str', n.regex.flags]]
+  }
+  if ('bigint' in n && typeof n.bigint === 'string') {
+    env.state.control = env.state.exceptions = true
+    const raw = typeof n.raw === 'string' && n.raw.endsWith('n') ? n.raw.slice(0, -1) : n.bigint
+    return ['bigint', raw]
+  }
+  if (n.value === null) return ['null']
+  if (typeof n.value === 'string' && n.value.isWellFormed()) return ['str', n.value]
+  if (typeof n.value === 'boolean') return ['bool', n.value]
+  if (typeof n.value === 'number' && Number.isFinite(n.value)) return ['num', n.value]
+  return env.unit.fail(n, 'unsupported literal')
+}
+
 export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
   if (!n) throw Error('missing expression')
   const replacement = env.replacements.get(n)
@@ -307,14 +350,21 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
       return lowerChain(env, n.expression)
     case 'LogicalExpression': {
       const staticGuard = evalStaticTypeofGuard(env, n.left)
-      if (n.operator === '&&' && staticGuard === false) return ['bool', false]
-      if (n.operator === '||' && staticGuard === true) return ['bool', true]
+      if (n.operator === '&&') {
+        if (staticGuard === false) return ['bool', false]
+        if (staticGuard === true) return lowerExpr(env, n.right)
+        if (isFalsyTypeofChain(env, n.left)) return lowerExpr(env, n.left)
+      }
+      if (n.operator === '||') {
+        if (staticGuard === true) return ['bool', true]
+        if (staticGuard === false) return lowerExpr(env, n.right)
+      }
       return ['lazy', n.operator, lowerExpr(env, n.left), lowerExpr(env, n.right)]
     }
     case 'SpreadElement':
       return ['spread', lowerExpr(env, n.argument)]
     case 'MetaProperty':
-      return lowerMetaProperty(env, n)
+      return lowerMetaProp(env, n)
     case 'TaggedTemplateExpression':
       return lowerTaggedTemplate(
         env,
@@ -337,21 +387,7 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
     case 'ClassExpression':
       return lowerClassExpression(env, n)
     case 'Literal':
-      if ('regex' in n && n.regex) {
-        if (!n.regex.pattern.isWellFormed()) env.unit.fail(n, 'invalid RegExp literal')
-        env.state.control = env.state.exceptions = true
-        return ['builtin', 'regex_new', ['str', n.regex.pattern], ['str', n.regex.flags]]
-      }
-      if ('bigint' in n && typeof n.bigint === 'string') {
-        env.state.control = env.state.exceptions = true
-        const raw = typeof n.raw === 'string' && n.raw.endsWith('n') ? n.raw.slice(0, -1) : n.bigint
-        return ['bigint', raw]
-      }
-      if (n.value === null) return ['null']
-      if (typeof n.value === 'string' && n.value.isWellFormed()) return ['str', n.value]
-      if (typeof n.value === 'boolean') return ['bool', n.value]
-      if (typeof n.value === 'number' && Number.isFinite(n.value)) return ['num', n.value]
-      return env.unit.fail(n, 'unsupported literal')
+      return lowerLiteral(env, n)
     case 'UpdateExpression':
       return lowerAssignment(env, n, lowerExpr)
     case 'AssignmentExpression':
@@ -383,6 +419,8 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
       const staticGuard = evalStaticTypeofGuard(env, n.test)
       if (staticGuard === true) return lowerExpr(env, n.consequent)
       if (staticGuard === false) return lowerExpr(env, n.alternate)
+      if (isFalsyTypeofChain(env, n.test))
+        return ['seq', ['discard', lowerExpr(env, n.test)], lowerExpr(env, n.alternate)]
       return [
         '?:',
         lowerExpr(env, n.test),

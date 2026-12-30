@@ -128,6 +128,42 @@ const CASES: readonly BenchCase[] = [
     entryCode:
       "import { z } from 'zod'\nconsole.log(JSON.stringify(z.object({ a: z.string(), n: z.number() }).parse({ a: 'ok', n: 42 })))\n",
   },
+  {
+    pkg: 'uuid',
+    version: '14.0.3',
+    entryCode:
+      "import { v4, v5, validate, version } from 'uuid'\nconst a = v4()\nconst b = v5('jex', v5.DNS)\nconsole.log(validate(a), version(a), b, version(b))\n",
+  },
+  {
+    pkg: 'jsonwebtoken',
+    version: '9.0.3',
+    entryCode:
+      "import jwt from 'jsonwebtoken'\nconst tok = jwt.sign({ sub: 'jex', role: 'admin' }, 's3cr3t-key', { algorithm: 'HS256' })\nconst dec = jwt.verify(tok, 's3cr3t-key') as { sub: string; role: string }\nconsole.log(dec.sub, dec.role)\n",
+  },
+  {
+    pkg: 'yaml',
+    version: '2.9.1',
+    entryCode:
+      "import YAML from 'yaml'\nconst doc = YAML.parse('name: jex\\nnums: [1, 2, 3]\\n')\nconst out = YAML.stringify(doc)\nconsole.log(JSON.stringify(doc), 'ok:', out.includes('name: jex'))\n",
+  },
+  {
+    pkg: 'marked',
+    version: '18.4.5',
+    entryCode:
+      "import { marked } from 'marked'\nconsole.log(marked.parse('# Hello **Jex**').trim())\n",
+  },
+  {
+    pkg: 'dayjs',
+    version: '1.11.23',
+    entryCode:
+      "import dayjs from 'dayjs'\nconsole.log(dayjs('2026-01-15T10:20:30Z').add(2, 'day').format('YYYY-MM-DD'))\n",
+  },
+  {
+    pkg: 'p-limit',
+    version: '7.3.3',
+    entryCode:
+      "import pLimit from 'p-limit'\nconst limit = pLimit(2)\nconst res = await Promise.all([1, 2, 3].map((n) => limit(async () => n * 10)))\nconsole.log(res.join(','))\n",
+  },
 ]
 
 function ensureInstalled(cases: readonly BenchCase[]) {

@@ -31,6 +31,8 @@ console.log(
   {} instanceof Base,
 )
 console.log(new Base().text(), new Leaf('Lin').show())
+const unboundText = a.text
+console.log(typeof unboundText, unboundText.call(a), a.constructor === Leaf, Leaf.prototype.text === unboundText)
 const count = process.argv[2] === 'long' ? 10000 : 2
 let last = ''
 for (let i = 0; i < count; i++) {
@@ -43,7 +45,6 @@ if (process.argv[2] === 'bad') {
   console.log(new bad())
 }
 if (process.argv[2] === 'missing') console.log((new Other() as any).text())
-if (process.argv[2] === 'unbound') console.log(a.text)
 class Loop {
   self = this
 }

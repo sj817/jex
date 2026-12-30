@@ -544,7 +544,7 @@ export function collectFeatures(functions: Compiled[]): RuntimeFeatures {
     else if (op === 'str' && typeof ir[1] === 'string' && ir[1].startsWith('\x00'))
       f.lang_ops = true
     else if (op === 'builtin' && typeof ir[1] === 'string') {
-      if (ir[1] === 'forin_keys') f.lang_ops = true
+      if (ir[1] === 'forin_keys' || ir[1] === 'error_ctor_call') f.lang_ops = true
       else markBuiltinOp(f, ir[1])
       if (
         (ir[1] === 'process_on' || ir[1] === 'process_once' || ir[1] === 'process_addListener') &&

@@ -294,10 +294,12 @@ const NodeCrypto = struct {
         const alg_v = Builtins.arg(args, 0);
         if (alg_v != .str)
             return throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"algorithm\" argument must be of type string");
-        const key_bytes = extractBytes(
-            Builtins.arg(args, 1),
-            "The \"key\" argument must be of type string or an instance of Buffer or Uint8Array",
-        ) orelse return .undef;
+        const key_v = Builtins.arg(args, 1);
+        const key_bytes: []const u8 = blk: {
+            if (comptime feat.crypto_asym) if (key_v == .collection and key_v.collection.kind == .crypto_key and key_v.collection.data.crypto_key.?.key_type == .secret)
+                break :blk key_v.collection.data.crypto_key.?.raw;
+            break :blk extractBytes(key_v, "The \"key\" argument must be of type string or an instance of Buffer or Uint8Array") orelse return .undef;
+        };
         const algo = CryptoHasher.parseAlgo(alg_v.str.bytes) orelse
             return throwCodeError("TypeError", "ERR_CRYPTO_INVALID_DIGEST", "Invalid digest");
         return Collection.makeCryptoHash(CryptoHasher.initHmac(algo, key_bytes));

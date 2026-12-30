@@ -151,9 +151,11 @@ function isDeadBrowserTest(n: Expression, sc: Set<string>[]): boolean {
     (e.property.name === 'browser' || e.property.name === '__nwjs')
   )
 }
-function collectObjKeys(obj: Expression, out: string[]): void {
-  if (obj.type !== 'ObjectExpression') return
-  for (const p of obj.properties) {
+function collectObjKeys(obj: Expression, out: string[], topObjs?: ReadonlyMap<string, Expression>) {
+  const u = unwrap(obj)
+  const t = u.type === 'Identifier' ? topObjs?.get(u.name) : u
+  if (t?.type !== 'ObjectExpression') return
+  for (const p of t.properties) {
     const k = p.type === 'Property' ? propKey(p.key, p.computed) : null
     if (k && k !== 'default' && !out.includes(k)) out.push(k)
   }
@@ -343,6 +345,12 @@ function makeCtx(
 ) {
   const topNames = new Set<string>()
   collectDecls(ast.body, topNames)
+  const topObjs = new Map<string, Expression>()
+  for (const s of ast.body)
+    if (s.type === 'VariableDeclaration')
+      for (const d of s.declarations)
+        if (d.id.type === 'Identifier' && d.init && unwrap(d.init).type === 'ObjectExpression')
+          topObjs.set(d.id.name, unwrap(d.init))
   const used = new Set(topNames)
   const hdr: string[] = []
   const reqMap = new Map<string, string>()
@@ -366,6 +374,7 @@ function makeCtx(
     file,
     source,
     topNames,
+    topObjs,
     canResolve,
     hdr,
     hoistReq,
@@ -441,7 +450,7 @@ function emitExports(
     }
     const v = st.fresh('__jex_cjs_exports')
     const keys: string[] = []
-    collectObjKeys(u, keys)
+    collectObjKeys(u, keys, st.topObjs)
     const tail = [`export default ${v};`, ...keys.map((k) => emitReexport(v, k, st))].join('\n')
     wrap(stmt, rhs, `const ${v} = `, `;\n${tail}`)
     return keys
@@ -493,20 +502,15 @@ function rewriteBody(ast: Program, st: TxCtx) {
   const staticKeys: string[] = []
   let otherRefs = false
   let usedModule = false
-  const fnDepth = 0
-  const checkTopThis = (n: Node, sc: Set<string>[]) => {
-    if (n.type === 'ThisExpression' && fnDepth === 0 && !isShadowed(sc, 'exports')) {
-      otherRefs = true
-      st.edits.push({ start: n.start, end: n.end, text: 'exports' })
-      return true
-    }
-    return false
-  }
   const inNodeModules = /[\\/]node_modules[\\/]/.test(st.file)
   for (const stmt of ast.body)
     walk(stmt, [st.topNames], (n, sc, sh, inTry, inDead) => {
       if (st.skip.has(n)) return true
-      if (n.type === 'ThisExpression' && sc.length === 1) return checkTopThis(n, sc)
+      if (n.type === 'ThisExpression' && sc.length === 1 && !isShadowed(sc, 'exports')) {
+        otherRefs = true
+        st.edits.push({ start: n.start, end: n.end, text: 'exports' })
+        return true
+      }
       if (n.type === 'CallExpression' && isReqCall(n) && !isShadowed(sc, 'require')) {
         if (inDead) {
           st.edits.push({ start: n.start, end: n.end, text: 'undefined' })
@@ -556,12 +560,15 @@ function rewriteBody(ast: Program, st: TxCtx) {
           let rhs = unwrap(n.right)
           while (rhs.type === 'AssignmentExpression' && rhs.operator === '=')
             rhs = unwrap(rhs.right)
-          collectObjKeys(rhs, staticKeys)
+          collectObjKeys(
+            rhs,
+            staticKeys,
+            rhs.type === 'Identifier' && isShadowed(sc.slice(1), rhs.name) ? undefined : st.topObjs,
+          )
         }
       }
       return false
     })
-  void fnDepth
   return { otherRefs, usedModule, staticKeys }
 }
 

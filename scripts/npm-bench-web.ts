@@ -146,8 +146,50 @@ ${wrapServeFooter(
     console.log('E3:', r3.status, (await r3.text()).trim()); console.log('E4:', r4.status, await r4.text()); console.log('E5:', r5.status)`,
 )}`
 
+const KOA_SRC = `import Koa from 'koa'
+${SHUTDOWN_HEAD}
+const readBody = (req: any) => new Promise<string>((resolve, reject) => {
+  const chunks: Buffer[] = []; req.on('data', (c: Buffer) => chunks.push(c))
+  req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8'))); req.on('error', reject)
+})
+const app = new Koa()
+app.use(async (ctx: any, next: () => Promise<void>) => {
+  ctx.set('x-powered-by', 'jex-koa')
+  if (!serveMode) ctx.set('connection', 'close')
+  await next()
+})
+app.use(async (ctx: any) => {
+  if (serveMode && ctx.method === 'POST' && ctx.path === '/__shutdown') {
+    ctx.set('connection', 'close')
+    ctx.body = { ok: true }
+    fireShutdown()
+    return
+  }
+  if (ctx.method === 'GET' && ctx.path.startsWith('/hello/')) {
+    const name = ctx.path.slice('/hello/'.length)
+    ctx.body = { ok: true, greeting: \`hello \${name}\`, lang: ctx.query.lang ?? 'en' }
+    return
+  }
+  if (ctx.method === 'POST' && ctx.path === '/echo') {
+    ctx.status = 201
+    ctx.body = { echoed: JSON.parse(await readBody(ctx.req)) }
+    return
+  }
+})
+let server: any; await new Promise<void>((r) => { server = app.listen(0, '127.0.0.1', () => r()) })
+${wrapServeFooter(
+  'server',
+  `    const r1 = await fetch(\`\${base}/hello/jex?lang=zh\`), r3 = await fetch(\`\${base}/missing\`)
+    const r2 = await fetch(\`\${base}/echo\`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ msg: 'native', n: 58 }) })
+    console.log('K1:', r1.status, r1.headers.get('x-powered-by'), await r1.text())
+    console.log('K2:', r2.status, r2.headers.get('x-powered-by'), await r2.text())
+    console.log('K3:', r3.status, await r3.text())`,
+)}`
+
 function buildWebSpecs(rootDir: string): readonly WebAppSpec[] {
   const express4Cache = join(rootDir, '.jex', 'cache', 'npm-bench-web-express4')
+  const koa2Cache = join(rootDir, '.jex', 'cache', 'npm-bench-web-koa2')
+  const koa3Cache = join(rootDir, '.jex', 'cache', 'npm-bench-web-koa3')
   return [
     {
       id: 'hono',
@@ -187,6 +229,28 @@ function buildWebSpecs(rootDir: string): readonly WebAppSpec[] {
       pkg: 'express',
       pkgInstallSpec: 'express@^5.1.0',
       source: EXPRESS_SRC,
+    },
+    {
+      id: 'koa2',
+      label: 'Koa 2 (2.16.4)',
+      mode: 'built-in compat (^2.0.0)',
+      noBuiltinCompat: false,
+      benchPath: '/hello/bench?lang=zh',
+      pkg: 'koa',
+      pkgInstallSpec: 'koa@2.16.4',
+      cacheDir: koa2Cache,
+      source: KOA_SRC,
+    },
+    {
+      id: 'koa3',
+      label: 'Koa 3 (3.3.1)',
+      mode: 'built-in compat (^3.0.0)',
+      noBuiltinCompat: false,
+      benchPath: '/hello/bench?lang=zh',
+      pkg: 'koa',
+      pkgInstallSpec: 'koa@3.3.1',
+      cacheDir: koa3Cache,
+      source: KOA_SRC,
     },
     {
       id: 'fullstack',

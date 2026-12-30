@@ -120,70 +120,141 @@ function lowerPrivateAssignment(
   ]
 }
 
+function lowerMemberStore(env: ScopeEnv, target: MemberExpression, val: IR, expr: ExprLower): IR {
+  if (
+    !target.computed &&
+    target.property.type === 'Identifier' &&
+    env.builtin(target.object, 'Error')
+  ) {
+    if (target.property.name === 'stackTraceLimit') {
+      env.state.control = env.state.exceptions = true
+      return ['discard', ['builtin', 'error_set_stackTraceLimit', val]]
+    }
+    if (target.property.name === 'prepareStackTrace') {
+      env.state.control = env.state.exceptions = true
+      return ['discard', ['builtin', 'error_set_prepareStackTrace', val]]
+    }
+  }
+  if (isProcessExitCodeTarget(env, target)) {
+    env.state.control = env.state.exceptions = true
+    return ['discard', ['builtin', 'process_set_exitCode', val]]
+  }
+  if (env.namespace(target)) env.unit.fail(target, 'cannot write to a module namespace')
+  if (target.property.type === 'PrivateIdentifier') {
+    const info = env.resolvePrivate(target.property, target.property.name)
+    if (
+      target.object.type === 'ThisExpression' &&
+      (env.home?.kind === 'ctor' || env.home?.kind === 'static_block') &&
+      env.ready &&
+      info.kind === 'field' &&
+      info.isStatic === (env.home.kind === 'static_block')
+    ) {
+      env.state.control = env.state.exceptions = true
+      return ['defineOwn', ['str', info.mangled], val]
+    }
+    if (env.state.noArc) env.unit.fail(target, 'property writes require ARC')
+    env.state.control = env.state.exceptions = true
+    return [
+      'setPriv',
+      info.slot,
+      info.isStatic,
+      expr(env, target.object),
+      ['str', info.mangled],
+      val,
+    ]
+  }
+  if (target.object.type === 'MemberExpression' && isProcessEnvMember(env, target.object)) {
+    if (env.state.noArc) env.unit.fail(target, 'process.env writes require ARC')
+    const key: IR = target.computed ? expr(env, target.property) : ['str', target.property.name]
+    return ['discard', ['builtin', 'process_env_set', key, val]]
+  }
+  const field =
+    !target.computed && target.property.type === 'Identifier' ? target.property.name : undefined
+  if (
+    target.object.type === 'ThisExpression' &&
+    field !== undefined &&
+    (env.home?.kind === 'ctor' || env.home?.kind === 'static_block') &&
+    env.ready
+  )
+    return ['define', ['str', field], val]
+  if (env.state.noArc) env.unit.fail(target, 'property writes require ARC')
+  env.state.control = env.state.exceptions = true
+  const key: IR = target.computed ? expr(env, target.property) : ['str', field ?? '']
+  return ['write', expr(env, target.object), key, val]
+}
+
+export function lowerPatternAssign(env: ScopeEnv, n: Node, value: IR, expr: ExprLower): IR[] {
+  if (n.type === 'AssignmentPattern')
+    return lowerPatternAssign(env, n.left, ['lazy', 'default', value, expr(env, n.right)], expr)
+  if (n.type === 'Identifier') return [env.storeBinding(n, value)]
+  if (n.type === 'MemberExpression') return [lowerMemberStore(env, n, value, expr)]
+  if (n.type !== 'ArrayPattern' && n.type !== 'ObjectPattern')
+    env.unit.fail(n, 'unsupported assignment target')
+  const slot = env.allocSlot()
+  const base: IR = ['local', slot]
+  const code: IR[] = [['init', slot, [n.type === 'ArrayPattern' ? 'asArray' : 'asObject', value]]]
+  if (n.type === 'ArrayPattern') {
+    n.elements.forEach((e, i) => {
+      if (!e) return
+      if (e.type === 'RestElement')
+        code.push(
+          ...lowerPatternAssign(env, e.argument, ['method', 'slice', base, ['num', i]], expr),
+        )
+      else code.push(...lowerPatternAssign(env, e, ['get', base, ['num', i]], expr))
+    })
+  } else {
+    const keys: IR[] = []
+    for (const p of n.properties) {
+      if (p.type === 'RestElement') {
+        code.push(...lowerPatternAssign(env, p.argument, ['omit', base, ...keys], expr))
+        continue
+      }
+      if (p.computed) env.unit.fail(p, 'computed pattern key')
+      const rawKey =
+        p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null
+      const key = typeof rawKey === 'number' && Number.isFinite(rawKey) ? String(rawKey) : rawKey
+      if (typeof key !== 'string' || !key.isWellFormed()) env.unit.fail(p, 'expected string key')
+      keys.push(['str', key])
+      code.push(...lowerPatternAssign(env, p.value, ['get', base, ['str', key]], expr))
+    }
+  }
+  code.push(['set', slot, ['undefined']])
+  return code
+}
+
 function lowerMemberAssignment(
   env: ScopeEnv,
   target: MemberExpression,
   n: AssignmentExpression | UpdateExpression,
   expr: ExprLower,
 ): IR {
+  if (n.type === 'AssignmentExpression' && n.operator === '=')
+    return lowerMemberStore(env, target, expr(env, n.right), expr)
   if (
     !target.computed &&
     target.property.type === 'Identifier' &&
-    target.property.name === 'stackTraceLimit' &&
     env.builtin(target.object, 'Error')
   ) {
-    if (n.type !== 'AssignmentExpression' || n.operator !== '=')
+    if (target.property.name === 'stackTraceLimit')
       env.unit.fail(n, 'Error.stackTraceLimit only supports = assignment')
-    env.state.control = env.state.exceptions = true
-    return ['discard', ['builtin', 'error_set_stackTraceLimit', expr(env, n.right)]]
-  }
-  if (
-    !target.computed &&
-    target.property.type === 'Identifier' &&
-    target.property.name === 'prepareStackTrace' &&
-    env.builtin(target.object, 'Error')
-  ) {
-    if (n.type !== 'AssignmentExpression' || n.operator !== '=')
+    if (target.property.name === 'prepareStackTrace')
       env.unit.fail(n, 'Error.prepareStackTrace only supports = assignment')
-    env.state.control = env.state.exceptions = true
-    return ['discard', ['builtin', 'error_set_prepareStackTrace', expr(env, n.right)]]
   }
-  if (isProcessExitCodeTarget(env, target)) {
-    if (n.type !== 'AssignmentExpression' || n.operator !== '=')
-      env.unit.fail(n, 'process.exitCode only supports = assignment')
-    env.state.control = env.state.exceptions = true
-    return ['discard', ['builtin', 'process_set_exitCode', expr(env, n.right)]]
-  }
+  if (isProcessExitCodeTarget(env, target))
+    env.unit.fail(n, 'process.exitCode only supports = assignment')
   if (env.namespace(target)) env.unit.fail(target, 'cannot write to a module namespace')
-  if (target.property.type === 'PrivateIdentifier') {
+  if (target.property.type === 'PrivateIdentifier')
     return lowerPrivateAssignment(env, target, n, expr)
-  }
   if (target.object.type === 'MemberExpression' && isProcessEnvMember(env, target.object)) {
     if (env.state.noArc) env.unit.fail(target, 'process.env writes require ARC')
-    if (n.type !== 'AssignmentExpression' || n.operator !== '=')
-      env.unit.fail(n, 'process.env only supports = assignment')
-    const key: IR = target.computed ? expr(env, target.property) : ['str', target.property.name]
-    return ['discard', ['builtin', 'process_env_set', key, expr(env, n.right)]]
+    env.unit.fail(n, 'process.env only supports = assignment')
   }
   const field =
     !target.computed && target.property.type === 'Identifier' ? target.property.name : undefined
-  const own = target.object.type === 'ThisExpression' && field !== undefined
-  if (
-    own &&
-    (env.home?.kind === 'ctor' || env.home?.kind === 'static_block') &&
-    env.ready &&
-    n.operator === '='
-  )
-    return ['define', ['str', field], expr(env, n.right)]
   if (env.state.noArc) env.unit.fail(target, 'property writes require ARC')
   if (n.type === 'UpdateExpression') {
     const key: IR = target.computed ? expr(env, target.property) : ['str', field ?? '']
     return ['stepField', expr(env, target.object), key, n.operator === '++', n.prefix]
-  }
-  if (n.operator === '=') {
-    env.state.control = env.state.exceptions = true
-    const key: IR = target.computed ? expr(env, target.property) : ['str', field ?? '']
-    return ['write', expr(env, target.object), key, expr(env, n.right)]
   }
   if (!compoundAssignOps.has(n.operator) && !logicalAssignOps.has(n.operator))
     env.unit.fail(n, `unsupported assignment ${n.operator}`)
@@ -214,6 +285,12 @@ export function lowerAssignment(
   expr: ExprLower,
 ): IR {
   const target = n.type === 'UpdateExpression' ? n.argument : n.left
+  if (
+    n.type === 'AssignmentExpression' &&
+    n.operator === '=' &&
+    (target.type === 'ArrayPattern' || target.type === 'ObjectPattern')
+  )
+    return ['block', ...lowerPatternAssign(env, target, expr(env, n.right), expr)]
   if (target.type === 'MemberExpression') return lowerMemberAssignment(env, target, n, expr)
   if (target.type !== 'Identifier') return env.unit.fail(target)
   if (n.type === 'UpdateExpression') return env.stepVariable(target, n.operator === '++', n.prefix)
@@ -453,7 +530,7 @@ export function lowerAssignmentExpr(
   env: ScopeEnv,
   n: AssignmentExpression,
   expr: ExprLower,
-  bind: BindLower,
+  _bind: BindLower,
 ): IR {
   const target = n.left
   if (n.operator === '=' && (target.type === 'ArrayPattern' || target.type === 'ObjectPattern')) {
@@ -461,7 +538,7 @@ export function lowerAssignmentExpr(
     return [
       'seq',
       ['init', valSlot, expr(env, n.right)],
-      ...bind(env, target, ['local', valSlot], 'assign'),
+      ...lowerPatternAssign(env, target, ['local', valSlot], expr),
       ['local', valSlot],
     ]
   }

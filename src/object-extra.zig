@@ -59,12 +59,6 @@ const ErrorExtra = struct {
 const ObjectExtra = struct {
     const eq = std.mem.eql;
 
-    fn appendPair(c: *Collection, key: V, value: V) void {
-        c.appendPair(key, value);
-    }
-    fn pushItem(arr: *Collection, val: V) void {
-        arr.pushItem(val);
-    }
     fn isCyclic(v: V, target: *Collection) bool {
         const node = v.storage() orelse return false;
         Collection.epoch += 1;
@@ -78,7 +72,7 @@ const ObjectExtra = struct {
             return false;
         }
         if (isCyclic(value, c)) fail("cyclic reference");
-        if (existing) |dest| dest.replace(value) else appendPair(c, k.read(), value);
+        if (existing) |dest| dest.replace(value) else c.appendPair(k.read(), value);
         return true;
     }
     fn setOrAppendProp(c: *Collection, key: V, value: V) void {
@@ -92,12 +86,36 @@ const ObjectExtra = struct {
         defer k.drop();
         _ = writeProp(c, k, value, "Cannot assign to read only property of object", "Cannot add property, object is not extensible");
     }
+    fn tryApplyAccessor(c: *Collection, owner: ?*Collection, key: V, desc_v: V) ?bool {
+        const g = desc_v.collection.lookup("get");
+        const s = desc_v.collection.lookup("set");
+        if (g == null and s == null) return null;
+        if (owner) |o| if (o.kind == .array) {
+            var items: [4]V = undefined;
+            var n: usize = 0;
+            var detached = false;
+            inline for (.{ .{ "get", g }, .{ "set", s } }) |p| if (p[1]) |sl| {
+                const raw = sl.read();
+                const d = CallableProps.detachClosureFor(o, raw);
+                if (d != null) detached = true;
+                items[n] = str(p[0]);
+                items[n + 1] = d orelse raw;
+                n += 2;
+            };
+            if (!detached) Builtins.release(items[0..n]) else {
+                const tmp = Collection.make(false, items[0..n]);
+                defer tmp.drop();
+                return Es2025Extra.applyAccessorDesc(c, owner, key, tmp);
+            }
+        };
+        return Es2025Extra.applyAccessorDesc(c, owner, key, desc_v);
+    }
     fn applyDescriptor(c: *Collection, owner: ?*Collection, key: V, desc_v: V) bool {
         if (desc_v != .collection or desc_v.collection.kind != .object) {
             _ = Flow.throwError("TypeError", "Property description must be an object");
             return false;
         }
-        if (Es2025Extra.applyAccessorDesc(c, owner, key, desc_v)) |ok| return ok;
+        if (tryApplyAccessor(c, owner, key, desc_v)) |ok| return ok;
         const val_slot = desc_v.collection.lookup("value");
         if (c.lookup(key.str.bytes) != null and val_slot == null) {
             if (c.is_frozen) {
@@ -106,7 +124,8 @@ const ObjectExtra = struct {
             }
             return true;
         }
-        const val = if (val_slot) |slot| slot.read() else .undef;
+        var val = if (val_slot) |slot| slot.read() else .undef;
+        if (CallableProps.detachClosureFor(owner orelse c, val)) |d| val = d;
         if (owner) |o| if (isCyclic(val, o)) fail("cyclic reference");
         return writeProp(c, key, val, "Cannot redefine property", "Cannot define property, object is not extensible");
     }
@@ -118,7 +137,10 @@ const ObjectExtra = struct {
         if (desc != .collection or desc.collection.kind != .object) return Flow.throwError("TypeError", "Property description must be an object");
         if (!use_arc) fail("Object.defineProperty requires ARC");
         const target = CallableProps.resolveMetaTarget(obj, true) orelse return Flow.throwError("TypeError", "Object.defineProperty target must be a plain object");
-        const key = Objects.keyString(Builtins.arg(args, 1));
+        const raw_key = Builtins.arg(args, 1);
+        if (comptime feat.symbol) if (raw_key == .collection and raw_key.collection.kind == .symbol)
+            return if (Es2025Extra.applySymbolDescriptor(target.props, raw_key, desc)) obj.read() else .undef;
+        const key = Objects.keyString(raw_key);
         defer key.drop();
         return if (applyDescriptor(target.props, target.owner, key, desc)) obj.read() else .undef;
     }
@@ -127,7 +149,7 @@ const ObjectExtra = struct {
             const order = Objects.ownIndices(props.items);
             defer allocator.free(order);
             for (order) |pos| if (!applyDescriptor(dst, dst, props.items[pos], props.items[pos + 1])) return false;
-            return true;
+            return Es2025Extra.applyPropsSymbols(dst, props);
         }
         if (props.kind == .array) {
             for (props.items, 0..) |desc, i| {
@@ -144,8 +166,9 @@ const ObjectExtra = struct {
         if (proto != .nil and proto != .collection and proto != .callable)
             return Flow.throwError("TypeError", "Object prototype may only be an Object or null");
         const res = Collection.make(false, &.{});
+        if (proto == .collection and !proto.collection.is_class and proto.collection.class_id != null) res.collection.class_id = proto.collection.class_id;
         if ((proto == .nil or proto == .collection or proto == .callable) and !isCyclic(proto, res.collection))
-            appendPair(res.collection, str("\x00proto"), proto.read());
+            res.collection.appendPair(str("\x00proto"), proto.read());
         const props = Builtins.arg(args, 1);
         if (props == .undef) return res;
         if (props != .collection) {
@@ -320,7 +343,7 @@ const ObjectExtra = struct {
                 const table = res.collection.data.table.?;
                 const nk = MapTable.normalizeKey(raw_key);
                 if (table.index.get(nk)) |pos| {
-                    pushItem(table.entries.items[pos].value.collection, item.read());
+                    table.entries.items[pos].value.collection.pushItem(item.read());
                 } else {
                     const arr = Collection.make(true, &.{item.read()});
                     defer arr.drop();
@@ -330,8 +353,8 @@ const ObjectExtra = struct {
                 const key = Objects.keyString(raw_key);
                 defer key.drop();
                 if (res.collection.lookup(key.str.bytes)) |slot| {
-                    pushItem(slot.collection, item.read());
-                } else appendPair(res.collection, key.read(), Collection.make(true, &.{item.read()}));
+                    slot.collection.pushItem(item.read());
+                } else res.collection.appendPair(key.read(), Collection.make(true, &.{item.read()}));
             }
         }
         return res;
@@ -349,10 +372,7 @@ const ObjectExtra = struct {
         }
         if (v == .collection and v.collection.kind == .object) {
             if (Objects.proto_sentinels[0]) |op| if (v.collection.id == op.id) return .nil;
-            if (v.collection.class_id) |cid| {
-                const target: ?usize = if (v.collection.is_class) Class.table[cid].parent else cid;
-                if (comptime globals.len > 0) if (target) |tid| if (tid < globals.len) if (globals[tid]) |gv| return gv.read();
-            }
+            if (comptime @hasDecl(Class, "protoOf")) if (Class.protoOf(v.collection)) |pv| return pv;
         }
         if (v == .callable) return Objects.protoSentinel(4, &.{});
         if (v == .str) return Objects.protoSentinel(2, &.{});
@@ -388,7 +408,7 @@ const ObjectExtra = struct {
             return Flow.throwError("TypeError", "Object is not extensible");
         }
         if (isCyclic(proto, t.props) or (t.owner != null and isCyclic(proto, t.owner.?))) return Flow.throwError("TypeError", "Cyclic __proto__ value");
-        if (t.props.lookup("\x00proto")) |sl| sl.replace(proto.read()) else appendPair(t.props, str("\x00proto"), proto.read());
+        if (t.props.lookup("\x00proto")) |sl| sl.replace(proto.read()) else t.props.appendPair(str("\x00proto"), proto.read());
         t.props.shape_id = 0;
         return obj.read();
     }

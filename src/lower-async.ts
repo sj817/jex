@@ -25,6 +25,7 @@ import {
   prepareNestedFunctions,
 } from './lower-hoist.ts'
 import { lowerBind } from './lower-stmt.ts'
+import { evalStaticTypeofGuard, lowerFunctionExpr, lowerSiblingClosures } from './lower-values.ts'
 import { bindings, type Stmt, type Unit } from './modules.ts'
 import { ScopeEnv } from './scope.ts'
 
@@ -326,6 +327,34 @@ function lowerAsyncBlock(ctx: AsyncCtx, n: Stmt) {
   } else lowerAsyncStmt(ctx, n)
 }
 
+function lowerAsyncJump(
+  ctx: AsyncCtx,
+  n: Extract<Stmt, { type: 'BreakStatement' | 'ContinueStatement' }>,
+) {
+  const isBreak = n.type === 'BreakStatement'
+  const lbl = n.label?.name
+  const idx = lbl
+    ? ctx.loops.findLastIndex((l) => l.labels?.includes(lbl))
+    : isBreak
+      ? ctx.loops.length - 1
+      : ctx.loops.findLastIndex((l) => l.continuePc !== null)
+  if (idx < 0)
+    ctx.env.unit.fail(
+      n,
+      lbl ? `unknown label ${lbl}` : isBreak ? 'break outside loop' : 'continue outside loop',
+    )
+  const loop = ctx.loops[idx]
+  const targetPc = isBreak ? loop.breakPc : loop.continuePc
+  if (targetPc === null)
+    ctx.env.unit.fail(n, lbl ? 'continue target must be a loop' : 'continue outside loop')
+  const clear: number[] = []
+  for (let j = isBreak ? idx : idx + 1; j < ctx.loops.length; j++) {
+    const sl = ctx.loops[j].iterSlot
+    if (sl !== undefined) clear.push(sl)
+  }
+  emitJump(ctx, targetPc, loop.depth, clear)
+}
+
 function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
   if (ctx.isTerminated()) return
   switch (n.type) {
@@ -348,10 +377,9 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
     }
     case 'ExpressionStatement':
       return lowerAsyncEffect(ctx, n.expression)
-    case 'ClassDeclaration': {
+    case 'ClassDeclaration':
       for (const s of lowerClassDeclaration(ctx.env, n)) ctx.emit(s)
       return
-    }
     case 'ExportDefaultDeclaration': {
       const d = n.declaration
       if (d.type === 'Identifier' && ctx.env.unit.names.get(d.name)?.kind === 'fn') return
@@ -365,23 +393,28 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
     case 'ReturnStatement': {
       if (ctx.env.noReturn) ctx.env.unit.fail(n, 'return is not allowed at module top level')
       const mark = ctx.temps.length
-      const val = n.argument ? lowerAsyncExpr(ctx, n.argument) : (['undefined'] as IR)
       const retSlot = ctx.env.allocSlot()
-      ctx.emit(['set', retSlot, val])
+      ctx.emit([
+        'set',
+        retSlot,
+        n.argument ? lowerAsyncExpr(ctx, n.argument) : (['undefined'] as IR),
+      ])
       ctx.clearTemps(mark)
       emitReturn(ctx, ['local', retSlot])
       return
     }
     case 'ThrowStatement': {
       const mark = ctx.temps.length
-      const val = lowerAsyncExpr(ctx, n.argument)
       const errSlot = ctx.env.allocSlot()
-      ctx.emit(['set', errSlot, val])
+      ctx.emit(['set', errSlot, lowerAsyncExpr(ctx, n.argument)])
       ctx.clearTemps(mark)
       ctx.emit(['asyncThrow', ['local', errSlot]])
       return
     }
     case 'IfStatement': {
+      const staticGuard = evalStaticTypeofGuard(ctx.env, n.test)
+      if (staticGuard === true) return lowerAsyncBlock(ctx, n.consequent)
+      if (staticGuard === false) return n.alternate ? lowerAsyncBlock(ctx, n.alternate) : undefined
       const mark = ctx.temps.length
       const cond = lowerAsyncExpr(ctx, n.test)
       const consPc = ctx.newState()
@@ -415,32 +448,8 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
     case 'LabeledStatement':
       return lowerAsyncLabeled(ctx, n, lowerAsyncStmt, lowerAsyncBlock)
     case 'BreakStatement':
-    case 'ContinueStatement': {
-      const isBreak = n.type === 'BreakStatement'
-      const lbl = n.label?.name
-      const idx = lbl
-        ? ctx.loops.findLastIndex((l) => l.labels?.includes(lbl))
-        : isBreak
-          ? ctx.loops.length - 1
-          : ctx.loops.findLastIndex((l) => l.continuePc !== null)
-      if (idx < 0)
-        ctx.env.unit.fail(
-          n,
-          lbl ? `unknown label ${lbl}` : isBreak ? 'break outside loop' : 'continue outside loop',
-        )
-      const loop = ctx.loops[idx]
-      const targetPc = isBreak ? loop.breakPc : loop.continuePc
-      if (targetPc === null)
-        ctx.env.unit.fail(n, lbl ? 'continue target must be a loop' : 'continue outside loop')
-      const clear: number[] = []
-      const from = isBreak ? idx : idx + 1
-      for (let j = from; j < ctx.loops.length; j++) {
-        const sl = ctx.loops[j].iterSlot
-        if (sl !== undefined) clear.push(sl)
-      }
-      emitJump(ctx, targetPc, loop.depth, clear)
-      return
-    }
+    case 'ContinueStatement':
+      return lowerAsyncJump(ctx, n)
     default:
       ctx.env.unit.fail(n)
   }
@@ -453,30 +462,47 @@ function lowerAsyncSeqItems(
   offset = 0,
 ) {
   for (let i = 0; i < nodes.length; i++) {
-    if (plan) {
-      for (const s of emitNestedFnBucket(ctx.env, offset + i, plan, lowerBind)) ctx.emit(s)
-    }
+    const absIdx = offset + i
+    if (plan) for (const s of emitNestedFnBucket(ctx.env, absIdx, plan, lowerBind)) ctx.emit(s)
     const n = nodes[i]
     if (n.type === 'FunctionDeclaration') continue
+    const sibGroup = plan?.siblingGroups.get(absIdx)
+    if (sibGroup) {
+      for (const s of lowerSiblingClosures(ctx.env, sibGroup, lowerBind)) ctx.emit(s)
+      i += sibGroup.count - 1
+      continue
+    }
     if (n.type === 'VariableDeclaration' && (n.kind === 'using' || n.kind === 'await using')) {
       lowerAsyncUsing(ctx, n, 0, nodes.slice(i + 1), lowerAsyncSeqItems, emitReturn, emitJump)
       return
     }
     if (
       n.type === 'VariableDeclaration' &&
-      (n.kind === 'let' || n.kind === 'const') &&
-      plan?.hoistedVars.size &&
-      n.declarations.some((d) => d.id.type === 'Identifier' && plan.hoistedVars.has(d.id.name))
+      (n.kind === 'let' || n.kind === 'const' || n.kind === 'var') &&
+      plan &&
+      n.declarations.some(
+        (d) =>
+          d.id.type === 'Identifier' &&
+          (plan.hoistedVars.has(d.id.name) || plan.selfClosures.has(d.id.name)),
+      )
     ) {
-      const bindKind = n.kind === 'const' ? 'const' : 'let'
+      const bindKind = n.kind === 'const' ? 'const' : n.kind === 'var' ? 'assign' : 'let'
       for (const d of n.declarations) {
+        if (n.kind === 'var' && !d.init) continue
         const mark = ctx.temps.length
-        const val = d.init ? lowerAsyncExpr(ctx, d.init) : (['undefined'] as IR)
-        if (d.id.type === 'Identifier' && plan.hoistedVars.has(d.id.name)) {
+        const val: IR =
+          d.id.type === 'Identifier' &&
+          plan.selfClosures.has(d.id.name) &&
+          d.init &&
+          (d.init.type === 'ArrowFunctionExpression' ||
+            (d.init.type === 'FunctionExpression' && !d.init.id))
+            ? lowerFunctionExpr(ctx.env, d.init, false, d.id.name)
+            : d.init
+              ? lowerAsyncExpr(ctx, d.init)
+              : ['undefined']
+        if (d.id.type === 'Identifier' && plan.hoistedVars.has(d.id.name))
           ctx.emit(ctx.env.storeBinding(d.id, val))
-        } else {
-          for (const s of lowerBind(ctx.env, d.id, val, bindKind)) ctx.emit(s)
-        }
+        else for (const s of lowerBind(ctx.env, d.id, val, bindKind)) ctx.emit(s)
         ctx.clearTemps(mark)
       }
       continue

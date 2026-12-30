@@ -87,7 +87,7 @@ const LangOps = struct {
             if (g.* == .callable) {
                 const guard = base.read();
                 defer guard.drop();
-                const gf = g.read();
+                const gf = CallableProps.rehydrateOwner(g.*, base);
                 defer gf.drop();
                 return gf.callable.callWithReceiver(base, &.{});
             }
@@ -431,5 +431,24 @@ const LangOps = struct {
             if (opt_v.collection.lookup("cause")) |cslot| defineOwn(receiver, str("cause"), cslot.read());
         }
         CallStack.attach(receiver.collection);
+    }
+
+    fn errorCtorCall(args: []const V) V {
+        const name_v = if (args.len > 0 and args[0] == .str) args[0].read() else str("Error");
+        const err_name = name_v.str.bytes;
+        const rest = if (args.len > 2) args[2..] else &.{};
+        defer {
+            name_v.drop();
+            if (args.len > 0) args[0].drop();
+            if (args.len > 1) args[1].drop();
+        }
+        const fresh = Collection.make(false, &.{});
+        defineOwn(fresh, str("name"), name_v.read());
+        initBuiltinError(err_name, fresh, rest);
+        if (pending != null) {
+            fresh.drop();
+            return .undef;
+        }
+        return fresh;
     }
 };

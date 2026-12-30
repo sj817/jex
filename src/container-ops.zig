@@ -43,11 +43,13 @@ const CollectionOps = struct {
                 }
                 const sk: Class.Kind = if (self.is_class) .static_setter else .setter;
                 if (Class.find(id, sk, name) != null) return .undef;
-                if (Class.find(id, if (self.is_class) .static_method else .method, name) != null)
-                    fail("class methods require direct calls");
+                if (Class.find(id, if (self.is_class) .static_method else .method, name)) |m|
+                    return .{ .callable = .{ .code = m.code, .arity = 0, .named = 0, .env = null } };
                 if (!self.is_class and Class.table[id].builtin_error != null and std.mem.eql(u8, name, "name"))
                     return str(Class.table[id].builtin_error.?);
             }
+            if (!self.is_class and std.mem.eql(u8, name, "constructor")) return globalSlot(self.class_id.?).read();
+            if (comptime @hasDecl(Class, "ensurePrototype")) if (self.is_class and std.mem.eql(u8, name, "prototype")) return Class.ensurePrototype(self);
             if (Class.lookupDynProp(self, name, base)) |dv| return dv;
         }
         if (self.has_proto) if (CallableProps.lookupProtoProp(base, self, name)) |pv| return pv;

@@ -2,6 +2,7 @@ import type { ArrowFunctionExpression, Node, Function as OxcFunction } from 'oxc
 import {
   arrayCalls,
   bufferCalls,
+  builtinFunctionNames,
   callbackArity,
   consoleCalls,
   errorSubclasses,
@@ -14,6 +15,7 @@ import {
   mathConstants,
   numberCalls,
   objectCalls,
+  perfCalls,
   reflectCalls,
   type SelfFn,
   stringCalls,
@@ -110,6 +112,24 @@ function materializeConsole(env: ScopeEnv, site: Node): IR {
   return ['object', ...pairs]
 }
 
+function materializeSubtle(env: ScopeEnv, site: Node): IR {
+  const subtlePairs: IR[] = []
+  for (const name of subtleCalls) {
+    env.state.objectMethods.add(name)
+    subtlePairs.push(
+      ['str', name],
+      wrapBuiltinFn(env, site, {
+        kind: 'builtin_fn',
+        op: `subtle_${name}`,
+        arity: 2,
+        throws: true,
+        needsArc: true,
+      }),
+    )
+  }
+  return ['object', ...subtlePairs]
+}
+
 function materializeCrypto(env: ScopeEnv, site: Node): IR {
   const pairs: IR[] = []
   for (const name of globalCryptoCalls) {
@@ -125,23 +145,39 @@ function materializeCrypto(env: ScopeEnv, site: Node): IR {
       }),
     )
   }
-  if (!env.state.noArc) {
-    const subtlePairs: IR[] = []
-    for (const name of subtleCalls) {
-      env.state.objectMethods.add(name)
-      subtlePairs.push(
-        ['str', name],
-        wrapBuiltinFn(env, site, {
-          kind: 'builtin_fn',
-          op: `subtle_${name}`,
-          arity: 2,
-          throws: true,
-          needsArc: true,
-        }),
-      )
-    }
-    pairs.push(['str', 'subtle'], ['object', ...subtlePairs])
-  }
+  if (!env.state.noArc) pairs.push(['str', 'subtle'], materializeSubtle(env, site))
+  return ['object', ...pairs]
+}
+
+const perfMethodSpecs: readonly [string, number, boolean][] = [
+  ['now', 0, false],
+  ['mark', 2, true],
+  ['measure', 3, true],
+  ['getEntries', 0, false],
+  ['getEntriesByName', 2, false],
+  ['getEntriesByType', 1, false],
+  ['clearMarks', 1, false],
+  ['clearMeasures', 1, false],
+]
+
+function wrapPerfMethod(env: ScopeEnv, site: Node, name: string): IR {
+  const spec = perfMethodSpecs.find(([m]) => m === name)
+  env.state.objectMethods.add(name)
+  return wrapBuiltinFn(env, site, {
+    kind: 'builtin_fn',
+    op: `perf_${name}`,
+    arity: spec ? spec[1] : 1,
+    throws: spec ? spec[2] : false,
+    needsArc: false,
+  })
+}
+
+function materializePerformance(env: ScopeEnv, site: Node): IR {
+  const pairs: IR[] = [
+    ['str', 'timeOrigin'],
+    ['builtin', 'perf_timeOrigin'],
+  ]
+  for (const [name] of perfMethodSpecs) pairs.push(['str', name], wrapPerfMethod(env, site, name))
   return ['object', ...pairs]
 }
 
@@ -151,6 +187,7 @@ export function lowerGlobalIdentValue(
 ): IR | null {
   if (n.name === 'globalThis' || n.name === 'global') return ['builtin', 'global_this_obj']
   if (n.name === 'process') return ['builtin', 'process_object']
+  if (n.name === 'performance') return materializePerformance(env, n)
   if (n.name === 'console') return materializeConsole(env, n)
   if (n.name === 'crypto') return materializeCrypto(env, n)
   if (
@@ -264,6 +301,7 @@ export function lowerGlobalThisProp(env: ScopeEnv, n: Node, prop: string): IR {
   if (prop === 'undefined') return ['undefined']
   if (prop === 'NaN' || prop === 'Infinity') return ['special', prop]
   if (prop === 'process') return ['builtin', 'process_object']
+  if (prop === 'performance') return materializePerformance(env, n)
   if (prop === 'console') return materializeConsole(env, n)
   if (prop === 'crypto') return materializeCrypto(env, n)
   if (globalCalls.has(prop)) return wrapGlobalCall(env, n, prop)
@@ -298,26 +336,10 @@ export function lowerBuiltinStaticFnValue(
   obj: Node,
   prop: string,
 ): IR | null {
-  if (env.builtin(obj, 'console') && (prop === 'log' || consoleCalls.has(prop))) {
+  if (env.builtin(obj, 'console') && (prop === 'log' || consoleCalls.has(prop)))
     return wrapConsoleMethod(env, site, prop)
-  }
-  if (env.builtin(obj, 'crypto') && prop === 'subtle') {
-    const subtlePairs: IR[] = []
-    for (const name of subtleCalls) {
-      env.state.objectMethods.add(name)
-      subtlePairs.push(
-        ['str', name],
-        wrapBuiltinFn(env, site, {
-          kind: 'builtin_fn',
-          op: `subtle_${name}`,
-          arity: 2,
-          throws: true,
-          needsArc: true,
-        }),
-      )
-    }
-    return ['object', ...subtlePairs]
-  }
+  if (env.builtin(obj, 'performance') && perfCalls.has(prop)) return wrapPerfMethod(env, site, prop)
+  if (env.builtin(obj, 'crypto') && prop === 'subtle') return materializeSubtle(env, site)
   if (env.builtin(obj, 'Math') && mathCalls.has(prop)) {
     const key = `math_${prop}`
     let id = env.state.builtinWrappers.get(key)
@@ -338,7 +360,7 @@ export function lowerBuiltinStaticFnValue(
       }
       return ['named', id, 1]
     }
-    if (arrayCalls.has(prop)) {
+    if (arrayCalls.has(prop))
       return wrapBuiltinFn(env, site, {
         kind: 'builtin_fn',
         op: `array_${prop}`,
@@ -346,7 +368,6 @@ export function lowerBuiltinStaticFnValue(
         throws: true,
         needsArc: false,
       })
-    }
   }
   if (env.builtin(obj, 'Error')) {
     if (prop === 'captureStackTrace') {
@@ -359,7 +380,7 @@ export function lowerBuiltinStaticFnValue(
         needsArc: true,
       })
     }
-    if (prop === 'isError') {
+    if (prop === 'isError')
       return wrapBuiltinFn(env, site, {
         kind: 'builtin_fn',
         op: 'error_isError',
@@ -367,15 +388,12 @@ export function lowerBuiltinStaticFnValue(
         throws: false,
         needsArc: false,
       })
-    }
     if (prop === 'prototype') return ['builtin', 'proto_object']
   }
   if (prop === 'prototype') {
     if (env.importedCtor(obj, 'EventEmitter') || env.importedCtor(obj, 'Stream'))
       return ['builtin', 'events_emitter_proto']
-    for (const [ns, op] of protoSentinelSpecs) {
-      if (env.builtin(obj, ns)) return ['builtin', op]
-    }
+    for (const [ns, op] of protoSentinelSpecs) if (env.builtin(obj, ns)) return ['builtin', op]
   }
   const specs: [string, Set<string>, string, boolean][] = [
     ['Object', objectCalls, 'object_', true],
@@ -387,7 +405,7 @@ export function lowerBuiltinStaticFnValue(
     ['Reflect', reflectCalls, 'reflect_', true],
   ]
   for (const [ns, set, prefix, throws] of specs) {
-    if (env.builtin(obj, ns) && set.has(prop)) {
+    if (env.builtin(obj, ns) && set.has(prop))
       return wrapBuiltinFn(env, site, {
         kind: 'builtin_fn',
         op: `${prefix}${prop}`,
@@ -395,44 +413,77 @@ export function lowerBuiltinStaticFnValue(
         throws,
         needsArc: false,
       })
-    }
+  }
+  return null
+}
+
+const staticTypeofObjects = new Set(
+  'Math JSON console process performance crypto Reflect Intl navigator globalThis global'.split(
+    ' ',
+  ),
+)
+const staticTypeofDynamic = new Set(
+  'NaN Infinity Function eval addEventListener removeEventListener'.split(' '),
+)
+
+function unwrapParens(n: Node): Node {
+  let cur = n
+  while (cur.type === 'ParenthesizedExpression') cur = cur.expression
+  return cur
+}
+
+function staticTypeofIdent(env: ScopeEnv, name: string): string | null {
+  if (env.lookup(name) || env.classSelfs.has(name) || env.unit.names.has(name)) return null
+  if (staticTypeofDynamic.has(name)) return null
+  if (staticTypeofObjects.has(name)) return 'object'
+  if (builtinFunctionNames.has(name)) return 'function'
+  return 'undefined'
+}
+
+function extractTypeofCmp(a: Node, b: Node): [string, string] | null {
+  const lhs = unwrapParens(a)
+  const rhs = unwrapParens(b)
+  if (lhs.type !== 'UnaryExpression' || lhs.operator !== 'typeof') return null
+  const arg = unwrapParens(lhs.argument)
+  if (arg.type !== 'Identifier') return null
+  if (rhs.type === 'Literal' && typeof rhs.value === 'string') return [arg.name, rhs.value]
+  if (rhs.type === 'TemplateLiteral' && !rhs.expressions.length && rhs.quasis.length === 1) {
+    const cooked = rhs.quasis[0].value.cooked
+    if (typeof cooked === 'string') return [arg.name, cooked]
   }
   return null
 }
 
 export function evalStaticTypeofGuard(env: ScopeEnv, raw: Node): boolean | null {
-  const n = raw.type === 'ParenthesizedExpression' ? raw.expression : raw
+  const n = unwrapParens(raw)
+  if (n.type === 'UnaryExpression' && n.operator === '!') {
+    const inner = evalStaticTypeofGuard(env, n.argument)
+    return inner === null ? null : !inner
+  }
+  if (n.type === 'LogicalExpression' && (n.operator === '&&' || n.operator === '||')) {
+    const left = evalStaticTypeofGuard(env, n.left)
+    if (n.operator === '&&')
+      return left === false ? false : left === true ? evalStaticTypeofGuard(env, n.right) : null
+    return left === true ? true : left === false ? evalStaticTypeofGuard(env, n.right) : null
+  }
   if (n.type !== 'BinaryExpression') return null
   const eq = n.operator === '===' || n.operator === '=='
   const neq = n.operator === '!==' || n.operator === '!='
   if (!eq && !neq) return null
-  const extract = (a: Node, b: Node): [string, string] | null => {
-    if (
-      a.type === 'UnaryExpression' &&
-      a.operator === 'typeof' &&
-      a.argument.type === 'Identifier' &&
-      b.type === 'Literal' &&
-      typeof b.value === 'string'
-    )
-      return [a.argument.name, b.value]
-    return null
-  }
-  const pair = extract(n.left, n.right) ?? extract(n.right, n.left)
+  const pair = extractTypeofCmp(n.left, n.right) ?? extractTypeofCmp(n.right, n.left)
   if (!pair) return null
-  const [name, expected] = pair
-  if (env.lookup(name) || env.unit.names.has(name)) return null
-  const knownAbsent =
-    name === 'WeakRef' ||
-    name === 'FinalizationRegistry' ||
-    name === 'Atomics' ||
-    name === 'window' ||
-    name === 'document' ||
-    name === 'HTMLElement' ||
-    name === 'Deno' ||
-    name === 'Bun' ||
-    name === 'SharedArrayBuffer'
-  if (!knownAbsent) return null
-  return eq ? expected === 'undefined' : expected !== 'undefined'
+  const actual = staticTypeofIdent(env, pair[0])
+  return actual === null ? null : eq ? actual === pair[1] : actual !== pair[1]
+}
+
+export function isFalsyTypeofChain(env: ScopeEnv, raw: Node): boolean {
+  const n = unwrapParens(raw)
+  if (evalStaticTypeofGuard(env, n) === false) return true
+  return (
+    n.type === 'LogicalExpression' &&
+    n.operator === '&&' &&
+    (isFalsyTypeofChain(env, n.left) || isFalsyTypeofChain(env, n.right))
+  )
 }
 
 export type SiblingClosureItem = {

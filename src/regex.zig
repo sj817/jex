@@ -549,6 +549,16 @@ const RegexProps = struct {
             &.{.{ .lo = '0', .hi = '9' }}
         else if (eq(u8, prop, "P") or eq(u8, prop, "Punctuation"))
             &.{ .{ .lo = 0x21, .hi = 0x23 }, .{ .lo = 0x25, .hi = 0x2A }, .{ .lo = 0x2C, .hi = 0x2F }, .{ .lo = 0x3A, .hi = 0x3B }, .{ .lo = 0x3F, .hi = 0x40 }, .{ .lo = 0x5B, .hi = 0x5D }, .{ .lo = 0x5F, .hi = 0x5F }, .{ .lo = 0x7B, .hi = 0x7B }, .{ .lo = 0x7D, .hi = 0x7D }, .{ .lo = 0x2010, .hi = 0x2027 }, .{ .lo = 0x3001, .hi = 0x3003 }, .{ .lo = 0x3008, .hi = 0x3011 } }
+        else if (eq(u8, prop, "M") or eq(u8, prop, "Mark") or eq(u8, prop, "Mn") or eq(u8, prop, "Mc") or eq(u8, prop, "Me"))
+            &.{ .{ .lo = 0x0300, .hi = 0x036F }, .{ .lo = 0x1AB0, .hi = 0x1AFF }, .{ .lo = 0x1DC0, .hi = 0x1DFF }, .{ .lo = 0x20D0, .hi = 0x20FF }, .{ .lo = 0xFE20, .hi = 0xFE2F } }
+        else if (eq(u8, prop, "Cf") or eq(u8, prop, "Format"))
+            &.{ .{ .lo = 0x00AD, .hi = 0x00AD }, .{ .lo = 0x0600, .hi = 0x0605 }, .{ .lo = 0x061C, .hi = 0x061C }, .{ .lo = 0x200B, .hi = 0x200F }, .{ .lo = 0x202A, .hi = 0x202E }, .{ .lo = 0x2060, .hi = 0x206F }, .{ .lo = 0xFEFF, .hi = 0xFEFF } }
+        else if (eq(u8, prop, "Pi") or eq(u8, prop, "Initial_Punctuation"))
+            &.{ .{ .lo = 0x00AB, .hi = 0x00AB }, .{ .lo = 0x2018, .hi = 0x2018 }, .{ .lo = 0x201B, .hi = 0x201C }, .{ .lo = 0x201F, .hi = 0x201F }, .{ .lo = 0x2039, .hi = 0x2039 } }
+        else if (eq(u8, prop, "Ps") or eq(u8, prop, "Open_Punctuation"))
+            &.{ .{ .lo = '(', .hi = '(' }, .{ .lo = '[', .hi = '[' }, .{ .lo = '{', .hi = '{' }, .{ .lo = 0x201A, .hi = 0x201A }, .{ .lo = 0x201E, .hi = 0x201E }, .{ .lo = 0x3008, .hi = 0x3008 }, .{ .lo = 0x300A, .hi = 0x300A }, .{ .lo = 0x300C, .hi = 0x300C }, .{ .lo = 0x300E, .hi = 0x300E }, .{ .lo = 0x3010, .hi = 0x3010 }, .{ .lo = 0xFF08, .hi = 0xFF08 }, .{ .lo = 0xFF3B, .hi = 0xFF3B }, .{ .lo = 0xFF5B, .hi = 0xFF5B } }
+        else if (eq(u8, prop, "Pe") or eq(u8, prop, "Close_Punctuation") or eq(u8, prop, "Pf") or eq(u8, prop, "Final_Punctuation"))
+            &.{ .{ .lo = ')', .hi = ')' }, .{ .lo = ']', .hi = ']' }, .{ .lo = '}', .hi = '}' }, .{ .lo = 0x00BB, .hi = 0x00BB }, .{ .lo = 0x2019, .hi = 0x2019 }, .{ .lo = 0x201D, .hi = 0x201D }, .{ .lo = 0x203A, .hi = 0x203A }, .{ .lo = 0x3009, .hi = 0x3009 }, .{ .lo = 0x300B, .hi = 0x300B }, .{ .lo = 0x300D, .hi = 0x300D }, .{ .lo = 0x300F, .hi = 0x300F }, .{ .lo = 0x3011, .hi = 0x3011 }, .{ .lo = 0xFF09, .hi = 0xFF09 }, .{ .lo = 0xFF3D, .hi = 0xFF3D }, .{ .lo = 0xFF5D, .hi = 0xFF5D } }
         else if (eq(u8, prop, "S") or eq(u8, prop, "Symbol"))
             &.{ .{ .lo = '$', .hi = '$' }, .{ .lo = '+', .hi = '+' }, .{ .lo = '<', .hi = '>' }, .{ .lo = '^', .hi = '^' }, .{ .lo = '`', .hi = '`' }, .{ .lo = '|', .hi = '|' }, .{ .lo = '~', .hi = '~' }, .{ .lo = 0x00A2, .hi = 0x00A6 }, .{ .lo = 0x20A0, .hi = 0x20CF } }
         else if (eq(u8, prop, "Emoji"))

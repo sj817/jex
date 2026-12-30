@@ -44,6 +44,18 @@ const Es2025Extra = struct {
         return pending == null;
     }
 
+    fn applyPropsSymbols(dst: *Collection, props: *Collection) bool {
+        if (comptime !feat.symbol) return true;
+        var si: usize = 0;
+        while (si < props.items.len) : (si += 2) {
+            const sk = props.items[si];
+            if (sk == .collection and sk.collection.kind == .symbol) {
+                if (!applySymbolDescriptor(dst, sk, props.items[si + 1])) return false;
+            }
+        }
+        return true;
+    }
+
     fn defineProperties(args: []const V) V {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
@@ -72,15 +84,7 @@ const Es2025Extra = struct {
                     if (pending != null) return .undef;
                     if (!ObjectExtra.applyDescriptor(resolved.props, resolved.owner, kv, desc_v) or pending != null) return .undef;
                 }
-                if (comptime feat.symbol) {
-                    var si: usize = 0;
-                    while (si < pc.items.len) : (si += 2) {
-                        const sk = pc.items[si];
-                        if (sk == .collection and sk.collection.kind == .symbol) {
-                            if (!applySymbolDescriptor(resolved.props, sk, pc.items[si + 1])) return .undef;
-                        }
-                    }
-                }
+                if (!applyPropsSymbols(resolved.props, pc)) return .undef;
             },
             .array => {
                 for (pc.items, 0..) |desc_v, i| {
@@ -101,12 +105,7 @@ const Es2025Extra = struct {
     }
 
     fn makeDesc(val: V, writable: bool, enumerable: bool, configurable: bool) V {
-        return Collection.make(false, &.{
-            str("value"),        val,
-            str("writable"),     boolean(writable),
-            str("enumerable"),   boolean(enumerable),
-            str("configurable"), boolean(configurable),
-        });
+        return Collection.make(false, &.{ str("value"), val, str("writable"), boolean(writable), str("enumerable"), boolean(enumerable), str("configurable"), boolean(configurable) });
     }
 
     fn collectObjectDescs(c: *Collection, pack: *Pack, wr: bool, cfg: bool) void {
@@ -359,6 +358,24 @@ const Es2025Extra = struct {
 
     fn objCtor(frame: Frame) V {
         return objectCall(frame.args);
+    }
+
+    fn isObjectInstance(value: V) bool {
+        if (value == .callable) return true;
+        if (value != .collection) return false;
+        const k = value.collection.kind;
+        if (((comptime feat.bigint) and k == .bigint) or ((comptime feat.symbol) and k == .symbol)) return false;
+        if (k != .object) return true;
+        if (Objects.proto_sentinels[0]) |op| if (value.collection.id == op.id) return false;
+        var cur: ?*Collection = value.collection;
+        var depth: usize = 0;
+        while (cur) |col| : (depth += 1) {
+            if (depth >= 32) return false;
+            const sl = col.lookup("\x00proto") orelse return true;
+            if (sl.* == .nil) return false;
+            cur = CallableProps.nextProto(col);
+        }
+        return true;
     }
 
     fn objProtoGet(frame: Frame) V {

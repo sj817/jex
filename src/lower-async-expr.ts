@@ -308,8 +308,12 @@ function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression): IR {
     if (env.builtin(c, errName))
       return ['builtin', `error_new_${errName}`, ...lowerArgList(ctx, n.arguments)]
   }
+  if (env.importedCtor(c, 'SlowBuffer')) {
+    env.state.control = env.state.exceptions = true
+    return ['builtin', 'buffer_alloc_unsafe_slow', ...lowerArgList(ctx, n.arguments)]
+  }
   for (const [name] of importedCtorNewOps)
-    if (name !== 'TestSpecReporter' && env.importedCtor(c, name))
+    if (name !== 'TestSpecReporter' && name !== 'SlowBuffer' && env.importedCtor(c, name))
       env.unit.fail(n, `${name} requires new`)
   for (const name of bareNewOnlyNames)
     if (env.builtin(c, name)) env.unit.fail(n, `${name} requires new`)

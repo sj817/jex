@@ -482,7 +482,7 @@ function makeCryptoModule(): Exports {
     ['decapsulate', fnBinding('crypto_decapsulate', 3)],
     ['parsePKCS12', fnBinding('crypto_parsePKCS12', 2)],
     ['ECDH', { kind: 'namespace', exports: ecdhNs }],
-    ['KeyObject', { kind: 'namespace', exports: keyObjectNs }],
+    ['KeyObject', { kind: 'builtin_ctor', name: 'KeyObject', exports: keyObjectNs }],
     ['X509Certificate', ctorBinding('X509Certificate')],
     ['generatePrimeSync', fnBinding('crypto_generatePrimeSync', 2)],
     ['checkPrimeSync', fnBinding('crypto_checkPrimeSync', 2)],

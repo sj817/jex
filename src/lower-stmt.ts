@@ -9,11 +9,16 @@ import type {
   VariableDeclaration,
 } from 'oxc-parser'
 import type { IR } from './ir.ts'
-import { lowerAssignment } from './lower-assign.ts'
+import { lowerAssignment, lowerPatternAssign } from './lower-assign.ts'
 import { lowerClassDeclaration, lowerClassExpression } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
 import { emitNestedFnBucket, type NestedFnPlan, prepareNestedFunctions } from './lower-hoist.ts'
-import { lowerFunctionExpr, lowerSiblingClosures } from './lower-values.ts'
+import {
+  evalStaticTypeofGuard,
+  isFalsyTypeofChain,
+  lowerFunctionExpr,
+  lowerSiblingClosures,
+} from './lower-values.ts'
 import type { Stmt } from './modules.ts'
 import type { ScopeEnv } from './scope.ts'
 
@@ -23,10 +28,10 @@ export function lowerBind(
   value: IR,
   kind: 'const' | 'let' | 'assign',
 ): IR[] {
+  if (kind === 'assign') return lowerPatternAssign(env, n, value, lowerExpr)
   if (n.type === 'AssignmentPattern')
     return lowerBind(env, n.left, ['lazy', 'default', value, lowerExpr(env, n.right)], kind)
   if (n.type === 'Identifier') {
-    if (kind === 'assign') return [env.storeBinding(n, value)]
     env.current().delete(n.name)
     if (env.moduleScope()) {
       const b = env.unit.names.get(n.name)
@@ -372,6 +377,14 @@ export function lowerStatement(env: ScopeEnv, n: Stmt): IR[] {
       if (env.noReturn) env.unit.fail(n, 'return is not allowed in static block')
       return [['return', n.argument ? lowerExpr(env, n.argument) : ['undefined']]]
     case 'IfStatement': {
+      const staticGuard = evalStaticTypeofGuard(env, n.test)
+      if (staticGuard === true) return lowerStatement(env, n.consequent)
+      if (staticGuard === false) return n.alternate ? lowerStatement(env, n.alternate) : []
+      if (isFalsyTypeofChain(env, n.test))
+        return [
+          ['discard', lowerExpr(env, n.test)],
+          ...(n.alternate ? lowerStatement(env, n.alternate) : []),
+        ]
       const parts: IR = ['if', lowerExpr(env, n.test), lowerBlock(env, n.consequent)]
       if (n.alternate) parts.push(lowerBlock(env, n.alternate))
       return [parts]

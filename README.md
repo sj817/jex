@@ -1,6 +1,6 @@
 # Jex
 
-`JavaScript → Executable` · **`v0.1.0-alpha.57`** · Windows x64
+`JavaScript → Executable` · **`v0.1.0-alpha.58`** · Windows x64
 
 将 TypeScript / JavaScript 提前编译（AOT）为独立原生机器码可执行文件
 
@@ -36,9 +36,9 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 
 | 能力 | 范围 |
 | --- | --- |
-| 语法与控制流 | TS 擦除、`let`/`const`/`var`/`using`、解构展开、模板字面量、`try`/`catch`/`finally` |
+| 语法与控制流 | TS 擦除、`let`/`const`/`var`/`using`、解构与解构赋值、展开、模板字面量、`typeof` 静态折叠、`try`/`catch`/`finally` |
 | 模块与依赖 | ESM、`tsconfig` `paths`、`node_modules`、静态 CJS/JSON、循环导入、内置多版本 SemVer `compat/` 与 `jex.compat.json` |
-| 类与原型 | `class`、`#private`、`get`/`set`、`static {}`、计算与 Symbol 成员、ES5 构造、`{ __proto__ }` |
+| 类与原型 | `class`、`#private`、`get`/`set`、`static {}`、`new.target`、`Cls.prototype`/`inst.constructor`、一等类方法、ES5 构造、`{ __proto__ }` |
 | 函数与异步 | 词法闭包、自引用与互递归、`this`/`arguments`、`Promise`、`async`/`await`、生成器 |
 | 内存模式 | 默认 ARC 支持共享可变与环检测，`--no-arc` 禁用引用计数并限制同步只读子集 |
 
@@ -117,7 +117,7 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 
 > 当前已完成对象紧缩、隐藏类与单态内联缓存、无装箱数值/布尔/位运算、RegExp 栈缓冲与 HTTP 零拷贝热路径优化，尚未实施全量静态对象去装箱与跨模块特化，以下数据不代表最终性能
 
-16 包基准：**11/16** 零修改直编通过，内置 `compat/` 零配置 **14/16** 通过，另含 55 模块 `qs` 零修改直编通过
+22 包基准：**14/22** 零修改直编通过，内置 `compat/` 零配置 **19/22** 通过，另含 55 模块 `qs` 与 `@koa/router@13` 零修改直编通过
 
 | 计算基准（`--fast`） | Node 24 计算 | Jex 计算 | 提速 | 端到端（Node / Jex） |
 | --- | ---: | ---: | ---: | ---: |
@@ -130,6 +130,8 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | `polka@0.5.2` | 零修改 `--fast` | 2.93 MB | 160.9 ms | 18.3 ms | 5549 / 8132 | 9198 / 12311 |
 | `hono@4.13.28` | 零修改 `--fast` | 5.20 MB | 198.0 ms | 28.0 ms | 2696 / 4481 | 6026 / 10379 |
+| `koa@2.16.4` | 内置 `compat/` `--fast` | 3.49 MB | 357.3 ms | 29.9 ms | 2472 / 3394 | 4130 / 4776 |
+| `koa@3.3.1` | 内置 `compat/` `--fast` | 3.49 MB | 299.4 ms | 26.9 ms | 2696 / 3307 | 3982 / 7157 |
 | `express@4.21.2` 全栈 | 内置 `compat/` `--fast` | 11.80 MB | 241.1 ms | 57.6 ms | 2962 / 3218 | 5873 / 8983 |
 | `express@5.3.0` 全栈 | 内置 `compat/` `--fast` | 13.33 MB | 247.7 ms | 67.2 ms | 2949 / 2858 | 7302 / 6001 |
 | 原生 SQLite API | 零依赖 `--fast` | 4.18 MB | 199.1 ms | 26.9 ms | 4029 / 4666 | 4717 / 7351 |

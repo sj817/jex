@@ -15,39 +15,36 @@ const CallableProps = struct {
         if (c.env) |env| return env.props;
         return if (c.named != 0) named_props.get(c.named) else null;
     }
-
     fn ensureProps(c: Callable) *Collection {
         if (getProps(c)) |p| return p;
         const p = Collection.make(false, &.{}).collection;
-        if (c.env) |env| {
-            env.props = p;
-        } else {
-            named_props.put(allocator, c.named, p) catch @panic("out of memory");
-        }
+        if (c.env) |env| env.props = p else named_props.put(allocator, c.named, p) catch @panic("out of memory");
         return p;
     }
-
     fn canHaveExpando(k: Collection.Kind) bool {
         return k == .http_incoming or k == .http_server_res or k == .http_server or k == .event_emitter or k == .regexp;
     }
-
     fn ensureExpando(self: *Collection) *Collection {
         if (self.props) |p| return p;
         const p = Collection.make(false, &.{}).collection;
         self.props = p;
         return p;
     }
-
     fn appendRaw(c: *Collection, key: V, val: V) void {
         c.appendPair(key, val);
     }
-
     fn ensurePrototype(c: Callable) V {
         const p = ensureProps(c);
         if (p.lookup("prototype")) |slot| return slot.read();
         const proto = Collection.make(false, &.{});
         appendRaw(p, str("prototype"), proto.read());
         return proto;
+    }
+    fn failMethod(name: []const u8, base: V) noreturn {
+        const tag: []const u8 = if (base == .collection) @tagName(base.collection.kind) else @tagName(base);
+        var buf: [192]u8 = undefined;
+        const prefix = "method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance";
+        fail(std.fmt.bufPrint(&buf, "{s} (.{s} on {s})", .{ prefix, name, tag }) catch prefix);
     }
 
     fn nextProto(cur: *Collection) ?*Collection {
@@ -141,8 +138,8 @@ const CallableProps = struct {
         const p = self.props orelse return null;
         if (key.len > 0 and key[0] == 0) return null;
         const base = V{ .collection = self };
-        if (p.lookup(key)) |sl| return sl.read();
-        if (LangOps.lookupAccessor(p, "\x00g:", key)) |g| return CollectionOps.callGetter(base, g);
+        if (p.lookup(key)) |sl| return rehydrateOwner(sl.*, base);
+        if (LangOps.lookupAccessor(p, "\x00g:", key)) |g| return callGetterVal(base, g);
         if (LangOps.lookupAccessor(p, "\x00s:", key) != null) return .undef;
         return lookupProtoProp(base, p, key);
     }
@@ -179,40 +176,52 @@ const CallableProps = struct {
         return !obj.reaches(cell);
     }
 
-    fn detachOwnerClosure(self: *Collection, value: V) ?V {
-        if (!use_arc) return null;
-        if (self.kind == .array and self.items.len == 1 and value == .collection and value.collection.kind == .object) {
-            return if (detachBoxedOwner(self, value.collection)) value else null;
-        }
-        if (self.kind != .object or value != .callable) return null;
+    inline fn ownerMaskBit(i: usize) u64 {
+        return if (i < 32) ((@as(u64, 1) << @as(u6, @intCast(i))) | (@as(u64, 1) << @as(u6, @intCast(i + 32)))) else 0;
+    }
+    fn detachClosureFor(owner: *Collection, value: V) ?V {
+        if (!use_arc or value != .callable) return null;
         const env = value.callable.env orelse return null;
-        if (env.refs != 1 or env.items.len == 0) return null;
+        if (env.id == owner.id or env.items.len == 0 or (env.refs != 1 and owner.kind != .array)) return null;
         const lim = @min(env.items.len, 32);
         var mask: u64 = 0;
-        for (env.items[0..lim], 0..) |it, i| {
-            if (it == .collection and it.collection.id == self.id) {
+        for (env.items[0..lim], 0..) |it, i| if (it.storage()) |s| {
+            if (s.id == owner.id) {
                 mask |= (@as(u64, 1) << @as(u6, @intCast(i)));
-            } else if (it == .collection and it.collection.kind == .array and it.collection.items.len == 1 and it.collection.items[0] == .collection and it.collection.items[0].collection.id == self.id) {
+            } else if (s.kind == .array and s.items.len == 1) if (s.items[0].storage()) |in| if (in.id == owner.id) {
                 mask |= (@as(u64, 1) << @as(u6, @intCast(i + 32)));
-            }
-        }
+            };
+        };
         if (mask == 0) return null;
         for (env.items, 0..) |it, i| {
-            if (i < 32 and (mask & ((@as(u64, 1) << @as(u6, @intCast(i))) | (@as(u64, 1) << @as(u6, @intCast(i + 32))))) != 0) continue;
+            if ((mask & ownerMaskBit(i)) != 0) continue;
             if (it.storage()) |n| {
                 Collection.epoch += 1;
-                if (n.reaches(self)) return null;
+                if (n.reaches(owner)) return null;
             }
         }
         if (env.props) |p| {
             Collection.epoch += 1;
-            if (p.reaches(self)) return null;
+            if (p.reaches(owner)) return null;
         }
-        for (env.items[0..lim], 0..) |*slot, i| {
-            if ((mask & ((@as(u64, 1) << @as(u6, @intCast(i))) | (@as(u64, 1) << @as(u6, @intCast(i + 32))))) != 0) slot.replace(.undef);
+        if (env.refs == 1) {
+            for (env.items[0..lim], 0..) |*slot, i| if ((mask & ownerMaskBit(i)) != 0) slot.replace(.undef);
+            env.owner_slots |= mask;
+            return value;
         }
-        env.owner_slots |= mask;
-        return value;
+        const copy = Collection.make(true, &.{});
+        copy.collection.allocItems(env.items.len);
+        for (env.items, 0..) |it, i| copy.collection.items[i] = if ((mask & ownerMaskBit(i)) != 0) .undef else it.read();
+        if (env.props) |p| copy.collection.props = p.read().collection;
+        copy.collection.owner_slots = env.owner_slots | mask;
+        value.drop();
+        return .{ .callable = .{ .code = value.callable.code, .arity = value.callable.arity, .named = 0, .env = copy.collection, .fn_kind = value.callable.fn_kind } };
+    }
+    fn detachOwnerClosure(self: *Collection, value: V) ?V {
+        if (!use_arc) return null;
+        if (self.kind == .array and self.items.len == 1 and value == .collection and value.collection.kind == .object)
+            return if (detachBoxedOwner(self, value.collection)) value else null;
+        return if (self.kind == .object) detachClosureFor(self, value) else null;
     }
 
     fn rehydrateOwner(val: V, owner: V) V {
@@ -255,29 +264,29 @@ const CallableProps = struct {
         return Flow.throwError("TypeError", "Property is not a function");
     }
 
+    fn callGetterVal(base: V, g: *const V) V {
+        const gf = rehydrateOwner(g.*, base);
+        defer gf.drop();
+        return if (gf == .callable) gf.callable.callWithReceiver(base, &.{}) else .undef;
+    }
     fn lookupMethodVal(receiver: V, obj: *Collection, name: []const u8) ?V {
         if (obj.lookup(name)) |sl| return rehydrateOwner(sl.*, receiver);
-        if (LangOps.lookupAccessor(obj, "\x00g:", name)) |g| {
-            return if (g.* == .callable) g.callable.callWithReceiver(receiver, &.{}) else .undef;
-        }
+        if (LangOps.lookupAccessor(obj, "\x00g:", name)) |g| return callGetterVal(receiver, g);
         return lookupProtoProp(receiver, obj, name);
     }
-
     fn lookupCallableMethodVal(base: V, name: []const u8) ?V {
         const p = getProps(base.callable) orelse return null;
         return lookupMethodVal(base, p, name);
     }
-
     fn invokeSlot(slot: *V, base: V, args: []const V) V {
         return invokeVal(rehydrateOwner(slot.*, base), base, args);
     }
-
     fn getProp(base: V, key: V) V {
         const c = base.callable;
         if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
             const p = getProps(c) orelse return .undef;
             const sid = key.collection.data.symbol.?.id;
-            if (p.lookupSymbol(sid)) |sl| return sl.read();
+            if (p.lookupSymbol(sid)) |sl| return rehydrateOwner(sl.*, base);
             if (lookupProtoSymbol(p, sid)) |sl| return sl.read();
             return .undef;
         };
@@ -291,10 +300,8 @@ const CallableProps = struct {
         }
         if (name.len > 0 and name[0] == 0) return .undef;
         if (getProps(c)) |p| {
-            if (p.lookup(name)) |sl| return sl.read();
-            if (LangOps.lookupAccessor(p, "\x00g:", name)) |g| {
-                return if (g.* == .callable) g.callable.callWithReceiver(base, &.{}) else .undef;
-            }
+            if (p.lookup(name)) |sl| return rehydrateOwner(sl.*, base);
+            if (LangOps.lookupAccessor(p, "\x00g:", name)) |g| return callGetterVal(base, g);
             if (LangOps.lookupAccessor(p, "\x00s:", name) != null) return .undef;
             if (lookupProtoProp(base, p, name)) |pv| return pv;
         }
@@ -303,32 +310,42 @@ const CallableProps = struct {
         if (eq(u8, name, "name")) return str("");
         return .undef;
     }
-
     fn defineOnProps(receiver: V, p: *Collection, owner: ?*Collection, key: V, value: V) void {
+        var val = value;
         if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
-            if (owner) |o| if (value.storage()) |node| {
-                Collection.epoch += 1;
-                if (node.reaches(o)) @call(.never_inline, CollectionOps.failCycleFrom, .{ if (receiver == .callable) "Function" else CollectionOps.kindLabel(o), "[symbol]", o, node });
-            };
-            CollectionOps.define(.{ .collection = p }, key.read(), value);
+            if (owner) |o| {
+                if (detachClosureFor(o, val)) |d| val = d;
+                if (val.storage()) |node| {
+                    Collection.epoch += 1;
+                    if (node.reaches(o)) @call(.never_inline, CollectionOps.failCycleFrom, .{ if (receiver == .callable) "Function" else CollectionOps.kindLabel(o), "[symbol]", o, node });
+                }
+            }
+            CollectionOps.define(.{ .collection = p }, key.read(), val);
             return;
         };
         var buf: [64]u8 = undefined;
         const name = Collection.property(key, &buf);
         if (p.lookup(name) == null) {
-            if (CollectionOps.trySetAccessor(receiver, p, name, value)) return;
-            if (trySetProtoAccessor(receiver, p, name, value)) return;
+            if (LangOps.lookupAccessor(p, "\x00s:", name)) |s| {
+                const sf = rehydrateOwner(s.*, receiver);
+                defer sf.drop();
+                CollectionOps.callSetter(receiver, &sf, val);
+                return;
+            }
+            if (CollectionOps.trySetAccessor(receiver, p, name, val)) return;
+            if (trySetProtoAccessor(receiver, p, name, val)) return;
         }
         if (owner) |o| {
             if (comptime feat.obj_extra) if (eq(u8, name, "prototype")) {
-                _ = Es2025Extra.detachProtoCtor(o, value);
+                _ = Es2025Extra.detachProtoCtor(o, val);
             };
-            if (value.storage()) |node| {
+            if (detachClosureFor(o, val)) |d| val = d;
+            if (val.storage()) |node| {
                 Collection.epoch += 1;
                 if (node.reaches(o)) @call(.never_inline, CollectionOps.failCycleFrom, .{ if (receiver == .callable) "Function" else CollectionOps.kindLabel(o), name, o, node });
             }
         }
-        CollectionOps.define(.{ .collection = p }, key.read(), value);
+        CollectionOps.define(.{ .collection = p }, key.read(), val);
     }
 
     fn setProp(base: V, key: V, value: V) void {
@@ -366,6 +383,7 @@ const CallableProps = struct {
     }
 
     fn isInstanceOf(value: V, c: Callable) bool {
+        if (comptime feat.obj_extra) if (c.code == Es2025Extra.objCtor) return Es2025Extra.isObjectInstance(value);
         const target_proto = blk: {
             const p = getProps(c) orelse return false;
             const sl = p.lookup("prototype") orelse return false;
@@ -376,6 +394,7 @@ const CallableProps = struct {
             }
             return false;
         };
+        if (comptime feat.obj_extra) if (Objects.proto_sentinels[0]) |op| if (target_proto == op.id) return Es2025Extra.isObjectInstance(value);
         const start: ?*Collection = if (value == .callable)
             getProps(value.callable)
         else if (value == .collection)
@@ -559,14 +578,14 @@ const CallableProps = struct {
             const cfg = !p.is_sealed and !p.is_frozen;
             if (p.lookup(key)) |sl| {
                 const is_enum = !eq(u8, key, "prototype");
-                return Collection.make(false, &.{ str("value"), sl.read(), str("writable"), boolean(wr), str("enumerable"), boolean(is_enum), str("configurable"), boolean(cfg) });
+                return Collection.make(false, &.{ str("value"), rehydrateOwner(sl.*, .{ .callable = c }), str("writable"), boolean(wr), str("enumerable"), boolean(is_enum), str("configurable"), boolean(cfg) });
             }
             const g = LangOps.lookupAccessor(p, "\x00g:", key);
             const s = LangOps.lookupAccessor(p, "\x00s:", key);
             if (g != null or s != null) {
                 return Collection.make(false, &.{
-                    str("get"),          if (g) |gv| gv.read() else .undef,
-                    str("set"),          if (s) |sv| sv.read() else .undef,
+                    str("get"),          if (g) |gv| rehydrateOwner(gv.*, .{ .callable = c }) else .undef,
+                    str("set"),          if (s) |sv| rehydrateOwner(sv.*, .{ .callable = c }) else .undef,
                     str("enumerable"),   boolean(true),
                     str("configurable"), boolean(cfg),
                 });

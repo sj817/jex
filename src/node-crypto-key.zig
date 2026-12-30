@@ -506,21 +506,15 @@ const NodeCryptoAsym = struct {
         var items: [8]V = undefined;
         var count: usize = 0;
         const table = .{
-            .{ CryptoKeyObj.USE_ENCRYPT, "encrypt" },
-            .{ CryptoKeyObj.USE_DECRYPT, "decrypt" },
-            .{ CryptoKeyObj.USE_SIGN, "sign" },
-            .{ CryptoKeyObj.USE_VERIFY, "verify" },
-            .{ CryptoKeyObj.USE_DERIVE_KEY, "deriveKey" },
-            .{ CryptoKeyObj.USE_DERIVE_BITS, "deriveBits" },
-            .{ CryptoKeyObj.USE_WRAP_KEY, "wrapKey" },
-            .{ CryptoKeyObj.USE_UNWRAP_KEY, "unwrapKey" },
+            .{ CryptoKeyObj.USE_ENCRYPT, "encrypt" },      .{ CryptoKeyObj.USE_DECRYPT, "decrypt" },
+            .{ CryptoKeyObj.USE_SIGN, "sign" },            .{ CryptoKeyObj.USE_VERIFY, "verify" },
+            .{ CryptoKeyObj.USE_DERIVE_KEY, "deriveKey" }, .{ CryptoKeyObj.USE_DERIVE_BITS, "deriveBits" },
+            .{ CryptoKeyObj.USE_WRAP_KEY, "wrapKey" },     .{ CryptoKeyObj.USE_UNWRAP_KEY, "unwrapKey" },
         };
-        inline for (table) |row| {
-            if ((usages & row[0]) != 0) {
-                items[count] = str(row[1]);
-                count += 1;
-            }
-        }
+        inline for (table) |row| if ((usages & row[0]) != 0) {
+            items[count] = str(row[1]);
+            count += 1;
+        };
         return Collection.make(true, items[0..count]);
     }
 
@@ -559,13 +553,26 @@ const NodeCryptoAsym = struct {
                 return if (k.key_type != .secret) NodeCryptoEc.nodeAsymKeyDetails(k) else .undef;
             }
             if (eq(u8, name, "symmetricKeySize")) return if (k.key_type == .secret) Builtins.size(k.raw.len) else .undef;
-            if (eq(u8, name, "export") or eq(u8, name, "equals")) fail("KeyObject methods require direct calls");
+            if (eq(u8, name, "export")) return .{ .callable = .{ .code = keyExportFn, .arity = 0, .named = 0, .env = null } };
+            if (eq(u8, name, "equals")) return .{ .callable = .{ .code = keyEqualsFn, .arity = 1, .named = 0, .env = null } };
             return .undef;
         }
         if (eq(u8, name, "extractable")) return boolean(k.extractable);
         if (eq(u8, name, "algorithm")) return makeWebAlgorithm(k);
         if (eq(u8, name, "usages")) return makeUsagesArray(k.usages);
         return .undef;
+    }
+
+    fn keyExportFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        if (frame.receiver != .collection or frame.receiver.collection.kind != .crypto_key) return Flow.throwError("TypeError", "Illegal invocation");
+        return keyMethod("export", frame.receiver, frame.args);
+    }
+
+    fn keyEqualsFn(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        if (frame.receiver != .collection or frame.receiver.collection.kind != .crypto_key) return Flow.throwError("TypeError", "Illegal invocation");
+        return keyMethod("equals", frame.receiver, frame.args);
     }
 
     fn keyMethod(comptime name: []const u8, base: V, args: []const V) V {

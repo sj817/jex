@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { lower } from '../src/frontend.ts'
+import { stage28Ecosystem58Tests } from './ecosystem-58.ts'
 import { moduleTests } from './modules.ts'
 import { cli, runOk, spawnAsync, TestRunner, win } from './runner.ts'
 import { stdlibExtraTests } from './stdlib.ts'
@@ -150,7 +151,6 @@ try {
     checkCollections('tests/fixtures/classes.ts', flags, [[], ['long']], async (classes) => {
       await rejectCall(classes, 'bad', /expected class constructor/)
       await rejectCall(classes, 'missing', /unknown class method/)
-      await rejectCall(classes, 'unbound', /class methods require direct calls/)
       await rejectCall(classes, 'cycle', /cyclic reference/)
     })
   }
@@ -242,6 +242,7 @@ try {
     await rejectCall(noArcGuard, 'iter-bind', /iterator variable requires ARC/)
   })
   stdlibExtraTests(runner)
+  stage28Ecosystem58Tests(runner)
 
   const mutation = join(tmp, 'mutation.ts')
   const source = `

@@ -1,10 +1,25 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.57`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.58`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.57`）
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.58`）
+
+### `v0.1.0-alpha.58` — 2026-12-30
+
+- **npm 生态深度扩容与经典 Web 框架多版本覆盖（22 包矩阵 14/22 零修改 + 19/22 端到端通过；Koa 2 & Koa 3 与 Zod v3 & v4 多版本接入；`yaml@2` 73 模块、`jsonwebtoken@9` 77 模块、`uuid@14`、`p-limit@7` 落地）**：
+  - **前端 JS / CJS 生态原生补齐**（`src/lower-values.ts`、`src/lower-expr.ts`、`src/lower-assign.ts`、`src/lower-stmt.ts`、`src/lower-async.ts`、`src/lower-async-expr.ts`、`src/lower-call.ts`、`src/lower-builtin.ts`、`src/cjs-compat.ts`、`src/node-builtins.ts`、`src/features.ts`）：
+    - 完整静态 `typeof <ident>` 守卫求值与三元/同步/异步 `if` 死分支裁剪；裸全局 `performance` 对象支持；ES6 解构赋值（`[a, b] = ...`、`({ a: x = 1, ...rest } = ...)` 含嵌套、空洞与 `--no-arc`/`const` 保护）；`Error.call` / `Error.apply` 原生语义；嵌套 `async` 递归自闭包与兄弟组捕获（打通 `koa-compose` 洋葱递归）；`new.target` 元属性；CJS `const out = {...}; module.exports = out` 静态命名导出；`KeyObject` `instanceof` 与无 `new` 的 `SlowBuffer()` 调用。
+  - **Zig 原生运行时类系统、对象元操作与 Crypto / RegExp 补齐**（`src/class.zig`、`src/container-ops.zig`、`src/prop-shape.zig`、`src/object-extra.zig`、`src/es2025-extra.zig`、`src/fn-props.zig`、`src/lang-ops.zig`、`src/builtins.zig`、`src/node-crypto.zig`、`src/node-crypto-key.zig`、`src/regex.zig`）：
+    - 类实例支持 `instance.constructor`、类对象支持 `Cls.prototype`（共享零循环 `cls.props`）、`Object.getPrototypeOf(new Cls()) === Cls.prototype` 与 `Object.create(Cls.prototype)` 继承、一等类方法引用（无状态零分配 `Callable`）；数组命名扩展属性写入与全集合 `valueOf` 继承；`Object.defineProperty` / `Object.create(proto, props)` 完整保留 Symbol 键描述符；动态 `Object instanceof Object`（兼容 `lodash.isplainobject`）；`CallableProps.detachClosureFor` 扩展支持函数对象与共享闭包；方法 X 光诊断 `(.<name> on <tag>)`；`KeyObject.export` / `equals` 一等方法与 `crypto.createHmac` 原生接收 `KeyObject`；Unicode 正则类别 `\p{M}` / `\p{Cf}` / `\p{Pi}` / `\p{Ps}` / `\p{Pe}` / `\p{Pf}`。
+  - **多版本框架与核心生态 `compat/` 注册表扩容**（`compat/koa-v2.ts`、`compat/koa-v3.ts`、`compat/zod-core.ts`、`compat/zod.ts`、`compat/jex.compat.json`）：
+    - 新增无环纯 ARC **Koa 2 (`^2.0.0`)** 与 **Koa 3 (`^3.0.0`)** 引导器（精确区分 `ctx.origin`、`redirect('back')` vs `ctx.back()`、`ctx.throw` 参数序与 `HttpError`），并通过真实未修改 `@koa/router@13.1.1` 对照验证（0 泄漏）。
+    - 新增无环不可变 **Zod v3/v4 (`>=3.0.0 <5.0.0`)** 校验引擎（支持 ARC 与 `--no-arc` 双模式零泄漏，对齐 `zod@3.25.76` 与 `zod@4.6.7`）。
+  - **实测成绩（全部 100% Node 24 一致、0 泄漏）**：
+    - 22 包生态矩阵：`uuid@14.0.3`、`yaml@2.9.1`（73 模块，54.6 vs 232.7 ms，4.3x）、`p-limit@7.3.3`（23.5 vs 165.1 ms，7.0x）全部 **100% 零修改直编通过**（14/22 零修改）；`jsonwebtoken@9.0.3`（77 模块，仅零代码 `safe-buffer -> node:buffer` 重定向，65.9 vs 249.7 ms，3.8x）与 `zod@4.6.7`（内置 `compat/zod.ts`，19.3 vs 257.9 ms，13.4x）通过内置兼容层端到端运行（19/22 端到端通过，21/22 编译通过）。
+    - 7 组 Web 框架 `--fast` 压测新增 **`koa@2.16.4`**（3.49 MB，冷启动 **29.9 vs 357.3 ms [11.9x]**，顺序 **3394 vs 2472 req/s [1.37x]**，并发 **4776 vs 4130 req/s [1.16x]**，`0B 927/927`）与 **`koa@3.3.1`**（3.49 MB，冷启动 **26.9 vs 299.4 ms [11.1x]**，顺序 **3307 vs 2696 req/s [1.23x]**，并发 **7157 vs 3982 req/s [1.80x]**，`0B 928/928`）。
+    - 新增 `examples/ecosystem-58.ts`、`tests/fixtures/ecosystem-58.ts`、`tests/fixtures/ecosystem-58-noarc.ts` 与 `tests/ecosystem-58.ts` 双模式回归套件，更新 `scripts/npm-bench.ts`、`scripts/npm-bench-web.ts`、`docs/npm-compatibility.md` 与 `README.md`。
 
 ### `v0.1.0-alpha.57` — 2026-12-30
 
