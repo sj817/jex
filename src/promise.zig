@@ -7,7 +7,6 @@ const Reaction = struct {
     child: ?*Collection = null,
     async_frame: ?*Collection = null,
     als_ctx: ?*AsyncCtxSnapshot = null,
-
     fn deinit(self: Reaction) void {
         if (self.on_fulfilled) |f| f.drop();
         if (self.on_rejected) |f| f.drop();
@@ -16,29 +15,66 @@ const Reaction = struct {
         if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(self.als_ctx);
     }
 };
-
 const PromiseState = struct {
+    const max_pool: usize = 1024;
+    var pool: [max_pool]*PromiseState = undefined;
+    var pool_len: usize = 0;
     status: PromiseStatus = .pending,
     value: V = .undef,
     handled: bool = false,
     reactions: std.ArrayList(Reaction) = .empty,
-
+    fn alloc() *PromiseState {
+        if (pool_len > 0) {
+            pool_len -= 1;
+            return pool[pool_len];
+        }
+        const ps = allocator.create(PromiseState) catch @panic("out of memory");
+        ps.* = .{};
+        return ps;
+    }
     fn deinit(self: *PromiseState) void {
-        self.value.drop();
+        const val = self.value;
+        self.value = .undef;
+        val.drop();
         for (self.reactions.items) |r| r.deinit();
+        if (!Microtasks.pool_closed and pool_len < max_pool) {
+            self.status = .pending;
+            self.handled = false;
+            if (self.reactions.capacity > 8) {
+                self.reactions.deinit(allocator);
+                self.reactions = .empty;
+            } else self.reactions.clearRetainingCapacity();
+            pool[pool_len] = self;
+            pool_len += 1;
+            return;
+        }
         self.reactions.deinit(allocator);
         allocator.destroy(self);
     }
+    fn drainPool() void {
+        while (pool_len > 0) {
+            pool_len -= 1;
+            pool[pool_len].reactions.deinit(allocator);
+            allocator.destroy(pool[pool_len]);
+        }
+    }
 };
-
 const AsyncFrame = struct {
+    const inline_slots_n: usize = 16;
+    const inline_env_n: usize = 4;
+    const max_pool: usize = 512;
+    var pool: [max_pool]*AsyncFrame = undefined;
+    var pool_len: usize = 0;
     const GenMode = enum { async_fn, sync_gen, async_gen };
     const GenState = enum { suspended_start, executing, suspended_yield, completed };
     const ReqKind = enum { next, ret, throw };
     const GenReq = struct { kind: ReqKind, arg: V, out: *Collection };
-
     slots: []V,
     env: []V,
+    slots_inline: bool = false,
+    env_inline: bool = false,
+    inline_slots: [inline_slots_n]V = undefined,
+    inline_env: [inline_env_n]V = undefined,
     receiver: V = .undef,
     out: ?*Collection = null,
     pc: usize = 0,
@@ -52,6 +88,26 @@ const AsyncFrame = struct {
     did_yield: bool = false,
     gen_queue: std.ArrayList(GenReq) = .empty,
     step_fn: *const fn (*Collection) void,
+    fn alloc(slot_count: usize, frame: Frame, out: ?*Collection, step_fn: *const fn (*Collection) void) *AsyncFrame {
+        const af = if (pool_len > 0) blk: {
+            pool_len -= 1;
+            break :blk pool[pool_len];
+        } else allocator.create(AsyncFrame) catch @panic("out of memory");
+        const s_inl = slot_count <= inline_slots_n;
+        const e_inl = frame.env.len <= inline_env_n;
+        af.* = .{ .slots = &.{}, .env = &.{}, .slots_inline = s_inl, .env_inline = e_inl, .receiver = frame.receiver.read(), .out = if (out) |o| o.read().collection else null, .step_fn = step_fn };
+        af.slots = if (s_inl) af.inline_slots[0..slot_count] else allocator.alloc(V, slot_count) catch @panic("out of memory");
+        @memset(af.slots, .undef);
+        af.env = if (e_inl) af.inline_env[0..frame.env.len] else allocator.alloc(V, frame.env.len) catch @panic("out of memory");
+        for (frame.env, 0..) |v, i| af.env[i] = v.read();
+        return af;
+    }
+    fn drainPool() void {
+        while (pool_len > 0) {
+            pool_len -= 1;
+            allocator.destroy(pool[pool_len]);
+        }
+    }
 
     fn clearFrameOnly(self: *AsyncFrame) void {
         for (self.slots) |*s| s.replace(.undef);
@@ -80,23 +136,25 @@ const AsyncFrame = struct {
     fn deinit(self: *AsyncFrame) void {
         Microtasks.unregisterSuspended(self);
         self.clear();
-        allocator.free(self.slots);
-        allocator.free(self.env);
+        if (!self.slots_inline) allocator.free(self.slots);
+        if (!self.env_inline) allocator.free(self.env);
+        if (!Microtasks.pool_closed and pool_len < max_pool) {
+            pool[pool_len] = self;
+            pool_len += 1;
+            return;
+        }
         allocator.destroy(self);
     }
+    fn takeResumeFlag(self: *AsyncFrame, flag: *bool) ?V {
+        if (!flag.*) return null;
+        flag.* = false;
+        return self.takeResumeVal();
+    }
     fn takeResumeThrow(self: *AsyncFrame) ?V {
-        if (!self.resume_throw) return null;
-        self.resume_throw = false;
-        const err = self.resume_val;
-        self.resume_val = .undef;
-        return err;
+        return self.takeResumeFlag(&self.resume_throw);
     }
     fn takeResumeReturn(self: *AsyncFrame) ?V {
-        if (!self.resume_return) return null;
-        self.resume_return = false;
-        const val = self.resume_val;
-        self.resume_val = .undef;
-        return val;
+        return self.takeResumeFlag(&self.resume_return);
     }
     fn takeResumeVal(self: *AsyncFrame) V {
         const val = self.resume_val;
@@ -108,37 +166,27 @@ const AsyncFrame = struct {
         self.yield_val = .undef;
         return val;
     }
-    fn finishResolve(self: *AsyncFrame, val: V) void {
-        if (self.gen_mode != .async_fn) return GeneratorOps.finishGen(self, val, false);
+    fn finish(self: *AsyncFrame, val: V, is_reject: bool) void {
+        if (self.gen_mode != .async_fn) return GeneratorOps.finishGen(self, val, is_reject);
         const out = self.out orelse {
             val.drop();
             return;
         };
         self.out = null;
         self.clear();
-        PromiseBuiltin.resolvePromise(out, val);
+        if (is_reject) PromiseBuiltin.rejectPromise(out, val) else PromiseBuiltin.resolvePromise(out, val);
         out.drop();
+    }
+    fn finishResolve(self: *AsyncFrame, val: V) void {
+        self.finish(val, false);
     }
     fn finishReject(self: *AsyncFrame, err: V) void {
-        if (self.gen_mode != .async_fn) return GeneratorOps.finishGen(self, err, true);
-        const out = self.out orelse {
-            err.drop();
-            return;
-        };
-        self.out = null;
-        self.clear();
-        PromiseBuiltin.rejectPromise(out, err);
-        out.drop();
+        self.finish(err, true);
     }
-    fn start(
-        slot_count: usize,
-        init_fn: *const fn (*Collection, Frame) void,
-        step_fn: *const fn (*Collection) void,
-        frame: Frame,
-    ) V {
+    fn start(slot_count: usize, init_fn: *const fn (*Collection, Frame) void, step_fn: *const fn (*Collection) void, frame: Frame) V {
         if (!use_arc) fail("Promise and async require ARC");
-        const out_v = Collection.makePromise();
-        const af_v = Collection.makeAsyncFrame(slot_count, frame, out_v.collection, step_fn);
+        const out_v = PromiseBuiltin.makePromise();
+        const af_v = Collection.makePtr(.async_frame, "async_frame", alloc(slot_count, frame, out_v.collection, step_fn));
         defer af_v.drop();
         init_fn(af_v.collection, frame);
         if (pending != null) {
@@ -187,14 +235,13 @@ const Microtasks = struct {
             if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(self.als_ctx);
         }
     };
-
     var queue: std.ArrayList(QueuedJob) = .empty;
     var head: usize = 0;
     var next_ticks: std.ArrayList(NextTickEntry) = .empty;
     var nt_head: usize = 0;
     var unhandled: std.ArrayList(*Collection) = .empty;
     var suspended: std.ArrayList(*AsyncFrame) = .empty;
-
+    var pool_closed: bool = false;
     fn registerSuspended(af: *AsyncFrame) void {
         if (af.is_suspended) return;
         af.is_suspended = true;
@@ -203,14 +250,11 @@ const Microtasks = struct {
     fn unregisterSuspended(af: *AsyncFrame) void {
         if (!af.is_suspended) return;
         af.is_suspended = false;
-        for (suspended.items, 0..) |item, i| {
-            if (item == af) {
-                _ = suspended.swapRemove(i);
-                return;
-            }
-        }
+        for (suspended.items, 0..) |item, i| if (item == af) {
+            _ = suspended.swapRemove(i);
+            return;
+        };
     }
-
     fn enqueue(job: Job) void {
         const snap = if (comptime feat.als_diag) if (job == .callback) AsyncLocalRuntime.capture() else null else null;
         queue.append(allocator, .{ .job = job, .als_ctx = snap }) catch @panic("out of memory");
@@ -226,14 +270,10 @@ const Microtasks = struct {
         const ps = p.data.promise.?;
         if (ps.handled) return;
         ps.handled = true;
-        var i: usize = 0;
-        while (i < unhandled.items.len) : (i += 1) {
-            if (unhandled.items[i].id == p.id) {
-                const removed = unhandled.orderedRemove(i);
-                removed.drop();
-                return;
-            }
-        }
+        for (unhandled.items, 0..) |item, i| if (item.id == p.id) {
+            unhandled.orderedRemove(i).drop();
+            return;
+        };
     }
     fn runReaction(r: Reaction, value: V, is_reject: bool) void {
         const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(r.als_ctx) else null;
@@ -261,21 +301,19 @@ const Microtasks = struct {
                 res.drop();
                 const err = Flow.caught();
                 if (child) |c| {
-                    defer c.drop();
                     PromiseBuiltin.rejectPromise(c, err);
+                    c.drop();
                 } else err.drop();
                 return;
             }
             if (child) |c| {
-                defer c.drop();
                 PromiseBuiltin.resolvePromise(c, res);
+                c.drop();
             } else res.drop();
-        } else {
-            if (child) |c| {
-                defer c.drop();
-                if (is_reject) PromiseBuiltin.rejectPromise(c, value) else PromiseBuiltin.resolvePromise(c, value);
-            } else value.drop();
-        }
+        } else if (child) |c| {
+            if (is_reject) PromiseBuiltin.rejectPromise(c, value) else PromiseBuiltin.resolvePromise(c, value);
+            c.drop();
+        } else value.drop();
     }
     fn runAdopt(source: *Collection, target: *Collection) void {
         defer source.drop();
@@ -325,17 +363,14 @@ const Microtasks = struct {
         }
     }
     fn finishAndCleanup() void {
-        if (pending == null) {
-            for (unhandled.items) |p| {
-                if (!p.data.promise.?.handled) {
-                    pending = p.data.promise.?.value.read();
-                    break;
-                }
-            }
-        }
+        if (pending == null) for (unhandled.items) |p| if (!p.data.promise.?.handled) {
+            pending = p.data.promise.?.value.read();
+            break;
+        };
         cleanup();
     }
     fn cleanup() void {
+        pool_closed = true;
         while (nt_head < next_ticks.items.len) : (nt_head += 1) next_ticks.items[nt_head].drop();
         nt_head = 0;
         next_ticks.deinit(allocator);
@@ -354,21 +389,21 @@ const Microtasks = struct {
         for (unhandled.items) |p| p.drop();
         unhandled.deinit(allocator);
         unhandled = .empty;
+        PromiseState.drainPool();
+        AsyncFrame.drainPool();
     }
 };
-
 const PromiseBuiltin = struct {
     const eq = std.mem.eql;
-
+    inline fn makePromise() V {
+        return Collection.makePtr(.promise, "promise", PromiseState.alloc());
+    }
     fn makeResolvers(p: *Collection) struct { resolve: V, reject: V } {
         const settled = Collection.make(true, &.{boolean(false)});
         defer settled.drop();
-        return .{
-            .resolve = Callable.make(resolveFn, 1, 0, &.{ p.read(), settled.read() }),
-            .reject = Callable.make(rejectFn, 1, 0, &.{ p.read(), settled.read() }),
-        };
+        return .{ .resolve = Callable.make(resolveFn, 1, 0, &.{ p.read(), settled.read() }), .reject = Callable.make(rejectFn, 1, 0, &.{ p.read(), settled.read() }) };
     }
-    fn resolveFn(frame: Frame) V {
+    fn settleFn(frame: Frame, comptime is_reject: bool) V {
         defer frame.releaseExtra(1);
         const val = Builtins.arg(frame.args, 0);
         const settled = frame.env[1].collection;
@@ -377,20 +412,27 @@ const PromiseBuiltin = struct {
             return .undef;
         }
         settled.items[0] = boolean(true);
-        resolvePromise(frame.env[0].collection, val);
+        if (is_reject) rejectPromise(frame.env[0].collection, val) else resolvePromise(frame.env[0].collection, val);
         return .undef;
     }
+    fn resolveFn(frame: Frame) V {
+        return settleFn(frame, false);
+    }
     fn rejectFn(frame: Frame) V {
-        defer frame.releaseExtra(1);
-        const reason = Builtins.arg(frame.args, 0);
-        const settled = frame.env[1].collection;
-        if (settled.items[0].boolean) {
-            reason.drop();
-            return .undef;
+        return settleFn(frame, true);
+    }
+    fn checkCycle(p: *Collection, val: V) void {
+        if (val.storage()) |node| {
+            Collection.epoch += 1;
+            if (node.reaches(p)) {
+                val.drop();
+                fail("cyclic reference");
+            }
         }
-        settled.items[0] = boolean(true);
-        rejectPromise(frame.env[0].collection, reason);
-        return .undef;
+    }
+    fn dispatchReactions(ps: *PromiseState, is_reject: bool) void {
+        for (ps.reactions.items) |r| Microtasks.enqueue(.{ .reaction = .{ .reaction = r, .value = ps.value.read(), .is_reject = is_reject } });
+        ps.reactions.clearRetainingCapacity();
     }
     fn resolvePromise(p: *Collection, val: V) void {
         const ps = p.data.promise.?;
@@ -400,33 +442,21 @@ const PromiseBuiltin = struct {
         }
         if (val == .collection and val.collection.id == p.id) {
             val.drop();
-            rejectPromise(p, Flow.makeNamedError("TypeError", str("Chaining cycle detected for promise")));
-            return;
+            return rejectPromise(p, Flow.makeNamedError("TypeError", str("Chaining cycle detected for promise")));
         }
         if (val == .collection and val.collection.kind == .promise) {
             const src = val.collection;
             Collection.epoch += 1;
             if (p.reaches(src)) {
                 val.drop();
-                rejectPromise(p, Flow.makeNamedError("TypeError", str("Chaining cycle detected for promise")));
-                return;
+                return rejectPromise(p, Flow.makeNamedError("TypeError", str("Chaining cycle detected for promise")));
             }
-            Microtasks.enqueue(.{ .adopt = .{ .source = src, .target = p.read().collection } });
-            return;
+            return Microtasks.enqueue(.{ .adopt = .{ .source = src, .target = p.read().collection } });
         }
-        if (val.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(p)) {
-                val.drop();
-                fail("cyclic reference");
-            }
-        }
+        checkCycle(p, val);
         ps.status = .fulfilled;
         ps.value = val;
-        for (ps.reactions.items) |r| {
-            Microtasks.enqueue(.{ .reaction = .{ .reaction = r, .value = ps.value.read(), .is_reject = false } });
-        }
-        ps.reactions.clearRetainingCapacity();
+        dispatchReactions(ps, false);
     }
     fn rejectPromise(p: *Collection, reason: V) void {
         const ps = p.data.promise.?;
@@ -434,23 +464,12 @@ const PromiseBuiltin = struct {
             reason.drop();
             return;
         }
-        if (reason.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(p)) {
-                reason.drop();
-                fail("cyclic reference");
-            }
-        }
+        checkCycle(p, reason);
         ps.status = .rejected;
         ps.value = reason;
-        if (ps.reactions.items.len == 0) {
-            Microtasks.trackUnhandled(p);
-        } else {
+        if (ps.reactions.items.len == 0) Microtasks.trackUnhandled(p) else {
             ps.handled = true;
-            for (ps.reactions.items) |r| {
-                Microtasks.enqueue(.{ .reaction = .{ .reaction = r, .value = ps.value.read(), .is_reject = true } });
-            }
-            ps.reactions.clearRetainingCapacity();
+            dispatchReactions(ps, true);
         }
     }
     fn attachReaction(p: *Collection, r_in: Reaction) void {
@@ -477,36 +496,35 @@ const PromiseBuiltin = struct {
     }
     fn resolveValue(val: V) V {
         if (val == .collection and val.collection.kind == .promise) return val;
-        const p = Collection.makePromise();
+        const p = makePromise();
         resolvePromise(p.collection, val);
         return p;
     }
     fn awaitValue(af_col: *Collection, val: V) void {
-        const p = resolveValue(val);
-        defer p.drop();
-        attachReaction(p.collection, .{ .async_frame = af_col.read().collection });
+        if (val != .collection or val.collection.kind != .promise) {
+            var r: Reaction = .{ .async_frame = af_col.read().collection };
+            if (comptime feat.als_diag) r.als_ctx = AsyncLocalRuntime.capture();
+            return Microtasks.enqueue(.{ .reaction = .{ .reaction = r, .value = val, .is_reject = false } });
+        }
+        defer val.drop();
+        attachReaction(val.collection, .{ .async_frame = af_col.read().collection });
     }
     fn newPromise(args: []const V) V {
         if (!use_arc) fail("Promise and async require ARC");
         defer Builtins.release(args);
         const exec = Builtins.arg(args, 0);
         if (exec != .callable) return Flow.throwError("TypeError", "Promise resolver is not a function");
-        const p = Collection.makePromise();
+        const p = makePromise();
         const pair = makeResolvers(p.collection);
-        const res = exec.callable.call(&.{ pair.resolve, pair.reject });
-        res.drop();
+        exec.callable.call(&.{ pair.resolve, pair.reject }).drop();
         if (pending != null) rejectPromise(p.collection, Flow.caught());
         return p;
     }
     fn thenMethod(base: V, args: []const V) V {
         const on_f = Builtins.arg(args, 0);
         const on_r = Builtins.arg(args, 1);
-        const child = Collection.makePromise();
-        attachReaction(base.collection, .{
-            .on_fulfilled = if (on_f == .callable) on_f.read() else null,
-            .on_rejected = if (on_r == .callable) on_r.read() else null,
-            .child = child.read().collection,
-        });
+        const child = makePromise();
+        attachReaction(base.collection, .{ .on_fulfilled = if (on_f == .callable) on_f.read() else null, .on_rejected = if (on_r == .callable) on_r.read() else null, .child = child.read().collection });
         return child;
     }
     fn valueThunk(frame: Frame) V {
@@ -518,7 +536,7 @@ const PromiseBuiltin = struct {
         pending = frame.env[0].read();
         return .undef;
     }
-    fn finallyFulfill(frame: Frame) V {
+    fn finallyHandler(frame: Frame, comptime thunk_fn: *const fn (Frame) V) V {
         defer frame.releaseExtra(1);
         const val = Builtins.arg(frame.args, 0);
         const res = frame.env[0].callable.call(&.{});
@@ -529,24 +547,15 @@ const PromiseBuiltin = struct {
         }
         const wrapped = resolveValue(res);
         defer wrapped.drop();
-        const thunk = Callable.make(valueThunk, 0, 0, &.{val});
+        const thunk = Callable.make(thunk_fn, 0, 0, &.{val});
         defer thunk.drop();
         return thenMethod(wrapped, &.{thunk});
     }
+    fn finallyFulfill(frame: Frame) V {
+        return finallyHandler(frame, valueThunk);
+    }
     fn finallyReject(frame: Frame) V {
-        defer frame.releaseExtra(1);
-        const reason = Builtins.arg(frame.args, 0);
-        const res = frame.env[0].callable.call(&.{});
-        if (pending != null) {
-            res.drop();
-            reason.drop();
-            return .undef;
-        }
-        const wrapped = resolveValue(res);
-        defer wrapped.drop();
-        const thunk = Callable.make(throwThunk, 0, 0, &.{reason});
-        defer thunk.drop();
-        return thenMethod(wrapped, &.{thunk});
+        return finallyHandler(frame, throwThunk);
     }
     fn finallyMethod(base: V, args: []const V) V {
         const cb = Builtins.arg(args, 0);

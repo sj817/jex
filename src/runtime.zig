@@ -458,7 +458,7 @@ fn runCleanup() void {
         .{ feat.events, ProcessEvents },     .{ feat.binary, ObjectUrlRegistry },           .{ feat.fs_os, NodeFs37 },              .{ feat.fs_os, FsFdTable },
         .{ feat.proxy, ProxyOps },           .{ feat.weak, WeakRuntime },                   .{ feat.symbol, SymbolRuntime },        .{ feat.util_web, ConsoleExtra },
         .{ feat.util_web, NodeTtyStreams },  .{ feat.als_diag, AsyncHooksRuntime },         .{ feat.mod_builtin, NodeModuleHooks }, .{ @hasDecl(ProcessBuiltin, "cleanup"), ProcessBuiltin },
-        .{ true, CallStack },                .{ true, Objects },                            .{ true, CallableProps },
+        .{ true, CallStack },                .{ true, Objects },                            .{ true, CallableProps },               .{ true, CollectionPool },
     }) |entry_c| if (comptime entry_c[0]) entry_c[1].cleanup();
 }
 pub fn main(init: std.process.Init.Minimal) !void {

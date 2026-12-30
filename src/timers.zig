@@ -1,4 +1,4 @@
-// Single-threaded macrotask event loop, timers, immediates and performance.now().
+// Single-threaded macrotask event loop, O(log N) min-heap timers, immediates and performance.now().
 const EventLoop = struct {
     const max_fired_cache: usize = 1;
 
@@ -44,6 +44,8 @@ const EventLoop = struct {
     var next_timer_id: u64 = 1;
     var next_imm_id: u64 = 1;
     var timers: std.ArrayList(TimerEntry) = .empty;
+    var id_to_idx: std.AutoHashMapUnmanaged(u64, usize) = .empty;
+    var refed_timer_count: usize = 0;
     var fired_timers: std.ArrayList(TimerEntry) = .empty;
     var immediates: std.ArrayList(ImmediateEntry) = .empty;
     // 0 = idle, 1 = waiting in futexWaitTimeout, 2 = wake pending
@@ -52,14 +54,12 @@ const EventLoop = struct {
     fn wake() void {
         if (wake_state.swap(2, .seq_cst) == 1) global_io.futexWake(u32, &wake_state.raw, 1);
     }
-
     fn hasFastWakeIo() bool {
         if (comptime feat.http_node) if (HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive()) return true;
         if (comptime feat.fetch) if (FetchRuntime.hasActive()) return true;
         if (comptime feat.net) if (NetRuntime.hasActive() or DgramRuntime.hasActive()) return true;
         return false;
     }
-
     fn waitForWork(max_ns: i64, allow_spin: bool) void {
         var wait_ns = max_ns;
         if (wait_ns <= 0) return;
@@ -91,7 +91,6 @@ const EventLoop = struct {
         global_io.futexWaitTimeout(u32, &wake_state.raw, 1, timeout) catch {};
         _ = wake_state.swap(0, .seq_cst);
     }
-
     fn initClock() void {
         start_ns = monotonicNs();
     }
@@ -100,45 +99,83 @@ const EventLoop = struct {
     }
     fn performanceNow(args: []const V) V {
         defer Builtins.release(args);
-        const diff = monotonicNs() - start_ns;
-        return num(@as(f64, @floatFromInt(diff)) / 1_000_000.0);
+        return num(@as(f64, @floatFromInt(monotonicNs() - start_ns)) / 1_000_000.0);
     }
-
     fn normalizeDelayNs(v: V) i96 {
         if (v == .undef) return 1 * std.time.ns_per_ms;
         const raw = NumberBuiltin.toNumber(v);
         if (!std.math.isFinite(raw) or raw < 1.0 or raw > 2147483647.0) return 1 * std.time.ns_per_ms;
-        const ms: i64 = @intFromFloat(@trunc(raw));
-        return @as(i96, ms) * std.time.ns_per_ms;
+        return @as(i96, @as(i64, @intFromFloat(@trunc(raw)))) * std.time.ns_per_ms;
     }
-
     fn copyArgs(slice: []const V) []V {
         const out = allocator.alloc(V, slice.len) catch @panic("out of memory");
         for (slice, 0..) |v, i| out[i] = v.read();
         return out;
     }
-
+    fn timerLess(a: TimerEntry, b: TimerEntry) bool {
+        return a.due_ns < b.due_ns or (a.due_ns == b.due_ns and a.id < b.id);
+    }
+    fn heapSwap(a: usize, b: usize) void {
+        std.mem.swap(TimerEntry, &timers.items[a], &timers.items[b]);
+        id_to_idx.putAssumeCapacity(timers.items[a].id, a);
+        id_to_idx.putAssumeCapacity(timers.items[b].id, b);
+    }
+    fn siftUp(start: usize) void {
+        var i = start;
+        while (i > 0) {
+            const p = (i - 1) / 2;
+            if (!timerLess(timers.items[i], timers.items[p])) break;
+            heapSwap(i, p);
+            i = p;
+        }
+    }
+    fn siftDown(start: usize) void {
+        var i = start;
+        const n = timers.items.len;
+        while (true) {
+            const l = i * 2 + 1;
+            if (l >= n) break;
+            const r = l + 1;
+            const best = if (r < n and timerLess(timers.items[r], timers.items[l])) r else l;
+            if (!timerLess(timers.items[best], timers.items[i])) break;
+            heapSwap(i, best);
+            i = best;
+        }
+    }
+    fn heapFix(idx: usize) void {
+        if (idx > 0 and timerLess(timers.items[idx], timers.items[(idx - 1) / 2])) siftUp(idx) else siftDown(idx);
+    }
+    fn heapPush(item: TimerEntry) void {
+        const idx = timers.items.len;
+        id_to_idx.ensureUnusedCapacity(allocator, 1) catch @panic("out of memory");
+        timers.append(allocator, item) catch @panic("out of memory");
+        id_to_idx.putAssumeCapacity(item.id, idx);
+        if (item.refed and !item.cancelled) refed_timer_count += 1;
+        siftUp(idx);
+    }
+    fn heapRemove(idx: usize) TimerEntry {
+        const removed = timers.items[idx];
+        if (removed.refed and !removed.cancelled) refed_timer_count -= 1;
+        _ = id_to_idx.remove(removed.id);
+        const last = timers.pop().?;
+        if (idx < timers.items.len) {
+            timers.items[idx] = last;
+            id_to_idx.putAssumeCapacity(last.id, idx);
+            heapFix(idx);
+        }
+        return removed;
+    }
     fn findTimerIndex(id: u64) ?usize {
-        for (timers.items, 0..) |t, i| {
-            if (t.id == id) return i;
-        }
-        return null;
+        return id_to_idx.get(id);
     }
-
     fn findFiredIndex(id: u64) ?usize {
-        for (fired_timers.items, 0..) |t, i| {
-            if (t.id == id) return i;
-        }
+        for (fired_timers.items, 0..) |t, i| if (t.id == id) return i;
         return null;
     }
-
     fn stashFiredTimer(item: TimerEntry) void {
-        if (fired_timers.items.len >= max_fired_cache) {
-            fired_timers.orderedRemove(0).deinit();
-        }
+        if (fired_timers.items.len >= max_fired_cache) fired_timers.orderedRemove(0).deinit();
         fired_timers.append(allocator, item) catch @panic("out of memory");
     }
-
     fn scheduleTimerRaw(args: []const V, repeat: bool, refed: bool, can_refresh: bool) ?u64 {
         if (!use_arc) fail("timers require ARC");
         defer Builtins.release(args);
@@ -151,7 +188,7 @@ const EventLoop = struct {
         const id = next_timer_id;
         next_timer_id += 1;
         const extra = if (args.len > 2) copyArgs(args[2..]) else copyArgs(&.{});
-        timers.append(allocator, .{
+        heapPush(.{
             .id = id,
             .callback = cb.read(),
             .args = extra,
@@ -161,57 +198,59 @@ const EventLoop = struct {
             .refed = refed,
             .can_refresh = can_refresh,
             .als_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.capture() else null,
-        }) catch @panic("out of memory");
+        });
         return id;
     }
-
     fn scheduleTimer(args: []const V, repeat: bool) V {
         const id = scheduleTimerRaw(args, repeat, true, false) orelse return .undef;
         return num(@floatFromInt(id));
     }
-
     fn scheduleTimerObj(args: []const V, repeat: bool) V {
         const id = scheduleTimerRaw(args, repeat, true, true) orelse return .undef;
         return TimerHandles.makeTimeoutObj(id);
     }
-
     fn clearTimerById(id: u64) void {
-        for (timers.items) |*t| {
-            if (t.id == id) {
-                t.cancelled = true;
-                return;
-            }
+        if (findTimerIndex(id)) |idx| {
+            const t = &timers.items[idx];
+            if (t.firing) {
+                if (!t.cancelled) {
+                    if (t.refed) refed_timer_count -= 1;
+                    t.cancelled = true;
+                }
+            } else heapRemove(idx).deinit();
+            return;
         }
-        if (findFiredIndex(id)) |fidx| {
-            fired_timers.orderedRemove(fidx).deinit();
-        }
+        if (findFiredIndex(id)) |fidx| fired_timers.orderedRemove(fidx).deinit();
     }
-
     fn clearTimer(args: []const V) V {
         if (!use_arc) fail("timers require ARC");
         defer Builtins.release(args);
         if (TimerHandles.extractHandleId(Builtins.arg(args, 0), "\x00timer_id")) |id| clearTimerById(id);
         return .undef;
     }
-
     fn setTimerRef(id: u64, refed: bool) void {
         if (findTimerIndex(id)) |idx| {
-            timers.items[idx].refed = refed;
+            const t = &timers.items[idx];
+            if (!t.cancelled and t.refed != refed) {
+                if (refed) refed_timer_count += 1 else refed_timer_count -= 1;
+            }
+            t.refed = refed;
             if (refed) wake();
             return;
         }
-        if (findFiredIndex(id)) |fidx| {
-            fired_timers.items[fidx].refed = refed;
-        }
+        if (findFiredIndex(id)) |fidx| fired_timers.items[fidx].refed = refed;
     }
-
     fn refreshTimer(id: u64, refed: bool) void {
         if (findTimerIndex(id)) |idx| {
             const t = &timers.items[idx];
             if (t.cancelled) return;
+            if (t.refed != refed) {
+                if (refed) refed_timer_count += 1 else refed_timer_count -= 1;
+            }
             t.due_ns = monotonicNs() + t.interval_ns;
             t.refed = refed;
             if (t.firing) t.refreshed = true;
+            heapFix(idx);
             wake();
             return;
         }
@@ -222,11 +261,10 @@ const EventLoop = struct {
             item.firing = false;
             item.refreshed = false;
             item.cancelled = false;
-            timers.append(allocator, item) catch @panic("out of memory");
+            heapPush(item);
             wake();
         }
     }
-
     fn scheduleImmediateRaw(args: []const V, refed: bool) ?u64 {
         if (!use_arc) fail("timers require ARC");
         defer Builtins.release(args);
@@ -238,101 +276,60 @@ const EventLoop = struct {
         const id = next_imm_id;
         next_imm_id += 1;
         const extra = if (args.len > 1) copyArgs(args[1..]) else copyArgs(&.{});
-        immediates.append(allocator, .{
-            .id = id,
-            .callback = cb.read(),
-            .args = extra,
-            .refed = refed,
-            .als_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.capture() else null,
-        }) catch @panic("out of memory");
+        immediates.append(allocator, .{ .id = id, .callback = cb.read(), .args = extra, .refed = refed, .als_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.capture() else null }) catch @panic("out of memory");
         return id;
     }
-
     fn scheduleImmediate(args: []const V) V {
         const id = scheduleImmediateRaw(args, true) orelse return .undef;
         return num(@floatFromInt(id));
     }
-
     fn scheduleImmediateObj(args: []const V) V {
         const id = scheduleImmediateRaw(args, true) orelse return .undef;
         return TimerHandles.makeImmediateObj(id);
     }
-
     fn clearImmediateById(id: u64) void {
-        for (immediates.items) |*im| {
-            if (im.id == id and !im.cancelled) {
-                im.cancelled = true;
-                return;
-            }
-        }
+        for (immediates.items) |*im| if (im.id == id and !im.cancelled) {
+            im.cancelled = true;
+            return;
+        };
     }
-
     fn clearImmediate(args: []const V) V {
         if (!use_arc) fail("timers require ARC");
         defer Builtins.release(args);
         if (TimerHandles.extractHandleId(Builtins.arg(args, 0), "\x00imm_id")) |id| clearImmediateById(id);
         return .undef;
     }
-
     fn setImmediateRef(id: u64, refed: bool) void {
-        for (immediates.items) |*im| {
-            if (im.id == id) {
-                im.refed = refed;
-                if (refed) wake();
-                return;
-            }
-        }
+        for (immediates.items) |*im| if (im.id == id) {
+            im.refed = refed;
+            if (refed) wake();
+            return;
+        };
     }
-
     fn purgeCancelled() void {
         var i: usize = 0;
-        while (i < timers.items.len) {
-            if (timers.items[i].cancelled and !timers.items[i].firing) {
-                timers.orderedRemove(i).deinit();
-            } else i += 1;
-        }
-        i = 0;
         while (i < immediates.items.len) {
-            if (immediates.items[i].cancelled) {
-                immediates.orderedRemove(i).deinit();
-            } else i += 1;
+            if (immediates.items[i].cancelled) immediates.orderedRemove(i).deinit() else i += 1;
         }
     }
-
     fn pickDueTimer(now: i96) ?usize {
-        var best: ?usize = null;
-        for (timers.items, 0..) |t, i| {
-            if (t.cancelled or t.firing or t.due_ns > now) continue;
-            if (best == null) {
-                best = i;
-            } else {
-                const b = timers.items[best.?];
-                if (t.due_ns < b.due_ns or (t.due_ns == b.due_ns and t.id < b.id)) best = i;
-            }
-        }
-        return best;
+        return if (timers.items.len > 0 and timers.items[0].due_ns <= now) 0 else null;
     }
-
     fn finishTimerFire(timer_id: u64) void {
         const idx = findTimerIndex(timer_id) orelse return;
         const t = &timers.items[idx];
         t.firing = false;
         if (t.cancelled) {
-            timers.orderedRemove(idx).deinit();
+            heapRemove(idx).deinit();
             return;
         }
         if (t.repeat or t.refreshed) {
             t.refreshed = false;
             return;
         }
-        const done = timers.orderedRemove(idx);
-        if (done.can_refresh) {
-            stashFiredTimer(done);
-        } else {
-            done.deinit();
-        }
+        const done = heapRemove(idx);
+        if (done.can_refresh) stashFiredTimer(done) else done.deinit();
     }
-
     fn runTimersPhase() bool {
         var did_run = false;
         const now = monotonicNs();
@@ -345,11 +342,12 @@ const EventLoop = struct {
             const snap = if (comptime feat.als_diag) if (timers.items[idx].als_ctx) |c| c.retain() else null else null;
             defer allocator.free(call_args);
             defer if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(snap);
-            if (timers.items[idx].repeat) {
-                timers.items[idx].due_ns = monotonicNs() + timers.items[idx].interval_ns;
-            }
             timers.items[idx].firing = true;
             timers.items[idx].refreshed = false;
+            if (timers.items[idx].repeat) {
+                timers.items[idx].due_ns = monotonicNs() + timers.items[idx].interval_ns;
+                heapFix(idx);
+            }
             {
                 const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(snap) else null;
                 defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
@@ -362,7 +360,6 @@ const EventLoop = struct {
         }
         return did_run;
     }
-
     fn runImmediatesPhase() bool {
         var did_run = false;
         const count = immediates.items.len;
@@ -390,32 +387,21 @@ const EventLoop = struct {
         }
         return did_run;
     }
-
     fn nextWaitNs() ?i96 {
-        var min_due: ?i96 = null;
-        for (timers.items) |t| {
-            if (t.cancelled or t.firing) continue;
-            if (min_due == null or t.due_ns < min_due.?) min_due = t.due_ns;
-        }
-        const due = min_due orelse return null;
-        const diff = due - monotonicNs();
+        if (timers.items.len == 0) return null;
+        const diff = timers.items[0].due_ns - monotonicNs();
         return if (diff > 0) diff else 0;
     }
-
     fn hasRefedTimers() bool {
-        for (timers.items) |t| if (!t.cancelled and t.refed) return true;
-        return false;
+        return refed_timer_count > 0;
     }
-
     fn hasRefedImmediates() bool {
         for (immediates.items) |im| if (!im.cancelled and im.refed) return true;
         return false;
     }
-
     fn hasRefedWork() bool {
         return hasRefedTimers() or hasRefedImmediates() or Microtasks.hasPending() or hasNetworkWork();
     }
-
     fn hasPollingNetworkWork() bool {
         if (comptime feat.http_node and feat.tls and feat.mbedtls) if (NodeHttpsServer.hasPending()) return true;
         if (comptime feat.child_proc) if (ChildProcessRuntime.hasActive()) return true;
@@ -432,16 +418,12 @@ const EventLoop = struct {
         if (comptime feat.test_rt) if (TestRuntime.hasActive()) return true;
         return false;
     }
-
     fn hasNetworkWork() bool {
         if (RtHelpers.hasPendingCalls()) return true;
         if (comptime feat.fetch) if (FetchRuntime.hasActive()) return true;
-        if (comptime feat.http_node) {
-            if (HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive()) return true;
-        }
+        if (comptime feat.http_node) if (HttpServerRuntime.hasActive() or HttpClientRuntime.hasActive()) return true;
         return hasPollingNetworkWork();
     }
-
     fn pollNetwork() bool {
         var did = RtHelpers.drainPendingCalls();
         if (comptime feat.fetch) did = (pending == null and FetchRuntime.poll()) or did;
@@ -475,21 +457,18 @@ const EventLoop = struct {
         if (comptime feat.test_rt) did = (pending == null and TestRuntime.poll()) or did;
         return did;
     }
-
     fn run() void {
         Microtasks.drainTick();
         var just_did_work = false;
         while (pending == null) {
             purgeCancelled();
             if (!hasRefedWork()) {
-                if (comptime feat.events) {
-                    if (ProcessEvents.emitBeforeExit(ProcessExtra.exit_code orelse 0)) {
-                        if (pending != null) break;
-                        Microtasks.drainTick();
-                        purgeCancelled();
-                        if (hasRefedWork()) continue;
-                    }
-                }
+                if (comptime feat.events) if (ProcessEvents.emitBeforeExit(ProcessExtra.exit_code orelse 0)) {
+                    if (pending != null) break;
+                    Microtasks.drainTick();
+                    purgeCancelled();
+                    if (hasRefedWork()) continue;
+                };
                 break;
             }
             if (Microtasks.hasPending()) {
@@ -518,14 +497,11 @@ const EventLoop = struct {
             const wait_cap: i96 = if (hasPollingNetworkWork()) 250 * std.time.ns_per_us else 50 * std.time.ns_per_ms;
             if (nextWaitNs()) |wait_ns| {
                 if (wait_ns > 0) waitForWork(@intCast(@min(wait_ns, wait_cap)), allow_spin);
-            } else if (hasNetworkWork()) {
-                waitForWork(@intCast(wait_cap), allow_spin);
-            }
+            } else if (hasNetworkWork()) waitForWork(@intCast(wait_cap), allow_spin);
         }
         cleanup();
         Microtasks.finishAndCleanup();
     }
-
     fn cleanup() void {
         PerfEntries.cleanup();
         RtHelpers.cleanupPendingCalls();
@@ -573,6 +549,9 @@ const EventLoop = struct {
         for (timers.items) |t| t.deinit();
         timers.deinit(allocator);
         timers = .empty;
+        id_to_idx.deinit(allocator);
+        id_to_idx = .empty;
+        refed_timer_count = 0;
         for (fired_timers.items) |t| t.deinit();
         fired_timers.deinit(allocator);
         fired_timers = .empty;

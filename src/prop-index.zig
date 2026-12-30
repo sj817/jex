@@ -1,5 +1,245 @@
-// O(1) open-addressing property hash index for large JS objects (> 12 props)
-// and rare out-of-line ArrayExtras (regex match fields & tagged template raw).
+// O(1) open-addressing property hash index for large JS objects (> 12 props),
+// rare out-of-line ArrayExtras, Collection kind/payload definitions, and
+// single-allocation inline-tail CollectionPool slab freelist.
+const CollectionKind = enum { array, object, map, set, weak_map, weak_set, bigint, symbol, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, net_blocklist, net_sockaddr, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj, crypto_key, crypto_sign, crypto_ecdh, crypto_dh, x509_cert, diag_channel, async_local, web_socket, message_channel, message_port, broadcast_channel, tls_socket, test_ctx, test_mock, fs_dir, fs_handle, mime_type, mime_params, proxy };
+
+const CollectionPayload = union {
+    none: void,
+    prop_index: ?*PropIndex,
+    array_extra: ?*ArrayExtras,
+    time_ms: f64,
+    table: ?*MapTable,
+    weak_table: ?*WeakTable,
+    bigint: ?*BigIntObj,
+    symbol: ?*SymbolObj,
+    iter: ?*IterState,
+    regex: ?*RegexObject,
+    promise: ?*PromiseState,
+    async_frame: ?*AsyncFrame,
+    bytes: ?*ByteView,
+    url: ?*UrlObject,
+    search_params: ?*SearchParams,
+    text_codec: ?*TextCodec,
+    crypto_hash: ?*CryptoHasher,
+    headers: ?*HeadersObject,
+    http_request: ?*RequestObject,
+    http_response: ?*ResponseObject,
+    http_server: ?*HttpServer,
+    http_incoming: ?*HttpIncoming,
+    http_server_res: ?*HttpServerRes,
+    http_client_req: ?*HttpClientReq,
+    event_emitter: ?*EventEmitterObj,
+    web_event: ?*EventObj,
+    event_target: ?*EventTargetObj,
+    abort_signal: ?*AbortSignalObj,
+    abort_controller: ?*AbortControllerObj,
+    array_buffer: ?*ArrayBufferObj,
+    typed_array: ?*TypedArrayObj,
+    data_view: ?*DataViewObj,
+    blob: ?*BlobObj,
+    string_decoder: ?*StringDecoderObj,
+    child_process: ?*ChildProcessObj,
+    child_stream: ?*ChildStreamObj,
+    node_stream: ?*NodeStreamObj,
+    net_server: ?*NetServerObj,
+    net_socket: ?*NetSocketObj,
+    net_blocklist: ?*NetBlockListObj,
+    net_sockaddr: ?*NetSocketAddrObj,
+    dgram_socket: ?*DgramSocketObj,
+    readline: ?*ReadlineObj,
+    web_stream: ?*WebStreamObj,
+    form_data: ?*FormDataObj,
+    crypto_cipher: ?*CryptoCipherObj,
+    console_obj: ?*ConsoleObj,
+    crypto_key: ?*CryptoKeyObj,
+    crypto_sign: ?*CryptoSignObj,
+    crypto_ecdh: ?*CryptoEcdhObj,
+    crypto_dh: ?*CryptoDhObj,
+    x509_cert: ?*X509CertObj,
+    diag_channel: ?*DiagChannelObj,
+    async_local: ?*AsyncLocalObj,
+    web_socket: ?*WebSocketObj,
+    message_channel: ?*MessageChannelObj,
+    message_port: ?*MessagePortObj,
+    broadcast_channel: ?*BroadcastChannelObj,
+    tls_socket: ?*TlsSocketObj,
+    test_ctx: ?*TestCtxObj,
+    test_mock: ?*TestMockObj,
+    fs_dir: ?*FsDirObj,
+    fs_handle: ?*FsFileHandleObj,
+    mime_type: ?*MimeTypeObj,
+    mime_params: ?*MimeParamsObj,
+    proxy: ?*ProxyObj,
+};
+
+const CollectionPool = struct {
+    const Block4 = struct { col: Collection, tail: [4]V };
+    const Block8 = struct { col: Collection, tail: [8]V };
+    const max_0: usize = 2048;
+    const max_4: usize = 2048;
+    const max_8: usize = 1024;
+
+    var free0: ?*Collection = null;
+    var count0: usize = 0;
+    var free4: ?*Collection = null;
+    var count4: usize = 0;
+    var free8: ?*Collection = null;
+    var count8: usize = 0;
+
+    inline fn initPayload(kind: CollectionKind) CollectionPayload {
+        return switch (kind) {
+            .object => .{ .prop_index = null },
+            .array => .{ .array_extra = null },
+            .date => .{ .time_ms = std.math.nan(f64) },
+            else => .{ .none = {} },
+        };
+    }
+
+    fn alloc(kind: CollectionKind, len: usize, id: u64) *Collection {
+        const need_items: usize = if (kind == .array or kind == .object) len else 0;
+        const init_data = initPayload(kind);
+        if (need_items == 0) {
+            const self = if (free0) |c| blk: {
+                free0 = c.props;
+                count0 -= 1;
+                break :blk c;
+            } else allocator.create(Collection) catch @panic("out of memory");
+            self.* = .{ .kind = kind, .id = id, .items = &.{}, .cap = 0, .inline_bucket = 1, .inline_attached = false, .data = init_data };
+            return self;
+        }
+        if (need_items <= 4) {
+            const blk_ptr: *Block4 = if (free4) |c| blk: {
+                free4 = c.props;
+                count4 -= 1;
+                break :blk @fieldParentPtr("col", c);
+            } else allocator.create(Block4) catch @panic("out of memory");
+            blk_ptr.col = .{ .kind = kind, .id = id, .items = blk_ptr.tail[0..need_items], .cap = 4, .inline_bucket = 2, .inline_attached = true, .data = init_data };
+            return &blk_ptr.col;
+        }
+        if (need_items <= 8) {
+            const blk_ptr: *Block8 = if (free8) |c| blk: {
+                free8 = c.props;
+                count8 -= 1;
+                break :blk @fieldParentPtr("col", c);
+            } else allocator.create(Block8) catch @panic("out of memory");
+            blk_ptr.col = .{ .kind = kind, .id = id, .items = blk_ptr.tail[0..need_items], .cap = 8, .inline_bucket = 3, .inline_attached = true, .data = init_data };
+            return &blk_ptr.col;
+        }
+        const self = allocator.create(Collection) catch @panic("out of memory");
+        const items = allocator.alloc(V, need_items) catch @panic("out of memory");
+        self.* = .{ .kind = kind, .id = id, .items = items, .cap = @intCast(need_items), .inline_bucket = 0, .inline_attached = false, .data = init_data };
+        return self;
+    }
+
+    fn release(self: *Collection) void {
+        switch (self.inline_bucket) {
+            1 => {
+                if (count0 < max_0) {
+                    self.props = free0;
+                    free0 = self;
+                    count0 += 1;
+                } else allocator.destroy(self);
+            },
+            2 => {
+                if (count4 < max_4) {
+                    self.props = free4;
+                    free4 = self;
+                    count4 += 1;
+                } else {
+                    const blk_ptr: *Block4 = @fieldParentPtr("col", self);
+                    allocator.destroy(blk_ptr);
+                }
+            },
+            3 => {
+                if (count8 < max_8) {
+                    self.props = free8;
+                    free8 = self;
+                    count8 += 1;
+                } else {
+                    const blk_ptr: *Block8 = @fieldParentPtr("col", self);
+                    allocator.destroy(blk_ptr);
+                }
+            },
+            else => allocator.destroy(self),
+        }
+    }
+
+    fn cleanup() void {
+        while (free0) |c| {
+            free0 = c.props;
+            allocator.destroy(c);
+        }
+        count0 = 0;
+        while (free4) |c| {
+            free4 = c.props;
+            const blk_ptr: *Block4 = @fieldParentPtr("col", c);
+            allocator.destroy(blk_ptr);
+        }
+        count4 = 0;
+        while (free8) |c| {
+            free8 = c.props;
+            const blk_ptr: *Block8 = @fieldParentPtr("col", c);
+            allocator.destroy(blk_ptr);
+        }
+        count8 = 0;
+    }
+
+    fn cloneNoArc(self: *Collection) V {
+        if (ShapeTable.cloneCoreNoArc(self)) |copy| return copy;
+        if (NodeDispatch.readExtended(self)) |copy| return copy;
+        const copy = Collection.create(self.kind, self.items.len, self.id);
+        copy.class_id = self.class_id;
+        copy.is_class = self.is_class;
+        copy.is_error = self.is_error;
+        copy.is_dom_exception = self.is_dom_exception;
+        copy.is_frozen = self.is_frozen;
+        copy.is_sealed = self.is_sealed;
+        copy.is_extensible = self.is_extensible;
+        copy.has_accessor = self.has_accessor;
+        copy.has_proto = self.has_proto;
+        copy.shape_id = self.shape_id;
+        if (self.kind == .array) if (self.data.array_extra) |ex| {
+            copy.data.array_extra = ex.clone();
+        };
+        if (self.props) |p| copy.props = p.read().collection;
+        copy.owner_slots = self.owner_slots;
+        for (self.items, 0..) |v, i| copy.items[i] = v.read();
+        if (self.kind == .object and copy.items.len >= PropIndex.threshold_items) copy.data.prop_index = PropIndex.createFor(copy.items);
+        return .{ .collection = copy };
+    }
+
+    fn dropPayload(self: *Collection) void {
+        switch (self.kind) {
+            .array => {
+                if (self.data.array_extra) |ex| ex.deinit();
+                for (self.items) |v| v.drop();
+                self.freeItems();
+            },
+            .object => {
+                if (self.data.prop_index) |pi| pi.deinit();
+                for (self.items) |v| v.drop();
+                self.freeItems();
+            },
+            .map, .set => if (self.data.table) |table| table.deinit(),
+            .weak_map, .weak_set => if (comptime feat.weak) if (self.data.weak_table) |wt| wt.deinit(),
+            .bigint => if (comptime feat.bigint) if (self.data.bigint) |bi| bi.deinit(),
+            .symbol => if (comptime feat.symbol) if (self.data.symbol) |sy| sy.deinit(),
+            .iterator => if (self.data.iter) |state| state.deinit(),
+            .date => {},
+            .regexp => if (comptime feat.regex) if (self.data.regex) |re| re.deinit(),
+            .promise => if (comptime feat.async_rt) if (self.data.promise) |ps| ps.deinit(),
+            .async_frame => if (comptime feat.async_rt) if (self.data.async_frame) |af| af.deinit(),
+            .bytes => if (comptime feat.binary) if (self.data.bytes) |bv| bv.deinit(),
+            .url => if (comptime feat.url) if (self.data.url) |u| u.deinit(),
+            .search_params => if (comptime feat.url) if (self.data.search_params) |sp| sp.deinit(),
+            .text_codec => if (comptime feat.binary) if (self.data.text_codec) |tc| tc.deinit(),
+            .crypto_hash => if (comptime feat.crypto) if (self.data.crypto_hash) |h| h.deinit(),
+            .proxy => if (comptime feat.proxy) if (self.data.proxy) |p| p.deinit(),
+            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params => NodeDispatch.dropExtended(self),
+        }
+    }
+};
+
 const ArrayExtras = struct {
     match_index: ?usize = null,
     match_input: ?V = null,

@@ -29,15 +29,12 @@ const NodeFsWatch = struct {
     }
     fn drainWaiters(waiters: *Collection, err_opt: ?V) void {
         if (waiters.items.len == 0) return;
-        const old = waiters.items;
-        const old_cap = waiters.cap;
-        waiters.items = &.{};
-        waiters.cap = 0;
+        const old = waiters.takeItems();
+        defer allocator.free(old);
         for (old) |w| {
             if (err_opt) |e| PromiseBuiltin.rejectPromise(w.collection, e.read()) else PromiseBuiltin.resolvePromise(w.collection, GeneratorOps.makeIterResult(.undef, true));
             w.drop();
         }
-        if (old_cap > 0) allocator.free(old.ptr[0..old_cap]) else allocator.free(old);
     }
     fn formatStatSig(st: anytype) V {
         const txt = std.fmt.allocPrint(allocator, "{d}:{d}:{d}", .{ st.mtime.nanoseconds, st.ctime.nanoseconds, st.size }) catch @panic("out of memory");
@@ -165,6 +162,8 @@ const NodeFsWatch = struct {
     fn pollStep(frame: Frame) V {
         defer Builtins.release(frame.args);
         const st = frame.env[0].collection;
+        const guard = st.read();
+        defer guard.drop();
         if (st.items[4].boolean) return .undef;
         const path = st.items[0].str.bytes;
         if (!st.items[1].boolean) {
@@ -211,6 +210,8 @@ const NodeFsWatch = struct {
     fn closeSyncById(id: u64) void {
         const idx = findSlot(id) orelse return;
         const st = watchers.items[idx].st;
+        const guard = st.read();
+        defer guard.drop();
         removeSlot(id);
         if (st.items[4].boolean) return;
         st.items[4] = boolean(true);

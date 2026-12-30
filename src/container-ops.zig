@@ -149,8 +149,29 @@ const CollectionOps = struct {
         if (node.id == self.id) return node;
         if (use_arc and self.refs == 1 and !self.has_weak and self.kind != .proxy) return null;
         if (node.props == null) switch (node.kind) {
-            .array => if (node.items.len == 0 and node.data.array_extra == null) return null,
-            .object => if (node.items.len == 0) return null,
+            .array => if (node.data.array_extra == null) {
+                if (node.items.len == 0) return null;
+                if (node.items.len <= 8) {
+                    var has_child = false;
+                    for (node.items) |it| if (it.storage() != null) {
+                        has_child = true;
+                        break;
+                    };
+                    if (!has_child) return null;
+                }
+            },
+            .object => {
+                if (node.items.len == 0) return null;
+                if (node.items.len <= 16) {
+                    var has_child = false;
+                    var i: usize = 1;
+                    while (i < node.items.len) : (i += 2) if (node.items[i].storage() != null) {
+                        has_child = true;
+                        break;
+                    };
+                    if (!has_child) return null;
+                }
+            },
             .date, .bigint, .symbol, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .net_blocklist, .net_sockaddr, .async_local, .test_ctx, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .fs_dir, .fs_handle, .mime_params => return null,
             else => {},
         };
@@ -172,12 +193,18 @@ const CollectionOps = struct {
         self.visited = Collection.epoch;
         if (self.props) |p| if (p.reaches(target)) return true;
         switch (self.kind) {
-            .array, .object => {
-                if (self.kind == .array) if (self.data.array_extra) |ex| {
+            .array => {
+                if (self.data.array_extra) |ex| {
                     if (ex.match_groups) |grp| if (grp.storage()) |n| if (n.reaches(target)) return true;
                     if (ex.template_raw) |raw| if (raw.storage()) |n| if (n.reaches(target)) return true;
-                };
+                }
                 for (self.items) |child| if (child.storage()) |n| if (n.reaches(target)) return true;
+            },
+            .object => {
+                var i: usize = 1;
+                while (i < self.items.len) : (i += 2) {
+                    if (self.items[i].storage()) |n| if (n.reaches(target)) return true;
+                }
             },
             .map, .set => for (self.data.table.?.entries.items) |row| if (row.active) {
                 if (row.key.storage()) |n| if (n.reaches(target)) return true;

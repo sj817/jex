@@ -1,76 +1,19 @@
-// Compact heap containers (~88-96B vs ~750B prior), capacity-doubling dense items,
-// lazy O(1) PropIndex for large objects, and 8-byte Payload union across all container kinds.
+// Compact heap containers (<= 96B header with inline-tail slab pool), capacity-doubling
+// dense items, lazy O(1) PropIndex for large objects, and 8-byte Payload union.
 const Collection = struct {
-    const Kind = enum { array, object, map, set, weak_map, weak_set, bigint, symbol, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, net_blocklist, net_sockaddr, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj, crypto_key, crypto_sign, crypto_ecdh, crypto_dh, x509_cert, diag_channel, async_local, web_socket, message_channel, message_port, broadcast_channel, tls_socket, test_ctx, test_mock, fs_dir, fs_handle, mime_type, mime_params, proxy };
-    const Payload = union {
-        none: void,
-        prop_index: ?*PropIndex,
-        array_extra: ?*ArrayExtras,
-        time_ms: f64,
-        table: ?*MapTable,
-        weak_table: ?*WeakTable,
-        bigint: ?*BigIntObj,
-        symbol: ?*SymbolObj,
-        iter: ?*IterState,
-        regex: ?*RegexObject,
-        promise: ?*PromiseState,
-        async_frame: ?*AsyncFrame,
-        bytes: ?*ByteView,
-        url: ?*UrlObject,
-        search_params: ?*SearchParams,
-        text_codec: ?*TextCodec,
-        crypto_hash: ?*CryptoHasher,
-        headers: ?*HeadersObject,
-        http_request: ?*RequestObject,
-        http_response: ?*ResponseObject,
-        http_server: ?*HttpServer,
-        http_incoming: ?*HttpIncoming,
-        http_server_res: ?*HttpServerRes,
-        http_client_req: ?*HttpClientReq,
-        event_emitter: ?*EventEmitterObj,
-        web_event: ?*EventObj,
-        event_target: ?*EventTargetObj,
-        abort_signal: ?*AbortSignalObj,
-        abort_controller: ?*AbortControllerObj,
-        array_buffer: ?*ArrayBufferObj,
-        typed_array: ?*TypedArrayObj,
-        data_view: ?*DataViewObj,
-        blob: ?*BlobObj,
-        string_decoder: ?*StringDecoderObj,
-        child_process: ?*ChildProcessObj,
-        child_stream: ?*ChildStreamObj,
-        node_stream: ?*NodeStreamObj,
-        net_server: ?*NetServerObj,
-        net_socket: ?*NetSocketObj,
-        net_blocklist: ?*NetBlockListObj,
-        net_sockaddr: ?*NetSocketAddrObj,
-        dgram_socket: ?*DgramSocketObj,
-        readline: ?*ReadlineObj,
-        web_stream: ?*WebStreamObj,
-        form_data: ?*FormDataObj,
-        crypto_cipher: ?*CryptoCipherObj,
-        console_obj: ?*ConsoleObj,
-        crypto_key: ?*CryptoKeyObj,
-        crypto_sign: ?*CryptoSignObj,
-        crypto_ecdh: ?*CryptoEcdhObj,
-        crypto_dh: ?*CryptoDhObj,
-        x509_cert: ?*X509CertObj,
-        diag_channel: ?*DiagChannelObj,
-        async_local: ?*AsyncLocalObj,
-        web_socket: ?*WebSocketObj,
-        message_channel: ?*MessageChannelObj,
-        message_port: ?*MessagePortObj,
-        broadcast_channel: ?*BroadcastChannelObj,
-        tls_socket: ?*TlsSocketObj,
-        test_ctx: ?*TestCtxObj,
-        test_mock: ?*TestMockObj,
-        fs_dir: ?*FsDirObj,
-        fs_handle: ?*FsFileHandleObj,
-        mime_type: ?*MimeTypeObj,
-        mime_params: ?*MimeParamsObj,
-        proxy: ?*ProxyObj,
-    };
+    const Kind = CollectionKind;
+    const Payload = CollectionPayload;
 
+    items: []V,
+    class_id: ?usize = null,
+    id: u64,
+    visited: u64 = 0,
+    props: ?*Collection = null,
+    owner_slots: u64 = 0,
+    data: Payload = .{ .none = {} },
+    refs: if (use_arc) u32 else void = if (use_arc) 1 else {},
+    cap: u32 = 0,
+    shape_id: u32 = 0,
     kind: Kind,
     is_class: bool = false,
     is_error: bool = false,
@@ -81,19 +24,12 @@ const Collection = struct {
     has_weak: bool = false,
     has_accessor: bool = false,
     has_proto: bool = false,
-    cap: u32 = 0,
-    shape_id: u32 = 0,
-    items: []V,
-    id: u64,
-    refs: if (use_arc) usize else void = if (use_arc) 1 else {},
-    visited: u64 = 0,
-    class_id: ?usize = null,
-    props: ?*Collection = null,
-    owner_slots: u64 = 0,
-    data: Payload = .{ .none = {} },
+    inline_bucket: u8 = 0,
+    inline_attached: bool = false,
 
     comptime {
-        if (@sizeOf(Collection) > 104) @compileError("Collection struct exceeded compact 104-byte budget");
+        if ((@import("builtin").mode == .ReleaseSmall or @import("builtin").mode == .ReleaseFast) and @sizeOf(Collection) > 96)
+            @compileError("Collection struct exceeded compact 96-byte budget");
     }
 
     var next_id: u64 = 0;
@@ -103,18 +39,7 @@ const Collection = struct {
     var peak: usize = 0;
 
     fn create(kind: Kind, len: usize, id: u64) *Collection {
-        const self = allocator.create(Collection) catch @panic("out of memory");
-        const items: []V = if ((kind == .array or kind == .object) and len > 0)
-            allocator.alloc(V, len) catch @panic("out of memory")
-        else
-            &.{};
-        const init_data: Payload = switch (kind) {
-            .object => .{ .prop_index = null },
-            .array => .{ .array_extra = null },
-            .date => .{ .time_ms = std.math.nan(f64) },
-            else => .{ .none = {} },
-        };
-        self.* = .{ .kind = kind, .id = id, .items = items, .cap = @intCast(items.len), .data = init_data };
+        const self = CollectionPool.alloc(kind, len, id);
         if (report_memory) {
             created += 1;
             peak = @max(peak, created - destroyed);
@@ -132,6 +57,12 @@ const Collection = struct {
         } else if (ShapeTable.isUnsafeSpecialKey(key)) self.shape_id = 0;
     }
     fn freeItems(self: *Collection) void {
+        if (self.inline_attached) {
+            self.inline_attached = false;
+            self.items = &.{};
+            self.cap = 0;
+            return;
+        }
         if (self.cap > 0) {
             allocator.free(self.items.ptr[0..self.cap]);
         } else if (self.items.len > 0) {
@@ -139,6 +70,12 @@ const Collection = struct {
         }
         self.items = &.{};
         self.cap = 0;
+    }
+    fn takeItems(self: *Collection) []V {
+        if (self.items.len == 0) return &.{};
+        const out = allocator.dupe(V, self.items) catch @panic("out of memory");
+        self.freeItems();
+        return out;
     }
     fn invalidateIndex(self: *Collection) void {
         if (self.kind == .object) if (self.data.prop_index) |pi| {
@@ -167,6 +104,14 @@ const Collection = struct {
         if (need <= cur_cap) return;
         var next_cap: usize = if (cur_cap == 0) (if (self.kind == .object) @as(usize, 8) else @as(usize, 4)) else cur_cap * 2;
         while (next_cap < need) next_cap *= 2;
+        if (self.inline_attached) {
+            const buf = allocator.alloc(V, next_cap) catch @panic("out of memory");
+            if (self.items.len > 0) @memcpy(buf[0..self.items.len], self.items);
+            self.inline_attached = false;
+            self.items = buf[0..self.items.len];
+            self.cap = @intCast(next_cap);
+            return;
+        }
         const cur_slice: []V = if (cur_cap > 0) self.items.ptr[0..cur_cap] else &.{};
         const buf = if (cur_slice.len > 0)
             allocator.realloc(cur_slice, next_cap) catch @panic("out of memory")
@@ -426,27 +371,7 @@ const Collection = struct {
             self.refs += 1;
             return .{ .collection = self };
         }
-        if (ShapeTable.cloneCoreNoArc(self)) |copy| return copy;
-        if (NodeDispatch.readExtended(self)) |copy| return copy;
-        const copy = create(self.kind, self.items.len, self.id);
-        copy.class_id = self.class_id;
-        copy.is_class = self.is_class;
-        copy.is_error = self.is_error;
-        copy.is_dom_exception = self.is_dom_exception;
-        copy.is_frozen = self.is_frozen;
-        copy.is_sealed = self.is_sealed;
-        copy.is_extensible = self.is_extensible;
-        copy.has_accessor = self.has_accessor;
-        copy.has_proto = self.has_proto;
-        copy.shape_id = self.shape_id;
-        if (self.kind == .array) if (self.data.array_extra) |ex| {
-            copy.data.array_extra = ex.clone();
-        };
-        if (self.props) |p| copy.props = p.read().collection;
-        copy.owner_slots = self.owner_slots;
-        for (self.items, 0..) |v, i| copy.items[i] = v.read();
-        if (self.kind == .object and copy.items.len >= PropIndex.threshold_items) copy.data.prop_index = PropIndex.createFor(copy.items);
-        return .{ .collection = copy };
+        return CollectionPool.cloneNoArc(self);
     }
     fn drop(self: *Collection) void {
         if (use_arc) {
@@ -461,35 +386,8 @@ const Collection = struct {
             if (comptime feat.obj_extra) Es2025Extra.onProtoFreed(self.id);
         }
         if (self.props) |p| p.drop();
-        switch (self.kind) {
-            .array => {
-                if (self.data.array_extra) |ex| ex.deinit();
-                for (self.items) |v| v.drop();
-                self.freeItems();
-            },
-            .object => {
-                if (self.data.prop_index) |pi| pi.deinit();
-                for (self.items) |v| v.drop();
-                self.freeItems();
-            },
-            .map, .set => if (self.data.table) |table| table.deinit(),
-            .weak_map, .weak_set => if (comptime feat.weak) if (self.data.weak_table) |wt| wt.deinit(),
-            .bigint => if (comptime feat.bigint) if (self.data.bigint) |bi| bi.deinit(),
-            .symbol => if (comptime feat.symbol) if (self.data.symbol) |sy| sy.deinit(),
-            .iterator => if (self.data.iter) |state| state.deinit(),
-            .date => {},
-            .regexp => if (comptime feat.regex) if (self.data.regex) |re| re.deinit(),
-            .promise => if (comptime feat.async_rt) if (self.data.promise) |ps| ps.deinit(),
-            .async_frame => if (comptime feat.async_rt) if (self.data.async_frame) |af| af.deinit(),
-            .bytes => if (comptime feat.binary) if (self.data.bytes) |bv| bv.deinit(),
-            .url => if (comptime feat.url) if (self.data.url) |u| u.deinit(),
-            .search_params => if (comptime feat.url) if (self.data.search_params) |sp| sp.deinit(),
-            .text_codec => if (comptime feat.binary) if (self.data.text_codec) |tc| tc.deinit(),
-            .crypto_hash => if (comptime feat.crypto) if (self.data.crypto_hash) |h| h.deinit(),
-            .proxy => if (comptime feat.proxy) if (self.data.proxy) |p| p.deinit(),
-            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params => NodeDispatch.dropExtended(self),
-        }
-        allocator.destroy(self);
+        CollectionPool.dropPayload(self);
+        CollectionPool.release(self);
         if (report_memory) destroyed += 1;
     }
     fn lookup(self: *Collection, key: []const u8) ?*V {

@@ -414,15 +414,12 @@ const TimersPromises = struct {
         const err = makeAbortErr(reason);
         const waiters = st.items[1].collection;
         if (waiters.items.len > 0) {
-            const old_waiters = waiters.items;
-            const old_cap = waiters.cap;
-            waiters.items = &.{};
-            waiters.cap = 0;
+            const old_waiters = waiters.takeItems();
+            defer allocator.free(old_waiters);
             for (old_waiters) |w| {
                 PromiseBuiltin.rejectPromise(w.collection, err.read());
                 w.drop();
             }
-            if (old_cap > 0) allocator.free(old_waiters.ptr[0..old_cap]) else allocator.free(old_waiters);
             err.drop();
             return .undef;
         }
@@ -463,15 +460,12 @@ const TimersPromises = struct {
             }
             const waiters = st.items[1].collection;
             if (waiters.items.len > 0) {
-                const old_waiters = waiters.items;
-                const old_cap = waiters.cap;
-                waiters.items = &.{};
-                waiters.cap = 0;
+                const old_waiters = waiters.takeItems();
+                defer allocator.free(old_waiters);
                 for (old_waiters) |w| {
                     PromiseBuiltin.resolvePromise(w.collection, GeneratorOps.makeIterResult(.undef, true));
                     w.drop();
                 }
-                if (old_cap > 0) allocator.free(old_waiters.ptr[0..old_cap]) else allocator.free(old_waiters);
             }
         }
         if (st.items[4].boolean) {

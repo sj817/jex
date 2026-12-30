@@ -251,15 +251,12 @@ const NodeEventsExtra = struct {
     fn failOnState(st: *Collection, err: V) void {
         const waiters = st.items[1].collection;
         if (waiters.items.len > 0) {
-            const old_waiters = waiters.items;
-            const old_cap = waiters.cap;
-            waiters.items = &.{};
-            waiters.cap = 0;
+            const old_waiters = waiters.takeItems();
+            defer allocator.free(old_waiters);
             for (old_waiters) |w| {
                 PromiseBuiltin.rejectPromise(w.collection, err.read());
                 w.drop();
             }
-            if (old_cap > 0) allocator.free(old_waiters.ptr[0..old_cap]) else allocator.free(old_waiters);
             err.drop();
             return;
         }
@@ -273,24 +270,18 @@ const NodeEventsExtra = struct {
         }
         const queue = st.items[0].collection;
         if (queue.items.len > 0) {
-            const old_q = queue.items;
-            const old_q_cap = queue.cap;
-            queue.items = &.{};
-            queue.cap = 0;
+            const old_q = queue.takeItems();
+            defer allocator.free(old_q);
             for (old_q) |item| item.drop();
-            if (old_q_cap > 0) allocator.free(old_q.ptr[0..old_q_cap]) else allocator.free(old_q);
         }
         const waiters = st.items[1].collection;
         if (waiters.items.len > 0) {
-            const old_w = waiters.items;
-            const old_w_cap = waiters.cap;
-            waiters.items = &.{};
-            waiters.cap = 0;
+            const old_w = waiters.takeItems();
+            defer allocator.free(old_w);
             for (old_w) |w| {
                 PromiseBuiltin.resolvePromise(w.collection, GeneratorOps.makeIterResult(.undef, true));
                 w.drop();
             }
-            if (old_w_cap > 0) allocator.free(old_w.ptr[0..old_w_cap]) else allocator.free(old_w);
         }
     }
     fn onEventThunk(frame: Frame) V {

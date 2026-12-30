@@ -1,15 +1,28 @@
-import type { Compiled, IR, NativeMeta } from './ir.ts'
 import {
-  analyzeFnIntSlots,
   arithBinaryOps,
+  type Compiled,
+  collectSlotFacts,
   detectProxy,
   findEscapedFns,
   findPureFns,
+  type IR,
   isIR,
   loopCoreEnd,
+  type NativeMeta,
   type PureVal,
+  type SlotFacts,
   seqDefinitelyReturns,
   words,
+} from './ir.ts'
+import {
+  analyzeFnIntSlots,
+  findNoThrowFns,
+  isNonStrPrim,
+  isPrimOrStr,
+  isStrType,
+  joinType,
+  type ResolvedOpts,
+  type ValType,
 } from './type-infer-int.ts'
 
 export type NativeTypeOpts = {
@@ -18,8 +31,6 @@ export type NativeTypeOpts = {
   readonly hasProxy?: boolean
 }
 
-type PrimVal = 'num' | 'bool' | 'prim_other' | 'lit_str' | 'prim_mix'
-type ValType = 'unseen' | PrimVal | 'str' | 'arr' | 'any'
 type FnSlots = {
   num: number[]
   bool: number[]
@@ -28,7 +39,6 @@ type FnSlots = {
   arr: number[]
   numArr: number[]
 }
-type ResolvedOpts = { hasBigInt: boolean; hasSymbol: boolean; hasProxy: boolean }
 type PureSets = { numFns: ReadonlySet<number>; boolFns: ReadonlySet<number> }
 
 const numBuiltins = words(
@@ -46,25 +56,9 @@ const strStrMethods = words(
 const boolOps = words(
   '! == != === !== < <= > >= in delete instance isArray hasPriv isError isDomException isEventTarget isObjectInstance isBuffer isTextEncoder isTextDecoder isEvent isCustomEvent isBlob isFile isCryptoKey isErrorNamed isKind isTypedArray isStream isWebStream isTagged',
 )
-const baseDisq1 = words('write invoke stepCell stepField tryDispose delete')
-const baseDisq3 = words('getPriv setPriv callPriv stepPriv hasPriv target')
 const stepOtherOps = words('stepGlobal stepCell stepField stepPriv')
 const singleExprStmts = words('return throw discard globalInit globalSet')
 const multiExprStmts = words('write define defineOwn setPriv')
-
-const isStrType = (t: ValType): boolean => t === 'lit_str' || t === 'str'
-const isNonStrPrim = (t: ValType): boolean => t === 'num' || t === 'bool' || t === 'prim_other'
-const isPrimOrStr = (t: ValType): boolean => isStrType(t) || isNonStrPrim(t) || t === 'prim_mix'
-
-function joinType(a: ValType, b: ValType): ValType {
-  if (a === 'unseen') return b
-  if (b === 'unseen' || a === b) return a
-  if (a === 'any' || b === 'any' || a === 'arr' || b === 'arr') return 'any'
-  if (a === 'str' || b === 'str') return a === 'lit_str' || b === 'lit_str' ? 'str' : 'any'
-  return 'prim_mix'
-}
-
-type SlotFacts = { n: number; init: boolean[]; hard: boolean[]; prim: boolean[]; sw: boolean[] }
 
 type InterInfo = {
   readonly escaped: ReadonlySet<number>
@@ -101,28 +95,6 @@ function updateGlobal(g: unknown, t: ValType, inter: InterInfo): void {
   if (next !== prev) {
     inter.globals.set(g, next)
     inter.changed = true
-  }
-}
-
-function collectSlotFacts(ir: IR, inSw: boolean, f: SlotFacts): void {
-  const [op, s1] = ir
-  const validS1 = typeof s1 === 'number' && s1 >= 0 && s1 < f.n
-  if (op === 'init' && validS1) {
-    f.init[s1] = true
-    if (inSw) f.sw[s1] = true
-  } else if ((op === 'each' || op === 'guard') && validS1) {
-    f.hard[s1] = f.prim[s1] = true
-  } else {
-    const idx = baseDisq1.has(op) ? 1 : op === 'in' ? 2 : baseDisq3.has(op) ? 3 : 0
-    const b = idx ? ir[idx] : null
-    if (isIR(b) && b[0] === 'local' && typeof b[1] === 'number' && b[1] >= 0 && b[1] < f.n) {
-      f.prim[b[1]] = true
-      if (op === 'tryDispose') f.hard[b[1]] = true
-    }
-  }
-  for (let i = 1; i < ir.length; i++) {
-    const item = ir[i]
-    if (isIR(item)) collectSlotFacts(item, inSw || (op === 'switch' && i >= 2), f)
   }
 }
 
@@ -473,9 +445,9 @@ function analyzeFnSlots(
   p: PureSets,
   o: ResolvedOpts,
   inter: InterInfo,
-) {
+): { slots: FnSlots; ctx: SlotCtx | null } {
   const res: FnSlots = { num: [], bool: [], prim: [], str: [], arr: [], numArr: [] }
-  if (fn.length !== 3) return res
+  if (fn.length !== 3) return { slots: res, ctx: null }
   const [arity, slots, body] = fn
   if (!inter.frozen && fnId > 0 && !seqDefinitelyReturns(body)) {
     const next = joinType(inter.rets[fnId], 'prim_other')
@@ -508,7 +480,7 @@ function analyzeFnSlots(
     }
   }
   if (inter.frozen) res.numArr = findNumArrSlots(arity, slots, body, res.arr, ctx)
-  return res
+  return { slots: res, ctx }
 }
 
 function extractPureFnSlots(slots: number, m: ReadonlyMap<number, PureVal>): FnSlots {
@@ -565,9 +537,10 @@ export function analyzeNativeTypes(fns: readonly Compiled[], opts: NativeTypeOpt
   const { numFns, boolFns, pureSlots } = findPureFns(fns)
   const pure: PureSets = { numFns, boolFns }
   const inter = buildInterInfo(fns, pure, resolved)
+  const analyzed = fns.map((fn, id) => analyzeFnSlots(id, fn, fns, pure, resolved, inter))
   const perFn = fns.map((fn, id) => {
     const m = pureSlots.get(id)
-    return m ? extractPureFnSlots(fn[1], m) : analyzeFnSlots(id, fn, fns, pure, resolved, inter)
+    return m ? extractPureFnSlots(fn[1], m) : analyzed[id].slots
   })
   const intFn = fns.map((fn, id) =>
     analyzeFnIntSlots(
@@ -580,9 +553,15 @@ export function analyzeNativeTypes(fns: readonly Compiled[], opts: NativeTypeOpt
       perFn[id].arr,
     ),
   )
+  const numArrSlots = perFn.map((r) => r.numArr)
+  const noThrowFns = findNoThrowFns(fns, resolved, numArrSlots, (id, n) => {
+    const ctx = analyzed[id].ctx
+    return ctx ? inferSlotExpr(n, ctx) : 'any'
+  })
   return {
     numFns: [...numFns].sort((a, b) => a - b),
     boolFns: [...boolFns].sort((a, b) => a - b),
+    noThrowFns,
     numSlots: perFn.map((r) => r.num),
     boolSlots: perFn.map((r) => r.bool),
     primSlots: perFn.map((r) => r.prim),
@@ -591,6 +570,6 @@ export function analyzeNativeTypes(fns: readonly Compiled[], opts: NativeTypeOpt
     bit32Slots: intFn.map((r) => r.bit32),
     strSlots: perFn.map((r) => r.str),
     arrSlots: perFn.map((r) => r.arr),
-    numArrSlots: perFn.map((r) => r.numArr),
+    numArrSlots,
   }
 }

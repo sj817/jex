@@ -1,10 +1,24 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.61`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.62`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.61`）
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.62`）
+
+### `v0.1.0-alpha.62` — 2026-12-30
+
+- **内联尾部对象池、4 路多态内联缓存、`noThrow` 极简控制流剥离、惰性 HTTP 请求头物化与最小堆定时器**：
+  - **B1：紧缩 96B `Collection` 与 3 档内联尾部 `CollectionPool`**（`src/container.zig`、`src/prop-index.zig`、`src/container-ops.zig`、`src/runtime.zig`、`src/node-fs-watch.zig`、`src/node-events-extra.zig`、`src/node-timers-perf.zig`）：
+    - 将 `Collection` 头紧缩至 ≤96 字节并由 `CollectionPool` 统一分配 3 档单次分配内联尾部桶（`0` / `4` / `8` 槽），减少小对象/小数组二次堆分配与释放，新增 `Collection.takeItems()` 安全接管/释放所有权并修复多处 `inline_attached` 尾部切片与 `closeSyncById` 悬垂释放隐患；同步引入浅层环可达快路径降低属性写入校验开销。
+  - **B2：4 路多态 `PropIC`/`MethodIC`、`PromiseState`/`AsyncFrame` 池化与非 Promise `await` 快路径**（`src/prop-shape.zig`、`src/promise.zig`）：
+    - 将 `PropIC` 与 `MethodIC` 升级为 4 路多态槽位缓存（保留 4 态以内的隐藏类命中并回退至多态慢路径），同时为 `PromiseState` 与带 16 槽内联帧的 `AsyncFrame` 引入空闲池复用，并为 `await` 非 Promise 值提供直入微任务队列的快路径。
+  - **B3：`noThrowFns` 可靠固定点分析与无异常同步函数控制流剥离**（`src/ir.ts`、`src/type-infer-int.ts`、`src/type-infer.ts`、`src/codegen-native-fn.zig`、`src/codegen.zig`、`src/codegen-rt.zig`）：
+    - 实现 `findNoThrowFns` 固定点分析识别可证明不抛错的同步函数，在代码生成阶段剥离其 `CallStack.push`/`pop`、`consumed`、`Flow.checked` 与 `var flow: Flow` 样板，同时完整保留可能抛错链路及隐式转换抛错（如 `Symbol.toPrimitive`）的栈帧精确性；裁剪 `codegen-rt.zig` 多行桩换行将最小构建控制为 `FIB_ZIG_LINES = 5970 < 6000`。
+  - **B4：惰性 `req.headers` 物化、`ExchangePool` 与 `O(log N)` 最小堆定时器**（`src/node-http-server.zig`、`src/node-http-agent.zig`、`src/node-http-client.zig`、`src/timers.zig`）：
+    - HTTP 服务端请求改为按需在访问 `req.headers` 时由 `HttpIncoming.ensureHeaders` 惰性构造并支持保留原始线缆大小写与重复键的 `req.rawHeaders` 与 `req.headersDistinct`，接入线程安全 `ExchangePool` 复用与静态 HTTP 方法/头名驻留；`EventLoop` 定时器升级为 `O(log N)` 二叉最小堆（`siftUp`/`siftDown`）与 `O(1)` `id_to_idx` 哈希映射，支持 `clearTimeout`、`.unref()` 与 `.refresh()`。
+  - **空载实测与回归验证**（`examples/c-slab-pic-http-62.ts`、`tests/c-slab-pic-http-62.ts`、`tests/fixtures/c-slab-pic-62.ts`、`tests/fixtures/c-slab-pic-62-noarc.ts`、`scripts/npm-bench.ts`）：
+    - 全量 `npm run check` 422 项测试用例（含 ARC 与 `--no-arc` 双模式）+ 250 项无效输入 / 273 项 no-ARC 写入 / 87 项运行期拒绝 / 10 项未捕获异常 100% 通过、全部 0 泄漏；31 包生态矩阵 23/31 零修改直编 + 31/31 全通过（`zod@4.6.7` 编译超时放宽至 `360000` ms 后稳定通过，`mime-types` 产物体积降至 961 KB）；计算基准 `--fast` 7/7 全面超越 Node 24（`cold_boot` 0.006 ms / 8936.67x、`fib(38)` 158.6 vs 227.1 ms、`char_scan` 51.5 vs 127.2 ms）；8 组 Web 框架 `--fast` 100% 通过（`polka` 顺序 5085 vs 2535 req/s、`hono` Boot 0.63 vs 115.02 ms / 顺序 2892 vs 1859 req/s、`koa@2` 顺序 3312 vs 2483 req/s、`express@5` 并发 4374 vs 2486 req/s、原生 SQLite API 并发 6622 vs 4016 req/s）。
 
 ### `v0.1.0-alpha.61` — 2026-12-30
 

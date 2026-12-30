@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { lower } from '../src/frontend.ts'
+import { stage32CSlabPicHttp62Tests } from './c-slab-pic-http-62.ts'
 import { stage31CStartupJson61Tests } from './c-startup-json-61.ts'
 import { stage28Ecosystem58Tests } from './ecosystem-58.ts'
 import { stage29Ecosystem59Tests } from './ecosystem-59.ts'
@@ -249,6 +250,7 @@ try {
   stage29Ecosystem59Tests(runner)
   stage30Ecosystem60Tests(runner)
   stage31CStartupJson61Tests(runner)
+  stage32CSlabPicHttp62Tests(runner)
 
   const mutation = join(tmp, 'mutation.ts')
   const source = `

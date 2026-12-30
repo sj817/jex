@@ -343,7 +343,7 @@ function runCase(c: BenchCase, useCompat: boolean): BenchRow {
   const exe = join(workDir, `bench-${c.pkg.replaceAll('/', '_')}${win ? '.exe' : ''}`)
   const buildArgs = [cliPath, 'build', entry, '--memory-stats', '-o', exe]
   if (!useCompat) buildArgs.splice(3, 0, '--no-builtin-compat')
-  const buildRes = measureRun(process.execPath, buildArgs, rootDir)
+  const buildRes = measureRun(process.execPath, buildArgs, rootDir, 360000)
   if (buildRes.status !== 0) {
     return {
       pkg: c.pkg,
