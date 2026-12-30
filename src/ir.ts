@@ -71,6 +71,8 @@ export type NativeMeta = {
   readonly boolFns: number[]
   /** Sorted sync fn IDs (id >= 1) provably unable to throw or inspect CallStack */
   readonly noThrowFns: number[]
+  /** Sorted sync fn IDs (id >= 1, arity <= 6) eligible for direct register-arg calling convention */
+  readonly directFns: number[]
   /** Per-function (len === functions.length): sorted local slots always holding f64 */
   readonly numSlots: number[][]
   /** Per-function (len === functions.length): sorted local slots always holding bool (emitted as `var b_<s>: bool`) */
@@ -464,3 +466,58 @@ export function collectSlotFacts(ir: IR, inSw: boolean, f: SlotFacts): void {
 
 export * from './ir-methods.ts'
 export * from './ir-tables.ts'
+
+const frameOps = words('rest receiver define defineOwn env selfClosure')
+
+function hasFrameOrParamOp(ir: IR): boolean {
+  const op = ir[0]
+  if (frameOps.has(op) || op === 'parameter' || (op === 'target' && ir[1] === 'base')) return true
+  for (let i = 1; i < ir.length; i++) {
+    const ch = ir[i]
+    if (isIR(ch) && hasFrameOrParamOp(ch)) return true
+  }
+  return false
+}
+
+export function findDirectFns(
+  fns: readonly Compiled[],
+  numFns: ReadonlySet<number>,
+  boolFns: ReadonlySet<number>,
+): number[] {
+  const res: number[] = []
+  for (let id = 1; id < fns.length; id++) {
+    const fn = fns[id]
+    if (fn.length !== 3 || numFns.has(id) || boolFns.has(id)) continue
+    const [arity, slots, body] = fn
+    if (arity < 0 || arity > 6 || body.length < arity) continue
+    let ok = true
+    const seen = new Set<number>()
+    for (let k = 0; k < arity; k++) {
+      const st = body[k]
+      if (
+        st[0] !== 'init' ||
+        st.length !== 3 ||
+        typeof st[1] !== 'number' ||
+        st[1] < 0 ||
+        st[1] >= slots ||
+        seen.has(st[1]) ||
+        !isIR(st[2]) ||
+        st[2][0] !== 'parameter' ||
+        st[2][1] !== k
+      ) {
+        ok = false
+        break
+      }
+      seen.add(st[1])
+    }
+    if (!ok) continue
+    for (let i = arity; i < body.length; i++) {
+      if (hasFrameOrParamOp(body[i])) {
+        ok = false
+        break
+      }
+    }
+    if (ok) res.push(id)
+  }
+  return res
+}

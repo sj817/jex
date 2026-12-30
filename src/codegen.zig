@@ -59,38 +59,34 @@ const Emitter = struct {
     native_meta: native_fn.NativeMeta = .{},
     cur_fn_id: usize = 0,
     unbox_locals: bool = true,
+    direct_fn: bool = false,
     dense_arr_slot: ?usize = null,
     dense_idx_slot: ?usize = null,
     prop_ic_count: usize = 0,
     method_ic_count: usize = 0,
     lit_shape_count: usize = 0,
 
-    fn bump(p: *usize) usize {
+    pub fn nextIC(self: *Emitter, comptime f: S) usize {
+        const p = &@field(self, f);
         const idx = p.*;
         p.* += 1;
         return idx;
-    }
-    pub fn nextPropIC(self: *Emitter) usize {
-        return bump(&self.prop_ic_count);
-    }
-    pub fn nextMethodIC(self: *Emitter) usize {
-        return bump(&self.method_ic_count);
-    }
-    pub fn nextLitShape(self: *Emitter) usize {
-        return bump(&self.lit_shape_count);
     }
 
     fn canUnboxFn(self: *const Emitter, id: usize) bool {
         return !self.async_mode and id != 0 and id < self.funcs.len and self.funcs[id].array.items.len < 4;
     }
     pub fn isNumFn(self: *const Emitter, id: usize) bool {
-        return self.canUnboxFn(id) and self.native_meta.hasNumFn(id);
+        return self.canUnboxFn(id) and self.native_meta.hasFn("num_fns", id);
     }
     pub fn isBoolFn(self: *const Emitter, id: usize) bool {
-        return self.canUnboxFn(id) and !self.native_meta.hasNumFn(id) and self.native_meta.hasBoolFn(id);
+        return self.canUnboxFn(id) and !self.native_meta.hasFn("num_fns", id) and self.native_meta.hasFn("bool_fns", id);
     }
     pub fn isNoThrowFn(self: *const Emitter, id: usize) bool {
-        return self.canUnboxFn(id) and self.native_meta.hasNoThrowFn(id);
+        return self.canUnboxFn(id) and self.native_meta.hasFn("no_throw_fns", id);
+    }
+    pub fn isDirectFn(self: *const Emitter, id: usize) bool {
+        return id != 0 and id < self.funcs.len and self.funcs[id].array.items.len < 4 and self.native_meta.hasFn("direct_fns", id);
     }
     pub fn fnArity(self: *const Emitter, id: usize) usize {
         return if (id < self.funcs.len) @intCast(at(self.funcs[id], 0).integer) else 0;
@@ -163,9 +159,6 @@ const Emitter = struct {
 
     pub fn put(self: *Emitter, s: S) WriteError!void {
         try self.out.writeAll(s);
-    }
-    pub fn index(self: *Emitter, n: Json) WriteError!void {
-        try self.out.print("{d}", .{n.integer});
     }
     pub fn escaped(self: *Emitter, text: S) WriteError!void {
         for (text) |b| try self.out.print("\\x{x:0>2}", .{b});
@@ -469,26 +462,28 @@ const Emitter = struct {
         const body = at(n, 2).array.items;
         const is_num_fn = self.isNumFn(id);
         const is_bool_fn = !is_num_fn and self.isBoolFn(id);
+        const is_direct = self.isDirectFn(id);
         if (is_num_fn or is_bool_fn) try native_fn.emitPureFunction(self, n, id, is_bool_fn);
-        if (id == 0) try self.put("\nfn entry(") else try self.out.print("\nfn jex_fn_{d}(frame: Frame", .{id});
-        try self.put(") V {\n");
+        try native_fn.emitFnHeader(self, id, arity, is_direct);
         if (is_num_fn or is_bool_fn) {
             try native_fn.emitFastGuard(self, arity, id, is_bool_fn);
             if (arity == 0) return self.put("}\n");
         }
-        const saved_ex, const saved_ctrl, const prev_unbox = .{ self.exceptions, self.control, self.unbox_locals };
+        const saved_ex, const saved_ctrl, const prev_unbox, const prev_direct = .{ self.exceptions, self.control, self.unbox_locals, self.direct_fn };
         defer {
             self.exceptions = saved_ex;
             self.control = saved_ctrl;
             self.unbox_locals = prev_unbox;
+            self.direct_fn = prev_direct;
         }
+        self.direct_fn = is_direct;
         if (is_num_fn or is_bool_fn) self.unbox_locals = false;
         if (id != 0 and self.isNoThrowFn(id)) {
             self.exceptions = false;
             if (!needsFlowObj(body)) self.control = false;
         }
         if (self.exceptions) try self.out.print("CallStack.push({d}); defer CallStack.pop();\n", .{id});
-        if (id != 0) {
+        if (id != 0 and !is_direct) {
             if (self.exceptions and arity > 0) try self.put("var consumed:usize=0; defer frame.releaseExtra(consumed);\n") else try self.out.print("defer frame.releaseExtra({d});\n", .{arity});
         }
         try native_fn.emitSlotDecls(self, slots);
@@ -507,6 +502,7 @@ const Emitter = struct {
             try self.put("return flow.value;\n");
         } else if (!returned) try self.put("return .undef;\n");
         try self.put("}\n");
+        if (is_direct) try native_fn.emitDirectTrampoline(self, id, arity);
     }
 };
 

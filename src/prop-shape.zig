@@ -215,11 +215,17 @@ const ShapeTable = struct {
     inline fn getStrBorrowedIC(base: V, key: []const u8, ic: *PropIC) V {
         if (base == .collection) {
             const c = base.collection;
-            if (ic.lookup(c.shape_id)) |slot_idx| {
-                const slot = &c.items[slot_idx];
-                if (slot.* != .callable or slot.callable.env == null or slot.callable.env.?.owner_slots == 0)
-                    return slot.read();
+            if (c.shape_id != dict_shape) {
+                if (ic.lookup(c.shape_id)) |slot_idx| {
+                    const slot = &c.items[slot_idx];
+                    if (slot.* != .callable or slot.callable.env == null or slot.callable.env.?.owner_slots == 0)
+                        return slot.read();
+                }
+            } else if (c.kind == .array and std.mem.eql(u8, key, "length")) {
+                return Builtins.size(c.items.len);
             }
+        } else if (base == .str and std.mem.eql(u8, key, "length")) {
+            if (Builtins.isAscii(base.str.bytes)) return Builtins.size(base.str.bytes.len);
         }
         return @call(.never_inline, getStrMissIC, .{ base, key, ic });
     }
@@ -367,17 +373,14 @@ const ShapeTable = struct {
         CollectionOps.define(base, num(idx_f), value);
     }
 
-    inline fn resolveMethodIC(base: V, args: []const V, ic: *const MethodIC) ?V {
-        if (base == .collection) {
-            const c = base.collection;
-            if (ic.lookup(c.shape_id)) |idx| {
-                const slot_idx = ic.slots[idx];
-                if (slot_idx == std.math.maxInt(u32)) {
-                    defer base.drop();
-                    return ic.codes[idx].?(.{ .receiver = base, .args = args });
-                }
-                return CallableProps.invokeSlot(&c.items[slot_idx], base, args);
+    inline fn resolveMethodIC(c: *Collection, base: V, args: []const V, ic: *const MethodIC) ?V {
+        if (ic.lookup(c.shape_id)) |idx| {
+            const slot_idx = ic.slots[idx];
+            if (slot_idx == std.math.maxInt(u32)) {
+                defer base.drop();
+                return ic.codes[idx].?(.{ .receiver = base, .args = args });
             }
+            return CallableProps.invokeSlot(&c.items[slot_idx], base, args);
         }
         return null;
     }
@@ -404,10 +407,15 @@ const ShapeTable = struct {
     }
 
     fn methodIC(comptime name: []const u8, base: V, args: []const V, ic: *MethodIC) V {
-        if (resolveMethodIC(base, args, ic)) |res| return res;
-        if (base == .collection and base.collection.shape_id != dict_shape) {
-            if (@call(.never_inline, populateMethodIC, .{ base.collection, name, ic })) {
-                if (resolveMethodIC(base, args, ic)) |res| return res;
+        if (base == .collection) {
+            const c = base.collection;
+            if (c.shape_id != dict_shape) {
+                if (resolveMethodIC(c, base, args, ic)) |res| return res;
+                if ((c.kind == .object or c.props != null or c.class_id != null) and
+                    @call(.never_inline, populateMethodIC, .{ c, name, ic }))
+                {
+                    if (resolveMethodIC(c, base, args, ic)) |res| return res;
+                }
             }
         }
         return Builtins.method(name, base, args);

@@ -1,6 +1,6 @@
 # Jex
 
-`JavaScript → Executable` · **`v0.1.0-alpha.62`** · Windows x64
+`JavaScript → Executable` · **`v0.1.0-alpha.63`** · Windows x64
 
 将 TypeScript / JavaScript 提前编译（AOT）为独立原生机器码可执行文件
 
@@ -115,30 +115,30 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 
 ## 实测基准
 
-> 当前已完成紧缩 96B `Collection` 与 3 档内联尾部对象池（`0`/`4`/`8` 槽）、4 路多态 `PropIC`/`MethodIC`、`PromiseState`/`AsyncFrame` 池化、最小 `noThrow` 同步函数零 `CallStack`/`Flow` 剥离、`req.headers` 惰性物化、`ExchangePool` 与 `O(log N)` 最小堆定时器优化，以下数据基于当前空载宿主实测，不代表最终性能
+> 当前已完成直接 C 寄存器传参 ABI（`0..6` 参数 `jex_direct_<id>`）、零拷贝 ARC/`ExtHeader` 子串共享与 UTF-8 字节直连、异步 HTTP 微任务即时排水 + 16 工人连接线程池，以及紧缩 96B `Collection` 与 3 档内联尾部池、4 路多态内联缓存、`noThrow` 极简控制流剥离、惰性 HTTP 头与 `O(log N)` 最小堆定时器优化，以下数据基于当前空载宿主实测，不代表最终性能
 
 31 包基准：**23/31** 零修改直编通过（含 641 模块 `lodash-es`、73 模块 `yaml`、55 模块 `qs`、`cors`、`lru-cache`、`p-limit`），配合内置 `compat/` 全量 **31/31** 0 泄漏
 
 | 计算基准（`--fast`） | Node 24 计算 | Jex 计算 | 提速 | 端到端（Node / Jex） |
 | --- | ---: | ---: | ---: | ---: |
-| `cold_boot (noop)` | 53.6 ms | 0.006 ms | 8936.67x | 134.2 ms / 9.4 ms |
-| `fib(38)` | 227.1 ms | 158.6 ms | 1.43x | 403.1 ms / 167.4 ms |
-| `mandelbrot (400×400)` | 11.3 ms | 6.732 ms | 1.67x | 147.5 ms / 17.2 ms |
-| `sum_loop (50M)` | 53.5 ms | 37.5 ms | 1.43x | 190.5 ms / 60.0 ms |
-| `bitwise (30M)` | 91.3 ms | 36.2 ms | 2.52x | 232.2 ms / 46.0 ms |
-| `char_scan (40M)` | 127.2 ms | 51.5 ms | 2.47x | 253.3 ms / 60.5 ms |
-| `arr_ops (20M)` | 13.9 ms | 10.6 ms | 1.32x | 145.1 ms / 20.5 ms |
+| `cold_boot (noop)` | 43.1 ms | 0.004 ms | 10774.50x | 123.4 ms / 6.9 ms |
+| `fib(38)` | 213.4 ms | 159.6 ms | 1.34x | 329.2 ms / 171.1 ms |
+| `mandelbrot (400×400)` | 9.598 ms | 6.609 ms | 1.45x | 120.7 ms / 14.2 ms |
+| `sum_loop (50M)` | 51.6 ms | 36.7 ms | 1.41x | 195.0 ms / 44.9 ms |
+| `bitwise (30M)` | 90.3 ms | 35.4 ms | 2.55x | 201.3 ms / 46.3 ms |
+| `char_scan (40M)` | 120.5 ms | 52.9 ms | 2.28x | 237.4 ms / 62.5 ms |
+| `arr_ops (20M)` | 13.7 ms | 10.1 ms | 1.36x | 156.8 ms / 20.1 ms |
 
 | Web 框架 / 应用 | 模式 | 体积 | 内部 Boot（Node / Jex） | 冷启动（Node / Jex） | 顺序 req/s（Node / Jex） | 并发 req/s（Node / Jex） |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `polka@0.5.2` | 零修改 `--fast` | 2.69 MB | 81.16 ms / 1.95 ms | 213.7 ms / 28.5 ms | 2535 / 5085 | 4887 / 6060 |
-| `hono@4.13.28` | 零修改 `--fast` | 5.15 MB | 115.02 ms / 0.63 ms | 337.4 ms / 40.4 ms | 1859 / 2892 | 4169 / 4193 |
-| `fastify@5.12.10` | 内置 `compat/` `--fast` | 3.54 MB | 227.75 ms / 2.06 ms | 385.9 ms / 29.9 ms | 2981 / 3464 | 5251 / 3894 |
-| `koa@2.16.4` | 内置 `compat/` `--fast` | 3.35 MB | 112.61 ms / 0.90 ms | 358.3 ms / 22.1 ms | 2483 / 3312 | 4683 / 4278 |
-| `koa@3.3.1` | 内置 `compat/` `--fast` | 3.34 MB | 100.05 ms / 2.49 ms | 291.1 ms / 22.5 ms | 2447 / 2442 | 3966 / 4330 |
-| `express@4.21.2` 全栈 | 内置 `compat/` `--fast` | 10.37 MB | 166.54 ms / 10.46 ms | 306.9 ms / 72.3 ms | 1862 / 1951 | 3070 / 3558 |
-| `express@5.3.0` 全栈 | 内置 `compat/` `--fast` | 12.21 MB | 146.09 ms / 11.91 ms | 347.3 ms / 74.1 ms | 2309 / 1825 | 2486 / 4374 |
-| 原生 SQLite API | 零依赖 `--fast` | 3.97 MB | - | 271.0 ms / 37.9 ms | 2233 / 3547 | 4016 / 6622 |
+| `polka@0.5.2` | 零修改 `--fast` | 2.68 MB | 59.22 ms / 0.48 ms | 198.3 ms / 26.8 ms | 2687 / 2869 | 3618 / 4363 |
+| `hono@4.13.28` | 零修改 `--fast` | 5.07 MB | 89.76 ms / 1.13 ms | 213.5 ms / 31.3 ms | 2279 / 3047 | 4546 / 6445 |
+| `fastify@5.12.10` | 内置 `compat/` `--fast` | 3.49 MB | 321.61 ms / 2.02 ms | 417.4 ms / 56.7 ms | 2052 / 2028 | 1870 / 1667 |
+| `koa@2.16.4` | 内置 `compat/` `--fast` | 3.31 MB | 128.94 ms / 0.92 ms | 361.2 ms / 20.2 ms | 3076 / 4311 | 7898 / 9278 |
+| `koa@3.3.1` | 内置 `compat/` `--fast` | 3.31 MB | 114.47 ms / 1.85 ms | 235.5 ms / 34.9 ms | 2257 / 2994 | 3677 / 4294 |
+| `express@4.21.2` 全栈 | 内置 `compat/` `--fast` | 10.02 MB | 129.61 ms / 8.57 ms | 295.9 ms / 53.0 ms | 2928 / 2923 | 6140 / 6795 |
+| `express@5.3.0` 全栈 | 内置 `compat/` `--fast` | 11.80 MB | 125.53 ms / 10.98 ms | 306.2 ms / 58.9 ms | 2734 / 3508 | 6632 / 5948 |
+| 原生 SQLite API | 零依赖 `--fast` | 3.95 MB | - | 517.5 ms / 38.2 ms | 2575 / 3507 | 3825 / 5741 |
 
 ## 文档
 

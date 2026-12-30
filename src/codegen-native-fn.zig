@@ -24,6 +24,7 @@ pub const NativeMeta = struct {
     num_fns: []const Json = &.{},
     bool_fns: []const Json = &.{},
     no_throw_fns: []const Json = &.{},
+    direct_fns: []const Json = &.{},
     num_slots: []const Json = &.{},
     bool_slots: []const Json = &.{},
     prim_slots: []const Json = &.{},
@@ -41,7 +42,7 @@ pub const NativeMeta = struct {
         const mv = ir.object.get("nativeMeta") orelse return .{};
         if (mv != .object) return .{};
         const o = mv.object;
-        return .{ .num_fns = getArr(o, "numFns"), .bool_fns = getArr(o, "boolFns"), .no_throw_fns = getArr(o, "noThrowFns"), .num_slots = getArr(o, "numSlots"), .bool_slots = getArr(o, "boolSlots"), .prim_slots = getArr(o, "primSlots"), .i32_slots = getArr(o, "i32Slots"), .u32_slots = getArr(o, "u32Slots"), .bit32_slots = getArr(o, "bit32Slots"), .str_slots = getArr(o, "strSlots"), .arr_slots = getArr(o, "arrSlots"), .num_arr_slots = getArr(o, "numArrSlots") };
+        return .{ .num_fns = getArr(o, "numFns"), .bool_fns = getArr(o, "boolFns"), .no_throw_fns = getArr(o, "noThrowFns"), .direct_fns = getArr(o, "directFns"), .num_slots = getArr(o, "numSlots"), .bool_slots = getArr(o, "boolSlots"), .prim_slots = getArr(o, "primSlots"), .i32_slots = getArr(o, "i32Slots"), .u32_slots = getArr(o, "u32Slots"), .bit32_slots = getArr(o, "bit32Slots"), .str_slots = getArr(o, "strSlots"), .arr_slots = getArr(o, "arrSlots"), .num_arr_slots = getArr(o, "numArrSlots") };
     }
     fn hasInt(list: []const Json, val: usize) bool {
         const target: i64 = @intCast(val);
@@ -52,14 +53,8 @@ pub const NativeMeta = struct {
         const table = @field(self, field);
         return fn_id < table.len and table[fn_id] == .array and hasInt(table[fn_id].array.items, slot);
     }
-    pub fn hasNumFn(self: NativeMeta, id: usize) bool {
-        return id != 0 and hasInt(self.num_fns, id);
-    }
-    pub fn hasBoolFn(self: NativeMeta, id: usize) bool {
-        return id != 0 and hasInt(self.bool_fns, id);
-    }
-    pub fn hasNoThrowFn(self: NativeMeta, id: usize) bool {
-        return id != 0 and hasInt(self.no_throw_fns, id);
+    pub fn hasFn(self: NativeMeta, comptime field: []const u8, id: usize) bool {
+        return id != 0 and hasInt(@field(self, field), id);
     }
 };
 
@@ -289,10 +284,7 @@ pub fn emitPureFunction(e: anytype, n: Json, id: usize, is_bool: bool) WriteErro
     const slots: usize = @intCast(at(n, 1).integer);
     const body = at(n, 2).array.items;
     try e.out.print("\nfn jex_{s}_{d}(", .{ if (is_bool) "bool" else "num", id });
-    for (0..arity) |i| {
-        if (i != 0) try e.put(", ");
-        try e.out.print("p{d}: f64", .{i});
-    }
+    for (0..arity) |i| try e.out.print("{s}p{d}: f64", .{ if (i != 0) ", " else "", i });
     try e.put(if (is_bool) ") bool {\n" else ") f64 {\n");
     for (0..arity) |i| if (!usesParam(body, @intCast(i))) try e.out.print("_ = p{d};\n", .{i});
     for (0..slots) |s| {
@@ -315,11 +307,22 @@ pub fn emitFastGuard(e: anytype, arity: usize, id: usize, is_bool: bool) WriteEr
     try e.out.print("if (frame.args.len >= {d}", .{arity});
     for (0..arity) |i| try e.out.print(" and frame.args[{d}] == .num", .{i});
     try e.out.print(") {{\ndefer frame.releaseExtra({d});\nreturn {s}{d}(", .{ arity, wrap, id });
-    for (0..arity) |i| {
-        if (i != 0) try e.put(", ");
-        try e.out.print("frame.args[{d}].num", .{i});
-    }
+    for (0..arity) |i| try e.out.print("{s}frame.args[{d}].num", .{ if (i != 0) ", " else "", i });
     try e.put("));\n}\n");
+}
+pub fn emitFnHeader(e: anytype, id: usize, arity: usize, is_direct: bool) WriteError!void {
+    if (!is_direct) {
+        if (id == 0) try e.put("\nfn entry(") else try e.out.print("\nfn jex_fn_{d}(frame: Frame", .{id});
+        return e.put(") V {\n");
+    }
+    try e.out.print("\nfn jex_direct_{d}(", .{id});
+    for (0..arity) |i| try e.out.print("{s}p_{d}: V", .{ if (i != 0) ", " else "", i });
+    try e.put(") V {\n");
+}
+pub fn emitDirectTrampoline(e: anytype, id: usize, arity: usize) WriteError!void {
+    try e.out.print("fn jex_fn_{d}(frame: Frame) V {{ defer frame.releaseExtra({d}); return jex_direct_{d}(", .{ id, arity, id });
+    for (0..arity) |i| try e.out.print("{s}Builtins.arg(frame.args, {d})", .{ if (i != 0) ", " else "", i });
+    try e.put("); }\n");
 }
 
 pub fn knownNumArrSlot(e: anytype, n: Json) ?usize {
@@ -375,10 +378,7 @@ pub fn emitNumArrPush(e: anytype, s: usize, margs: []const Json) WriteError!void
         try e.put("; ");
     }
     try e.out.print("break :napush{d} na_{d}.pushSlice(&.{{", .{ id, s });
-    for (0..margs.len) |i| {
-        if (i != 0) try e.put(", ");
-        try e.out.print("_p{d}_{d}", .{ id, i });
-    }
+    for (0..margs.len) |i| try e.out.print("{s}_p{d}_{d}", .{ if (i != 0) ", " else "", id, i });
     try e.put("}); }");
 }
 pub fn tryEmitNumArrCall(e: anytype, op: S, args: []const Json) WriteError!bool {

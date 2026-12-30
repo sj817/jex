@@ -1,7 +1,6 @@
 // Extended String.prototype and String.* built-in operations.
 const StringExtra = struct {
     const eq = std.mem.eql;
-    const ascii_ws = " \t\n\r\x0b\x0c";
 
     fn changeCase(base: V, comptime lower: bool) V {
         const bytes = base.str.bytes;
@@ -86,23 +85,138 @@ const StringExtra = struct {
         return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
     }
 
-    inline fn sliceValue(comptime T: type, sub: []const T) V {
-        return if (T == u8) String.copy(sub) else Builtins.fromUnits(sub);
+    inline fn sliceValue(comptime T: type, base: V, sub: []const T) V {
+        return if (T == u8) String.sliceOf(base.str, sub) else Builtins.fromUnits(sub);
+    }
+
+    inline fn isAsciiWs(b: u8) bool {
+        return b == ' ' or (b >= 0x09 and b <= 0x0d);
+    }
+
+    fn utf8WsLenAt(bytes: []const u8, pos: usize) usize {
+        const b0 = bytes[pos];
+        if (b0 < 0x80) return if (isAsciiWs(b0)) 1 else 0;
+        if (b0 == 0xC2 and pos + 1 < bytes.len and bytes[pos + 1] == 0xA0) return 2;
+        if (pos + 2 >= bytes.len) return 0;
+        const b1 = bytes[pos + 1];
+        const b2 = bytes[pos + 2];
+        return switch (b0) {
+            0xE1 => if (b1 == 0x9A and b2 == 0x80) 3 else 0,
+            0xE2 => if (b1 == 0x80 and ((b2 >= 0x80 and b2 <= 0x8A) or b2 == 0xA8 or b2 == 0xA9 or b2 == 0xAF))
+                3
+            else if (b1 == 0x81 and b2 == 0x9F)
+                3
+            else
+                0,
+            0xE3 => if (b1 == 0x80 and b2 == 0x80) 3 else 0,
+            0xEF => if (b1 == 0xBB and b2 == 0xBF) 3 else 0,
+            else => 0,
+        };
+    }
+
+    fn utf8WsLenEnd(bytes: []const u8, end: usize) usize {
+        const last = bytes[end - 1];
+        if (last < 0x80) return if (isAsciiWs(last)) 1 else 0;
+        if (end >= 2 and bytes[end - 2] == 0xC2 and last == 0xA0) return 2;
+        if (end >= 3 and utf8WsLenAt(bytes[0..end], end - 3) == 3) return 3;
+        return 0;
+    }
+
+    fn trimUtf8(comptime name: []const u8, base: V) V {
+        const bytes = base.str.bytes;
+        var start: usize = 0;
+        var end: usize = bytes.len;
+        if (comptime eq(u8, name, "trim") or eq(u8, name, "trimStart") or eq(u8, name, "trimLeft")) {
+            while (start < end) {
+                const b = bytes[start];
+                if (b < 0x80) {
+                    if (!isAsciiWs(b)) break;
+                    start += 1;
+                } else {
+                    const step = @call(.never_inline, utf8WsLenAt, .{ bytes, start });
+                    if (step == 0) break;
+                    start += step;
+                }
+            }
+        }
+        if (comptime eq(u8, name, "trim") or eq(u8, name, "trimEnd") or eq(u8, name, "trimRight")) {
+            while (end > start) {
+                const b = bytes[end - 1];
+                if (b < 0x80) {
+                    if (!isAsciiWs(b)) break;
+                    end -= 1;
+                } else {
+                    const step = @call(.never_inline, utf8WsLenEnd, .{ bytes, end });
+                    if (step == 0 or end - start < step) break;
+                    end -= step;
+                }
+            }
+        }
+        if (start == 0 and end == bytes.len) return base.read();
+        return String.sliceOf(base.str, bytes[start..end]);
+    }
+
+    fn searchUtf8NoPos(comptime name: []const u8, bytes: []const u8, first: V) V {
+        if (first == .collection and first.collection.kind == .regexp)
+            return Flow.throwError("TypeError", "First argument must not be a regular expression");
+        var buf: [64]u8 = undefined;
+        const needle = Builtins.asText(first, &buf);
+        if (comptime eq(u8, name, "startsWith")) return boolean(std.mem.startsWith(u8, bytes, needle));
+        if (comptime eq(u8, name, "endsWith")) return boolean(std.mem.endsWith(u8, bytes, needle));
+        if (needle.len == 0) return boolean(true);
+        if (needle.len == 1) return boolean(std.mem.indexOfScalar(u8, bytes, needle[0]) != null);
+        return boolean(std.mem.findPos(u8, bytes, 0, needle) != null);
+    }
+
+    fn splitUtf8(base: V, first: V, second: V) ?V {
+        if (comptime feat.regex) if (first == .collection and first.collection.kind == .regexp) return null;
+        const raw = if (second == .undef) 4294967295.0 else Builtins.integer(second);
+        const limit: usize = if (std.math.isFinite(raw)) @intFromFloat(@mod(raw, 4294967296.0)) else 0;
+        if (limit == 0) return Collection.make(true, &.{});
+        if (first == .undef) return Collection.make(true, &.{base.read()});
+        var sbuf: [64]u8 = undefined;
+        const sep = Builtins.asText(first, &sbuf);
+        if (sep.len == 0) return null;
+        return splitSeq(u8, base, base.str.bytes, sep, limit);
     }
 
     fn splitSeq(comptime T: type, base: V, data: []const T, sep: []const T, limit: usize) V {
         if (sep.len == 0) {
             const n = @min(data.len, limit);
-            const res = Collection.make(true, &.{});
-            res.collection.allocItems(n);
-            for (0..n) |i| res.collection.items[i] = if (T == u8) str(ascii_chars[data[i]..][0..1]) else Builtins.fromUnits(data[i..][0..1]);
-            return res;
+            Collection.next_id += 1;
+            const col = Collection.create(.array, n, Collection.next_id);
+            for (0..n) |i| col.items[i] = if (T == u8) str(ascii_chars[data[i]..][0..1]) else Builtins.fromUnits(data[i..][0..1]);
+            return .{ .collection = col };
+        }
+        if (sep.len == 1) {
+            const ch = sep[0];
+            var n: usize = 1;
+            if (limit > 1) {
+                for (data) |c| if (c == ch) {
+                    n += 1;
+                    if (n == limit) break;
+                };
+            }
+            Collection.next_id += 1;
+            const col = Collection.create(.array, n, Collection.next_id);
+            if (n == 1) {
+                const end = if (limit == 1) (std.mem.indexOfScalar(T, data, ch) orelse data.len) else data.len;
+                col.items[0] = if (end == data.len) base.read() else sliceValue(T, base, data[0..end]);
+                return .{ .collection = col };
+            }
+            var pos: usize = 0;
+            for (0..n) |i| {
+                const end = std.mem.indexOfScalarPos(T, data, pos, ch) orelse data.len;
+                col.items[i] = sliceValue(T, base, data[pos..end]);
+                pos = end + 1;
+            }
+            return .{ .collection = col };
         }
         var fields: std.ArrayList(V) = .empty;
         defer fields.deinit(allocator);
         var iter = std.mem.splitSequence(T, data, sep);
         while (iter.next()) |field| {
-            fields.append(allocator, if (field.len == data.len) base.read() else sliceValue(T, field)) catch @panic("out of memory");
+            fields.append(allocator, if (field.len == data.len) base.read() else sliceValue(T, base, field)) catch @panic("out of memory");
             if (fields.items.len == limit) break;
         }
         return Collection.make(true, fields.items);
@@ -145,7 +259,7 @@ const StringExtra = struct {
         if (T == u8 and !Builtins.isAscii(raw_needle)) return if (comptime eq(u8, name, "indexOf")) num(-1) else boolean(false);
         if (comptime eq(u8, name, "startsWith")) return boolean(std.mem.startsWith(T, data[pos..], needle));
         if (comptime eq(u8, name, "endsWith")) return boolean(std.mem.endsWith(T, data[0..pos], needle));
-        const found = if (needle.len == 0) pos else std.mem.findPos(T, data, pos, needle);
+        const found = if (needle.len == 0) pos else if (needle.len == 1) std.mem.indexOfScalarPos(T, data, pos, needle[0]) else std.mem.findPos(T, data, pos, needle);
         return if (comptime eq(u8, name, "includes")) boolean(found != null) else if (found) |i| Builtins.size(i) else num(-1);
     }
 
@@ -177,23 +291,31 @@ const StringExtra = struct {
     fn unitMethod(comptime T: type, comptime name: []const u8, base: V, data: []const T, args: []const V) ?V {
         const first = Builtins.arg(args, 0);
         const second = Builtins.arg(args, 1);
-        if (comptime eq(u8, name, "trim") or eq(u8, name, "trimStart") or eq(u8, name, "trimLeft") or eq(u8, name, "trimEnd") or eq(u8, name, "trimRight")) {
-            const ws = if (T == u8) ascii_ws else &NumberBuiltin.spaces;
-            const t = if (comptime eq(u8, name, "trim"))
-                std.mem.trim(T, data, ws)
-            else if (comptime eq(u8, name, "trimStart") or eq(u8, name, "trimLeft"))
-                std.mem.trimStart(T, data, ws)
-            else
-                std.mem.trimEnd(T, data, ws);
-            return if (t.len == data.len) base.read() else sliceValue(T, t);
-        }
         if (comptime eq(u8, name, "slice") or eq(u8, name, "substring")) {
             const is_slice = comptime eq(u8, name, "slice");
             const s0 = Builtins.position(first, data.len, 0, is_slice);
             const s1 = Builtins.position(second, data.len, data.len, is_slice);
             const a = if (is_slice) s0 else @min(s0, s1);
             const b = @max(s0, s1);
-            return if (a == 0 and b == data.len) base.read() else sliceValue(T, data[a..b]);
+            return if (a == 0 and b == data.len) base.read() else sliceValue(T, base, data[a..b]);
+        }
+        if (comptime feat.obj_extra and T == u8 and eq(u8, name, "substr")) {
+            const limit: f64 = @floatFromInt(data.len);
+            const raw_s = if (first == .undef) 0.0 else NumberBuiltin.toNumber(first);
+            var start_f: f64 = if (std.math.isNan(raw_s)) 0.0 else @trunc(raw_s);
+            if (start_f < 0) start_f = @max(0.0, start_f + limit);
+            if (start_f >= limit) return str("");
+            const start: usize = @intFromFloat(start_f);
+            const rem = data.len - start;
+            const count: usize = blk: {
+                if (second == .undef) break :blk rem;
+                const raw_l = NumberBuiltin.toNumber(second);
+                const len_f = if (std.math.isNan(raw_l)) 0.0 else @trunc(raw_l);
+                if (len_f <= 0) break :blk 0;
+                if (!std.math.isFinite(len_f)) break :blk rem;
+                break :blk @min(rem, @as(usize, @intFromFloat(@min(len_f, @as(f64, @floatFromInt(rem))))));
+            };
+            return if (start == 0 and count == data.len) base.read() else String.sliceOf(base.str, data[start..][0..count]);
         }
         if (comptime eq(u8, name, "at")) {
             const i = Builtins.at(first, data.len) orelse return V.undef;

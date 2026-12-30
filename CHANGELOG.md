@@ -1,10 +1,22 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.62`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.63`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.62`）
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.63`）
+
+### `v0.1.0-alpha.63` — 2026-12-30
+
+- **直接 C 寄存器传参 ABI、零拷贝 ARC 子串共享与异步 HTTP 微任务即时排水 + 连接线程池**：
+  - **C1：异步 HTTP 微任务即时排水、可复用 16 工人连接线程池与重监听保留**（`src/node-http-server.zig`）：
+    - `dispatchExchange` 内对异步路径接入即时 `Microtasks.drainTick()`，在 `active_conns <= 32` 下结合 45 µs 用户态自旋缩短响应尾延迟；连接线程切换为可复用的 16 工人线程池降低高频 `Connection: close` 建连开销；`RtHelpers.dropList(&srv.close_listeners)` 精确清理关闭监听同时保留 `request` 监听器，支持 `server.close()` 后再次 `server.listen()`。
+  - **C2：零拷贝 ARC / `.rodata` 子串共享、容器跳过动态方法缓存与 UTF-8 字节直连**（`src/runtime.zig`、`src/builtins.zig`、`src/string-extra.zig`、`src/prop-shape.zig`）：
+    - 实现 `String.sliceOf` 与带 `alloc_len` 追踪的 `Header` / `ExtHeader` 共享切片（含 `max_shared_alloc = 4096` 与 `>= (alloc_len + 3) / 4` 大串防钉死拷贝保护），覆盖字面量、堆拼接字符串、`Buffer.toString()` 与切片链路；跳过原始值与普通容器的 `MethodIC`/`dispatchDynamicMethod` 探测；新增 UTF-8 字节直连 `trimUtf8`（`trim`/`trimStart`/`trimEnd`）、`startsWith`/`endsWith`/`includes` 与 `splitUtf8`（保留多字节回退与孤立 UTF-16 代理项校验）。
+  - **C3：直接 C 寄存器传参 ABI `jex_direct_<id>` 与零 `Pack` 栈求值**（`src/ir.ts`、`src/type-infer.ts`、`src/codegen-native-fn.zig`、`src/codegen.zig`、`src/codegen-ops.zig`、`src/codegen-rt.zig`）：
+    - 通过 `findDirectFns` 为 `0..6` 参数同步函数生成直传寄存器签名的 `jex_direct_<id>(p_0, ...)` 与单行 `jex_fn_<id>` 跳板，支持缺省/多余参数、一等函数引用及嵌套抛错参数求值时的零 `Pack` 栈上安全清理；同步将最小 `examples/fib.ts` 生成代码控制为 `FIB_ZIG_LINES = 5968 < 6000`。
+  - **空载实测与回归验证**（`examples/c-direct-substr-http-63.ts`、`tests/c-direct-substr-http-63.ts`、`tests/fixtures/c-direct-substr-63.ts`、`tests/fixtures/c-direct-substr-63-noarc.ts`）：
+    - 全量 `npm run check` **431** 项测试用例（含 ARC 与 `--no-arc`）+ **250** 项无效输入 / **273** 项 no-ARC 写入 / **87** 项运行期拒绝 / **10** 项未捕获异常 100% 通过、0 泄漏；31 包矩阵 23/31 零修改直编 + 31/31 全通过（`lodash-es` 23.2 vs 480.5 ms [20.7x]、`qs` 20.1 vs 147.8 ms [7.4x]、`klona` 9.4 vs 108.6 ms [11.6x]）；计算基准 `--fast` 7/7 全面超越 Node 24（`cold_boot` 0.004 ms / 端到端 6.9 vs 123.4 ms、`fib(38)` 159.6 vs 213.4 ms）；8 组 Web 框架 `--fast` 8/8 通过（`Koa 2` 顺序 4311 / 并发 9278 req/s、`Hono` 并发 6445 req/s、`Express 5` 顺序 3508 req/s、`Express 4` 并发 6795 req/s）。
 
 ### `v0.1.0-alpha.62` — 2026-12-30
 

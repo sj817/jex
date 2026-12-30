@@ -17,25 +17,32 @@ const ascii_chars: [128]u8 = blk: {
 };
 // Literal and argv bytes outlive all calls. Only concatenation and explicit
 // copies own storage. In ARC mode, owner=0 is static/borrowed, odd ptr is an
-// inline [usize][bytes] single allocation, and even ptr is an external *usize.
+// inline [Header][bytes] single allocation, and even ptr is an *ExtHeader.
 const String = struct {
+    const Header = extern struct { refs: usize, alloc_len: usize };
+    const ExtHeader = extern struct { refs: usize, base_ptr: [*]u8, alloc_len: usize };
+    const max_shared_alloc: usize = 4096;
     bytes: []const u8,
     owner: if (use_arc) usize else bool = if (use_arc) 0 else false,
 
+    fn allocInline(len: usize) struct { dst: []u8, owner: usize } {
+        const raw = allocator.alignedAlloc(u8, .fromByteUnits(@alignOf(Header)), @sizeOf(Header) + len) catch @panic("out of memory");
+        const hdr: *Header = @ptrCast(raw.ptr);
+        hdr.* = .{ .refs = 1, .alloc_len = len };
+        if (report_memory) {
+            allocated += 1;
+            live_bytes += len;
+            peak_bytes = @max(peak_bytes, live_bytes);
+        }
+        return .{ .dst = raw[@sizeOf(Header)..], .owner = @intFromPtr(raw.ptr) | 1 };
+    }
     fn copy(src: []const u8) V {
         if (src.len == 0) return str("");
         if (src.len == 1 and src[0] < 128) return str(ascii_chars[src[0]..][0..1]);
         if (use_arc) {
-            const raw = allocator.alignedAlloc(u8, .fromByteUnits(@alignOf(usize)), @sizeOf(usize) + src.len) catch @panic("out of memory");
-            @as(*usize, @ptrCast(raw.ptr)).* = 1;
-            const dst = raw[@sizeOf(usize)..];
-            @memcpy(dst, src);
-            if (report_memory) {
-                allocated += 1;
-                live_bytes += src.len;
-                peak_bytes = @max(peak_bytes, live_bytes);
-            }
-            return .{ .str = .{ .bytes = dst, .owner = @intFromPtr(raw.ptr) | 1 } };
+            const mem = allocInline(src.len);
+            @memcpy(mem.dst, src);
+            return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
         }
         return adopt(allocator.dupe(u8, src) catch @panic("out of memory"));
     }
@@ -47,17 +54,10 @@ const String = struct {
             if (b < 128) return str(ascii_chars[b..][0..1]);
         }
         if (use_arc) {
-            const raw = allocator.alignedAlloc(u8, .fromByteUnits(@alignOf(usize)), @sizeOf(usize) + total) catch @panic("out of memory");
-            @as(*usize, @ptrCast(raw.ptr)).* = 1;
-            const dst = raw[@sizeOf(usize)..];
-            if (left.len > 0) @memcpy(dst[0..left.len], left);
-            if (right.len > 0) @memcpy(dst[left.len..], right);
-            if (report_memory) {
-                allocated += 1;
-                live_bytes += total;
-                peak_bytes = @max(peak_bytes, live_bytes);
-            }
-            return .{ .str = .{ .bytes = dst, .owner = @intFromPtr(raw.ptr) | 1 } };
+            const mem = allocInline(total);
+            if (left.len > 0) @memcpy(mem.dst[0..left.len], left);
+            if (right.len > 0) @memcpy(mem.dst[left.len..], right);
+            return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
         }
         return adopt(std.mem.concat(allocator, u8, &.{ left, right }) catch @panic("out of memory"));
     }
@@ -68,9 +68,9 @@ const String = struct {
         }
         var s = String{ .bytes = bytes };
         if (use_arc) {
-            const count = allocator.create(usize) catch @panic("out of memory");
-            count.* = 1;
-            s.owner = @intFromPtr(count);
+            const ext = allocator.create(ExtHeader) catch @panic("out of memory");
+            ext.* = .{ .refs = 1, .base_ptr = bytes.ptr, .alloc_len = bytes.len };
+            s.owner = @intFromPtr(ext);
         } else s.owner = true;
         if (report_memory) {
             allocated += 1;
@@ -79,21 +79,51 @@ const String = struct {
         }
         return .{ .str = s };
     }
-    fn dropZero(s: String) void {
-        if (report_memory) {
-            freed += 1;
-            live_bytes -= s.bytes.len;
+    inline fn sliceOf(base: String, sub: []const u8) V {
+        if (sub.len == 0) return str("");
+        if (sub.len == 1 and sub[0] < 128) return str(ascii_chars[sub[0]..][0..1]);
+        if (use_arc) {
+            if (base.owner == 0) return str(sub);
+            const addr = base.owner & ~@as(usize, 1);
+            const alloc_len = if ((base.owner & 1) != 0)
+                @as(*const Header, @ptrFromInt(addr)).alloc_len
+            else
+                @as(*const ExtHeader, @ptrFromInt(addr)).alloc_len;
+            if (alloc_len <= max_shared_alloc or sub.len >= (alloc_len + 3) / 4) {
+                @as(*usize, @ptrFromInt(addr)).* += 1;
+                return .{ .str = .{ .bytes = sub, .owner = base.owner } };
+            }
+            return @call(.never_inline, copy, .{sub});
         }
+        if (!base.owner) return str(sub);
+        return @call(.never_inline, copy, .{sub});
+    }
+    fn dropZero(s: String) void {
         if (use_arc) {
             if ((s.owner & 1) != 0) {
-                const base: [*]align(@alignOf(usize)) u8 = @ptrFromInt(s.owner & ~@as(usize, 1));
-                allocator.free(base[0 .. @sizeOf(usize) + s.bytes.len]);
+                const base: [*]align(@alignOf(Header)) u8 = @ptrFromInt(s.owner & ~@as(usize, 1));
+                const alloc_len = @as(*const Header, @ptrCast(base)).alloc_len;
+                if (report_memory) {
+                    freed += 1;
+                    live_bytes -= alloc_len;
+                }
+                allocator.free(base[0 .. @sizeOf(Header) + alloc_len]);
             } else {
-                const count: *usize = @ptrFromInt(s.owner);
-                allocator.destroy(count);
-                allocator.free(s.bytes);
+                const ext: *ExtHeader = @ptrFromInt(s.owner);
+                if (report_memory) {
+                    freed += 1;
+                    live_bytes -= ext.alloc_len;
+                }
+                allocator.free(ext.base_ptr[0..ext.alloc_len]);
+                allocator.destroy(ext);
             }
-        } else allocator.free(s.bytes);
+        } else {
+            if (report_memory) {
+                freed += 1;
+                live_bytes -= s.bytes.len;
+            }
+            allocator.free(s.bytes);
+        }
     }
 };
 var allocated: usize = 0;
@@ -425,6 +455,8 @@ var output: *std.Io.Writer = undefined;
 comptime {
     if (@sizeOf(Callable) != 24) @compileError("Callable must stay compact (24 bytes)");
     if (@sizeOf(V) != 32) @compileError("V must stay compact (32 bytes)");
+    if (@offsetOf(String.Header, "refs") != 0) @compileError("String.Header.refs must be at offset 0");
+    if (@offsetOf(String.ExtHeader, "refs") != 0) @compileError("String.ExtHeader.refs must be at offset 0");
 }
 var raw_args: std.process.Args = undefined;
 var argv: []const [:0]const u8 = &.{};

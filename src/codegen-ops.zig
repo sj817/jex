@@ -14,6 +14,37 @@ fn tag(n: Json) S {
 fn is(a: S, b: S) bool {
     return std.mem.eql(u8, a, b);
 }
+fn emitArgList(e: anytype, items: []const Json) WriteError!void {
+    for (items, 0..) |arg, i| {
+        if (i != 0) try e.put(", ");
+        try e.emit(arg);
+    }
+}
+fn tryEmitDirectCall(e: anytype, args: []const Json, id: usize, safe: bool) WriteError!bool {
+    if (args.len == 0 or args[0] != .integer) return false;
+    const fn_id: usize = @intCast(args[0].integer);
+    const arity = e.fnArity(fn_id);
+    const call_args = args[1..];
+    if (!e.isDirectFn(fn_id) or call_args.len > arity) return false;
+    for (call_args) |a| if (a == .array and is(tag(a), "spread")) return false;
+    if (safe and call_args.len >= 2) {
+        try e.out.print("build{d}: {{ var sent{d}=false;\n", .{ id, id });
+        for (call_args, 0..) |arg, i| {
+            try e.out.print("const a{d}_{d}:V=", .{ id, i });
+            try e.emit(arg);
+            if (i + 1 < call_args.len) try e.out.print("; defer if(!sent{d}) a{d}_{d}.drop();\n", .{ id, id, i }) else try e.put(";\n");
+        }
+        try e.out.print("sent{d}=true; break :build{d} jex_direct_{d}(", .{ id, id, fn_id });
+        for (0..arity) |i| if (i < call_args.len) try e.out.print("{s}a{d}_{d}", .{ if (i != 0) ", " else "", id, i }) else try e.out.print("{s}V.undef", .{if (i != 0) ", " else ""});
+        try e.put("); }");
+        return true;
+    }
+    try e.out.print("jex_direct_{d}(", .{fn_id});
+    try emitArgList(e, call_args);
+    for (call_args.len..arity) |i| try e.out.print("{s}V.undef", .{if (i != 0) ", " else ""});
+    try e.put(")");
+    return true;
+}
 
 pub fn selection(e: anytype, args: []const Json, id: usize) WriteError!void {
     try e.out.print("{{ const selector{d}:V=", .{id});
@@ -51,6 +82,7 @@ pub fn selection(e: anytype, args: []const Json, id: usize) WriteError!void {
 }
 
 pub fn expanded(e: anytype, op: S, args: []const Json, id: usize) WriteError!void {
+    if (is(op, "call") and try tryEmitDirectCall(e, args, id, true)) return;
     const object = is(op, "object");
     const method = is(op, "method");
     const invoke = is(op, "invoke");
@@ -98,7 +130,7 @@ pub fn expanded(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
         try e.out.print("\",base{d},", .{id});
     } else if (is(op, "builtin")) try e.out.print("Builtins.call(\"{s}\",", .{args[0].string}) else if (is(op, "math")) try e.out.print("Builtins.math(\"{s}\",", .{args[0].string}) else if (is(op, "isArray")) try e.put("Builtins.isArray(") else try e.put("log(");
     try e.out.print("pack{d}.values.items", .{id});
-    if (method) try e.out.print(",&method_ics[{d}]", .{e.nextMethodIC()});
+    if (method) try e.out.print(",&method_ics[{d}]", .{e.nextIC("method_ic_count")});
     if (is(op, "call")) try e.put("}");
     try e.put("); }");
 }
@@ -118,7 +150,7 @@ pub fn emitOwnedBinary(e: anytype, op: S, args: []const Json, id: usize) WriteEr
     if (static_write) {
         try e.out.print("Collection.setStrIC(op{d}_0, \"", .{id});
         try e.escaped(at(args[1], 1).string);
-        try e.out.print("\", op{d}_2, &prop_ics[{d}]); }}", .{ id, e.nextPropIC() });
+        try e.out.print("\", op{d}_2, &prop_ics[{d}]); }}", .{ id, e.nextIC("prop_ic_count") });
         if (e.exceptions) try e.propagate();
         return;
     }
@@ -168,10 +200,7 @@ fn emitPrivOp(e: anytype, op: S, args: []const Json) WriteError!bool {
         try e.put(",\"");
         try e.escaped(at(args[3], 1).string);
         try e.put("\",&.{");
-        for (args[4..], 0..) |arg, i| {
-            if (i != 0) try e.put(", ");
-            try e.emit(arg);
-        }
+        try emitArgList(e, args[4..]);
         try e.put("})");
     } else return false;
     return true;
@@ -217,7 +246,7 @@ fn emitGetOrWrite(e: anytype, write: bool, args: []const Json) WriteError!void {
         try e.put(", ");
         try e.emit(args[2]);
     }
-    if (is_str) try e.out.print(", &prop_ics[{d}]", .{e.nextPropIC()});
+    if (is_str) try e.out.print(", &prop_ics[{d}]", .{e.nextIC("prop_ic_count")});
     try e.put(if (write) ");\n" else ")");
     if (write and e.exceptions) try e.propagate();
 }
@@ -283,11 +312,8 @@ pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!
     } else if (is(op, "array") or is(op, "object")) {
         const cached_obj = is(op, "object") and canCacheObjLit(args);
         try e.put(if (is(op, "array")) "Collection.make(true, &.{" else if (cached_obj) "ShapeTable.makeObjCached(&.{" else "Collection.make(false, &.{");
-        for (args, 0..) |arg, i| {
-            if (i != 0) try e.put(", ");
-            try e.emit(arg);
-        }
-        if (cached_obj) try e.out.print("}}, &lit_shapes[{d}])", .{e.nextLitShape()}) else try e.put("})");
+        try emitArgList(e, args);
+        if (cached_obj) try e.out.print("}}, &lit_shapes[{d}])", .{e.nextIC("lit_shape_count")}) else try e.put("})");
     } else return false;
     return true;
 }
@@ -309,26 +335,13 @@ pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
             }
         }
         try e.put("&.{");
-        const start: usize = if (test_array) 0 else if (method) 2 else 1;
-        for (args[start..], 0..) |arg, i| {
-            if (i != 0) try e.put(", ");
-            try e.emit(arg);
-        }
-        if (method) try e.out.print("}}, &method_ics[{d}])", .{e.nextMethodIC()}) else try e.put("})");
+        try emitArgList(e, args[if (test_array) 0 else if (method) 2 else 1..]);
+        if (method) try e.out.print("}}, &method_ics[{d}])", .{e.nextIC("method_ic_count")}) else try e.put("})");
     } else if (is(op, "named") or is(op, "closure")) {
         const fk = e.fnKindTag(@intCast(args[0].integer));
         const custom = !is(fk, "normal");
-        try e.put(if (custom) "Callable.makeKind(jex_fn_" else "Callable.make(jex_fn_");
-        try e.index(args[0]);
-        try e.put(", ");
-        try e.index(args[1]);
-        try e.put(", ");
-        if (is(op, "named")) try e.index(args[0]) else try e.put("0");
-        try e.put(", &.{");
-        for (args[2..], 0..) |arg, i| {
-            if (i > 0) try e.put(", ");
-            try e.emit(arg);
-        }
+        try e.out.print("Callable.{s}(jex_fn_{d}, {d}, {d}, &.{{", .{ if (custom) "makeKind" else "make", args[0].integer, args[1].integer, if (is(op, "named")) args[0].integer else 0 });
+        try emitArgList(e, args[2..]);
         if (custom) try e.out.print("}}, .{s})", .{fk}) else try e.put("})");
     } else if (is(op, "selfClosure")) {
         const fk = e.fnKindTag(@intCast(args[0].integer));
@@ -346,22 +359,13 @@ pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
         try e.put(if (is(tag(args[0]), "target")) "Class.invoke(" else "Callable.invoke(");
         try e.emit(args[0]);
         try e.put(", &.{");
-        for (args[1..], 0..) |arg, i| {
-            if (i > 0) try e.put(", ");
-            try e.emit(arg);
-        }
+        try emitArgList(e, args[1..]);
         try e.put("})");
     } else if (is(op, "call") or is(op, "log")) {
         const call = is(op, "call");
-        if (call) {
-            try e.put("jex_fn_");
-            try e.index(args[0]);
-            try e.put("(.{.args=&.{");
-        } else try e.put("log(&.{");
-        for (args[@intFromBool(call)..], 0..) |arg, i| {
-            if (i != 0) try e.put(", ");
-            try e.emit(arg);
-        }
+        if (call and try tryEmitDirectCall(e, args, 0, false)) return true;
+        if (call) try e.out.print("jex_fn_{d}(.{{.args=&.{{", .{args[0].integer}) else try e.put("log(&.{");
+        try emitArgList(e, args[@intFromBool(call)..]);
         try e.put(if (call) "}})" else "})");
     } else return false;
     return true;
@@ -398,64 +402,48 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
     if (!e.async_mode and try native_fn.tryEmitSlotOp(e, op, args)) return true;
     if (try emitLiteral(e, op, args)) return true;
     if (is(op, "parameter")) {
-        if (e.exceptions) try e.out.print("frame.take(&consumed,{d})", .{args[0].integer}) else try e.out.print("Builtins.arg(frame.args,{d})", .{args[0].integer});
+        if (e.direct_fn) try e.out.print("p_{d}", .{args[0].integer}) else if (e.exceptions) try e.out.print("frame.take(&consumed,{d})", .{args[0].integer}) else try e.out.print("Builtins.arg(frame.args,{d})", .{args[0].integer});
     } else if (is(op, "rest")) {
         try e.out.print("Pack.rest(frame.args,{d})", .{args[0].integer});
     } else if (is(op, "global")) {
-        try e.put("globalSlot(");
-        try e.index(args[0]);
-        try e.put(").read()");
+        try e.out.print("globalSlot({d}).read()", .{args[0].integer});
     } else if (is(op, "globalInit")) {
-        try e.put("globals[");
-        try e.index(args[0]);
-        try e.put("] = ");
+        try e.out.print("globals[{d}] = ", .{args[0].integer});
         try e.emit(args[1]);
         try e.put(";\n");
     } else if (is(op, "globalSet")) {
-        try e.put("V.replace(globalSlot(");
-        try e.index(args[0]);
-        try e.put("), ");
+        try e.out.print("V.replace(globalSlot({d}), ", .{args[0].integer});
         try e.emit(args[1]);
         try e.put(");\n");
     } else if (is(op, "stepCell") or is(op, "stepLocal") or is(op, "stepGlobal")) {
         if (is(op, "stepCell")) {
             try e.put("V.stepCell(");
             try e.emit(args[0]);
-        } else {
-            const local = is(op, "stepLocal");
-            try e.put(if (local) (if (e.async_mode) "V.step(&af.slots[" else "V.step(&vars[") else "V.step(globalSlot(");
-            try e.index(args[0]);
-            try e.put(if (local) "]" else ")");
-        }
+        } else if (is(op, "stepLocal")) {
+            try e.out.print("V.step(&{s}[{d}]", .{ if (e.async_mode) "af.slots" else "vars", args[0].integer });
+        } else try e.out.print("V.step(globalSlot({d})", .{args[0].integer});
         try e.out.print(", {}, {})", .{ args[1].bool, args[2].bool });
     } else if (is(op, "init")) {
+        const s = args[0].integer;
         if (e.async_mode) {
-            try e.put("V.replace(&af.slots[");
-            try e.index(args[0]);
-            try e.put("], ");
+            try e.out.print("V.replace(&af.slots[{d}], ", .{s});
             try e.emit(args[1]);
             try e.put(");\n");
         } else {
-            try e.put("vars[");
-            try e.index(args[0]);
-            try e.put("] = ");
+            try e.out.print("vars[{d}] = ", .{s});
             try e.emit(args[1]);
-            if (e.isStrSlot(@intCast(args[0].integer))) try e.out.print("; sm_{d}.valid = false", .{args[0].integer});
-            try e.put(";\ndefer vars[");
-            try e.index(args[0]);
-            try e.put("].drop();\n");
+            if (e.isStrSlot(@intCast(s))) try e.out.print("; sm_{d}.valid = false", .{s});
+            try e.out.print(";\ndefer vars[{d}].drop();\n", .{s});
         }
     } else if (is(op, "set")) {
-        try e.put(if (e.async_mode) "V.replace(&af.slots[" else "V.replace(&vars[");
-        try e.index(args[0]);
-        try e.put("], ");
+        try e.out.print("V.replace(&{s}[{d}], ", .{ if (e.async_mode) "af.slots" else "vars", args[0].integer });
         try e.emit(args[1]);
         try e.put(");\n");
         if (!e.async_mode and e.isStrSlot(@intCast(args[0].integer))) try e.out.print("sm_{d}.valid = false;\n", .{args[0].integer});
-    } else if (is(op, "argv") or is(op, "env") or is(op, "local")) {
-        try e.put(if (is(op, "argv")) "argument(" else if (is(op, "env")) (if (e.async_mode) "af.env[" else "frame.env[") else (if (e.async_mode) "af.slots[" else "vars["));
-        try e.index(args[0]);
-        try e.put(if (is(op, "argv")) ")" else "].read()");
+    } else if (is(op, "argv")) {
+        try e.out.print("argument({d})", .{args[0].integer});
+    } else if (is(op, "env") or is(op, "local")) {
+        try e.out.print("{s}[{d}].read()", .{ if (is(op, "env")) (if (e.async_mode) "af.env" else "frame.env") else (if (e.async_mode) "af.slots" else "vars"), args[0].integer });
     } else return false;
     return true;
 }

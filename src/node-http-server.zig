@@ -22,7 +22,6 @@ const PendingExchange = struct {
     status_message: []u8 = &.{},
     res_headers: std.ArrayList(HttpHeaderPair) = .empty,
     res_body: []u8 = &.{},
-
     fn release(self: *PendingExchange) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         if (self.method_owned) RtHelpers.freeConstBytes(work_alloc, self.method);
@@ -52,6 +51,10 @@ const PendingExchange = struct {
         self.cond.signal(global_io);
         self.mutex.unlock(global_io);
     }
+    fn abortAndRelease(self: *PendingExchange) void {
+        self.abort();
+        self.release();
+    }
 };
 
 const ExchangePool = struct {
@@ -64,21 +67,29 @@ const ExchangePool = struct {
     var hb_n: usize = 0;
     var hb_q: [cap]std.ArrayList(HttpHeaderPair) = undefined;
 
+    fn popPool(comptime T: type, q: *[cap]T, n: *usize) ?T {
+        if (n.* == 0) return null;
+        n.* -= 1;
+        return q[n.*];
+    }
+    fn pushPool(comptime T: type, q: *[cap]T, n: *usize, v: T) bool {
+        mu.lockUncancelable(global_io);
+        defer mu.unlock(global_io);
+        if (closed or n.* >= cap) return false;
+        q[n.*] = v;
+        n.* += 1;
+        return true;
+    }
+    fn destroyEx(ex: *PendingExchange) void {
+        ex.req_headers.deinit(work_alloc);
+        ex.res_headers.deinit(work_alloc);
+        work_alloc.destroy(ex);
+    }
     fn acquire(fast_wait: bool) *PendingExchange {
         mu.lockUncancelable(global_io);
         closed = false;
-        const ex: ?*PendingExchange = if (ex_n > 0) ex_q[
-            blk: {
-                ex_n -= 1;
-                break :blk ex_n;
-            }
-        ] else null;
-        const hb: std.ArrayList(HttpHeaderPair) = if ((ex == null or ex.?.req_headers.capacity == 0) and hb_n > 0) hb_q[
-            blk: {
-                hb_n -= 1;
-                break :blk hb_n;
-            }
-        ] else .empty;
+        const ex = popPool(*PendingExchange, &ex_q, &ex_n);
+        const hb: std.ArrayList(HttpHeaderPair) = if (ex == null or ex.?.req_headers.capacity == 0) (popPool(std.ArrayList(HttpHeaderPair), &hb_q, &hb_n) orelse .empty) else .empty;
         mu.unlock(global_io);
         const out = ex orelse work_alloc.create(PendingExchange) catch @panic("out of memory");
         if (ex == null) out.* = .{};
@@ -87,64 +98,32 @@ const ExchangePool = struct {
         return out;
     }
     fn recycle(ex: *PendingExchange) void {
-        mu.lockUncancelable(global_io);
-        const kept = !closed and ex_n < cap;
-        if (kept) {
-            ex_q[ex_n] = ex;
-            ex_n += 1;
-        }
-        mu.unlock(global_io);
-        if (!kept) {
-            ex.req_headers.deinit(work_alloc);
-            ex.res_headers.deinit(work_alloc);
-            work_alloc.destroy(ex);
-        }
+        if (!pushPool(*PendingExchange, &ex_q, &ex_n, ex)) destroyEx(ex);
     }
     fn recycleHdrBuf(list: *std.ArrayList(HttpHeaderPair)) void {
         NodeHttpClient.resetPairs(work_alloc, list, 32);
-        if (list.capacity == 0) return;
-        mu.lockUncancelable(global_io);
-        const kept = !closed and hb_n < cap;
-        if (kept) {
-            hb_q[hb_n] = list.*;
-            hb_n += 1;
-        }
-        mu.unlock(global_io);
-        if (!kept) list.deinit(work_alloc);
+        if (list.capacity > 0 and !pushPool(std.ArrayList(HttpHeaderPair), &hb_q, &hb_n, list.*)) list.deinit(work_alloc);
         list.* = .empty;
     }
     fn cleanup() void {
         mu.lockUncancelable(global_io);
+        defer mu.unlock(global_io);
         closed = true;
-        var le: [cap]*PendingExchange = undefined;
-        var lh: [cap]std.ArrayList(HttpHeaderPair) = undefined;
-        const ne = ex_n;
-        const nh = hb_n;
-        @memcpy(le[0..ne], ex_q[0..ne]);
-        @memcpy(lh[0..nh], hb_q[0..nh]);
-        ex_n = 0;
+        while (popPool(*PendingExchange, &ex_q, &ex_n)) |ex| destroyEx(ex);
+        for (hb_q[0..hb_n]) |*h| h.deinit(work_alloc);
         hb_n = 0;
-        mu.unlock(global_io);
-        for (le[0..ne]) |ex| {
-            ex.req_headers.deinit(work_alloc);
-            ex.res_headers.deinit(work_alloc);
-            work_alloc.destroy(ex);
-        }
-        for (lh[0..nh]) |*h| h.deinit(work_alloc);
     }
 };
 
 const HttpServer = struct {
     const work_alloc = std.heap.smp_allocator;
     const max_body_bytes: usize = 64 * 1024 * 1024;
+    const max_idle_workers: usize = 16;
     const ConnSlot = struct {
-        thread: std.Thread = undefined,
         stream: std.Io.net.Stream = undefined,
-        done: std.atomic.Value(bool) = .init(false),
         stream_closed: std.atomic.Value(bool) = .init(false),
         shutdown_sent: bool = false,
         active_ex: ?*PendingExchange = null,
-
         fn shutdownStream(self: *ConnSlot) void {
             if (self.shutdown_sent or self.stream_closed.load(.acquire)) return;
             self.shutdown_sent = true;
@@ -154,6 +133,7 @@ const HttpServer = struct {
             if (!self.stream_closed.swap(true, .acq_rel)) self.stream.close(global_io);
         }
     };
+    const WorkerSlot = struct { thread: std.Thread = undefined, exited: std.atomic.Value(bool) = .init(false) };
 
     request_listeners: std.ArrayList(V) = .empty,
     listening_listeners: std.ArrayList(V) = .empty,
@@ -169,10 +149,16 @@ const HttpServer = struct {
     stopping: std.atomic.Value(bool) = .init(false),
     active_conns: std.atomic.Value(u32) = .init(0),
     has_queued: std.atomic.Value(bool) = .init(false),
-    has_dead_conn: std.atomic.Value(bool) = .init(false),
+    has_exited_worker: std.atomic.Value(bool) = .init(false),
     queue_mutex: std.Io.Mutex = .init,
     incoming_queue: std.ArrayList(*PendingExchange) = .empty,
     conn_slots: std.ArrayList(*ConnSlot) = .empty,
+    pool_mutex: std.Io.Mutex = .init,
+    pool_cond: std.Io.Condition = .init,
+    pool_shutdown: bool = false,
+    idle_workers: usize = 0,
+    pending_conns: std.ArrayList(*ConnSlot) = .empty,
+    workers: std.ArrayList(*WorkerSlot) = .empty,
 
     fn clearListeners(self: *HttpServer) void {
         RtHelpers.clearVLists(.{ &self.request_listeners, &self.listening_listeners, &self.close_listeners, &self.error_listeners });
@@ -191,53 +177,62 @@ const HttpServer = struct {
         }
         if (self.net_server) |*ns| ns.deinit(global_io);
         self.net_server = null;
+        self.pool_mutex.lockUncancelable(global_io);
+        self.pool_cond.broadcast(global_io);
+        self.pool_mutex.unlock(global_io);
     }
-    fn reapConns(self: *HttpServer, force: bool) bool {
-        var slots: std.ArrayList(*ConnSlot) = .empty;
-        defer slots.deinit(work_alloc);
+    fn checkIdle(self: *HttpServer) bool {
         self.queue_mutex.lockUncancelable(global_io);
-        self.has_dead_conn.store(false, .release);
-        const stopping = self.stopping.load(.acquire);
-        var i: usize = 0;
-        while (i < self.conn_slots.items.len) {
-            const slot = self.conn_slots.items[i];
-            if (force or slot.done.load(.acquire)) {
-                _ = self.conn_slots.swapRemove(i);
-                if (force) {
-                    if (slot.active_ex) |ex| ex.abort();
-                    slot.shutdownStream();
-                }
-                slots.append(work_alloc, slot) catch @panic("out of memory");
-                continue;
-            }
-            if (stopping and slot.active_ex == null) slot.shutdownStream();
-            i += 1;
+        defer self.queue_mutex.unlock(global_io);
+        if (self.stopping.load(.acquire)) for (self.conn_slots.items) |slot| if (slot.active_ex == null) slot.shutdownStream();
+        return self.conn_slots.items.len == 0 and self.incoming_queue.items.len == 0;
+    }
+    fn reapWorkers(self: *HttpServer, join_all: bool) void {
+        var done_w: std.ArrayList(*WorkerSlot) = .empty;
+        defer done_w.deinit(work_alloc);
+        self.pool_mutex.lockUncancelable(global_io);
+        if (join_all) self.pool_shutdown = true;
+        if (join_all) self.pool_cond.broadcast(global_io);
+        self.has_exited_worker.store(false, .release);
+        var i: usize = self.workers.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (join_all or self.workers.items[i].exited.load(.acquire)) done_w.append(work_alloc, self.workers.swapRemove(i)) catch @panic("out of memory");
         }
-        const idle = self.conn_slots.items.len == 0 and self.incoming_queue.items.len == 0;
+        self.pool_mutex.unlock(global_io);
+        for (done_w.items) |w| {
+            w.thread.join();
+            work_alloc.destroy(w);
+        }
+    }
+    fn finishConnSlot(self: *HttpServer, slot: *ConnSlot) void {
+        _ = self.active_conns.fetchSub(1, .monotonic);
+        self.queue_mutex.lockUncancelable(global_io);
+        slot.closeStreamOnce();
+        if (std.mem.indexOfScalar(*ConnSlot, self.conn_slots.items, slot)) |i| _ = self.conn_slots.swapRemove(i);
+        const notify = self.stopping.load(.acquire) and self.conn_slots.items.len == 0;
         self.queue_mutex.unlock(global_io);
-        for (slots.items) |slot| {
-            slot.thread.join();
-            slot.closeStreamOnce();
-            work_alloc.destroy(slot);
-        }
-        return idle;
+        work_alloc.destroy(slot);
+        if (notify) if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
     }
     fn forceStop(self: *HttpServer) void {
         self.stopAccept();
         self.queue_mutex.lockUncancelable(global_io);
         var queued = self.incoming_queue;
         self.incoming_queue = .empty;
-        self.queue_mutex.unlock(global_io);
-        for (queued.items) |ex| {
-            ex.abort();
-            ex.release();
+        for (self.conn_slots.items) |slot| {
+            if (slot.active_ex) |ex| ex.abort();
+            slot.shutdownStream();
         }
+        self.queue_mutex.unlock(global_io);
+        for (queued.items) |ex| ex.abortAndRelease();
         queued.deinit(work_alloc);
-        _ = self.reapConns(true);
+        self.reapWorkers(true);
     }
     fn deinit(self: *HttpServer) void {
         if (std.mem.indexOfScalar(*HttpServer, HttpServerRuntime.all_servers.items, self)) |i| _ = HttpServerRuntime.all_servers.swapRemove(i);
         self.forceStop();
+        inline for (.{ &self.conn_slots, &self.incoming_queue, &self.pending_conns, &self.workers }) |l| l.deinit(work_alloc);
         self.clearListeners();
         RtHelpers.freeBytes(allocator, self.bound_host);
         allocator.destroy(self);
@@ -254,9 +249,11 @@ const HttpServer = struct {
             _ = global_io.operate(.{ .device_io_control = .{ .file = .{ .handle = stream.socket.handle, .flags = .{ .nonblocking = true } }, .code = w.IOCTL.AFD.SOCKOPT, .in = std.mem.asBytes(&info) } }) catch {};
         } else if (comptime os_tag != .wasi) std.posix.setsockopt(stream.socket.handle, std.posix.IPPROTO.TCP, std.posix.TCP.NODELAY, std.mem.asBytes(&one)) catch {};
     }
-    fn waitForResponse(ex: *PendingExchange, allow_spin: bool) bool {
-        if (allow_spin) {
-            const deadline = std.Io.Clock.awake.now(global_io).nanoseconds + 150 * std.time.ns_per_us;
+    fn waitForResponse(ex: *PendingExchange, spin_us: u64) bool {
+        if (ex.wait_state.load(.acquire) >= 2) return ex.wait_state.load(.monotonic) == 2;
+        if (spin_us > 0) {
+            const now = std.Io.Clock.awake.now(global_io).nanoseconds;
+            const deadline = now + @as(@TypeOf(now), spin_us) * std.time.ns_per_us;
             while (std.Io.Clock.awake.now(global_io).nanoseconds < deadline) for (0..64) |_| {
                 const st = ex.wait_state.load(.acquire);
                 if (st >= 2) return st == 2;
@@ -269,13 +266,28 @@ const HttpServer = struct {
         while (!ex.res_ready and !ex.aborted) ex.cond.waitUncancelable(global_io, &ex.mutex);
         return ex.res_ready and !ex.aborted;
     }
+    fn dispatchConn(self: *HttpServer, slot: *ConnSlot) bool {
+        self.pool_mutex.lockUncancelable(global_io);
+        defer self.pool_mutex.unlock(global_io);
+        if (self.pool_shutdown or self.stopping.load(.acquire)) return false;
+        if (self.idle_workers > self.pending_conns.items.len) {
+            self.pending_conns.append(work_alloc, slot) catch @panic("out of memory");
+            self.pool_cond.signal(global_io);
+            return true;
+        }
+        const w = work_alloc.create(WorkerSlot) catch return false;
+        w.* = .{};
+        w.thread = std.Thread.spawn(.{}, poolWorker, .{ self, w, slot }) catch {
+            work_alloc.destroy(w);
+            return false;
+        };
+        self.workers.append(work_alloc, w) catch @panic("out of memory");
+        return true;
+    }
     fn acceptWorker(srv: *HttpServer) void {
         while (!srv.stopping.load(.acquire)) {
             const stream = srv.net_server.?.accept(global_io) catch continue;
-            if (srv.stopping.load(.acquire)) {
-                stream.close(global_io);
-                break;
-            }
+            if (srv.stopping.load(.acquire)) return stream.close(global_io);
             setTcpNoDelay(stream);
             const slot = work_alloc.create(ConnSlot) catch {
                 stream.close(global_io);
@@ -283,16 +295,36 @@ const HttpServer = struct {
             };
             slot.* = .{ .stream = stream };
             srv.queue_mutex.lockUncancelable(global_io);
-            if (!srv.stopping.load(.acquire)) if (std.Thread.spawn(.{}, connWorker, .{ srv, slot }) catch null) |t| {
-                slot.thread = t;
-                _ = srv.active_conns.fetchAdd(1, .monotonic);
-                srv.conn_slots.append(work_alloc, slot) catch @panic("out of memory");
+            if (srv.stopping.load(.acquire)) {
                 srv.queue_mutex.unlock(global_io);
-                continue;
-            };
-            work_alloc.destroy(slot);
-            stream.close(global_io);
+                slot.closeStreamOnce();
+                return work_alloc.destroy(slot);
+            }
+            _ = srv.active_conns.fetchAdd(1, .monotonic);
+            srv.conn_slots.append(work_alloc, slot) catch @panic("out of memory");
             srv.queue_mutex.unlock(global_io);
+            if (!srv.dispatchConn(slot)) srv.finishConnSlot(slot);
+        }
+    }
+    fn poolWorker(srv: *HttpServer, w: *WorkerSlot, first: *ConnSlot) void {
+        defer {
+            w.exited.store(true, .release);
+            srv.has_exited_worker.store(true, .release);
+            if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
+        }
+        var cur: ?*ConnSlot = first;
+        while (cur) |slot| {
+            connWorker(srv, slot);
+            srv.finishConnSlot(slot);
+            srv.pool_mutex.lockUncancelable(global_io);
+            cur = while (true) {
+                if (srv.pending_conns.items.len > 0) break srv.pending_conns.orderedRemove(0);
+                if (srv.pool_shutdown or srv.stopping.load(.acquire) or srv.idle_workers >= max_idle_workers) break null;
+                srv.idle_workers += 1;
+                srv.pool_cond.waitUncancelable(global_io, &srv.pool_mutex);
+                srv.idle_workers -= 1;
+            };
+            srv.pool_mutex.unlock(global_io);
         }
     }
     fn hasConnToken(value: []const u8, token: []const u8) bool {
@@ -327,15 +359,6 @@ const HttpServer = struct {
         return true;
     }
     fn connWorker(srv: *HttpServer, slot: *ConnSlot) void {
-        defer {
-            _ = srv.active_conns.fetchSub(1, .monotonic);
-            srv.queue_mutex.lockUncancelable(global_io);
-            slot.closeStreamOnce();
-            slot.done.store(true, .release);
-            srv.has_dead_conn.store(true, .release);
-            srv.queue_mutex.unlock(global_io);
-            if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
-        }
         var read_buf: [16384]u8 = undefined;
         var write_buf: [8192]u8 = undefined;
         var sr = slot.stream.reader(global_io, &read_buf);
@@ -348,15 +371,9 @@ const HttpServer = struct {
             defer ex.release();
             defer ex.worker_done.store(true, .release);
             if (ex.req_headers.capacity < 12) ex.req_headers.ensureTotalCapacity(work_alloc, 12) catch @panic("out of memory");
-            const raw_method = @tagName(req.head.method);
-            const sm = NodeHttpServer.internStaticMethod(raw_method);
-            ex.method = sm orelse U.dupeBytes(work_alloc, raw_method);
-            ex.method_owned = sm == null;
-            ex.url = U.dupeBytes(work_alloc, req.head.target);
-            ex.http_version = if (req.head.version == .@"HTTP/1.0") "1.0" else "1.1";
-            ex.http_ver_owned = false;
-            var saw_close = false;
-            var saw_keep = false;
+            const sm = NodeHttpServer.internStaticMethod(@tagName(req.head.method));
+            ex.method, ex.method_owned, ex.url, ex.http_version, ex.http_ver_owned = .{ sm orelse U.dupeBytes(work_alloc, @tagName(req.head.method)), sm == null, U.dupeBytes(work_alloc, req.head.target), if (req.head.version == .@"HTTP/1.0") "1.0" else "1.1", false };
+            var saw_close, var saw_keep = .{ false, false };
             var hit = req.iterateHeaders();
             while (hit.next()) |h| {
                 if (std.ascii.eqlIgnoreCase(h.name, "connection")) {
@@ -390,7 +407,8 @@ const HttpServer = struct {
                 slot.active_ex = null;
                 srv.queue_mutex.unlock(global_io);
             }
-            if (!waitForResponse(ex, srv.active_conns.load(.monotonic) <= 2)) break;
+            const c = srv.active_conns.load(.monotonic);
+            if (!waitForResponse(ex, if (c <= 2) 150 else if (c <= 32) 45 else 0)) break;
             const keep_alive = client_keep and !srv.stopping.load(.acquire) and !responseSetsConnectionClose(ex.res_headers.items);
             if (!writeResponse(&sw.interface, ex, req.head.method == .HEAD, keep_alive) or !keep_alive) break;
         }
@@ -411,14 +429,8 @@ const HttpServerRuntime = struct {
         inc.* = .{ .method = ex.method, .url = ex.url, .http_version = ex.http_version, .method_owned = ex.method_owned, .http_ver_owned = ex.http_ver_owned, .slices_on_work_alloc = true, .raw_headers = ex.req_headers, .body = ex.req_body };
         const res = allocator.create(HttpServerRes) catch @panic("out of memory");
         res.* = .{ .exchange = ex, .headers = ex.res_headers };
-        ex.method = &.{};
-        ex.url = &.{};
-        ex.http_version = &.{};
-        ex.req_headers = .empty;
-        ex.res_headers = .empty;
-        ex.req_body = &.{};
-        ex.method_owned = false;
-        ex.http_ver_owned = false;
+        ex.method, ex.url, ex.http_version, ex.req_body = .{ &.{}, &.{}, &.{}, &.{} };
+        ex.req_headers, ex.res_headers, ex.method_owned, ex.http_ver_owned = .{ .empty, .empty, false, false };
         const inc_v = Collection.makeHttpIncoming(inc);
         const res_v = Collection.makeHttpServerRes(res);
         defer inc_v.drop();
@@ -427,6 +439,7 @@ const HttpServerRuntime = struct {
         RtHelpers.callVList(srv.request_listeners.items, &.{ inc_v, res_v });
         inc.in_dispatch = false;
         if (pending != null) inc.clearListeners() else if (inc.hasFlowTrigger() and !inc.paused) NodeHttpAgent.flushIncoming(inc, inc_v);
+        if (comptime feat.async_rt) if (pending == null) Microtasks.drainTick();
     }
     fn poll() bool {
         var did_work = false;
@@ -441,7 +454,7 @@ const HttpServerRuntime = struct {
         for (snap) |srv_col| {
             if (pending != null) break;
             const srv = srv_col.data.http_server.?;
-            if (srv.has_dead_conn.load(.acquire)) _ = srv.reapConns(false);
+            if (srv.has_exited_worker.load(.acquire)) srv.reapWorkers(false);
             if (srv.has_queued.swap(false, .acq_rel)) {
                 srv.queue_mutex.lockUncancelable(global_io);
                 var batch = srv.incoming_queue;
@@ -449,14 +462,12 @@ const HttpServerRuntime = struct {
                 srv.queue_mutex.unlock(global_io);
                 defer batch.deinit(work_alloc);
                 if (batch.items.len > 0) did_work = true;
-                for (batch.items) |ex| if (pending != null) {
-                    ex.abort();
-                    ex.release();
-                } else dispatchExchange(srv, ex);
+                for (batch.items) |ex| if (pending != null) ex.abortAndRelease() else dispatchExchange(srv, ex);
             }
-            if (srv.closed and pending == null and srv.reapConns(false)) {
+            if (srv.closed and pending == null and srv.checkIdle()) {
+                srv.reapWorkers(true);
                 for (srv.close_listeners.items) |cb| scheduleCallback(cb, null);
-                srv.clearListeners();
+                RtHelpers.dropList(&srv.close_listeners);
                 if (std.mem.indexOfScalar(*Collection, active_servers.items, srv_col)) |idx| active_servers.orderedRemove(idx).drop();
                 did_work = true;
             }
@@ -470,9 +481,9 @@ const HttpServerRuntime = struct {
             c.drop();
         }
         active_servers.deinit(allocator);
-        active_servers = .empty;
         while (all_servers.items.len > 0) all_servers.pop().?.clearListeners();
         all_servers.deinit(allocator);
+        active_servers, all_servers = .{ .empty, .empty };
         ExchangePool.cleanup();
     }
 };
@@ -517,16 +528,16 @@ const NodeHttpServer = struct {
             for (srv.error_listeners.items) |ecb| RtHelpers.scheduleCallback(ecb, ev);
             return base.read();
         };
-        srv.net_server = net_srv;
-        srv.bound_addr = net_srv.socket.address;
-        srv.bound_port = srv.bound_addr.getPort();
+        srv.net_server, srv.bound_addr, srv.bound_port = .{ net_srv, net_srv.socket.address, net_srv.socket.address.getPort() };
         RtHelpers.adoptStr(&srv.bound_host, switch (srv.bound_addr) {
             .ip4 => |ip4| std.fmt.allocPrint(allocator, "{d}.{d}.{d}.{d}", .{ ip4.bytes[0], ip4.bytes[1], ip4.bytes[2], ip4.bytes[3] }) catch @panic("out of memory"),
             .ip6 => |ip6| std.fmt.allocPrint(allocator, "{f}", .{std.Io.net.Ip6Address.Unresolved{ .bytes = ip6.bytes, .interface_name = null }}) catch @panic("out of memory"),
         });
         srv.stopping.store(false, .release);
-        srv.listening = true;
-        srv.closed = false;
+        srv.pool_mutex.lockUncancelable(global_io);
+        srv.pool_shutdown = false;
+        srv.pool_mutex.unlock(global_io);
+        srv.listening, srv.closed = .{ true, false };
         srv.accept_thread = std.Thread.spawn(.{}, HttpServer.acceptWorker, .{srv}) catch @panic("thread spawn failed");
         if (std.mem.indexOfScalar(*Collection, HttpServerRuntime.active_servers.items, base.collection) == null) HttpServerRuntime.active_servers.append(allocator, base.read().collection) catch @panic("out of memory");
         if (spec.cb) |f| RtHelpers.scheduleCallback(f, null);
@@ -538,12 +549,9 @@ const NodeHttpServer = struct {
         const srv = base.collection.data.http_server.?;
         if (comptime eq(u8, name, "listen")) return serverListen(base, args);
         if (comptime eq(u8, name, "close")) {
-            srv.listening = false;
-            srv.closed = true;
+            srv.listening, srv.closed = .{ false, true };
             srv.stopAccept();
-            srv.queue_mutex.lockUncancelable(global_io);
-            for (srv.conn_slots.items) |slot| if (slot.active_ex == null) slot.shutdownStream();
-            srv.queue_mutex.unlock(global_io);
+            _ = srv.checkIdle();
             if (Builtins.arg(args, 0) == .callable) if (std.mem.indexOfScalar(*Collection, HttpServerRuntime.active_servers.items, base.collection) != null) srv.close_listeners.append(allocator, args[0].read()) catch @panic("out of memory") else RtHelpers.scheduleCallback(args[0], null);
             if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
             return base.read();

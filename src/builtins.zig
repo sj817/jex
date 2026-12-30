@@ -403,7 +403,14 @@ const Builtins = struct {
         const has_col = comptime hasCollectionMethod(name);
         if (comptime !has_has_own and !has_str and !has_num and !has_bool and !has_fn and !has_col)
             return @call(.never_inline, dispatchUserMethod, .{ name, base, args });
-        if (@call(.never_inline, dispatchDynamicMethod, .{ name, base, args })) |res| return res;
+        const may_have_dyn = switch (base) {
+            .callable => true,
+            .collection => |c| ((comptime feat.proxy) and c.kind == .proxy) or c.kind == .object or c.props != null or c.class_id != null,
+            else => false,
+        };
+        if (may_have_dyn) {
+            if (@call(.never_inline, dispatchDynamicMethod, .{ name, base, args })) |res| return res;
+        }
         defer base.drop();
         defer release(args);
         if (comptime has_has_own) return Objects.objectHasOwn(&.{ base.read(), arg(args, 0).read() });
@@ -419,7 +426,7 @@ const Builtins = struct {
         if (comptime has_bool) if (base == .boolean) return str(if (base.boolean) "true" else "false");
         if (comptime has_fn) if (base == .callable) return FuncProtoOps.method(name, base, args);
         if (comptime has_col) if (base == .collection) return dispatchCollectionMethod(name, base, args);
-        CallableProps.failMethod(name, base);
+        @call(.never_inline, CallableProps.failMethod, .{ name, base });
     }
 
     const iterate = BuiltinArray.iterate;
@@ -448,6 +455,13 @@ const Builtins = struct {
         defer allocator.free(s);
         return if (i < s.len) fromUnits(s[i..][0..1]) else .undef;
     }
+    fn stringUtf16(comptime name: []const u8, base: V, bytes: []const u8, args: []const V) V {
+        const s = units(bytes);
+        defer allocator.free(s);
+        if (StringExtra.unitMethod(u16, name, base, s, args)) |res| return res;
+        if (StringExtra.method(name, base, s, args)) |res| return res;
+        fail("unsupported string method: " ++ name);
+    }
     fn string(comptime name: []const u8, base: V, args: []const V) V {
         const bytes = base.str.bytes;
         if (comptime eq(u8, name, "toString") or eq(u8, name, "valueOf") or eq(u8, name, "toWellFormed")) return base.read();
@@ -456,11 +470,15 @@ const Builtins = struct {
         if (comptime eq(u8, name, "concat")) return StringExtra.concat(base, args);
         if (comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toUpperCase") or eq(u8, name, "toLocaleLowerCase") or eq(u8, name, "toLocaleUpperCase"))
             return StringExtra.changeCase(base, comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toLocaleLowerCase"));
+        if (comptime eq(u8, name, "trim") or eq(u8, name, "trimStart") or eq(u8, name, "trimLeft") or eq(u8, name, "trimEnd") or eq(u8, name, "trimRight"))
+            return StringExtra.trimUtf8(name, base);
+        if (comptime eq(u8, name, "startsWith") or eq(u8, name, "endsWith") or eq(u8, name, "includes")) {
+            if (args.len <= 1 or args[1] == .undef) return StringExtra.searchUtf8NoPos(name, bytes, arg(args, 0));
+        }
+        if (comptime eq(u8, name, "split")) {
+            if (StringExtra.splitUtf8(base, arg(args, 0), arg(args, 1))) |res| return res;
+        }
         if (isAscii(bytes)) if (StringExtra.unitMethod(u8, name, base, bytes, args)) |res| return res;
-        const s = units(bytes);
-        defer allocator.free(s);
-        if (StringExtra.unitMethod(u16, name, base, s, args)) |res| return res;
-        if (StringExtra.method(name, base, s, args)) |res| return res;
-        fail("unsupported string method: " ++ name);
+        return @call(.never_inline, stringUtf16, .{ name, base, bytes, args });
     }
 };
