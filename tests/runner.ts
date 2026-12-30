@@ -135,14 +135,21 @@ export class TestRunner implements RunnerHooks {
         ])
         assert.equal(p.status, 0, `${file} ${flags.join(' ')} ${args.join(' ')}\n${p.stderr}`)
         assert.equal(p.stdout, expected)
-        const stats = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) peak_live=(\d+)/.exec(p.stderr)
-        assert.ok(stats, p.stderr)
-        assert.equal(stats[1], stats[2])
-        assert.ok(
-          Number(stats[3]) > 0 && Number(stats[3]) < 64,
-          `${file} ${args.join(',')}: ${p.stderr}`,
+        const mem = /JEX_MEMORY mode=\S+ allocated=(\d+) freed=(\d+) live_bytes=(\d+)/.exec(
+          p.stderr,
         )
-        console.log('PASS', ++this.cases, flags, args, stats[0])
+        assert.ok(mem, p.stderr)
+        assert.equal(mem[1], mem[2], p.stderr)
+        assert.equal(mem[3], '0', p.stderr)
+        const stats = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) peak_live=(\d+)/.exec(p.stderr)
+        if (stats) {
+          assert.equal(stats[1], stats[2])
+          assert.ok(
+            Number(stats[3]) > 0 && Number(stats[3]) < 64,
+            `${file} ${args.join(',')}: ${p.stderr}`,
+          )
+        }
+        console.log('PASS', ++this.cases, flags, args, stats ? stats[0] : mem[0])
       }
       if (after) await after(exe)
     })

@@ -20,7 +20,14 @@ export type NativeTypeOpts = {
 
 type PrimVal = 'num' | 'bool' | 'prim_other' | 'lit_str' | 'prim_mix'
 type ValType = 'unseen' | PrimVal | 'str' | 'arr' | 'any'
-type FnSlots = { num: number[]; bool: number[]; prim: number[]; str: number[]; arr: number[] }
+type FnSlots = {
+  num: number[]
+  bool: number[]
+  prim: number[]
+  str: number[]
+  arr: number[]
+  numArr: number[]
+}
 type ResolvedOpts = { hasBigInt: boolean; hasSymbol: boolean; hasProxy: boolean }
 type PureSets = { numFns: ReadonlySet<number>; boolFns: ReadonlySet<number> }
 
@@ -235,6 +242,7 @@ function inferSlotSpecialExpr(ir: IR, ctx: SlotCtx): ValType {
       if (strStrMethods.has(name)) return 'str'
       if (name === 'split' && !ctx.opts.hasProxy) return 'arr'
     }
+    if (name === 'push' && bt === 'arr' && !ctx.opts.hasProxy) return 'num'
     return 'any'
   }
   if (op === 'call') return inferSlotCall(ir, ctx)
@@ -352,6 +360,112 @@ function visitSlotStmt(stmt: IR, ctx: SlotCtx): void {
   else if (op !== 'stop' && op !== 'next' && op !== 'initialize') inferSlotExpr(stmt, ctx)
 }
 
+function hasLocalRef(ir: IR, slot: number): boolean {
+  if (ir[0] === 'local' && ir[1] === slot) return true
+  for (let i = 1; i < ir.length; i++) {
+    const ch = ir[i]
+    if (isIR(ch) && hasLocalRef(ch, slot)) return true
+  }
+  return false
+}
+
+function collectNumArrInits(ir: IR, cands: Set<number>, initCount: number[], ctx: SlotCtx): void {
+  const op = ir[0]
+  if (op === 'init' && typeof ir[1] === 'number' && cands.has(ir[1])) {
+    const s = ir[1]
+    initCount[s]++
+    const rhs = ir[2]
+    const ok =
+      initCount[s] === 1 &&
+      isIR(rhs) &&
+      rhs[0] === 'array' &&
+      !hasLocalRef(rhs, s) &&
+      rhs.slice(1).every((el) => isIR(el) && el[0] !== 'spread' && inferSlotExpr(el, ctx) === 'num')
+    if (!ok) cands.delete(s)
+  } else if ((op === 'set' || op === 'stepLocal') && typeof ir[1] === 'number') {
+    cands.delete(ir[1])
+  }
+  for (let i = 1; i < ir.length; i++) {
+    const ch = ir[i]
+    if (isIR(ch)) collectNumArrInits(ch, cands, initCount, ctx)
+  }
+}
+
+function verifyNumArrUses(ir: IR, cands: Set<number>, ctx: SlotCtx): void {
+  if (cands.size === 0) return
+  const op = ir[0]
+  const localCand = (n: unknown): number =>
+    isIR(n) && n[0] === 'local' && typeof n[1] === 'number' && cands.has(n[1]) ? n[1] : -1
+  if (op === 'local' && typeof ir[1] === 'number') {
+    cands.delete(ir[1])
+    return
+  }
+  if (op === 'init' && typeof ir[1] === 'number' && cands.has(ir[1]) && isIR(ir[2])) {
+    for (let i = 1; i < ir[2].length; i++) {
+      const ch = ir[2][i]
+      if (isIR(ch)) verifyNumArrUses(ch, cands, ctx)
+    }
+    return
+  }
+  if (op === 'get' && ir.length === 3 && localCand(ir[1]) >= 0) {
+    const key = ir[2]
+    if (isIR(key) && key[0] === 'str' && key[1] === 'length') return
+    if (isIR(key) && inferSlotExpr(key, ctx) === 'num') {
+      verifyNumArrUses(key, cands, ctx)
+      return
+    }
+  }
+  if (op === 'write' && ir.length === 4 && localCand(ir[1]) >= 0) {
+    const key = ir[2]
+    const val = ir[3]
+    if (
+      isIR(key) &&
+      isIR(val) &&
+      inferSlotExpr(key, ctx) === 'num' &&
+      inferSlotExpr(val, ctx) === 'num'
+    ) {
+      verifyNumArrUses(key, cands, ctx)
+      verifyNumArrUses(val, cands, ctx)
+      return
+    }
+  }
+  if (op === 'method' && typeof ir[1] === 'string' && localCand(ir[2]) >= 0) {
+    if (ir[1] === 'pop' && ir.length === 3) return
+    if (
+      ir[1] === 'push' &&
+      ir.slice(3).every((a) => isIR(a) && a[0] !== 'spread' && inferSlotExpr(a, ctx) === 'num')
+    ) {
+      for (let i = 3; i < ir.length; i++) {
+        const ch = ir[i]
+        if (isIR(ch)) verifyNumArrUses(ch, cands, ctx)
+      }
+      return
+    }
+  }
+  for (let i = 1; i < ir.length; i++) {
+    const ch = ir[i]
+    if (isIR(ch)) verifyNumArrUses(ch, cands, ctx)
+  }
+}
+
+function findNumArrSlots(
+  arity: number,
+  slots: number,
+  body: readonly IR[],
+  arrSlots: readonly number[],
+  ctx: SlotCtx,
+): number[] {
+  if (arrSlots.length === 0 || ctx.opts.hasProxy) return []
+  const cands = new Set<number>()
+  for (const s of arrSlots) if (s >= arity) cands.add(s)
+  if (cands.size === 0) return []
+  const initCount = new Array<number>(slots).fill(0)
+  for (const stmt of body) collectNumArrInits(stmt, cands, initCount, ctx)
+  for (const s of [...cands]) if (initCount[s] !== 1) cands.delete(s)
+  for (const stmt of body) verifyNumArrUses(stmt, cands, ctx)
+  return arrSlots.filter((s) => cands.has(s))
+}
+
 function analyzeFnSlots(
   fnId: number,
   fn: Compiled,
@@ -360,9 +474,9 @@ function analyzeFnSlots(
   o: ResolvedOpts,
   inter: InterInfo,
 ) {
-  const res: FnSlots = { num: [], bool: [], prim: [], str: [], arr: [] }
+  const res: FnSlots = { num: [], bool: [], prim: [], str: [], arr: [], numArr: [] }
   if (fn.length !== 3) return res
-  const [, slots, body] = fn
+  const [arity, slots, body] = fn
   if (!inter.frozen && fnId > 0 && !seqDefinitelyReturns(body)) {
     const next = joinType(inter.rets[fnId], 'prim_other')
     if (next !== inter.rets[fnId]) {
@@ -393,11 +507,12 @@ function analyzeFnSlots(
       else if (t === 'arr' && !o.hasProxy) res.arr.push(s)
     }
   }
+  if (inter.frozen) res.numArr = findNumArrSlots(arity, slots, body, res.arr, ctx)
   return res
 }
 
 function extractPureFnSlots(slots: number, m: ReadonlyMap<number, PureVal>): FnSlots {
-  const res: FnSlots = { num: [], bool: [], prim: [], str: [], arr: [] }
+  const res: FnSlots = { num: [], bool: [], prim: [], str: [], arr: [], numArr: [] }
   for (let s = 0; s < slots; s++) if (m.has(s)) res[m.get(s) === 'num' ? 'num' : 'bool'].push(s)
   return res
 }
@@ -476,5 +591,6 @@ export function analyzeNativeTypes(fns: readonly Compiled[], opts: NativeTypeOpt
     bit32Slots: intFn.map((r) => r.bit32),
     strSlots: perFn.map((r) => r.str),
     arrSlots: perFn.map((r) => r.arr),
+    numArrSlots: perFn.map((r) => r.numArr),
   }
 }

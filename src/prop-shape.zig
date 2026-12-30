@@ -394,7 +394,15 @@ const ShapeTable = struct {
         }
         if (comptime feat.obj_extra) {
             if (std.mem.eql(u8, name, "__proto__")) return ObjectExtra.getPrototypeOf(&.{(V{ .collection = self }).read()});
+            if (self.kind == .array) {
+                const ap = Objects.protoSentinel(1, &.{});
+                defer ap.drop();
+                if (ap.collection.lookup(name)) |sl| return sl.read();
+            }
             if (std.mem.eql(u8, name, "toString") or std.mem.eql(u8, name, "hasOwnProperty") or std.mem.eql(u8, name, "valueOf") or std.mem.eql(u8, name, "propertyIsEnumerable") or std.mem.eql(u8, name, "constructor")) {
+                const own_p = ObjectExtra.getPrototypeOf(&.{(V{ .collection = self }).read()});
+                defer own_p.drop();
+                if (own_p == .collection) if (own_p.collection.lookup(name)) |sl| return sl.read();
                 const proto = Objects.protoSentinel(0, &.{});
                 defer proto.drop();
                 if (proto.collection.lookup(name)) |sl| return sl.read();

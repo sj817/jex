@@ -2,6 +2,7 @@
 // pure built-ins, constant modulo, and string/array .length fast paths.
 const std = @import("std");
 const bitwise = @import("codegen-bitwise.zig");
+const native_fn = @import("codegen-native-fn.zig");
 const Json = std.json.Value;
 const S = []const u8;
 const WriteError = std.Io.Writer.Error;
@@ -98,28 +99,24 @@ fn isValidBuiltinArg(e: anytype, arg: Json, pure: bool) bool {
     return pure or isProvablyNum(e, arg) or isProvablyBool(e, arg);
 }
 fn isBoolPredicateBuiltin(name: S) bool {
-    return is(name, "number_isNaN") or is(name, "global_isNaN") or
-        is(name, "number_isFinite") or is(name, "global_isFinite") or
-        is(name, "number_isInteger") or is(name, "number_isSafeInteger");
+    return is(name, "number_isNaN") or is(name, "global_isNaN") or is(name, "number_isFinite") or is(name, "global_isFinite") or is(name, "number_isInteger") or is(name, "number_isSafeInteger");
 }
 fn isPureBoolBuiltin(e: anytype, args: []const Json, pure: bool) bool {
     if (args.len == 0 or args[0] != .string) return false;
     const name = args[0].string;
     const bargs = args[1..];
     if (is(name, "global_Boolean")) return bargs.len == 0 or (bargs.len == 1 and isValidBuiltinArg(e, bargs[0], pure));
-    if (isBoolPredicateBuiltin(name)) return (pure and bargs.len == 0) or (bargs.len == 1 and isValidBuiltinArg(e, bargs[0], pure));
-    return false;
+    return isBoolPredicateBuiltin(name) and ((pure and bargs.len == 0) or (bargs.len == 1 and isValidBuiltinArg(e, bargs[0], pure)));
 }
 fn isPureNumBuiltin(e: anytype, args: []const Json, pure: bool) bool {
     if (args.len == 0 or args[0] != .string) return false;
     const name = args[0].string;
     const bargs = args[1..];
     if (is(name, "date_now") or is(name, "perf_now")) return bargs.len == 0;
-    if (is(name, "global_Number")) return bargs.len == 0 or (bargs.len == 1 and isValidBuiltinArg(e, bargs[0], pure));
-    return false;
+    return is(name, "global_Number") and (bargs.len == 0 or (bargs.len == 1 and isValidBuiltinArg(e, bargs[0], pure)));
 }
 
-const LenInfo = union(enum) { str_slot: usize, arr_slot: usize, str_lit: S };
+const LenInfo = union(enum) { str_slot: usize, arr_slot: usize, num_arr_slot: usize, str_lit: S };
 fn unboxedLen(e: anytype, args: []const Json) ?LenInfo {
     if (e.async_mode or args.len != 2) return null;
     if (args[1] != .array or args[1].array.items.len != 2 or !is(tag(args[1]), "str")) return null;
@@ -129,6 +126,7 @@ fn unboxedLen(e: anytype, args: []const Json) ?LenInfo {
     if (!is(tag(args[0]), "local") or at(args[0], 1) != .integer) return null;
     const s: usize = @intCast(at(args[0], 1).integer);
     if (e.isStrSlot(s)) return .{ .str_slot = s };
+    if (!e.has_proxy and e.isNumArrSlot(s)) return .{ .num_arr_slot = s };
     if (!e.has_proxy and e.isArrSlot(s)) return .{ .arr_slot = s };
     return null;
 }
@@ -136,6 +134,7 @@ fn emitLenInfo(e: anytype, li: LenInfo) WriteError!void {
     switch (li) {
         .str_slot => |s| try e.out.print("NativeMath.strLenCached(vars[{d}], &sm_{d})", .{ s, s }),
         .arr_slot => |s| try e.out.print("NativeMath.arrLen(vars[{d}])", .{s}),
+        .num_arr_slot => |s| try e.out.print("@as(f64, @floatFromInt(na_{d}.len))", .{s}),
         .str_lit => |lit| {
             try e.put("NativeMath.strLen(str(\"");
             try e.escaped(lit);
@@ -217,14 +216,20 @@ pub fn isProvablyNum(e: anytype, n: Json) bool {
     if (is(op, "local") or is(op, "stepLocal")) return args.len >= 1 and args[0] == .integer and e.isNumSlot(@intCast(args[0].integer));
     return isProvablyNumOp(e, op, args);
 }
+fn numArrGetSlot(e: anytype, n: Json) ?usize {
+    if (n != .array or n.array.items.len != 3 or !is(tag(n), "get")) return null;
+    const s = native_fn.knownNumArrSlot(e, at(n, 1)) orelse return null;
+    return if (isProvablyNum(e, at(n, 2))) s else null;
+}
 fn isProvablyNumOp(e: anytype, op: S, args: []const Json) bool {
+    if (is(op, "pos") and args.len == 1 and numArrGetSlot(e, args[0]) != null) return true;
     if (is(op, "neg") or is(op, "pos") or is(op, "~")) return args.len == 1 and isProvablyNum(e, args[0]);
     if (binInfixOp(op) != null or binFnPrefix(op) != null) return args.len == 2 and isProvablyNum(e, args[0]) and isProvablyNum(e, args[1]);
     if (is(op, "call")) return isDirectNumCall(e, args);
     if (is(op, "math")) return isPureMath(e, args);
     if (is(op, "builtin")) return isPureNumBuiltin(e, args, false);
     if (is(op, "get")) return unboxedLen(e, args) != null;
-    if (is(op, "method")) return unboxedCharCodeAt(e, args) != null;
+    if (is(op, "method")) return unboxedCharCodeAt(e, args) != null or native_fn.isNumArrPurePush(e, args);
     if (is(op, "?:")) return args.len == 3 and isFastCond(e, args[0]) and isProvablyNum(e, args[1]) and isProvablyNum(e, args[2]);
     if (is(op, "lazy") and args.len == 3) {
         if (is(args[0].string, "??") or is(args[0].string, "default")) return isProvablyNum(e, args[1]);
@@ -285,6 +290,10 @@ pub fn emitNumStepLocal(e: anytype, slot: usize, inc: bool, prefix: bool) WriteE
     e.serial += 1;
     const id = e.serial;
     const sign: S = if (inc) "+" else "-";
+    if (e.isI32Slot(slot)) {
+        if (prefix) return e.out.print("istep{d}: {{ i_{d} {s}= 1; break :istep{d} @as(f64, @floatFromInt(i_{d})); }}", .{ id, slot, sign, id, slot });
+        return e.out.print("istep{d}: {{ const _o{d} = i_{d}; i_{d} = _o{d} {s} 1; break :istep{d} @as(f64, @floatFromInt(_o{d})); }}", .{ id, id, slot, slot, id, sign, id, id });
+    }
     if (prefix) return e.out.print("nstep{d}: {{ n_{d} {s}= 1.0; break :nstep{d} n_{d}; }}", .{ id, slot, sign, id, slot });
     try e.out.print("nstep{d}: {{ const _o{d} = n_{d}; n_{d} = _o{d} {s} 1.0; break :nstep{d} _o{d}; }}", .{ id, id, slot, slot, id, sign, id, id });
 }
@@ -308,10 +317,9 @@ fn emitNumMath(e: anytype, args: []const Json, pure: bool) WriteError!void {
         return e.put("})");
     }
     if (is(name, "min") or is(name, "max")) {
-        const is_min = is(name, "min");
-        if (margs.len == 0) return e.put(if (is_min) "std.math.inf(f64)" else "(-std.math.inf(f64))");
+        if (margs.len == 0) return e.put(if (is(name, "min")) "std.math.inf(f64)" else "(-std.math.inf(f64))");
         if (margs.len == 1) return emitNumExpr(e, margs[0], pure);
-        for (0..margs.len - 1) |_| try e.put(if (is_min) "NativeMath.min2(" else "NativeMath.max2(");
+        for (0..margs.len - 1) |_| try e.put(if (is(name, "min")) "NativeMath.min2(" else "NativeMath.max2(");
         try emitNumExpr(e, margs[0], pure);
         for (margs[1..]) |arg| {
             try e.put(", ");
@@ -320,8 +328,7 @@ fn emitNumMath(e: anytype, args: []const Json, pure: bool) WriteError!void {
         }
         return;
     }
-    const pfx = unaryMathPrefix(name) orelse binaryMathPrefix(name).?;
-    try e.out.print("{s}(", .{pfx});
+    try e.out.print("{s}(", .{unaryMathPrefix(name) orelse binaryMathPrefix(name).?});
     if (margs.len > 0) try emitNumExpr(e, margs[0], pure) else try e.put("std.math.nan(f64)");
     if (unaryMathPrefix(name) == null) {
         try e.put(", ");
@@ -341,8 +348,7 @@ fn tryEmitNumBuiltin(e: anytype, args: []const Json, pure: bool) WriteError!bool
         try e.put("@as(f64, 0.0)");
         return true;
     }
-    const arg_bool = if (pure) isPureBoolExpr(e, bargs[0]) else isProvablyBool(e, bargs[0]);
-    if (arg_bool) {
+    if (if (pure) isPureBoolExpr(e, bargs[0]) else isProvablyBool(e, bargs[0])) {
         try e.put("(if (");
         try emitBoolExpr(e, bargs[0], pure);
         try e.put(") @as(f64, 1.0) else @as(f64, 0.0))");
@@ -366,6 +372,7 @@ pub fn emitNumOp(e: anytype, op: S, args: []const Json, pure: bool) WriteError!v
         return e.out.print("n_{d}", .{s});
     }
     if (is(op, "stepLocal")) return emitNumStepLocal(e, @intCast(args[0].integer), args[1].bool, args[2].bool);
+    if (is(op, "pos")) if (numArrGetSlot(e, args[0])) |s| return native_fn.emitNumArrGet(e, s, at(args[0], 2), true);
     if (is(op, "neg") or is(op, "pos") or is(op, "~")) {
         try e.put(if (is(op, "neg")) "(-(" else if (is(op, "~")) "NativeMath.bnot(" else "(");
         try emitNumExpr(e, args[0], pure);
@@ -398,7 +405,7 @@ pub fn emitNumOp(e: anytype, op: S, args: []const Json, pure: bool) WriteError!v
     if (is(op, "math")) return emitNumMath(e, args, pure);
     if (is(op, "builtin") and try tryEmitNumBuiltin(e, args, pure)) return;
     if (is(op, "get")) if (unboxedLen(e, args)) |li| return emitLenInfo(e, li);
-    if (is(op, "method")) if (unboxedCharCodeAt(e, args)) |cc| return emitCharCodeAt(e, cc);
+    if (is(op, "method")) if (unboxedCharCodeAt(e, args)) |cc| return emitCharCodeAt(e, cc) else if (native_fn.isNumArrPurePush(e, args)) return native_fn.emitNumArrPush(e, @intCast(at(args[1], 1).integer), args[2..]);
     if (is(op, "?:")) {
         try e.put("(if (NativeMath.cond(");
         try emitBoolExpr(e, args[0], pure);
@@ -447,14 +454,7 @@ fn tryEmitBoolBuiltin(e: anytype, args: []const Json, pure: bool) WriteError!boo
         try e.put(if (is(name, "global_isFinite")) ") true else true)" else ") false else false)");
         return true;
     }
-    const pfx: S = if (is(name, "number_isNaN") or is(name, "global_isNaN"))
-        "std.math.isNan("
-    else if (is(name, "number_isFinite") or is(name, "global_isFinite"))
-        "std.math.isFinite("
-    else if (is(name, "number_isInteger"))
-        "NativeMath.isInteger("
-    else
-        "NativeMath.isSafeInteger(";
+    const pfx: S = if (is(name, "number_isNaN") or is(name, "global_isNaN")) "std.math.isNan(" else if (is(name, "number_isFinite") or is(name, "global_isFinite")) "std.math.isFinite(" else if (is(name, "number_isInteger")) "NativeMath.isInteger(" else "NativeMath.isSafeInteger(";
     try e.put(pfx);
     try emitNumExpr(e, bargs[0], pure);
     try e.put(")");
@@ -486,7 +486,7 @@ pub fn emitBoolOp(e: anytype, op: S, args: []const Json, pure: bool) WriteError!
     if (cmpInfixOp(op)) |cmp| {
         const is_eq = is(cmp, "==") or is(cmp, "!=");
         const bool_eq = is_eq and (if (pure) (isPureBoolExpr(e, args[0]) and isPureBoolExpr(e, args[1])) else (isProvablyBool(e, args[0]) and isProvablyBool(e, args[1])));
-        if (!bool_eq and try bitwise.tryEmitIntCmp(e, cmp, args[0], args[1], pure)) return;
+        if (!bool_eq and (try bitwise.tryEmitIntCmp(e, cmp, args[0], args[1], pure) or try native_fn.tryEmitLenCmp(e, cmp, args[0], args[1], pure))) return;
         try e.put("(");
         if (bool_eq) try emitBoolExpr(e, args[0], pure) else try emitNumExpr(e, args[0], pure);
         try e.out.print(" {s} ", .{cmp});
@@ -528,26 +528,21 @@ pub fn tryEmitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
             return true;
         }
     }
-    if (is(op, "method") and args.len >= 2 and args[0] == .string) {
-        if (knownArrSlot(e, args[1])) |s| {
-            if (is(args[0].string, "push") and args.len == 3 and canBorrowArrVal(e, args[2])) {
-                try e.out.print("NativeMath.arrPush1(vars[{d}], ", .{s});
-                try e.emit(args[2]);
-                try e.put(")");
-                return true;
-            }
-            if (is(args[0].string, "pop") and args.len == 2) {
-                try e.out.print("NativeMath.arrPop(vars[{d}])", .{s});
-                return true;
-            }
+    if (try native_fn.tryEmitNumArrCall(e, op, args)) return true;
+    if (is(op, "method") and args.len >= 2 and args[0] == .string) if (knownArrSlot(e, args[1])) |s| {
+        if (is(args[0].string, "push") and args.len == 3 and canBorrowArrVal(e, args[2])) {
+            try e.out.print("NativeMath.arrPush1(vars[{d}], ", .{s});
+            try e.emit(args[2]);
+            try e.put(")");
+            return true;
         }
-    }
-    const is_num = (is(op, "call") and isDirectNumCall(e, args)) or
-        (is(op, "math") and isPureMath(e, args)) or
-        (is(op, "builtin") and isPureNumBuiltin(e, args, false)) or
-        (is(op, "method") and unboxedCharCodeAt(e, args) != null);
-    const is_bool = !is_num and ((is(op, "call") and isDirectBoolCall(e, args)) or
-        (is(op, "builtin") and isPureBoolBuiltin(e, args, false)));
+        if (is(args[0].string, "pop") and args.len == 2) {
+            try e.out.print("NativeMath.arrPop(vars[{d}])", .{s});
+            return true;
+        }
+    };
+    const is_num = (is(op, "call") and isDirectNumCall(e, args)) or (is(op, "math") and isPureMath(e, args)) or (is(op, "builtin") and isPureNumBuiltin(e, args, false)) or (is(op, "method") and unboxedCharCodeAt(e, args) != null);
+    const is_bool = !is_num and ((is(op, "call") and isDirectBoolCall(e, args)) or (is(op, "builtin") and isPureBoolBuiltin(e, args, false)));
     if (!is_num and !is_bool) return false;
     try e.put(if (is_num) "num(" else "boolean(");
     if (is_num) try emitNumOp(e, op, args, false) else try emitBoolOp(e, op, args, false);
@@ -561,6 +556,7 @@ pub fn tryEmitGetOrWrite(e: anytype, write: bool, args: []const Json) WriteError
         try e.put(")");
         return true;
     };
+    if (try native_fn.tryEmitNumArrGetOrWrite(e, write, args)) return true;
     const s = knownArrSlot(e, args[0]) orelse return false;
     if (!isProvablyNum(e, args[1])) return false;
     if (write and !canBorrowArrVal(e, args[2])) return false;
@@ -581,6 +577,7 @@ pub fn tryEmitCoercedNum(e: anytype, n: Json) WriteError!bool {
     if (e.async_mode or n != .array or n.array.items.len == 0) return false;
     var cur = n;
     if (!e.has_bigint and !e.has_symbol and is(tag(cur), "pos") and cur.array.items.len == 2) cur = at(cur, 1);
+    if (try native_fn.tryEmitNumArrCoerced(e, cur)) return true;
     if (cur != .array or cur.array.items.len != 3 or !is(tag(cur), "get")) return false;
     const s = knownArrSlot(e, at(cur, 1)) orelse return false;
     if (!isProvablyNum(e, at(cur, 2))) return false;

@@ -108,7 +108,13 @@ const CollectionOps = struct {
     fn getStrSlow(base: V, name: []const u8, ic: ?*PropIC) V {
         if (base == .collection) return getCollectionProp(base, base.collection, name, ic);
         if (base == .callable) return CallableProps.getProp(base, str(name));
-        if (base == .str) return Builtins.stringProperty(base.str.bytes, name);
+        if (base == .str) {
+            const sv = Builtins.stringProperty(base.str.bytes, name);
+            if (sv != .undef or (comptime !feat.obj_extra)) return sv;
+            const sp = Objects.protoSentinel(2, &.{});
+            defer sp.drop();
+            return if (sp.collection.lookup(name)) |sl| sl.read() else .undef;
+        }
         if (base == .nil or base == .undef) return Flow.throwError("TypeError", if (base == .nil) "Cannot read properties of null" else "Cannot read properties of undefined");
         if (base == .num or base == .boolean) {
             if (comptime feat.obj_extra) {

@@ -1,6 +1,6 @@
 # Jex
 
-`JavaScript → Executable` · **`v0.1.0-alpha.59`** · Windows x64
+`JavaScript → Executable` · **`v0.1.0-alpha.60`** · Windows x64
 
 将 TypeScript / JavaScript 提前编译（AOT）为独立原生机器码可执行文件
 
@@ -115,18 +115,18 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 
 ## 实测基准
 
-> 当前已完成对象紧缩、隐藏类与单态内联缓存、无装箱数值/布尔/位运算、RegExp 栈缓冲与 HTTP 零拷贝热路径优化，尚未实施全量静态对象去装箱与跨模块特化，以下数据不代表最终性能
+> 当前已完成对象紧缩、隐藏类与单态内联缓存、无装箱数值/布尔/位运算/字符串扫描/密集 `f64` 数组、RegExp 栈缓冲与 HTTP 零拷贝热路径优化，尚未实施全量静态对象去装箱与跨模块特化，以下数据不代表最终性能
 
-23 包基准：**15/23** 零修改直编通过，内置 `compat/` 零配置 **22/23** 通过，另含 55 模块 `qs` 与 `@koa/router@13` 零修改直编通过
+31 包基准：**23/31** 零修改直编通过（含 641 模块 `lodash-es`、73 模块 `yaml`、55 模块 `qs`、`cors`、`lru-cache`），内置 `compat/` 零配置 **31/31（100%）** 通过
 
 | 计算基准（`--fast`） | Node 24 计算 | Jex 计算 | 提速 | 端到端（Node / Jex） |
 | --- | ---: | ---: | ---: | ---: |
-| `fib(38)` | 212.6 ms | 160.0 ms | 1.33x | 320.4 ms / 169.9 ms |
-| `mandelbrot (400×400)` | 10.1 ms | 6.6 ms | 1.53x | 117.5 ms / 14.9 ms |
-| `sum_loop (50M)` | 51.7 ms | 36.9 ms | 1.40x | 160.6 ms / 46.8 ms |
-| `bitwise (30M)` | 92.0 ms | 35.9 ms | 2.56x | 203.0 ms / 45.8 ms |
-| `char_scan (40M)` | 120.7 ms | 103.3 ms | 1.17x | 230.7 ms / 114.3 ms |
-| `arr_ops (20M)` | 12.6 ms | 103.5 ms | 0.12x | 128.1 ms / 113.2 ms |
+| `fib(38)` | 212.0 ms | 156.4 ms | 1.36x | 344.3 ms / 169.0 ms |
+| `mandelbrot (400×400)` | 10.6 ms | 6.5 ms | 1.62x | 142.9 ms / 15.2 ms |
+| `sum_loop (50M)` | 51.7 ms | 37.7 ms | 1.37x | 192.8 ms / 57.6 ms |
+| `bitwise (30M)` | 90.9 ms | 35.6 ms | 2.55x | 213.6 ms / 46.3 ms |
+| `char_scan (40M)` | 125.0 ms | 49.6 ms | 2.52x | 284.8 ms / 59.2 ms |
+| `arr_ops (20M)` | 13.0 ms | 10.2 ms | 1.27x | 132.3 ms / 20.3 ms |
 
 | Web 框架 / 应用 | 模式 | 体积 | Node 冷启动 | Jex 冷启动 | 顺序 req/s（Node / Jex） | 并发 req/s（Node / Jex） |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -135,8 +135,8 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 | `fastify@5.12.10` | 内置 `compat/` `--fast` | 3.64 MB | 362.7 ms | 21.0 ms | 2861 / 4235 | 5481 / 9880 |
 | `koa@2.16.4` | 内置 `compat/` `--fast` | 3.49 MB | 357.3 ms | 29.9 ms | 2472 / 3394 | 4130 / 4776 |
 | `koa@3.3.1` | 内置 `compat/` `--fast` | 3.49 MB | 299.4 ms | 26.9 ms | 2696 / 3307 | 3982 / 7157 |
-| `express@4.21.2` 全栈 | 内置 `compat/` `--fast` | 11.80 MB | 241.1 ms | 57.6 ms | 2962 / 3218 | 5873 / 8983 |
-| `express@5.3.0` 全栈 | 内置 `compat/` `--fast` | 13.33 MB | 247.7 ms | 67.2 ms | 2949 / 2858 | 7302 / 6001 |
+| `express@4.21.2` 全栈 | 内置 `compat/` `--fast` | 11.80 MB | 300.4 ms | 59.2 ms | 2675 / 2830 | 5440 / 7815 |
+| `express@5.3.0` 全栈 | 内置 `compat/` `--fast` | 13.33 MB | 285.2 ms | 86.4 ms | 2337 / 3089 | 4867 / 6739 |
 | 原生 SQLite API | 零依赖 `--fast` | 4.18 MB | 199.1 ms | 26.9 ms | 4029 / 4666 | 4717 / 7351 |
 
 ## 文档

@@ -9,14 +9,8 @@ const ErrorExtra = struct {
         defer pack.free();
         const text = if (msg_v == .undef) str("") else if (msg_v == .str) msg_v.read() else plus(str(""), msg_v.read());
         for ([_]V{ str("name"), str(err_name), str("message"), text }) |v| pack.add(v);
-        if (errs) |arr| {
-            pack.add(str("errors"));
-            pack.add(arr);
-        }
-        if (extractCause(opt)) |c| {
-            pack.add(str("cause"));
-            pack.add(c);
-        }
+        if (errs) |arr| for ([_]V{ str("errors"), arr }) |v| pack.add(v);
+        if (extractCause(opt)) |c| for ([_]V{ str("cause"), c }) |v| pack.add(v);
         const value = Collection.make(false, pack.values.items);
         value.collection.is_error = true;
         CallStack.attach(value.collection);
@@ -39,19 +33,12 @@ const ErrorExtra = struct {
     }
     fn isErrorNamed(comptime err_name: []const u8, value: V) V {
         defer value.drop();
-        if (value == .collection and value.collection.is_error) {
-            if (value.collection.class_id) |cid| {
-                var cursor: ?usize = cid;
-                while (cursor) |id| : (cursor = Class.table[id].parent) {
-                    if (Class.table[id].builtin_error) |bn| {
-                        if (std.mem.eql(u8, bn, err_name)) return boolean(true);
-                    }
-                }
-            }
-            if (value.collection.lookup("name")) |slot| {
-                if (slot.* == .str and std.mem.eql(u8, slot.str.bytes, err_name)) return boolean(true);
-            }
+        if (value != .collection or !value.collection.is_error) return boolean(false);
+        var cursor = value.collection.class_id;
+        while (cursor) |id| : (cursor = Class.table[id].parent) {
+            if (Class.table[id].builtin_error) |bn| if (std.mem.eql(u8, bn, err_name)) return boolean(true);
         }
+        if (value.collection.lookup("name")) |slot| if (slot.* == .str and std.mem.eql(u8, slot.str.bytes, err_name)) return boolean(true);
         return boolean(false);
     }
 };
@@ -245,20 +232,10 @@ const ObjectExtra = struct {
         return switch (c.kind) {
             .object => blk: {
                 if (key.len > 0 and key[0] == 0) break :blk .undef;
-                if (c.lookup(key)) |slot| {
-                    const is_enum = !LangOps.isErrorHiddenKey(c, key);
-                    break :blk makeDescriptor(CallableProps.rehydrateOwner(slot.*, obj), wr, is_enum, cfg);
-                }
+                if (c.lookup(key)) |slot| break :blk makeDescriptor(CallableProps.rehydrateOwner(slot.*, obj), wr, !LangOps.isErrorHiddenKey(c, key), cfg);
                 const g = LangOps.lookupAccessor(c, "\x00g:", key);
                 const s = LangOps.lookupAccessor(c, "\x00s:", key);
-                if (g != null or s != null) {
-                    break :blk Collection.make(false, &.{
-                        str("get"),          if (g) |gv| gv.read() else .undef,
-                        str("set"),          if (s) |sv| sv.read() else .undef,
-                        str("enumerable"),   boolean(true),
-                        str("configurable"), boolean(cfg),
-                    });
-                }
+                if (g != null or s != null) break :blk Collection.make(false, &.{ str("get"), if (g) |gv| gv.read() else .undef, str("set"), if (s) |sv| sv.read() else .undef, str("enumerable"), boolean(true), str("configurable"), boolean(cfg) });
                 break :blk .undef;
             },
             .array => blk: {
@@ -333,18 +310,12 @@ const ObjectExtra = struct {
         while (iter.next()) |item| : (idx += 1) {
             defer item.drop();
             const raw_key = cb.callable.callback(&.{ item, Builtins.size(idx) });
-            if (pending != null) {
-                raw_key.drop();
-                res.drop();
-                return .undef;
-            }
             defer raw_key.drop();
+            if (pending != null) return SetExtra.abortSet(res);
             if (as_map) {
                 const table = res.collection.data.table.?;
                 const nk = MapTable.normalizeKey(raw_key);
-                if (table.index.get(nk)) |pos| {
-                    table.entries.items[pos].value.collection.pushItem(item.read());
-                } else {
+                if (table.index.get(nk)) |pos| table.entries.items[pos].value.collection.pushItem(item.read()) else {
                     const arr = Collection.make(true, &.{item.read()});
                     defer arr.drop();
                     table.set(res.collection, nk, arr, false);
@@ -352,9 +323,7 @@ const ObjectExtra = struct {
             } else {
                 const key = Objects.keyString(raw_key);
                 defer key.drop();
-                if (res.collection.lookup(key.str.bytes)) |slot| {
-                    slot.collection.pushItem(item.read());
-                } else res.collection.appendPair(key.read(), Collection.make(true, &.{item.read()}));
+                if (res.collection.lookup(key.str.bytes)) |slot| slot.collection.pushItem(item.read()) else res.collection.appendPair(key.read(), Collection.make(true, &.{item.read()}));
             }
         }
         return res;
@@ -374,20 +343,15 @@ const ObjectExtra = struct {
             if (Objects.proto_sentinels[0]) |op| if (v.collection.id == op.id) return .nil;
             if (comptime @hasDecl(Class, "protoOf")) if (Class.protoOf(v.collection)) |pv| return pv;
         }
-        if (v == .callable) return Objects.protoSentinel(4, &.{});
-        if (v == .str) return Objects.protoSentinel(2, &.{});
-        if (v == .num) return Objects.protoSentinel(3, &.{});
-        if (v == .collection) {
-            if (v.collection.kind == .array) return Objects.protoSentinel(1, &.{});
-            if (comptime Objects.proto_sentinels.len >= 12) switch (v.collection.kind) {
-                .regexp => return Objects.protoSentinel(6, &.{}),
-                .date => return Objects.protoSentinel(7, &.{}),
-                .map => return Objects.protoSentinel(8, &.{}),
-                .set => return Objects.protoSentinel(9, &.{}),
-                .weak_map => return Objects.protoSentinel(10, &.{}),
-                .weak_set => return Objects.protoSentinel(11, &.{}),
-                else => {},
-            };
+        if (comptime feat.obj_extra) {
+            if (v == .callable) return Objects.protoSentinel(4, &.{});
+            if (v == .str) return Objects.protoSentinel(2, &.{});
+            if (v == .num) return Objects.protoSentinel(3, &.{});
+            if (v == .collection) {
+                inline for (.{ .{ .array, 1 }, .{ .regexp, 6 }, .{ .date, 7 }, .{ .map, 8 }, .{ .set, 9 }, .{ .weak_map, 10 }, .{ .weak_set, 11 } }) |m| {
+                    if (v.collection.kind == m[0]) return Objects.protoSentinel(m[1], &.{});
+                }
+            }
         }
         return Objects.protoSentinel(0, &.{});
     }
@@ -490,20 +454,16 @@ const SetExtra = struct {
         }
         fn next(self: *SetLikeIter) ?V {
             if (self.table) |t| {
-                while (self.cursor < t.entries.items.len) {
-                    const row = t.entries.items[self.cursor];
+                while (self.cursor < t.entries.items.len) : (self.cursor += 1) if (t.entries.items[self.cursor].active) {
                     self.cursor += 1;
-                    if (row.active) return row.key.read();
-                }
+                    return t.entries.items[self.cursor - 1].key.read();
+                };
                 return null;
             }
             if (self.next_fn) |nf| {
                 const step = nf.call(&.{});
-                if (pending != null) {
-                    step.drop();
-                    return null;
-                }
                 defer step.drop();
+                if (pending != null) return null;
                 if (step != .collection or step.collection.kind != .object) {
                     _ = Flow.throwError("TypeError", "Iterator result is not an object");
                     return null;
@@ -536,9 +496,7 @@ const SetExtra = struct {
             src.iterators -= 1;
             src.compact();
         }
-        var i: usize = 0;
-        while (i < src.entries.items.len) : (i += 1) {
-            const row = src.entries.items[i];
+        for (src.entries.items) |row| {
             if (!row.active) continue;
             const k = row.key.read();
             defer k.drop();
@@ -560,24 +518,16 @@ const SetExtra = struct {
     }
     fn setCombine(src: *MapTable, rec: SetLike, comptime op: enum { uni, inter, diff, sym }) V {
         const this_size: f64 = @floatFromInt(src.count);
-        if (comptime op == .inter or op == .diff) {
-            if (this_size <= rec.size) return scanSrcWithOther(src, rec, if (comptime op == .inter) .inter else .diff);
-        }
+        if (comptime op == .inter or op == .diff) if (this_size <= rec.size) return scanSrcWithOther(src, rec, if (comptime op == .inter) .inter else .diff);
         var it = SetLikeIter.open(rec) orelse return .undef;
         defer it.deinit();
         const res = if (comptime op == .inter) Collection.makeTable(.set) else cloneSet(src);
         while (it.next()) |item| {
             defer item.drop();
             const rt = res.collection.data.table.?;
-            if (comptime op == .uni) {
-                rt.set(res.collection, item, .undef, true);
-            } else if (comptime op == .inter) {
+            if (comptime op == .uni) rt.set(res.collection, item, .undef, true) else if (comptime op == .inter) {
                 if (src.has(item)) rt.set(res.collection, item, .undef, true);
-            } else if (comptime op == .diff) {
-                _ = rt.delete(item);
-            } else if (src.has(item)) {
-                _ = rt.delete(item);
-            } else rt.set(res.collection, item, .undef, true);
+            } else if (comptime op == .diff) _ = rt.delete(item) else if (src.has(item)) _ = rt.delete(item) else rt.set(res.collection, item, .undef, true);
         }
         return if (pending != null) abortSet(res) else res;
     }
@@ -594,5 +544,54 @@ const SetExtra = struct {
         if (comptime eq(u8, name, "isSubsetOf")) return if (this_size > rec.size) boolean(false) else scanSrcWithOther(src, rec, .subset);
         if (comptime eq(u8, name, "isSupersetOf")) return if (this_size < rec.size) boolean(false) else allOtherInSrc(src, rec, true);
         return if (this_size <= rec.size) scanSrcWithOther(src, rec, .disjoint) else allOtherInSrc(src, rec, false);
+    }
+};
+
+const GlobalStatics = struct {
+    const BASE_ID: u32 = 0x7F00_0000;
+    const OBJ_ID: u32 = BASE_ID + 1;
+
+    fn wrapFn(comptime f: *const fn ([]const V) V, comptime arity: u16, comptime id: u32) V {
+        const S = struct {
+            fn run(frame: Frame) V {
+                return f(frame.args);
+            }
+        };
+        return .{ .callable = .{ .code = S.run, .arity = arity, .named = BASE_ID + id, .env = null } };
+    }
+    fn wrapTag(comptime f: anytype, comptime tag: anytype, comptime id: u32) V {
+        const S = struct {
+            fn run(frame: Frame) V {
+                return if (@TypeOf(tag) == IterMode) f(tag, frame.args) else f(frame.args, tag);
+            }
+        };
+        return .{ .callable = .{ .code = S.run, .arity = 1, .named = BASE_ID + id, .env = null } };
+    }
+    fn attachObject(p: *Collection) void {
+        inline for (.{ .{ "keys", .keys, 100 }, .{ "values", .values, 101 }, .{ "entries", .entries, 102 } }) |e| CallableProps.appendRaw(p, str(e[0]), wrapTag(Objects.objectEnum, @as(IterMode, e[1]), e[2]));
+        inline for (.{ .{ "fromEntries", Objects.objectFromEntries, 1, 103 }, .{ "assign", Objects.objectAssign, 2, 104 }, .{ "hasOwn", Objects.objectHasOwn, 2, 105 }, .{ "is", Objects.objectIs, 2, 106 }, .{ "create", ObjectExtra.create, 2, 107 }, .{ "defineProperty", ObjectExtra.defineProperty, 3, 108 }, .{ "defineProperties", Es2025Extra.defineProperties, 2, 109 }, .{ "getOwnPropertyNames", ObjectExtra.getOwnPropertyNames, 1, 110 }, .{ "getOwnPropertyDescriptor", ObjectExtra.getOwnPropertyDescriptor, 2, 111 }, .{ "getOwnPropertyDescriptors", Es2025Extra.getOwnPropertyDescriptors, 1, 112 }, .{ "getPrototypeOf", ObjectExtra.getPrototypeOf, 1, 113 }, .{ "setPrototypeOf", ObjectExtra.setPrototypeOf, 2, 114 }, .{ "freeze", ObjectExtra.freeze, 1, 115 }, .{ "isFrozen", ObjectExtra.isFrozen, 1, 116 }, .{ "seal", ObjectExtra.seal, 1, 117 }, .{ "isSealed", ObjectExtra.isSealed, 1, 118 }, .{ "preventExtensions", ObjectExtra.preventExtensions, 1, 119 }, .{ "isExtensible", ObjectExtra.isExtensible, 1, 120 }, .{ "groupBy", ObjectExtra.groupBy, 2, 121 } }) |e| CallableProps.appendRaw(p, str(e[0]), wrapFn(e[1], e[2], e[3]));
+        if (comptime feat.symbol) CallableProps.appendRaw(p, str("getOwnPropertySymbols"), wrapFn(SymbolRuntime.getOwnPropertySymbols, 1, 122));
+    }
+    fn attachCommon(p: *Collection, comptime kind: enum { arr, str_t, num_t, sym, date, buf, u8a, prom }) void {
+        const put = CallableProps.appendRaw;
+        switch (comptime kind) {
+            .arr => inline for (.{ .{ "isArray", Builtins.isArray, 1, 130 }, .{ "from", Objects.arrayFrom, 1, 131 }, .{ "of", Objects.arrayOf, 0, 132 } }) |e| put(p, str(e[0]), wrapFn(e[1], e[2], e[3])),
+            .str_t => inline for (.{ .{ "fromCharCode", StringExtra.fromCharCode, 1, 135 }, .{ "fromCodePoint", StringExtra.fromCodePoint, 1, 136 }, .{ "raw", NumberFmt.stringRaw, 1, 137 } }) |e| put(p, str(e[0]), wrapFn(e[1], e[2], e[3])),
+            .num_t => {
+                inline for (.{ .{ "isNaN", NumberBuiltin.numberIsNaN, 1, 140 }, .{ "isFinite", NumberBuiltin.numberIsFinite, 1, 141 }, .{ "isInteger", NumberBuiltin.numberIsInteger, 1, 142 }, .{ "isSafeInteger", NumberBuiltin.numberIsSafeInteger, 1, 143 }, .{ "parseInt", NumberBuiltin.parseInt, 2, 144 }, .{ "parseFloat", NumberBuiltin.parseFloat, 1, 145 } }) |e| put(p, str(e[0]), wrapFn(e[1], e[2], e[3]));
+                inline for (.{ .{ "MAX_VALUE", std.math.floatMax(f64) }, .{ "MIN_VALUE", 5e-324 }, .{ "MAX_SAFE_INTEGER", 9007199254740991.0 }, .{ "MIN_SAFE_INTEGER", -9007199254740991.0 }, .{ "EPSILON", std.math.floatEps(f64) }, .{ "NaN", std.math.nan(f64) }, .{ "POSITIVE_INFINITY", std.math.inf(f64) }, .{ "NEGATIVE_INFINITY", -std.math.inf(f64) } }) |c| put(p, str(c[0]), num(c[1]));
+            },
+            .sym => if (comptime feat.symbol) {
+                inline for (.{ .{ "for", SymbolRuntime.forKey, 1, 150 }, .{ "keyFor", SymbolRuntime.keyFor, 1, 151 } }) |e| put(p, str(e[0]), wrapFn(e[1], e[2], e[3]));
+                inline for (.{ .{ "iterator", SymbolRuntime.ITERATOR_ID, "Symbol.iterator" }, .{ "asyncIterator", SymbolRuntime.ASYNC_ITERATOR_ID, "Symbol.asyncIterator" }, .{ "toStringTag", SymbolRuntime.TO_STRING_TAG_ID, "Symbol.toStringTag" }, .{ "dispose", SymbolRuntime.DISPOSE_ID, "Symbol.dispose" }, .{ "asyncDispose", SymbolRuntime.ASYNC_DISPOSE_ID, "Symbol.asyncDispose" }, .{ "hasInstance", SymbolRuntime.HAS_INSTANCE_ID, "Symbol.hasInstance" }, .{ "species", SymbolRuntime.SPECIES_ID, "Symbol.species" }, .{ "toPrimitive", SymbolRuntime.TO_PRIMITIVE_ID, "Symbol.toPrimitive" } }) |wk| put(p, str(wk[0]), SymbolRuntime.makeWellKnown(wk[1], wk[2]));
+            },
+            .date => if (comptime feat.date) inline for (.{ .{ "now", DateBuiltin.dateNow, 0, 155 }, .{ "UTC", DateBuiltin.dateUtc, 7, 156 }, .{ "parse", DateBuiltin.dateParse, 1, 157 } }) |e| put(p, str(e[0]), wrapFn(e[1], e[2], e[3])),
+            .buf => if (comptime feat.binary) {
+                inline for (.{ .{ "alloc", true, 160 }, .{ "allocUnsafe", false, 161 } }) |e| put(p, str(e[0]), wrapTag(BufferBuiltin.bufferAlloc, @as(bool, e[1]), e[2]));
+                inline for (.{ .{ "from", BufferBuiltin.bufferFrom, 1, 162 }, .{ "isBuffer", BufferOps.isBuffer, 1, 163 }, .{ "concat", BufferOps.bufferConcat, 1, 164 }, .{ "byteLength", BufferOps.byteLength, 1, 165 }, .{ "compare", BufferOps.bufferCompare, 2, 166 }, .{ "isEncoding", BufferVarInt.isEncoding, 1, 167 }, .{ "of", BufferVarInt.bufOf, 0, 168 } }) |e| put(p, str(e[0]), wrapFn(e[1], e[2], e[3]));
+            },
+            .u8a => if (comptime feat.binary) inline for (.{ .{ "from", BufferOps.uint8From, 1, 170 }, .{ "of", BufferOps.uint8Of, 0, 171 } }) |e| put(p, str(e[0]), wrapFn(e[1], e[2], e[3])),
+            .prom => if (comptime feat.async_rt) inline for (.{ .{ "resolve", PromiseComb.resolve, 1, 175 }, .{ "reject", PromiseComb.reject, 1, 176 }, .{ "all", PromiseComb.all, 1, 177 }, .{ "allSettled", PromiseComb.allSettled, 1, 178 }, .{ "race", PromiseComb.race, 1, 179 }, .{ "any", PromiseComb.any, 1, 180 }, .{ "try", PromiseComb.tryCall, 1, 181 }, .{ "withResolvers", PromiseComb.withResolvers, 0, 182 } }) |e| put(p, str(e[0]), wrapFn(e[1], e[2], e[3])),
+        }
     }
 };

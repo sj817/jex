@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { lower } from '../src/frontend.ts'
 import { stage28Ecosystem58Tests } from './ecosystem-58.ts'
 import { stage29Ecosystem59Tests } from './ecosystem-59.ts'
+import { stage30Ecosystem60Tests } from './ecosystem-60.ts'
 import { moduleTests } from './modules.ts'
 import { cli, runOk, spawnAsync, TestRunner, win } from './runner.ts'
 import { stdlibExtraTests } from './stdlib.ts'
@@ -245,6 +246,7 @@ try {
   stdlibExtraTests(runner)
   stage28Ecosystem58Tests(runner)
   stage29Ecosystem59Tests(runner)
+  stage30Ecosystem60Tests(runner)
 
   const mutation = join(tmp, 'mutation.ts')
   const source = `

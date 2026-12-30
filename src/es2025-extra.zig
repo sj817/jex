@@ -6,25 +6,24 @@ const Es2025Extra = struct {
         return boolean(v == .collection and v.collection.is_error);
     }
 
+    const makeDesc = ObjectExtra.makeDescriptor;
+
+    fn makeSuppressed(text: V, err_v: V, sup_v: V) V {
+        const value = Collection.make(false, &.{ str("name"), str("SuppressedError"), str("message"), text, str("error"), err_v, str("suppressed"), sup_v });
+        value.collection.is_error = true;
+        CallStack.attach(value.collection);
+        return value;
+    }
+
     fn makeSuppressedError(args: []const V) V {
         defer Builtins.release(args);
-        const err_v = Builtins.arg(args, 0);
-        const sup_v = Builtins.arg(args, 1);
         const msg_v = Builtins.arg(args, 2);
         const text = if (msg_v == .undef) str("") else if (msg_v == .str) msg_v.read() else plus(str(""), msg_v.read());
         if (pending != null) {
             text.drop();
             return .undef;
         }
-        const value = Collection.make(false, &.{
-            str("name"),       str("SuppressedError"),
-            str("message"),    text,
-            str("error"),      err_v.read(),
-            str("suppressed"), sup_v.read(),
-        });
-        value.collection.is_error = true;
-        CallStack.attach(value.collection);
-        return value;
+        return makeSuppressed(text, Builtins.arg(args, 0).read(), Builtins.arg(args, 1).read());
     }
 
     fn applySymbolDescriptor(dst: *Collection, sk: V, desc_v: V) bool {
@@ -34,11 +33,9 @@ const Es2025Extra = struct {
         }
         const val_slot = desc_v.collection.lookup("value");
         if (dst.lookupSymbol(sk.collection.data.symbol.?.id) != null and val_slot == null) {
-            if (dst.is_frozen) {
-                _ = Flow.throwError("TypeError", "Cannot redefine property");
-                return false;
-            }
-            return true;
+            if (!dst.is_frozen) return true;
+            _ = Flow.throwError("TypeError", "Cannot redefine property");
+            return false;
         }
         dst.assignProp(sk.read(), if (val_slot) |slot| slot.read() else .undef);
         return pending == null;
@@ -48,9 +45,8 @@ const Es2025Extra = struct {
         if (comptime !feat.symbol) return true;
         var si: usize = 0;
         while (si < props.items.len) : (si += 2) {
-            const sk = props.items[si];
-            if (sk == .collection and sk.collection.kind == .symbol) {
-                if (!applySymbolDescriptor(dst, sk, props.items[si + 1])) return false;
+            if (props.items[si] == .collection and props.items[si].collection.kind == .symbol) {
+                if (!applySymbolDescriptor(dst, props.items[si], props.items[si + 1])) return false;
             }
         }
         return true;
@@ -65,10 +61,7 @@ const Es2025Extra = struct {
         if (!use_arc) fail("Object.defineProperties requires ARC");
         const resolved = CallableProps.resolveMetaTarget(target, true) orelse return Flow.throwError("TypeError", "Object.defineProperties target must be a plain object");
         if (comptime !feat.obj_extra) unreachable;
-        if (props == .str) {
-            if (props.str.bytes.len > 0) return Flow.throwError("TypeError", "Property description must be an object");
-            return target.read();
-        }
+        if (props == .str) return if (props.str.bytes.len > 0) Flow.throwError("TypeError", "Property description must be an object") else target.read();
         if (props != .collection) return target.read();
         const pc = props.collection;
         switch (pc.kind) {
@@ -81,31 +74,20 @@ const Es2025Extra = struct {
                 for (keys) |kv| {
                     const desc_v = LangOps.readOwnProp(props, kv.str.bytes) orelse .undef;
                     defer desc_v.drop();
-                    if (pending != null) return .undef;
-                    if (!ObjectExtra.applyDescriptor(resolved.props, resolved.owner, kv, desc_v) or pending != null) return .undef;
+                    if (pending != null or !ObjectExtra.applyDescriptor(resolved.props, resolved.owner, kv, desc_v) or pending != null) return .undef;
                 }
                 if (!applyPropsSymbols(resolved.props, pc)) return .undef;
             },
-            .array => {
-                for (pc.items, 0..) |desc_v, i| {
-                    const kv = Objects.indexKey(i);
-                    defer kv.drop();
-                    if (!ObjectExtra.applyDescriptor(resolved.props, resolved.owner, kv, desc_v) or pending != null) return .undef;
-                }
+            .array => for (pc.items, 0..) |desc_v, i| {
+                const kv = Objects.indexKey(i);
+                defer kv.drop();
+                if (!ObjectExtra.applyDescriptor(resolved.props, resolved.owner, kv, desc_v) or pending != null) return .undef;
             },
-            .bytes => if (comptime feat.binary) {
-                if (pc.data.bytes.?.len > 0) return Flow.throwError("TypeError", "Property description must be an object");
-            },
-            .typed_array => if (comptime feat.binary) {
-                if (pc.data.typed_array.?.len > 0) return Flow.throwError("TypeError", "Property description must be an object");
-            },
+            .bytes => if (comptime feat.binary) if (pc.data.bytes.?.len > 0) return Flow.throwError("TypeError", "Property description must be an object"),
+            .typed_array => if (comptime feat.binary) if (pc.data.typed_array.?.len > 0) return Flow.throwError("TypeError", "Property description must be an object"),
             else => {},
         }
         return target.read();
-    }
-
-    fn makeDesc(val: V, writable: bool, enumerable: bool, configurable: bool) V {
-        return Collection.make(false, &.{ str("value"), val, str("writable"), boolean(writable), str("enumerable"), boolean(enumerable), str("configurable"), boolean(configurable) });
     }
 
     fn collectObjectDescs(c: *Collection, pack: *Pack, wr: bool, cfg: bool) void {
@@ -208,16 +190,10 @@ const Es2025Extra = struct {
 
     fn findDisposeMethod(c: *Collection, is_async: bool) ?Callable {
         if (comptime !feat.symbol) return null;
-        if (is_async) {
-            if (c.lookupSymbol(SymbolRuntime.ASYNC_DISPOSE_ID)) |slot| {
-                if (slot.* != .undef and slot.* != .nil) {
-                    return if (slot.* == .callable) slot.callable else null;
-                }
-            }
-        }
-        if (c.lookupSymbol(SymbolRuntime.DISPOSE_ID)) |slot| {
-            return if (slot.* == .callable) slot.callable else null;
-        }
+        if (is_async) if (c.lookupSymbol(SymbolRuntime.ASYNC_DISPOSE_ID)) |slot| {
+            if (slot.* != .undef and slot.* != .nil) return if (slot.* == .callable) slot.callable else null;
+        };
+        if (c.lookupSymbol(SymbolRuntime.DISPOSE_ID)) |slot| return if (slot.* == .callable) slot.callable else null;
         return null;
     }
 
@@ -228,56 +204,39 @@ const Es2025Extra = struct {
 
     fn checkDisposable(val: V, is_async: bool) V {
         if (val == .nil or val == .undef) return val;
-        if (disposeTarget(val)) |target| {
-            if (findDisposeMethod(target, is_async) != null) return val;
-        }
+        if (disposeTarget(val)) |target| if (findDisposeMethod(target, is_async) != null) return val;
         val.drop();
         return Flow.throwError("TypeError", "Object is not disposable");
     }
 
     fn disposeSync(val: V) void {
         if (val == .nil or val == .undef) return;
-        if (disposeTarget(val)) |target| {
-            if (findDisposeMethod(target, false)) |cb| {
-                cb.callWithReceiver(val, &.{}).drop();
-            }
-        }
+        if (disposeTarget(val)) |target| if (findDisposeMethod(target, false)) |cb| cb.callWithReceiver(val, &.{}).drop();
     }
 
     fn disposeAsync(val: V) V {
         if (comptime !feat.async_rt) unreachable;
         if (val == .nil or val == .undef) return PromiseBuiltin.resolveValue(.undef);
-        if (disposeTarget(val)) |target| {
-            if (findDisposeMethod(target, true)) |cb| {
-                const r = cb.callWithReceiver(val, &.{});
-                if (pending != null) {
-                    r.drop();
-                    const p = Collection.makePromise();
-                    PromiseBuiltin.rejectPromise(p.collection, Flow.caught());
-                    return p;
-                }
-                return PromiseBuiltin.resolveValue(r);
+        if (disposeTarget(val)) |target| if (findDisposeMethod(target, true)) |cb| {
+            const r = cb.callWithReceiver(val, &.{});
+            if (pending != null) {
+                r.drop();
+                const p = Collection.makePromise();
+                PromiseBuiltin.rejectPromise(p.collection, Flow.caught());
+                return p;
             }
-        }
+            return PromiseBuiltin.resolveValue(r);
+        };
         return PromiseBuiltin.resolveValue(.undef);
     }
 
     fn combineSuppressed(disp_err: V, prior_err: V) V {
-        const value = Collection.make(false, &.{
-            str("name"),       str("SuppressedError"),
-            str("message"),    str("An error was suppressed during disposal."),
-            str("error"),      disp_err,
-            str("suppressed"), prior_err,
-        });
-        value.collection.is_error = true;
-        CallStack.attach(value.collection);
-        return value;
+        return makeSuppressed(str("An error was suppressed during disposal."), disp_err, prior_err);
     }
 
     fn objectCall(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        if (v == .undef or v == .nil) return Collection.make(false, &.{});
         if (v == .collection or v == .callable) return v.read();
         return Collection.make(false, &.{});
     }
@@ -288,7 +247,10 @@ const Es2025Extra = struct {
         const proto = Builtins.arg(args, 1);
         if (fn_v == .callable) {
             const p = CallableProps.ensureProps(fn_v.callable);
-            if (p.lookup("prototype") == null) CallableProps.appendRaw(p, str("prototype"), proto.read());
+            if (p.lookup("prototype") == null) {
+                CallableProps.appendRaw(p, str("prototype"), proto.read());
+                attachBoundCtor(fn_v.callable, proto, p);
+            }
         }
         return fn_v.read();
     }
@@ -434,44 +396,59 @@ const Es2025Extra = struct {
     fn populateProto(comptime idx: usize, col: *Collection) void {
         if (comptime idx == 0) {
             inline for (.{
-                .{ "toString", objToString, 0 },
-                .{ "toLocaleString", objToString, 0 },
-                .{ "hasOwnProperty", objHasOwn, 1 },
-                .{ "valueOf", objValueOf, 0 },
-                .{ "propertyIsEnumerable", objHasOwn, 1 },
-                .{ "isPrototypeOf", objIsPrototypeOf, 1 },
-                .{ "constructor", objCtor, 1 },
-                .{ "\x00g:__proto__", objProtoGet, 0 },
-                .{ "\x00s:__proto__", objProtoSet, 1 },
-            }) |e| CallableProps.appendRaw(col, str(e[0]), .{ .callable = .{ .code = e[1], .arity = e[2], .named = 0, .env = null } });
+                .{ "toString", objToString, 0, 0 },
+                .{ "toLocaleString", objToString, 0, 0 },
+                .{ "hasOwnProperty", objHasOwn, 1, 0 },
+                .{ "valueOf", objValueOf, 0, 0 },
+                .{ "propertyIsEnumerable", objHasOwn, 1, 0 },
+                .{ "isPrototypeOf", objIsPrototypeOf, 1, 0 },
+                .{ "constructor", objCtor, 1, GlobalStatics.OBJ_ID },
+                .{ "\x00g:__proto__", objProtoGet, 0, 0 },
+                .{ "\x00s:__proto__", objProtoSet, 1, 0 },
+            }) |e| CallableProps.appendRaw(col, str(e[0]), .{ .callable = .{ .code = e[1], .arity = e[2], .named = e[3], .env = null } });
         } else if (comptime idx == 1) {
-            inline for (.{ "slice", "flat", "flatMap", "concat", "push", "pop", "shift", "unshift", "splice", "join", "indexOf", "lastIndexOf", "includes", "forEach", "map", "filter", "some", "every", "reduce", "reduceRight", "find", "findIndex", "reverse", "sort", "fill", "at", "keys", "values", "entries" }) |m| {
-                CallableProps.appendRaw(col, str(m), protoMethod(m));
-            }
+            inline for (.{ "slice", "flat", "flatMap", "concat", "push", "pop", "shift", "unshift", "splice", "join", "indexOf", "lastIndexOf", "includes", "forEach", "map", "filter", "some", "every", "reduce", "reduceRight", "find", "findIndex", "reverse", "sort", "fill", "at", "keys", "values", "entries" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
             CallableProps.appendRaw(col, str("toString"), .{ .callable = .{ .code = arrToString, .arity = 0, .named = 0, .env = null } });
+            CallableProps.appendRaw(col, str("constructor"), GlobalStatics.wrapFn(Objects.arrayNew, 1, 2));
         } else if (comptime idx == 2) {
-            inline for (.{ "slice", "split", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "indexOf", "lastIndexOf", "replace", "replaceAll", "charAt", "charCodeAt", "codePointAt", "substr", "substring", "startsWith", "endsWith", "includes", "padStart", "padEnd", "repeat", "concat", "at", "toString", "valueOf" }) |m| {
-                CallableProps.appendRaw(col, str(m), protoMethod(m));
-            }
+            inline for (.{ "slice", "split", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "indexOf", "lastIndexOf", "replace", "replaceAll", "charAt", "charCodeAt", "codePointAt", "substr", "substring", "startsWith", "endsWith", "includes", "padStart", "padEnd", "repeat", "concat", "at", "toString", "valueOf" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
             if (comptime feat.regex) inline for (.{ "match", "search", "matchAll" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+            CallableProps.appendRaw(col, str("constructor"), GlobalStatics.wrapFn(NumberBuiltin.stringCall, 1, 3));
         } else if (comptime idx == 3) {
             inline for (.{ "toString", "toFixed" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+            CallableProps.appendRaw(col, str("constructor"), GlobalStatics.wrapFn(NumberBuiltin.numberCall, 1, 4));
         } else if (comptime idx == 4) {
             inline for (.{ "call", "apply", "bind", "toString" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+        } else if (comptime idx == 5) {
+            GlobalThisOps.populate(col);
         } else if (comptime idx == 6) {
-            if (comptime feat.regex) inline for (.{ "exec", "test", "toString" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+            if (comptime feat.regex) {
+                inline for (.{ "exec", "test", "toString" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+                CallableProps.appendRaw(col, str("constructor"), .{ .callable = .{ .code = GlobalThisOps.regexCtor, .arity = 2, .named = GlobalStatics.BASE_ID + 10, .env = null } });
+            }
         } else if (comptime idx == 7) {
-            if (comptime feat.date) inline for (.{ "toISOString", "getTime", "valueOf", "toString", "toJSON", "toUTCString" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+            if (comptime feat.date) {
+                inline for (.{ "toISOString", "getTime", "valueOf", "toString", "toJSON", "toUTCString" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+                CallableProps.appendRaw(col, str("constructor"), GlobalStatics.wrapFn(DateBuiltin.dateNew, 7, 9));
+            }
         } else if (comptime idx == 8) {
             inline for (.{ "get", "set", "has", "delete", "clear", "forEach", "keys", "values", "entries" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
             CallableProps.appendRaw(col, str("\x00g:size"), .{ .callable = .{ .code = tableSizeGetter(.map, "Method get Map.prototype.size called on incompatible receiver"), .arity = 0, .named = 0, .env = null } });
+            CallableProps.appendRaw(col, str("constructor"), GlobalStatics.wrapFn(Collections.mapNew, 0, 6));
         } else if (comptime idx == 9) {
             inline for (.{ "add", "has", "delete", "clear", "forEach", "keys", "values", "entries" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
             CallableProps.appendRaw(col, str("\x00g:size"), .{ .callable = .{ .code = tableSizeGetter(.set, "Method get Set.prototype.size called on incompatible receiver"), .arity = 0, .named = 0, .env = null } });
+            CallableProps.appendRaw(col, str("constructor"), GlobalStatics.wrapFn(Collections.setNew, 0, 7));
         } else if (comptime idx == 10) {
-            if (comptime feat.weak) inline for (.{ "get", "set", "has", "delete" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+            if (comptime feat.weak) {
+                inline for (.{ "get", "set", "has", "delete" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+                if (use_arc) CallableProps.appendRaw(col, str("constructor"), GlobalStatics.wrapFn(WeakCollections.weakMapNew, 0, 11));
+            }
         } else if (comptime idx == 11) {
-            if (comptime feat.weak) inline for (.{ "add", "has", "delete" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+            if (comptime feat.weak) {
+                inline for (.{ "add", "has", "delete" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+                if (use_arc) CallableProps.appendRaw(col, str("constructor"), GlobalStatics.wrapFn(WeakCollections.weakSetNew, 0, 12));
+            }
         }
     }
 
@@ -553,17 +530,39 @@ const Es2025Extra = struct {
         value.drop();
         return true;
     }
+    fn attachBoundCtor(c: Callable, proto: V, p: *Collection) void {
+        if (proto != .collection) return;
+        const pid = proto.collection.id;
+        inline for (.{ .{ 1, .arr }, .{ 2, .str_t }, .{ 3, .num_t }, .{ 7, .date } }) |m| {
+            if (Objects.proto_sentinels[m[0]]) |s| if (pid == s.id) return GlobalStatics.attachCommon(p, m[1]);
+        }
+        if (Objects.proto_sentinels[8]) |s| if (pid == s.id) return CallableProps.appendRaw(p, str("groupBy"), GlobalStatics.wrapFn(SetExtra.mapGroupBy, 2, 185));
+        if (comptime feat.regex) if (Objects.proto_sentinels[6]) |s| if (pid == s.id) return CallableProps.appendRaw(p, str("escape"), GlobalStatics.wrapFn(RegexEscape.escape, 1, 186));
+        if (Objects.proto_sentinels[0]) |s| if (pid == s.id and pending == null) {
+            const probe = c.call(&.{});
+            if (pending != null) {
+                probe.drop();
+                Flow.caught().drop();
+                if (comptime feat.binary) {
+                    const b2 = c.call(&.{str("")});
+                    if (pending != null) Flow.caught().drop() else if (b2 == .collection and b2.collection.kind == .bytes) GlobalStatics.attachCommon(p, .buf);
+                    b2.drop();
+                }
+                return;
+            }
+            defer probe.drop();
+            if (probe == .collection) {
+                if (probe.collection.kind == .object) GlobalStatics.attachObject(p) else if ((comptime feat.symbol) and probe.collection.kind == .symbol) GlobalStatics.attachCommon(p, .sym) else if ((comptime feat.binary) and probe.collection.kind == .bytes) GlobalStatics.attachCommon(p, .u8a);
+            }
+        };
+    }
 };
 
 const RegexEscape = struct {
     const hex = "0123456789abcdef";
 
     fn appendHex(out: *std.ArrayList(u8), c: u21) void {
-        if (c < 0x100) {
-            out.appendSlice(allocator, &.{ '\\', 'x', hex[(c >> 4) & 0xF], hex[c & 0xF] }) catch @panic("out of memory");
-        } else {
-            out.appendSlice(allocator, &.{ '\\', 'u', hex[(c >> 12) & 0xF], hex[(c >> 8) & 0xF], hex[(c >> 4) & 0xF], hex[c & 0xF] }) catch @panic("out of memory");
-        }
+        if (c < 0x100) out.appendSlice(allocator, &.{ '\\', 'x', hex[(c >> 4) & 0xF], hex[c & 0xF] }) catch @panic("out of memory") else out.appendSlice(allocator, &.{ '\\', 'u', hex[(c >> 12) & 0xF], hex[(c >> 8) & 0xF], hex[(c >> 4) & 0xF], hex[c & 0xF] }) catch @panic("out of memory");
     }
     fn escapeChar(out: *std.ArrayList(u8), cp: u21, slice: []const u8, is_first: bool) void {
         if (is_first and ((cp >= '0' and cp <= '9') or (cp >= 'A' and cp <= 'Z') or (cp >= 'a' and cp <= 'z'))) return appendHex(out, cp);

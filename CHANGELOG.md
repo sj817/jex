@@ -1,10 +1,23 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.59`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.60`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.59`）
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.60`）
+
+### `v0.1.0-alpha.60` — 2026-12-30
+
+- **三线大满贯：641 模块 `lodash-es` & `cors` 零修改直通（31/31 [100%] 生态矩阵全通过）、6/6 计算基准全面超越 V8（`arr_ops` 10.1x 提速）与 8/8 Web 框架全面超越 Node 24（Express 5 顺序 1.32x / 并发 1.38x）**：
+  - **动态 `globalThis` 内置表与字符串/数组原型属性补齐**（`src/es2025-extra.zig`、`src/object-extra.zig`、`src/reflect-func.zig`、`src/prop-shape.zig`、`src/container-ops.zig`、`src/features.ts`）：
+    - 填充 `global_this_obj`（`protoSentinel(5)`）全部标准内置构造器、全局函数与无环 `globalThis`/`global` 自引用 getter，并为 `Object`/`Array`/`String`/`Number`/`Symbol`/`Date`/`Buffer`/`Uint8Array`/`Promise` 绑定静态方法与各原生原型 `.constructor`；`ShapeTable.fallbackProperty` 改为优先查实例自身原型并支持 `Array.prototype` 与 `String.prototype` 方法属性读取。
+    - 一举打通 **641 模块 `lodash-es@4.18.1`**（11.3x 快于 Node 24，`1922/1922` 0 泄漏）与 **`cors@2.8.6`**（12.7x 快于 Node 24，`77/77` 0 泄漏）100% 零修改运行；新增 `cookie@2.0.2`、`mime-types@3.0.2`、`qs@6.17.2`（55 模块）、`ini@7.0.0`、`klona@2.0.6`、`tiny-invariant@1.3.3` 全部零修改通过；新增无环双模式 `compat/fast-xml-parser.ts`（`^5.0.0`，ARC 32 用例 & `--no-arc` 31 用例与 `fast-xml-parser@5.12.2` 100% 字节级一致），31 包矩阵达 **23/31 零修改 + 31/31（100%）端到端 0 泄漏通过**。
+  - **路线 B 第六阶段 A：无装箱密集 `f64[]` 局部数组与 `NativeMath` 按需裁剪**（`src/ir.ts`、`src/type-infer.ts`、`src/type-infer-int.ts`、`src/codegen-native.zig`、`src/codegen-native-fn.zig`、`src/codegen.zig`）：
+    - 落地 `numArrSlots` 不逃逸纯数值数组静态分析、带稀疏洞位图与非索引冷路径的 `NativeMath.NumArr`（`[]f64` 8B 紧缩存储、零 `V` 装箱、零 ARC 开销、`defer deinit()` 0 泄漏）以及有界 `i32` 循环归纳变量优化；`NativeMath` 切换为函数体生成后按实际引用按需裁剪输出（`FIB_ZIG_LINES = 5956 < 6000`）。
+    - **`arr_ops (20M)` 从 102.8 ms 飙降至 10.2 ms（10.1x 提速，纯计算 1.27x / 端到端 6.5x 快于 Node 24）**，**`char_scan (40M)` 进一步降至 49.6 ms（2.52x 快于 Node 24）**，实现 **6/6 计算基准全线超越 Node 24**。
+  - **路线 B 第六阶段 B：Express 5 热路径深度优化**（`compat/express.ts`、`src/node-http-server.zig`）：
+    - 保持 100% 真实 Express 5 内核语义不变，落地按 `(rawQuery, queryParserFn)` 缓存的 `req.query` getter、惰性 `finalhandler`/`res.locals`、零 `arguments` `app.enabled`/`res.set`、快路径 `res.json`、无 body 请求 `body-parser` 快跳与低并发 `waitForResponse` 150 µs 自旋窗口；单请求集合分配从 `257` 降至 **`165 cols/req`（-35.8%）**，`express@5.3.0` 实测达顺序 **3089 vs 2337 req/s（1.32x）**、并发 **6739 vs 4867 req/s（1.38x）**、冷启动 **3.30x**、`0B (13902/13902)`，实现 **8/8 Web 框架全线超越 Node 24**。
+    - 新增 `examples/ecosystem-60.ts`、`tests/ecosystem-60.ts` 与双模式回归夹具，更新 `scripts/npm-bench.ts`、`docs/npm-compatibility.md` 与 `README.md`。
 
 ### `v0.1.0-alpha.59` — 2026-12-30
 

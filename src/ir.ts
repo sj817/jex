@@ -84,6 +84,8 @@ export type NativeMeta = {
   readonly strSlots: number[][]
   /** Per-function (len === functions.length): sorted local slots in vars[s] provably holding plain .array */
   readonly arrSlots: number[][]
+  /** Per-function (len === functions.length): sorted local slots that are non-escaping dense numeric arrays */
+  readonly numArrSlots: number[][]
 }
 export type CompilerState = {
   noArc: boolean

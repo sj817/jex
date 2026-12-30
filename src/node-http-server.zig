@@ -270,7 +270,7 @@ const HttpServer = struct {
     }
     fn waitForResponse(ex: *PendingExchange, allow_spin: bool) bool {
         if (allow_spin) {
-            const deadline = std.Io.Clock.awake.now(global_io).nanoseconds + 25 * std.time.ns_per_us;
+            const deadline = std.Io.Clock.awake.now(global_io).nanoseconds + 150 * std.time.ns_per_us;
             while (true) {
                 for (0..64) |_| {
                     const st = ex.wait_state.load(.acquire);

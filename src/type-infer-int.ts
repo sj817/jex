@@ -412,14 +412,99 @@ function isSmallExactIntTs(node: unknown, ctx: BitCtx, depth: number): boolean {
   return k !== 'bad' && k !== 'unseen'
 }
 
-function walkBitWrites(ir: IR, ctx: BitCtx): void {
+function isStepOnlyUpdate(n: unknown, slot: number): boolean {
+  if (!isIR(n)) return false
+  if (n[0] === 'block' && n.length === 2) return isStepOnlyUpdate(n[1], slot)
+  return (
+    n[0] === 'discard' &&
+    n.length === 2 &&
+    isIR(n[1]) &&
+    n[1][0] === 'stepLocal' &&
+    n[1][1] === slot &&
+    n[1][2] === true
+  )
+}
+
+function isI32Bound(node: unknown, ctx: BitCtx): boolean {
+  if (!isIR(node)) return false
+  if (
+    node[0] === 'get' &&
+    node.length === 3 &&
+    isIR(node[2]) &&
+    node[2][0] === 'str' &&
+    node[2][1] === 'length'
+  ) {
+    if (isKnownStrNode(node[1], ctx)) return true
+    return (
+      isIR(node[1]) &&
+      node[1][0] === 'local' &&
+      typeof node[1][1] === 'number' &&
+      ctx.arrSlots.has(node[1][1])
+    )
+  }
+  const k = inferBitExpr(node, ctx)
+  return k === 'u31' || k === 'i32'
+}
+
+function findBoundedIncLoops(body: readonly IR[], slots: number, ctx: BitCtx): Set<number> {
+  const inits = new Array<number>(slots).fill(0)
+  const sets = new Array<number>(slots).fill(0)
+  const steps = new Array<number>(slots).fill(0)
+  const initU31 = new Array<boolean>(slots).fill(false)
+  const loopOk = new Array<boolean>(slots).fill(false)
+  const walk = (ir: IR): void => {
+    const [op, s] = ir
+    if (typeof s === 'number' && s >= 0 && s < slots) {
+      if (op === 'init') {
+        inits[s]++
+        initU31[s] = inferBitExpr(ir[2], ctx) === 'u31'
+      } else if (op === 'set') sets[s]++
+      else if (op === 'stepLocal') steps[s]++
+    }
+    if (
+      op === 'while' &&
+      loopCoreEnd(ir) === 4 &&
+      isIR(ir[1]) &&
+      ir[1][0] === '<' &&
+      ir[1].length === 3 &&
+      isIR(ir[1][1]) &&
+      ir[1][1][0] === 'local' &&
+      typeof ir[1][1][1] === 'number'
+    ) {
+      const ls = ir[1][1][1]
+      if (ls >= 0 && ls < slots && isI32Bound(ir[1][2], ctx) && isStepOnlyUpdate(ir[3], ls))
+        loopOk[ls] = true
+    }
+    for (let i = 1; i < ir.length; i++) {
+      const ch = ir[i]
+      if (isIR(ch)) walk(ch)
+    }
+  }
+  for (const st of body) walk(st)
+  const res = new Set<number>()
+  for (let s = 0; s < slots; s++)
+    if (
+      ctx.numSlots.has(s) &&
+      inits[s] === 1 &&
+      initU31[s] &&
+      sets[s] === 0 &&
+      steps[s] === 1 &&
+      loopOk[s]
+    )
+      res.add(s)
+  return res
+}
+
+function walkBitWrites(ir: IR, ctx: BitCtx, boundedInc: ReadonlySet<number>): void {
   const [op, s] = ir
   if (typeof s === 'number' && s >= 0 && s < ctx.types.length) {
     const next =
       op === 'init' || op === 'set'
         ? joinBit(ctx.types[s], inferBitExpr(ir[2], ctx))
         : op === 'stepLocal'
-          ? 'bad'
+          ? boundedInc.has(s)
+            ? joinBit(ctx.types[s], 'u31')
+            : 'bad'
           : ctx.types[s]
     if (next !== ctx.types[s]) {
       ctx.types[s] = next
@@ -428,7 +513,7 @@ function walkBitWrites(ir: IR, ctx: BitCtx): void {
   }
   for (let i = 1; i < ir.length; i++) {
     const child = ir[i]
-    if (isIR(child)) walkBitWrites(child, ctx)
+    if (isIR(child)) walkBitWrites(child, ctx, boundedInc)
   }
 }
 
@@ -484,9 +569,10 @@ export function analyzeFnIntSlots(
     types,
     changed: true,
   }
+  const boundedInc = findBoundedIncLoops(body, slots, ctx)
   while (ctx.changed) {
     ctx.changed = false
-    for (const stmt of body) walkBitWrites(stmt, ctx)
+    for (const stmt of body) walkBitWrites(stmt, ctx, boundedInc)
   }
   for (let demoted = true; demoted; ) {
     demoted = false

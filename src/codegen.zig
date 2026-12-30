@@ -69,6 +69,8 @@ const Emitter = struct {
     native_meta: native_fn.NativeMeta = .{},
     cur_fn_id: usize = 0,
     unbox_locals: bool = true,
+    dense_arr_slot: ?usize = null,
+    dense_idx_slot: ?usize = null,
     prop_ic_count: usize = 0,
     method_ic_count: usize = 0,
     lit_shape_count: usize = 0,
@@ -105,31 +107,31 @@ const Emitter = struct {
         return !self.async_mode and self.unbox_locals;
     }
     pub fn isI32Slot(self: *const Emitter, slot: usize) bool {
-        return self.canUnboxSlots() and self.native_meta.hasI32Slot(self.cur_fn_id, slot);
+        return self.canUnboxSlots() and self.native_meta.hasSlot("i32_slots", self.cur_fn_id, slot);
     }
     pub fn isU32Slot(self: *const Emitter, slot: usize) bool {
-        return self.canUnboxSlots() and self.native_meta.hasU32Slot(self.cur_fn_id, slot);
+        return self.canUnboxSlots() and self.native_meta.hasSlot("u32_slots", self.cur_fn_id, slot);
     }
     pub fn isBit32Slot(self: *const Emitter, slot: usize) bool {
-        return self.canUnboxSlots() and self.native_meta.hasBit32Slot(self.cur_fn_id, slot);
+        return self.canUnboxSlots() and self.native_meta.hasSlot("bit32_slots", self.cur_fn_id, slot);
     }
     pub fn isNumSlot(self: *const Emitter, slot: usize) bool {
-        return self.canUnboxSlots() and (self.native_meta.hasNumSlot(self.cur_fn_id, slot) or
-            self.native_meta.hasI32Slot(self.cur_fn_id, slot) or
-            self.native_meta.hasU32Slot(self.cur_fn_id, slot) or
-            self.native_meta.hasBit32Slot(self.cur_fn_id, slot));
+        return self.canUnboxSlots() and (self.native_meta.hasSlot("num_slots", self.cur_fn_id, slot) or self.native_meta.hasSlot("i32_slots", self.cur_fn_id, slot) or self.native_meta.hasSlot("u32_slots", self.cur_fn_id, slot) or self.native_meta.hasSlot("bit32_slots", self.cur_fn_id, slot));
     }
     pub fn isBoolSlot(self: *const Emitter, slot: usize) bool {
-        return self.canUnboxSlots() and !self.isNumSlot(slot) and self.native_meta.hasBoolSlot(self.cur_fn_id, slot);
+        return self.canUnboxSlots() and !self.isNumSlot(slot) and self.native_meta.hasSlot("bool_slots", self.cur_fn_id, slot);
     }
     pub fn isPrimSlot(self: *const Emitter, slot: usize) bool {
-        return self.canUnboxSlots() and self.native_meta.hasPrimSlot(self.cur_fn_id, slot);
+        return self.canUnboxSlots() and self.native_meta.hasSlot("prim_slots", self.cur_fn_id, slot);
     }
     pub fn isStrSlot(self: *const Emitter, slot: usize) bool {
-        return self.canUnboxSlots() and self.native_meta.hasStrSlot(self.cur_fn_id, slot);
+        return self.canUnboxSlots() and self.native_meta.hasSlot("str_slots", self.cur_fn_id, slot);
     }
     pub fn isArrSlot(self: *const Emitter, slot: usize) bool {
-        return self.canUnboxSlots() and self.native_meta.hasArrSlot(self.cur_fn_id, slot);
+        return self.canUnboxSlots() and !self.isNumArrSlot(slot) and self.native_meta.hasSlot("arr_slots", self.cur_fn_id, slot);
+    }
+    pub fn isNumArrSlot(self: *const Emitter, slot: usize) bool {
+        return self.canUnboxSlots() and self.native_meta.hasSlot("num_arr_slots", self.cur_fn_id, slot);
     }
 
     pub fn fnKindTag(self: *const Emitter, id: usize) S {
@@ -197,8 +199,24 @@ const Emitter = struct {
             try self.out.print("if(flow.abrupt()) break :exit{d};\n", .{self.zone});
         }
     }
+    fn hasLoopControl(self: *const Emitter, n: Json) bool {
+        if (n != .array or n.array.items.len == 0) return false;
+        const op = tag(n);
+        if (is(op, "stop") or is(op, "next") or is(op, "return") or is(op, "throw") or is(op, "try") or is(op, "tryDispose")) return true;
+        if (self.exceptions) {
+            if (!self.async_mode and native_fn.isNumArrOp(self, op, n.array.items[1..])) {
+                const start: usize = if (is(op, "method")) 3 else 2;
+                for (n.array.items[start..]) |ch| if (self.hasLoopControl(ch)) return true;
+                return false;
+            }
+            if (self.canThrowNode(n)) return true;
+            if (is(op, "write") or is(op, "setPriv") or is(op, "define") or is(op, "defineOwn")) return true;
+        }
+        for (n.array.items[1..]) |ch| if (self.hasLoopControl(ch)) return true;
+        return false;
+    }
     pub fn loopBody(self: *Emitter, body: Json, labels: []const Json) WriteError!void {
-        if (!self.control) return self.emit(body);
+        if (!self.control or !self.hasLoopControl(body)) return self.emit(body);
         try self.region(body);
         try self.put("if(flow.kind==.stop){if(flow.label==0");
         for (labels) |lb| try self.out.print(" or flow.label=={d}", .{lb.integer});
@@ -211,7 +229,10 @@ const Emitter = struct {
         if (n != .array or n.array.items.len == 0) return false;
         const op = tag(n);
         const args = n.array.items[1..];
-        if (is(op, "local")) return !self.isBit32Slot(@intCast(args[0].integer));
+        if (is(op, "local")) {
+            const s: usize = @intCast(args[0].integer);
+            return !self.isBit32Slot(s) and !self.isNumArrSlot(s);
+        }
         if (is(op, "env") or is(op, "global") or is(op, "receiver")) return true;
         if (is(op, "str") or is(op, "num") or is(op, "special") or is(op, "bool") or is(op, "null") or is(op, "undefined")) return true;
         return is(op, "typeof") and args.len == 1 and self.isBorrowable(args[0]);
@@ -222,7 +243,7 @@ const Emitter = struct {
         const args = n.array.items[1..];
         if (is(op, "local")) {
             const s: usize = @intCast(args[0].integer);
-            return !self.isNumSlot(s) and !self.isBoolSlot(s) and !self.isPrimSlot(s);
+            return !self.isNumSlot(s) and !self.isBoolSlot(s) and !self.isPrimSlot(s) and !self.isNumArrSlot(s);
         }
         if (is(op, "env") or is(op, "global") or is(op, "receiver")) return true;
         return is(op, "typeof") and args.len == 1 and self.isBorrowable(args[0]);
@@ -232,7 +253,7 @@ const Emitter = struct {
         const op = tag(n);
         if (is(op, "local")) {
             const s: usize = @intCast(at(n, 1).integer);
-            return !self.isNumSlot(s) and !self.isBoolSlot(s);
+            return !self.isNumSlot(s) and !self.isBoolSlot(s) and !self.isNumArrSlot(s);
         }
         if (is(op, "env") or is(op, "receiver")) return true;
         return is(op, "global") and !self.has_accessors and !self.has_proxy;
@@ -349,10 +370,11 @@ const Emitter = struct {
         const args = n.array.items[1..];
         self.serial += 1;
         const id = self.serial;
+        const num_arr_op = native_fn.isNumArrOp(self, op, args);
         if (hasDynamicObjKey(op, args)) return ops.expanded(self, op, args, id);
-        if (self.exceptions and isPackable(op) and self.containsThrowing(args)) return ops.expanded(self, op, args, id);
+        if (!num_arr_op and self.exceptions and isPackable(op) and self.containsThrowing(args)) return ops.expanded(self, op, args, id);
         // Keep earlier operands owned until every operand has completed.
-        if (self.exceptions and isOwnedBinary(op) and self.containsThrowing(args[1..])) return ops.emitOwnedBinary(self, op, args, id);
+        if (!num_arr_op and self.exceptions and isOwnedBinary(op) and self.containsThrowing(args[1..])) return ops.emitOwnedBinary(self, op, args, id);
         for (args) |arg| if (arg == .array and is(tag(arg), "spread")) return ops.expanded(self, op, args, id);
         if (try self.emitControl(op, args, id)) return;
         if (try ops.emitClassAndCollection(self, op, args)) return;
@@ -428,6 +450,7 @@ const Emitter = struct {
             const has_lbl = args.len >= 3 and args[args.len - 1] == .array and is(tag(args[args.len - 1]), "loopLabels");
             const labels: []const Json = if (has_lbl) args[args.len - 1].array.items[1..] else &.{};
             const core_len = if (has_lbl) args.len - 1 else args.len;
+            if (is(op, "while") and core_len == 3 and !self.hasLoopControl(args[1]) and !self.hasLoopControl(args[2]) and try native_fn.tryEmitDenseNumArrLoop(self, args[0], args[1], args[2])) return true;
             try self.put("while(true){\n");
             if (is(op, "while")) {
                 try self.put("if(!");
@@ -545,9 +568,9 @@ pub fn main(init: std.process.Init) !void {
     try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\n", .{ is(args[3], "arc"), is(args[4], "stats") });
     const slots = ir.object.get("globals").?.integer;
     try emitter.out.print("var globals: [{d}]?V = @splat(null);\n", .{slots});
-    try native_fn.emitHelpers(&buffer.writer);
     emitter.out = &fn_buf.writer;
     for (funcs, 0..) |n, i| try emitter.function(n, i);
+    try native_fn.emitHelpers(&buffer.writer, fn_buf.written());
     try buffer.writer.print("var prop_ics: [{d}]PropIC = @splat(.{{}});\nvar method_ics: [{d}]MethodIC = @splat(.{{}});\nvar lit_shapes: [{d}]u32 = @splat(0);\n", .{ emitter.prop_ic_count, emitter.method_ic_count, emitter.lit_shape_count });
     try buffer.writer.writeAll(fn_buf.written());
     try dir.writeFile(init.io, .{ .sub_path = args[2], .data = buffer.written() });

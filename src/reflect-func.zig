@@ -11,14 +11,7 @@ const ReflectOps = struct {
     fn isObjectOrFn(v: V) bool {
         return isObjectTarget(v) or v == .callable;
     }
-    fn makeDesc(val: V, writable: bool, enumerable: bool, configurable: bool) V {
-        return Collection.make(false, &.{
-            str("value"),        val,
-            str("writable"),     boolean(writable),
-            str("enumerable"),   boolean(enumerable),
-            str("configurable"), boolean(configurable),
-        });
-    }
+    const makeDesc = ObjectExtra.makeDescriptor;
     fn createListFromArrayLike(list_v: V) ?[]V {
         if (!isObjectTarget(list_v)) {
             _ = Flow.throwError("TypeError", "CreateListFromArrayLike called on non-object");
@@ -182,15 +175,13 @@ const ReflectOps = struct {
             defer allocator.free(keys);
             return Collection.make(true, keys);
         };
-        if (target == .callable) {
-            var fn_pack: Pack = .{};
-            defer fn_pack.free();
-            CallableProps.getCallableOwnNames(target.callable, true, &fn_pack);
-            return Collection.make(true, fn_pack.values.items);
-        }
-        const c = target.collection;
         var pack: Pack = .{};
         defer pack.free();
+        if (target == .callable) {
+            CallableProps.getCallableOwnNames(target.callable, true, &pack);
+            return Collection.make(true, pack.values.items);
+        }
+        const c = target.collection;
         switch (c.kind) {
             .object => {
                 const keys = Objects.ownVisibleKeys(c, false);
@@ -198,9 +189,7 @@ const ReflectOps = struct {
                 for (keys) |kv| pack.add(kv);
                 if (comptime feat.symbol) {
                     var si: usize = 0;
-                    while (si < c.items.len) : (si += 2) {
-                        if (c.items[si] == .collection and c.items[si].collection.kind == .symbol) pack.add(c.items[si].read());
-                    }
+                    while (si < c.items.len) : (si += 2) if (c.items[si] == .collection and c.items[si].collection.kind == .symbol) pack.add(c.items[si].read());
                 }
             },
             .array => {
@@ -218,16 +207,11 @@ const ReflectOps = struct {
     fn apply(args: []const V) V {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
-        if (comptime feat.proxy) if (ProxyOps.isProxy(target)) {
-            if (!target.collection.data.proxy.?.is_callable) return Flow.throwError("TypeError", "Reflect.apply target is not callable");
-            const owned = createListFromArrayLike(Builtins.arg(args, 2)) orelse return .undef;
-            defer allocator.free(owned);
-            return ProxyOps.trapApply(target, Builtins.arg(args, 1), owned);
-        };
-        if (target != .callable) return Flow.throwError("TypeError", "Reflect.apply target is not callable");
+        const is_proxy = (comptime feat.proxy) and ProxyOps.isProxy(target);
+        if (if (is_proxy) !target.collection.data.proxy.?.is_callable else target != .callable) return Flow.throwError("TypeError", "Reflect.apply target is not callable");
         const owned = createListFromArrayLike(Builtins.arg(args, 2)) orelse return .undef;
         defer allocator.free(owned);
-        return target.callable.callWithReceiver(Builtins.arg(args, 1), owned);
+        return if (is_proxy) ProxyOps.trapApply(target, Builtins.arg(args, 1), owned) else target.callable.callWithReceiver(Builtins.arg(args, 1), owned);
     }
     fn construct(args: []const V) V {
         defer Builtins.release(args);
@@ -263,66 +247,41 @@ const ReflectOps = struct {
         const c = resolved.props;
         const key_v = Builtins.arg(args, 1);
         const val_slot = desc.collection.lookup("value");
-        if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
-            return definePlain(.{ .collection = c }, key_v, c.lookupSymbol(key_v.collection.data.symbol.?.id) != null, val_slot);
-        };
+        if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) return definePlain(.{ .collection = c }, key_v, c.lookupSymbol(key_v.collection.data.symbol.?.id) != null, val_slot);
         const key = Objects.keyString(key_v);
         defer key.drop();
-        if (comptime feat.obj_extra) {
-            const ok = ObjectExtra.applyDescriptor(c, resolved.owner, key, desc);
-            if (pending != null) {
-                Flow.caught().drop();
-                return boolean(false);
-            }
-            return boolean(ok);
+        const ok = ObjectExtra.applyDescriptor(c, resolved.owner, key, desc);
+        if (pending != null) {
+            Flow.caught().drop();
+            return boolean(false);
         }
-        return definePlain(.{ .collection = c }, key, c.lookup(key.str.bytes) != null, val_slot);
+        return boolean(ok);
     }
     fn getOwnPropertyDescriptor(args: []const V) V {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
         if (!isObjectOrFn(target)) return Flow.throwError("TypeError", "Reflect.getOwnPropertyDescriptor called on non-object");
         const key_v = Builtins.arg(args, 1);
+        if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
+            const p = if (target == .callable) (CallableProps.getProps(target.callable) orelse return .undef) else if (target.collection.kind == .object) target.collection else return .undef;
+            return if (p.lookupSymbol(key_v.collection.data.symbol.?.id)) |s| makeDesc(s.read(), !p.is_frozen, true, !p.is_sealed and !p.is_frozen) else .undef;
+        };
         if (target == .callable) {
-            if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
-                const p = CallableProps.getProps(target.callable) orelse return .undef;
-                if (p.lookupSymbol(key_v.collection.data.symbol.?.id)) |s| return makeDesc(s.read(), !p.is_frozen, true, !p.is_sealed and !p.is_frozen);
-                return .undef;
-            };
             var buf: [64]u8 = undefined;
             return CallableProps.getCallableDesc(target.callable, Collection.property(key_v, &buf));
         }
-        const c = target.collection;
-        if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
-            if (c.kind == .object) if (c.lookupSymbol(key_v.collection.data.symbol.?.id)) |s| return makeDesc(s.read(), !c.is_frozen, true, !c.is_sealed and !c.is_frozen);
-            return .undef;
-        };
-        if (comptime feat.obj_extra) return ObjectExtra.getOwnPropertyDescriptor(&.{ target.read(), key_v.read() });
-        var buf: [64]u8 = undefined;
-        const k = Collection.property(key_v, &buf);
-        if (c.kind == .object and (k.len == 0 or k[0] != 0)) if (c.lookup(k)) |s| return makeDesc(s.read(), !c.is_frozen, !LangOps.isErrorHiddenKey(c, k), !c.is_sealed and !c.is_frozen);
-        if (c.kind == .array) {
-            if (eq(u8, k, "length")) return makeDesc(Builtins.size(c.items.len), !c.is_frozen, false, false);
-            if (c.lookup(k)) |s| return makeDesc(s.read(), !c.is_frozen, true, !c.is_sealed and !c.is_frozen);
-        }
-        return .undef;
+        return ObjectExtra.getOwnPropertyDescriptor(&.{ target.read(), key_v.read() });
     }
     fn call(comptime name: []const u8, args: []const V) V {
-        if (comptime eq(u8, name, "get")) return get(args);
-        if (comptime eq(u8, name, "set")) return set(args);
-        if (comptime eq(u8, name, "has")) return has(args);
-        if (comptime eq(u8, name, "deleteProperty")) return deleteProperty(args);
-        if (comptime eq(u8, name, "ownKeys")) return ownKeys(args);
-        if (comptime eq(u8, name, "apply")) return apply(args);
-        if (comptime eq(u8, name, "construct")) return construct(args);
-        if (comptime eq(u8, name, "defineProperty")) return defineProperty(args);
-        if (comptime eq(u8, name, "getOwnPropertyDescriptor")) return getOwnPropertyDescriptor(args);
+        inline for (.{ .{ "get", get }, .{ "set", set }, .{ "has", has }, .{ "deleteProperty", deleteProperty }, .{ "ownKeys", ownKeys }, .{ "apply", apply }, .{ "construct", construct }, .{ "defineProperty", defineProperty }, .{ "getOwnPropertyDescriptor", getOwnPropertyDescriptor } }) |e| {
+            if (comptime eq(u8, name, e[0])) return e[1](args);
+        }
+        const target = Builtins.arg(args, 0);
+        if (!isObjectOrFn(target)) {
+            Builtins.release(args);
+            return Flow.throwError("TypeError", "Reflect." ++ name ++ " called on non-object");
+        }
         if (comptime eq(u8, name, "getPrototypeOf")) {
-            const target = Builtins.arg(args, 0);
-            if (!isObjectOrFn(target)) {
-                Builtins.release(args);
-                return Flow.throwError("TypeError", "Reflect.getPrototypeOf called on non-object");
-            }
             if (comptime feat.proxy) if (ProxyOps.isProxy(target)) {
                 defer Builtins.release(args);
                 return ProxyOps.trapGetPrototypeOf(target);
@@ -330,12 +289,7 @@ const ReflectOps = struct {
             return ObjectExtra.getPrototypeOf(args);
         }
         if (comptime eq(u8, name, "setPrototypeOf")) {
-            const target = Builtins.arg(args, 0);
             const proto = Builtins.arg(args, 1);
-            if (!isObjectOrFn(target)) {
-                Builtins.release(args);
-                return Flow.throwError("TypeError", "Reflect.setPrototypeOf called on non-object");
-            }
             if (proto != .nil and !isObjectOrFn(proto)) {
                 Builtins.release(args);
                 return Flow.throwError("TypeError", "Object prototype may only be an Object or null");
@@ -345,8 +299,7 @@ const ReflectOps = struct {
                 const ok = ProxyOps.trapSetPrototypeOf(target, proto);
                 return if (pending != null) .undef else boolean(ok);
             };
-            const res = ObjectExtra.setPrototypeOf(args);
-            res.drop();
+            ObjectExtra.setPrototypeOf(args).drop();
             if (pending != null) {
                 Flow.caught().drop();
                 return boolean(false);
@@ -355,8 +308,6 @@ const ReflectOps = struct {
         }
         if (comptime eq(u8, name, "isExtensible") or eq(u8, name, "preventExtensions")) {
             defer Builtins.release(args);
-            const target = Builtins.arg(args, 0);
-            if (!isObjectOrFn(target)) return Flow.throwError("TypeError", "Reflect." ++ name ++ " called on non-object");
             if (comptime eq(u8, name, "isExtensible")) return boolean(if (target == .collection) target.collection.is_extensible else true);
             if (target == .collection) target.collection.is_extensible = false;
             return boolean(true);
@@ -500,17 +451,13 @@ const ObjectProtoOps = struct {
             },
         };
     }
-    fn hasOwnCall(args: []const V) V {
-        return Objects.objectHasOwn(args);
-    }
+    const hasOwnCall = Objects.objectHasOwn;
 };
 
 const LegacyGlobals = struct {
     const hex_upper = "0123456789ABCDEF";
-
     fn isEscapeSafe(u: u16) bool {
-        return (u >= 'A' and u <= 'Z') or (u >= 'a' and u <= 'z') or (u >= '0' and u <= '9') or
-            u == '@' or u == '*' or u == '_' or u == '+' or u == '-' or u == '.' or u == '/';
+        return (u >= 'A' and u <= 'Z') or (u >= 'a' and u <= 'z') or (u >= '0' and u <= '9') or u == '@' or u == '*' or u == '_' or u == '+' or u == '-' or u == '.' or u == '/';
     }
     fn hexVal(u: u16) ?u16 {
         return if (u >= '0' and u <= '9') u - '0' else if (u >= 'a' and u <= 'f') u - 'a' + 10 else if (u >= 'A' and u <= 'F') u - 'A' + 10 else null;
@@ -531,13 +478,7 @@ const LegacyGlobals = struct {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
         for (units) |u| {
-            if (isEscapeSafe(u)) {
-                out.append(allocator, @intCast(u)) catch @panic("out of memory");
-            } else if (u < 0x100) {
-                out.appendSlice(allocator, &.{ '%', hex_upper[(u >> 4) & 0xF], hex_upper[u & 0xF] }) catch @panic("out of memory");
-            } else {
-                out.appendSlice(allocator, &.{ '%', 'u', hex_upper[(u >> 12) & 0xF], hex_upper[(u >> 8) & 0xF], hex_upper[(u >> 4) & 0xF], hex_upper[u & 0xF] }) catch @panic("out of memory");
-            }
+            if (isEscapeSafe(u)) out.append(allocator, @intCast(u)) catch @panic("out of memory") else if (u < 0x100) out.appendSlice(allocator, &.{ '%', hex_upper[(u >> 4) & 0xF], hex_upper[u & 0xF] }) catch @panic("out of memory") else out.appendSlice(allocator, &.{ '%', 'u', hex_upper[(u >> 12) & 0xF], hex_upper[(u >> 8) & 0xF], hex_upper[(u >> 4) & 0xF], hex_upper[u & 0xF] }) catch @panic("out of memory");
         }
         return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
     }
@@ -585,5 +526,70 @@ const NavigatorOps = struct {
         if (comptime eq(u8, prop, "language")) return str("en-US");
         if (comptime eq(u8, prop, "languages")) return Collection.make(true, &.{str("en-US")});
         return .undef;
+    }
+};
+
+const GlobalThisOps = struct {
+    const BASE_ID = GlobalStatics.BASE_ID;
+    const wrapFn = GlobalStatics.wrapFn;
+
+    fn wrapNamed(comptime is_math: bool, comptime name: []const u8, comptime id: u32) V {
+        const S = struct {
+            fn run(frame: Frame) V {
+                return if (comptime is_math) Builtins.math(name, frame.args) else ErrorExtra.makeSpecificError(name, frame.args);
+            }
+        };
+        return .{ .callable = .{ .code = S.run, .arity = 1, .named = BASE_ID + id, .env = null } };
+    }
+    fn regexCtor(frame: Frame) V {
+        return RegexBuiltin.create(frame.args, true);
+    }
+    fn getGlobal(frame: Frame) V {
+        Builtins.release(frame.args);
+        return Objects.protoSentinel(5, &.{});
+    }
+    fn addCtor(col: *Collection, comptime name: []const u8, ctor: V, comptime proto_idx: usize) *Collection {
+        CallableProps.appendRaw(col, str(name), ctor);
+        const p = CallableProps.ensureProps(ctor.callable);
+        if (p.lookup("prototype") == null) CallableProps.appendRaw(p, str("prototype"), Objects.protoSentinel(proto_idx, &.{}));
+        return p;
+    }
+    fn populate(col: *Collection) void {
+        const put = CallableProps.appendRaw;
+        const gfn: V = .{ .callable = .{ .code = getGlobal, .arity = 0, .named = 0, .env = null } };
+        inline for (.{ .{ "\x00g:globalThis", gfn }, .{ "\x00g:global", gfn }, .{ "Infinity", num(std.math.inf(f64)) }, .{ "NaN", num(std.math.nan(f64)) }, .{ "undefined", .undef } }) |e| put(col, str(e[0]), e[1]);
+        inline for (.{ .{ "isFinite", NumberBuiltin.globalIsFinite, 1, 20 }, .{ "isNaN", NumberBuiltin.globalIsNaN, 1, 21 }, .{ "parseInt", NumberBuiltin.parseInt, 2, 22 }, .{ "parseFloat", NumberBuiltin.parseFloat, 1, 23 }, .{ "escape", LegacyGlobals.escape, 1, 24 }, .{ "unescape", LegacyGlobals.unescape, 1, 25 } }) |f| put(col, str(f[0]), wrapFn(f[1], f[2], f[3]));
+        GlobalStatics.attachObject(addCtor(col, "Object", .{ .callable = .{ .code = Es2025Extra.objCtor, .arity = 1, .named = GlobalStatics.OBJ_ID, .env = null } }, 0));
+        inline for (.{ .{ "Array", Objects.arrayNew, 1, 2, 1, .arr }, .{ "String", NumberBuiltin.stringCall, 1, 3, 2, .str_t }, .{ "Number", NumberBuiltin.numberCall, 1, 4, 3, .num_t } }) |c| GlobalStatics.attachCommon(addCtor(col, c[0], wrapFn(c[1], c[2], c[3]), c[4]), c[5]);
+        _ = addCtor(col, "Boolean", wrapFn(NumberBuiltin.booleanCall, 1, 5), 0);
+        put(addCtor(col, "Map", wrapFn(Collections.mapNew, 0, 6), 8), str("groupBy"), wrapFn(SetExtra.mapGroupBy, 2, 185));
+        _ = addCtor(col, "Set", wrapFn(Collections.setNew, 0, 7), 9);
+        inline for (.{ "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "URIError", "EvalError" }, 0..) |en, i| {
+            const ep = addCtor(col, en, wrapNamed(false, en, 30 + i), 0);
+            if (comptime std.mem.eql(u8, en, "Error")) put(ep, str("isError"), wrapFn(Es2025Extra.isError, 1, 39));
+        }
+        if (comptime feat.symbol) GlobalStatics.attachCommon(addCtor(col, "Symbol", wrapFn(SymbolRuntime.call, 0, 8), 0), .sym);
+        if (comptime feat.date) GlobalStatics.attachCommon(addCtor(col, "Date", wrapFn(DateBuiltin.dateNew, 7, 9), 7), .date);
+        if (comptime feat.regex) put(addCtor(col, "RegExp", .{ .callable = .{ .code = regexCtor, .arity = 2, .named = BASE_ID + 10, .env = null } }, 6), str("escape"), wrapFn(RegexEscape.escape, 1, 186));
+        if ((comptime feat.weak) and use_arc) {
+            _ = addCtor(col, "WeakMap", wrapFn(WeakCollections.weakMapNew, 0, 11), 10);
+            _ = addCtor(col, "WeakSet", wrapFn(WeakCollections.weakSetNew, 0, 12), 11);
+        }
+        if (comptime feat.binary) {
+            GlobalStatics.attachCommon(addCtor(col, "Uint8Array", wrapFn(BufferBuiltin.uint8New, 1, 13), 0), .u8a);
+            put(addCtor(col, "ArrayBuffer", wrapFn(BinaryViews.arrayBufferNew, 1, 14), 0), str("isView"), wrapFn(BinaryViews.isView, 1, 187));
+            _ = addCtor(col, "DataView", wrapFn(BinaryViews.dataViewNew, 1, 15), 0);
+            GlobalStatics.attachCommon(addCtor(col, "Buffer", wrapFn(BufferBuiltin.bufferFrom, 1, 16), 0), .buf);
+        }
+        if ((comptime feat.async_rt) and use_arc) GlobalStatics.attachCommon(addCtor(col, "Promise", wrapFn(PromiseBuiltin.newPromise, 1, 17), 0), .prom);
+        if (comptime feat.json) {
+            const j = Collection.make(false, &.{});
+            inline for (.{ .{ "parse", JsonBuiltin.parse, 2, 190 }, .{ "stringify", JsonBuiltin.stringify, 3, 191 }, .{ "rawJSON", JsonBuiltin.rawJSON, 1, 192 }, .{ "isRawJSON", JsonBuiltin.isRawJSON, 1, 193 } }) |e| put(j.collection, str(e[0]), wrapFn(e[1], e[2], e[3]));
+            put(col, str("JSON"), j);
+        }
+        const m = Collection.make(false, &.{});
+        inline for (.{ .{ "E", std.math.e }, .{ "LN2", std.math.ln2 }, .{ "LN10", std.math.ln10 }, .{ "LOG2E", std.math.log2e }, .{ "LOG10E", std.math.log10e }, .{ "PI", std.math.pi }, .{ "SQRT1_2", std.math.sqrt1_2 }, .{ "SQRT2", std.math.sqrt2 } }) |c| put(m.collection, str(c[0]), num(c[1]));
+        inline for (.{ "abs", "ceil", "floor", "round", "trunc", "sign", "sqrt", "pow", "min", "max", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "log", "log2", "log10", "random", "hypot", "imul", "clz32", "fround", "cbrt", "expm1", "log1p", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh" }, 0..) |fn_n, i| put(m.collection, str(fn_n), wrapNamed(true, fn_n, 200 + i));
+        put(col, str("Math"), m);
     }
 };

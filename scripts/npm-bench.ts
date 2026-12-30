@@ -170,6 +170,54 @@ const CASES: readonly BenchCase[] = [
     entryCode:
       "import { LRUCache } from 'lru-cache'\nconst c = new LRUCache<string, number>({ max: 2 })\nc.set('a', 1)\nc.set('b', 2)\nc.get('a')\nc.set('c', 3)\nconsole.log(c.has('a'), c.has('b'), c.get('c'))\n",
   },
+  {
+    pkg: 'lodash-es',
+    version: '4.18.1',
+    entryCode:
+      "import { chunk, groupBy, uniq, cloneDeep } from 'lodash-es'\nconsole.log(JSON.stringify(chunk([1, 2, 3, 4, 5], 2)), JSON.stringify(uniq([1, 2, 1, 3])), JSON.stringify(groupBy(['one', 'two', 'three'], 'length')), JSON.stringify(cloneDeep({ a: [1, { b: 2 }] })))\n",
+  },
+  {
+    pkg: 'cookie',
+    version: '2.0.2',
+    entryCode:
+      "import { parseCookie, stringifyCookie } from 'cookie'\nconsole.log(JSON.stringify(parseCookie('sid=abc; theme=dark')), stringifyCookie({ a: '1', b: 'hi' }))\n",
+  },
+  {
+    pkg: 'mime-types',
+    version: '3.0.2',
+    entryCode:
+      "import mime from 'mime-types'\nconsole.log(mime.lookup('app.ts'), mime.contentType('json'), mime.extension('text/html'))\n",
+  },
+  {
+    pkg: 'qs',
+    version: '6.17.2',
+    entryCode:
+      "import qs from 'qs'\nconst p = qs.parse('user[name]=alice&user[roles][0]=admin&page=2')\nconsole.log(JSON.stringify(p), qs.stringify({ a: { b: 1 } }, { encode: false }))\n",
+  },
+  {
+    pkg: 'ini',
+    version: '7.0.0',
+    entryCode:
+      "import ini from 'ini'\nconst cfg = ini.parse('[db]\\nhost=localhost\\nport=5432\\n')\nconsole.log(JSON.stringify(cfg), ini.stringify(cfg).includes('port=5432'))\n",
+  },
+  {
+    pkg: 'klona',
+    version: '2.0.6',
+    entryCode:
+      "import { klona } from 'klona'\nconst src = { a: [1, { b: 2 }], s: new Set([3]) }\nconst cp = klona(src)\ncp.a[0] = 9\nconsole.log(src.a[0], cp.a[0], cp.s.has(3))\n",
+  },
+  {
+    pkg: 'tiny-invariant',
+    version: '1.3.3',
+    entryCode:
+      "import invariant from 'tiny-invariant'\ninvariant(true, 'ok')\nlet msg = ''\ntry { invariant(false, () => 'bad59') } catch (e: unknown) { msg = (e as Error).message }\nconsole.log(msg)\n",
+  },
+  {
+    pkg: 'cors',
+    version: '2.8.6',
+    entryCode:
+      "import cors from 'cors'\nconst h: Record<string, string> = {}\nconst res = { statusCode: 200, setHeader(k: string, v: unknown) { h[k.toLowerCase()] = String(v) }, getHeader(k: string) { return h[k.toLowerCase()] }, end() {} }\nconst mw = cors({ origin: ['https://jex.dev'], methods: ['GET', 'PUT'], credentials: true })\nmw({ method: 'OPTIONS', headers: { origin: 'https://jex.dev', 'access-control-request-method': 'PUT' } }, res, () => {})\nconsole.log(res.statusCode, h['access-control-allow-origin'], h['access-control-allow-methods'])\n",
+  },
 ]
 
 function ensureInstalled(cases: readonly BenchCase[]) {

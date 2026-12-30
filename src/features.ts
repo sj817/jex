@@ -22,6 +22,7 @@ function markObjExtraOp(f: RuntimeFeatures, op: string): boolean {
     op.startsWith('reflect_') ||
     op.startsWith('objproto_') ||
     op.startsWith('proto_') ||
+    op === 'global_this_obj' ||
     op.startsWith('nav_') ||
     op === 'global_escape' ||
     op === 'global_unescape' ||
@@ -42,6 +43,7 @@ function markObjExtraOp(f: RuntimeFeatures, op: string): boolean {
       op === 'dstack_new' ||
       op === 'adstack_new' ||
       op.startsWith('reflect_') ||
+      op === 'global_this_obj' ||
       op === 'object_defineProperty' ||
       op === 'object_defineProperties' ||
       op === 'object_create'
