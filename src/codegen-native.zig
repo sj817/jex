@@ -119,16 +119,94 @@ fn isPureNumBuiltin(e: anytype, args: []const Json, pure: bool) bool {
     return false;
 }
 
-const LenSlot = struct { slot: usize, is_str: bool };
-fn unboxedLenSlot(e: anytype, args: []const Json) ?LenSlot {
+const LenInfo = union(enum) { str_slot: usize, arr_slot: usize, str_lit: S };
+fn unboxedLen(e: anytype, args: []const Json) ?LenInfo {
     if (e.async_mode or args.len != 2) return null;
-    if (args[0] != .array or args[0].array.items.len != 2 or !is(tag(args[0]), "local")) return null;
     if (args[1] != .array or args[1].array.items.len != 2 or !is(tag(args[1]), "str")) return null;
-    if (at(args[0], 1) != .integer or at(args[1], 1) != .string or !is(at(args[1], 1).string, "length")) return null;
+    if (at(args[1], 1) != .string or !is(at(args[1], 1).string, "length")) return null;
+    if (args[0] != .array or args[0].array.items.len != 2) return null;
+    if (is(tag(args[0]), "str") and at(args[0], 1) == .string) return .{ .str_lit = at(args[0], 1).string };
+    if (!is(tag(args[0]), "local") or at(args[0], 1) != .integer) return null;
     const s: usize = @intCast(at(args[0], 1).integer);
-    if (e.isStrSlot(s)) return .{ .slot = s, .is_str = true };
-    if (!e.has_proxy and e.isArrSlot(s)) return .{ .slot = s, .is_str = false };
+    if (e.isStrSlot(s)) return .{ .str_slot = s };
+    if (!e.has_proxy and e.isArrSlot(s)) return .{ .arr_slot = s };
     return null;
+}
+fn emitLenInfo(e: anytype, li: LenInfo) WriteError!void {
+    switch (li) {
+        .str_slot => |s| try e.out.print("NativeMath.strLenCached(vars[{d}], &sm_{d})", .{ s, s }),
+        .arr_slot => |s| try e.out.print("NativeMath.arrLen(vars[{d}])", .{s}),
+        .str_lit => |lit| {
+            try e.put("NativeMath.strLen(str(\"");
+            try e.escaped(lit);
+            try e.put("\"))");
+        },
+    }
+}
+fn isNullishLit(n: Json) bool {
+    return n == .array and n.array.items.len == 1 and (is(tag(n), "undefined") or is(tag(n), "null"));
+}
+const CharCodeInfo = struct { slot: ?usize, lit: S, idx: ?Json };
+fn unboxedCharCodeAt(e: anytype, args: []const Json) ?CharCodeInfo {
+    if (e.async_mode or args.len < 2 or args.len > 3) return null;
+    if (args[0] != .string or !is(args[0].string, "charCodeAt")) return null;
+    const recv = args[1];
+    if (recv != .array or recv.array.items.len != 2) return null;
+    var slot: ?usize = null;
+    var lit: S = "";
+    if (is(tag(recv), "local") and at(recv, 1) == .integer) {
+        const s: usize = @intCast(at(recv, 1).integer);
+        if (!e.isStrSlot(s)) return null;
+        slot = s;
+    } else if (is(tag(recv), "str") and at(recv, 1) == .string) {
+        lit = at(recv, 1).string;
+    } else return null;
+    if (args.len == 2) return .{ .slot = slot, .lit = lit, .idx = null };
+    const idx = args[2];
+    if (idx == .array and idx.array.items.len > 0 and is(tag(idx), "spread")) return null;
+    if (!isProvablyNum(e, idx) and !isNullishLit(idx)) return null;
+    return .{ .slot = slot, .lit = lit, .idx = idx };
+}
+fn emitCharCodeAt(e: anytype, info: CharCodeInfo) WriteError!void {
+    if (info.slot) |s| {
+        const idx = info.idx orelse return e.out.print("NativeMath.strCharCodeAtI32(vars[{d}], &sm_{d}, 0)", .{ s, s });
+        if (isNullishLit(idx)) return e.out.print("NativeMath.strCharCodeAtI32(vars[{d}], &sm_{d}, 0)", .{ s, s });
+        if (bitwise.isProvablyI32(e, idx, false)) {
+            try e.out.print("NativeMath.strCharCodeAtI32(vars[{d}], &sm_{d}, ", .{ s, s });
+            try bitwise.emitI32Expr(e, idx, false);
+            return e.put(")");
+        }
+        if (bitwise.isProvablyU32(e, idx, false)) {
+            try e.out.print("NativeMath.strCharCodeAtU32(vars[{d}], &sm_{d}, ", .{ s, s });
+            try bitwise.emitU32Expr(e, idx, false);
+            return e.put(")");
+        }
+        try e.out.print("NativeMath.strCharCodeAtCached(vars[{d}], &sm_{d}, ", .{ s, s });
+        try emitNumExpr(e, idx, false);
+        return e.put(")");
+    }
+    try e.put("NativeMath.strCharCodeAt(str(\"");
+    try e.escaped(info.lit);
+    try e.put("\"), ");
+    if (info.idx) |idx| {
+        if (isNullishLit(idx)) try e.put("0.0") else try emitNumExpr(e, idx, false);
+    } else try e.put("0.0");
+    return e.put(")");
+}
+fn knownArrSlot(e: anytype, n: Json) ?usize {
+    if (e.async_mode or e.has_proxy or n != .array or n.array.items.len != 2) return null;
+    if (!is(tag(n), "local") or at(n, 1) != .integer) return null;
+    const s: usize = @intCast(at(n, 1).integer);
+    return if (e.isArrSlot(s)) s else null;
+}
+fn canBorrowArrVal(e: anytype, val: Json) bool {
+    if (val == .array and val.array.items.len > 0 and is(tag(val), "spread")) return false;
+    if (e.isSimpleNonMutating(val) or isProvablyNum(e, val) or isProvablyBool(e, val)) return true;
+    if (val != .array or val.array.items.len == 0) return false;
+    const op = tag(val);
+    const a = val.array.items[1..];
+    if (is(op, "get") and !e.has_accessors and a.len == 2 and knownArrSlot(e, a[0]) != null and isProvablyNum(e, a[1])) return true;
+    return is(op, "builtin") and a.len == 2 and a[0] == .string and is(a[0].string, "string_fromCharCode") and isProvablyNum(e, a[1]);
 }
 
 pub fn isProvablyNum(e: anytype, n: Json) bool {
@@ -145,7 +223,8 @@ fn isProvablyNumOp(e: anytype, op: S, args: []const Json) bool {
     if (is(op, "call")) return isDirectNumCall(e, args);
     if (is(op, "math")) return isPureMath(e, args);
     if (is(op, "builtin")) return isPureNumBuiltin(e, args, false);
-    if (is(op, "get")) return unboxedLenSlot(e, args) != null;
+    if (is(op, "get")) return unboxedLen(e, args) != null;
+    if (is(op, "method")) return unboxedCharCodeAt(e, args) != null;
     if (is(op, "?:")) return args.len == 3 and isFastCond(e, args[0]) and isProvablyNum(e, args[1]) and isProvablyNum(e, args[2]);
     if (is(op, "lazy") and args.len == 3) {
         if (is(args[0].string, "??") or is(args[0].string, "default")) return isProvablyNum(e, args[1]);
@@ -318,9 +397,8 @@ pub fn emitNumOp(e: anytype, op: S, args: []const Json, pure: bool) WriteError!v
     }
     if (is(op, "math")) return emitNumMath(e, args, pure);
     if (is(op, "builtin") and try tryEmitNumBuiltin(e, args, pure)) return;
-    if (is(op, "get")) if (unboxedLenSlot(e, args)) |ls| {
-        return e.out.print("NativeMath.{s}Len(vars[{d}])", .{ if (ls.is_str) "str" else "arr", ls.slot });
-    };
+    if (is(op, "get")) if (unboxedLen(e, args)) |li| return emitLenInfo(e, li);
+    if (is(op, "method")) if (unboxedCharCodeAt(e, args)) |cc| return emitCharCodeAt(e, cc);
     if (is(op, "?:")) {
         try e.put("(if (NativeMath.cond(");
         try emitBoolExpr(e, args[0], pure);
@@ -438,9 +516,36 @@ pub fn emitFastCond(e: anytype, cond: Json) WriteError!void {
 }
 
 pub fn tryEmitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
+    if (is(op, "builtin") and args.len >= 1 and args[0] == .string and is(args[0].string, "string_fromCharCode")) {
+        if (args.len == 1) {
+            try e.put("str(\"\")");
+            return true;
+        }
+        if (args.len == 2 and isProvablyNum(e, args[1])) {
+            try e.put("NativeMath.fromCharCode1(");
+            try emitNumExpr(e, args[1], false);
+            try e.put(")");
+            return true;
+        }
+    }
+    if (is(op, "method") and args.len >= 2 and args[0] == .string) {
+        if (knownArrSlot(e, args[1])) |s| {
+            if (is(args[0].string, "push") and args.len == 3 and canBorrowArrVal(e, args[2])) {
+                try e.out.print("NativeMath.arrPush1(vars[{d}], ", .{s});
+                try e.emit(args[2]);
+                try e.put(")");
+                return true;
+            }
+            if (is(args[0].string, "pop") and args.len == 2) {
+                try e.out.print("NativeMath.arrPop(vars[{d}])", .{s});
+                return true;
+            }
+        }
+    }
     const is_num = (is(op, "call") and isDirectNumCall(e, args)) or
         (is(op, "math") and isPureMath(e, args)) or
-        (is(op, "builtin") and isPureNumBuiltin(e, args, false));
+        (is(op, "builtin") and isPureNumBuiltin(e, args, false)) or
+        (is(op, "method") and unboxedCharCodeAt(e, args) != null);
     const is_bool = !is_num and ((is(op, "call") and isDirectBoolCall(e, args)) or
         (is(op, "builtin") and isPureBoolBuiltin(e, args, false)));
     if (!is_num and !is_bool) return false;
@@ -449,9 +554,39 @@ pub fn tryEmitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
     try e.put(")");
     return true;
 }
-pub fn tryEmitGet(e: anytype, args: []const Json) WriteError!bool {
-    const ls = unboxedLenSlot(e, args) orelse return false;
-    try e.out.print("num(NativeMath.{s}Len(vars[{d}]))", .{ if (ls.is_str) "str" else "arr", ls.slot });
+pub fn tryEmitGetOrWrite(e: anytype, write: bool, args: []const Json) WriteError!bool {
+    if (!write) if (unboxedLen(e, args)) |li| {
+        try e.put("num(");
+        try emitLenInfo(e, li);
+        try e.put(")");
+        return true;
+    };
+    const s = knownArrSlot(e, args[0]) orelse return false;
+    if (!isProvablyNum(e, args[1])) return false;
+    if (write and !canBorrowArrVal(e, args[2])) return false;
+    const is_u32 = bitwise.isProvablyU32(e, args[1], false);
+    const is_i32 = !is_u32 and bitwise.isProvablyI32(e, args[1], false);
+    const pfx: S = if (write) (if (is_u32) "arrSetU32" else if (is_i32) "arrSetI32" else "arrSetNum") else (if (is_u32) "arrGetU32" else if (is_i32) "arrGetI32" else "arrGetNum");
+    try e.out.print("NativeMath.{s}(vars[{d}], ", .{ pfx, s });
+    if (is_u32) try bitwise.emitU32Expr(e, args[1], false) else if (is_i32) try bitwise.emitI32Expr(e, args[1], false) else try emitNumExpr(e, args[1], false);
+    if (write) {
+        try e.put(", ");
+        try e.emit(args[2]);
+        try e.put(");\n");
+        if (e.exceptions) try e.propagate();
+    } else try e.put(")");
+    return true;
+}
+pub fn tryEmitCoercedNum(e: anytype, n: Json) WriteError!bool {
+    if (e.async_mode or n != .array or n.array.items.len == 0) return false;
+    var cur = n;
+    if (!e.has_bigint and !e.has_symbol and is(tag(cur), "pos") and cur.array.items.len == 2) cur = at(cur, 1);
+    if (cur != .array or cur.array.items.len != 3 or !is(tag(cur), "get")) return false;
+    const s = knownArrSlot(e, at(cur, 1)) orelse return false;
+    if (!isProvablyNum(e, at(cur, 2))) return false;
+    try e.out.print("NativeMath.arrGetF64Num(vars[{d}], ", .{s});
+    try emitNumExpr(e, at(cur, 2), false);
+    try e.put(")");
     return true;
 }
 pub fn tryEmitExpr(e: anytype, op: S, args: []const Json) WriteError!bool {

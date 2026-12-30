@@ -198,7 +198,7 @@ fn isBorrowableGetBase(e: anytype, base: Json, key: Json) bool {
 }
 
 fn emitGetOrWrite(e: anytype, write: bool, args: []const Json) WriteError!void {
-    if (!write and try native.tryEmitGet(e, args)) return;
+    if (try native.tryEmitGetOrWrite(e, write, args)) return;
     const borrow = if (write) e.isBorrowableWriteBase(args[0]) and e.isSimpleNonMutating(args[1]) and e.isSimpleNonMutating(args[2]) else isBorrowableGetBase(e, args[0], args[1]);
     const is_str = args[1] == .array and is(tag(args[1]), "str");
     const is_num = !is_str and !e.async_mode and native.isProvablyNum(e, args[1]);
@@ -440,6 +440,7 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
             try e.index(args[0]);
             try e.put("] = ");
             try e.emit(args[1]);
+            if (e.isStrSlot(@intCast(args[0].integer))) try e.out.print("; sm_{d}.valid = false", .{args[0].integer});
             try e.put(";\ndefer vars[");
             try e.index(args[0]);
             try e.put("].drop();\n");
@@ -450,6 +451,7 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
         try e.put("], ");
         try e.emit(args[1]);
         try e.put(");\n");
+        if (!e.async_mode and e.isStrSlot(@intCast(args[0].integer))) try e.out.print("sm_{d}.valid = false;\n", .{args[0].integer});
     } else if (is(op, "argv") or is(op, "env") or is(op, "local")) {
         try e.put(if (is(op, "argv")) "argument(" else if (is(op, "env")) (if (e.async_mode) "af.env[" else "frame.env[") else (if (e.async_mode) "af.slots[" else "vars["));
         try e.index(args[0]);

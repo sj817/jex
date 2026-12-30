@@ -97,7 +97,25 @@ pub fn emitHelpers(out: *std.Io.Writer) WriteError!void {
         \\    inline fn isInteger(x: f64) bool { return std.math.isFinite(x) and @trunc(x) == x; }
         \\    inline fn isSafeInteger(x: f64) bool { return std.math.isFinite(x) and @trunc(x) == x and @abs(x) <= 9007199254740991.0; }
         \\    inline fn strLen(v: V) f64 { if (v != .str) return std.math.nan(f64); const b = v.str.bytes; return @floatFromInt(if (Builtins.isAscii(b)) b.len else (std.unicode.calcUtf16LeLen(b) catch fail("invalid UTF-8"))); }
+        \\    const StrMeta = struct { len: usize = 0, ascii: bool = false, valid: bool = false, fn fill(self: *StrMeta, b: []const u8) void { self.ascii = Builtins.isAscii(b); self.len = if (self.ascii) b.len else (std.unicode.calcUtf16LeLen(b) catch fail("invalid UTF-8")); self.valid = true; } };
+        \\    inline fn strLenCached(v: V, m: *StrMeta) f64 { if (!m.valid) m.fill(v.str.bytes); return @floatFromInt(m.len); }
+        \\    fn utf16CodeAt(b: []const u8, target: usize) f64 { var i: usize = 0; var u: usize = 0; while (i < b.len) { const n = std.unicode.utf8ByteSequenceLength(b[i]) catch fail("invalid UTF-8"); if (i + n > b.len) fail("invalid UTF-8"); const cp = std.unicode.utf8Decode(b[i..][0..n]) catch fail("invalid UTF-8"); i += n; if (cp <= 0xFFFF) { if (u == target) return @floatFromInt(cp); u += 1; } else { const adj = cp - 0x10000; if (u == target) return @floatFromInt(0xD800 + (adj >> 10)); if (u + 1 == target) return @floatFromInt(0xDC00 + (adj & 0x3FF)); u += 2; } } return std.math.nan(f64); }
+        \\    inline fn strCharCodeAt(v: V, idx_f: f64) f64 { const b = v.str.bytes; const n = if (std.math.isNan(idx_f)) 0.0 else @trunc(idx_f); if (n < 0.0 or n >= @as(f64, @floatFromInt(b.len))) return std.math.nan(f64); const i: usize = @intFromFloat(n); return if (Builtins.isAscii(b)) @floatFromInt(b[i]) else @call(.never_inline, utf16CodeAt, .{ b, i }); }
+        \\    inline fn strCharCodeAtCached(v: V, m: *StrMeta, idx_f: f64) f64 { if (!m.valid) m.fill(v.str.bytes); const n = if (idx_f >= 0.0 and idx_f < @as(f64, @floatFromInt(m.len))) idx_f else if (std.math.isNan(idx_f) or (idx_f > -1.0 and idx_f < 0.0)) 0.0 else return std.math.nan(f64); if (m.len == 0) return std.math.nan(f64); const i: usize = @intFromFloat(n); return if (m.ascii) @floatFromInt(v.str.bytes[i]) else @call(.never_inline, utf16CodeAt, .{ v.str.bytes, i }); }
+        \\    inline fn strCharCodeAtI32(v: V, m: *StrMeta, idx: i32) f64 { if (!m.valid) m.fill(v.str.bytes); if (idx < 0) return std.math.nan(f64); const i: usize = @intCast(idx); if (i >= m.len) return std.math.nan(f64); return if (m.ascii) @floatFromInt(v.str.bytes[i]) else @call(.never_inline, utf16CodeAt, .{ v.str.bytes, i }); }
+        \\    inline fn strCharCodeAtU32(v: V, m: *StrMeta, idx: u32) f64 { if (!m.valid) m.fill(v.str.bytes); if (idx >= m.len) return std.math.nan(f64); return if (m.ascii) @floatFromInt(v.str.bytes[idx]) else @call(.never_inline, utf16CodeAt, .{ v.str.bytes, idx }); }
+        \\    inline fn fromCharCode1(x: f64) V { const c: u16 = @truncate(u32Of(x)); return if (c < 128) str(ascii_chars[c..][0..1]) else @call(.never_inline, Builtins.fromUnits, .{@as([]const u16, &[_]u16{c})}); }
         \\    inline fn arrLen(v: V) f64 { return if (v == .collection and v.collection.kind == .array) @floatFromInt(v.collection.items.len) else std.math.nan(f64); }
+        \\    inline fn arrGetNum(v: V, idx_f: f64) V { const c = v.collection; if (idx_f >= 0.0 and idx_f < @as(f64, @floatFromInt(c.items.len))) { const i: usize = @intFromFloat(idx_f); if (@as(f64, @floatFromInt(i)) == idx_f) { const it = c.items[i]; return if (it == .num or it == .boolean or it == .nil or it == .undef) it else it.read(); } } if (idx_f >= 0.0 and idx_f < 4294967295.0 and @trunc(idx_f) == idx_f and c.props == null) return .undef; return @call(.never_inline, ShapeTable.getNumSlow, .{ v, idx_f }); }
+        \\    inline fn arrGetI32(v: V, idx: i32) V { const c = v.collection; if (idx >= 0) { const i: usize = @intCast(idx); if (i < c.items.len) { const it = c.items[i]; return if (it == .num or it == .boolean or it == .nil or it == .undef) it else it.read(); } if (c.props == null) return .undef; } return @call(.never_inline, ShapeTable.getNumSlow, .{ v, @as(f64, @floatFromInt(idx)) }); }
+        \\    inline fn arrGetU32(v: V, idx: u32) V { const c = v.collection; if (idx < c.items.len) { const it = c.items[idx]; return if (it == .num or it == .boolean or it == .nil or it == .undef) it else it.read(); } if (idx < 4294967295 and c.props == null) return .undef; return @call(.never_inline, ShapeTable.getNumSlow, .{ v, @as(f64, @floatFromInt(idx)) }); }
+        \\    inline fn arrGetF64Num(v: V, idx_f: f64) f64 { const c = v.collection; if (idx_f >= 0.0 and idx_f < @as(f64, @floatFromInt(c.items.len))) { const i: usize = @intFromFloat(idx_f); if (@as(f64, @floatFromInt(i)) == idx_f) { const it = c.items[i]; return if (it == .num) it.num else @call(.never_inline, V.number, .{it.read()}); } } return @call(.never_inline, V.number, .{arrGetNum(v, idx_f)}); }
+        \\    inline fn arrSetAt(v: V, c: *Collection, i: usize, idx_f: f64, val: V) void { if (val != .collection and val != .callable) { const dst = &c.items[i]; if (dst.* != .num and (dst.* == .str or dst.* == .collection or dst.* == .callable)) @call(.never_inline, V.drop, .{dst.*}); dst.* = val; return; } if (comptime use_arc) { if (val == .collection and c.refs == 1 and !c.has_weak and val.collection.id != c.id) { c.items[i].replace(val); return; } } @call(.never_inline, ShapeTable.setNumSlow, .{ v, idx_f, val }); }
+        \\    inline fn arrSetNum(v: V, idx_f: f64, val: V) void { if (!use_arc) @compileError("property writes require ARC"); const c = v.collection; if (!c.is_frozen and c.class_id == null and idx_f >= 0.0 and idx_f <= @as(f64, @floatFromInt(c.items.len))) { const i: usize = @intFromFloat(idx_f); if (@as(f64, @floatFromInt(i)) == idx_f) { if (i < c.items.len) { arrSetAt(v, c, i, idx_f, val); return; } if (c.is_extensible and i < 1_048_576 and val != .collection and val != .callable) { c.pushItem(val); return; } } } @call(.never_inline, ShapeTable.setNumSlow, .{ v, idx_f, val }); }
+        \\    inline fn arrSetI32(v: V, idx: i32, val: V) void { if (!use_arc) @compileError("property writes require ARC"); const c = v.collection; if (!c.is_frozen and c.class_id == null and idx >= 0) { const i: usize = @intCast(idx); if (i < c.items.len) { arrSetAt(v, c, i, @floatFromInt(idx), val); return; } if (i == c.items.len and c.is_extensible and i < 1_048_576 and val != .collection and val != .callable) { c.pushItem(val); return; } } @call(.never_inline, ShapeTable.setNumSlow, .{ v, @as(f64, @floatFromInt(idx)), val }); }
+        \\    inline fn arrSetU32(v: V, idx: u32, val: V) void { if (!use_arc) @compileError("property writes require ARC"); const c = v.collection; if (!c.is_frozen and c.class_id == null) { if (idx < c.items.len) { arrSetAt(v, c, idx, @floatFromInt(idx), val); return; } if (idx == c.items.len and c.is_extensible and idx < 1_048_576 and val != .collection and val != .callable) { c.pushItem(val); return; } } @call(.never_inline, ShapeTable.setNumSlow, .{ v, @as(f64, @floatFromInt(idx)), val }); }
+        \\    inline fn arrPush1(v: V, val: V) V { const c = v.collection; if (c.props == null and !c.is_frozen and c.is_extensible and c.class_id == null) { if (val == .collection or val == .callable) CollectionOps.checkCycle(c, val); c.pushItem(val); return num(@floatFromInt(c.items.len)); } return @call(.never_inline, Builtins.method, .{ "push", v.read(), @as([]const V, &.{val}) }); }
+        \\    inline fn arrPop(v: V) V { const c = v.collection; if (c.props == null and !c.is_frozen and !c.is_sealed and c.class_id == null) { if (c.items.len == 0) return .undef; const last = c.items[c.items.len - 1]; c.items = c.items.ptr[0 .. c.items.len - 1]; return last; } return @call(.never_inline, Builtins.method, .{ "pop", v.read(), @as([]const V, &.{}) }); }
         \\    fn pow(x: f64, y: f64) f64 { return if (std.math.isNan(y) or (@abs(x) == 1.0 and std.math.isInf(y))) std.math.nan(f64) else std.math.pow(f64, x, y); }
         \\    inline fn u32Of(x: f64) u32 { if (x >= 0.0 and x < 9007199254740992.0) return @truncate(@as(u64, @intFromFloat(x))); if (x > -9007199254740992.0 and x < 0.0) return @bitCast(@as(i32, @truncate(@as(i64, @intFromFloat(x))))); return NumberBuiltin.toUint32(x); }
         \\    inline fn i32Of(x: f64) i32 { return @bitCast(u32Of(x)); }
@@ -237,7 +255,10 @@ pub fn emitSlotDecls(e: anytype, slots: usize) WriteError!void {
             try e.out.print("var n_{d}: f64 = 0.0; _ = &n_{d};\n", .{ s, s });
         } else if (e.isBoolSlot(s)) {
             try e.out.print("var b_{d}: bool = false; _ = &b_{d};\n", .{ s, s });
-        } else has_v_slot = true;
+        } else {
+            has_v_slot = true;
+            if (e.isStrSlot(s)) try e.out.print("var sm_{d}: NativeMath.StrMeta = .{{}}; _ = &sm_{d};\n", .{ s, s });
+        }
     }
     if (has_v_slot) try e.out.print("var vars: [{d}]V = undefined; _ = &vars;\n", .{slots});
 }
@@ -322,7 +343,7 @@ pub fn tryEmitSlotOp(e: anytype, op: S, args: []const Json) WriteError!bool {
             try bitwise.emitU32Expr(e, args[1], false);
         } else if (e.isNumSlot(s)) {
             try e.out.print("n_{d} = ", .{s});
-            if (native.isProvablyNum(e, args[1])) try native.emitNumExpr(e, args[1], false) else {
+            if (native.isProvablyNum(e, args[1])) try native.emitNumExpr(e, args[1], false) else if (!try native.tryEmitCoercedNum(e, args[1])) {
                 try e.put("V.number(");
                 try e.emit(args[1]);
                 try e.put(")");
@@ -341,6 +362,7 @@ pub fn tryEmitSlotOp(e: anytype, op: S, args: []const Json) WriteError!bool {
         } else {
             try e.out.print("vars[{d}] = ", .{s});
             try e.emit(args[1]);
+            if (e.isStrSlot(s)) try e.out.print("; sm_{d}.valid = false", .{s});
         }
         try e.put(";\n");
         return true;

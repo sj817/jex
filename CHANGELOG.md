@@ -1,10 +1,24 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.58`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.59`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.58`）
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.59`）
+
+### `v0.1.0-alpha.59` — 2026-12-30
+
+- **原生 `class extends Array`、稀疏数组、Fastify 4/5 + Day.js + Marked 生态全覆盖（23 包矩阵 22/23 [95.7%] 通过）与路线 B 第五阶段字符串/数组无装箱加速**：
+  - **原生语言特性补齐**（`src/lower-expr.ts`、`src/lower-async-expr.ts`、`src/lower-class.ts`、`src/lower-call.ts`、`src/lower-values.ts`、`src/class.zig`、`src/container-ops.zig`、`src/builtins.zig`、`src/lang-ops.zig`）：
+    - 原生支持同步/异步稀疏数组字面量（`[1, , 3]`、`[, 0]`、`[,,]`）与 `globalThis.<BuiltinCtor>`（使 `lodash-es@4.18.1` 全量零错误编译通过）。
+    - 原生实现 `class extends Array`（含多层继承、逗号表达式内 `super(n), this.fill(0)`、实例字段与 `#private` 私有成员、getter/setter、方法覆写与 `super.push(...)`、`Array.isArray`/`instanceof`/`.constructor` 及 `--no-arc` 只读支持与变异拒绝），**`lru-cache@11.6.8` 100% 零修改直编通过（`73/73` 0 泄漏）**。
+  - **三大主流生态无环兼容层落地**（`compat/fastify-core.ts`、`compat/fastify.ts`、`compat/dayjs.ts`、`compat/marked-inline.ts`、`compat/marked.ts`、`compat/jex.compat.json`）：
+    - 新增无环纯 ARC **Fastify 4/5 (`>=4.0.0 <6.0.0`)**（参数/通配路由、轻量 JSON Schema 校验、插件封装与前缀隔离、7 阶段生命周期 Hooks、装饰器、`app.inject()` 与真实 TCP 服务），与真实 `fastify@5.12.10` 逐字节一致、0 泄漏（`4217/4217`）。
+    - 新增无环不可变 **`dayjs` (`^1.0.0`)**（190/190 项断言对齐 `dayjs@1.11.23`，提速 6.6x）与 **`marked` (`>=12.0.0 <19.0.0`)**（31/31 组 CommonMark/GFM/自定义渲染用例对齐 `marked@18.4.5`，提速 7.5x）。
+    - 23 包真实 npm 基准达到 **15/23 零修改直编通过**、**22/23（95.7%）内置 `compat/` 端到端 0 泄漏通过**；8 组 Web 框架 `--fast` 压测新增 **`fastify@5.12.10`**（3.64 MB，冷启动 **21.0 vs 362.7 ms [17.3x]**，顺序 **4235 vs 2861 req/s [1.48x]**，并发 **9880 vs 5481 req/s [1.80x]**，`0B 494/494`）。
+  - **路线 B 第五阶段：跨过程全局类型传播与无装箱 `charCodeAt` / `arr[i]` 热点快路径**（`src/type-infer.ts`、`src/type-infer-int.ts`、`src/codegen-native.zig`、`src/codegen-native-fn.zig`、`src/codegen-ops.zig`、`scripts/perf-bench.ts`）：
+    - 实现固定点跨过程参数/返回值/模块全局变量类型传播、每槽惰性 `StrMeta` 缓存的 O(1) 无装箱 `str.charCodeAt(i)` / `str.length`、`String.fromCharCode(n)` 2 指令 ASCII 快路径，以及无装箱 `arr[i]` 读写 / `arr.push(v)` / `arr.pop()`（`FIB_ZIG_LINES = 5891 < 6000`）。
+    - 新增 `char_scan (40M)` 提速至 **103.3 vs 120.7 ms（纯计算 1.17x / 端到端 2.02x 快于 Node 24，较优化前提速 ~766x）**、`arr_ops (20M)` 较优化前提速 **3.59x**（端到端 1.13x 快于 Node 24）；新增 `examples/ecosystem-59.ts`、`tests/ecosystem-59.ts` 与双模式回归夹具。
 
 ### `v0.1.0-alpha.58` — 2026-12-30
 

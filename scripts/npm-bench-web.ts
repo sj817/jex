@@ -186,10 +186,54 @@ ${wrapServeFooter(
     console.log('K3:', r3.status, await r3.text())`,
 )}`
 
+const FASTIFY_SRC = `import Fastify from 'fastify'
+${SHUTDOWN_HEAD}
+const app = Fastify()
+app.addHook('onSend', async (_req: any, reply: any, payload: any) => {
+  reply.header('x-powered-by', 'jex-fastify')
+  if (!serveMode) reply.header('connection', 'close')
+  return payload
+})
+app.get('/hello/:name', async (req: any) => ({
+  ok: true,
+  greeting: \`hello \${req.params.name}\`,
+  lang: req.query.lang ?? 'en',
+}))
+app.post('/echo', {
+  schema: { body: { type: 'object', required: ['msg'], properties: { msg: { type: 'string' }, n: { type: 'number' } } } },
+}, async (req: any, reply: any) => {
+  reply.code(201)
+  return { echoed: req.body }
+})
+app.register(async (api: any) => {
+  api.get('/items', async () => ({ items: ['alpha', 'beta'] }))
+}, { prefix: '/api/v1' })
+if (serveMode) app.post('/__shutdown', async (_req: any, reply: any) => {
+  reply.header('connection', 'close')
+  fireShutdown()
+  return { ok: true }
+})
+const addrStr = await app.listen({ port: 0, host: '127.0.0.1' })
+const port = Number(addrStr.split(':').pop())
+try {
+  if (serveMode && shutdownSignal) { console.log(\`READY \${port}\`); await shutdownSignal; await new Promise<void>((r) => setTimeout(r, 10)) }
+  else {
+    const base = \`http://127.0.0.1:\${port}\`
+    const r1 = await fetch(\`\${base}/hello/jex?lang=zh\`), r3 = await fetch(\`\${base}/api/v1/items\`), r4 = await fetch(\`\${base}/missing\`)
+    const r2 = await fetch(\`\${base}/echo\`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ msg: 'native', n: 59 }) })
+    console.log('F1:', r1.status, r1.headers.get('x-powered-by'), await r1.text())
+    console.log('F2:', r2.status, r2.headers.get('x-powered-by'), await r2.text())
+    console.log('F3:', r3.status, await r3.text())
+    console.log('F4:', r4.status)
+  }
+} finally { await app.close() }
+`
+
 function buildWebSpecs(rootDir: string): readonly WebAppSpec[] {
   const express4Cache = join(rootDir, '.jex', 'cache', 'npm-bench-web-express4')
   const koa2Cache = join(rootDir, '.jex', 'cache', 'npm-bench-web-koa2')
   const koa3Cache = join(rootDir, '.jex', 'cache', 'npm-bench-web-koa3')
+  const fastify5Cache = join(rootDir, '.jex', 'cache', 'npm-bench-web-fastify5')
   return [
     {
       id: 'hono',
@@ -251,6 +295,17 @@ function buildWebSpecs(rootDir: string): readonly WebAppSpec[] {
       pkgInstallSpec: 'koa@3.3.1',
       cacheDir: koa3Cache,
       source: KOA_SRC,
+    },
+    {
+      id: 'fastify5',
+      label: 'Fastify 5 (5.12.10)',
+      mode: 'built-in compat (>=4 <6)',
+      noBuiltinCompat: false,
+      benchPath: '/hello/bench?lang=zh',
+      pkg: 'fastify',
+      pkgInstallSpec: 'fastify@5.12.10',
+      cacheDir: fastify5Cache,
+      source: FASTIFY_SRC,
     },
     {
       id: 'fullstack',

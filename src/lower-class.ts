@@ -215,6 +215,7 @@ function findBuiltinErrorBase(env: ScopeEnv, superClass: Node | null | undefined
   for (const errName of errorSubclasses) {
     if (env.builtin(superClass, errName)) return errName
   }
+  if (env.builtin(superClass, 'Array')) return 'Array'
   if (env.importedCtor(superClass, 'EventEmitter')) return 'EventEmitter'
   if (env.importedCtor(superClass, 'AsyncResource')) return 'AsyncResource'
   return null

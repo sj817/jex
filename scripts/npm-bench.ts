@@ -164,6 +164,12 @@ const CASES: readonly BenchCase[] = [
     entryCode:
       "import pLimit from 'p-limit'\nconst limit = pLimit(2)\nconst res = await Promise.all([1, 2, 3].map((n) => limit(async () => n * 10)))\nconsole.log(res.join(','))\n",
   },
+  {
+    pkg: 'lru-cache',
+    version: '11.6.8',
+    entryCode:
+      "import { LRUCache } from 'lru-cache'\nconst c = new LRUCache<string, number>({ max: 2 })\nc.set('a', 1)\nc.set('b', 2)\nc.get('a')\nc.set('c', 3)\nconsole.log(c.has('a'), c.has('b'), c.get('c'))\n",
+  },
 ]
 
 function ensureInstalled(cases: readonly BenchCase[]) {

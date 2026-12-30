@@ -28,6 +28,12 @@
         "notes": "Built-in acyclic Koa 2 bootstrapper with onion middleware, redirect('back'), legacy ctx.throw, cookies, and @koa/router support"
       }
     ],
+    "fastify": {
+      "target": "./fastify.ts",
+      "exact": true,
+      "versions": ">=4.0.0 <6.0.0",
+      "notes": "Built-in acyclic Fastify 4/5 framework with encapsulated plugins, lifecycle hooks, JSON Schema validation, app.inject(), and TCP server"
+    },
     "commander": {
       "target": "./commander.ts",
       "exact": true,
@@ -78,6 +84,16 @@
       "target": "./zod.ts",
       "versions": ">=3.0.0 <5.0.0",
       "notes": "Built-in acyclic immutable-chain Zod v3/v4 schema validator compatible with ARC and --no-arc"
+    },
+    "dayjs": {
+      "target": "./dayjs.ts",
+      "versions": "^1.0.0",
+      "notes": "Built-in acyclic immutable Day.js v1 implementation avoiding Dayjs.prototype.parse cycle"
+    },
+    "marked": {
+      "target": "./marked.ts",
+      "versions": ">=12.0.0 <19.0.0",
+      "notes": "Built-in acyclic CommonMark/GFM Marked implementation avoiding options <-> tokenizer and parser <-> renderer cycles"
     }
   }
 }

@@ -146,7 +146,7 @@ const ProcessBuiltin = struct {
     fn getVersions() V {
         return Collection.make(false, &.{
             str("node"), str("24.0.0"),
-            str("jex"),  str("0.1.0-alpha.58"),
+            str("jex"),  str("0.1.0-alpha.59"),
         });
     }
 

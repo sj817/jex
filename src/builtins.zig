@@ -353,6 +353,7 @@ const Builtins = struct {
                 if (c.has_proto) if (CallableProps.lookupProtoProp(base, c, name)) |fv| return CallableProps.invokeVal(fv, base, args);
             }
             if (c.props) |p| if (CallableProps.lookupMethodVal(base, p, name)) |fv| return CallableProps.invokeVal(fv, base, args);
+            if (comptime @hasDecl(Class, "tryCallArrayMethod")) if (c.kind == .array and c.class_id != null) if (Class.tryCallArrayMethod(name, base, args)) |res| return res;
         } else if (base == .callable) {
             if (CallableProps.lookupCallableMethodVal(base, name)) |fv| return CallableProps.invokeVal(fv, base, args);
         }

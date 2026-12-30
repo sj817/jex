@@ -281,15 +281,19 @@ export function lowerGlobalIdentValue(
       needsArc: false,
     })
   }
-  const ctorSpec = builtinCtorValues.get(n.name)
-  if (ctorSpec) {
-    const [op, arity, throws, needsArc] = ctorSpec
-    return bindCtorProtoIfKnown(
-      n.name,
-      wrapBuiltinFn(env, n, { kind: 'builtin_fn', op, arity, throws, needsArc }),
-    )
-  }
+  const ctor = lowerBuiltinCtorValue(env, n, n.name)
+  if (ctor) return ctor
   return null
+}
+
+function lowerBuiltinCtorValue(env: ScopeEnv, site: Node, name: string, opt = false): IR | null {
+  const ctorSpec = builtinCtorValues.get(name)
+  if (!ctorSpec || (opt && env.state.noArc && ctorSpec[3])) return null
+  const [op, arity, throws, needsArc] = ctorSpec
+  return bindCtorProtoIfKnown(
+    name,
+    wrapBuiltinFn(env, site, { kind: 'builtin_fn', op, arity, throws, needsArc }),
+  )
 }
 
 function bindCtorProtoIfKnown(name: string, fnIr: IR): IR {
@@ -305,6 +309,8 @@ export function lowerGlobalThisProp(env: ScopeEnv, n: Node, prop: string): IR {
   if (prop === 'console') return materializeConsole(env, n)
   if (prop === 'crypto') return materializeCrypto(env, n)
   if (globalCalls.has(prop)) return wrapGlobalCall(env, n, prop)
+  const ctor = lowerBuiltinCtorValue(env, n, prop, true)
+  if (ctor) return ctor
   return ['get', ['builtin', 'global_this_obj'], ['str', prop]]
 }
 

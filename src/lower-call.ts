@@ -183,6 +183,13 @@ export function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   const direct = lowerDirectBuiltinCall(env, n)
   if (direct) return direct
   const c = n.callee
+  if (c.type === 'Super') {
+    if (!env.home?.derived || env.home.kind !== 'ctor' || env.ready)
+      env.unit.fail(n, 'unexpected super()')
+    const args = n.arguments.map((a) => lowerExpr(env, a))
+    env.ready = true
+    return ['invoke', ['target', 'base', env.home.slot, ['undefined'], ['str', '']], ...args]
+  }
   if (c.type === 'MemberExpression' && c.object.type === 'Super') {
     if (!env.home?.derived || !env.ready || c.computed || c.property.type !== 'Identifier')
       env.unit.fail(c, 'expected super.method()')

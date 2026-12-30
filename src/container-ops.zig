@@ -66,6 +66,9 @@ const CollectionOps = struct {
                         break :blk CallableProps.rehydrateOwner(slot.*, base);
                     break :blk slot.read();
                 }
+                if (comptime @hasDecl(Class, "getArrayClassProp")) if (self.class_id != null) {
+                    if (Class.getArrayClassProp(base, self, name)) |cv| break :blk cv;
+                };
                 break :blk ShapeTable.fallbackProperty(self, name);
             },
             .proxy => if (comptime feat.proxy) ProxyOps.trapGet(base, str(name), base) else unreachable,
@@ -297,8 +300,8 @@ const CollectionOps = struct {
         const self = base.collection;
         var pbuf: [64]u8 = undefined;
         const prop = Collection.property(key, &pbuf);
-        const has_acc = self.kind == .object and (LangOps.lookupAccessor(self, "\x00g:", prop) != null or LangOps.lookupAccessor(self, "\x00s:", prop) != null or
-            (if (self.class_id) |cid| (Class.findAccessor(cid, self.is_class, false, prop) != null or Class.findAccessor(cid, self.is_class, true, prop) != null) else false));
+        const has_acc = (self.kind == .object and (LangOps.lookupAccessor(self, "\x00g:", prop) != null or LangOps.lookupAccessor(self, "\x00s:", prop) != null)) or
+            (if (self.class_id) |cid| (Class.findAccessor(cid, self.is_class, false, prop) != null or Class.findAccessor(cid, self.is_class, true, prop) != null) else false);
         if (has_acc) {
             const cur = getBorrowed(base, key.read());
             if (pending != null) {
@@ -312,13 +315,13 @@ const CollectionOps = struct {
             return if (prefix) next_v else num(old_n);
         }
         if (self.is_frozen) return Flow.throwError("TypeError", "Cannot assign to read only property of object");
-        const slot = self.lookup(prop) orelse fail("expected existing field");
+        const slot = self.lookup(prop) orelse (if (self.kind == .array and self.props != null) self.props.?.lookup(prop) else null) orelse fail("expected existing field");
         return V.step(slot, inc, prefix);
     }
     fn trySetAccessor(base: V, self: *Collection, prop_name: []const u8, value: V) bool {
-        if (self.kind != .object or (prop_name.len > 0 and prop_name[0] == 0)) return false;
+        if ((self.kind != .object and (self.kind != .array or self.class_id == null)) or (prop_name.len > 0 and prop_name[0] == 0)) return false;
         if (!self.has_accessor and self.class_id == null and !self.has_proto) return false;
-        if (self.has_accessor) {
+        if (self.kind == .object and self.has_accessor) {
             if (LangOps.lookupAccessor(self, "\x00s:", prop_name)) |s| {
                 callSetter(base, s, value);
                 return true;
@@ -342,7 +345,7 @@ const CollectionOps = struct {
                 return true;
             }
         }
-        if (self.has_proto and self.lookup(prop_name) == null and CallableProps.trySetProtoAccessor(base, self, prop_name, value)) return true;
+        if (self.kind == .object and self.has_proto and self.lookup(prop_name) == null and CallableProps.trySetProtoAccessor(base, self, prop_name, value)) return true;
         return false;
     }
     fn tryDefineSpecial(base: V, key: V, value: V) bool {

@@ -429,8 +429,7 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
       ]
     }
     case 'ArrayExpression':
-      if (n.elements.some((e) => !e)) env.unit.fail(n, 'expected dense array')
-      return ['array', ...n.elements.map((e) => lowerExpr(env, e))]
+      return ['array', ...n.elements.map((e): IR => (e ? lowerExpr(env, e) : ['undefined']))]
     case 'ObjectExpression':
       return lowerObjectExpr(env, n)
     case 'MemberExpression':

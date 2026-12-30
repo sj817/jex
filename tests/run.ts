@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { lower } from '../src/frontend.ts'
 import { stage28Ecosystem58Tests } from './ecosystem-58.ts'
+import { stage29Ecosystem59Tests } from './ecosystem-59.ts'
 import { moduleTests } from './modules.ts'
 import { cli, runOk, spawnAsync, TestRunner, win } from './runner.ts'
 import { stdlibExtraTests } from './stdlib.ts'
@@ -243,6 +244,7 @@ try {
   })
   stdlibExtraTests(runner)
   stage28Ecosystem58Tests(runner)
+  stage29Ecosystem59Tests(runner)
 
   const mutation = join(tmp, 'mutation.ts')
   const source = `
@@ -290,7 +292,6 @@ try {
     'let x = x',
     'const a =',
     'function f(){ return missing }',
-    'const a = [1,,3]',
     'const x = {__proto__: null, __proto__: {}}',
     'const {[x]: y}={}',
     'const [x=x]=[]',

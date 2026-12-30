@@ -231,7 +231,7 @@ const LangOps = struct {
         }
         const c = base.collection;
         return switch (c.kind) {
-            .array => boolean(eq(u8, prop, "length") or c.lookup(prop) != null or ((if (c.arrayExtras()) |ex| ex.match_index != null else false) and (eq(u8, prop, "index") or eq(u8, prop, "input") or eq(u8, prop, "groups")))),
+            .array => boolean(eq(u8, prop, "length") or c.lookup(prop) != null or (if (c.props) |p| hasOwnPublic(p, prop) else false) or ((if (c.arrayExtras()) |ex| ex.match_index != null else false) and (eq(u8, prop, "index") or eq(u8, prop, "input") or eq(u8, prop, "groups")))),
             .object => blk: {
                 if (hasOwnPublic(c, prop)) break :blk boolean(true);
                 if (c.class_id) |cid| {
@@ -284,10 +284,25 @@ const LangOps = struct {
 
     fn defineOwn(base: V, key: V, value: V) void {
         defer key.drop();
-        if (base != .collection or base.collection.kind != .object) fail("expected plain object or instance");
+        if (base != .collection or (base.collection.kind != .object and base.collection.kind != .array)) fail("expected plain object or instance");
         const self = base.collection;
         const stored = CallableProps.detachOwnerClosure(self, value) orelse value;
         CollectionOps.checkCycle(self, stored);
+        if (self.kind == .array) {
+            if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
+                const props = CallableProps.ensureExpando(self);
+                if (props.lookupSymbol(key.collection.data.symbol.?.id)) |dest| return dest.replace(stored);
+                props.appendPair(key.read(), stored);
+                return;
+            };
+            var abuf: [64]u8 = undefined;
+            const aprop = Collection.property(key, &abuf);
+            if (eq(u8, aprop, "length") or Objects.arrayIndex(aprop) != null) return ShapeTable.defineArrayProp(self, aprop, stored);
+            const props = CallableProps.ensureExpando(self);
+            if (props.lookup(aprop)) |dest| return dest.replace(stored);
+            props.appendPair(Objects.keyString(key), stored);
+            return;
+        }
         if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
             if (self.lookupSymbol(key.collection.data.symbol.?.id)) |dest| return dest.replace(stored);
             self.appendPair(key.read(), stored);
@@ -300,9 +315,13 @@ const LangOps = struct {
     }
 
     fn hasBrand(slot: usize, is_static: bool, base: V) bool {
-        if (base != .collection or base.collection.kind != .object) return false;
+        if (base != .collection or (base.collection.kind != .object and base.collection.kind != .array)) return false;
         if (is_static) return base.collection.is_class and base.collection.class_id == slot;
         return !base.collection.is_class and Class.hasClass(base.collection.class_id, slot);
+    }
+
+    fn lookupPrivSlot(c: *Collection, mangled: []const u8) ?*V {
+        return if (c.kind == .array) (if (c.props) |p| p.lookup(mangled) else null) else c.lookup(mangled);
     }
 
     fn hasPriv(slot: usize, is_static: bool, base: V) V {
@@ -318,7 +337,7 @@ const LangOps = struct {
         if (!hasBrand(slot, is_static, base)) {
             return Flow.throwError("TypeError", "Cannot read private member from an object whose class did not declare it");
         }
-        if (base.collection.lookup(mangled)) |sl| return CallableProps.rehydrateOwner(sl.*, base);
+        if (lookupPrivSlot(base.collection, mangled)) |sl| return CallableProps.rehydrateOwner(sl.*, base);
         const gk: Class.Kind = if (is_static) .static_getter else .getter;
         if (Class.find(slot, gk, mangled)) |m| return m.code(.{ .receiver = base, .args = &.{} });
         const sk: Class.Kind = if (is_static) .static_setter else .setter;
@@ -362,7 +381,7 @@ const LangOps = struct {
         if (!hasBrand(slot, is_static, base)) {
             return Flow.throwError("TypeError", "Cannot write private member to an object whose class did not declare it");
         }
-        if (base.collection.lookup(mangled)) |sl| return V.step(sl, inc, prefix);
+        if (lookupPrivSlot(base.collection, mangled)) |sl| return V.step(sl, inc, prefix);
         const cur = getPriv(slot, is_static, base.read(), mangled);
         if (pending != null) {
             cur.drop();
@@ -383,7 +402,7 @@ const LangOps = struct {
         }
         const mk: Class.Kind = if (is_static) .static_method else .method;
         if (Class.find(slot, mk, mangled)) |m| return m.code(.{ .receiver = base, .args = args });
-        if (base.collection.lookup(mangled)) |sl| {
+        if (lookupPrivSlot(base.collection, mangled)) |sl| {
             const fn_v = CallableProps.rehydrateOwner(sl.*, base);
             defer fn_v.drop();
             if (fn_v == .callable) return fn_v.callable.callWithReceiver(base, args);

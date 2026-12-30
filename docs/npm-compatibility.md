@@ -1,10 +1,10 @@
 # Jex npm 生态兼容性与实测基准
 
-> 测试环境：Windows x64 · Node.js v24.22.1 · Zig 0.16.0 · Jex `v0.1.0-alpha.58`
+> 测试环境：Windows x64 · Node.js v24.22.1 · Zig 0.16.0 · Jex `v0.1.0-alpha.59`
 >
-> 复现命令：`node scripts/npm-bench.ts --compat`（22 包矩阵）与 `node scripts/npm-bench-web.ts --fast`（7 组 Web 框架与全栈 API `--fast` 基准；所有测试包均隔离安装于 `.jex/cache/`，不会修改仓库 `package.json` 或 `node_modules/`）
+> 复现命令：`node scripts/npm-bench.ts --compat`（23 包矩阵）与 `node scripts/npm-bench-web.ts --fast`（8 组 Web 框架与全栈 API `--fast` 基准；所有测试包均隔离安装于 `.jex/cache/`，不会修改仓库 `package.json` 或 `node_modules/`）
 
-## 一、22 个真实主流 npm 包实测矩阵
+## 一、23 个真实主流 npm 包实测矩阵
 
 以下数据全部来自对 npm 官方注册表未修改真实包的端到端实测（默认 `ReleaseSmall` 编译为独立 Windows x64 原生可执行文件，与 Node 24 逐字节比对 stdout，并开启 `--memory-stats` 验证 `live_bytes=0` 且 `created === destroyed`）：
 
@@ -24,8 +24,11 @@
 | `uuid` | 14.0.3 | 零修改直编 | **PASS** | 18774 | 1968 | 194.2 | 34.4 | 15/15 (peak 13) | v4/v5/validate/version 全原生直编，0 泄漏 |
 | `yaml` | 2.9.1 | 零修改直编 | **PASS** | 33448 | 2965 | 232.7 | 54.6 | 1352/1352 (peak 395) | **73 模块** `YAML.parse` + `YAML.stringify` 全零修改直编，0 泄漏 |
 | `p-limit` | 7.3.3 | 零修改直编 | **PASS** | 8913 | 811 | 165.1 | 23.5 | 128/128 (peak 77) | 异步并发限流器全零修改直编，0 泄漏 |
+| `lru-cache` | 11.6.8 | 零修改直编 | **PASS** | 12118 | 1398 | 112.7 | 44.3 | 73/73 (peak 55) | 原生 `class extends Array` + 逗号表达式 `super(e)` 零修改直编，0 泄漏 |
 | `jsonwebtoken` | 9.0.3 | 内置 `compat/` | **PASS** | 47650 | 3319 | 249.7 | 65.9 | 943/943 (peak 359) | **77 模块**（含 `jws`/`jwa`/`lodash.isplainobject`），仅零代码重定向 `safe-buffer -> node:buffer`，0 泄漏 |
 | `zod` | 4.6.7 | 内置 `compat/` | **PASS** | 17604 | 1309 | 257.9 | 19.3 | 158/158 (peak 120) | 内置无环 Zod v3/v4 校验引擎（`>=3.0.0 <5.0.0`，支持 ARC 与 `--no-arc`），提速 **13.4x**，0 泄漏 |
+| `marked` | 18.4.5 | 内置 `compat/` | **PASS** | 10393 | 1127 | 138.0 | 18.3 | 106/106 (peak 76) | 内置无环 CommonMark/GFM 渲染引擎（`>=12.0.0 <19.0.0`），提速 **7.5x**，0 泄漏 |
+| `dayjs` | 1.11.23 | 内置 `compat/` | **PASS** | 5897 | 825 | 110.6 | 16.7 | 28/28 (peak 20) | 内置无环不可变 Day.js v1（`^1.0.0`），提速 **6.6x**，0 泄漏 |
 | `pathe` | 2.0.3 | `jex.compat.json` | **PASS** | 3813 | 514 | 175.0 | 14.6 | 0/0 | 零代码重定向到原生 `node:path/posix`（更小更快） |
 | `dotenv` | 18.0.10 | 内置 `compat/` | **PASS** | 11438 | 911 | 163.4 | 34.0 | 3/3 (peak 2) | 内置无环 ESM 适配，0 泄漏 |
 | `commander` | 15.1.0 | 内置 `compat/` | **PASS** | 12321 | 1021 | 191.4 | 23.6 | 85/85 (peak 49) | 内置无环 CLI 命令树适配（`>=10.0.0 <16.0.0`），0 泄漏 |
@@ -38,19 +41,20 @@
 | `dayjs` | 1.11.23 | 零修改直编 | 编译通过 / 运行期受限 | 10794 | 934 | 181.5 | 23.3 | - | 全部编译通过；成环 X 光诊断：`Array[0] -> Closure.prototype -> Object.parse -> ...` |
 | `fast-xml-parser` | 5.12.2 | 零修改直编 | 编译期诊断 | 453 | - | 241.5 | - | - | 上游 `src/util.js:38` ESM 死代码引用了未定义 `exports.isExist` |
 
-**阶段汇总（22 包矩阵）**：
-- **14/22** 主流 npm 包 **零修改直编并原生运行 100% 通过**（含 73 模块 `yaml@2.9.1`、47 模块 `semver@7.8.6`、`uuid@14.0.3`、`p-limit@7.3.3` 等），全部 0 泄漏。
-- **21/22** 主流 npm 包 **零错误通过前端与 Zig 原生机器码编译**（含 96 模块 `zod@4.6.7`、77 模块 `jsonwebtoken@9.0.3`、73 模块 `yaml@2.9.1`、47 模块 `semver@7.8.6`、`marked@18.4.5`、`dayjs@1.11.23`），仅余 1 个为上游包自身 ESM 死代码笔误。
-- 配合内置 `compat/` 零配置注册表后共 **19/22（86.4%）** 包端到端原生运行通过且 0 泄漏（另含 55 模块 `qs` 与 `@koa/router@13.1.1` 100% 零修改原生通过）。
+**阶段汇总（23 包矩阵）**：
+- **15/23** 主流 npm 包 **零修改直编并原生运行 100% 通过**（含 73 模块 `yaml@2.9.1`、47 模块 `semver@7.8.6`、`lru-cache@11.6.8`、`uuid@14.0.3`、`p-limit@7.3.3` 等），全部 0 泄漏。
+- **22/23** 主流 npm 包 **零错误通过前端与 Zig 原生机器码编译**（含 96 模块 `zod@4.6.7`、77 模块 `jsonwebtoken@9.0.3`、73 模块 `yaml@2.9.1`、47 模块 `semver@7.8.6`、`marked@18.4.5`、`dayjs@1.11.23`、`lru-cache@11.6.8`），仅余 1 个为上游包自身 ESM 死代码笔误。
+- 配合内置 `compat/` 零配置注册表后共 **22/23（95.7%）** 包端到端原生运行通过且 0 泄漏（另含 55 模块 `qs` 与 `@koa/router@13.1.1` 100% 零修改原生通过）。
 
-## 二、经典 Web 框架（含 Express 4/5 与 Koa 2/3 多版本）端到端实测
+## 二、经典 Web 框架（含 Express 4/5、Koa 2/3 与 Fastify 4/5 多版本）端到端实测
 
-通过 `node scripts/npm-bench-web.ts --fast` 对 6 个真实 Web 框架（含 **Express 4.21.2 / 5.3.0** 与 **Koa 2.16.4 / 3.3.1** 双框架多版本）及零依赖原生全栈 SQLite API 进行了本地 TCP `http.createServer` + `fetch` 端到端实测（`-O ReleaseFast`，与 Node 24 逐字节比对 stdout，冷启动取 3 次中位数，另测 300 次顺序请求与 10×30 并发吞吐，开启 `--memory-stats` 验证零泄漏）：
+通过 `node scripts/npm-bench-web.ts --fast` 对 7 个真实 Web 框架（含 **Express 4.21.2 / 5.3.0**、**Koa 2.16.4 / 3.3.1** 与 **Fastify 5.12.10** 多框架多版本）及零依赖原生全栈 SQLite API 进行了本地 TCP `http.createServer` + `fetch` 端到端实测（`-O ReleaseFast`，与 Node 24 逐字节比对 stdout，冷启动取 3 次中位数，另测 300 次顺序请求与 10×30 并发吞吐，开启 `--memory-stats` 验证零泄漏）：
 
 | 框架 / 应用 | 版本 | 模式 | 产物体积 | Node 冷启动 | Jex 冷启动 | 顺序 req/s (Node / Jex) | 并发 req/s (Node / Jex) | 内存/集合统计 | 验证内容 |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
 | **`polka`** | 0.5.2 | **零修改直编**（`--no-builtin-compat`） | 2.93 MB | 160.9 ms | **18.3 ms** (8.8x) | 5549 / **8132** (1.47x) | 9198 / **12311** (1.34x) | 137/137 · `0B` | `trouter` + `@polka/url`、中间件、`GET /users/:id?role=admin`、`404` |
 | **`hono`** | 4.13.28 | **零修改直编**（`--no-builtin-compat`） | 5.20 MB | 198.0 ms | **28.0 ms** (7.1x) | 2696 / **4481** (1.66x) | 6026 / **10379** (1.72x) | 761/761 · `0B` | 中间件、`GET /hello/:name?lang=zh`、`POST /echo` JSON、`404` |
+| **`fastify` 5** | 5.12.10 | **内置 `compat/` `>=4 <6` 零配置** | 3.64 MB | 362.7 ms | **21.0 ms** (17.3x) | 2861 / **4235** (1.48x) | 5481 / **9880** (1.80x) | 494/494 · `0B` | 插件封装与前缀隔离（`register`）、7 阶段 Hooks、JSON Schema 校验（201/400）、`app.inject()` 与真实 TCP 服务 |
 | **`koa` 2** | 2.16.4 | **内置 `compat/` `^2.0.0` 零配置** | 3.49 MB | 357.3 ms | **29.9 ms** (11.9x) | 2472 / **3394** (1.37x) | 4130 / **4776** (1.16x) | 927/927 · `0B` | 异步洋葱中间件、`GET /hello/:name?lang=zh`、`POST /echo`、`ctx.cookies`/`redirect('back')`/`ctx.throw`、`404`（另验证零修改 `@koa/router@13.1.1` 100% 通过） |
 | **`koa` 3** | 3.3.1 | **内置 `compat/` `^3.0.0` 零配置** | 3.49 MB | 299.4 ms | **26.9 ms** (11.1x) | 2696 / **3307** (1.23x) | 3982 / **7157** (1.80x) | 928/928 · `0B` | 异步洋葱中间件、`ctx.origin`/`ctx.back()`/严格 `ctx.throw`/`HttpError`、`GET /hello/:name?lang=zh`、`POST /echo`、`404` |
 | **`express` 4 全栈** | 4.21.2 | **内置 `compat/` `^4.0.0` 零配置** | 11.80 MB | 241.1 ms | **57.6 ms** (4.2x) | 2962 / **3218** (1.09x) | 5873 / **8983** (1.53x) | 9720/9720 · `0B` | 142 模块真实 `express/lib/router`、`express/lib/application`、`body-parser@1.20`、`raw-body@2.5`、`iconv-lite@0.4`、`destroy@1.2`、`qs`、`express.static()`、`express.Router()`、`finalhandler` |
@@ -85,7 +89,7 @@
 
 Jex 内置多版本社区兼容注册表（位于仓库 `compat/jex.compat.json`），默认作为低优先级回退层自动生效（用户无需任何配置即可直接 `jex build express-app.ts`，无论是 Express 4 还是 Express 5）；使用 `--no-builtin-compat` 可禁用内置注册表，或在项目目录中提供自定义 `jex.compat.json` 覆盖内置规则（用户规则优先级始终高于内置规则）：
 
-- 内置覆盖清单：`express`（多版本有序规则数组：`^5.0.0` → `./express.ts`、`^4.0.0` → `./express-v4.ts`，均设 `exact: true` 保留真实内部子路径与中间件生态）、`koa`（多版本有序规则数组：`^3.0.0` → `./koa-v3.ts`、`^2.0.0` → `./koa-v2.ts`，支持真实 `@koa/router` 零修改直连）、`zod`（`>=3.0.0 <5.0.0` → `./zod.ts`，无环不可变校验引擎，支持 ARC 与 `--no-arc`）、`commander`（`>=10.0.0 <16.0.0`）、`safe-buffer` / `safer-buffer`（零代码重定向至 `node:buffer`）、`debug`、`depd`、`proxy-addr`、`dotenv`、`chalk`、`ee-first`、`on-finished`。
+- 内置覆盖清单：`express`（多版本有序规则数组：`^5.0.0` → `./express.ts`、`^4.0.0` → `./express-v4.ts`，均设 `exact: true` 保留真实内部子路径与中间件生态）、`koa`（多版本有序规则数组：`^3.0.0` → `./koa-v3.ts`、`^2.0.0` → `./koa-v2.ts`，支持真实 `@koa/router` 零修改直连）、`fastify`（`>=4.0.0 <6.0.0` → `./fastify.ts`，无环插件封装、7 阶段 Hooks、JSON Schema 校验与 `app.inject()`）、`zod`（`>=3.0.0 <5.0.0` → `./zod.ts`，支持 ARC 与 `--no-arc`）、`dayjs`（`^1.0.0` → `./dayjs.ts`）、`marked`（`>=12.0.0 <19.0.0` → `./marked.ts`）、`commander`（`>=10.0.0 <16.0.0`）、`safe-buffer` / `safer-buffer`（零代码重定向至 `node:buffer`）、`debug`、`depd`、`proxy-addr`、`dotenv`、`chalk`、`ee-first`、`on-finished`。
 - 支持 `exact: true`（仅精确匹配包名而不吞噬子路径导入，如 `express/lib/router`）与 `originDir` 解析（内置补丁内导入的裸包名自动回溯至用户工程的 `node_modules/`）。
 
 在项目目录创建 `jex.compat.json`，支持简洁字符串、单条结构化规则与 **有序多版本规则数组**（按顺序命中首条满足 `versions` 与 `platforms` 的规则；若已安装版本不满足任何规则则安全跳过而不误用其他大版本适配）：

@@ -144,11 +144,13 @@ export function spill(ctx: AsyncCtx, expr: IR): IR {
   return ['local', slot]
 }
 
-export function lowerArgList(ctx: AsyncCtx, nodes: Node[]): IR[] {
+export function lowerArgList(ctx: AsyncCtx, nodes: (Node | null)[]): IR[] {
   const hasAfter = nodes.map((_, i) => nodes.slice(i + 1).some((x) => containsAwait(x)))
   const out: IR[] = []
   for (const [i, arg] of nodes.entries()) {
-    if (arg.type === 'SpreadElement') {
+    if (!arg) {
+      out.push(['undefined'])
+    } else if (arg.type === 'SpreadElement') {
       const inner = lowerAsyncExpr(ctx, arg.argument)
       out.push(['spread', hasAfter[i] ? spill(ctx, inner) : inner])
     } else {
@@ -494,17 +496,17 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
       const prop: IR = n.computed ? lowerAsyncExpr(ctx, n.property) : ['str', n.property.name]
       return ['get', obj, prop]
     }
-    case 'ArrayExpression': {
-      if (n.elements.some((e) => !e)) ctx.env.unit.fail(n, 'expected dense array')
-      return ['array', ...lowerArgList(ctx, n.elements as Node[])]
-    }
+    case 'ArrayExpression':
+      return ['array', ...lowerArgList(ctx, n.elements)]
     case 'ObjectExpression':
       return lowerAsyncObject(ctx, n)
     case 'ClassExpression': {
       const isErrBase =
         n.superClass &&
         (errorSubclasses.some((en) => ctx.env.builtin(n.superClass as Node, en)) ||
-          ctx.env.importedCtor(n.superClass, 'EventEmitter'))
+          ctx.env.builtin(n.superClass, 'Array') ||
+          ctx.env.importedCtor(n.superClass, 'EventEmitter') ||
+          ctx.env.importedCtor(n.superClass, 'AsyncResource'))
       return lowerClassExpression(
         ctx.env,
         n,

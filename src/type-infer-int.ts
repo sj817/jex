@@ -8,6 +8,8 @@ export type IntSlotResult = { i32: number[]; u32: number[]; bit32: number[] }
 type BitCtx = {
   readonly isPureFn: boolean
   readonly numSlots: ReadonlySet<number>
+  readonly strSlots: ReadonlySet<number>
+  readonly arrSlots: ReadonlySet<number>
   readonly numFns: ReadonlySet<number>
   readonly functions: readonly Compiled[]
   readonly types: BitKind[]
@@ -15,6 +17,7 @@ type BitCtx = {
 }
 
 export const words = (s: string): Set<string> => new Set(s.split(' '))
+const escapeOps = words('named closure selfClosure bindClosure')
 const unaryNativeMath = words(
   'abs floor ceil round trunc sqrt sin cos tan log log2 log10 exp clz32 sign fround cbrt expm1 log1p asin acos atan sinh cosh tanh asinh acosh atanh',
 )
@@ -123,6 +126,201 @@ export function detectProxy(functions: readonly Compiled[]): boolean {
   return false
 }
 
+function walkEscaped(
+  ir: IR,
+  inAsync: boolean,
+  escaped: Set<number>,
+  badGlobals: Set<number>,
+): void {
+  const op = ir[0]
+  if ((escapeOps.has(op) || (inAsync && op === 'call')) && typeof ir[1] === 'number')
+    escaped.add(ir[1])
+  if (
+    inAsync &&
+    (op === 'globalInit' || op === 'globalSet' || op === 'stepGlobal') &&
+    typeof ir[1] === 'number'
+  )
+    badGlobals.add(ir[1])
+  for (let i = 1; i < ir.length; i++) {
+    const ch = ir[i]
+    if (isIR(ch)) walkEscaped(ch, inAsync, escaped, badGlobals)
+  }
+}
+
+export function findEscapedFns(fns: readonly Compiled[]): {
+  escaped: Set<number>
+  badGlobals: Set<number>
+} {
+  const escaped = new Set<number>([0])
+  const badGlobals = new Set<number>()
+  for (let id = 0; id < fns.length; id++) {
+    const fn = fns[id]
+    const isAsync = fn.length >= 4
+    if (isAsync) escaped.add(id)
+    for (const s of fn[2]) walkEscaped(s, isAsync, escaped, badGlobals)
+    if (fn[3])
+      for (const st of fn[3]) for (const s of st[2]) walkEscaped(s, true, escaped, badGlobals)
+  }
+  return { escaped, badGlobals }
+}
+
+type PureFnCtx = {
+  arity: number
+  slots: number
+  ret: PureVal
+  fns: readonly Compiled[]
+  numFns: ReadonlySet<number>
+  boolFns: ReadonlySet<number>
+  init: Set<number>
+  types: Map<number, PureVal>
+}
+
+const inferPureArg = (node: unknown, ctx: PureFnCtx): PureVal | null =>
+  isIR(node) ? inferPureFnExpr(node, ctx) : null
+
+function inferPureBuiltin(ir: IR, ctx: PureFnCtx): PureVal | null {
+  const name = ir[1]
+  const n = ir.length - 2
+  if (typeof name !== 'string') return null
+  if (pureBoolBuiltins1.has(name))
+    return n === 1 && inferPureArg(ir[2], ctx) !== null ? 'bool' : null
+  if (pureNumBuiltins0.has(name)) return n === 0 ? 'num' : null
+  if (name !== 'global_Boolean' && name !== 'global_Number') return null
+  const ok = n === 0 || (n === 1 && inferPureArg(ir[2], ctx) !== null)
+  return ok ? (name === 'global_Boolean' ? 'bool' : 'num') : null
+}
+
+function inferPureCallOrMath(ir: IR, ctx: PureFnCtx): PureVal | null {
+  let ret: PureVal | null = 'num'
+  if (ir[0] === 'math') {
+    if (typeof ir[1] !== 'string' || !isNativeMathArity(ir[1], ir.length - 2)) return null
+  } else {
+    const c = ir[1]
+    if (typeof c !== 'number') return null
+    ret = ctx.numFns.has(c) ? 'num' : ctx.boolFns.has(c) ? 'bool' : null
+    if (ret === null || ir.length - 2 !== ctx.fns[c][0]) return null
+  }
+  for (let i = 2; i < ir.length; i++) if (inferPureArg(ir[i], ctx) !== 'num') return null
+  return ret
+}
+
+function inferPureFnExpr(ir: IR, ctx: PureFnCtx): PureVal | null {
+  const op = ir[0]
+  if (op === 'num' || op === 'special') return 'num'
+  if (op === 'bool') return 'bool'
+  if (op === 'parameter')
+    return typeof ir[1] === 'number' && ir[1] >= 0 && ir[1] < ctx.arity ? 'num' : null
+  if (op === 'local' || op === 'stepLocal') {
+    if (typeof ir[1] !== 'number' || !ctx.init.has(ir[1])) return null
+    const st = ctx.types.get(ir[1]) ?? null
+    if (op === 'local') return ir.length === 2 ? st : null
+    const okStep = ir.length === 4 && typeof ir[2] === 'boolean' && typeof ir[3] === 'boolean'
+    return okStep && st === 'num' ? 'num' : null
+  }
+  if (op === 'neg' || op === 'pos' || op === '~')
+    return ir.length === 2 && inferPureArg(ir[1], ctx) === 'num' ? 'num' : null
+  if (op === '!') return ir.length === 2 && inferPureArg(ir[1], ctx) !== null ? 'bool' : null
+  if (op === '+' || arithBinaryOps.has(op) || relBinaryOps.has(op)) {
+    if (ir.length !== 3 || inferPureArg(ir[1], ctx) !== 'num' || inferPureArg(ir[2], ctx) !== 'num')
+      return null
+    return relBinaryOps.has(op) ? 'bool' : 'num'
+  }
+  if (eqBinaryOps.has(op)) {
+    const lt = ir.length === 3 ? inferPureArg(ir[1], ctx) : null
+    return lt !== null && lt === inferPureArg(ir[2], ctx) ? 'bool' : null
+  }
+  if (
+    (op === 'lazy' && (ir[1] === '&&' || ir[1] === '||' || ir[1] === '??')) ||
+    (op === '?:' && inferPureArg(ir[1], ctx) !== null)
+  ) {
+    const lt = ir.length === 4 ? inferPureArg(ir[2], ctx) : null
+    return lt !== null && lt === inferPureArg(ir[3], ctx) ? lt : null
+  }
+  if (op === 'builtin') return inferPureBuiltin(ir, ctx)
+  return op === 'math' || op === 'call' ? inferPureCallOrMath(ir, ctx) : null
+}
+
+function checkPureFnScoped(items: readonly unknown[], ctx: PureFnCtx): boolean {
+  const added: number[] = []
+  try {
+    return items.every((item) => isIR(item) && checkPureFnStmt(item, ctx, added))
+  } finally {
+    for (const s of added) ctx.init.delete(s)
+  }
+}
+
+function checkPureFnStmt(stmt: IR, ctx: PureFnCtx, added: number[]): boolean {
+  const op = stmt[0]
+  if (op === 'block') return checkPureFnScoped(stmt.slice(1), ctx)
+  if (op === 'init') {
+    const slot = stmt[1]
+    if (stmt.length !== 3 || typeof slot !== 'number' || slot < 0 || slot >= ctx.slots) return false
+    const vt = inferPureArg(stmt[2], ctx)
+    const prev = ctx.types.get(slot)
+    if (ctx.init.has(slot) || vt === null || (prev !== undefined && prev !== vt)) return false
+    ctx.types.set(slot, vt)
+    ctx.init.add(slot)
+    added.push(slot)
+    return true
+  }
+  if (op === 'set')
+    return (
+      stmt.length === 3 &&
+      typeof stmt[1] === 'number' &&
+      ctx.init.has(stmt[1]) &&
+      inferPureArg(stmt[2], ctx) === ctx.types.get(stmt[1])
+    )
+  if (op === 'if' || op === 'while' || op === 'do') {
+    const end = op === 'if' ? stmt.length : loopCoreEnd(stmt)
+    if (end < 3 || end > 4 || inferPureArg(stmt[1], ctx) === null) return false
+    return checkPureFnScoped([stmt[2]], ctx) && (end === 3 || checkPureFnScoped([stmt[3]], ctx))
+  }
+  if (op === 'stop' || op === 'next') return stmt.length === 1 || stmt[1] === 0
+  if (op === 'return') return stmt.length === 2 && inferPureArg(stmt[1], ctx) === ctx.ret
+  return op === 'discard' && stmt.length === 2 && inferPureArg(stmt[1], ctx) !== null
+}
+
+export function findPureFns(fns: readonly Compiled[]) {
+  const eligible: number[] = []
+  for (let id = 1; id < fns.length; id++) {
+    const fn = fns[id]
+    if (fn.length === 3 && fn[0] >= 0 && fn[0] <= 8 && seqDefinitelyReturns(fn[2]))
+      eligible.push(id)
+  }
+  const retKinds = new Map<number, PureVal>()
+  for (let progressed = true; progressed; ) {
+    progressed = false
+    for (const id of eligible) {
+      if (retKinds.has(id)) continue
+      const k = seedFnRetKind(fns[id][2], retKinds)
+      if (k) {
+        retKinds.set(id, k)
+        progressed = true
+      }
+    }
+  }
+  const numFns = new Set<number>()
+  const boolFns = new Set<number>()
+  for (const [id, k] of retKinds) (k === 'num' ? numFns : boolFns).add(id)
+  const pureSlots = new Map<number, Map<number, PureVal>>()
+  for (let changed = true; changed; ) {
+    changed = false
+    for (const id of [...numFns, ...boolFns]) {
+      const [arity, slots, body] = fns[id]
+      const ret: PureVal = numFns.has(id) ? 'num' : 'bool'
+      const types = new Map<number, PureVal>()
+      const ctx: PureFnCtx = { arity, slots, ret, fns, numFns, boolFns, init: new Set(), types }
+      if (!checkPureFnScoped(body, ctx)) {
+        numFns.delete(id)
+        boolFns.delete(id)
+        pureSlots.delete(id)
+        changed = true
+      } else pureSlots.set(id, types)
+    }
+  }
+  return { numFns, boolFns, pureSlots }
+}
+
 function joinBit(a: BitKind, b: BitKind): BitKind {
   if (a === 'unseen') return b
   if (b === 'unseen' || a === b) return a
@@ -145,6 +343,14 @@ const isBitMathNode = (ir: IR): boolean =>
   ir[0] === 'math' &&
   ((ir[1] === 'imul' && ir.length === 4) || (ir[1] === 'clz32' && ir.length === 3))
 
+function isKnownStrNode(node: unknown, ctx: BitCtx): boolean {
+  if (!isIR(node) || node.length !== 2) return false
+  return (
+    node[0] === 'str' ||
+    (node[0] === 'local' && typeof node[1] === 'number' && ctx.strSlots.has(node[1]))
+  )
+}
+
 function isPureNumTs(node: unknown, ctx: BitCtx): boolean {
   if (!isIR(node)) return false
   const [op, a, b] = node
@@ -154,6 +360,18 @@ function isPureNumTs(node: unknown, ctx: BitCtx): boolean {
   if (op === 'neg' || op === 'pos' || op === '~') return node.length === 2 && isPureNumTs(a, ctx)
   if (op === '+' || arithBinaryOps.has(op))
     return node.length === 3 && isPureNumTs(a, ctx) && isPureNumTs(b, ctx)
+  if (op === 'get' && node.length === 3 && isIR(b) && b[0] === 'str' && b[1] === 'length')
+    return (
+      isKnownStrNode(a, ctx) ||
+      (isIR(a) && a[0] === 'local' && typeof a[1] === 'number' && ctx.arrSlots.has(a[1]))
+    )
+  if (op === 'method' && a === 'charCodeAt' && (node.length === 3 || node.length === 4))
+    return (
+      isKnownStrNode(b, ctx) &&
+      (node.length === 3 ||
+        isPureNumTs(node[3], ctx) ||
+        (isIR(node[3]) && (node[3][0] === 'undefined' || node[3][0] === 'null')))
+    )
   if (op === 'call')
     return (
       typeof a === 'number' &&
@@ -248,13 +466,24 @@ export function analyzeFnIntSlots(
   numFns: ReadonlySet<number>,
   numSlots: readonly number[],
   isPureFn: boolean,
+  strSlots: readonly number[] = [],
+  arrSlots: readonly number[] = [],
 ): IntSlotResult {
   if (fn.length !== 3 || fn[1] <= 0) return { i32: [], u32: [], bit32: [] }
   const [, slots, body] = fn
   const numSet = new Set(numSlots)
   const types = new Array<BitKind>(slots).fill('unseen')
   for (let s = 0; s < slots; s++) if (!numSet.has(s)) types[s] = 'bad'
-  const ctx: BitCtx = { isPureFn, numSlots: numSet, numFns, functions, types, changed: true }
+  const ctx: BitCtx = {
+    isPureFn,
+    numSlots: numSet,
+    strSlots: new Set(strSlots),
+    arrSlots: new Set(arrSlots),
+    numFns,
+    functions,
+    types,
+    changed: true,
+  }
   while (ctx.changed) {
     ctx.changed = false
     for (const stmt of body) walkBitWrites(stmt, ctx)

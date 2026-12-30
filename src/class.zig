@@ -144,6 +144,112 @@ const Class = struct {
         if ((comptime feat.symbol) and v.collection.kind == .symbol) return false;
         return true;
     }
+    fn isArrayBase(start: usize) bool {
+        var cursor: ?usize = start;
+        while (cursor) |id| : (cursor = table[id].parent) {
+            if (table[id].builtin_error) |bn| if (std.mem.eql(u8, bn, "Array")) return true;
+        }
+        return false;
+    }
+    fn initBuiltinArray(receiver: V, args: []const V) void {
+        defer Builtins.release(args);
+        const a = receiver.collection;
+        if (args.len == 0) return;
+        if (args.len == 1 and args[0] == .num) {
+            const n = args[0].num;
+            if (!std.math.isFinite(n) or n < 0 or n > 4294967295.0 or @trunc(n) != n) {
+                _ = Flow.throwError("RangeError", "Invalid array length");
+                return;
+            }
+            const len: usize = @intFromFloat(n);
+            for (a.items) |it| it.drop();
+            a.allocItems(len);
+            if (len > 0) @memset(a.items, .undef);
+            return;
+        }
+        for (a.items) |it| it.drop();
+        a.allocItems(args.len);
+        for (args, 0..) |item, i| a.items[i] = item.read();
+    }
+    fn getArrayClassProp(base: V, self: *Collection, name: []const u8) ?V {
+        var next = self.class_id;
+        while (next) |id| : (next = table[id].parent) {
+            if (find(id, .getter, name)) |m| {
+                const guard = base.read();
+                defer guard.drop();
+                return m.code(.{ .receiver = base, .args = &.{} });
+            }
+            if (find(id, .setter, name) != null) return .undef;
+            if (find(id, .method, name)) |m|
+                return .{ .callable = .{ .code = m.code, .arity = 0, .named = 0, .env = null } };
+        }
+        if (std.mem.eql(u8, name, "constructor")) return globalSlot(self.class_id.?).read();
+        return lookupDynProp(self, name, base);
+    }
+    fn tryCallArrayMethod(name: []const u8, base: V, args: []const V) ?V {
+        var cursor = base.collection.class_id;
+        while (cursor) |slot| : (cursor = table[slot].parent) {
+            if (find(slot, .method, name)) |m| {
+                defer base.drop();
+                return m.code(.{ .receiver = base, .args = args });
+            }
+            if (find(slot, .getter, name)) |m| {
+                const guard = base.read();
+                defer guard.drop();
+                const fv = m.code(.{ .receiver = base, .args = &.{} });
+                if (pending != null) {
+                    fv.drop();
+                    base.drop();
+                    Builtins.release(args);
+                    return .undef;
+                }
+                return CallableProps.invokeVal(fv, base, args);
+            }
+            if (globalSlot(slot).collection.props) |p| {
+                if (p.lookup(name)) |sl| return CallableProps.invokeSlot(sl, base, args);
+            }
+        }
+        return null;
+    }
+    fn callArraySuperMethod(name: []const u8, base: V, a: *Collection, args: []const V) V {
+        inline for (.{ "at", "entries", "every", "filter", "find", "findIndex", "forEach", "includes", "indexOf", "join", "keys", "map", "pop", "push", "reduce", "slice", "some", "values" }) |m| {
+            if (std.mem.eql(u8, name, m)) {
+                if (comptime std.mem.eql(u8, m, "push") or std.mem.eql(u8, m, "pop")) {
+                    if (!use_arc) fail("array mutation requires ARC");
+                }
+                return Builtins.array(m, base, a, args);
+            }
+        }
+        if (comptime feat.array_extra) {
+            inline for (.{ "concat", "copyWithin", "fill", "findLast", "findLastIndex", "flat", "flatMap", "lastIndexOf", "reduceRight", "reverse", "shift", "sort", "splice", "toReversed", "toSorted", "toSpliced", "unshift", "with" }) |m| {
+                if (std.mem.eql(u8, name, m)) return Builtins.array(m, base, a, args);
+            }
+        }
+        if (std.mem.eql(u8, name, "toString")) return Builtins.array("join", base, a, &.{});
+        if (std.mem.eql(u8, name, "valueOf")) return base.read();
+        fail("unknown class method");
+    }
+    fn callParentMethod(slot: usize, receiver: V, name: []const u8, args: []const V) V {
+        const kind: Kind = if (receiver.collection.is_class) .static_method else .method;
+        var cursor = table[slot].parent;
+        while (cursor) |id| : (cursor = table[id].parent) {
+            if (find(id, kind, name)) |m| {
+                defer receiver.drop();
+                return m.code(.{ .receiver = receiver, .args = args });
+            }
+            if (!receiver.collection.is_class) if (globalSlot(id).collection.props) |p| {
+                if (p.lookup(name)) |sl| return CallableProps.invokeSlot(sl, receiver, args);
+            };
+        }
+        if (!receiver.collection.is_class and receiver.collection.kind == .array and isArrayBase(slot)) {
+            defer receiver.drop();
+            defer Builtins.release(args);
+            return callArraySuperMethod(name, receiver, receiver.collection, args);
+        }
+        receiver.drop();
+        Builtins.release(args);
+        fail("unknown class method");
+    }
     fn run(slot: usize, receiver: V, args: []const V) ?V {
         const ctor = find(slot, .ctor, "constructor");
         // Explicit derived constructors run the field initializers after
@@ -160,7 +266,7 @@ const Class = struct {
             }
         } else if (table[slot].builtin_error) |err_name| {
             if (ctor == null) {
-                LangOps.initBuiltinError(err_name, receiver, args);
+                if (std.mem.eql(u8, err_name, "Array")) initBuiltinArray(receiver, args) else LangOps.initBuiltinError(err_name, receiver, args);
                 if (pending != null) return null;
                 fields(slot, receiver, .fields);
                 return null;
@@ -320,12 +426,17 @@ const Class = struct {
                 if (comptime feat.proxy) if (ProxyOps.isProxy(target.base)) return ProxyOps.trapConstruct(target.base, args, target.base);
                 if (target.base == .callable) return CallableProps.construct(target.base.callable, args);
                 const slot = idOf(target.base);
-                const receiver = Collection.make(false, &.{});
+                const is_arr = isArrayBase(slot);
+                const receiver = Collection.make(is_arr, &.{});
                 receiver.collection.class_id = slot;
-                receiver.collection.shape_id = table[slot].inst_shape;
+                if (!is_arr) receiver.collection.shape_id = table[slot].inst_shape;
                 if (run(slot, receiver, args)) |override| {
                     receiver.drop();
                     return override;
+                }
+                if (pending != null) {
+                    receiver.drop();
+                    return .undef;
                 }
                 return receiver;
             },
@@ -333,13 +444,13 @@ const Class = struct {
                 if (table[target.slot].parent) |parent| {
                     if (run(parent, target.base, args)) |ov| ov.drop();
                 } else if (table[target.slot].builtin_error) |err_name| {
-                    LangOps.initBuiltinError(err_name, target.base, args);
+                    if (std.mem.eql(u8, err_name, "Array")) initBuiltinArray(target.base, args) else LangOps.initBuiltinError(err_name, target.base, args);
                 } else unreachable;
                 if (pending != null) return .undef;
                 fields(target.slot, target.base, .fields);
-                return .undef;
+                return target.base.read();
             },
-            .parent_method => return callDyn(table[target.slot].parent.?, target.base, target.key, args),
+            .parent_method => return callParentMethod(target.slot, target.base, target.key, args),
         }
     }
     fn instance(value: V, constructor: V) V {

@@ -116,6 +116,52 @@ console.log('RESULT', out)
 console.log('BENCH_MS', ms.toFixed(3))
 `,
   },
+  {
+    id: 'char_scan',
+    label: 'char_scan (40M)',
+    source: `function scanAndHash(s: string, reps: number): number {
+  let h = 2166136261 >>> 0
+  let hits = 0
+  for (let r = 0; r < reps; r++) {
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i)
+      if (c === 47 || c === 63 || c === 38) hits++
+      else if (c >= 48 && c <= 57) h = Math.imul(h ^ c, 16777619) >>> 0
+    }
+  }
+  return (h + hits) >>> 0
+}
+const text = '/api/v1/users/42/posts/1024?limit=20&offset=80'.repeat(100)
+const t0 = performance.now()
+const out = scanAndHash(text, 8700)
+const ms = performance.now() - t0
+console.log('RESULT', out)
+console.log('BENCH_MS', ms.toFixed(3))
+`,
+  },
+  {
+    id: 'arr_ops',
+    label: 'arr_ops (20M)',
+    source: `function arrBench(n: number, rounds: number): number {
+  const a: number[] = []
+  for (let i = 0; i < n; i++) a.push(i & 255)
+  let acc = 0
+  for (let r = 0; r < rounds; r++) {
+    for (let i = 0; i < a.length; i++) {
+      const v = +a[i]
+      a[i] = (v + 1) & 255
+      acc += v
+    }
+  }
+  return acc
+}
+const t0 = performance.now()
+const out = arrBench(4096, 5000)
+const ms = performance.now() - t0
+console.log('RESULT', out)
+console.log('BENCH_MS', ms.toFixed(3))
+`,
+  },
 ]
 
 function median(values: readonly number[]): number {
