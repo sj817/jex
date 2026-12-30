@@ -10,6 +10,7 @@ const Class = struct {
     inst_shape: u32 = 0,
     cls_shape: u32 = 0,
     has_accessors: bool = false,
+    inst_cap_hint: u8 = 0,
     var table: [@max(1, globals.len)]Class = @splat(.{});
     var reparented: bool = false;
 
@@ -39,6 +40,7 @@ const Class = struct {
             .inst_shape = inst_s,
             .cls_shape = cls_s,
             .has_accessors = methodsHaveAccessors(methods),
+            .inst_cap_hint = if (reuse) prev.inst_cap_hint else 0,
         };
         const value = Collection.make(false, &.{});
         value.collection.is_class = true;
@@ -59,6 +61,7 @@ const Class = struct {
             .inst_shape = inst_s,
             .cls_shape = cls_s,
             .has_accessors = methodsHaveAccessors(methods),
+            .inst_cap_hint = if (reuse) prev.inst_cap_hint else 0,
         };
         const value = Collection.make(false, &.{});
         value.collection.is_class = true;
@@ -427,9 +430,13 @@ const Class = struct {
                 if (target.base == .callable) return CallableProps.construct(target.base.callable, args);
                 const slot = idOf(target.base);
                 const is_arr = isArrayBase(slot);
-                const receiver = Collection.make(is_arr, &.{});
+                const receiver: V = if (is_arr) Collection.make(true, &.{}) else blk: {
+                    Collection.next_id += 1;
+                    const c = Collection.createWithCap(.object, 0, @min(@as(usize, table[slot].inst_cap_hint), 16), Collection.next_id);
+                    c.shape_id = table[slot].inst_shape;
+                    break :blk .{ .collection = c };
+                };
                 receiver.collection.class_id = slot;
-                if (!is_arr) receiver.collection.shape_id = table[slot].inst_shape;
                 if (run(slot, receiver, args)) |override| {
                     receiver.drop();
                     return override;
@@ -437,6 +444,10 @@ const Class = struct {
                 if (pending != null) {
                     receiver.drop();
                     return .undef;
+                }
+                if (!is_arr) {
+                    const n = receiver.collection.items.len;
+                    if (n <= 16 and n > table[slot].inst_cap_hint) table[slot].inst_cap_hint = @intCast(n);
                 }
                 return receiver;
             },

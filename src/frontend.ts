@@ -1,5 +1,6 @@
 import type { Node, Function as OxcFunction } from 'oxc-parser'
 import { collectFeatures } from './features.ts'
+import { inlineSmallFunctions, scanOptFlags } from './inline.ts'
 import {
   type Compiled,
   type CompileOptions,
@@ -17,6 +18,8 @@ import { hoistFunctionVars } from './lower-hoist.ts'
 import { lowerBind, lowerSequence } from './lower-stmt.ts'
 import { bindings, link, type Stmt, type Unit } from './modules.ts'
 import { ScopeEnv } from './scope.ts'
+import { decomposeStructArrays } from './soa.ts'
+import { scalarReplaceAggregates } from './sra.ts'
 import { analyzeNativeTypes } from './type-infer.ts'
 
 function emitClassHomeInits(env: ScopeEnv, code: IR[]) {
@@ -257,6 +260,10 @@ export function lower(
     state.fnMeta,
     state.nextId,
   )
+  const optFlags = scanOptFlags(functions, state.noArc, state.hasAccessors)
+  inlineSmallFunctions(functions, optFlags)
+  scalarReplaceAggregates(functions, optFlags)
+  decomposeStructArrays(functions, optFlags)
   const usedGlobals = graph.lazyJson.length > 0 ? collectReferencedGlobals(functions) : null
   const lazyJson: readonly LazyJsonEntry[] = usedGlobals
     ? graph.lazyJson.filter(([id]) => usedGlobals.has(id))

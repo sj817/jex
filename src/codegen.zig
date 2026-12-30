@@ -65,6 +65,7 @@ const Emitter = struct {
     prop_ic_count: usize = 0,
     method_ic_count: usize = 0,
     lit_shape_count: usize = 0,
+    define_ic_count: usize = 0,
 
     pub fn nextIC(self: *Emitter, comptime f: S) usize {
         const p = &@field(self, f);
@@ -575,6 +576,7 @@ pub fn main(init: std.process.Init) !void {
     for (funcs, 0..) |n, i| try emitter.function(n, i);
     try native_fn.emitHelpers(&buffer.writer, fn_buf.written());
     try buffer.writer.print("var prop_ics: [{d}]PropIC = @splat(.{{}});\nvar method_ics: [{d}]MethodIC = @splat(.{{}});\nvar lit_shapes: [{d}]u32 = @splat(0);\n", .{ emitter.prop_ic_count, emitter.method_ic_count, emitter.lit_shape_count });
+    if (emitter.define_ic_count > 0) try buffer.writer.print("var define_ics: [{d}]DefineIC = @splat(.{{}});\n", .{emitter.define_ic_count});
     try buffer.writer.writeAll(fn_buf.written());
     try dir.writeFile(init.io, .{ .sub_path = args[2], .data = buffer.written() });
 }

@@ -67,6 +67,7 @@ const MethodIC = struct {
     }
 };
 const ShapeTable = struct {
+    const defineStrIC = DefineIC.defineStr;
     const dict_shape: u32 = 0;
     const empty_obj_shape: u32 = 1;
     const max_shapes: u32 = 4096;

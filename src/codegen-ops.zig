@@ -274,6 +274,13 @@ pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!
         if (e.exceptions) try e.propagate();
     } else if (is(op, "receiver")) {
         try e.put(if (e.async_mode) "af.receiver.read()" else "frame.receiver.read()");
+    } else if ((is(op, "define") or is(op, "defineOwn")) and !e.async_mode and !e.has_proxy and (is(op, "defineOwn") or !e.has_accessors) and args[0] == .array and is(tag(args[0]), "str")) {
+        try e.out.print("ShapeTable.defineStrIC({}, frame.receiver, \"", .{is(op, "defineOwn")});
+        try e.escaped(at(args[0], 1).string);
+        try e.put("\", ");
+        try e.emit(args[1]);
+        try e.out.print(", &define_ics[{d}]);\n", .{e.nextIC("define_ic_count")});
+        if (e.exceptions) try e.propagate();
     } else if (is(op, "define") or is(op, "defineOwn")) {
         try e.put(if (is(op, "defineOwn")) "LangOps.defineOwn(frame.receiver," else "Collection.define(frame.receiver,");
         try e.emit(args[0]);

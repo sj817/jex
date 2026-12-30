@@ -38,13 +38,16 @@ const Collection = struct {
     var destroyed: usize = 0;
     var peak: usize = 0;
 
-    fn create(kind: Kind, len: usize, id: u64) *Collection {
-        const self = CollectionPool.alloc(kind, len, id);
+    fn createWithCap(kind: Kind, len: usize, min_cap: usize, id: u64) *Collection {
+        const self = CollectionPool.allocCap(kind, len, min_cap, id);
         if (report_memory) {
             created += 1;
             peak = @max(peak, created - destroyed);
         }
         return self;
+    }
+    fn create(kind: Kind, len: usize, id: u64) *Collection {
+        return createWithCap(kind, len, 0, id);
     }
     fn noteSpecialKey(self: *Collection, key: []const u8) void {
         if (key.len == 0 or key[0] != 0) return;

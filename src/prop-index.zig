@@ -75,16 +75,9 @@ const CollectionPayload = union {
 const CollectionPool = struct {
     const Block4 = struct { col: Collection, tail: [4]V };
     const Block8 = struct { col: Collection, tail: [8]V };
-    const max_0: usize = 2048;
-    const max_4: usize = 2048;
-    const max_8: usize = 1024;
-
-    var free0: ?*Collection = null;
-    var count0: usize = 0;
-    var free4: ?*Collection = null;
-    var count4: usize = 0;
-    var free8: ?*Collection = null;
-    var count8: usize = 0;
+    const Block16 = struct { col: Collection, tail: [16]V };
+    const Bucket = struct { head: ?*Collection = null, count: usize = 0 };
+    var buckets: [4]Bucket = @splat(.{});
 
     inline fn initPayload(kind: CollectionKind) CollectionPayload {
         return switch (kind) {
@@ -94,94 +87,64 @@ const CollectionPool = struct {
             else => .{ .none = {} },
         };
     }
+    inline fn popBlock(comptime B: type, b: *Bucket) *B {
+        if (b.head) |c| {
+            b.head = c.props;
+            b.count -= 1;
+            return if (comptime B == Collection) c else @fieldParentPtr("col", c);
+        }
+        return allocator.create(B) catch @panic("out of memory");
+    }
+    inline fn pushBlock(comptime B: type, self: *Collection, b: *Bucket, comptime max_n: usize) void {
+        if (b.count < max_n) {
+            self.props = b.head;
+            b.head = self;
+            b.count += 1;
+        } else allocator.destroy(if (comptime B == Collection) self else @as(*B, @fieldParentPtr("col", self)));
+    }
+    fn drainBlock(comptime B: type, b: *Bucket) void {
+        while (b.head) |c| {
+            b.head = c.props;
+            allocator.destroy(if (comptime B == Collection) c else @as(*B, @fieldParentPtr("col", c)));
+        }
+        b.count = 0;
+    }
 
-    fn alloc(kind: CollectionKind, len: usize, id: u64) *Collection {
-        const need_items: usize = if (kind == .array or kind == .object) len else 0;
+    fn allocCap(kind: CollectionKind, len: usize, min_cap: usize, id: u64) *Collection {
+        const is_seq = kind == .array or kind == .object;
+        const need_items: usize = if (is_seq) len else 0;
+        const want_cap: usize = if (is_seq) @max(len, min_cap) else 0;
         const init_data = initPayload(kind);
-        if (need_items == 0) {
-            const self = if (free0) |c| blk: {
-                free0 = c.props;
-                count0 -= 1;
-                break :blk c;
-            } else allocator.create(Collection) catch @panic("out of memory");
+        if (want_cap == 0) {
+            const self = popBlock(Collection, &buckets[0]);
             self.* = .{ .kind = kind, .id = id, .items = &.{}, .cap = 0, .inline_bucket = 1, .inline_attached = false, .data = init_data };
             return self;
         }
-        if (need_items <= 4) {
-            const blk_ptr: *Block4 = if (free4) |c| blk: {
-                free4 = c.props;
-                count4 -= 1;
-                break :blk @fieldParentPtr("col", c);
-            } else allocator.create(Block4) catch @panic("out of memory");
-            blk_ptr.col = .{ .kind = kind, .id = id, .items = blk_ptr.tail[0..need_items], .cap = 4, .inline_bucket = 2, .inline_attached = true, .data = init_data };
-            return &blk_ptr.col;
-        }
-        if (need_items <= 8) {
-            const blk_ptr: *Block8 = if (free8) |c| blk: {
-                free8 = c.props;
-                count8 -= 1;
-                break :blk @fieldParentPtr("col", c);
-            } else allocator.create(Block8) catch @panic("out of memory");
-            blk_ptr.col = .{ .kind = kind, .id = id, .items = blk_ptr.tail[0..need_items], .cap = 8, .inline_bucket = 3, .inline_attached = true, .data = init_data };
-            return &blk_ptr.col;
+        inline for (.{ .{ Block4, 4, 2, 1 }, .{ Block8, 8, 3, 2 }, .{ Block16, 16, 4, 3 } }) |spec| {
+            if (want_cap <= spec[1]) {
+                const blk_ptr = popBlock(spec[0], &buckets[spec[3]]);
+                blk_ptr.col = .{ .kind = kind, .id = id, .items = blk_ptr.tail[0..need_items], .cap = spec[1], .inline_bucket = spec[2], .inline_attached = true, .data = init_data };
+                return &blk_ptr.col;
+            }
         }
         const self = allocator.create(Collection) catch @panic("out of memory");
-        const items = allocator.alloc(V, need_items) catch @panic("out of memory");
-        self.* = .{ .kind = kind, .id = id, .items = items, .cap = @intCast(need_items), .inline_bucket = 0, .inline_attached = false, .data = init_data };
+        const items = allocator.alloc(V, want_cap) catch @panic("out of memory");
+        self.* = .{ .kind = kind, .id = id, .items = items[0..need_items], .cap = @intCast(want_cap), .inline_bucket = 0, .inline_attached = false, .data = init_data };
         return self;
     }
 
     fn release(self: *Collection) void {
         switch (self.inline_bucket) {
-            1 => {
-                if (count0 < max_0) {
-                    self.props = free0;
-                    free0 = self;
-                    count0 += 1;
-                } else allocator.destroy(self);
-            },
-            2 => {
-                if (count4 < max_4) {
-                    self.props = free4;
-                    free4 = self;
-                    count4 += 1;
-                } else {
-                    const blk_ptr: *Block4 = @fieldParentPtr("col", self);
-                    allocator.destroy(blk_ptr);
-                }
-            },
-            3 => {
-                if (count8 < max_8) {
-                    self.props = free8;
-                    free8 = self;
-                    count8 += 1;
-                } else {
-                    const blk_ptr: *Block8 = @fieldParentPtr("col", self);
-                    allocator.destroy(blk_ptr);
-                }
-            },
+            1 => pushBlock(Collection, self, &buckets[0], 2048),
+            2 => pushBlock(Block4, self, &buckets[1], 2048),
+            3 => pushBlock(Block8, self, &buckets[2], 1024),
+            4 => pushBlock(Block16, self, &buckets[3], 1024),
             else => allocator.destroy(self),
         }
     }
 
     fn cleanup() void {
-        while (free0) |c| {
-            free0 = c.props;
-            allocator.destroy(c);
-        }
-        count0 = 0;
-        while (free4) |c| {
-            free4 = c.props;
-            const blk_ptr: *Block4 = @fieldParentPtr("col", c);
-            allocator.destroy(blk_ptr);
-        }
-        count4 = 0;
-        while (free8) |c| {
-            free8 = c.props;
-            const blk_ptr: *Block8 = @fieldParentPtr("col", c);
-            allocator.destroy(blk_ptr);
-        }
-        count8 = 0;
+        inline for (.{ Collection, Block4, Block8, Block16 }, 0..) |B, i| drainBlock(B, &buckets[i]);
     }
 
     fn cloneNoArc(self: *Collection) V {
@@ -441,5 +404,56 @@ const CycleDiag = struct {
     fn failCycleIdx(self: *Collection, idx: usize, node: *Collection, is_fn: bool) noreturn {
         var ibuf: [24]u8 = undefined;
         failCycleImpl(kindLabel(self), std.fmt.bufPrint(&ibuf, "{d}", .{idx}) catch "[item]", self, node, is_fn);
+    }
+};
+
+const DefineIC = struct {
+    const empty: u32 = std.math.maxInt(u32);
+    from_shape: u32 = empty,
+    to_shape: u32 = 0,
+    slot_idx: u32 = 0,
+
+    inline fn defineStr(comptime own: bool, base: V, comptime key: []const u8, value: V, ic: *DefineIC) void {
+        if (base == .collection) {
+            const c = base.collection;
+            if (c.shape_id == ic.from_shape and !c.is_frozen and value != .callable) {
+                if (ic.to_shape == ic.from_shape) {
+                    if (value == .collection) CollectionOps.checkCycleNamed(c, key, value);
+                    c.items[ic.slot_idx].replace(value);
+                    return;
+                }
+                if (c.items.len == ic.slot_idx and c.cap >= ic.slot_idx + 2 and c.is_extensible) {
+                    if (value == .collection) CollectionOps.checkCycleNamed(c, key, value);
+                    const idx: usize = ic.slot_idx;
+                    c.items = c.items.ptr[0 .. idx + 2];
+                    c.items[idx] = str(key);
+                    c.items[idx + 1] = value;
+                    c.shape_id = ic.to_shape;
+                    return;
+                }
+            }
+        }
+        @call(.never_inline, defineStrMiss, .{ own, base, key, value, ic });
+    }
+    fn defineStrMiss(comptime own: bool, base: V, key: []const u8, value: V, ic: *DefineIC) void {
+        var can_cache = false;
+        var prev_shape: u32 = 0;
+        var prev_len: usize = 0;
+        if (base == .collection and ic.from_shape == empty) {
+            const c = base.collection;
+            prev_shape = c.shape_id;
+            prev_len = c.items.len;
+            const cls_ok = own or (if (c.class_id) |cid| Class.canCacheSet(cid) else true);
+            can_cache = c.kind == .object and prev_shape != 0 and !c.has_accessor and !c.has_proto and prev_len + 2 < PropIndex.threshold_items and cls_ok and !ShapeTable.isUnsafeSpecialKey(key) and !std.mem.eql(u8, key, "__proto__") and !std.mem.eql(u8, key, "constructor");
+        }
+        if (comptime own) LangOps.defineOwn(base, str(key), value) else CollectionOps.define(base, str(key), value);
+        if (pending == null and can_cache) {
+            const c = base.collection;
+            if (c.items.len == prev_len + 2 and c.shape_id != 0 and c.data.prop_index == null) {
+                ic.* = .{ .from_shape = prev_shape, .to_shape = c.shape_id, .slot_idx = @intCast(prev_len) };
+            } else if (c.items.len == prev_len and c.shape_id == prev_shape and !c.is_frozen) {
+                if (c.lookupIdx(key)) |vidx| ic.* = .{ .from_shape = prev_shape, .to_shape = prev_shape, .slot_idx = @intCast(vidx) };
+            }
+        }
     }
 };

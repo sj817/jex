@@ -1,10 +1,19 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.63`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.64`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.63`）
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.64`）
+
+### `v0.1.0-alpha.64` — 2026-12-30
+
+- **IR 小函数内联、标量替换（SRA）、结构体数组（SoA）拆解、16 槽位对象池与 `DefineIC`**：
+  - **IR 内联器（`src/inline.ts`、`src/frontend.ts`）**：通过 `scanOptFlags` 与 `inlineSmallFunctions` 按自底向上拓扑序内联非递归纯/构造小函数（`arity <= 6`、`nodeCount <= 45`），支持直代 `canDirectSubst`、`seq`/`block` 展开及跨函数非空对象槽传播 `findNonNullObjSlots`。
+  - **标量替换 SRA（`src/sra.ts`、`src/frontend.ts`）**：`scalarReplaceAggregates` 识别未逃逸局部对象（`<= 16` 键）与定长元组（`<= 12` 项），结合 `foldCopyAliasesInFn` 消除副本别名并将成员读写、`stepField`、整体替换赋值（`buildReassignBlock`）与 `in`/`typeof`/`Array.isArray` 折叠为局部标量槽（最多 4 轮固定点迭代）。
+  - **结构体数组 SoA 拆解（`src/soa.ts`、`src/frontend.ts`）**：`decomposeStructArrays` 在 ARC 模式下将字段一致的 `1..8` 属性对象数组经 `push({...})` 与非负整数索引 `for (let i = 0; i < arr.length; i++)` 循环拆解为按列存储的标量数组。
+  - **`Block16` 对象池、`DefineIC`、`inst_cap_hint` 与栈上 `JSON.parse`（`src/container.zig`、`src/prop-index.zig`、`src/prop-shape.zig`、`src/class.zig`、`src/codegen-ops.zig`、`src/codegen.zig`、`src/json.zig`）**：`CollectionPool` 扩展 4 档内联尾部 `Block16`（最多 16 槽）及 `createWithCap`/`allocCap`；`Class` 记录 `inst_cap_hint` 预分配实例尾槽；`DefineIC.defineStr` 缓存单态 `define`/`defineOwn` 字符串属性写入并保留暖缓存路径环检测；`JsonBuiltin.parseObject` 对 `<= 8` 键对象使用 16 槽栈缓冲与增量 `ShapeTable.transition` 一次物化（`FIB_ZIG_LINES = 5986 < 6000`）。
+  - **实测与回归验证（`examples/c-sra-soa-defineic-64.ts`、`tests/c-sra-soa-defineic-64.ts`、`tests/fixtures/c-sra-soa-64.ts`、`tests/fixtures/c-sra-soa-64-noarc.ts`、`scripts/perf-bench.ts`）**：`npm run check` **438** 项用例 + **250** 项无效输入 / **273** 项 no-ARC 写入 / **87** 项运行期拒绝 / **10** 项未捕获异常 100% 通过、0 泄漏；`perf-bench.ts --fast` **8/8** 通过（`vec_sra (20M)` **18.2 vs 87.6 ms [4.82x]** 0B、`fib(38)` **111.0 vs 235.3 ms [2.12x]**）；`npm-bench-web.ts --fast` **8/8** 通过（`Koa 2` 8915 req/s、`Express 5` 7146 vs 3283 req/s、`Hono` 6627 vs 2764 req/s）；`npm-bench.ts` **23/31** 零修改直编通过、0 泄漏。
 
 ### `v0.1.0-alpha.63` — 2026-12-30
 

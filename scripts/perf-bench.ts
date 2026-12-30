@@ -170,6 +170,32 @@ console.log('RESULT', out)
 console.log('BENCH_MS', ms.toFixed(3))
 `,
   },
+  {
+    id: 'vec_sra',
+    label: 'vec_sra (20M)',
+    source: `function vec2(x: number, y: number) {
+  return { x, y }
+}
+function addVec(a: { x: number; y: number }, b: { x: number; y: number }) {
+  return { x: a.x + b.x, y: a.y + b.y }
+}
+function lenSq(v: { x: number; y: number }): number {
+  return v.x * v.x + v.y * v.y
+}
+function runVec(n: number): number {
+  let acc = vec2(0, 0)
+  for (let i = 0; i < n; i++) {
+    acc = addVec(acc, vec2((i & 7) - 3.5, ((i >> 1) & 7) - 3.5))
+  }
+  return lenSq(acc)
+}
+const t0 = performance.now()
+const out = runVec(20_000_000)
+const ms = performance.now() - t0
+console.log('RESULT', out)
+console.log('BENCH_MS', ms.toFixed(3))
+`,
+  },
 ]
 
 function median(values: readonly number[]): number {

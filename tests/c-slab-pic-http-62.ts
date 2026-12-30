@@ -11,10 +11,14 @@ async function verifyNoThrowAnalysis(tmp: string, pass: (label: string) => void)
   writeFileSync(
     file,
     `function pureLeaf(x: number): number {
-  return x * 2 + 1
+  let sum = x
+  for (let i = 0; i < 3; i++) sum += i
+  return sum * 2 + 1
 }
 function pureCaller(y: number): number {
-  return pureLeaf(y) + 3
+  let acc = 0
+  for (let i = 0; i < 2; i++) acc += pureLeaf(y + i)
+  return acc + 3
 }
 function mayThrow(flag: boolean): number {
   if (flag) throw new Error('boom')
