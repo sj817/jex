@@ -7,7 +7,7 @@ const feat = _zls.feat;
 const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
 const Collection = _zls.Collection;
-const Es2025Extra = _zls.Es2025Extra;
+const Es2025Disposable = _zls.Es2025Disposable;
 const Flow = _zls.Flow;
 const Frame = _zls.Frame;
 const PromiseBuiltin = _zls.PromiseBuiltin;
@@ -44,7 +44,7 @@ pub const DisposableStackOps = struct {
         const st = frame.env[0].asCol();
         const msg = if (is_async) "Cannot add values to a disposed AsyncDisposableStack" else "Cannot add values to a disposed DisposableStack";
         if (st.items[0].asBool()) return Flow.throwError("ReferenceError", msg);
-        const checked = Es2025Extra.checkDisposable(Builtins.arg(frame.args, 0).read(), is_async);
+        const checked = Es2025Disposable.checkDisposable(Builtins.arg(frame.args, 0).read(), is_async);
         if (pending != null) {
             checked.drop();
             return .undef;
@@ -132,7 +132,7 @@ pub const DisposableStackOps = struct {
             const row = list[i].asCol().items;
             const kind: u8 = @intFromFloat(row[0].asNum());
             if (kind == 0) {
-                Es2025Extra.disposeSync(row[1]);
+                Es2025Disposable.disposeSync(row[1]);
             } else if (kind == 1) {
                 row[2].asCall().call(&.{row[1].read()}).drop();
             } else {
@@ -141,7 +141,7 @@ pub const DisposableStackOps = struct {
 
             if (pending != null) {
                 const de = Flow.caught();
-                cur_err = if (cur_err) |prior| Es2025Extra.combineSuppressed(de, prior) else de;
+                cur_err = if (cur_err) |prior| Es2025Disposable.combineSuppressed(de, prior) else de;
             }
         }
 
@@ -152,7 +152,7 @@ pub const DisposableStackOps = struct {
     fn asyncRunEntry(row: []const V) V {
         if (comptime !feat.async_rt) unreachable;
         const kind: u8 = @intFromFloat(row[0].asNum());
-        if (kind == 0) return Es2025Extra.disposeAsync(row[1]);
+        if (kind == 0) return Es2025Disposable.disposeAsync(row[1]);
         const raw = if (kind == 1)
             row[2].asCall().call(&.{row[1].read()})
         else
@@ -225,7 +225,7 @@ pub const DisposableStackOps = struct {
 
         if (ctx.items[3].asBool()) {
             const prior = ctx.items[2];
-            ctx.items[2] = Es2025Extra.combineSuppressed(de, prior);
+            ctx.items[2] = Es2025Disposable.combineSuppressed(de, prior);
         } else {
             ctx.items[2].replace(de);
             ctx.items[3] = boolean(true);

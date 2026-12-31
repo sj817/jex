@@ -118,10 +118,10 @@ pub const CollectionPool = struct {
         };
     }
 
-    var pool0: SlabClass(0, 64) = .{};
-    var pool4: SlabClass(4, 64) = .{};
-    var pool8: SlabClass(8, 64) = .{};
-    var pool16: SlabClass(16, 64) = .{};
+    var pool0: SlabClass(0, 4096) = .{};
+    var pool4: SlabClass(4, 4096) = .{};
+    var pool8: SlabClass(8, 4096) = .{};
+    var pool16: SlabClass(16, 4096) = .{};
 
     inline fn initPayload(kind: CollectionKind) CollectionPayload {
         return if (kind == .object) .{ .prop_index = null } else if (kind == .array) .{ .array_extra = null } else if (kind == .date) .{ .time_ms = std.math.nan(f64) } else .{ .none = {} };

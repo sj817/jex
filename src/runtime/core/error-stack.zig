@@ -28,13 +28,15 @@ pub const CallStack = struct {
     var prepare_stack_trace: V = .undef;
     var in_prepare_stack_trace: bool = false;
 
-    fn push(id: usize) void {
-        if (depth < frames.len) frames[depth] = id;
-        depth += 1;
+    pub inline fn push(id: usize) void {
+        const d = depth;
+        if (d < frames.len) frames[d] = id;
+        depth = d + 1;
     }
 
-    fn pop() void {
-        if (depth > 0) depth -= 1;
+    pub inline fn pop() void {
+        const d = depth;
+        if (d > 0) depth = d - 1;
     }
 
     fn cleanup() void {
@@ -141,27 +143,23 @@ pub const CallStack = struct {
     }
 
     fn makeCallSite(id: usize) V {
-        const file_fn = csFn(1);
-        const null_fn = csFn(4);
-        const undef_fn = csFn(5);
-        const false_fn = csFn(7);
         return Collection.make(false, &.{
             str("\x00cs"),                   num(@floatFromInt(id)),
             str("getFunctionName"),          csFn(0),
-            str("getFileName"),              file_fn,
-            str("getScriptNameOrSourceURL"), file_fn,
+            str("getFileName"),              csFn(1),
+            str("getScriptNameOrSourceURL"), csFn(1),
             str("getLineNumber"),            csFn(2),
             str("getColumnNumber"),          csFn(3),
-            str("getTypeName"),              null_fn,
-            str("getMethodName"),            null_fn,
-            str("getEvalOrigin"),            undef_fn,
-            str("getThis"),                  undef_fn,
-            str("getFunction"),              undef_fn,
+            str("getTypeName"),              csFn(4),
+            str("getMethodName"),            csFn(4),
+            str("getEvalOrigin"),            csFn(5),
+            str("getThis"),                  csFn(5),
+            str("getFunction"),              csFn(5),
             str("isToplevel"),               csFn(6),
-            str("isEval"),                   false_fn,
-            str("isNative"),                 false_fn,
-            str("isConstructor"),            false_fn,
-            str("isAsync"),                  false_fn,
+            str("isEval"),                   csFn(7),
+            str("isNative"),                 csFn(7),
+            str("isConstructor"),            csFn(7),
+            str("isAsync"),                  csFn(7),
             str("toString"),                 csFn(8),
         });
     }

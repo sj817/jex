@@ -102,7 +102,12 @@ pub const ObjectExtra = struct {
             }
             return true;
         }
-        var val = if (val_slot) |slot| slot.read() else V.undef;
+        const val = if (val_slot) |slot| slot.read() else V.undef;
+        return writeValueProp(c, owner, key, val);
+    }
+
+    fn writeValueProp(c: *Collection, owner: ?*Collection, key: V, raw_val: V) bool {
+        var val = raw_val;
         if (CallableProps.detachClosureFor(owner orelse c, val)) |d| val = d;
         if (owner) |o| {
             if (isCyclic(val, o)) fail("cyclic reference");
@@ -110,16 +115,28 @@ pub const ObjectExtra = struct {
         return writeProp(c, key, val, "Cannot redefine property", "Cannot define property, object is not extensible");
     }
 
+    pub fn defineValueFast(target: V, key: V, val: V, enumerable: bool, writable: bool, configurable: bool) V {
+        _ = .{ enumerable, writable, configurable };
+        if (!target.isCol() and !target.isCall()) return Flow.throwError("TypeError", "Object.defineProperty called on non-object");
+        if (!use_arc) fail("Object.defineProperty requires ARC");
+        const resolved = CallableProps.resolveMetaTarget(target, true) orelse return Flow.throwError("TypeError", "Object.defineProperty target must be a plain object");
+        if (comptime feat.symbol) {
+            if (key.isCol() and key.asCol().kind == .symbol) {
+                resolved.props.assignProp(key.read(), val.read());
+                return if (pending == null) target.read() else .undef;
+            }
+        }
+        const k = Objects.keyString(key);
+        defer k.drop();
+        return if (writeValueProp(resolved.props, resolved.owner, k, val.read())) target.read() else .undef;
+    }
+
     fn defineProperty(args: []const V) V {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
-        if (!obj.isCol() and !obj.isCall()) {
-            return Flow.throwError("TypeError", "Object.defineProperty called on non-object");
-        }
+        if (!obj.isCol() and !obj.isCall()) return Flow.throwError("TypeError", "Object.defineProperty called on non-object");
         const desc = Builtins.arg(args, 2);
-        if (!desc.isCol() or desc.asCol().kind != .object) {
-            return Flow.throwError("TypeError", "Property description must be an object");
-        }
+        if (!desc.isCol() or desc.asCol().kind != .object) return Flow.throwError("TypeError", "Property description must be an object");
         if (!use_arc) fail("Object.defineProperty requires ARC");
         const target = CallableProps.resolveMetaTarget(obj, true) orelse return Flow.throwError("TypeError", "Object.defineProperty target must be a plain object");
         const raw_key = Builtins.arg(args, 1);
@@ -184,9 +201,7 @@ pub const ObjectExtra = struct {
     fn getOwnPropertyNames(args: []const V) V {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
-        if (obj.isNil() or obj.isUndef()) {
-            return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
-        }
+        if (obj.isNil() or obj.isUndef()) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         var pack: Pack = .{};
         defer pack.free();
         if (obj.isStr()) {
@@ -286,15 +301,9 @@ pub const ObjectExtra = struct {
                 }
                 if (c.arrayExtras()) |ex| {
                     if (ex.match_index) |idx| {
-                        if (eq(u8, key, "index")) {
-                            break :blk makeDescriptor(Builtins.size(idx), wr, true, cfg);
-                        }
-                        if (eq(u8, key, "input")) {
-                            break :blk makeDescriptor(if (ex.match_input) |iv| iv.read() else .undef, wr, true, cfg);
-                        }
-                        if (eq(u8, key, "groups")) {
-                            break :blk makeDescriptor(if (ex.match_groups) |gv| gv.read() else .undef, wr, true, cfg);
-                        }
+                        if (eq(u8, key, "index")) break :blk makeDescriptor(Builtins.size(idx), wr, true, cfg);
+                        if (eq(u8, key, "input")) break :blk makeDescriptor(if (ex.match_input) |iv| iv.read() else .undef, wr, true, cfg);
+                        if (eq(u8, key, "groups")) break :blk makeDescriptor(if (ex.match_groups) |gv| gv.read() else .undef, wr, true, cfg);
                     }
                 }
                 break :blk .undef;
@@ -313,6 +322,7 @@ pub const ObjectExtra = struct {
         if (target_c) |c| {
             if (frz) {
                 c.is_frozen = true;
+                c.ensurePairs();
                 c.shape_id = 0;
             }
             if (sl) c.is_sealed = true;
@@ -402,9 +412,7 @@ pub const ObjectExtra = struct {
     fn getPrototypeOf(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        if (v.isNil() or v.isUndef()) {
-            return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
-        }
+        if (v.isNil() or v.isUndef()) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         if (comptime feat.proxy) {
             if (ProxyOps.isProxy(v)) return ProxyOps.trapGetPrototypeOf(v);
         }
@@ -479,6 +487,7 @@ pub const ObjectExtra = struct {
         } else {
             t.props.appendPair(str("\x00proto"), proto.read());
         }
+        t.props.ensurePairs();
         t.props.shape_id = 0;
         return obj.read();
     }

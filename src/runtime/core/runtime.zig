@@ -13,20 +13,28 @@ const ProxyOps = _zls.ProxyOps;
 const SlicePool = _zls.SlicePool;
 const String = _zls.String;
 const ValueNanbox = _zls.ValueNanbox;
+const boolean = _zls.boolean;
+const fail = _zls.fail;
+const num = _zls.num;
+const str = _zls.str;
 // @jex-zls:end
 pub const std = @import("std");
+
 pub fn globalSlot(i: usize) *V {
     if (globals.len == 0) unreachable;
     if (globals[i]) |*v| return v;
     if (comptime @hasDecl(@This(), "initLazyGlobal")) if (@This().initLazyGlobal(i)) |v| return v;
     fail("module variable used before initialization");
 }
+
 pub fn dropGlobals() void {
     for (globals) |slot| if (slot) |v| v.drop();
 }
+
 pub const ascii_chars: [128]u8 = std.simd.iota(u8, 128);
 const one_byte = &ValueNanbox.ONE_BYTE;
 const two_ascii = &ValueNanbox.TWO_ASCII;
+
 pub const StaticStr = ValueNanbox.StaticStr;
 pub const SliceObj = ValueNanbox.SliceObj;
 pub const CallableObj = struct { refs: u32 = 1, pad: u32 = 0, c: Callable };
@@ -163,12 +171,13 @@ pub const V = extern struct {
     }
     pub inline fn asStr(self: V) String {
         return switch (self.tag16()) {
-            TAG_EMPTY_STR => .{ .bytes = "" },
-            TAG_CHAR1_STR => .{ .bytes = one_byte[@as(usize, @intCast(self.bits & 0xFF))..][0..1] },
-            TAG_CHAR2_STR => .{ .bytes = two_ascii[@as(usize, @intCast(self.bits & 0x3FFF)) * 2 ..][0..2] },
+            TAG_EMPTY_STR => .{ .bytes = "", .ascii_lit = true },
+            TAG_CHAR1_STR => .{ .bytes = one_byte[@as(usize, @intCast(self.bits & 0xFF))..][0..1], .ascii_lit = (self.bits & 0xFF) < 0x80 },
+            TAG_CHAR2_STR => .{ .bytes = two_ascii[@as(usize, @intCast(self.bits & 0x3FFF)) * 2 ..][0..2], .ascii_lit = true },
             TAG_STATIC_STR => blk: {
                 const ss: *const StaticStr = @ptrFromInt(self.ptrInt());
-                break :blk .{ .bytes = ss.ptr[0..ss.len] };
+                const ab: usize = @as(usize, 1) << (@bitSizeOf(usize) - 1);
+                break :blk .{ .bytes = ss.ptr[0..(ss.len & ~ab)], .ascii_lit = (ss.len & ab) != 0 };
             },
             TAG_SLICE_STR => blk: {
                 const o: *const SliceObj = @ptrFromInt(self.ptrInt());
@@ -292,9 +301,35 @@ pub const V = extern struct {
         old.drop();
     }
 
-    fn truth(v: V) bool {
+    pub fn truth(v: V) bool {
+        const t = v.tag16();
+        if (t >= TAG_SLICE_STR and t <= TAG_CALL) return @call(.never_inline, truthHeap, .{v});
+        if (v.isNum()) return v.asNum() != 0 and !std.math.isNan(v.asNum());
+        return t != TAG_EMPTY_STR and (t != TAG_CONST or v.bits == BITS_TRUE);
+    }
+
+    fn truthHeap(v: V) bool {
         defer v.drop();
-        return v.truthy();
+        return if (comptime feat.bigint) (!v.isCol() or v.asCol().kind != .bigint or !v.asCol().data.bigint.?.isZero()) else true;
+    }
+
+    pub inline fn fastAsciiLen(self: V) ?u32 {
+        return switch (self.tag16()) {
+            TAG_EMPTY_STR => 0,
+            TAG_CHAR1_STR => if ((self.bits & 0xFF) < 0x80) 1 else null,
+            TAG_CHAR2_STR => 2,
+            TAG_STATIC_STR => blk: {
+                const sl = @as(*const StaticStr, @ptrFromInt(self.ptrInt())).len;
+                const ab: usize = @as(usize, 1) << (@bitSizeOf(usize) - 1);
+                break :blk if ((sl & ab) != 0) @intCast(sl & ~ab) else null;
+            },
+            TAG_HEAP_STR => blk: {
+                const ow = self.ptrInt();
+                const raw = if ((ow & 1) != 0) String.hdrPtr(ow).alloc_len else String.extPtr(ow).alloc_len;
+                break :blk if ((raw >> String.len_shift) == 1) @intCast(raw & (if ((ow & 1) != 0) String.len_mask else String.full_mask)) else null;
+            },
+            else => null,
+        };
     }
 
     fn truthy(v: V) bool {
@@ -390,6 +425,7 @@ pub var pending: ?V = null;
 pub var process_exiting: bool = false;
 pub var process_exit_code: u8 = 0;
 pub var process_exit_emitted: bool = false;
+
 pub const Flow = struct {
     kind: enum { normal, returned, stop, next } = .normal,
     label: usize = 0,
@@ -449,42 +485,11 @@ pub const Flow = struct {
     const report = Ops.report;
 };
 
-pub fn fail(msg: []const u8) noreturn {
-    std.debug.print("Jex 0.1 unsupported: {s}\n", .{msg});
-    std.process.exit(2);
-}
-
-pub fn num(n: f64) V {
-    return V.makeNum(n);
-}
-
-pub fn boolean(b: bool) V {
-    return V.makeBool(b);
-}
-
-pub fn str(s: []const u8) V {
-    if (String.immShort(s)) |v| return v;
-
-    if (ValueNanbox.internStatic(s)) |ss| {
-        return V.mk(V.TAG_STATIC_STR, @intFromPtr(ss));
-    }
-
-    return String.copy(s);
-}
-pub inline fn strLit(comptime s: []const u8) V {
-    if (comptime s.len == 0) return V.empty_str;
-    if (comptime s.len == 1) return V.mk(V.TAG_CHAR1_STR, s[0]);
-    if (comptime s.len == 2 and s[0] < 128 and s[1] < 128) return V.mk(V.TAG_CHAR2_STR, (@as(u64, s[0]) << 7) | s[1]);
-    const H = struct {
-        const ss: StaticStr = .{ .ptr = s.ptr, .len = s.len };
-    };
-
-    return V.mk(V.TAG_STATIC_STR, @intFromPtr(&H.ss));
-}
-
 pub var allocator: std.mem.Allocator = undefined;
+
 pub var global_io: std.Io = undefined;
 pub var output: *std.Io.Writer = undefined;
+
 comptime {
     if (@sizeOf(Callable) != 24 or @sizeOf(V) != 8 or @sizeOf(SliceObj) != 32 or @sizeOf(CallableObj) != 32 or @offsetOf(String.Header, "refs") != 0 or @sizeOf(String.Header) != 16 or @offsetOf(String.ExtHeader, "refs") != 0 or @sizeOf(String.ExtHeader) != 24) @compileError("runtime layout mismatch");
 }

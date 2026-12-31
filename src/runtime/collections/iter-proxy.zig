@@ -26,6 +26,17 @@ pub const BuiltinArray = struct {
     const position = Builtins.position;
     const at = Builtins.at;
 
+    inline fn pushOut(col: *Collection, ptr: *[*]V, cap: *usize, len: *usize, v: V) void {
+        if (len.* >= cap.*) {
+            col.items = ptr.*[0..len.*];
+            col.reserveItems(len.* + 1);
+            ptr.* = col.items.ptr;
+            cap.* = col.cap;
+        }
+        ptr.*[len.*] = v;
+        len.* += 1;
+    }
+
     // Capture the initial length, never a backing slice. A callback can
     // reallocate the array or remove the item currently being processed.
     fn iterate(comptime name: []const u8, a: *Collection, args: []const V) V {
@@ -33,9 +44,19 @@ pub const BuiltinArray = struct {
         const fn_value = args[0].asCall();
         const original = V.makeCol(a);
         const len = a.items.len;
+        const is_reduce = comptime eq(u8, name, "reduce");
+        const is_map = comptime eq(u8, name, "map");
+        const is_filter = comptime eq(u8, name, "filter");
+        const is_out = comptime is_map or is_filter;
+        const is_find = comptime eq(u8, name, "find");
+        const is_some = comptime eq(u8, name, "some");
+        const is_every = comptime eq(u8, name, "every");
+        const is_foreach = comptime eq(u8, name, "forEach");
+        const finding = comptime is_find or eq(u8, name, "findIndex");
+
         var start: usize = 0;
         var acc: V = .undef;
-        if (comptime eq(u8, name, "reduce")) {
+        if (is_reduce) {
             if (args.len > 1) acc = args[1].read() else {
                 if (len == 0) fail("empty reduce without initial value");
                 acc = a.items[0].read();
@@ -43,63 +64,93 @@ pub const BuiltinArray = struct {
             }
         }
 
-        var output_items: std.ArrayList(V) = .empty;
-        defer output_items.deinit(allocator);
+        const env_slice: []const V = if (fn_value.env) |e| e.items else &.{};
+        const code = fn_value.code;
+        if (is_reduce and fn_value.arity == 2 and fn_value.named == 0) {
+            var call_args: [2]V = undefined;
+            for (start..len) |i| {
+                if (i >= a.items.len) continue;
+                const raw = a.items[i];
+                call_args[0] = acc;
+                call_args[1] = if (raw.isNum()) raw else raw.read();
+                acc = code(.{ .args = &call_args, .env = env_slice, .self_env = fn_value.env });
+                if (pending != null) {
+                    acc.drop();
+                    return .undef;
+                }
+            }
+            return acc;
+        }
 
+        const out_v: V = if (is_out) Collection.make(true, &.{}) else .undef;
+        const out_col: *Collection = if (is_out) out_v.asCol() else undefined;
+        var out_len: usize = 0;
+        var out_ptr: [*]V = undefined;
+        var out_cap: usize = 0;
+        if (is_out) {
+            const init_cap: usize = if (is_map) len else if (len >= 16) len / 2 else @min(len, 8);
+            if (init_cap > 0) out_col.reserveItems(init_cap);
+            out_ptr = out_col.items.ptr;
+            out_cap = out_col.cap;
+        }
+
+        const fast_cb1 = !is_reduce and fn_value.arity == 1 and fn_value.named == 0;
+        var call_args: [1]V = undefined;
         for (start..len) |i| {
-            const finding = comptime eq(u8, name, "find") or eq(u8, name, "findIndex");
             if (i >= a.items.len and !finding) {
-                if (comptime eq(u8, name, "map")) fail("sparse map output");
+                if (is_map) fail("sparse map output");
                 continue;
             }
-
-            const item: V = if (i < a.items.len) a.items[i].read() else .undef;
-            defer item.drop();
-
-            if (comptime eq(u8, name, "reduce")) {
+            const raw: V = if (i < a.items.len) a.items[i] else .undef;
+            const raw_is_num = raw.isNum();
+            if (is_reduce) {
+                const item: V = if (raw_is_num) raw else raw.read();
+                defer if (!raw_is_num) item.drop();
                 const next = fn_value.callback(&.{ acc, item, size(i), original });
                 acc.replace(next);
                 if (pending != null) {
                     acc.drop();
                     return .undef;
                 }
-
                 continue;
             }
-
-            const value = fn_value.callback(&.{ item, size(i), original });
+            const item: V = if (raw_is_num) raw else raw.read();
+            defer if (!raw_is_num) item.drop();
+            const value = if (fast_cb1) blk: {
+                call_args[0] = if (raw_is_num) raw else raw.read();
+                break :blk code(.{ .args = &call_args, .env = env_slice, .self_env = fn_value.env });
+            } else fn_value.callback(&.{ item, size(i), original });
             if (pending != null) {
                 value.drop();
-                release(output_items.items);
+                if (is_out) {
+                    out_col.items = out_ptr[0..out_len];
+                    out_v.drop();
+                }
                 return .undef;
             }
-
-            if (comptime eq(u8, name, "map")) {
-                output_items.append(allocator, value) catch @panic("out of memory");
-            } else if (comptime eq(u8, name, "forEach")) {
+            if (is_map) {
+                pushOut(out_col, &out_ptr, &out_cap, &out_len, value);
+            } else if (is_foreach) {
                 value.drop();
             } else {
                 const pass = value.truth();
-                if (comptime eq(u8, name, "filter")) {
-                    if (pass) {
-                        output_items.append(allocator, item.read()) catch @panic("out of memory");
-                    }
-                } else if (comptime eq(u8, name, "every")) {
+                if (is_filter) {
+                    if (pass) pushOut(out_col, &out_ptr, &out_cap, &out_len, if (raw_is_num) raw else item.read());
+                } else if (is_every) {
                     if (!pass) return boolean(false);
                 } else if (pass) {
-                    if (comptime eq(u8, name, "some")) return boolean(true);
-                    if (comptime eq(u8, name, "find")) return item.read();
+                    if (is_some) return boolean(true);
+                    if (is_find) return if (raw_is_num) raw else item.read();
                     return size(i);
                 }
             }
         }
-
-        if (comptime eq(u8, name, "map") or eq(u8, name, "filter")) {
-            return Collection.make(true, output_items.items);
+        if (is_out) {
+            out_col.items = out_ptr[0..out_len];
+            return out_v;
         }
-
-        if (comptime eq(u8, name, "some")) return boolean(false);
-        if (comptime eq(u8, name, "every")) return boolean(true);
+        if (is_some) return boolean(false);
+        if (is_every) return boolean(true);
         if (comptime eq(u8, name, "findIndex")) return num(-1);
         return acc;
     }

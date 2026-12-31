@@ -19,6 +19,7 @@ const MethodIC = _zls.MethodIC;
 const NumberBuiltin = _zls.NumberBuiltin;
 const ObjectExtra = _zls.ObjectExtra;
 const Objects = _zls.Objects;
+const Ops = _zls.Ops;
 const PropIC = _zls.PropIC;
 const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
@@ -38,22 +39,21 @@ pub const ShapeTableIcOps = struct {
     const max_dense_props: usize = ShapeTable.max_dense_props;
     const isUnsafeSpecialKey = ShapeTable.isUnsafeSpecialKey;
 
-    inline fn getStrBorrowedIC(base: V, key: []const u8, ic: *PropIC) V {
+    fn getStrBorrowedIC(base: V, key: []const u8, ic: *PropIC) V {
         if (base.isCol()) {
             const c = base.asCol();
             if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense())) {
                 const s = c.shape_id;
-                const ep = StubCache.curEpoch();
-                const fast_slot: ?u32 = if (s == ic.shapes[0] and ic.pos_epoch == ep and ic.slots[0] != PropIC.absent_slot)
-                    ic.slots[0]
-                else
-                    ic.lookupOrStub(s, key, false, negEpoch());
+                const fast_slot: ?u32 = if (ic.lookupOrStub(s, key, false, 0)) |sl| sl else ic.lookupOrStub(s, key, false, negEpoch());
 
                 if (fast_slot) |slot_idx| {
                     if (slot_idx == PropIC.absent_slot) return .undef;
                     const slot = &c.items[slot_idx];
-                    if (slot.isCall()) if (slot.asCall().env) |env| if (env.owner_slots != 0)
-                        return @call(.never_inline, CallableProps.rehydrateOwner, .{ slot.*, base });
+                    if (slot.isCall()) {
+                        if (slot.asCall().env) |env| {
+                            if (env.owner_slots != 0) return @call(.never_inline, CallableProps.rehydrateOwner, .{ slot.*, base });
+                        }
+                    }
                     return slot.read();
                 }
             } else if (c.kind == .array and std.mem.eql(u8, key, "length")) {
@@ -61,16 +61,13 @@ pub const ShapeTableIcOps = struct {
             } else if (c.kind == .object and (key.len == 0 or key[0] != 0)) {
                 if (c.data.prop_index) |pi| {
                     if (pi.lookup(c.items, key)) |slot| {
-                        if (slot.isCall()) if (slot.asCall().env) |env| if (env.owner_slots != 0)
-                            return @call(.never_inline, CallableProps.rehydrateOwner, .{ slot.*, base });
+                        if (slot.isCall() and slot.asCall().env != null and slot.asCall().env.?.owner_slots != 0) return @call(.never_inline, CallableProps.rehydrateOwner, .{ slot.*, base });
                         return slot.read();
                     }
                 }
             }
             if (comptime feat.regex) {
-                if (c.kind == .regexp and std.mem.eql(u8, key, "lastIndex")) {
-                    return num(c.data.regex.?.last_index);
-                }
+                if (c.kind == .regexp and std.mem.eql(u8, key, "lastIndex")) return num(c.data.regex.?.last_index);
             }
         } else if (base.isStr()) {
             if (std.mem.eql(u8, key, "length")) {
@@ -82,48 +79,58 @@ pub const ShapeTableIcOps = struct {
         return @call(.never_inline, CollectionOps.getStrSlow, .{ base, key, ic });
     }
 
+    inline fn classNoSetter(cid: usize, key: []const u8) bool {
+        return Class.canCacheSet(cid) or (!Class.hasDynProps(cid) and Class.findAccessor(cid, false, true, key) == null);
+    }
+
     fn recordWriteTrans(self: *Collection, old_shape: u32, slot: usize, prop_name: []const u8, ic: *PropIC) void {
-        if (self.kind != .object or !self.isDense() or old_shape == dict_shape or self.shape_id == dict_shape or self.has_proto or self.has_accessor) {
-            return;
-        }
-        if (std.mem.eql(u8, prop_name, "constructor") or isUnsafeSpecialKey(prop_name) or slot >= std.math.maxInt(u32)) {
-            return;
-        }
-        if (self.class_id) |cid| {
-            if (!Class.canCacheSet(cid)) return;
-        }
+        if (self.kind != .object or !self.isDense() or old_shape == dict_shape or self.shape_id == dict_shape or self.has_proto or self.has_accessor) return;
+        if (std.mem.eql(u8, prop_name, "constructor") or isUnsafeSpecialKey(prop_name) or slot >= std.math.maxInt(u32)) return;
+        if (self.class_id != null and !classNoSetter(self.class_id.?, prop_name)) return;
         ic.recordTransition(old_shape, self.shape_id, @intCast(slot), StubCache.curEpoch());
     }
 
-    inline fn setStrBorrowedIC(base: V, key: []const u8, value: V, ic: *PropIC) void {
+    fn setStrBorrowedIC(base: V, key: []const u8, value: V, ic: *PropIC) void {
         if (base.isCol()) {
             const c = base.asCol();
-            if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense()) and !c.is_frozen) {
+            if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense() or (c.kind == .object and c.items.len == 0)) and !c.is_frozen) {
                 const s = c.shape_id;
                 const ep = StubCache.curEpoch();
-                if (!value.isCall() and !value.isCol()) {
-                    if (s == ic.shapes[0] and ic.pos_epoch == ep and (ic.can_set_mask & 1) != 0) {
+                const safe_val = if (!value.isCall()) blk: {
+                    if (!use_arc or !value.isCol()) break :blk true;
+                    const vc = value.asCol();
+                    if (vc.id != c.id and ((c.refs == 1 and !c.has_weak) or (vc.items.len == 0 and vc.props == null and ((vc.kind == .object and vc.data.prop_index == null) or (vc.kind == .array and vc.data.array_extra == null))))) break :blk true;
+                    break :blk false;
+                } else value.asCall().env == null;
+                if (safe_val) {
+                    if (s == ic.mono_shape and s != 0 and ic.pos_epoch == ep and (ic.can_set_mask & 1) != 0) {
                         c.items[ic.slots[0]].replace(value);
                         return;
                     }
-                    if (Collection.use_dense_vals and s == ic.w_from and ic.w_to != 0 and ic.w_epoch == ep and c.items.len == ic.w_slot and ic.w_slot < c.cap and !c.is_sealed and c.is_extensible and !c.has_proto and !c.has_accessor) {
-                        c.items = c.items.ptr[0 .. ic.w_slot + 1];
-                        c.items[ic.w_slot] = value;
-                        c.shape_id = ic.w_to;
-                        return;
-                    }
-                }
-                const safe_val = (!value.isCol() and (!value.isCall() or value.asCall().env == null)) or (use_arc and value.isCol() and c.refs == 1 and !c.has_weak and value.asCol().id != c.id);
-                if (ic.lookupOrStub(c.shape_id, key, true, 0)) |slot_idx| {
-                    if (safe_val) {
+                    if (ic.lookupOrStub(s, key, true, 0)) |slot_idx| {
                         c.items[slot_idx].replace(value);
                         return;
                     }
-                } else if (safe_val and Collection.use_dense_vals and c.isDense() and c.shape_id == ic.w_from and ic.w_to != 0 and ic.w_epoch == StubCache.curEpoch() and c.items.len == ic.w_slot and c.items.len < c.cap and !c.is_sealed and c.is_extensible and !c.has_proto and !c.has_accessor) {
-                    c.items = c.items.ptr[0 .. ic.w_slot + 1];
-                    c.items[ic.w_slot] = value;
-                    c.shape_id = ic.w_to;
-                    return;
+                    if (Collection.use_dense_vals and !c.is_sealed and c.is_extensible and !c.has_proto and !c.has_accessor) {
+                        if (ic.lookupTransition(s, ep)) |ti| {
+                            const ws = ic.w_slot[ti];
+                            if (c.items.len == ws) {
+                                if (!c.isDense()) c.setDense(true);
+                                if (c.items.len >= c.cap) c.reserveItems(c.items.len + 1);
+                                c.items = c.items.ptr[0 .. ws + 1];
+                                c.items[ws] = value;
+                                c.shape_id = ic.w_to[ti];
+                                return;
+                            }
+                        }
+                    }
+                    if (c.kind == .object and !c.has_accessor and !c.has_proto and !std.mem.eql(u8, key, "constructor") and !isUnsafeSpecialKey(key) and (c.class_id == null or classNoSetter(c.class_id.?, key))) {
+                        if (c.lookup(key)) |dest| {
+                            dest.replace(value);
+                            if (c.isDense() and s != dict_shape) ic.recordKey(s, @intCast(c.slotIndex(dest)), key, true);
+                            return;
+                        }
+                    }
                 }
             }
             if (comptime feat.regex) {
@@ -166,9 +173,7 @@ pub const ShapeTableIcOps = struct {
             const c = base.asCol();
             if (c.kind == .array) {
                 if (arrayIdx(idx_f, c.items.len)) |idx| return c.items[idx].read();
-                if (idx_f >= 0.0 and idx_f < 4294967295.0 and @trunc(idx_f) == idx_f and c.props == null) {
-                    return .undef;
-                }
+                if (idx_f >= 0.0 and idx_f < 4294967295.0 and @trunc(idx_f) == idx_f and c.props == null) return .undef;
             }
         } else if (base.isStr() and idx_f >= 0.0 and idx_f < 4294967295.0 and @trunc(idx_f) == idx_f and String.isAscii(base.asStr())) {
             const bytes = base.asStr().bytes;
@@ -179,12 +184,9 @@ pub const ShapeTableIcOps = struct {
     }
 
     inline fn setNumBorrowed(base: V, idx_f: f64, value: V) void {
-        if (base.isCol()) {
-            const c = base.asCol();
-            if (c.kind == .array and !c.is_frozen) {
-                if (arrayIdx(idx_f, c.items.len)) |idx| {
-                    if (setArrayFast(c, idx, value)) return;
-                }
+        if (base.isCol() and base.asCol().kind == .array and !base.asCol().is_frozen) {
+            if (arrayIdx(idx_f, base.asCol().items.len)) |idx| {
+                if (setArrayFast(base.asCol(), idx, value)) return;
             }
         }
         @call(.never_inline, setNumSlow, .{ base, idx_f, value });
@@ -211,9 +213,7 @@ pub const ShapeTableIcOps = struct {
                 }
                 if (c.kind == .typed_array) {
                     const ta = c.data.typed_array.?;
-                    if (arrayIdx(idx_f, ta.len)) |idx| {
-                        return if (ta.byteSlice().len == 0) .undef else if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, idx) else num(ta.getElem(idx));
-                    }
+                    if (arrayIdx(idx_f, ta.len)) |idx| return if (ta.byteSlice().len == 0) .undef else if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, idx) else num(ta.getElem(idx));
                     if (c.props == null) return .undef;
                 }
             }
@@ -246,11 +246,7 @@ pub const ShapeTableIcOps = struct {
                     defer value.drop();
                     const ta = c.data.typed_array.?;
                     if (arrayIdx(idx_f, ta.len)) |idx| {
-                        if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) {
-                            _ = BigIntTypedArray.writeElemV(ta, idx, value);
-                        } else {
-                            ta.setElem(idx, value);
-                        }
+                        if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) _ = BigIntTypedArray.writeElemV(ta, idx, value) else ta.setElem(idx, value);
                     }
                     return;
                 }
@@ -259,31 +255,33 @@ pub const ShapeTableIcOps = struct {
         CollectionOps.define(base, num(idx_f), value);
     }
 
-    inline fn callMethodSlot(c: *Collection, base: V, args: []const V, slot_idx: u32, code: ?*const fn (Frame) V) V {
+    inline fn callMethodSlot(c: *Collection, base: V, args: []const V, slot_idx: u32, code: ?*const fn (Frame) V, comptime drop_base: bool) V {
         if (slot_idx == std.math.maxInt(u32)) {
-            defer base.drop();
+            defer if (drop_base) base.drop();
             return code.?(.{ .receiver = base, .args = args });
         }
-        return CallableProps.invokeSlot(&c.items[slot_idx], base, args);
+        const sl = &c.items[slot_idx];
+        if (sl.isCall() and sl.asCall().env == null) {
+            defer if (drop_base) base.drop();
+            return sl.asCall().callWithReceiver(base, args);
+        }
+        return CallableProps.invokeSlot(sl, if (drop_base) base else base.read(), args);
     }
+
     const ResolvedMeth = struct { slot: u32, code: ?*const fn (Frame) V };
 
-    inline fn resolveMethodIC(c: *Collection, name: []const u8, base: V, args: []const V, ic: *MethodIC) ?V {
+    inline fn resolveMethodIC(c: *Collection, name: []const u8, base: V, args: []const V, ic: *MethodIC, comptime drop_base: bool) ?V {
         const ep = StubCache.curEpoch();
-        if (ic.lookup(c.shape_id, ep)) |idx| {
-            return callMethodSlot(c, base, args, ic.slots[idx], ic.codes[idx]);
-        }
+        if (ic.lookup(c.shape_id, ep)) |idx| return callMethodSlot(c, base, args, ic.slots[idx], ic.codes[idx], drop_base);
         if (StubCache.getMeth(c.shape_id, name, ep)) |e| {
             ic.record(c.shape_id, e.slot, e.code, ep);
-            return callMethodSlot(c, base, args, e.slot, e.code);
+            return callMethodSlot(c, base, args, e.slot, e.code, drop_base);
         }
         return null;
     }
 
     fn populateMethodIC(c: *Collection, name: []const u8, ic: *MethodIC) ?ResolvedMeth {
-        if (c.shape_id == dict_shape or (Collection.use_dense_vals and !c.isDense() and c.items.len != 0)) {
-            return null;
-        }
+        if (c.shape_id == dict_shape or (Collection.use_dense_vals and !c.isDense() and c.items.len != 0)) return null;
         const ep = StubCache.curEpoch();
         if (c.lookup(name)) |slot| {
             const idx = c.slotIndex(slot);
@@ -307,28 +305,47 @@ pub const ShapeTableIcOps = struct {
         return null;
     }
 
-    fn methodIC(comptime name: []const u8, base: V, args: []const V, ic: *MethodIC) V {
-        if (!base.isCol()) return Builtins.method(name, base, args);
+    inline fn methodICMode(comptime name: []const u8, base: V, args: []const V, ic: *MethodIC, comptime drop_base: bool) V {
+        const op: MethodIC.BuiltinOp = comptime MethodIC.resolveBuiltinOp(name);
+        if (!base.isCol()) {
+            if (comptime op != .none and op != .arr_push and op != .arr_pop) {
+                if (base.isStr()) return MethodIC.dispatchStrMode(op, name, base, args, drop_base);
+            }
+            return Builtins.method(name, if (drop_base) base else base.read(), args);
+        }
         const c = base.asCol();
-        if (comptime std.mem.eql(u8, name, "push")) {
-            if (c.kind == .array and c.props == null and c.class_id == null and !c.is_frozen and !c.is_sealed and c.is_extensible and args.len == 1 and c.items.len < c.cap) {
-                const v = args[0];
-                if ((!v.isCol() and (!v.isCall() or v.asCall().env == null)) or (use_arc and v.isCol() and c.refs == 1 and !c.has_weak and v.asCol().id != c.id)) {
-                    const n = c.items.len;
-                    c.items = c.items.ptr[0 .. n + 1];
-                    c.items[n] = v;
-                    base.drop();
-                    return num(@floatFromInt(n + 1));
+        if (comptime op == .arr_push or op == .arr_pop) {
+            if (MethodIC.tryArrayFastMode(name, c, base, args, drop_base)) |res| return res;
+        }
+        if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense() or c.items.len == 0) and (c.kind == .object or c.props != null or c.class_id != null)) {
+            if (resolveMethodIC(c, name, base, args, ic, drop_base)) |res| return res;
+            if (@call(.never_inline, populateMethodIC, .{ c, name, ic })) |r| return callMethodSlot(c, base, args, r.slot, r.code, drop_base);
+        }
+        return Builtins.method(name, if (drop_base) base else base.read(), args);
+    }
+
+    fn methodIC(comptime name: []const u8, base: V, args: []const V, ic: *MethodIC) V {
+        return methodICMode(name, base, args, ic, true);
+    }
+
+    pub fn methodBorrowedIC(comptime name: []const u8, base: V, args: []const V, ic: *MethodIC) V {
+        return methodICMode(name, base, args, ic, false);
+    }
+
+    pub fn propTruthIC(obj: V, key: []const u8, ic: *PropIC) bool {
+        if (obj.isCol()) {
+            const c = obj.asCol();
+            const s = c.shape_id;
+            if (s != dict_shape and (!Collection.use_dense_vals or c.isDense())) {
+                const fast: ?u32 = if (ic.lookupOrStub(s, key, false, 0)) |sl| sl else ic.lookupOrStub(s, key, false, negEpoch());
+                if (fast) |si| {
+                    if (si == PropIC.absent_slot) return false;
+                    const sl = c.items[si];
+                    if (!sl.isCall()) return if (sl.isNum()) (sl.asNum() != 0 and !std.math.isNan(sl.asNum())) else sl.truthy();
                 }
             }
         }
-        if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense() or c.items.len == 0) and (c.kind == .object or c.props != null or c.class_id != null)) {
-            if (resolveMethodIC(c, name, base, args, ic)) |res| return res;
-            if (@call(.never_inline, populateMethodIC, .{ c, name, ic })) |r| {
-                return callMethodSlot(c, base, args, r.slot, r.code);
-            }
-        }
-        return Builtins.method(name, base, args);
+        return Ops.truth(getStrBorrowedIC(obj, key, ic));
     }
 
     fn getSymbolProp(base: V, sid: u64) V {
@@ -356,20 +373,8 @@ pub const ShapeTableIcOps = struct {
         return .undef;
     }
 
-    inline fn negEpoch() u32 {
-        const pe = StubCache.curEpoch();
-        const op: u32 = if (Objects.proto_sentinels[0]) |p| (if (p.shape_id == dict_shape) return 0 else p.shape_id) else 1;
-        return (pe ^ (op *% 2654435761)) | 1;
-    }
-
-    fn isSpecialProtoKey(name: []const u8) bool {
-        const inherited = [_][]const u8{
-            "toString",             "valueOf",        "constructor",    "__proto__", "isPrototypeOf",
-            "propertyIsEnumerable", "toLocaleString", "hasOwnProperty",
-        };
-        for (inherited) |s| if (std.mem.eql(u8, name, s)) return true;
-        return false;
-    }
+    const negEpoch = ShapeTable.negEpoch;
+    const isSpecialProtoKey = ShapeTable.isSpecialProtoKey;
 
     fn fallbackOrRecordAbsent(self: *Collection, name: []const u8, ic: *PropIC) V {
         const res = fallbackProperty(self, name);
@@ -389,9 +394,7 @@ pub const ShapeTableIcOps = struct {
             }
         }
         if (comptime feat.obj_extra) {
-            if (std.mem.eql(u8, name, "__proto__")) {
-                return ObjectExtra.getPrototypeOf(&.{V.makeCol(self).read()});
-            }
+            if (std.mem.eql(u8, name, "__proto__")) return ObjectExtra.getPrototypeOf(&.{V.makeCol(self).read()});
             if (self.kind == .array) {
                 const ap = Objects.protoSentinel(1, &.{});
                 defer ap.drop();
@@ -408,11 +411,7 @@ pub const ShapeTableIcOps = struct {
                 if (proto.asCol().lookup(name)) |sl| return sl.read();
             }
         }
-        const inherited = [_][]const u8{
-            "toString",             "valueOf",        "constructor",    "__proto__", "isPrototypeOf",
-            "propertyIsEnumerable", "toLocaleString", "hasOwnProperty",
-        };
-        for (inherited) |s| if (std.mem.eql(u8, name, s)) return .undef;
+        if (isSpecialProtoKey(name)) return .undef;
         if (self.kind == .map or self.kind == .set or self.kind == .iterator) {
             for ([_][]const u8{ "set", "get", "has", "delete", "clear", "add", "keys", "values", "entries", "forEach", "next" }) |s| if (std.mem.eql(u8, name, s)) fail("collection methods require direct calls");
             return .undef;
@@ -456,9 +455,7 @@ pub const ShapeTableIcOps = struct {
                 fail("write requires an existing property or array index");
             }
 
-            if (!self.is_extensible) {
-                return CollectionOps.dropTypeErr(stored, "Cannot add property, object is not extensible");
-            }
+            if (!self.is_extensible) return CollectionOps.dropTypeErr(stored, "Cannot add property, object is not extensible");
 
             const old_len = self.items.len;
             self.resizeItems(@as(usize, idx) + 1);
@@ -467,41 +464,9 @@ pub const ShapeTableIcOps = struct {
             return;
         }
 
-        if (!self.is_extensible) {
-            return CollectionOps.dropTypeErr(stored, "Cannot add property, object is not extensible");
-        }
+        if (!self.is_extensible) return CollectionOps.dropTypeErr(stored, "Cannot add property, object is not extensible");
 
         const props = CallableProps.ensureExpando(self);
-        if (props.lookup(prop_name)) |dest| {
-            dest.replace(stored);
-        } else {
-            props.appendPair(str(prop_name), stored);
-        }
-    }
-
-    fn makePtrId(comptime kind: Collection.Kind, comptime field: []const u8, ptr: anytype, id: u64) V {
-        const self = Collection.create(kind, 0, id);
-        self.data = @unionInit(Collection.Payload, field, ptr);
-        return V.makeCol(self);
-    }
-
-    fn cloneCoreNoArc(self: *Collection) ?V {
-        return switch (self.kind) {
-            .iterator => fail("iterator variable requires ARC"),
-            .promise, .async_frame => fail("Promise and async require ARC"),
-            .crypto_hash => fail("stateful crypto Hash/Hmac requires ARC"),
-            .proxy => fail("Proxy requires ARC"),
-            .url => if (comptime feat.url) makePtrId(.url, "url", self.data.url.?.clone(), self.id) else unreachable,
-            .search_params => if (comptime feat.url) makePtrId(.search_params, "search_params", self.data.search_params.?.clone(), self.id) else unreachable,
-            .text_codec => if (comptime feat.binary) makePtrId(.text_codec, "text_codec", self.data.text_codec.?.clone(), self.id) else unreachable,
-            .bytes => if (comptime feat.binary) makePtrId(.bytes, "bytes", self.data.bytes.?.cloneCopy(), self.id) else unreachable,
-            .date => makePtrId(.date, "time_ms", self.data.time_ms, self.id),
-            .regexp => if (comptime feat.regex) makePtrId(.regexp, "regex", self.data.regex.?.clone(), self.id) else unreachable,
-            .map => makePtrId(.map, "table", self.data.table.?.clone(), self.id),
-            .set => makePtrId(.set, "table", self.data.table.?.clone(), self.id),
-            .bigint => if (comptime feat.bigint) makePtrId(.bigint, "bigint", self.data.bigint.?.clone(), self.id) else unreachable,
-            .symbol => if (comptime feat.symbol) makePtrId(.symbol, "symbol", self.data.symbol.?.clone(), self.id) else unreachable,
-            else => null,
-        };
+        if (props.lookup(prop_name)) |dest| dest.replace(stored) else props.appendPair(str(prop_name), stored);
     }
 };

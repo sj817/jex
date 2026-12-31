@@ -351,9 +351,7 @@ pub const RequestBuiltin = struct {
         if (eq(u8, name, "headers")) return r.headers_col.read();
         if (eq(u8, name, "bodyUsed")) return boolean(r.body_used);
         if (eq(u8, name, "body")) {
-            return if (r.has_body) (if (comptime feat.streams) WebStreams.fromBytes(r.body) else V.nil);
-        } else {
-            V.nil;
+            return if (r.has_body) (if (comptime feat.streams) WebStreams.fromBytes(r.body) else V.nil) else V.nil;
         }
 
         if (eq(u8, name, "redirect")) return HttpBody.dupStr(r.redirect);

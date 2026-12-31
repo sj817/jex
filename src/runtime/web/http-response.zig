@@ -208,9 +208,7 @@ pub const ResponseBuiltin = struct {
         if (eq(u8, name, "headers")) return r.headers_col.read();
         if (eq(u8, name, "bodyUsed")) return boolean(r.body_used);
         if (eq(u8, name, "body")) {
-            return if (r.body.len > 0) (if (comptime feat.streams) WebStreams.fromBytes(r.body) else V.nil);
-        } else {
-            V.nil;
+            return if (r.body.len > 0) (if (comptime feat.streams) WebStreams.fromBytes(r.body) else V.nil) else V.nil;
         }
 
         if (eq(u8, name, "text") or eq(u8, name, "json") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "blob") or eq(u8, name, "formData") or eq(u8, name, "clone")) {

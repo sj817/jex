@@ -37,6 +37,22 @@ pub const Ops = struct {
         return (comptime feat.bigint) and v.isCol() and v.asCol().kind == .bigint;
     }
 
+    pub fn truth(v: V) bool {
+        const t = v.tag16();
+        if (t >= V.TAG_SLICE_STR and t <= V.TAG_CALL) {
+            return @call(.never_inline, truthRefSlow, .{v});
+        }
+        if (v.isNum()) return v.asNum() != 0 and !std.math.isNan(v.asNum());
+        if (t == V.TAG_CONST) return v.bits == V.BITS_TRUE;
+        return t != V.TAG_EMPTY_STR;
+    }
+
+    noinline fn truthRefSlow(v: V) bool {
+        defer v.drop();
+        if (v.isStr()) return v.asStr().bytes.len > 0;
+        return v.truthy();
+    }
+
     inline fn sub(a: V, b: V) V {
         @setEvalBranchQuota(100_000);
         return if (a.isNum() and b.isNum()) num(a.asNum() - b.asNum()) else if ((comptime feat.bigint) and (isBig(a) or isBig(b))) BigIntBuiltin.sub(a, b) else num(a.number() - b.number());
@@ -61,7 +77,29 @@ pub const Ops = struct {
         return if ((comptime feat.bigint) and (isBig(a) or isBig(b))) BigIntBuiltin.pow(a, b) else powOp(a.number(), b.number());
     }
 
+    pub inline fn addInPlace(acc: *V, rhs: V) void {
+        if (acc.isNum() and rhs.isNum()) {
+            acc.* = V.makeNum(acc.asNum() + rhs.asNum());
+            return;
+        }
+
+        const old = acc.*;
+        acc.* = .undef;
+        if (old.isStr() and rhs.isNum()) {
+            var nbuf: [64]u8 = undefined;
+            const nb = NumberBuiltin.fastNumText(rhs.asNum(), &nbuf);
+            var lhs = old;
+            if (String.tryAppend(&lhs, nb)) {
+                acc.* = lhs;
+                return;
+            }
+        }
+
+        acc.* = plus(old, rhs);
+    }
+
     fn band(a: V, b: V) V {
+        if (a.isNum() and b.isNum()) return num(@floatFromInt(toInt32(a.asNum()) & toInt32(b.asNum())));
         return if ((comptime feat.bigint) and (isBig(a) or isBig(b))) BigIntBuiltin.bitAnd(a, b) else num(@floatFromInt(toInt32(a.number()) & toInt32(b.number())));
     }
 

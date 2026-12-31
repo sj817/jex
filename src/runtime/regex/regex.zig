@@ -115,14 +115,14 @@ pub const RegexBuiltin = struct {
     }
 
     fn buildIndicesArray(m: RegexVm.Match) V {
-        const idx_arr = Collection.make(true, &.{});
-        idx_arr.asCol().allocItems(1 + m.groups.len);
-        idx_arr.asCol().items[0] = makeIndexPair(m.start, m.end);
+        Collection.next_id += 1;
+        const idx_col = Collection.create(.array, 1 + m.groups.len, Collection.next_id);
+        idx_col.items[0] = makeIndexPair(m.start, m.end);
         const has_named = m.re.has_named_groups;
         const idx_groups: V = if (has_named) Collection.make(false, &.{ str("\x00proto"), V.nil }) else .undef;
         for (m.groups, 0..) |g, i| {
             const pair: V = if (g) |sp| makeIndexPair(sp.start, sp.end) else .undef;
-            idx_arr.asCol().items[1 + i] = pair;
+            idx_col.items[1 + i] = pair;
             if (has_named) {
                 if (m.re.group_names[i]) |name| {
                     idx_groups.asCol().appendPair(String.copy(name), pair.read());
@@ -130,19 +130,19 @@ pub const RegexBuiltin = struct {
             }
         }
 
-        idx_arr.asCol().props = Collection.make(false, &.{ str("groups"), idx_groups }).asCol();
-        return idx_arr;
+        idx_col.props = Collection.make(false, &.{ str("groups"), idx_groups }).asCol();
+        return V.makeCol(idx_col);
     }
 
     fn buildMatchArrayAscii(input_v: V, bytes: []const u8, m: RegexVm.Match) V {
-        const arr = Collection.make(true, &.{});
-        arr.asCol().allocItems(1 + m.groups.len);
-        arr.asCol().items[0] = RegexAscii.sliceV(input_v, bytes, m.start, m.end);
+        Collection.next_id += 1;
+        const col = Collection.create(.array, 1 + m.groups.len, Collection.next_id);
+        col.items[0] = RegexAscii.sliceV(input_v, bytes, m.start, m.end);
         for (m.groups, 0..) |g, i| {
-            arr.asCol().items[1 + i] = if (g) |sp| RegexAscii.sliceV(input_v, bytes, sp.start, sp.end) else .undef;
+            col.items[1 + i] = if (g) |sp| RegexAscii.sliceV(input_v, bytes, sp.start, sp.end) else .undef;
         }
 
-        const ex = arr.asCol().ensureArrayExtras();
+        const ex = col.ensureArrayExtras();
         ex.match_index = m.start;
         ex.match_input = input_v.read();
         if (m.re.has_named_groups) {
@@ -155,30 +155,30 @@ pub const RegexBuiltin = struct {
             ex.match_groups = obj;
         } else ex.match_groups = null;
         if (m.re.flags.has_indices) {
-            arr.asCol().props = Collection.make(false, &.{ str("indices"), buildIndicesArray(m) }).asCol();
+            col.props = Collection.make(false, &.{ str("indices"), buildIndicesArray(m) }).asCol();
         }
 
-        return arr;
+        return V.makeCol(col);
     }
 
     fn buildMatchArray(input_v: V, input_u16: []const u16, m: RegexVm.Match) V {
         const ascii = input_v.asStr().bytes.len == input_u16.len;
-        const arr = Collection.make(true, &.{});
-        arr.asCol().allocItems(1 + m.groups.len);
-        arr.asCol().items[0] = sliceToV(input_v, input_u16, ascii, m.start, m.end);
+        Collection.next_id += 1;
+        const col = Collection.create(.array, 1 + m.groups.len, Collection.next_id);
+        col.items[0] = sliceToV(input_v, input_u16, ascii, m.start, m.end);
         for (m.groups, 0..) |g, i| {
-            arr.asCol().items[1 + i] = if (g) |sp| sliceToV(input_v, input_u16, ascii, sp.start, sp.end) else .undef;
+            col.items[1 + i] = if (g) |sp| sliceToV(input_v, input_u16, ascii, sp.start, sp.end) else .undef;
         }
 
-        const ex = arr.asCol().ensureArrayExtras();
+        const ex = col.ensureArrayExtras();
         ex.match_index = m.start;
         ex.match_input = input_v.read();
         ex.match_groups = if (m.re.has_named_groups) buildGroupsObject(m.re, input_v, input_u16, ascii, m) else null;
         if (m.re.flags.has_indices) {
-            arr.asCol().props = Collection.make(false, &.{ str("indices"), buildIndicesArray(m) }).asCol();
+            col.props = Collection.make(false, &.{ str("indices"), buildIndicesArray(m) }).asCol();
         }
 
-        return arr;
+        return V.makeCol(col);
     }
 
     fn advanceIndex(input: []const u16, pos: usize, unicode: bool) usize {
@@ -263,7 +263,7 @@ pub const RegexBuiltin = struct {
                 const start_idx = startIndexFor(re, input.asStr().bytes.len) orelse return boolean(false);
                 if (start_idx == 0 and !re.flags.sticky and re.capture_count <= 15) {
                     if (re.aot_fn) |afn| {
-                        var caps: [32]isize = @splat(-2);
+                        var caps: [32]isize = undefined;
                         const r = afn(input.asStr().bytes, &caps);
                         if (r != -2) {
                             if (re.flags.global) {
@@ -298,7 +298,7 @@ pub const RegexBuiltin = struct {
                 const start_idx = startIndexFor(re, bytes.len) orelse return boolean(false);
                 if (start_idx == 0 and !re.flags.sticky and re.capture_count <= 15) {
                     if (re.aot_fn) |afn| {
-                        var caps: [32]isize = @splat(-2);
+                        var caps: [32]isize = undefined;
                         const r = afn(bytes, &caps);
                         if (r != -2) {
                             if (re.flags.global) {
@@ -340,7 +340,7 @@ pub const RegexBuiltin = struct {
                 const start_idx = startIndexFor(re, bytes.len) orelse return V.nil;
                 if (start_idx == 0 and !re.flags.sticky and !re.flags.has_indices and !re.has_named_groups and re.capture_count <= 15) {
                     if (re.aot_fn) |afn| {
-                        var caps: [32]isize = @splat(-2);
+                        var caps: [32]isize = undefined;
                         const r = afn(bytes, &caps);
                         if (r == -1) {
                             if (re.flags.global) re.last_index = 0.0;
@@ -349,7 +349,7 @@ pub const RegexBuiltin = struct {
 
                         if (r >= 0 and caps[0] >= 0 and caps[1] >= caps[0] and @as(usize, @intCast(caps[1])) <= bytes.len) {
                             if (re.flags.global) re.last_index = @floatFromInt(caps[1]);
-                            return RegexCache.buildAotMatch(in_v, bytes, &caps);
+                            return RegexCache.buildAotMatchN(in_v, bytes, &caps, re.capture_count);
                         }
                     }
                 }

@@ -4,6 +4,7 @@ const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
 const feat = _zls.feat;
+const AsyncIterFrom = _zls.AsyncIterFrom;
 const AsyncIterOps = _zls.AsyncIterOps;
 const Builtins = _zls.Builtins;
 const Collection = _zls.Collection;
@@ -340,7 +341,7 @@ pub const NodeTestProReporter = struct {
     fn specReporter(args: []const V) V {
         if (!use_arc) fail("node:test/reporters requires ARC");
         const a0 = Builtins.arg(args, 0);
-        if (!a0.isUndef() and !a0.isNil() and !a0.isStr() and (AsyncIterOps.isDirectAsyncIterable(a0) or Iterator.canIterate(a0) or (a0.isCol() and a0.asCol().kind == .object and (if (a0.asCol().lookup("next")) |ns| ns.isCall() else false)))) {
+        if (!a0.isUndef() and !a0.isNil() and !a0.isStr() and (AsyncIterFrom.isDirectAsyncIterable(a0) or Iterator.canIterate(a0) or (a0.isCol() and a0.asCol().kind == .object and (if (a0.asCol().lookup("next")) |ns| ns.isCall() else false)))) {
             return startReporter(.spec, args);
         }
         if (comptime feat.streams) {

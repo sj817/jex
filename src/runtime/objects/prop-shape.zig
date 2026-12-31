@@ -2,16 +2,23 @@
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
+const feat = _zls.feat;
+const ArrayExtras = _zls.ArrayExtras;
 const Class = _zls.Class;
 const Collection = _zls.Collection;
 const DefineIC = _zls.DefineIC;
+const Objects = _zls.Objects;
+const PropIC = _zls.PropIC;
 const PropIndex = _zls.PropIndex;
 const ShapeTableIcOps = _zls.ShapeTableIcOps;
 const String = _zls.String;
 const StubCache = _zls.StubCache;
 const V = _zls.V;
+const fail = _zls.fail;
+const plus = _zls.plus;
 const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
+var pending: ?V = null;
 // @jex-zls:end
 pub const ShapeTable = struct {
     const defineStrIC = DefineIC.defineStr;
@@ -19,6 +26,7 @@ pub const ShapeTable = struct {
     const empty_obj_shape: u32 = 1;
     const max_shapes: u32 = 4096;
     const max_dense_props: usize = 16;
+
     const Edge = struct { parent: u32 = 0, hash: u32 = 0, child: u32 = 0 };
     const Node = struct { parent: u32 = 0, key: V = .undef };
     const RawTrans = struct { child: u32, key: V };
@@ -96,9 +104,7 @@ pub const ShapeTable = struct {
     inline fn isUnsafeSpecialKey(key: []const u8) bool {
         if (key.len == 0 or key[0] != 0) return false;
         if (key.len >= 3 and (key[1] == 'g' or key[1] == 's') and key[2] == ':') return true;
-        if (key.len >= 4 and key[1] == 's' and (key[2] == 'g' or key[2] == 's') and key[3] == ':') {
-            return true;
-        }
+        if (key.len >= 4 and key[1] == 's' and (key[2] == 'g' or key[2] == 's') and key[3] == ':') return true;
         return std.mem.eql(u8, key, "\x00proto") or std.mem.eql(u8, key, "\x00ee");
     }
 
@@ -136,18 +142,14 @@ pub const ShapeTable = struct {
     }
 
     fn transition(parent: u32, key: []const u8) u32 {
-        if (parent == dict_shape or key.len == 0 or key.len > 65535 or isUnsafeSpecialKey(key)) {
-            return dict_shape;
-        }
+        if (parent == dict_shape or key.len == 0 or key.len > 65535 or isUnsafeSpecialKey(key)) return dict_shape;
         const h = hashEdge(parent, PropIndex.hashKey(key));
         if (edges.len > 0) {
             const mask = edges.len - 1;
             var pos: usize = @as(usize, h) & mask;
             while (edges[pos].child != 0) : (pos = (pos + 1) & mask) {
                 const e = edges[pos];
-                if (e.hash == h and e.parent == parent and std.mem.eql(u8, nodes[e.child].key.asStr().bytes, key)) {
-                    return e.child;
-                }
+                if (e.hash == h and e.parent == parent and std.mem.eql(u8, nodes[e.child].key.asStr().bytes, key)) return e.child;
             }
         }
         return if (next_shape >= max_shapes) dict_shape else insertTransition(parent, key, h);
@@ -174,9 +176,7 @@ pub const ShapeTable = struct {
             if (n.key.isUndef() or i == 0) break;
             i -= 1;
             const kb = n.key.asStr().bytes;
-            if (kb.len == key.len and (kb.ptr == key.ptr or std.mem.eql(u8, kb, key))) {
-                return i;
-            }
+            if (kb.len == key.len and (kb.ptr == key.ptr or std.mem.eql(u8, kb, key))) return i;
         }
         return null;
     }
@@ -184,6 +184,65 @@ pub const ShapeTable = struct {
     fn transitionRaw(parent: u32, key: []const u8, comptime static_in: bool) RawTrans {
         const child = transition(parent, key);
         return .{ .child = child, .key = if (use_arc and child != dict_shape and child < nodes.len) nodes[child].key.read() else if (static_in) str(key) else String.copy(key) };
+    }
+
+    pub fn makeShapedObj(comptime N: usize, comptime keys: [N][]const u8, vals: [N]V, cache: *u32) V {
+        const S = struct {
+            const arr: [N][]const u8 = keys;
+        };
+        return makeShapedObjShared(cache, &S.arr, &vals);
+    }
+
+    fn makeShapedObjShared(cache: *u32, keys: []const []const u8, vals: []const V) V {
+        const n = keys.len;
+        if (Collection.use_dense_vals and n <= max_dense_props) {
+            var has_call = false;
+            for (vals) |v| {
+                if (v.isCall()) {
+                    has_call = true;
+                    break;
+                }
+            }
+            if (!has_call) {
+                var cached = cache.*;
+                if (cached == 0) {
+                    var has_dup = false;
+                    for (0..n) |i| {
+                        for (i + 1..n) |j| {
+                            if (std.mem.eql(u8, keys[i], keys[j])) {
+                                has_dup = true;
+                                break;
+                            }
+                        }
+                        if (has_dup) break;
+                    }
+                    if (!has_dup) {
+                        var sid: u32 = empty_obj_shape;
+                        for (keys) |k| {
+                            sid = transition(sid, k);
+                        }
+                        cached = if (sid != dict_shape) sid else std.math.maxInt(u32);
+                    } else {
+                        cached = std.math.maxInt(u32);
+                    }
+                    cache.* = cached;
+                }
+                if (cached != std.math.maxInt(u32)) {
+                    Collection.next_id += 1;
+                    const c = Collection.createWithCap(.object, n, n, Collection.next_id);
+                    c.shape_id = cached;
+                    c.setDense(true);
+                    if (n > 0) @memcpy(c.items, vals);
+                    return V.makeCol(c);
+                }
+            }
+        }
+        Collection.next_id += 1;
+        const c = Collection.createWithCap(.object, 0, n, Collection.next_id);
+        c.shape_id = empty_obj_shape;
+        const obj = V.makeCol(c);
+        for (keys, 0..) |k, i| Collection.define(obj, str(k), vals[i]);
+        return obj;
     }
 
     fn makeObjCached(items: []const V, cache: *u32) V {
@@ -218,6 +277,7 @@ pub const ShapeTable = struct {
         const items = self.items;
         if (items.len == 0) {
             self.shape_id = empty_obj_shape;
+            if (Collection.use_dense_vals) self.setDense(true);
             return;
         }
         var shape: u32 = empty_obj_shape;
@@ -260,9 +320,102 @@ pub const ShapeTable = struct {
         }
     }
 
-    const getStrBorrowedIC = ShapeTableIcOps.getStrBorrowedIC;
+    const max_ae_free: usize = 128;
+    var ae_free: ?*ArrayExtras = null;
+    var ae_free_count: usize = 0;
+
+    fn cleanupArrayExtras() void {
+        while (ae_free) |ex| {
+            ae_free = @as(*?*ArrayExtras, @ptrCast(@alignCast(ex))).*;
+            allocator.destroy(ex);
+        }
+        ae_free_count = 0;
+    }
+
+    fn acquireArrayExtras() *ArrayExtras {
+        if (ae_free) |ex| {
+            ae_free = @as(*?*ArrayExtras, @ptrCast(@alignCast(ex))).*;
+            ae_free_count -= 1;
+            ex.* = .{};
+            return ex;
+        }
+        const ex = allocator.create(ArrayExtras) catch @panic("out of memory");
+        ex.* = .{};
+        return ex;
+    }
+
+    fn releaseArrayExtras(ex: *ArrayExtras) void {
+        if (ex.match_input) |v| v.drop();
+        if (ex.match_groups) |v| v.drop();
+        if (ex.template_raw) |v| v.drop();
+        if (ae_free_count < max_ae_free) {
+            @as(*?*ArrayExtras, @ptrCast(@alignCast(ex))).* = ae_free;
+            ae_free = ex;
+            ae_free_count += 1;
+            return;
+        }
+        allocator.destroy(ex);
+    }
+
+    inline fn denseWritableSlot(obj: V, ic: *PropIC) ?struct { c: *Collection, slot: u32 } {
+        if (!obj.isCol()) return null;
+        const c = obj.asCol();
+        const sh = c.shape_id;
+        if (c.kind != .object or sh == 0 or sh == dict_shape or c.is_frozen or (Collection.use_dense_vals and !c.isDense()) or ic.pos_epoch != StubCache.curEpoch()) return null;
+        const idx = ic.lookupIdx(sh) orelse return null;
+        const si = ic.slots[idx];
+        if (si == PropIC.absent_slot or (ic.can_set_mask & (@as(u8, 1) << @intCast(idx))) == 0) return null;
+        return .{ .c = c, .slot = si };
+    }
+
+    pub fn appendPropInPlace(obj: V, key: []const u8, rhs: V, ic: *PropIC) void {
+        if (denseWritableSlot(obj, ic)) |hit| {
+            const old = hit.c.items[hit.slot];
+            if (old.isStr()) {
+                hit.c.items[hit.slot] = .undef;
+                hit.c.items[hit.slot] = plus(old, rhs);
+                return;
+            }
+        }
+        const cur = Collection.getStrBorrowedIC(obj, key, ic);
+        if (pending != null) {
+            rhs.drop();
+            return;
+        }
+        const res = plus(cur, rhs);
+        if (pending == null) Collection.setStrBorrowedIC(obj, key, res, ic);
+    }
+
+    pub fn appendTruthPropInPlace(obj: V, key: []const u8, rhs: V, ic: *PropIC) void {
+        if (denseWritableSlot(obj, ic)) |hit| {
+            const old = hit.c.items[hit.slot];
+            if (!old.truth()) {
+                hit.c.items[hit.slot] = rhs;
+                old.drop();
+                return;
+            }
+            if (old.isStr()) {
+                hit.c.items[hit.slot] = .undef;
+                hit.c.items[hit.slot] = plus(old, rhs);
+                return;
+            }
+        }
+        const cur = Collection.getStrBorrowedIC(obj, key, ic);
+        if (pending != null) {
+            rhs.drop();
+            return;
+        }
+        const res = if (cur.truth()) plus(cur, rhs) else blk: {
+            cur.drop();
+            break :blk rhs;
+        };
+        if (pending == null) Collection.setStrBorrowedIC(obj, key, res, ic);
+    }
+
+    pub const getStrBorrowedIC = ShapeTableIcOps.getStrBorrowedIC;
+    pub const propTruthIC = ShapeTableIcOps.propTruthIC;
     const recordWriteTrans = ShapeTableIcOps.recordWriteTrans;
-    const setStrBorrowedIC = ShapeTableIcOps.setStrBorrowedIC;
+    pub const setStrBorrowedIC = ShapeTableIcOps.setStrBorrowedIC;
     const arrayIdx = ShapeTableIcOps.arrayIdx;
     const setArrayFast = ShapeTableIcOps.setArrayFast;
     const getNumBorrowed = ShapeTableIcOps.getNumBorrowed;
@@ -274,12 +427,51 @@ pub const ShapeTable = struct {
     const resolveMethodIC = ShapeTableIcOps.resolveMethodIC;
     const populateMethodIC = ShapeTableIcOps.populateMethodIC;
     const methodIC = ShapeTableIcOps.methodIC;
+    pub const methodBorrowedIC = ShapeTableIcOps.methodBorrowedIC;
     const getSymbolProp = ShapeTableIcOps.getSymbolProp;
-    const negEpoch = ShapeTableIcOps.negEpoch;
-    const isSpecialProtoKey = ShapeTableIcOps.isSpecialProtoKey;
+
     const fallbackOrRecordAbsent = ShapeTableIcOps.fallbackOrRecordAbsent;
     const fallbackProperty = ShapeTableIcOps.fallbackProperty;
     const defineArrayProp = ShapeTableIcOps.defineArrayProp;
-    const makePtrId = ShapeTableIcOps.makePtrId;
-    const cloneCoreNoArc = ShapeTableIcOps.cloneCoreNoArc;
+
+    inline fn negEpoch() u32 {
+        const pe = StubCache.curEpoch();
+        const op: u32 = if (Objects.proto_sentinels[0]) |p| (if (p.shape_id == dict_shape) return 0 else p.shape_id) else 1;
+        return (pe ^ (op *% 2654435761)) | 1;
+    }
+
+    fn isSpecialProtoKey(name: []const u8) bool {
+        const inherited = [_][]const u8{
+            "toString",             "valueOf",        "constructor",    "__proto__", "isPrototypeOf",
+            "propertyIsEnumerable", "toLocaleString", "hasOwnProperty",
+        };
+        for (inherited) |s| if (std.mem.eql(u8, name, s)) return true;
+        return false;
+    }
+
+    fn makePtrId(comptime kind: Collection.Kind, comptime field: []const u8, ptr: anytype, id: u64) V {
+        const self = Collection.create(kind, 0, id);
+        self.data = @unionInit(Collection.Payload, field, ptr);
+        return V.makeCol(self);
+    }
+
+    fn cloneCoreNoArc(self: *Collection) ?V {
+        return switch (self.kind) {
+            .iterator => fail("iterator variable requires ARC"),
+            .promise, .async_frame => fail("Promise and async require ARC"),
+            .crypto_hash => fail("stateful crypto Hash/Hmac requires ARC"),
+            .proxy => fail("Proxy requires ARC"),
+            .url => if (comptime feat.url) makePtrId(.url, "url", self.data.url.?.clone(), self.id) else unreachable,
+            .search_params => if (comptime feat.url) makePtrId(.search_params, "search_params", self.data.search_params.?.clone(), self.id) else unreachable,
+            .text_codec => if (comptime feat.binary) makePtrId(.text_codec, "text_codec", self.data.text_codec.?.clone(), self.id) else unreachable,
+            .bytes => if (comptime feat.binary) makePtrId(.bytes, "bytes", self.data.bytes.?.cloneCopy(), self.id) else unreachable,
+            .date => makePtrId(.date, "time_ms", self.data.time_ms, self.id),
+            .regexp => if (comptime feat.regex) makePtrId(.regexp, "regex", self.data.regex.?.clone(), self.id) else unreachable,
+            .map => makePtrId(.map, "table", self.data.table.?.clone(), self.id),
+            .set => makePtrId(.set, "table", self.data.table.?.clone(), self.id),
+            .bigint => if (comptime feat.bigint) makePtrId(.bigint, "bigint", self.data.bigint.?.clone(), self.id) else unreachable,
+            .symbol => if (comptime feat.symbol) makePtrId(.symbol, "symbol", self.data.symbol.?.clone(), self.id) else unreachable,
+            else => null,
+        };
+    }
 };

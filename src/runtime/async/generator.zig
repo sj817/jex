@@ -39,14 +39,16 @@ pub const GeneratorOps = struct {
             fail(if (mode == .sync_gen) "generators require ARC" else "Promise and async require ARC");
         }
 
-        const af_v = Collection.makeAsyncFrame(slot_count, frame, null, step_fn);
-        const af = af_v.asCol().data.async_frame.?;
-        af.gen_mode = mode;
-        af.gen_state = .suspended_start;
+        const af = AsyncFrame.allocGen(mode, slot_count, frame, null, step_fn);
+        const af_v = Collection.initEmbeddedAsyncFrame(af);
         init_fn(af_v.asCol(), frame);
         if (pending != null) {
             af.gen_state = .completed;
-            af.clear();
+            if (comptime mode == .sync_gen) {
+                af.clearFrameOnly();
+            } else {
+                af.clear();
+            }
             af_v.drop();
             return .undef;
         }
@@ -64,18 +66,41 @@ pub const GeneratorOps = struct {
 
     pub const IterStep = struct { value: V, done: bool };
 
-    pub fn syncStepRaw(af_col: *Collection, kind: AsyncFrame.ReqKind, arg: V) IterStep {
-        const af = af_col.data.async_frame.?;
-        if (af.gen_state == .executing) {
+    inline fn syncStepInner(
+        af_col: *Collection,
+        af: *AsyncFrame,
+        kind: AsyncFrame.ReqKind,
+        arg: V,
+        comptime with_guard: bool,
+    ) IterStep {
+        const st = af.gen_state;
+        if (st == .suspended_yield) {
+            af.resume_val.replace(arg);
+            af.resume_throw = kind == .throw;
+            af.resume_return = kind == .ret;
+        } else if (st == .suspended_start) {
+            if (kind == .ret) {
+                af.gen_state = .completed;
+                af.clearFrameOnly();
+                return .{ .value = arg, .done = true };
+            }
+
+            if (kind == .throw) {
+                af.gen_state = .completed;
+                af.clearFrameOnly();
+                pending = arg;
+                return .{ .value = .undef, .done = true };
+            }
+
+            if (!arg.isUndef()) arg.drop();
+        } else if (st == .executing) {
             arg.drop();
             _ = Flow.throwError("TypeError", "Generator is already running");
             return .{ .value = .undef, .done = true };
-        }
-
-        if (af.gen_state == .completed) {
+        } else {
             return switch (kind) {
                 .next => blk: {
-                    arg.drop();
+                    if (!arg.isUndef()) arg.drop();
                     break :blk .{ .value = .undef, .done = true };
                 },
                 .ret => .{ .value = arg, .done = true },
@@ -86,38 +111,14 @@ pub const GeneratorOps = struct {
             };
         }
 
-        if (af.gen_state == .suspended_start) {
-            if (kind == .ret) {
-                af.gen_state = .completed;
-                af.clear();
-                return .{ .value = arg, .done = true };
-            }
-
-            if (kind == .throw) {
-                af.gen_state = .completed;
-                af.clear();
-                pending = arg;
-                return .{ .value = .undef, .done = true };
-            }
-
-            arg.drop();
-            af.resume_val.replace(.undef);
-            af.resume_throw = false;
-            af.resume_return = false;
-        } else {
-            af.resume_val.replace(arg);
-            af.resume_throw = kind == .throw;
-            af.resume_return = kind == .ret;
-        }
-
-        const guard = af_col.read();
-        defer guard.drop();
+        const guard: ?V = if (comptime with_guard) af_col.read() else null;
+        defer if (comptime with_guard) guard.?.drop();
         af.gen_state = .executing;
         af.did_yield = false;
         af.step_fn(af_col);
         if (pending != null) {
             af.gen_state = .completed;
-            af.clear();
+            af.clearFrameOnly();
             return .{ .value = .undef, .done = true };
         }
 
@@ -129,6 +130,10 @@ pub const GeneratorOps = struct {
 
         af.gen_state = .completed;
         return .{ .value = af.takeYieldVal(), .done = true };
+    }
+
+    pub fn syncStepRaw(af_col: *Collection, kind: AsyncFrame.ReqKind, arg: V) IterStep {
+        return syncStepInner(af_col, af_col.data.async_frame.?, kind, arg, true);
     }
 
     fn syncStep(af_col: *Collection, kind: AsyncFrame.ReqKind, arg: V) V {
@@ -144,7 +149,7 @@ pub const GeneratorOps = struct {
     fn finishGen(af: *AsyncFrame, val: V, is_reject: bool) void {
         af.gen_state = .completed;
         if (af.gen_mode == .sync_gen) {
-            af.clear();
+            af.clearFrameOnly();
             if (is_reject) {
                 pending = val;
             } else {
@@ -359,34 +364,38 @@ pub const GeneratorOps = struct {
     // Zero-allocation delegate step returning value/done directly.
     // Bypasses { value, done } object allocation and key lookups
     // for native sync generators with untouched own next/return/throw.
-    pub fn syncDelegateStepRaw(iter_v: V, mode: u8, input: V) IterStep {
+    noinline fn syncDelegateStepSlow(iter_v: V, mode: u8, input: V) IterStep {
         if (!iter_v.isCol()) {
             input.drop();
             return .{ .value = .undef, .done = true };
         }
 
         const c = iter_v.asCol();
-        const mname: []const u8 = if (mode == 2) "throw" else if (mode == 1) "return" else "next";
-        if (c.kind == .async_frame and c.data.async_frame.?.gen_mode == .sync_gen) {
-            if (c.props) |pr| {
-                if (pr.lookup(mname)) |sl| {
-                    if (sl.isCall()) return unpackIterResult(sl.asCall().callWithReceiver(iter_v, &.{input}));
-                    if (mode == 1) return .{ .value = input, .done = true };
-                    if (mode == 2) {
-                        pending = input;
+        if (c.kind == .async_frame) {
+            const af = c.data.async_frame.?;
+            if (af.gen_mode == .sync_gen) {
+                if (c.props) |pr| {
+                    const mname: []const u8 = if (mode == 2) "throw" else if (mode == 1) "return" else "next";
+                    if (pr.lookup(mname)) |sl| {
+                        if (sl.isCall()) return unpackIterResult(sl.asCall().callWithReceiver(iter_v, &.{input}));
+                        if (mode == 1) return .{ .value = input, .done = true };
+                        if (mode == 2) {
+                            pending = input;
+                            return .{ .value = .undef, .done = true };
+                        }
+
+                        input.drop();
+                        _ = Flow.throwError("TypeError", "Iterator next is not a function");
                         return .{ .value = .undef, .done = true };
                     }
-
-                    input.drop();
-                    _ = Flow.throwError("TypeError", "Iterator next is not a function");
-                    return .{ .value = .undef, .done = true };
                 }
-            }
 
-            const rk: AsyncFrame.ReqKind = if (mode == 2) .throw else if (mode == 1) .ret else .next;
-            return syncStepRaw(c, rk, input);
+                const rk: AsyncFrame.ReqKind = if (mode == 2) .throw else if (mode == 1) .ret else .next;
+                return syncStepInner(c, af, rk, input, false);
+            }
         }
 
+        const mname: []const u8 = if (mode == 2) "throw" else if (mode == 1) "return" else "next";
         if (c.kind == .iterator) {
             if (mode == 1) {
                 c.data.iter.?.done = true;
@@ -420,6 +429,55 @@ pub const GeneratorOps = struct {
 
         input.drop();
         return .{ .value = .undef, .done = true };
+    }
+
+    pub fn syncDelegateStepRaw(iter_v: V, mode: u8, input: V) IterStep {
+        if (mode == 0 and iter_v.isCol()) {
+            @branchHint(.likely);
+            const c = iter_v.asCol();
+            if (c.kind == .async_frame and c.props == null) {
+                @branchHint(.likely);
+                const af = c.data.async_frame.?;
+                if (af.gen_mode == .sync_gen) {
+                    @branchHint(.likely);
+                    const st = af.gen_state;
+                    if (st == .suspended_yield) {
+                        @branchHint(.likely);
+                        if (!input.isUndef() or !af.resume_val.isUndef()) {
+                            af.resume_val.replace(input);
+                        }
+                        af.resume_throw = false;
+                        af.resume_return = false;
+                    } else if (st == .suspended_start) {
+                        if (!input.isUndef()) input.drop();
+                    } else {
+                        return syncDelegateStepSlow(iter_v, mode, input);
+                    }
+
+                    af.gen_state = .executing;
+                    af.did_yield = false;
+                    af.step_fn(c);
+                    if (pending != null) {
+                        @branchHint(.unlikely);
+                        af.gen_state = .completed;
+                        af.clearFrameOnly();
+                        return .{ .value = .undef, .done = true };
+                    }
+
+                    if (af.did_yield) {
+                        @branchHint(.likely);
+                        af.did_yield = false;
+                        af.gen_state = .suspended_yield;
+                        return .{ .value = af.takeYieldVal(), .done = false };
+                    }
+
+                    af.gen_state = .completed;
+                    return .{ .value = af.takeYieldVal(), .done = true };
+                }
+            }
+        }
+
+        return syncDelegateStepSlow(iter_v, mode, input);
     }
 
     fn syncDelegateStep(iter_v: V, mode: u8, input: V) V {

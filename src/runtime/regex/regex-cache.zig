@@ -194,7 +194,7 @@ pub const RegexCache = struct {
         const bytes = Builtins.asText(raw_recv, &buf);
         if (!re.flags.sticky and re.capture_count <= 15 and RegexAscii.canUse(re, bytes)) {
             if (re.aot_fn) |afn| {
-                var caps: [32]isize = @splat(-2);
+                var caps: [32]isize = undefined;
                 const r = afn(bytes, &caps);
                 if (r != -2) return boolean(r >= 0);
             }
@@ -210,25 +210,56 @@ pub const RegexCache = struct {
         return boolean(RegexVm.testAt(re, ubuf.fill(bytes), 0, re.flags.sticky) != null);
     }
 
-    fn buildAotMatch(in_v: V, bytes: []const u8, caps: *const [32]isize) V {
-        var n: usize = 0;
-        while (n < 15 and caps[(1 + n) * 2] != -2) : (n += 1) {}
-        const arr = Collection.make(true, &.{});
-        arr.asCol().allocItems(1 + n);
+    inline fn buildAotMatchN(in_v: V, bytes: []const u8, caps: []const isize, n_groups: usize) V {
+        const n: usize = @min(@as(usize, n_groups), @as(usize, 15));
+        Collection.next_id += 1;
+        const col = Collection.create(.array, @as(usize, 1) + n, Collection.next_id);
+        const in_s = in_v.asStr();
         const s0: usize = @intCast(caps[0]);
         const e0: usize = @intCast(caps[1]);
-        arr.asCol().items[0] = String.sliceOf(in_v.asStr(), bytes[s0..e0]);
+        col.items[0] = if (s0 == 0 and e0 == bytes.len) in_v.read() else String.sliceOf(in_s, bytes[s0..e0]);
         for (0..n) |i| {
             const cs = caps[(1 + i) * 2];
             const ce = caps[(1 + i) * 2 + 1];
-            arr.asCol().items[1 + i] = if (cs >= 0 and ce >= cs and @as(usize, @intCast(ce)) <= bytes.len) String.sliceOf(in_v.asStr(), bytes[@intCast(cs)..@intCast(ce)]) else .undef;
+            col.items[1 + i] = if (cs >= 0 and ce >= cs and @as(usize, @intCast(ce)) <= bytes.len) String.sliceOf(in_s, bytes[@intCast(cs)..@intCast(ce)]) else .undef;
         }
 
-        const ex = arr.asCol().ensureArrayExtras();
+        const ex = col.ensureArrayExtras();
         ex.match_index = s0;
         ex.match_input = in_v.read();
         ex.match_groups = null;
-        return arr;
+        return V.makeCol(col);
+    }
+
+    pub inline fn buildAotMatchLean(in_v: V, bytes: []const u8, caps: []const isize, n_groups: usize) V {
+        return buildAotMatchMasked(in_v, bytes, caps, n_groups, 0xFFFF);
+    }
+
+    pub inline fn buildAotMatchMasked(in_v: V, bytes: []const u8, caps: []const isize, n_groups: usize, used_mask: u32) V {
+        const n: usize = @min(@as(usize, n_groups), @as(usize, 15));
+        Collection.next_id += 1;
+        const col = Collection.create(.array, @as(usize, 1) + n, Collection.next_id);
+        const in_s = in_v.asStr();
+        const s0: usize = @intCast(caps[0]);
+        const e0: usize = @intCast(caps[1]);
+        col.items[0] = if ((used_mask & 1) == 0) .undef else if (s0 == 0 and e0 == bytes.len) in_v.read() else String.sliceOf(in_s, bytes[s0..e0]);
+        for (0..n) |i| {
+            const k: u5 = @intCast(1 + i);
+            if ((used_mask & (@as(u32, 1) << k)) == 0) {
+                col.items[k] = .undef;
+                continue;
+            }
+            const cs = caps[(1 + i) * 2];
+            const ce = caps[(1 + i) * 2 + 1];
+            col.items[k] = if (cs >= 0 and ce >= cs and @as(usize, @intCast(ce)) <= bytes.len) String.sliceOf(in_s, bytes[@intCast(cs)..@intCast(ce)]) else .undef;
+        }
+        return V.makeCol(col);
+    }
+
+    fn buildAotMatch(in_v: V, bytes: []const u8, caps: *const [32]isize) V {
+        var n: usize = 0;
+        while (n < 15 and caps[(1 + n) * 2] != -2) : (n += 1) {}
+        return buildAotMatchN(in_v, bytes, caps, n);
     }
 
     fn litExec(args: []const V) V {
@@ -248,11 +279,11 @@ pub const RegexCache = struct {
         const bytes = in_v.asStr().bytes;
         if (!re.flags.sticky and !re.flags.has_indices and !re.has_named_groups and re.capture_count <= 15 and RegexAscii.canUse(re, bytes)) {
             if (re.aot_fn) |afn| {
-                var caps: [32]isize = @splat(-2);
+                var caps: [32]isize = undefined;
                 const r = afn(bytes, &caps);
                 if (r == -1) return V.nil;
                 if (r >= 0 and caps[0] >= 0 and caps[1] >= caps[0] and @as(usize, @intCast(caps[1])) <= bytes.len) {
-                    return buildAotMatch(in_v, bytes, &caps);
+                    return buildAotMatchN(in_v, bytes, &caps, re.capture_count);
                 }
             }
         }
@@ -306,7 +337,7 @@ pub const RegexCache = struct {
         const bytes = Builtins.asText(Builtins.arg(args, 2), &buf);
         if (re.capture_count <= 15 and RegexAscii.canUse(re, bytes)) {
             if (re.aot_fn) |afn| {
-                var caps: [32]isize = @splat(-2);
+                var caps: [32]isize = undefined;
                 const r = afn(bytes, &caps);
                 if (r != -2) {
                     return if (r >= 0) Builtins.size(@intCast(r)) else num(-1);

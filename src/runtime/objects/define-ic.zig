@@ -75,7 +75,7 @@ pub const DefineIC = struct {
             if (!c.is_frozen and !value.isCall()) {
                 const s = c.shape_id;
                 if (s == ic.from_shape) {
-                    if (Collection.use_dense_vals and !value.isCol() and c.isDense() and c.refs == 1) {
+                    if (Collection.use_dense_vals and use_arc and !value.isCol() and c.isDense() and c.refs == 1) {
                         const slot_i = ic.slot_idx;
                         if (ic.to_shape == s) {
                             c.items[slot_i].replace(value);

@@ -1,5 +1,4 @@
-// Compact heap containers (<= 96B header with inline-tail slab pool), capacity-doubling
-// dense items, lazy O(1) PropIndex for large objects, and 8-byte Payload union.
+// Compact heap containers (<= 96B header), dense items, lazy PropIndex, 8B Payload.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -13,8 +12,10 @@ const CollectionOps = _zls.CollectionOps;
 const CollectionPayload = _zls.CollectionPayload;
 const CollectionPool = _zls.CollectionPool;
 const Es2025Extra = _zls.Es2025Extra;
+const Ops = _zls.Ops;
 const PropIC = _zls.PropIC;
 const ShapeTable = _zls.ShapeTable;
+const String = _zls.String;
 const V = _zls.V;
 const WeakRuntime = _zls.WeakRuntime;
 var allocator: std.mem.Allocator = undefined;
@@ -65,7 +66,7 @@ pub const Collection = struct {
     var created: usize = 0;
     var destroyed: usize = 0;
     var peak: usize = 0;
-    const max_shell_mag: usize = 512;
+    const max_shell_mag: usize = 4096;
     var shell_head: ?*Collection = null;
     var shell_count: usize = 0;
 
@@ -75,6 +76,7 @@ pub const Collection = struct {
             allocator.destroy(p);
         }
         shell_count = 0;
+        ShapeTable.cleanupArrayExtras();
     }
 
     fn createWithCap(kind: Kind, len: usize, min_cap: usize, id: u64) *Collection {
@@ -118,11 +120,7 @@ pub const Collection = struct {
             self.cap = 0;
             return;
         }
-        if (self.cap > 0) {
-            allocator.free(self.items.ptr[0..self.cap]);
-        } else if (self.items.len > 0) {
-            allocator.free(self.items);
-        }
+        if (self.cap > 0) allocator.free(self.items.ptr[0..self.cap]) else if (self.items.len > 0) allocator.free(self.items);
         self.items = &.{};
         self.cap = 0;
     }
@@ -135,11 +133,9 @@ pub const Collection = struct {
     }
 
     fn invalidateIndex(self: *Collection) void {
-        if (self.kind == .object) {
-            if (self.data.prop_index) |pi| {
-                pi.deinit();
-                self.data.prop_index = null;
-            }
+        if (self.kind == .object and self.data.prop_index != null) {
+            self.data.prop_index.?.deinit();
+            self.data.prop_index = null;
         }
     }
 
@@ -158,8 +154,7 @@ pub const Collection = struct {
 
     fn ensureArrayExtras(self: *Collection) *ArrayExtras {
         if (self.data.array_extra) |ex| return ex;
-        const ex = allocator.create(ArrayExtras) catch @panic("out of memory");
-        ex.* = .{};
+        const ex = ShapeTable.acquireArrayExtras();
         self.data.array_extra = ex;
         return ex;
     }
@@ -239,17 +234,53 @@ pub const Collection = struct {
     }
 
     fn dropZero(self: *Collection) void {
+        const k = self.kind;
+        if ((k == .object or k == .array) and self.props == null and !self.has_weak) {
+            const has_extra = if (k == .object) (self.data.prop_index != null) else (self.data.array_extra != null);
+            if (!has_extra) {
+                const items = self.items;
+                for (items) |v| if (v.tag16() >= V.TAG_SLICE_STR and v.tag16() <= V.TAG_CALL) v.drop();
+                if (self.inline_attached) {
+                    self.inline_attached = false;
+                    self.items = &.{};
+                    self.cap = 0;
+                    CollectionPool.release(self);
+                } else {
+                    if (self.cap > 0) allocator.free(items.ptr[0..self.cap]) else if (items.len > 0) allocator.free(items);
+                    self.items = &.{};
+                    self.cap = 0;
+                    if ((self.inline_bucket & 0x7f) == 0 and shell_count < max_shell_mag) {
+                        self.props = shell_head;
+                        shell_head = self;
+                        shell_count += 1;
+                    } else CollectionPool.release(self);
+                }
+                if (report_memory) destroyed += 1;
+                return;
+            }
+        }
+        if (comptime feat.async_rt) {
+            if (k == .async_frame and self.props == null and !self.has_weak) {
+                if (self.data.async_frame) |af| af.deinit();
+                if (report_memory) destroyed += 1;
+                return;
+            }
+        }
         if (self.has_weak) {
             if (comptime feat.weak) WeakRuntime.onObjectFreed(self.id);
             if (comptime feat.obj_extra) Es2025Extra.onProtoFreed(self.id);
         }
         if (self.props) |p| p.drop();
         if (comptime feat.async_rt) {
-            if (self.kind == .async_frame) {
+            if (k == .async_frame) {
                 if (self.data.async_frame) |af| af.deinit();
                 if (report_memory) destroyed += 1;
                 return;
             }
+        }
+        if (k == .array and self.data.array_extra != null) {
+            ShapeTable.releaseArrayExtras(self.data.array_extra.?);
+            self.data.array_extra = null;
         }
         CollectionPool.dropPayload(self);
         if ((self.inline_bucket & 0x7f) == 0 and shell_count < max_shell_mag) {
@@ -262,17 +293,13 @@ pub const Collection = struct {
 
     fn lookup(self: *Collection, key: []const u8) ?*V {
         if (self.kind == .object) {
-            if (self.isDense()) {
-                return if (ShapeTable.findKeySlot(self.shape_id, key, self.items.len)) |idx| &self.items[idx] else null;
-            }
+            if (self.isDense()) return if (ShapeTable.findKeySlot(self.shape_id, key, self.items.len)) |idx| &self.items[idx] else null;
             if (self.data.prop_index) |pi| return pi.lookup(self.items, key);
             var i: usize = 0;
             while (i < self.items.len) : (i += 2) {
                 if (self.items[i].isStr()) {
                     const kb = self.items[i].asStr().bytes;
-                    if (kb.len == key.len and (kb.ptr == key.ptr or std.mem.eql(u8, kb, key))) {
-                        return &self.items[i + 1];
-                    }
+                    if (kb.len == key.len and (kb.ptr == key.ptr or std.mem.eql(u8, kb, key))) return &self.items[i + 1];
                 }
             }
             return null;
@@ -318,31 +345,97 @@ pub const Collection = struct {
         return CollectionOps.getBorrowed(base, key);
     }
 
-    fn getBorrowed(base: V, key: V) V {
-        return CollectionOps.getBorrowed(base, key);
+    const getBorrowed = CollectionOps.getBorrowed;
+
+    pub inline fn getLengthBorrowed(base: V) V {
+        if (base.fastAsciiLen()) |al| return V.makeNum(@floatFromInt(al));
+        if (base.isStr() and String.isAscii(base.asStr())) return V.makeNum(@floatFromInt(base.asStr().bytes.len));
+        if (base.isCol() and base.asCol().kind == .array and base.asCol().props == null) return V.makeNum(@floatFromInt(base.asCol().items.len));
+        return @call(.never_inline, CollectionOps.getStrSlow, .{ base, "length", null });
     }
 
-    fn getStrIC(base: V, key: []const u8, ic: *PropIC) V {
+    pub inline fn getLength(base: V) V {
         defer base.drop();
-        return ShapeTable.getStrBorrowedIC(base, key, ic);
+        return getLengthBorrowed(base);
     }
 
-    fn getStrBorrowedIC(base: V, key: []const u8, ic: *PropIC) V {
-        return ShapeTable.getStrBorrowedIC(base, key, ic);
+    pub fn getStrBorrowedIC(base: V, key: []const u8, ic: *PropIC) V {
+        if (comptime Collection.use_dense_vals) {
+            if (base.isCol() and base.asCol().isDense()) {
+                if (ic.lookupPos(base.asCol().shape_id)) |sl| {
+                    const v = base.asCol().items[sl];
+                    if (!v.isCall()) return v.read();
+                }
+            }
+        }
+        return @call(.never_inline, ShapeTable.getStrBorrowedIC, .{ base, key, ic });
     }
 
-    pub inline fn getStrNumIC(base: V, ic: *PropIC) ?f64 {
-        return PropIC.getStrNumIC(base, ic);
+    pub const propTruthIC = ShapeTable.propTruthIC;
+
+    pub inline fn getStrIC(base: V, key: []const u8, ic: *PropIC) V {
+        defer base.drop();
+        return getStrBorrowedIC(base, key, ic);
     }
+
+    pub inline fn getLengthNumBorrowed(base: V) ?f64 {
+        if (base.fastAsciiLen()) |al| return @floatFromInt(al);
+        if (base.isStr() and String.isAscii(base.asStr())) return @floatFromInt(base.asStr().bytes.len);
+        if (base.isCol() and base.asCol().kind == .array and base.asCol().props == null) return @floatFromInt(base.asCol().items.len);
+        return null;
+    }
+
+    pub inline fn tryAddPropNumF64(acc: *f64, obj: V, ic: *PropIC) bool {
+        if (PropIC.getStrNumIC(obj, ic)) |f| {
+            acc.* += f;
+            return true;
+        }
+        return false;
+    }
+
+    pub const getStrNumIC = PropIC.getStrNumIC;
+
+    pub inline fn tryAddPropNumIC(acc: *V, obj: V, ic: *PropIC) bool {
+        if (acc.isNum()) {
+            if (PropIC.getStrNumIC(obj, ic)) |f| {
+                acc.* = V.makeNum(acc.asNum() + f);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn addPropNumICSlow(acc: *V, obj: V, key: []const u8, ic: *PropIC) void {
+        const rhs = Collection.getStrBorrowedIC(obj, key, ic);
+        Ops.addInPlace(acc, rhs);
+    }
+    pub inline fn addPropNumIC(acc: *V, obj: V, key: []const u8, ic: *PropIC) void {
+        if (tryAddPropNumIC(acc, obj, ic)) return;
+        addPropNumICSlow(acc, obj, key, ic);
+    }
+
+    pub const propEqStrLitIC = PropIC.propEqStrLitIC;
+
+    pub inline fn propEqStrLitFast(obj: V, comptime lit: []const u8, ic: *PropIC) ?bool {
+        if (comptime Collection.use_dense_vals) {
+            if (obj.isCol() and obj.asCol().isDense()) {
+                if (ic.lookupPos(obj.asCol().shape_id)) |sl| {
+                    const sv = obj.asCol().items[sl];
+                    if (!sv.isCall()) return if (sv.isStr()) PropIC.eqlStrLit(lit, sv.asStr().bytes) else false;
+                }
+            }
+        }
+        return null;
+    }
+
+    pub const makeShapedObj = ShapeTable.makeShapedObj;
 
     fn getNum(base: V, idx_f: f64) V {
         defer base.drop();
         return ShapeTable.getNumBorrowed(base, idx_f);
     }
 
-    fn getNumBorrowed(base: V, idx_f: f64) V {
-        return ShapeTable.getNumBorrowed(base, idx_f);
-    }
+    const getNumBorrowed = ShapeTable.getNumBorrowed;
 
     fn reaches(self: *Collection, target: *Collection) bool {
         return CollectionOps.reaches(self, target);
@@ -359,40 +452,28 @@ pub const Collection = struct {
         CollectionOps.define(base, key, value);
     }
 
-    fn setStrIC(base: V, key: []const u8, value: V, ic: *PropIC) void {
+    pub const setStrBorrowedIC = ShapeTable.setStrBorrowedIC;
+
+    pub inline fn setStrIC(base: V, key: []const u8, value: V, ic: *PropIC) void {
         if (!use_arc) @compileError("property writes require ARC");
         defer base.drop();
         ShapeTable.setStrBorrowedIC(base, key, value, ic);
     }
 
-    fn setStrBorrowedIC(base: V, key: []const u8, value: V, ic: *PropIC) void {
-        if (!use_arc) @compileError("property writes require ARC");
-        ShapeTable.setStrBorrowedIC(base, key, value, ic);
-    }
-
-    pub inline fn setStrNumIC(base: V, ic: *PropIC, num_val: f64) bool {
-        return PropIC.setStrNumIC(base, ic, num_val);
-    }
-
+    pub const appendPropInPlace = ShapeTable.appendPropInPlace;
+    pub const appendTruthPropInPlace = ShapeTable.appendTruthPropInPlace;
+    pub const setStrNumIC = PropIC.setStrNumIC;
     fn setNum(base: V, idx_f: f64, value: V) void {
         if (!use_arc) @compileError("property writes require ARC");
         defer base.drop();
         ShapeTable.setNumBorrowed(base, idx_f, value);
     }
-
     fn setNumBorrowed(base: V, idx_f: f64, value: V) void {
         if (!use_arc) @compileError("property writes require ARC");
         ShapeTable.setNumBorrowed(base, idx_f, value);
     }
-
-    fn stepField(base: V, key: V, inc: bool, prefix: bool) V {
-        return CollectionOps.stepField(base, key, inc, prefix);
-    }
-
-    fn define(base: V, key: V, value: V) void {
-        CollectionOps.define(base, key, value);
-    }
-
+    const stepField = CollectionOps.stepField;
+    const define = CollectionOps.define;
     fn assignProp(self: *Collection, key: V, value: V) void {
         CollectionOps.assignProp(self, key, value);
     }

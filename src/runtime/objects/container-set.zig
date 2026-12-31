@@ -185,6 +185,7 @@ pub const ContainerSet = struct {
 
         if (comptime feat.obj_extra) {
             if (self.kind == .object and std.mem.eql(u8, prop_name, "constructor") and Es2025Extra.tryAssignWeakCtor(self, value)) {
+                self.ensurePairs();
                 self.shape_id = 0;
                 if (slot) |dest| dest.replace(.undef);
                 return;

@@ -71,6 +71,20 @@ pub const Iterator = struct {
     }
 
     fn initMode(source: V, owned: bool) Iterator {
+        if (source.isCol()) {
+            const c = source.asCol();
+            if (c.kind == .array) return .{ .source = source, .owned = owned };
+            if (comptime (feat.async_rt and feat.gen_rt)) {
+                if (c.kind == .async_frame and c.props == null) {
+                    if (c.data.async_frame) |af| {
+                        if (af.gen_mode == .sync_gen) {
+                            return .{ .source = source, .owned = owned };
+                        }
+                    }
+                }
+            }
+        }
+
         if (comptime feat.proxy) {
             if (ProxyOps.isProxy(source)) {
                 return ProxyHooks.initProxy(source, owned);
@@ -166,6 +180,16 @@ pub const Iterator = struct {
         }
 
         const v = self.source;
+        if (v.isCol()) {
+            const c = v.asCol();
+            if (c.kind == .array) {
+                const i = self.index;
+                if (i >= c.items.len) return null;
+                self.index = i + 1;
+                return c.items[i].read();
+            }
+        }
+
         if (v.isUndef()) return null;
         if (v.isStr()) {
             const bytes = v.asStr().bytes;

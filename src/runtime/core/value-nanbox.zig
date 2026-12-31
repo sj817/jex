@@ -116,8 +116,8 @@ pub const ValueNanbox = struct {
         };
     }
 
-    const static_pool_cap: usize = 1024;
-    const static_hash_cap: usize = 2048;
+    const static_pool_cap: usize = 16384;
+    const static_hash_cap: usize = 32768;
     const static_probe_limit: usize = 64;
     var static_pool: [static_pool_cap]ValueNanbox.StaticStr = undefined;
     var static_hash: [static_hash_cap]u16 = @splat(0);

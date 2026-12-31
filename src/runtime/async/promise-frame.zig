@@ -15,7 +15,7 @@ var pending: ?V = null;
 var process_exiting: bool = false;
 // @jex-zls:end
 pub const AsyncFrame = struct {
-    const inline_slots_n: usize = 48;
+    const inline_slots_n: usize = 96;
     const inline_env_n: usize = 8;
     const max_pool: usize = 1024;
     var pool: [max_pool]*AsyncFrame = undefined;
@@ -49,47 +49,80 @@ pub const AsyncFrame = struct {
     gen_queue: std.ArrayList(GenReq) = .empty,
     step_fn: *const fn (*Collection) void,
 
-    fn ensureBuf(buf: *[]V, need: usize) []V {
+    fn ensureBuf(buf: *[]V, need: usize, comptime pre_clear: bool) []V {
         if (buf.len < need) {
             if (buf.len > 0) allocator.free(buf.*);
             buf.* = allocator.alloc(V, std.mem.alignForward(usize, need, 16)) catch @panic("out of memory");
+            if (comptime pre_clear) @memset(buf.*, .undef);
         }
 
         return buf.*[0..need];
     }
 
-    fn alloc(slot_count: usize, frame: Frame, out: ?*Collection, step_fn: *const fn (*Collection) void) *AsyncFrame {
+    fn allocGen(
+        comptime mode: GenMode,
+        slot_count: usize,
+        frame: Frame,
+        out: ?*Collection,
+        step_fn: *const fn (*Collection) void,
+    ) *AsyncFrame {
         const af = if (pool_len > 0) blk: {
+            @branchHint(.likely);
             pool_len -= 1;
             break :blk pool[pool_len];
         } else blk: {
+            @branchHint(.unlikely);
             const p = allocator.create(AsyncFrame) catch @panic("out of memory");
             p.slots_buf = &.{};
             p.env_buf = &.{};
+            p.receiver = .undef;
+            p.out = null;
+            p.resume_val = .undef;
+            p.yield_val = .undef;
+            p.resume_throw = false;
+            p.resume_return = false;
+            p.is_suspended = false;
+            p.did_yield = false;
+            p.gen_mode = mode;
             p.gen_queue = .empty;
+            @memset(&p.inline_slots, .undef);
             break :blk p;
         };
-        af.slots = if (slot_count <= inline_slots_n) af.inline_slots[0..slot_count] else ensureBuf(&af.slots_buf, slot_count);
-        if (slot_count > 0) @memset(af.slots, .undef);
-        af.env = if (frame.env.len <= inline_env_n) af.inline_env[0..frame.env.len] else ensureBuf(&af.env_buf, frame.env.len);
-        for (frame.env, 0..) |v, i| af.env[i] = v.read();
-        af.receiver = frame.receiver.read();
-        af.out = if (out) |o| o.read().asCol() else null;
-        inline for (.{
-            .{ "pc", 0 },
-            .{ "resume_val", V.undef },
-            .{ "yield_val", V.undef },
-            .{ "step_fn", step_fn },
-            .{ "resume_throw", false },
-            .{ "resume_return", false },
-            .{ "is_suspended", false },
-            .{ "did_yield", false },
-            .{ "gen_mode", GenMode.async_fn },
-            .{ "gen_state", GenState.executing },
-        }) |kv| {
-            @field(af, kv[0]) = kv[1];
+
+        if (slot_count <= inline_slots_n) {
+            @branchHint(.likely);
+            af.slots = af.inline_slots[0..slot_count];
+        } else {
+            af.slots = ensureBuf(&af.slots_buf, slot_count, true);
         }
+
+        if (frame.env.len == 0) {
+            af.env = &.{};
+        } else {
+            af.env = if (frame.env.len <= inline_env_n) af.inline_env[0..frame.env.len] else ensureBuf(&af.env_buf, frame.env.len, false);
+            for (frame.env, 0..) |v, i| af.env[i] = v.read();
+        }
+
+        if (!frame.receiver.isUndef()) {
+            af.receiver = frame.receiver.read();
+        }
+
+        if (comptime mode != .sync_gen) {
+            af.out = if (out) |o| o.read().asCol() else null;
+        }
+
+        af.pc = 0;
+        af.step_fn = step_fn;
+        if (af.gen_mode != mode) {
+            af.gen_mode = mode;
+        }
+
+        af.gen_state = if (comptime mode == .async_fn) .executing else .suspended_start;
         return af;
+    }
+
+    fn alloc(slot_count: usize, frame: Frame, out: ?*Collection, step_fn: *const fn (*Collection) void) *AsyncFrame {
+        return allocGen(.async_fn, slot_count, frame, out, step_fn);
     }
 
     fn destroyFrame(self: *AsyncFrame) void {
@@ -124,21 +157,36 @@ pub const AsyncFrame = struct {
 
         const slots = self.slots;
         self.slots = &.{};
-        for (slots) |s| s.drop();
+        for (slots) |*s| {
+            const v = s.*;
+            if (!v.isUndef()) {
+                s.* = .undef;
+                v.drop();
+            }
+        }
         const env = self.env;
         self.env = &.{};
         for (env) |e| e.drop();
-        const r = self.receiver;
-        const rv = self.resume_val;
-        const yv = self.yield_val;
-        self.receiver = .undef;
-        self.resume_val = .undef;
-        self.yield_val = .undef;
-        r.drop();
-        rv.drop();
-        yv.drop();
+        if (!self.receiver.isUndef()) {
+            const r = self.receiver;
+            self.receiver = .undef;
+            r.drop();
+        }
+
+        if (!self.resume_val.isUndef()) {
+            const rv = self.resume_val;
+            self.resume_val = .undef;
+            rv.drop();
+        }
+
+        if (!self.yield_val.isUndef()) {
+            const yv = self.yield_val;
+            self.yield_val = .undef;
+            yv.drop();
+        }
         self.resume_throw = false;
         self.resume_return = false;
+        self.is_suspended = false;
         self.did_yield = false;
     }
 
@@ -160,8 +208,22 @@ pub const AsyncFrame = struct {
     }
 
     fn deinit(self: *AsyncFrame) void {
-        Microtasks.unregisterSuspended(self);
-        self.clear();
+        if (self.gen_mode == .sync_gen and self.gen_state == .completed and self.yield_val.isUndef()) {
+            @branchHint(.likely);
+            if (!Microtasks.pool_closed and pool_len < max_pool) {
+                pool[pool_len] = self;
+                pool_len += 1;
+                return;
+            }
+            self.destroyFrame();
+            return;
+        }
+        if (self.gen_mode == .sync_gen) {
+            self.clearFrameOnly();
+        } else {
+            Microtasks.unregisterSuspended(self);
+            self.clear();
+        }
         if (!Microtasks.pool_closed and pool_len < max_pool) {
             pool[pool_len] = self;
             pool_len += 1;
