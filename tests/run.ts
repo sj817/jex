@@ -6,14 +6,23 @@ import { stage38Alpha68Tests } from './c-alpha68.ts'
 import { stage33CDirectSubstrHttp63Tests } from './c-direct-substr-http-63.ts'
 import { stage36CMarkedCli66Tests } from './c-marked-cli-66.ts'
 import { stage35CNbHttpExpress65Tests } from './c-nb-http-express-65.ts'
+import { stage47NpmAsyncEvents69Tests } from './c-npm-async-events-69.ts'
+import { stage46NpmCliConfig69Tests } from './c-npm-cli-config-69.ts'
 import { stage39NpmCommander68Tests } from './c-npm-commander-68.ts'
 import { stage42HonoMatrix68Tests } from './c-npm-hono-matrix-68.ts'
+import { stage45NpmIdCrypto69Tests } from './c-npm-id-crypto-69.ts'
 import { stage41NpmInfra68Tests } from './c-npm-infra-68.ts'
+import { stage44NpmLodashUtils69Tests } from './c-npm-lodash-utils-69.ts'
+import { stage43NpmTimeBytes69Tests } from './c-npm-time-bytes-69.ts'
+import { stage48NpmWebStdlib69Tests } from './c-npm-web-stdlib-69.ts'
 import { stage40NpmYaml68Tests } from './c-npm-yaml-68.ts'
 import { stage37CRegexHono67Tests } from './c-regex-hono-67.ts'
 import { stage32CSlabPicHttp62Tests } from './c-slab-pic-http-62.ts'
 import { stage34CSraSoaDefineIc64Tests } from './c-sra-soa-defineic-64.ts'
 import { stage31CStartupJson61Tests } from './c-startup-json-61.ts'
+import { stage49WebExpress569Tests } from './c-web-express5-69.ts'
+import { stage50WebFastify569Tests } from './c-web-fastify5-69.ts'
+import { stage51WebKoa369Tests } from './c-web-koa3-69.ts'
 import { stage28Ecosystem58Tests } from './ecosystem-58.ts'
 import { stage29Ecosystem59Tests } from './ecosystem-59.ts'
 import { stage30Ecosystem60Tests } from './ecosystem-60.ts'
@@ -354,122 +363,72 @@ function registerCoreMutationInvalid(runner: TestRunner, tmp: string): void {
   })
 }
 
+const st = (
+  id: string,
+  label: string,
+  weight: number,
+  register: StageEntry['register'],
+): StageEntry => ({ id, label, weight, register })
 const stages: StageEntry[] = [
-  {
-    id: 'core-examples',
-    label: 'Core Examples & Modules',
-    weight: 30,
-    register: registerCoreExamples,
-  },
-  { id: 'core-memory', label: 'Core Memory ARC/No-ARC', weight: 40, register: registerCoreMemory },
-  {
-    id: 'core-collections',
-    label: 'Core Collections & Runtime',
-    weight: 60,
-    register: registerCoreCollections,
-  },
-  {
-    id: 'core-mutation-invalid',
-    label: 'Core Mutation & Invalid',
-    weight: 20,
-    register: registerCoreMutationInvalid,
-  },
-  {
-    id: 'stdlib',
-    label: 'Stdlib Stages (1-27)',
-    weight: 100,
-    register: (r) => stdlibExtraTests(r),
-  },
-  {
-    id: 'stage28-ecosystem-58',
-    label: 'Stage 28 Ecosystem 58',
-    weight: 50,
-    register: (r) => stage28Ecosystem58Tests(r),
-  },
-  {
-    id: 'stage29-ecosystem-59',
-    label: 'Stage 29 Ecosystem 59',
-    weight: 50,
-    register: (r) => stage29Ecosystem59Tests(r),
-  },
-  {
-    id: 'stage30-ecosystem-60',
-    label: 'Stage 30 Ecosystem 60',
-    weight: 50,
-    register: (r) => stage30Ecosystem60Tests(r),
-  },
-  {
-    id: 'stage31-c-startup-json-61',
-    label: 'Stage 31 Startup JSON 61',
-    weight: 55,
-    register: (r) => stage31CStartupJson61Tests(r),
-  },
-  {
-    id: 'stage32-c-slab-pic-http-62',
-    label: 'Stage 32 Slab PIC HTTP 62',
-    weight: 55,
-    register: (r) => stage32CSlabPicHttp62Tests(r),
-  },
-  {
-    id: 'stage33-c-direct-substr-http-63',
-    label: 'Stage 33 Direct Substr HTTP 63',
-    weight: 55,
-    register: (r) => stage33CDirectSubstrHttp63Tests(r),
-  },
-  {
-    id: 'stage34-c-sra-soa-defineic-64',
-    label: 'Stage 34 SRA SOA DefineIC 64',
-    weight: 55,
-    register: (r) => stage34CSraSoaDefineIc64Tests(r),
-  },
-  {
-    id: 'stage35-c-nb-http-express-65',
-    label: 'Stage 35 NB HTTP Express 65',
-    weight: 60,
-    register: (r) => stage35CNbHttpExpress65Tests(r),
-  },
-  {
-    id: 'stage36-c-marked-cli-66',
-    label: 'Stage 36 Marked CLI 66',
-    weight: 65,
-    register: (r) => stage36CMarkedCli66Tests(r),
-  },
-  {
-    id: 'stage37-c-regex-hono-67',
-    label: 'Stage 37 Regex Hono 67',
-    weight: 65,
-    register: (r) => stage37CRegexHono67Tests(r),
-  },
-  {
-    id: 'stage38-c-alpha68',
-    label: 'Stage 38 Alpha 68 Kernel & Compact',
-    weight: 60,
-    register: (r) => stage38Alpha68Tests(r),
-  },
-  {
-    id: 'stage39-c-npm-commander-68',
-    label: 'Stage 39 NPM Commander 68',
-    weight: 65,
-    register: (r) => stage39NpmCommander68Tests(r),
-  },
-  {
-    id: 'stage40-c-npm-yaml-68',
-    label: 'Stage 40 NPM YAML 68',
-    weight: 70,
-    register: (r) => stage40NpmYaml68Tests(r),
-  },
-  {
-    id: 'stage41-c-npm-infra-68',
-    label: 'Stage 41 NPM Infra 68',
-    weight: 60,
-    register: (r) => stage41NpmInfra68Tests(r),
-  },
-  {
-    id: 'stage42-c-npm-hono-matrix-68',
-    label: 'Stage 42 NPM Hono Matrix 68',
-    weight: 75,
-    register: (r) => stage42HonoMatrix68Tests(r),
-  },
+  st('core-examples', 'Core Examples & Modules', 30, registerCoreExamples),
+  st('core-memory', 'Core Memory ARC/No-ARC', 40, registerCoreMemory),
+  st('core-collections', 'Core Collections & Runtime', 60, registerCoreCollections),
+  st('core-mutation-invalid', 'Core Mutation & Invalid', 20, registerCoreMutationInvalid),
+  st('stdlib', 'Stdlib Stages (1-27)', 100, (r) => stdlibExtraTests(r)),
+  st('stage28-ecosystem-58', 'Stage 28 Ecosystem 58', 50, (r) => stage28Ecosystem58Tests(r)),
+  st('stage29-ecosystem-59', 'Stage 29 Ecosystem 59', 50, (r) => stage29Ecosystem59Tests(r)),
+  st('stage30-ecosystem-60', 'Stage 30 Ecosystem 60', 50, (r) => stage30Ecosystem60Tests(r)),
+  st('stage31-c-startup-json-61', 'Stage 31 Startup JSON 61', 55, (r) =>
+    stage31CStartupJson61Tests(r),
+  ),
+  st('stage32-c-slab-pic-http-62', 'Stage 32 Slab PIC HTTP 62', 55, (r) =>
+    stage32CSlabPicHttp62Tests(r),
+  ),
+  st('stage33-c-direct-substr-http-63', 'Stage 33 Direct Substr HTTP 63', 55, (r) =>
+    stage33CDirectSubstrHttp63Tests(r),
+  ),
+  st('stage34-c-sra-soa-defineic-64', 'Stage 34 SRA SOA DefineIC 64', 55, (r) =>
+    stage34CSraSoaDefineIc64Tests(r),
+  ),
+  st('stage35-c-nb-http-express-65', 'Stage 35 NB HTTP Express 65', 60, (r) =>
+    stage35CNbHttpExpress65Tests(r),
+  ),
+  st('stage36-c-marked-cli-66', 'Stage 36 Marked CLI 66', 65, (r) => stage36CMarkedCli66Tests(r)),
+  st('stage37-c-regex-hono-67', 'Stage 37 Regex Hono 67', 65, (r) => stage37CRegexHono67Tests(r)),
+  st('stage38-c-alpha68', 'Stage 38 Alpha 68 Kernel & Compact', 60, (r) => stage38Alpha68Tests(r)),
+  st('stage39-c-npm-commander-68', 'Stage 39 NPM Commander 68', 65, (r) =>
+    stage39NpmCommander68Tests(r),
+  ),
+  st('stage40-c-npm-yaml-68', 'Stage 40 NPM YAML 68', 70, (r) => stage40NpmYaml68Tests(r)),
+  st('stage41-c-npm-infra-68', 'Stage 41 NPM Infra 68', 60, (r) => stage41NpmInfra68Tests(r)),
+  st('stage42-c-npm-hono-matrix-68', 'Stage 42 NPM Hono Matrix 68', 75, (r) =>
+    stage42HonoMatrix68Tests(r),
+  ),
+  st('stage43-c-npm-time-bytes-69', 'Stage 43 NPM Time Bytes 69', 65, (r) =>
+    stage43NpmTimeBytes69Tests(r),
+  ),
+  st('stage44-c-npm-lodash-utils-69', 'Stage 44 NPM Lodash Utils 69', 65, (r) =>
+    stage44NpmLodashUtils69Tests(r),
+  ),
+  st('stage45-c-npm-id-crypto-69', 'Stage 45 NPM ID Crypto 69', 65, (r) =>
+    stage45NpmIdCrypto69Tests(r),
+  ),
+  st('stage46-c-npm-cli-config-69', 'Stage 46 NPM CLI Config 69', 65, (r) =>
+    stage46NpmCliConfig69Tests(r),
+  ),
+  st('stage47-c-npm-async-events-69', 'Stage 47 NPM Async Events 69', 65, (r) =>
+    stage47NpmAsyncEvents69Tests(r),
+  ),
+  st('stage48-c-npm-web-stdlib-69', 'Stage 48 NPM Web Stdlib 69', 65, (r) =>
+    stage48NpmWebStdlib69Tests(r),
+  ),
+  st('stage49-c-web-express5-69', 'Stage 49 Web Express 5 69', 75, (r) =>
+    stage49WebExpress569Tests(r),
+  ),
+  st('stage50-c-web-fastify5-69', 'Stage 50 Web Fastify 5 69', 75, (r) =>
+    stage50WebFastify569Tests(r),
+  ),
+  st('stage51-c-web-koa3-69', 'Stage 51 Web Koa 3 69', 75, (r) => stage51WebKoa369Tests(r)),
 ]
 
 async function runWorkerStage(stageId: string, jobs: number, noCache: boolean): Promise<void> {
