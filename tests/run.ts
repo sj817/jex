@@ -20,6 +20,7 @@ import { stage37CRegexHono67Tests } from './c-regex-hono-67.ts'
 import { stage32CSlabPicHttp62Tests } from './c-slab-pic-http-62.ts'
 import { stage34CSraSoaDefineIc64Tests } from './c-sra-soa-defineic-64.ts'
 import { stage31CStartupJson61Tests } from './c-startup-json-61.ts'
+import { stage52Wave1HardbonesTests } from './c-wave1-hardbones.ts'
 import { stage49WebExpress569Tests } from './c-web-express5-69.ts'
 import { stage50WebFastify569Tests } from './c-web-fastify5-69.ts'
 import { stage51WebKoa369Tests } from './c-web-koa3-69.ts'
@@ -429,6 +430,9 @@ const stages: StageEntry[] = [
     stage50WebFastify569Tests(r),
   ),
   st('stage51-c-web-koa3-69', 'Stage 51 Web Koa 3 69', 75, (r) => stage51WebKoa369Tests(r)),
+  st('stage52-c-wave1-hardbones', 'Stage 52 Wave 1 Hardbones', 75, (r) =>
+    stage52Wave1HardbonesTests(r),
+  ),
 ]
 
 async function runWorkerStage(stageId: string, jobs: number, noCache: boolean): Promise<void> {
