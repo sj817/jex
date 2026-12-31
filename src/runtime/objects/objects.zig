@@ -33,24 +33,29 @@ pub const Objects = struct {
     const objectEnum = ObjectsEnum.objectEnum;
     const objectFromEntries = ObjectsEnum.objectFromEntries;
     const objectAssign = ObjectsEnum.objectAssign;
+
     fn objectHasOwn(args: []const V) V {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
         if (obj.isNil() or obj.isUndef())
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         const key_v = Builtins.arg(args, 1);
-        if (comptime feat.proxy) if (ProxyOps.isProxy(obj)) {
-            const p = obj.asCol().data.proxy.?;
-            if (!p.checkRevoked()) return .undef;
-            return objectHasOwn(&.{ p.target.read(), key_v.read() });
-        };
-        if (comptime feat.symbol) if (key_v.isCol() and key_v.asCol().kind == .symbol) {
-            if (obj.isCall()) {
-                const p = CallableProps.getProps(obj.asCall()) orelse return boolean(false);
-                return boolean(p.lookupSymbol(key_v.asCol().data.symbol.?.id) != null);
+        if (comptime feat.proxy) {
+            if (ProxyOps.isProxy(obj)) {
+                const p = obj.asCol().data.proxy.?;
+                if (!p.checkRevoked()) return .undef;
+                return objectHasOwn(&.{ p.target.read(), key_v.read() });
             }
-            return boolean(obj.isCol() and obj.asCol().kind == .object and obj.asCol().lookupSymbol(key_v.asCol().data.symbol.?.id) != null);
-        };
+        }
+        if (comptime feat.symbol) {
+            if (key_v.isCol() and key_v.asCol().kind == .symbol) {
+                if (obj.isCall()) {
+                    const p = CallableProps.getProps(obj.asCall()) orelse return boolean(false);
+                    return boolean(p.lookupSymbol(key_v.asCol().data.symbol.?.id) != null);
+                }
+                return boolean(obj.isCol() and obj.asCol().kind == .object and obj.asCol().lookupSymbol(key_v.asCol().data.symbol.?.id) != null);
+            }
+        }
         var buf: [64]u8 = undefined;
         const key = Collection.property(key_v, &buf);
         if (obj.isCall()) {
@@ -76,10 +81,12 @@ pub const Objects = struct {
             .map, .set, .weak_map, .weak_set, .bigint, .symbol, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .proxy, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => boolean(false),
         };
     }
+
     fn objectIs(args: []const V) V {
         defer Builtins.release(args);
         return boolean(Builtins.arg(args, 0).sameValue(Builtins.arg(args, 1)));
     }
+
     fn arrayOf(args: []const V) V {
         defer Builtins.release(args);
         var pack: Pack = .{};
@@ -87,6 +94,7 @@ pub const Objects = struct {
         for (args) |item| pack.add(item.read());
         return Collection.make(true, pack.values.items);
     }
+
     fn appendMapped(out_items: *std.ArrayList(V), item: V, idx: usize, map_fn: ?Callable) bool {
         if (map_fn) |cb| {
             defer item.drop();
@@ -102,6 +110,7 @@ pub const Objects = struct {
         }
         return true;
     }
+
     fn arrayFrom(args: []const V) V {
         defer Builtins.release(args);
         const src = Builtins.arg(args, 0);
@@ -147,6 +156,7 @@ pub const Objects = struct {
         return Collection.make(true, out_items.items);
     }
     var proto_sentinels: [12]?*Collection = .{null} ** 12;
+
     fn protoSentinel(comptime idx: usize, args: []const V) V {
         defer Builtins.release(args);
         if (proto_sentinels[idx] == null) {
@@ -156,6 +166,7 @@ pub const Objects = struct {
         }
         return V.makeCol(proto_sentinels[idx].?).read();
     }
+
     fn protoBuiltin(comptime name: []const u8, args: []const V) ?V {
         const names = .{
             "proto_object",   "proto_array",     "proto_string",  "proto_number",
@@ -165,9 +176,14 @@ pub const Objects = struct {
         inline for (names, 0..) |pn, idx| {
             if (comptime std.mem.eql(u8, name, pn)) return protoSentinel(idx, args);
         }
-        if (comptime feat.obj_extra and std.mem.eql(u8, name, "proto_bind_ctor")) return Es2025Extra.bindCtorProto(args);
+
+        if (comptime feat.obj_extra and std.mem.eql(u8, name, "proto_bind_ctor")) {
+            return Es2025Extra.bindCtorProto(args);
+        }
+
         return null;
     }
+
     fn cleanup() void {
         if (comptime feat.obj_extra) Es2025Extra.cleanupWeakCtors();
         for (&proto_sentinels) |*slot| {
@@ -177,6 +193,7 @@ pub const Objects = struct {
             }
         }
     }
+
     fn templateObj(args: []const V) V {
         const cooked = Builtins.arg(args, 0);
         const raw = Builtins.arg(args, 1);
@@ -190,6 +207,7 @@ pub const Objects = struct {
         cooked.asCol().is_extensible = false;
         return cooked;
     }
+
     fn arrayNew(args: []const V) V {
         defer Builtins.release(args);
         if (args.len == 0) return Collection.make(true, &.{});
@@ -203,8 +221,10 @@ pub const Objects = struct {
                 arr.asCol().allocItems(len);
                 @memset(arr.asCol().items, .undef);
             }
+
             return arr;
         }
+
         var pack: Pack = .{};
         defer pack.free();
         for (args) |item| pack.add(item.read());

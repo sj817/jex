@@ -28,8 +28,11 @@ pub const RegexSet = struct {
         while (lo < hi) {
             const mid = lo + (hi - lo) / 2;
             const r = ranges[mid];
-            if (cp < r.lo) hi = mid else if (cp > r.hi) lo = mid + 1 else return true;
+            if (cp < r.lo) {
+                hi = mid;
+            } else if (cp > r.hi) lo = mid + 1 else return true;
         }
+
         return false;
     }
 
@@ -49,6 +52,7 @@ pub const RegexSet = struct {
                 list.items[write] = r;
             }
         }
+
         list.items.len = write + 1;
     }
 
@@ -56,11 +60,21 @@ pub const RegexSet = struct {
         var out: std.ArrayList(CharRange) = .empty;
         var cursor: u32 = 0;
         for (sorted) |r| {
-            if (r.lo > cursor) out.append(allocator, .{ .lo = cursor, .hi = r.lo - 1 }) catch @panic("out of memory");
-            if (r.hi >= max_cp) return out.toOwnedSlice(allocator) catch @panic("out of memory");
+            if (r.lo > cursor) {
+                out.append(allocator, .{ .lo = cursor, .hi = r.lo - 1 }) catch @panic("out of memory");
+            }
+
+            if (r.hi >= max_cp) {
+                return out.toOwnedSlice(allocator) catch @panic("out of memory");
+            }
+
             cursor = r.hi + 1;
         }
-        if (cursor <= max_cp) out.append(allocator, .{ .lo = cursor, .hi = max_cp }) catch @panic("out of memory");
+
+        if (cursor <= max_cp) {
+            out.append(allocator, .{ .lo = cursor, .hi = max_cp }) catch @panic("out of memory");
+        }
+
         return out.toOwnedSlice(allocator) catch @panic("out of memory");
     }
 
@@ -71,15 +85,20 @@ pub const RegexSet = struct {
         while (i < a.len and j < b.len) {
             const lo = @max(a[i].lo, b[j].lo);
             const hi = @min(a[i].hi, b[j].hi);
-            if (lo <= hi) out.append(allocator, .{ .lo = lo, .hi = hi }) catch @panic("out of memory");
+            if (lo <= hi) {
+                out.append(allocator, .{ .lo = lo, .hi = hi }) catch @panic("out of memory");
+            }
+
             if (a[i].hi < b[j].hi) i += 1 else j += 1;
         }
+
         return out.toOwnedSlice(allocator) catch @panic("out of memory");
     }
 
     fn subtractRanges(a: []const CharRange, b: []const CharRange) []CharRange {
         const inv = complementRanges(b);
         defer allocator.free(inv);
+
         return intersectRanges(a, inv);
     }
 
@@ -87,7 +106,9 @@ pub const RegexSet = struct {
         for (orig) |r| {
             const lo = @max(r.lo, src_lo);
             const hi = @min(r.hi, src_hi);
-            if (lo <= hi) list.append(allocator, .{ .lo = dst_lo + (lo - src_lo), .hi = dst_lo + (hi - src_lo) }) catch @panic("out of memory");
+            if (lo <= hi) {
+                list.append(allocator, .{ .lo = dst_lo + (lo - src_lo), .hi = dst_lo + (hi - src_lo) }) catch @panic("out of memory");
+            }
         }
     }
 
@@ -96,6 +117,7 @@ pub const RegexSet = struct {
         if (list.items.len == 0) return;
         const orig = allocator.dupe(CharRange, list.items) catch @panic("out of memory");
         defer allocator.free(orig);
+
         addFoldMirror(list, orig, 'A', 'Z', 'a');
         addFoldMirror(list, orig, 'a', 'z', 'A');
         addFoldMirror(list, orig, 0x00C0, 0x00D6, 0x00E0);
@@ -105,17 +127,22 @@ pub const RegexSet = struct {
         if (contains(orig, 's') or contains(orig, 'S') or contains(orig, 0x017F)) {
             for ([_]u32{ 's', 'S', 0x017F }) |cp| list.append(allocator, .{ .lo = cp, .hi = cp }) catch @panic("out of memory");
         }
+
         if (contains(orig, 'k') or contains(orig, 'K') or contains(orig, 0x212A)) {
             for ([_]u32{ 'k', 'K', 0x212A }) |cp| list.append(allocator, .{ .lo = cp, .hi = cp }) catch @panic("out of memory");
         }
+
         normalizeRanges(list);
     }
 
     fn foldStrEql(a: []const u16, b: []const u16, ignore_case: bool) bool {
         if (a.len != b.len) return false;
         for (a, b) |ca, cb| {
-            if (RegexVm.foldChar(ca, ignore_case, true) != RegexVm.foldChar(cb, ignore_case, true)) return false;
+            if (RegexVm.foldChar(ca, ignore_case, true) != RegexVm.foldChar(cb, ignore_case, true)) {
+                return false;
+            }
         }
+
         return true;
     }
 
@@ -151,6 +178,7 @@ pub const RegexSet = struct {
                 write += 1;
             } else allocator.free(s);
         }
+
         dst.strings.items.len = write;
     }
 
@@ -186,6 +214,7 @@ pub const RegexSet = struct {
             list.deinit(allocator);
             return inv;
         }
+
         return list.toOwnedSlice(allocator) catch @panic("out of memory");
     }
 };

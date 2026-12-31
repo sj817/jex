@@ -71,22 +71,26 @@ pub const ProcessMore = struct {
 
     fn argv0(args: []const V) V {
         defer Builtins.release(args);
+
         return if (argv.len > 0) str(argv[0]) else str("jex");
     }
 
     fn execArgv(args: []const V) V {
         defer Builtins.release(args);
+
         return Collection.make(true, &.{});
     }
 
     fn ppid(args: []const V) V {
         defer Builtins.release(args);
+
         var parent_pid: u64 = 0;
         if (builtin.os.tag == .windows) {
             const self_pid = WinProcMore.GetCurrentProcessId();
             const snap = WinProcMore.CreateToolhelp32Snapshot(WinProcMore.TH32CS_SNAPPROCESS, 0);
             if (snap != WinProcMore.INVALID_HANDLE) {
                 defer _ = WinProcMore.CloseHandle(snap);
+
                 var pe: PROCESSENTRY32W = std.mem.zeroes(PROCESSENTRY32W);
                 pe.dwSize = @sizeOf(PROCESSENTRY32W);
                 if (WinProcMore.Process32FirstW(snap, &pe) != 0) {
@@ -95,6 +99,7 @@ pub const ProcessMore = struct {
                             parent_pid = pe.th32ParentProcessID;
                             break;
                         }
+
                         if (WinProcMore.Process32NextW(snap, &pe) == 0) break;
                     }
                 }
@@ -103,11 +108,13 @@ pub const ProcessMore = struct {
             const raw = std.c.getppid();
             if (raw > 0) parent_pid = @intCast(raw);
         }
+
         return num(@floatFromInt(parent_pid));
     }
 
     fn release(args: []const V) V {
         defer Builtins.release(args);
+
         return Collection.make(false, &.{
             str("name"), str("node"),
             str("lts"),  str("Krypton"),
@@ -116,6 +123,7 @@ pub const ProcessMore = struct {
 
     fn features(args: []const V) V {
         defer Builtins.release(args);
+
         return Collection.make(false, &.{
             str("inspector"),       boolean(false),
             str("debug"),           boolean(false),
@@ -131,6 +139,7 @@ pub const ProcessMore = struct {
 
     fn availableMemory(args: []const V) V {
         defer Builtins.release(args);
+
         if (builtin.os.tag == .windows) {
             var ms: MEMORYSTATUSEX = std.mem.zeroes(MEMORYSTATUSEX);
             ms.dwLength = @sizeOf(MEMORYSTATUSEX);
@@ -138,16 +147,19 @@ pub const ProcessMore = struct {
                 return num(@floatFromInt(ms.ullAvailPhys));
             }
         }
+
         return num(0);
     }
 
     fn constrainedMemory(args: []const V) V {
         defer Builtins.release(args);
+
         return num(0);
     }
 
     fn memoryUsageRss(args: []const V) V {
         defer Builtins.release(args);
+
         if (builtin.os.tag == .windows) {
             var pmc: ProcessExtra.PROCESS_MEMORY_COUNTERS = std.mem.zeroes(ProcessExtra.PROCESS_MEMORY_COUNTERS);
             pmc.cb = @sizeOf(ProcessExtra.PROCESS_MEMORY_COUNTERS);
@@ -159,8 +171,10 @@ pub const ProcessMore = struct {
                     }
                 }
             }
+
             return num(0);
         }
+
         return num(@floatFromInt(ProcessExtra.sampleMem().max_rss_kb * 1024));
     }
 
@@ -176,6 +190,7 @@ pub const ProcessMore = struct {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Warning option property must be of type string");
             return false;
         }
+
         dst.* = slot.asStr().bytes;
         return true;
     }
@@ -197,6 +212,7 @@ pub const ProcessMore = struct {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"warning\" argument must be of type string or an instance of Error");
             return null;
         }
+
         const a1 = Builtins.arg(args, 1);
         if (a1.isStr()) {
             spec.name = a1.asStr().bytes;
@@ -217,12 +233,14 @@ pub const ProcessMore = struct {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type string or an object");
             return null;
         }
+
         return spec;
     }
 
     fn buildWarningError(spec: WarningSpec) V {
         var pack: Pack = .{};
         defer pack.free();
+
         pack.add(str("name"));
         pack.add(RtHelpers.makeStr(spec.name));
         pack.add(str("message"));
@@ -231,10 +249,12 @@ pub const ProcessMore = struct {
             pack.add(str("code"));
             pack.add(RtHelpers.makeStr(c));
         }
+
         if (spec.detail) |d| {
             pack.add(str("detail"));
             pack.add(RtHelpers.makeStr(d));
         }
+
         const err_v = Collection.make(false, pack.values.items);
         err_v.asCol().is_error = true;
         return err_v;
@@ -249,20 +269,24 @@ pub const ProcessMore = struct {
         } else {
             err_w.interface.print("(jex:{d}) {s}: {s}\n", .{ pid, spec.name, spec.msg }) catch {};
         }
+
         if (spec.detail) |d| {
             err_w.interface.print("{s}\n", .{d}) catch {};
         }
+
         err_w.interface.flush() catch {};
     }
 
     fn deliverWarningTick(frame: Frame) V {
         defer Builtins.release(frame.args);
+
         if (comptime !feat.events) unreachable;
         const w = frame.env[0];
         if (ProcessEvents.listenerCount(&.{str("warning")}).asNum() > 0) {
             _ = ProcessEvents.emit(&.{ str("warning"), w.read() });
             return .undef;
         }
+
         const obj = w.asCol();
         const name_s = if (obj.lookup("name")) |sl| if (sl.*.isStr()) sl.asStr().bytes else "Warning" else "Warning";
         const msg_s = if (obj.lookup("message")) |sl| if (sl.*.isStr()) sl.asStr().bytes else "" else "";
@@ -274,6 +298,7 @@ pub const ProcessMore = struct {
 
     fn emitWarning(args: []const V) V {
         defer Builtins.release(args);
+
         const spec = parseWarningArgs(args) orelse return .undef;
         if (comptime feat.events and feat.async_rt) {
             if (use_arc) {
@@ -282,6 +307,7 @@ pub const ProcessMore = struct {
                 return .undef;
             }
         }
+
         printWarningStderr(spec);
         return .undef;
     }
@@ -297,8 +323,14 @@ pub const ProcessMore = struct {
 
     fn envDelete(args: []const V) V {
         defer Builtins.release(args);
+
         const key_v = Builtins.arg(args, 0);
-        if (comptime feat.symbol) if (key_v.isCol() and key_v.asCol().kind == .symbol) return boolean(true);
+        if (comptime feat.symbol) {
+            if (key_v.isCol() and key_v.asCol().kind == .symbol) {
+                return boolean(true);
+            }
+        }
+
         var kbuf: [64]u8 = undefined;
         const key = Collection.property(key_v, &kbuf);
         const EnvMap = std.process.Environ.Map;
@@ -309,14 +341,21 @@ pub const ProcessMore = struct {
         } else if (comptime @hasDecl(EnvMap, "orderedRemove")) {
             callEnvRemove(EnvMap.orderedRemove, key);
         }
+
         ProcessBuiltin.invalidateEnvCache();
         return boolean(true);
     }
 
     fn envHas(args: []const V) V {
         defer Builtins.release(args);
+
         const key_v = Builtins.arg(args, 0);
-        if (comptime feat.symbol) if (key_v.isCol() and key_v.asCol().kind == .symbol) return boolean(false);
+        if (comptime feat.symbol) {
+            if (key_v.isCol() and key_v.asCol().kind == .symbol) {
+                return boolean(false);
+            }
+        }
+
         var kbuf: [64]u8 = undefined;
         const key = Collection.property(key_v, &kbuf);
         return boolean(ProcessBuiltin.envMap().get(key) != null);
@@ -340,7 +379,11 @@ pub const ProcessMore = struct {
             Builtins.release(args);
             return .undef;
         }
-        if (comptime std.mem.startsWith(u8, name, "process_stdin_")) return ProcessStdin.call(name, args);
+
+        if (comptime std.mem.startsWith(u8, name, "process_stdin_")) {
+            return ProcessStdin.call(name, args);
+        }
+
         return null;
     }
 };

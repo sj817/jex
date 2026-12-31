@@ -32,11 +32,13 @@ pub const ArrayBufferTransfer = struct {
             _ = Flow.throwError("RangeError", msg);
             return null;
         }
+
         return if (n == 0.0) 0 else @as(usize, @intFromFloat(n));
     }
 
     fn create(args: []const V) V {
         defer Builtins.release(args);
+
         const first = Builtins.arg(args, 0);
         const len: usize = if (first.isUndef()) 0 else parseIndex(first, BufferBuiltin.max_bytes, "Invalid ArrayBuffer length") orelse return .undef;
         var resizable = false;
@@ -45,14 +47,19 @@ pub const ArrayBufferTransfer = struct {
         if (opts.isCol() and opts.asCol().kind == .object) {
             const max_v = CollectionOps.getBorrowed(opts, str("maxByteLength"));
             defer max_v.drop();
+
             if (pending != null) return .undef;
             if (!max_v.isUndef()) {
                 const parsed = parseIndex(max_v, BufferBuiltin.max_bytes, "Invalid ArrayBuffer maxByteLength") orelse return .undef;
-                if (parsed < len) return Flow.throwError("RangeError", "maxByteLength must be greater than or equal to byteLength");
+                if (parsed < len) {
+                    return Flow.throwError("RangeError", "maxByteLength must be greater than or equal to byteLength");
+                }
+
                 resizable = true;
                 max_len = parsed;
             }
         }
+
         const ab = ArrayBufferObj.create(len);
         ab.resizable = resizable;
         ab.max_byte_len = max_len;
@@ -63,7 +70,10 @@ pub const ArrayBufferTransfer = struct {
         if (!use_arc) fail("ArrayBuffer.resize requires ARC");
         const ab = base.asCol().data.array_buffer.?;
         if (!ab.resizable) return Flow.throwError("TypeError", "ArrayBuffer is not resizable");
-        if (ab.detached) return Flow.throwError("TypeError", "Cannot resize a detached ArrayBuffer");
+        if (ab.detached) {
+            return Flow.throwError("TypeError", "Cannot resize a detached ArrayBuffer");
+        }
+
         const new_len = parseIndex(Builtins.arg(args, 0), ab.max_byte_len, "Invalid ArrayBuffer resize length") orelse return .undef;
         const new_slice = allocator.alloc(u8, new_len) catch @panic("out of memory");
         @memset(new_slice, 0);
@@ -77,7 +87,10 @@ pub const ArrayBufferTransfer = struct {
     fn transfer(base: V, args: []const V, fixed: bool) V {
         if (!use_arc) fail("ArrayBuffer.transfer requires ARC");
         const ab = base.asCol().data.array_buffer.?;
-        if (ab.detached) return Flow.throwError("TypeError", "Cannot transfer a detached ArrayBuffer");
+        if (ab.detached) {
+            return Flow.throwError("TypeError", "Cannot transfer a detached ArrayBuffer");
+        }
+
         const old_bytes = ab.storage.data;
         const keep_resizable = !fixed and ab.resizable;
         const limit = if (keep_resizable) ab.max_byte_len else BufferBuiltin.max_bytes;
@@ -96,6 +109,7 @@ pub const ArrayBufferTransfer = struct {
             new_ab.resizable = false;
             new_ab.max_byte_len = new_len;
         }
+
         ab.storage.release();
         ab.storage = ByteStorage.alloc(0);
         ab.detached = true;
@@ -121,6 +135,7 @@ pub const ObjectUrlRegistry = struct {
 
     fn createObjectURL(args: []const V) V {
         defer Builtins.release(args);
+
         const first = Builtins.arg(args, 0);
         if (!first.isCol() or first.asCol().kind != .blob)
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"obj\" argument must be an instance of Blob");
@@ -139,10 +154,12 @@ pub const ObjectUrlRegistry = struct {
                 id[pos] = '-';
                 pos += 1;
             }
+
             id[pos] = hex[byte >> 4];
             id[pos + 1] = hex[byte & 0x0f];
             pos += 2;
         }
+
         entries.append(allocator, .{
             .id = id,
             .bytes = BlobObj.dupeBytes(b.data),
@@ -153,15 +170,18 @@ pub const ObjectUrlRegistry = struct {
 
     fn revokeObjectURL(args: []const V) V {
         defer Builtins.release(args);
+
         const first = Builtins.arg(args, 0);
         if (first.isStr()) {
             if (findIndex(first.asStr().bytes)) |idx| freeEntry(entries.swapRemove(idx));
         }
+
         return .undef;
     }
 
     fn resolveObjectURL(args: []const V) V {
         defer Builtins.release(args);
+
         const first = Builtins.arg(args, 0);
         if (!first.isStr()) return .undef;
         const idx = findIndex(first.asStr().bytes) orelse return .undef;
@@ -206,6 +226,7 @@ pub const BufferEs2025 = struct {
                 std.mem.copyBackwards(u8, dst_b, src_b);
             }
         }
+
         return base.read();
     }
 
@@ -219,18 +240,24 @@ pub const BufferEs2025 = struct {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", msg);
             return null;
         }
+
         const x = v.asNum();
         if (!std.math.isFinite(x) or @trunc(x) != x or x < 0.0 or x > 9_007_199_254_740_991.0) {
             _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", msg);
             return null;
         }
+
         if (x == 0.0) return 0;
-        if (x >= @as(f64, @floatFromInt(std.math.maxInt(usize)))) return std.math.maxInt(usize);
+        if (x >= @as(f64, @floatFromInt(std.math.maxInt(usize)))) {
+            return std.math.maxInt(usize);
+        }
+
         return @as(usize, @intFromFloat(x));
     }
 
     fn copyBytesFrom(args: []const V) V {
         defer Builtins.release(args);
+
         const first = Builtins.arg(args, 0);
         if (!first.isCol() or (first.asCol().kind != .bytes and first.asCol().kind != .typed_array))
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"view\" argument must be an instance of TypedArray");
@@ -241,7 +268,10 @@ pub const BufferEs2025 = struct {
         const rem = len -| offset;
         const req_len = parseCopyArg(Builtins.arg(args, 2), rem, "Invalid length") orelse return .undef;
         const count = @min(req_len, rem);
-        if (count == 0 or offset >= len) return BufferBuiltin.makeFromRaw(allocator.alloc(u8, 0) catch @panic("out of memory"), true);
+        if (count == 0 or offset >= len) {
+            return BufferBuiltin.makeFromRaw(allocator.alloc(u8, 0) catch @panic("out of memory"), true);
+        }
+
         const byte_off = offset * es;
         const byte_len = count * es;
         if (byte_off > raw.len or byte_len > raw.len - byte_off)
@@ -259,7 +289,10 @@ pub const BufferEs2025 = struct {
         if (eq(u8, low, "ascii")) return .ascii;
         if (eq(u8, low, "latin1") or eq(u8, low, "binary")) return .latin1;
         if (eq(u8, low, "utf8") or eq(u8, low, "utf-8")) return .utf8;
-        if (eq(u8, low, "utf16le") or eq(u8, low, "utf-16le") or eq(u8, low, "ucs2") or eq(u8, low, "ucs-2")) return .utf16le;
+        if (eq(u8, low, "utf16le") or eq(u8, low, "utf-16le") or eq(u8, low, "ucs2") or eq(u8, low, "ucs-2")) {
+            return .utf16le;
+        }
+
         return null;
     }
 
@@ -297,6 +330,7 @@ pub const BufferEs2025 = struct {
             .utf8 => {
                 const valid = TextCodecBuiltin.decodeUtf8(source, false).?;
                 defer allocator.free(valid);
+
                 var i: usize = 0;
                 while (i < valid.len) {
                     const n = std.unicode.utf8ByteSequenceLength(valid[i]) catch unreachable;
@@ -322,8 +356,10 @@ pub const BufferEs2025 = struct {
                     } else if (u >= 0xDC00 and u <= 0xDFFF) {
                         cp = 0xFFFD;
                     }
+
                     encodeCodepoint(out, to_enc, cp);
                 }
+
                 if (source.len % 2 != 0) encodeCodepoint(out, to_enc, 0xFFFD);
             },
         }
@@ -331,22 +367,31 @@ pub const BufferEs2025 = struct {
 
     fn transcode(args: []const V) V {
         defer Builtins.release(args);
+
         const source = BinaryViews.extractBytes(Builtins.arg(args, 0)) orelse
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"source\" argument must be an instance of Buffer or Uint8Array");
         const from_v = Builtins.arg(args, 1);
-        if (!from_v.isStr()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fromEnc\" argument must be of type string");
+        if (!from_v.isStr()) {
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fromEnc\" argument must be of type string");
+        }
+
         const from_enc = parseTranscodeEnc(from_v) orelse return RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
         const to_v = Builtins.arg(args, 2);
-        if (!to_v.isStr()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"toEnc\" argument must be of type string");
+        if (!to_v.isStr()) {
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"toEnc\" argument must be of type string");
+        }
+
         const to_enc = parseTranscodeEnc(to_v) orelse return RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
+
         decodeAndEncode(&out, source, from_enc, to_enc);
         return BufferBuiltin.makeFromRaw(out.toOwnedSlice(allocator) catch @panic("out of memory"), true);
     }
 
     fn constantsObj(args: []const V) V {
         defer Builtins.release(args);
+
         return Collection.make(false, &.{
             str("MAX_LENGTH"),        Builtins.size(BufferBuiltin.max_bytes),
             str("MAX_STRING_LENGTH"), Builtins.size(k_string_max_length),

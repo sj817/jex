@@ -28,20 +28,29 @@ pub const RtHelpers = struct {
     fn scheduleCallback(cb: V, arg_v: ?V) void {
         pending_callbacks.append(allocator, .{ .cb = cb.read(), .arg = if (arg_v) |a| a.read() else null }) catch @panic("out of memory");
     }
+
     fn hasPendingCalls() bool {
         return pending_callbacks.items.len > 0;
     }
+
     fn drainPendingCalls() bool {
         const count = pending_callbacks.items.len;
         for (0..count) |_| {
             if (pending_callbacks.items.len == 0 or pending != null) break;
             const item = pending_callbacks.orderedRemove(0);
             defer item.cb.drop();
-            if (item.arg) |a| item.cb.asCall().call(&.{a}).drop() else item.cb.asCall().call(&.{}).drop();
-            if (comptime feat.async_rt) if (pending == null) Microtasks.drainTick();
+            if (item.arg) |a| {
+                item.cb.asCall().call(&.{a}).drop();
+            } else {
+                item.cb.asCall().call(&.{}).drop();
+            }
+            if (comptime feat.async_rt) {
+                if (pending == null) Microtasks.drainTick();
+            }
         }
         return count > 0;
     }
+
     fn cleanupPendingCalls() void {
         var list = pending_callbacks;
         pending_callbacks = .empty;
@@ -55,27 +64,34 @@ pub const RtHelpers = struct {
     fn dupeBytes(alloc: std.mem.Allocator, s: []const u8) []u8 {
         return if (s.len == 0) &.{} else alloc.dupe(u8, s) catch @panic("out of memory");
     }
+
     fn freeBytes(alloc: std.mem.Allocator, s: []u8) void {
         if (s.len > 0) alloc.free(s);
     }
+
     fn freeConstBytes(alloc: std.mem.Allocator, s: []const u8) void {
         if (s.len > 0) alloc.free(s);
     }
+
     fn makeStr(s: []const u8) V {
         return String.copy(s);
     }
+
     fn adoptStr(slot: *[]u8, owned: []u8) void {
         freeBytes(allocator, slot.*);
         slot.* = owned;
     }
+
     fn replaceStr(slot: *[]u8, next: []const u8) void {
         adoptStr(slot, dupeBytes(allocator, next));
     }
+
     fn dropList(list: *std.ArrayList(V)) void {
         for (list.items) |v| v.drop();
         list.deinit(allocator);
         list.* = .empty;
     }
+
     fn clearVLists(lists: anytype) void {
         var saved: [lists.len]std.ArrayList(V) = undefined;
         inline for (lists, 0..) |ptr, i| {
@@ -84,19 +100,24 @@ pub const RtHelpers = struct {
         }
         for (&saved) |*l| dropList(l);
     }
+
     fn reachesLists(lists: anytype, target: *Collection) bool {
         inline for (lists) |items| for (items) |v| if (v.storage()) |n| if (n.reaches(target)) return true;
         return false;
     }
+
     fn callListeners(cbs: []const V, borrowed: []const V) void {
         for (cbs) |cb| {
             if (pending != null) return;
             var owned: [2]V = undefined;
             for (borrowed, 0..) |v, i| owned[i] = v.read();
             cb.asCall().call(owned[0..borrowed.len]).drop();
-            if (comptime feat.async_rt) if (pending == null) Microtasks.drainTick();
+            if (comptime feat.async_rt) {
+                if (pending == null) Microtasks.drainTick();
+            }
         }
     }
+
     fn callVList(list: []const V, borrowed: []const V) void {
         const n = list.len;
         if (n == 0) return;
@@ -113,16 +134,21 @@ pub const RtHelpers = struct {
         for (list) |cb| snap.appendAssumeCapacity(cb.read());
         callListeners(snap.items, borrowed);
     }
+
     fn cloneClosure(code: *const fn (Frame) V, arity: usize, env_slice: []const V, kind: Callable.FnKind) V {
         const vals = allocator.alloc(V, env_slice.len) catch @panic("out of memory");
         defer allocator.free(vals);
         for (env_slice, 0..) |v, i| vals[i] = v.read();
         return Callable.makeKind(code, arity, 0, vals, kind);
     }
+
     fn selfClosure(code: *const fn (Frame) V, arity: usize, self_env: ?*Collection, env_slice: []const V, kind: Callable.FnKind) V {
-        if (self_env) |e| return V.makeCall(.{ .code = code, .arity = @intCast(@min(arity, 65535)), .named = 0, .env = e.read().asCol(), .fn_kind = kind });
+        if (self_env) |e| {
+            return V.makeCall(.{ .code = code, .arity = @intCast(@min(arity, 65535)), .named = 0, .env = e.read().asCol(), .fn_kind = kind });
+        }
         return cloneClosure(code, arity, env_slice, kind);
     }
+
     fn bindClosure(code: *const fn (Frame) V, arity: usize, env_v: V, kind: Callable.FnKind) V {
         return V.makeCall(.{ .code = code, .arity = @intCast(@min(arity, 65535)), .named = 0, .env = env_v.asCol(), .fn_kind = kind });
     }
@@ -137,6 +163,7 @@ pub const RtHelpers = struct {
         pending = value;
         return .undef;
     }
+
     fn makeDomError(name: []const u8, msg: []const u8, code: f64) V {
         const value = Collection.make(false, &.{
             str("name"),    str(name),
@@ -147,6 +174,7 @@ pub const RtHelpers = struct {
         value.asCol().is_dom_exception = true;
         return value;
     }
+
     fn toWebStringAlloc(alloc: std.mem.Allocator, v: V) []u8 {
         if (v.isStr()) return dupeBytes(alloc, v.asStr().bytes);
         if (v.isCol()) {
@@ -167,12 +195,15 @@ pub const RtHelpers = struct {
         var buf: [64]u8 = undefined;
         return dupeBytes(alloc, Builtins.asText(v, &buf));
     }
+
     fn toWebString(v: V) []u8 {
         if (v.isStr()) return dupeBytes(allocator, v.asStr().bytes);
         if (v.isCol()) {
             if (comptime feat.url) {
                 if (v.asCol().kind == .url) return v.asCol().data.url.?.formatHref();
-                if (v.asCol().kind == .search_params) return v.asCol().data.search_params.?.serialize();
+                if (v.asCol().kind == .search_params) {
+                    return v.asCol().data.search_params.?.serialize();
+                }
             }
             fail("expected string-convertible value");
         }
@@ -189,6 +220,7 @@ pub const RtHelpers = struct {
         }
         return @intFromFloat(@trunc(n));
     }
+
     fn parseListenArgs(args: []const V) ?struct { port: u16, host: []const u8, cb: ?V } {
         var port: u16 = 0;
         var host: []const u8 = "127.0.0.1";
@@ -197,10 +229,14 @@ pub const RtHelpers = struct {
         if (a0.isCall()) {
             cb = a0;
         } else if (a0.isCol() and a0.asCol().kind == .object) {
-            if (a0.asCol().lookup("port")) |ps| port = parsePortOrThrow(ps.*) orelse return null;
-            if (a0.asCol().lookup("host")) |hs| if (hs.isStr() and hs.asStr().bytes.len > 0) {
-                host = hs.asStr().bytes;
-            };
+            if (a0.asCol().lookup("port")) |ps| {
+                port = parsePortOrThrow(ps.*) orelse return null;
+            }
+            if (a0.asCol().lookup("host")) |hs| {
+                if (hs.isStr() and hs.asStr().bytes.len > 0) {
+                    host = hs.asStr().bytes;
+                }
+            }
             if (Builtins.arg(args, 1).isCall()) cb = args[1];
         } else if (args.len > 0) {
             port = parsePortOrThrow(a0) orelse return null;
@@ -212,6 +248,7 @@ pub const RtHelpers = struct {
         }
         return .{ .port = port, .host = host, .cb = cb };
     }
+
     fn parseWriteArgs(args: []const V, is_end: bool) struct { chunk: V, enc: V, cb: ?V } {
         const a0 = Builtins.arg(args, 0);
         if (is_end and a0.isCall()) return .{ .chunk = .undef, .enc = .undef, .cb = a0 };
@@ -220,6 +257,7 @@ pub const RtHelpers = struct {
         const a2 = Builtins.arg(args, 2);
         return .{ .chunk = a0, .enc = a1, .cb = if (a2.isCall()) a2 else null };
     }
+
     fn appendChunkAlloc(alloc: std.mem.Allocator, body: *std.ArrayList(u8), chunk: V, enc_arg: V) bool {
         if (chunk.isUndef() or chunk.isNil()) return true;
         if (comptime feat.binary) {
@@ -249,6 +287,7 @@ pub const RtHelpers = struct {
         _ = Flow.throwError("TypeError", "The \"chunk\" argument must be of type string or an instance of Buffer or Uint8Array");
         return false;
     }
+
     fn appendChunk(body: *std.ArrayList(u8), chunk: V, enc_arg: V) bool {
         return appendChunkAlloc(allocator, body, chunk, enc_arg);
     }
@@ -261,6 +300,7 @@ pub const NetEventList = struct {
     fn add(self: *NetEventList, cb: V, once_flag: bool) void {
         self.items.append(allocator, .{ .cb = cb.read(), .once = once_flag }) catch @panic("out of memory");
     }
+
     fn remove(self: *NetEventList, cb: V) void {
         var i = self.items.items.len;
         while (i > 0) {
@@ -271,16 +311,19 @@ pub const NetEventList = struct {
             }
         }
     }
+
     fn clear(self: *NetEventList) void {
         var saved = self.items;
         self.items = .empty;
         for (saved.items) |it| it.cb.drop();
         saved.deinit(allocator);
     }
+
     fn reaches(self: *const NetEventList, target: *Collection) bool {
         for (self.items.items) |it| if (it.cb.storage()) |n| if (n.reaches(target)) return true;
         return false;
     }
+
     fn emit(self: *NetEventList, borrowed: []const V) void {
         const len = self.items.items.len;
         if (len == 0) return;
@@ -304,6 +347,7 @@ pub const NetEventList = struct {
         }
         RtHelpers.callListeners(snap.items, borrowed);
     }
+
     fn invokeWithReceiver(cb: V, receiver: V, borrowed: []const V) void {
         if (borrowed.len <= 8) {
             var owned: [8]V = undefined;
@@ -315,8 +359,11 @@ pub const NetEventList = struct {
             for (borrowed, 0..) |v, j| owned[j] = v.read();
             cb.asCall().callWithReceiver(receiver, owned).drop();
         }
-        if (comptime feat.async_rt) if (pending == null) Microtasks.drainTick();
+        if (comptime feat.async_rt) {
+            if (pending == null) Microtasks.drainTick();
+        }
     }
+
     fn emitWithReceiver(self: *NetEventList, receiver: V, borrowed: []const V) bool {
         const len = self.items.items.len;
         if (len == 0) return false;
@@ -344,6 +391,7 @@ pub const NetEventList = struct {
         }
         return true;
     }
+
     fn toArray(self: *const NetEventList) V {
         const len = self.items.items.len;
         const arr = Collection.make(true, &.{});
@@ -353,6 +401,7 @@ pub const NetEventList = struct {
         }
         return arr;
     }
+
     fn count(self: *const NetEventList, filter: ?V) usize {
         var n: usize = 0;
         for (self.items.items) |it| if (filter == null or V.same(it.cb, filter.?)) {
@@ -360,22 +409,38 @@ pub const NetEventList = struct {
         };
         return n;
     }
+
     fn addEntry(self: *NetEventList, cb: V, once_flag: bool, prepend: bool) void {
-        if (prepend) self.items.insert(allocator, 0, .{ .cb = cb.read(), .once = once_flag }) catch @panic("out of memory") else self.add(cb, once_flag);
+        if (prepend) {
+            self.items.insert(allocator, 0, .{ .cb = cb.read(), .once = once_flag }) catch @panic("out of memory");
+        } else {
+            self.add(cb, once_flag);
+        }
     }
+
     fn clearAll(lists: []NetEventList) void {
         for (lists) |*l| l.clear();
     }
+
     fn reachesAll(lists: []const NetEventList, target: *Collection) bool {
         for (lists) |*l| if (l.reaches(target)) return true;
         return false;
     }
+
     fn applyMethod(comptime op: []const u8, base: V, args: []const V, names: []const []const u8, lists: []NetEventList) V {
         const ev = Builtins.arg(args, 0);
         const cb = Builtins.arg(args, 1);
-        if (!ev.isStr() or !cb.isCall()) return Flow.throwError("TypeError", "Event listener requires event name and callback");
+        if (!ev.isStr() or !cb.isCall()) {
+            return Flow.throwError("TypeError", "Event listener requires event name and callback");
+        }
         for (names, 0..) |nm, i| if (std.mem.eql(u8, ev.asStr().bytes, nm)) {
-            if (comptime std.mem.eql(u8, op, "on")) lists[i].add(cb, false) else if (comptime std.mem.eql(u8, op, "once")) lists[i].add(cb, true) else lists[i].remove(cb);
+            if (comptime std.mem.eql(u8, op, "on")) {
+                lists[i].add(cb, false);
+            } else if (comptime std.mem.eql(u8, op, "once")) {
+                lists[i].add(cb, true);
+            } else {
+                lists[i].remove(cb);
+            }
         };
         return base.read();
     }

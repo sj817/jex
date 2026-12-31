@@ -163,7 +163,9 @@ pub const ProxyHooks = struct {
         if (cur.isCol()) {
             if (cur.asCol().kind == .array and eq(u8, key, "length")) return true;
             if (cur.asCol().kind == .regexp and eq(u8, key, "lastIndex")) return true;
-            if (cur.asCol().kind == .object and cur.asCol().is_error and LangOps.isErrorHiddenKey(cur.asCol(), key)) return true;
+            if (cur.asCol().kind == .object and cur.asCol().is_error and LangOps.isErrorHiddenKey(cur.asCol(), key)) {
+                return true;
+            }
         }
         return false;
     }
@@ -235,28 +237,35 @@ pub const ProxyHooks = struct {
             cur.drop();
             return .undef;
         }
-        if (comptime feat.bigint) if (cur.isCol() and cur.asCol().kind == .bigint) {
-            const next_b = BigIntBuiltin.stepOne(cur.asCol(), inc);
-            if (!ProxyOps.trapSet(base, key, next_b, base) and pending == null) {
-                _ = Flow.throwError("TypeError", "'set' on proxy: trap returned falsish");
-            }
-            if (pending != null) {
-                cur.drop();
+
+        if (comptime feat.bigint) {
+            if (cur.isCol() and cur.asCol().kind == .bigint) {
+                const next_b = BigIntBuiltin.stepOne(cur.asCol(), inc);
+                if (!ProxyOps.trapSet(base, key, next_b, base) and pending == null) {
+                    _ = Flow.throwError("TypeError", "'set' on proxy: trap returned falsish");
+                }
+
+                if (pending != null) {
+                    cur.drop();
+                    next_b.drop();
+                    return .undef;
+                }
+
+                if (prefix) {
+                    cur.drop();
+                    return next_b;
+                }
                 next_b.drop();
-                return .undef;
+                return cur;
             }
-            if (prefix) {
-                cur.drop();
-                return next_b;
-            }
-            next_b.drop();
-            return cur;
-        };
+        }
+
         const old_n = cur.number();
         const next_v = num(if (inc) old_n + 1 else old_n - 1);
         if (!ProxyOps.trapSet(base, key, next_v, base) and pending == null) {
             _ = Flow.throwError("TypeError", "'set' on proxy: trap returned falsish");
         }
+
         if (pending != null) return .undef;
         return if (prefix) next_v else num(old_n);
     }

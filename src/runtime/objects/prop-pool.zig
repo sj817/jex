@@ -56,21 +56,26 @@ pub const CollectionPool = struct {
                             self.partial = s;
                         }
                     }
+
                     return initSlot(s, idx);
                 }
+
                 return @call(.never_inline, popSlow, .{self});
             }
+
             fn popSlow(self: *Self) *Node {
                 if (self.partial) |s| {
                     if (s.bump == 0) {
                         self.unlinkPartial(s);
                         return self.activateBump(s);
                     }
+
                     const bit: u6 = @intCast(@ctz(s.free_mask));
                     s.free_mask &= s.free_mask - 1;
                     if (s.free_mask == 0) self.unlinkPartial(s);
                     return initSlot(s, bit);
                 }
+
                 const s = allocator.create(Slab) catch @panic("out of memory");
                 s.* = .{ .all_next = self.all_slabs };
                 self.all_slabs = s;
@@ -84,12 +89,14 @@ pub const CollectionPool = struct {
                     s.free_mask |= @as(u64, 1) << @intCast(node.slot_idx);
                     return;
                 }
+
                 if (self.count < max_mag) {
                     col.props = self.head;
                     self.head = col;
                     self.count += 1;
                     return;
                 }
+
                 const was_full = s.free_mask == 0;
                 s.free_mask |= @as(u64, 1) << @intCast(node.slot_idx);
                 if (s.free_mask == ~@as(u64, 0)) s.bump = 0;
@@ -98,6 +105,7 @@ pub const CollectionPool = struct {
                     self.partial = s;
                 }
             }
+
             fn drain(self: *Self) void {
                 var cur = self.all_slabs;
                 while (cur) |s| {
@@ -114,9 +122,11 @@ pub const CollectionPool = struct {
     var pool4: SlabClass(4, 64) = .{};
     var pool8: SlabClass(8, 64) = .{};
     var pool16: SlabClass(16, 64) = .{};
+
     inline fn initPayload(kind: CollectionKind) CollectionPayload {
         return if (kind == .object) .{ .prop_index = null } else if (kind == .array) .{ .array_extra = null } else if (kind == .date) .{ .time_ms = std.math.nan(f64) } else .{ .none = {} };
     }
+
     fn allocCap(kind: CollectionKind, len: usize, min_cap: usize, id: u64) *Collection {
         const is_seq = kind == .array or kind == .object;
         const need_items: usize = if (is_seq) len else 0;
@@ -134,11 +144,13 @@ pub const CollectionPool = struct {
                 return &node.col;
             }
         }
+
         const self = allocator.create(Collection) catch @panic("out of memory");
         const items = allocator.alloc(V, want_cap) catch @panic("out of memory");
         self.* = .{ .kind = kind, .id = id, .items = items[0..need_items], .cap = @intCast(want_cap), .inline_bucket = 0, .inline_attached = false, .data = init_data };
         return self;
     }
+
     fn release(self: *Collection) void {
         switch (self.inline_bucket & 0x7f) {
             1 => pool0.push(self),
@@ -148,9 +160,11 @@ pub const CollectionPool = struct {
             else => allocator.destroy(self),
         }
     }
+
     fn cleanup() void {
         inline for (.{ &pool0, &pool4, &pool8, &pool16 }) |p| p.drain();
     }
+
     fn cloneNoArc(self: *Collection) V {
         if (ShapeTable.cloneCoreNoArc(self)) |copy| return copy;
         if (NodeDispatch.readExtended(self)) |copy| return copy;
@@ -166,13 +180,19 @@ pub const CollectionPool = struct {
         copy.has_proto = self.has_proto;
         copy.shape_id = self.shape_id;
         copy.setDense(self.isDense());
-        if (self.kind == .array) if (self.data.array_extra) |ex| {
-            copy.data.array_extra = ex.clone();
-        };
+        if (self.kind == .array) {
+            if (self.data.array_extra) |ex| {
+                copy.data.array_extra = ex.clone();
+            }
+        }
+
         if (self.props) |p| copy.props = p.read().asCol();
         copy.owner_slots = self.owner_slots;
         for (self.items, 0..) |v, i| copy.items[i] = v.read();
-        if (self.kind == .object and !self.isDense() and copy.items.len >= PropIndex.threshold_items) copy.data.prop_index = PropIndex.createFor(copy.items);
+        if (self.kind == .object and !self.isDense() and copy.items.len >= PropIndex.threshold_items) {
+            copy.data.prop_index = PropIndex.createFor(copy.items);
+        }
+
         return V.makeCol(copy);
     }
 
@@ -189,20 +209,92 @@ pub const CollectionPool = struct {
                 self.freeItems();
             },
             .map, .set => if (self.data.table) |table| table.deinit(),
-            .weak_map, .weak_set => if (comptime feat.weak) if (self.data.weak_table) |wt| wt.deinit(),
-            .bigint => if (comptime feat.bigint) if (self.data.bigint) |bi| bi.deinit(),
-            .symbol => if (comptime feat.symbol) if (self.data.symbol) |sy| sy.deinit(),
+            .weak_map, .weak_set => {
+                if (comptime feat.weak) {
+                    if (self.data.weak_table) |wt| {
+                        wt.deinit();
+                    }
+                }
+            },
+            .bigint => {
+                if (comptime feat.bigint) {
+                    if (self.data.bigint) |bi| {
+                        bi.deinit();
+                    }
+                }
+            },
+            .symbol => {
+                if (comptime feat.symbol) {
+                    if (self.data.symbol) |sy| {
+                        sy.deinit();
+                    }
+                }
+            },
             .iterator => if (self.data.iter) |state| state.deinit(),
             .date => {},
-            .regexp => if (comptime feat.regex) if (self.data.regex) |re| re.deinit(),
-            .promise => if (comptime feat.async_rt) if (self.data.promise) |ps| ps.deinit(),
-            .async_frame => if (comptime feat.async_rt) if (self.data.async_frame) |af| af.deinit(),
-            .bytes => if (comptime feat.binary) if (self.data.bytes) |bv| bv.deinit(),
-            .url => if (comptime feat.url) if (self.data.url) |u| u.deinit(),
-            .search_params => if (comptime feat.url) if (self.data.search_params) |sp| sp.deinit(),
-            .text_codec => if (comptime feat.binary) if (self.data.text_codec) |tc| tc.deinit(),
-            .crypto_hash => if (comptime feat.crypto) if (self.data.crypto_hash) |h| h.deinit(),
-            .proxy => if (comptime feat.proxy) if (self.data.proxy) |p| p.deinit(),
+            .regexp => {
+                if (comptime feat.regex) {
+                    if (self.data.regex) |re| {
+                        re.deinit();
+                    }
+                }
+            },
+            .promise => {
+                if (comptime feat.async_rt) {
+                    if (self.data.promise) |ps| {
+                        ps.deinit();
+                    }
+                }
+            },
+            .async_frame => {
+                if (comptime feat.async_rt) {
+                    if (self.data.async_frame) |af| {
+                        af.deinit();
+                    }
+                }
+            },
+            .bytes => {
+                if (comptime feat.binary) {
+                    if (self.data.bytes) |bv| {
+                        bv.deinit();
+                    }
+                }
+            },
+            .url => {
+                if (comptime feat.url) {
+                    if (self.data.url) |u| {
+                        u.deinit();
+                    }
+                }
+            },
+            .search_params => {
+                if (comptime feat.url) {
+                    if (self.data.search_params) |sp| {
+                        sp.deinit();
+                    }
+                }
+            },
+            .text_codec => {
+                if (comptime feat.binary) {
+                    if (self.data.text_codec) |tc| {
+                        tc.deinit();
+                    }
+                }
+            },
+            .crypto_hash => {
+                if (comptime feat.crypto) {
+                    if (self.data.crypto_hash) |h| {
+                        h.deinit();
+                    }
+                }
+            },
+            .proxy => {
+                if (comptime feat.proxy) {
+                    if (self.data.proxy) |p| {
+                        p.deinit();
+                    }
+                }
+            },
             .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params => NodeDispatch.dropExtended(self),
         }
     }

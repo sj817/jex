@@ -35,7 +35,10 @@ pub const GeneratorOps = struct {
         step_fn: *const fn (*Collection) void,
         frame: Frame,
     ) V {
-        if (!use_arc) fail(if (mode == .sync_gen) "generators require ARC" else "Promise and async require ARC");
+        if (!use_arc) {
+            fail(if (mode == .sync_gen) "generators require ARC" else "Promise and async require ARC");
+        }
+
         const af_v = Collection.makeAsyncFrame(slot_count, frame, null, step_fn);
         const af = af_v.asCol().data.async_frame.?;
         af.gen_mode = mode;
@@ -47,6 +50,7 @@ pub const GeneratorOps = struct {
             af_v.drop();
             return .undef;
         }
+
         return af_v;
     }
 
@@ -67,6 +71,7 @@ pub const GeneratorOps = struct {
             _ = Flow.throwError("TypeError", "Generator is already running");
             return .{ .value = .undef, .done = true };
         }
+
         if (af.gen_state == .completed) {
             return switch (kind) {
                 .next => blk: {
@@ -80,18 +85,21 @@ pub const GeneratorOps = struct {
                 },
             };
         }
+
         if (af.gen_state == .suspended_start) {
             if (kind == .ret) {
                 af.gen_state = .completed;
                 af.clear();
                 return .{ .value = arg, .done = true };
             }
+
             if (kind == .throw) {
                 af.gen_state = .completed;
                 af.clear();
                 pending = arg;
                 return .{ .value = .undef, .done = true };
             }
+
             arg.drop();
             af.resume_val.replace(.undef);
             af.resume_throw = false;
@@ -101,6 +109,7 @@ pub const GeneratorOps = struct {
             af.resume_throw = kind == .throw;
             af.resume_return = kind == .ret;
         }
+
         const guard = af_col.read();
         defer guard.drop();
         af.gen_state = .executing;
@@ -111,11 +120,13 @@ pub const GeneratorOps = struct {
             af.clear();
             return .{ .value = .undef, .done = true };
         }
+
         if (af.did_yield) {
             af.did_yield = false;
             af.gen_state = .suspended_yield;
             return .{ .value = af.takeYieldVal(), .done = false };
         }
+
         af.gen_state = .completed;
         return .{ .value = af.takeYieldVal(), .done = true };
     }
@@ -126,6 +137,7 @@ pub const GeneratorOps = struct {
             step.value.drop();
             return .undef;
         }
+
         return makeIterResult(step.value, step.done);
     }
 
@@ -133,9 +145,15 @@ pub const GeneratorOps = struct {
         af.gen_state = .completed;
         if (af.gen_mode == .sync_gen) {
             af.clear();
-            if (is_reject) pending = val else af.yield_val = val;
+            if (is_reject) {
+                pending = val;
+            } else {
+                af.yield_val = val;
+            }
+
             return;
         }
+
         const out = af.out;
         af.out = null;
         af.clearFrameOnly();
@@ -145,6 +163,7 @@ pub const GeneratorOps = struct {
             } else {
                 PromiseBuiltin.resolvePromise(o, makeIterResult(val, true));
             }
+
             o.drop();
         } else val.drop();
         while (af.gen_queue.items.len > 0) {
@@ -157,6 +176,7 @@ pub const GeneratorOps = struct {
                 .ret => PromiseBuiltin.resolvePromise(req.out, makeIterResult(req.arg, true)),
                 .throw => PromiseBuiltin.rejectPromise(req.out, req.arg),
             }
+
             req.out.drop();
         }
     }
@@ -169,6 +189,7 @@ pub const GeneratorOps = struct {
             af.did_yield = true;
             return;
         }
+
         af.gen_state = .suspended_yield;
         const out = af.out orelse {
             val.drop();
@@ -207,9 +228,11 @@ pub const GeneratorOps = struct {
                     .ret => PromiseBuiltin.resolvePromise(req.out, makeIterResult(req.arg, true)),
                     .throw => PromiseBuiltin.rejectPromise(req.out, req.arg),
                 }
+
                 req.out.drop();
                 continue;
             }
+
             if (af.gen_state == .suspended_start and req.kind != .next) {
                 af.gen_state = .completed;
                 af.clearFrameOnly();
@@ -218,9 +241,11 @@ pub const GeneratorOps = struct {
                 } else {
                     PromiseBuiltin.rejectPromise(req.out, req.arg);
                 }
+
                 req.out.drop();
                 continue;
             }
+
             if (af.gen_state == .suspended_start) {
                 req.arg.drop();
                 af.resume_val.replace(.undef);
@@ -231,6 +256,7 @@ pub const GeneratorOps = struct {
                 af.resume_throw = req.kind == .throw;
                 af.resume_return = req.kind == .ret;
             }
+
             af.out = req.out;
             af.gen_state = .executing;
             af.step_fn(af_col);
@@ -257,7 +283,7 @@ pub const GeneratorOps = struct {
             .throw
         else
             fail("unsupported generator method");
-        const arg = if (args.len > 0) args[0].read() else .undef;
+        const arg: V = if (args.len > 0) args[0].read() else .undef;
         if (af.gen_mode == .sync_gen) return syncStep(base.asCol(), kind, arg);
         return asyncEnqueue(base.asCol(), kind, arg);
     }
@@ -277,24 +303,31 @@ pub const GeneratorOps = struct {
                 step.value.drop();
                 return null;
             }
+
             return step.value;
         }
+
         if (c.kind == .object) {
-            if (c.lookup("next")) |ns| if (ns.isCall()) {
-                const res = ns.asCall().callWithReceiver(iter_v, &.{});
-                if (pending != null) {
-                    res.drop();
-                    return null;
+            if (c.lookup("next")) |ns| {
+                if (ns.isCall()) {
+                    const res = ns.asCall().callWithReceiver(iter_v, &.{});
+                    if (pending != null) {
+                        res.drop();
+                        return null;
+                    }
+
+                    defer res.drop();
+                    if (!res.isCol() or res.asCol().kind != .object) {
+                        _ = Flow.throwError("TypeError", "Iterator result is not an object");
+                        return null;
+                    }
+
+                    if (res.asCol().lookup("done")) |d| if (d.truthy()) return null;
+                    return if (res.asCol().lookup("value")) |v| v.read() else .undef;
                 }
-                defer res.drop();
-                if (!res.isCol() or res.asCol().kind != .object) {
-                    _ = Flow.throwError("TypeError", "Iterator result is not an object");
-                    return null;
-                }
-                if (res.asCol().lookup("done")) |d| if (d.truthy()) return null;
-                return if (res.asCol().lookup("value")) |v| v.read() else .undef;
-            };
+            }
         }
+
         return null;
     }
 
@@ -302,6 +335,7 @@ pub const GeneratorOps = struct {
         if (src.isCol() and src.asCol().kind == .async_frame and src.asCol().data.async_frame.?.gen_mode == .sync_gen) {
             return src;
         }
+
         return Collection.makeForOf(src);
     }
 
@@ -310,13 +344,15 @@ pub const GeneratorOps = struct {
             res.drop();
             return .{ .value = .undef, .done = true };
         }
+
         defer res.drop();
         if (!res.isCol() or res.asCol().kind != .object) {
             _ = Flow.throwError("TypeError", "Iterator result is not an object");
             return .{ .value = .undef, .done = true };
         }
+
         const is_done = if (res.asCol().lookup("done")) |d| d.truthy() else false;
-        const val = if (res.asCol().lookup("value")) |v| v.read() else .undef;
+        const val: V = if (res.asCol().lookup("value")) |v| v.read() else .undef;
         return .{ .value = val, .done = is_done };
     }
 
@@ -328,45 +364,60 @@ pub const GeneratorOps = struct {
             input.drop();
             return .{ .value = .undef, .done = true };
         }
+
         const c = iter_v.asCol();
         const mname: []const u8 = if (mode == 2) "throw" else if (mode == 1) "return" else "next";
         if (c.kind == .async_frame and c.data.async_frame.?.gen_mode == .sync_gen) {
-            if (c.props) |pr| if (pr.lookup(mname)) |sl| {
-                if (sl.isCall()) return unpackIterResult(sl.asCall().callWithReceiver(iter_v, &.{input}));
-                if (mode == 1) return .{ .value = input, .done = true };
-                if (mode == 2) {
-                    pending = input;
+            if (c.props) |pr| {
+                if (pr.lookup(mname)) |sl| {
+                    if (sl.isCall()) return unpackIterResult(sl.asCall().callWithReceiver(iter_v, &.{input}));
+                    if (mode == 1) return .{ .value = input, .done = true };
+                    if (mode == 2) {
+                        pending = input;
+                        return .{ .value = .undef, .done = true };
+                    }
+
+                    input.drop();
+                    _ = Flow.throwError("TypeError", "Iterator next is not a function");
                     return .{ .value = .undef, .done = true };
                 }
-                input.drop();
-                _ = Flow.throwError("TypeError", "Iterator next is not a function");
-                return .{ .value = .undef, .done = true };
-            };
+            }
+
             const rk: AsyncFrame.ReqKind = if (mode == 2) .throw else if (mode == 1) .ret else .next;
             return syncStepRaw(c, rk, input);
         }
+
         if (c.kind == .iterator) {
             if (mode == 1) {
                 c.data.iter.?.done = true;
                 return .{ .value = input, .done = true };
             }
+
             if (mode == 2) {
                 c.data.iter.?.done = true;
                 pending = input;
                 return .{ .value = .undef, .done = true };
             }
+
             input.drop();
             if (c.data.iter.?.step()) |v| return .{ .value = v, .done = false };
             return .{ .value = .undef, .done = true };
         }
+
         if (c.kind == .object) {
-            if (c.lookup(mname)) |sl| if (sl.isCall()) return unpackIterResult(sl.asCall().callWithReceiver(iter_v, &.{input}));
+            if (c.lookup(mname)) |sl| {
+                if (sl.isCall()) {
+                    return unpackIterResult(sl.asCall().callWithReceiver(iter_v, &.{input}));
+                }
+            }
+
             if (mode == 1) return .{ .value = input, .done = true };
             if (mode == 2) {
                 pending = input;
                 return .{ .value = .undef, .done = true };
             }
         }
+
         input.drop();
         return .{ .value = .undef, .done = true };
     }
@@ -377,6 +428,7 @@ pub const GeneratorOps = struct {
             step.value.drop();
             return .undef;
         }
+
         return makeIterResult(step.value, step.done);
     }
 };

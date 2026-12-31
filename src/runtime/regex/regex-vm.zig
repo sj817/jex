@@ -12,11 +12,13 @@ var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
 pub const RegexVm = struct {
     const Span = struct { start: usize, end: usize };
+
     const Match = struct {
         re: *const RegexObject,
         start: usize,
         end: usize,
         groups: []?Span,
+
         fn deinit(self: Match) void {
             if (self.groups.len > 0) allocator.free(self.groups);
         }
@@ -56,10 +58,12 @@ pub const RegexVm = struct {
                 self.e = self.e_buf[0..n];
             }
         }
+
         fn restore(self: *const CapSave, starts: []?usize, ends: []?usize) void {
             @memcpy(starts, self.s);
             @memcpy(ends, self.e);
         }
+
         fn deinit(self: *const CapSave) void {
             if (self.heap) {
                 allocator.free(self.s);
@@ -76,14 +80,18 @@ pub const RegexVm = struct {
             if (u == 0x017F) return 's';
             if (u == 0x212A) return 'k';
         }
+
         return u;
     }
+
     inline fn isLineTerminator(cp: u32) bool {
         return cp == '\n' or cp == '\r' or cp == 0x2028 or cp == 0x2029;
     }
+
     inline fn isWordChar(cp: u32) bool {
         return (cp >= 'a' and cp <= 'z') or (cp >= 'A' and cp <= 'Z') or (cp >= '0' and cp <= '9') or cp == '_';
     }
+
     inline fn matchShorthand(kind: Shorthand, cp: u32) bool {
         if (cp > 0xFFFF) return kind == .not_digit or kind == .not_word or kind == .not_space;
         const u: u16 = @intCast(cp);
@@ -96,6 +104,7 @@ pub const RegexVm = struct {
             .not_space => !NumberBuiltin.isSpaceUnit(u),
         };
     }
+
     fn altFold(cp: u32) ?u32 {
         if (cp >= 'a' and cp <= 'z') return cp - 32;
         if (cp >= 'A' and cp <= 'Z') return cp + 32;
@@ -103,6 +112,7 @@ pub const RegexVm = struct {
         if ((cp >= 0xC0 and cp <= 0xD6) or (cp >= 0xD8 and cp <= 0xDE)) return cp + 32;
         return null;
     }
+
     fn matchClass(self: *const RegexVm, cls_idx: usize, cp: u32) bool {
         const cls = self.re.classes[cls_idx];
         if (cp < 128) return ((cls.ascii_mask >> @intCast(cp)) & 1) != 0;
@@ -122,6 +132,7 @@ pub const RegexVm = struct {
                 }
             }
         }
+
         return if (cls.negated) !hit else hit;
     }
 
@@ -130,11 +141,17 @@ pub const RegexVm = struct {
         const prev_pos = self.marks[r.slot];
         if (iter > r.min and pos == prev_pos) return false;
         if (iter < r.min) return self.runRepeatBody(r, pos, iter);
-        if (r.max) |m| if (iter >= m) return self.run(r.after, pos);
+        if (r.max) |m| {
+            if (iter >= m) {
+                return self.run(r.after, pos);
+            }
+        }
+
         if (r.greedy) {
             if (self.runRepeatBody(r, pos, iter)) return true;
             return self.run(r.after, pos);
         }
+
         if (self.run(r.after, pos)) return true;
         return self.runRepeatBody(r, pos, iter);
     }
@@ -151,6 +168,7 @@ pub const RegexVm = struct {
             self.marks[r.slot] = saved_mark;
             return false;
         }
+
         if (cap_n == 1) {
             const first = r.first_cap - 1;
             const saved_s = self.starts[first];
@@ -166,6 +184,7 @@ pub const RegexVm = struct {
             self.ends[first] = saved_e;
             return false;
         }
+
         return @call(.never_inline, runRepeatBodyCaps, .{ self, r.slot, r.body, r.first_cap - 1, cap_n, pos, iter });
     }
 
@@ -175,6 +194,7 @@ pub const RegexVm = struct {
         var snap: CapSave = .{};
         snap.save(self.starts[first..][0..cap_n], self.ends[first..][0..cap_n]);
         defer snap.deinit();
+
         @memset(self.starts[first..][0..cap_n], null);
         @memset(self.ends[first..][0..cap_n], null);
         self.counters[slot] = iter + 1;
@@ -190,12 +210,19 @@ pub const RegexVm = struct {
         const uni = self.re.flags.isUnicode();
         if (self.backward) {
             if (pos.* == 0) return false;
-            if (foldChar(self.input[pos.* - 1], self.re.flags.ignore_case, uni) != foldChar(ch, self.re.flags.ignore_case, uni)) return false;
+            if (foldChar(self.input[pos.* - 1], self.re.flags.ignore_case, uni) != foldChar(ch, self.re.flags.ignore_case, uni)) {
+                return false;
+            }
+
             pos.* -= 1;
             return true;
         }
+
         if (pos.* >= self.input.len) return false;
-        if (foldChar(self.input[pos.*], self.re.flags.ignore_case, uni) != foldChar(ch, self.re.flags.ignore_case, uni)) return false;
+        if (foldChar(self.input[pos.*], self.re.flags.ignore_case, uni) != foldChar(ch, self.re.flags.ignore_case, uni)) {
+            return false;
+        }
+
         pos.* += 1;
         return true;
     }
@@ -235,21 +262,31 @@ pub const RegexVm = struct {
             if (pos.* < slice.len) return false;
             const start_cmp = pos.* - slice.len;
             for (slice, 0..) |ch, k| {
-                if (foldChar(self.input[start_cmp + k], self.re.flags.ignore_case, uni) != foldChar(ch, self.re.flags.ignore_case, uni)) return false;
+                if (foldChar(self.input[start_cmp + k], self.re.flags.ignore_case, uni) != foldChar(ch, self.re.flags.ignore_case, uni)) {
+                    return false;
+                }
             }
+
             pos.* = start_cmp;
             return true;
         }
+
         if (pos.* + slice.len > self.input.len) return false;
         for (slice, 0..) |ch, k| {
-            if (foldChar(self.input[pos.* + k], self.re.flags.ignore_case, uni) != foldChar(ch, self.re.flags.ignore_case, uni)) return false;
+            if (foldChar(self.input[pos.* + k], self.re.flags.ignore_case, uni) != foldChar(ch, self.re.flags.ignore_case, uni)) {
+                return false;
+            }
         }
+
         pos.* += slice.len;
         return true;
     }
 
     fn runAssertion(self: *RegexVm, positive: bool, body: usize, next: usize, pos: usize, is_behind: bool) bool {
-        if (self.starts.len > 0) return @call(.never_inline, runAssertionCaps, .{ self, positive, body, next, pos, is_behind });
+        if (self.starts.len > 0) {
+            return @call(.never_inline, runAssertionCaps, .{ self, positive, body, next, pos, is_behind });
+        }
+
         const prev_dir = self.backward;
         self.backward = is_behind;
         const matched = self.run(body, pos);
@@ -262,6 +299,7 @@ pub const RegexVm = struct {
         var snap: CapSave = .{};
         snap.save(self.starts, self.ends);
         defer snap.deinit();
+
         const prev_dir = self.backward;
         self.backward = is_behind;
         const matched = self.run(body, pos);
@@ -270,6 +308,7 @@ pub const RegexVm = struct {
             snap.restore(self.starts, self.ends);
             return false;
         }
+
         if (!positive) snap.restore(self.starts, self.ends);
         if (self.run(next, pos)) return true;
         snap.restore(self.starts, self.ends);
@@ -296,11 +335,17 @@ pub const RegexVm = struct {
                     pc += 1;
                 },
                 .anchor_start => {
-                    if (pos != 0 and (!self.re.flags.multiline or !isLineTerminator(self.input[pos - 1]))) return false;
+                    if (pos != 0 and (!self.re.flags.multiline or !isLineTerminator(self.input[pos - 1]))) {
+                        return false;
+                    }
+
                     pc += 1;
                 },
                 .anchor_end => {
-                    if (pos != self.input.len and (!self.re.flags.multiline or !isLineTerminator(self.input[pos]))) return false;
+                    if (pos != self.input.len and (!self.re.flags.multiline or !isLineTerminator(self.input[pos]))) {
+                        return false;
+                    }
+
                     pc += 1;
                 },
                 .word_boundary => |positive| {
@@ -361,9 +406,12 @@ pub const RegexVm = struct {
         if (only_once and !re.flags.ignore_case) {
             var p = lead_pc;
             while (p < re.code.len and re.code[p] == .char) : (p += 1) {
-                if (from + (p - lead_pc) >= input.len or input[from + (p - lead_pc)] != re.code[p].char) return null;
+                if (from + (p - lead_pc) >= input.len or input[from + (p - lead_pc)] != re.code[p].char) {
+                    return null;
+                }
             }
         }
+
         const cap_n = re.capture_count;
         const rep_n = re.rep_slots;
         var starts_buf: [max_stack_caps]?usize = undefined;
@@ -386,17 +434,22 @@ pub const RegexVm = struct {
         };
         var pos = from;
         while (pos <= input.len) {
-            if (lead_char) |ch| if (!only_once) {
-                pos = std.mem.indexOfScalarPos(u16, input, pos, ch) orelse return null;
-            };
+            if (lead_char) |ch| {
+                if (!only_once) {
+                    pos = std.mem.indexOfScalarPos(u16, input, pos, ch) orelse return null;
+                }
+            }
+
             if (cap_n > 0) {
                 @memset(starts, null);
                 @memset(ends, null);
             }
+
             if (rep_n > 0) {
                 @memset(counters, 0);
                 @memset(marks, std.math.maxInt(usize));
             }
+
             var vm = RegexVm{ .re = re, .input = input, .starts = starts, .ends = ends, .counters = counters, .marks = marks };
             if (vm.run(0, pos)) {
                 if (comptime !with_groups) return .{ .start = pos, .end = vm.end_pos };
@@ -405,14 +458,17 @@ pub const RegexVm = struct {
                     for (0..cap_n) |i| {
                         g[i] = if (starts[i] != null and ends[i] != null) .{ .start = starts[i].?, .end = ends[i].? } else null;
                     }
+
                     break :blk g;
                 };
                 return .{ .re = re, .start = pos, .end = vm.end_pos, .groups = groups };
             }
+
             if (only_once) return null;
             if (pos == input.len) break;
             pos = RegexBuiltin.advanceIndex(input, pos, re.flags.isUnicode());
         }
+
         return null;
     }
 

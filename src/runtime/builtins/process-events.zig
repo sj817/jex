@@ -41,12 +41,15 @@ pub const ProcessEvents = struct {
     fn on(args: []const V, once: bool, prepend: bool) V {
         if (!use_arc) fail("process events require ARC");
         defer Builtins.release(args);
+
         if (args.len < 2 or !args[0].isStr()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"event\" argument must be of type string");
         }
+
         if (!args[1].isCall()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
         }
+
         const ev_name = args[0].asStr().bytes;
         const item = Listener{
             .event = allocator.dupe(u8, ev_name) catch @panic("out of memory"),
@@ -58,20 +61,27 @@ pub const ProcessEvents = struct {
         } else {
             list.append(allocator, item) catch @panic("out of memory");
         }
+
         if (comptime feat.cp_ipc) {
-            if (eq(u8, ev_name, "message") or eq(u8, ev_name, "disconnect")) NodeCpIpc.ensureChildIpc();
+            if (eq(u8, ev_name, "message") or eq(u8, ev_name, "disconnect")) {
+                NodeCpIpc.ensureChildIpc();
+            }
         }
+
         return .undef;
     }
 
     fn off(args: []const V) V {
         defer Builtins.release(args);
+
         if (args.len < 2 or !args[0].isStr()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"event\" argument must be of type string");
         }
+
         if (!args[1].isCall()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
         }
+
         const ev_name = args[0].asStr().bytes;
         var i = list.items.len;
         while (i > 0) {
@@ -82,11 +92,13 @@ pub const ProcessEvents = struct {
                 return .undef;
             }
         }
+
         return .undef;
     }
 
     fn removeAllListeners(args: []const V) V {
         defer Builtins.release(args);
+
         if (args.len == 0 or args[0].isUndef()) {
             var saved = list;
             list = .empty;
@@ -94,6 +106,7 @@ pub const ProcessEvents = struct {
             saved.deinit(allocator);
             return .undef;
         }
+
         if (!args[0].isStr()) return .undef;
         const target = args[0].asStr().bytes;
         var i: usize = 0;
@@ -104,12 +117,14 @@ pub const ProcessEvents = struct {
                 i += 1;
             }
         }
+
         return .undef;
     }
 
     fn emitSlice(ev_name: []const u8, ev_args: []const V) bool {
         var snap: std.ArrayList(V) = .empty;
         defer snap.deinit(allocator);
+
         var i: usize = 0;
         while (i < list.items.len) {
             const item = list.items[i];
@@ -124,6 +139,7 @@ pub const ProcessEvents = struct {
                 i += 1;
             }
         }
+
         if (snap.items.len == 0) return false;
         var ran = false;
         for (snap.items) |cb| {
@@ -131,22 +147,27 @@ pub const ProcessEvents = struct {
                 ran = true;
                 NodeEvents.callBorrowed(cb.asCall(), ev_args).drop();
             }
+
             cb.drop();
         }
+
         return ran;
     }
 
     fn emit(args: []const V) V {
         defer Builtins.release(args);
+
         if (args.len < 1 or !args[0].isStr()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"event\" argument must be of type string");
         }
+
         const had = emitSlice(args[0].asStr().bytes, args[1..]);
         return boolean(had);
     }
 
     fn listenerCount(args: []const V) V {
         defer Builtins.release(args);
+
         if (args.len < 1 or !args[0].isStr()) return num(0);
         const target = args[0].asStr().bytes;
         const filter_cb: ?V = if (args.len > 1 and args[1].isCall()) args[1] else null;
@@ -156,27 +177,33 @@ pub const ProcessEvents = struct {
                 count += 1;
             }
         }
+
         return Builtins.size(count);
     }
 
     fn listeners(args: []const V) V {
         defer Builtins.release(args);
+
         if (args.len < 1 or !args[0].isStr()) return Collection.make(true, &.{});
         const target = args[0].asStr().bytes;
         var out: std.ArrayList(V) = .empty;
         defer out.deinit(allocator);
+
         for (list.items) |item| {
             if (eq(u8, item.event, target)) {
                 out.append(allocator, item.cb.read()) catch @panic("out of memory");
             }
         }
+
         return Collection.make(true, out.items);
     }
 
     fn eventNames(args: []const V) V {
         defer Builtins.release(args);
+
         var out: std.ArrayList(V) = .empty;
         defer out.deinit(allocator);
+
         for (list.items) |item| {
             var seen = false;
             for (out.items) |existing| {
@@ -185,10 +212,12 @@ pub const ProcessEvents = struct {
                     break;
                 }
             }
+
             if (!seen) {
                 out.append(allocator, RtHelpers.makeStr(item.event)) catch @panic("out of memory");
             }
         }
+
         return Collection.make(true, out.items);
     }
 
@@ -203,12 +232,21 @@ pub const ProcessEvents = struct {
     }
 
     fn call(comptime name: []const u8, args: []const V) ?V {
-        if (comptime eq(u8, name, "process_on") or eq(u8, name, "process_addListener")) return on(args, false, false);
+        if (comptime eq(u8, name, "process_on") or eq(u8, name, "process_addListener")) {
+            return on(args, false, false);
+        }
+
         if (comptime eq(u8, name, "process_once")) return on(args, true, false);
         if (comptime eq(u8, name, "process_prependListener")) return on(args, false, true);
         if (comptime eq(u8, name, "process_prependOnceListener")) return on(args, true, true);
-        if (comptime eq(u8, name, "process_off") or eq(u8, name, "process_removeListener")) return off(args);
-        if (comptime eq(u8, name, "process_removeAllListeners")) return removeAllListeners(args);
+        if (comptime eq(u8, name, "process_off") or eq(u8, name, "process_removeListener")) {
+            return off(args);
+        }
+
+        if (comptime eq(u8, name, "process_removeAllListeners")) {
+            return removeAllListeners(args);
+        }
+
         if (comptime eq(u8, name, "process_emit")) return emit(args);
         if (comptime eq(u8, name, "process_listenerCount")) return listenerCount(args);
         if (comptime eq(u8, name, "process_listeners")) return listeners(args);

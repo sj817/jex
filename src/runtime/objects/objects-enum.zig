@@ -36,17 +36,23 @@ pub const ObjectsEnum = struct {
         const n = std.fmt.parseInt(u64, key, 10) catch return null;
         return if (n < 0xFFFFFFFF) @intCast(n) else null;
     }
+
     fn lessIndex(_: void, a: IndexPair, b: IndexPair) bool {
         return a.index < b.index;
     }
+
     inline fn isPureShapeNoIndex(c: *const Collection) bool {
         if (c.shape_id == 0 or c.is_error or c.has_accessor or c.has_proto) return false;
         if (c.isDense()) {
             var kbuf: [ShapeTable.max_dense_props]V = undefined;
-            if (ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]) != c.items.len) return false;
+            if (ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]) != c.items.len) {
+                return false;
+            }
             for (kbuf[0..c.items.len]) |kv| {
                 const kb = kv.asStr().bytes;
-                if (kb.len == 0 or kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and arrayIndex(kb) != null)) return false;
+                if (kb.len == 0 or kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and arrayIndex(kb) != null)) {
+                    return false;
+                }
             }
             return true;
         }
@@ -54,16 +60,24 @@ pub const ObjectsEnum = struct {
         while (i < c.items.len) : (i += 2) {
             if (!c.items[i].isStr()) return false;
             const kb = c.items[i].asStr().bytes;
-            if (kb.len == 0 or kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and arrayIndex(kb) != null)) return false;
+            if (kb.len == 0 or kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and arrayIndex(kb) != null)) {
+                return false;
+            }
         }
         return true;
     }
+
     fn freeKeys(keys: []V) void {
         Builtins.release(keys);
         allocator.free(keys);
     }
+
     fn assignChecked(dst: *Collection, dst_owner: ?*Collection, key: V, val: V) bool {
-        if (dst_owner) |o| if (o.id != dst.id) CollectionOps.checkCycleNamed(o, if (key.isStr()) key.asStr().bytes else "[symbol]", val);
+        if (dst_owner) |o| {
+            if (o.id != dst.id) {
+                CollectionOps.checkCycleNamed(o, if (key.isStr()) key.asStr().bytes else "[symbol]", val);
+            }
+        }
         dst.assignProp(key, val);
         return pending == null;
     }
@@ -132,6 +146,7 @@ pub const ObjectsEnum = struct {
         for (indices, 0..) |pair, k| out[k] = RtHelpers.makeStr(seen.items[pair.pos]);
         return out;
     }
+
     fn ownIndices(items: []const V) []usize {
         var str_count: usize = 0;
         var numeric_count: usize = 0;
@@ -148,7 +163,9 @@ pub const ObjectsEnum = struct {
             i = 0;
             while (i < items.len) : (i += 2) {
                 if (!items[i].isStr()) continue;
-                if (items[i].asStr().bytes.len > 0 and items[i].asStr().bytes[0] == 0) continue;
+                if (items[i].asStr().bytes.len > 0 and items[i].asStr().bytes[0] == 0) {
+                    continue;
+                }
                 order[k] = i;
                 k += 1;
             }
@@ -174,17 +191,20 @@ pub const ObjectsEnum = struct {
         for (indices, 0..) |pair, k| order[k] = pair.pos;
         return order;
     }
+
     fn indexKey(i: usize) V {
         var buf: [32]u8 = undefined;
         const text = std.fmt.bufPrint(&buf, "{d}", .{i}) catch unreachable;
         return String.adopt(allocator.dupe(u8, text) catch @panic("out of memory"));
     }
+
     fn keyString(v: V) V {
         if (v.isStr()) return v.read();
         var buf: [64]u8 = undefined;
         const text = Collection.property(v, &buf);
         return String.adopt(allocator.dupe(u8, text) catch @panic("out of memory"));
     }
+
     inline fn pushEnum(comptime mode: IterMode, out: *std.ArrayList(V), key: V, val: V) void {
         const item: V = switch (mode) {
             .keys => key,
@@ -193,6 +213,7 @@ pub const ObjectsEnum = struct {
         };
         out.append(allocator, item) catch @panic("out of memory");
     }
+
     fn enumCallable(comptime mode: IterMode, c: Callable, out_items: *std.ArrayList(V)) bool {
         const p = CallableProps.getProps(c) orelse return true;
         const keys = ownVisibleKeys(p, false);
@@ -202,7 +223,7 @@ pub const ObjectsEnum = struct {
             if (comptime mode == .keys) {
                 out_items.append(allocator, kv.read()) catch @panic("out of memory");
             } else {
-                const val = LangOps.readOwnProp(V.makeCol(p), kv.asStr().bytes) orelse .undef;
+                const val = LangOps.readOwnProp(V.makeCol(p), kv.asStr().bytes) orelse V.undef;
                 if (pending != null) {
                     val.drop();
                     Builtins.release(out_items.items);
@@ -214,6 +235,7 @@ pub const ObjectsEnum = struct {
         }
         return true;
     }
+
     fn objectEnum(comptime mode: IterMode, args: []const V) V {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
@@ -246,6 +268,7 @@ pub const ObjectsEnum = struct {
                             .{ .k = "input", .v = inp },
                             .{ .k = "groups", .v = grp },
                         };
+
                         for (extras) |ex_item| pushEnum(mode, &out_items, str(ex_item.k), if (mode == .keys) .undef else ex_item.v.read());
                     }
                 }
@@ -258,7 +281,10 @@ pub const ObjectsEnum = struct {
                     arr.asCol().allocItems(count);
                     if (c.isDense()) {
                         var kbuf: [ShapeTable.max_dense_props]V = undefined;
-                        if (mode != .values) _ = ShapeTable.fillKeys(c.shape_id, kbuf[0..count]);
+                        if (mode != .values) {
+                            _ = ShapeTable.fillKeys(c.shape_id, kbuf[0..count]);
+                        }
+
                         for (arr.asCol().items, 0..) |*slot, k| slot.* = switch (mode) {
                             .keys => kbuf[k].read(),
                             .values => c.items[k].read(),
@@ -272,20 +298,23 @@ pub const ObjectsEnum = struct {
                             .entries => Collection.make(true, &.{ c.items[i].read(), c.items[i + 1].read() }),
                         };
                     }
+
                     return arr;
                 }
+
                 const keys = ownVisibleKeys(c, c.is_error);
                 defer freeKeys(keys);
                 for (keys) |kv| {
                     if (comptime mode == .keys) {
                         out_items.append(allocator, kv.read()) catch @panic("out of memory");
                     } else {
-                        const val = LangOps.readOwnProp(obj, kv.asStr().bytes) orelse .undef;
+                        const val = LangOps.readOwnProp(obj, kv.asStr().bytes) orelse V.undef;
                         if (pending != null) {
                             val.drop();
                             Builtins.release(out_items.items);
                             return .undef;
                         }
+
                         const item: V = if (comptime mode == .values) val else Collection.make(true, &.{ kv.read(), val });
                         out_items.append(allocator, item) catch @panic("out of memory");
                     }
@@ -301,11 +330,19 @@ pub const ObjectsEnum = struct {
                     pushEnum(mode, &out_items, if (mode == .values) .undef else indexKey(i), v);
                 }
             },
-            .proxy => if (comptime feat.proxy) if (!ProxyHooks.proxyEnum(mode, obj, &out_items)) return .undef,
+            .proxy => {
+                if (comptime feat.proxy) {
+                    if (!ProxyHooks.proxyEnum(mode, obj, &out_items)) {
+                        return .undef;
+                    }
+                }
+            },
             .map, .set, .weak_map, .weak_set, .bigint, .symbol, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => {},
         }
+
         return Collection.make(true, out_items.items);
     }
+
     fn objectFromEntries(args: []const V) V {
         defer Builtins.release(args);
         const src = Builtins.arg(args, 0);
@@ -313,6 +350,7 @@ pub const ObjectsEnum = struct {
             if (pending != null) return .undef;
             return Flow.throwError("TypeError", "Object.fromEntries input is not iterable");
         }
+
         var pack: Pack = .{};
         defer pack.free();
         var iter = Iterator.initBorrowed(src);
@@ -323,12 +361,14 @@ pub const ObjectsEnum = struct {
                 Builtins.release(pack.values.items);
                 return Flow.throwError("TypeError", "Iterator value is not an entry object");
             }
+
             const raw_key = Collection.getBorrowed(pair, num(0));
             defer raw_key.drop();
             if (pending != null) {
                 Builtins.release(pack.values.items);
                 return .undef;
             }
+
             const val = Collection.getBorrowed(pair, num(1));
             if (pending != null) {
                 val.drop();
@@ -337,12 +377,15 @@ pub const ObjectsEnum = struct {
             }
             pack.field(keyString(raw_key), val);
         }
+
         if (pending != null) {
             Builtins.release(pack.values.items);
             return .undef;
         }
+
         return Collection.make(false, pack.values.items);
     }
+
     fn objectAssign(args: []const V) V {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
@@ -364,15 +407,17 @@ pub const ObjectsEnum = struct {
                 defer freeKeys(keys);
                 for (keys) |kv| {
                     if (eq(u8, kv.asStr().bytes, "prototype")) continue;
-                    const val = LangOps.readOwnProp(V.makeCol(sc), kv.asStr().bytes) orelse .undef;
+                    const val = LangOps.readOwnProp(V.makeCol(sc), kv.asStr().bytes) orelse V.undef;
                     if (pending != null) {
                         val.drop();
                         return .undef;
                     }
+
                     if (!assignChecked(dst, dst_owner, kv.read(), val)) return .undef;
                 }
                 continue;
             }
+
             if (src.isStr()) {
                 const s = Builtins.units(src.asStr().bytes);
                 defer allocator.free(s);
@@ -382,6 +427,7 @@ pub const ObjectsEnum = struct {
                 }
                 continue;
             }
+
             if (!src.isCol()) continue;
             const sc = src.asCol();
             switch (sc.kind) {
@@ -390,14 +436,17 @@ pub const ObjectsEnum = struct {
                         dst.assignProp(indexKey(i), item.read());
                         if (pending != null) return .undef;
                     }
-                    if (sc.arrayExtras()) |ex| if (ex.match_index) |idx| {
-                        dst.assignProp(str("index"), num(@floatFromInt(idx)));
-                        if (pending != null) return .undef;
-                        dst.assignProp(str("input"), if (ex.match_input) |iv| iv.read() else .undef);
-                        if (pending != null) return .undef;
-                        dst.assignProp(str("groups"), if (ex.match_groups) |gv| gv.read() else .undef);
-                        if (pending != null) return .undef;
-                    };
+
+                    if (sc.arrayExtras()) |ex| {
+                        if (ex.match_index) |idx| {
+                            dst.assignProp(str("index"), num(@floatFromInt(idx)));
+                            if (pending != null) return .undef;
+                            dst.assignProp(str("input"), if (ex.match_input) |iv| iv.read() else .undef);
+                            if (pending != null) return .undef;
+                            dst.assignProp(str("groups"), if (ex.match_groups) |gv| gv.read() else .undef);
+                            if (pending != null) return .undef;
+                        }
+                    }
                 },
                 .object => {
                     if (sc.id == dst.id) continue;
@@ -412,16 +461,19 @@ pub const ObjectsEnum = struct {
                         }
                         continue;
                     }
+
                     const keys = ownVisibleKeys(sc, sc.is_error);
                     defer freeKeys(keys);
                     for (keys) |kv| {
-                        const val = LangOps.readOwnProp(src, kv.asStr().bytes) orelse .undef;
+                        const val = LangOps.readOwnProp(src, kv.asStr().bytes) orelse V.undef;
                         if (pending != null) {
                             val.drop();
                             return .undef;
                         }
+
                         if (!assignChecked(dst, dst_owner, kv.read(), val)) return .undef;
                     }
+
                     if (comptime feat.symbol) {
                         if (!sc.isDense()) {
                             var si: usize = 0;
@@ -448,10 +500,17 @@ pub const ObjectsEnum = struct {
                         if (pending != null) return .undef;
                     }
                 },
-                .proxy => if (comptime feat.proxy) if (!ProxyHooks.assignFromProxy(dst, src)) return .undef,
+                .proxy => {
+                    if (comptime feat.proxy) {
+                        if (!ProxyHooks.assignFromProxy(dst, src)) {
+                            return .undef;
+                        }
+                    }
+                },
                 .map, .set, .weak_map, .weak_set, .bigint, .symbol, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => {},
             }
         }
+
         return target.read();
     }
 };

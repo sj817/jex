@@ -51,11 +51,20 @@ pub const BroadcastChannelObj = struct {
     }
 
     fn reaches(self: *const BroadcastChannelObj, target: *Collection) bool {
-        if (self.onmessage.storage()) |n| if (n.reaches(target)) return true;
-        if (self.onmessageerror.storage()) |n| if (n.reaches(target)) return true;
-        for (self.listeners.items) |it| {
-            if (it.cb.storage()) |n| if (n.reaches(target)) return true;
+        if (self.onmessage.storage()) |n| {
+            if (n.reaches(target)) return true;
         }
+
+        if (self.onmessageerror.storage()) |n| {
+            if (n.reaches(target)) return true;
+        }
+
+        for (self.listeners.items) |it| {
+            if (it.cb.storage()) |n| {
+                if (n.reaches(target)) return true;
+            }
+        }
+
         return false;
     }
 };
@@ -83,6 +92,7 @@ pub const BroadcastRuntime = struct {
             const col = channels.pop().?;
             col.data.broadcast_channel.?.clearHandlers();
         }
+
         channels.clearAndFree(allocator);
         pending_count = 0;
     }
@@ -97,6 +107,7 @@ pub const BroadcastChannelBuiltin = struct {
         if (args.len == 0) {
             return Flow.throwError("TypeError", "Failed to construct 'BroadcastChannel': 1 argument required");
         }
+
         const ch_name = RtHelpers.toWebString(args[0]);
         const bc = allocator.create(BroadcastChannelObj) catch @panic("out of memory");
         bc.* = .{
@@ -111,8 +122,18 @@ pub const BroadcastChannelBuiltin = struct {
 
     fn getProperty(self: *const BroadcastChannelObj, name: []const u8) V {
         if (eq(u8, name, "name")) return RtHelpers.makeStr(self.name);
-        if (eq(u8, name, "onmessage")) return if (self.onmessage.isUndef()) V.nil else self.onmessage.read();
-        if (eq(u8, name, "onmessageerror")) return if (self.onmessageerror.isUndef()) V.nil else self.onmessageerror.read();
+        if (eq(u8, name, "onmessage")) {
+            return if (self.onmessage.isUndef()) V.nil;
+        } else {
+            self.onmessage.read();
+        }
+
+        if (eq(u8, name, "onmessageerror")) {
+            return if (self.onmessageerror.isUndef()) V.nil;
+        } else {
+            self.onmessageerror.read();
+        }
+
         const methods = [_][]const u8{
             "postMessage",
             "close",
@@ -125,6 +146,7 @@ pub const BroadcastChannelBuiltin = struct {
         for (methods) |meth| {
             if (eq(u8, name, meth)) fail("BroadcastChannel methods require direct calls");
         }
+
         return .undef;
     }
 
@@ -138,6 +160,7 @@ pub const BroadcastChannelBuiltin = struct {
                 if (node.reaches(col)) fail("cyclic reference");
             }
         }
+
         const next: V = if (value.isCall()) value.read() else .undef;
         const slot = if (is_msg) &bc.onmessage else &bc.onmessageerror;
         const old = slot.*;
@@ -161,6 +184,7 @@ pub const BroadcastChannelBuiltin = struct {
                 i += 1;
             }
         }
+
         return snap;
     }
 
@@ -184,6 +208,7 @@ pub const BroadcastChannelBuiltin = struct {
             defer handler.drop();
             NodeEvents.callBorrowed(handler.asCall(), &.{ev_v}).drop();
         }
+
         if (pending == null and !dst.closed) {
             var snap = snapshotListeners(dst, false);
             defer RtHelpers.dropList(&snap);
@@ -192,6 +217,7 @@ pub const BroadcastChannelBuiltin = struct {
                 NodeEvents.callBorrowed(cb.asCall(), &.{ev_v}).drop();
             }
         }
+
         return .undef;
     }
 
@@ -200,12 +226,14 @@ pub const BroadcastChannelBuiltin = struct {
             pending = RtHelpers.makeDomError("InvalidStateError", "BroadcastChannel is closed", 11);
             return .undef;
         }
+
         const msg_arg = Builtins.arg(args, 0);
         const first_clone = WebGlobals.structuredClone(&.{msg_arg.read()});
         if (pending != null) {
             first_clone.drop();
             return .undef;
         }
+
         var used_first = false;
         for (BroadcastRuntime.channels.items) |dst_col| {
             if (dst_col.id == base.asCol().id) continue;
@@ -219,10 +247,12 @@ pub const BroadcastChannelBuiltin = struct {
                 payload.drop();
                 return .undef;
             }
+
             BroadcastRuntime.pending_count += 1;
             const cb = Callable.make(deliverThunk, 0, 0, &.{ dst_col.read(), payload });
             Microtasks.enqueue(.{ .callback = cb });
         }
+
         if (!used_first) first_clone.drop();
         return .undef;
     }
@@ -240,10 +270,12 @@ pub const BroadcastChannelBuiltin = struct {
         if (args.len < 2) {
             return Flow.throwError("TypeError", "BroadcastChannel listener method requires at least 2 arguments");
         }
+
         if (args[1].isNil() or args[1].isUndef()) return .undef;
         if (!args[1].isCall()) {
             return Flow.throwError("TypeError", "BroadcastChannel listener must be a function");
         }
+
         const ev_type = RtHelpers.toWebString(args[0]);
         defer allocator.free(ev_type);
         const is_err = if (eq(u8, ev_type, "message"))
@@ -258,10 +290,12 @@ pub const BroadcastChannelBuiltin = struct {
             for (bc.listeners.items) |it| {
                 if (it.is_error == is_err and V.same(it.cb, args[1])) return .undef;
             }
+
             if (args[1].storage()) |node| {
                 Collection.epoch += 1;
                 if (node.reaches(base.asCol())) fail("cyclic reference");
             }
+
             bc.listeners.append(allocator, .{
                 .is_error = is_err,
                 .cb = args[1].read(),
@@ -275,6 +309,7 @@ pub const BroadcastChannelBuiltin = struct {
                 }
             }
         }
+
         return .undef;
     }
 
@@ -282,11 +317,13 @@ pub const BroadcastChannelBuiltin = struct {
         if (args.len < 1 or !args[0].isCol() or args[0].asCol().kind != .web_event) {
             return Flow.throwError("TypeError", "BroadcastChannel.dispatchEvent requires an Event argument");
         }
+
         const ev_col = args[0].asCol();
         const ev = ev_col.data.web_event.?;
         if (ev.dispatching) {
             return Flow.throwError("InvalidStateError", "The event is already being dispatched.");
         }
+
         ev.beginDispatch(base);
         defer ev.endDispatch(ev_col, base.asCol());
         const is_err = if (eq(u8, ev.ev_type, "message"))
@@ -301,6 +338,7 @@ pub const BroadcastChannelBuiltin = struct {
             defer h.drop();
             NodeEvents.callBorrowed(h.asCall(), &.{args[0]}).drop();
         }
+
         var snap = snapshotListeners(bc, is_err);
         defer RtHelpers.dropList(&snap);
         for (snap.items) |cb| {
@@ -308,6 +346,7 @@ pub const BroadcastChannelBuiltin = struct {
                 NodeEvents.callBorrowed(cb.asCall(), &.{args[0]}).drop();
             }
         }
+
         return boolean(!ev.default_prevented);
     }
 
@@ -318,7 +357,10 @@ pub const BroadcastChannelBuiltin = struct {
         if (comptime eq(u8, name, "addEventListener")) return listenerOp(true, base, args);
         if (comptime eq(u8, name, "removeEventListener")) return listenerOp(false, base, args);
         if (comptime eq(u8, name, "dispatchEvent")) return dispatchEventOp(base, bc, args);
-        if (comptime eq(u8, name, "ref") or eq(u8, name, "unref")) return base.read();
+        if (comptime eq(u8, name, "ref") or eq(u8, name, "unref")) {
+            return base.read();
+        }
+
         fail("unsupported BroadcastChannel method");
     }
 };

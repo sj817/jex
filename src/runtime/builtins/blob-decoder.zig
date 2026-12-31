@@ -40,12 +40,14 @@ pub const BlobObj = struct {
     fn dupeBytes(s: []const u8) []u8 {
         return if (s.len == 0) &.{} else allocator.dupe(u8, s) catch @panic("out of memory");
     }
+
     fn deinit(self: *BlobObj) void {
         if (self.data.len > 0) allocator.free(self.data);
         if (self.mime.len > 0) allocator.free(self.mime);
         if (self.name.len > 0) allocator.free(self.name);
         allocator.destroy(self);
     }
+
     fn clone(self: *const BlobObj) *BlobObj {
         const b = allocator.create(BlobObj) catch @panic("out of memory");
         b.* = .{
@@ -68,6 +70,7 @@ pub const BlobBuiltin = struct {
         for (raw) |c| {
             if (c < 0x20 or c > 0x7E) return &.{};
         }
+
         const out = allocator.alloc(u8, raw.len) catch @panic("out of memory");
         for (raw, 0..) |c, i| out[i] = std.ascii.toLower(c);
         return out;
@@ -99,12 +102,15 @@ pub const BlobBuiltin = struct {
             out.appendSlice(allocator, bytes) catch @panic("out of memory");
             return;
         }
+
         if (part.isCol() and part.asCol().kind == .blob) {
             out.appendSlice(allocator, part.asCol().data.blob.?.data) catch @panic("out of memory");
             return;
         }
+
         const text = RtHelpers.toWebString(part);
         defer allocator.free(text);
+
         if (native_endings) {
             appendNativeLineEndings(out, text);
         } else {
@@ -125,18 +131,22 @@ pub const BlobBuiltin = struct {
             _ = Flow.throwError("TypeError", "Blob options must be an object");
             return null;
         }
+
         const obj = opts_arg.asCol();
         if (obj.lookup("type")) |slot| {
             if (!slot.*.isUndef()) {
                 const raw = RtHelpers.toWebString(slot.*);
                 defer allocator.free(raw);
+
                 res.mime = normalizeType(raw);
             }
         }
+
         if (obj.lookup("endings")) |slot| {
             if (!slot.*.isUndef()) {
                 const raw = RtHelpers.toWebString(slot.*);
                 defer allocator.free(raw);
+
                 if (eq(u8, raw, "native")) {
                     res.native_endings = true;
                 } else if (!eq(u8, raw, "transparent")) {
@@ -146,6 +156,7 @@ pub const BlobBuiltin = struct {
                 }
             }
         }
+
         if (is_file) {
             if (obj.lookup("lastModified")) |slot| {
                 if (!slot.*.isUndef()) {
@@ -154,11 +165,13 @@ pub const BlobBuiltin = struct {
                 }
             }
         }
+
         return res;
     }
 
     fn create(args: []const V, is_file: bool) V {
         defer Builtins.release(args);
+
         if (is_file and args.len < 2)
             return Flow.throwError("TypeError", "File constructor requires at least 2 arguments");
         const parts_arg = Builtins.arg(args, 0);
@@ -168,18 +181,24 @@ pub const BlobBuiltin = struct {
         const opts = parseOptions(opts_arg, is_file) orelse return .undef;
         var ok = false;
         defer if (!ok and opts.mime.len > 0) allocator.free(opts.mime);
+
         const file_name: []u8 = if (is_file) RtHelpers.toWebString(args[1]) else &.{};
         defer if (!ok and file_name.len > 0) allocator.free(file_name);
+
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(allocator);
+
         if (!parts_arg.isUndef()) {
             var iter = Iterator.initBorrowed(parts_arg);
             defer iter.deinit();
+
             while (iter.next()) |item| {
                 defer item.drop();
+
                 appendPart(&buf, item, opts.native_endings);
             }
         }
+
         const lm: f64 = if (!is_file) 0.0 else opts.last_modified orelse if (comptime feat.date) DateBuiltin.dateNow(&.{}).asNum() else 0.0;
         const data: []u8 = if (buf.items.len == 0) &.{} else buf.toOwnedSlice(allocator) catch @panic("out of memory");
         const b = allocator.create(BlobObj) catch @panic("out of memory");
@@ -205,6 +224,7 @@ pub const BlobBuiltin = struct {
             if (eq(u8, name, "name")) return dupStr(b.name);
             if (eq(u8, name, "lastModified")) return num(b.last_modified);
         }
+
         if (eq(u8, name, "slice") or eq(u8, name, "text") or eq(u8, name, "bytes") or eq(u8, name, "arrayBuffer") or eq(u8, name, "stream"))
             fail("Blob methods require direct calls");
         return .undef;
@@ -221,8 +241,10 @@ pub const BlobBuiltin = struct {
             if (!ct_arg.isUndef()) {
                 const raw = RtHelpers.toWebString(ct_arg);
                 defer allocator.free(raw);
+
                 mime = normalizeType(raw);
             }
+
             const out = allocator.create(BlobObj) catch @panic("out of memory");
             out.* = .{
                 .data = BlobObj.dupeBytes(b.data[lo..end]),
@@ -233,6 +255,7 @@ pub const BlobBuiltin = struct {
             };
             return Collection.makeBlob(out);
         }
+
         if (comptime feat.async_rt) {
             if (comptime eq(u8, name, "text")) {
                 if (!use_arc) fail("Promise and async require ARC");
@@ -245,6 +268,7 @@ pub const BlobBuiltin = struct {
                 PromiseBuiltin.resolvePromise(p.asCol(), if (decoded.len == 0) str("") else String.adopt(decoded));
                 return p;
             }
+
             if (comptime eq(u8, name, "bytes")) {
                 if (!use_arc) fail("Promise and async require ARC");
                 const p = Collection.makePromise();
@@ -252,6 +276,7 @@ pub const BlobBuiltin = struct {
                 PromiseBuiltin.resolvePromise(p.asCol(), BufferBuiltin.makeFromRaw(copy, false));
                 return p;
             }
+
             if (comptime eq(u8, name, "arrayBuffer")) {
                 if (!use_arc) fail("Promise and async require ARC");
                 const p = Collection.makePromise();
@@ -262,10 +287,14 @@ pub const BlobBuiltin = struct {
                 return p;
             }
         }
-        if (comptime feat.streams) if (comptime eq(u8, name, "stream")) {
-            if (!use_arc) fail("Web Streams require ARC");
-            return WebStreams.fromBytes(b.data);
-        };
+
+        if (comptime feat.streams) {
+            if (comptime eq(u8, name, "stream")) {
+                if (!use_arc) fail("Web Streams require ARC");
+                return WebStreams.fromBytes(b.data);
+            }
+        }
+
         fail("unsupported Blob method");
     }
 };
@@ -278,6 +307,7 @@ pub const StringDecoderObj = struct {
     fn deinit(self: *StringDecoderObj) void {
         allocator.destroy(self);
     }
+
     fn clone(self: *const StringDecoderObj) *StringDecoderObj {
         const copy = allocator.create(StringDecoderObj) catch @panic("out of memory");
         copy.* = self.*;
@@ -302,6 +332,7 @@ pub const StringDecoderBuiltin = struct {
 
     fn create(args: []const V) V {
         defer Builtins.release(args);
+
         const enc = BufferBuiltin.parseEncoding(Builtins.arg(args, 0)) orelse
             return RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
         const sd = allocator.create(StringDecoderObj) catch @panic("out of memory");
@@ -311,7 +342,10 @@ pub const StringDecoderBuiltin = struct {
 
     fn getProperty(sd: *const StringDecoderObj, name: []const u8) V {
         if (eq(u8, name, "encoding")) return str(encodingName(sd.enc));
-        if (eq(u8, name, "write") or eq(u8, name, "end")) fail("StringDecoder methods require direct calls");
+        if (eq(u8, name, "write") or eq(u8, name, "end")) {
+            fail("StringDecoder methods require direct calls");
+        }
+
         return .undef;
     }
 
@@ -335,11 +369,15 @@ pub const StringDecoderBuiltin = struct {
             const b0 = bytes[bytes.len - 2];
             if (b0 >= 0xE0 and b0 <= 0xF4 and isValidSecond(b0, b_last)) return 2;
         }
+
         if (bytes.len >= 3) {
             const b0 = bytes[bytes.len - 3];
             const b1 = bytes[bytes.len - 2];
-            if (b0 >= 0xF0 and b0 <= 0xF4 and isValidSecond(b0, b1) and isCont(b_last)) return 3;
+            if (b0 >= 0xF0 and b0 <= 0xF4 and isValidSecond(b0, b1) and isCont(b_last)) {
+                return 3;
+            }
         }
+
         return 0;
     }
 
@@ -349,6 +387,7 @@ pub const StringDecoderBuiltin = struct {
             const decoded = TextCodecBuiltin.decodeUtf8(bytes, false).?;
             return if (decoded.len == 0) str("") else String.adopt(decoded);
         }
+
         return BufferBuiltin.decodeBytes(bytes, enc);
     }
 
@@ -357,8 +396,10 @@ pub const StringDecoderBuiltin = struct {
             sd.pending_len = 0;
             return decodeSlice(input, sd.enc);
         }
+
         var combined_buf: ?[]u8 = null;
         defer if (combined_buf) |buf| allocator.free(buf);
+
         const combined: []const u8 = if (sd.pending_len == 0) input else blk: {
             const total = sd.pending_len + input.len;
             const buf = allocator.alloc(u8, total) catch @panic("out of memory");
@@ -371,6 +412,7 @@ pub const StringDecoderBuiltin = struct {
             sd.pending_len = 0;
             return decodeSlice(combined, sd.enc);
         }
+
         const hold: usize = if (sd.enc == .utf8) utf8TrailingIncomplete(combined) else combined.len % 3;
         const emit_len = combined.len - hold;
         sd.pending_len = hold;
@@ -401,6 +443,7 @@ pub const StringDecoderBuiltin = struct {
             );
             return decodeChunk(sd, bytes, false);
         }
+
         if (comptime eq(u8, name, "end")) {
             if (!use_arc) fail("StringDecoder mutation requires ARC");
             const first = Builtins.arg(args, 0);
@@ -409,8 +452,10 @@ pub const StringDecoderBuiltin = struct {
                 if (sd.pending_len == 0) return first.read();
                 const tail = decodeChunk(sd, &.{}, true);
                 defer tail.drop();
+
                 return String.concat(tail.asStr().bytes, first.asStr().bytes);
             }
+
             const bytes = extractView(first) orelse return RtHelpers.throwCodeError(
                 "TypeError",
                 "ERR_INVALID_ARG_TYPE",
@@ -418,6 +463,7 @@ pub const StringDecoderBuiltin = struct {
             );
             return decodeChunk(sd, bytes, true);
         }
+
         fail("unsupported StringDecoder method");
     }
 
@@ -428,11 +474,13 @@ pub const StringDecoderBuiltin = struct {
             Collection.define(frame.receiver, str("\x00sd"), sd_v.read());
             Collection.define(frame.receiver, str("encoding"), str(encodingName(sd_v.asCol().data.string_decoder.?.enc)));
         }
+
         return sd_v;
     }
 
     fn invokeProto(comptime name: []const u8, frame: Frame) V {
         defer Builtins.release(frame.args);
+
         if (frame.receiver.isCol()) {
             const c = frame.receiver.asCol();
             if (c.kind == .string_decoder) return method(name, frame.receiver, frame.args);
@@ -443,9 +491,11 @@ pub const StringDecoderBuiltin = struct {
                 sd.* = .{ .enc = .utf8 };
                 const fresh = Collection.makeStringDecoder(sd);
                 defer fresh.drop();
+
                 return method(name, fresh, frame.args);
             }
         }
+
         return Flow.throwError("TypeError", "StringDecoder method called on incompatible receiver");
     }
 

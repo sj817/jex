@@ -20,11 +20,13 @@ pub const BufferVarInt = struct {
 
     fn isEncoding(args: []const V) V {
         defer Builtins.release(args);
+
         return boolean(args.len > 0 and args[0].isStr() and BufferBuiltin.parseEncoding(args[0]) != null);
     }
 
     fn bufOf(args: []const V) V {
         defer Builtins.release(args);
+
         const out = allocator.alloc(u8, args.len) catch @panic("out of memory");
         for (args, 0..) |v, i| out[i] = BufferBuiltin.toByte(v);
         return BufferBuiltin.makeFromRaw(out, true);
@@ -35,11 +37,13 @@ pub const BufferVarInt = struct {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", msg);
             return null;
         }
+
         const x = v.asNum();
         if (!std.math.isFinite(x) or @trunc(x) != x or x < @as(f64, @floatFromInt(lo)) or x > @as(f64, @floatFromInt(hi))) {
             _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", msg);
             return null;
         }
+
         return if (x == 0.0) 0 else @as(i64, @intFromFloat(x));
     }
 
@@ -50,10 +54,12 @@ pub const BufferVarInt = struct {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"offset\" argument must be of type number");
             return null;
         }
+
         if (width > buf_len) {
             _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"offset\" is out of range");
             return null;
         }
+
         const off_i = checkIntInRange(off_v, 0, @intCast(buf_len - width), "The value of \"offset\" is out of range") orelse return null;
         return .{ .off = @intCast(off_i), .width = width };
     }
@@ -66,11 +72,13 @@ pub const BufferVarInt = struct {
         } else {
             for (0..b.width) |i| raw |= @as(u64, slice[b.off + i]) << @as(u6, @intCast(i * 8));
         }
+
         if (comptime is_signed) {
             const shift: u6 = @intCast(64 - b.width * 8);
             const signed_val: i64 = @as(i64, @bitCast(raw << shift)) >> shift;
             return num(@floatFromInt(signed_val));
         }
+
         return num(@floatFromInt(raw));
     }
 
@@ -93,6 +101,7 @@ pub const BufferVarInt = struct {
                 slice[b.off + i] = @truncate(raw >> shift);
             }
         }
+
         return Builtins.size(b.off + b.width);
     }
 
@@ -115,14 +124,29 @@ pub const BufferVarInt = struct {
             .{ "writeUint32BE", "writeUInt32BE" },
             .{ "writeUint32LE", "writeUInt32LE" },
         }) |pair| {
-            if (comptime eq(u8, name, pair[0])) return BufferOps.intMethod(pair[1], slice, args);
+            if (comptime eq(u8, name, pair[0])) {
+                return BufferOps.intMethod(pair[1], slice, args);
+            }
         }
-        if (comptime eq(u8, name, "readUIntLE") or eq(u8, name, "readUintLE")) return readVarInt(false, false, slice, args);
-        if (comptime eq(u8, name, "readUIntBE") or eq(u8, name, "readUintBE")) return readVarInt(false, true, slice, args);
+
+        if (comptime eq(u8, name, "readUIntLE") or eq(u8, name, "readUintLE")) {
+            return readVarInt(false, false, slice, args);
+        }
+
+        if (comptime eq(u8, name, "readUIntBE") or eq(u8, name, "readUintBE")) {
+            return readVarInt(false, true, slice, args);
+        }
+
         if (comptime eq(u8, name, "readIntLE")) return readVarInt(true, false, slice, args);
         if (comptime eq(u8, name, "readIntBE")) return readVarInt(true, true, slice, args);
-        if (comptime eq(u8, name, "writeUIntLE") or eq(u8, name, "writeUintLE")) return writeVarInt(false, false, slice, args);
-        if (comptime eq(u8, name, "writeUIntBE") or eq(u8, name, "writeUintBE")) return writeVarInt(false, true, slice, args);
+        if (comptime eq(u8, name, "writeUIntLE") or eq(u8, name, "writeUintLE")) {
+            return writeVarInt(false, false, slice, args);
+        }
+
+        if (comptime eq(u8, name, "writeUIntBE") or eq(u8, name, "writeUintBE")) {
+            return writeVarInt(false, true, slice, args);
+        }
+
         if (comptime eq(u8, name, "writeIntLE")) return writeVarInt(true, false, slice, args);
         if (comptime eq(u8, name, "writeIntBE")) return writeVarInt(true, true, slice, args);
         inline for (.{
@@ -134,9 +158,15 @@ pub const BufferVarInt = struct {
             .{ "base64url", BufferEncoding.base64url },
             .{ "ucs2", BufferEncoding.utf16le },
         }) |spec| {
-            if (comptime eq(u8, name, spec[0] ++ "Slice")) return sliceEncoded(slice, args, spec[1]);
-            if (comptime eq(u8, name, spec[0] ++ "Write")) return BufferOps.writeEncoded(slice, args, spec[1]);
+            if (comptime eq(u8, name, spec[0] ++ "Slice")) {
+                return sliceEncoded(slice, args, spec[1]);
+            }
+
+            if (comptime eq(u8, name, spec[0] ++ "Write")) {
+                return BufferOps.writeEncoded(slice, args, spec[1]);
+            }
         }
+
         return null;
     }
 };

@@ -134,7 +134,9 @@ pub const SymbolRuntime = struct {
 
     fn getProperty(sym: *const SymbolObj, name: []const u8) V {
         if (std.mem.eql(u8, name, "description")) {
-            if (sym.desc) |d| return String.adopt(allocator.dupe(u8, d) catch @panic("out of memory"));
+            if (sym.desc) |d| {
+                return String.adopt(allocator.dupe(u8, d) catch @panic("out of memory"));
+            }
             return .undef;
         }
         if (std.mem.eql(u8, name, "toString") or std.mem.eql(u8, name, "valueOf")) {
@@ -158,18 +160,20 @@ pub const SymbolRuntime = struct {
         if (obj.isNil() or obj.isUndef()) {
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         }
-        if (comptime feat.proxy) if (ProxyOps.isProxy(obj)) {
-            const keys = ProxyOps.trapOwnKeys(obj) orelse return .undef;
-            defer allocator.free(keys);
-            var out_p: std.ArrayList(V) = .empty;
-            defer out_p.deinit(allocator);
-            for (keys) |k| {
-                if (k.isCol() and k.asCol().kind == .symbol) {
-                    out_p.append(allocator, k) catch @panic("out of memory");
-                } else k.drop();
+        if (comptime feat.proxy) {
+            if (ProxyOps.isProxy(obj)) {
+                const keys = ProxyOps.trapOwnKeys(obj) orelse return .undef;
+                defer allocator.free(keys);
+                var out_p: std.ArrayList(V) = .empty;
+                defer out_p.deinit(allocator);
+                for (keys) |k| {
+                    if (k.isCol() and k.asCol().kind == .symbol) {
+                        out_p.append(allocator, k) catch @panic("out of memory");
+                    } else k.drop();
+                }
+                return Collection.make(true, out_p.items);
             }
-            return Collection.make(true, out_p.items);
-        };
+        }
         const target_c: ?*Collection = if (obj.isCall())
             CallableProps.getProps(obj.asCall())
         else if (obj.isCol() and obj.asCol().kind == .object)

@@ -9,18 +9,15 @@ const Callable = _zls.Callable;
 const Collection = _zls.Collection;
 const Flow = _zls.Flow;
 const Frame = _zls.Frame;
-const Iterator = _zls.Iterator;
 const NodeStream = _zls.NodeStream;
-const NodeStreamExtra = _zls.NodeStreamExtra;
 const NodeStreamObj = _zls.NodeStreamObj;
 const NodeStreamOps = _zls.NodeStreamOps;
 const PromiseBuiltin = _zls.PromiseBuiltin;
 const RtHelpers = _zls.RtHelpers;
-const StreamPipeline = _zls.StreamPipeline;
+const StreamFromWeb = _zls.StreamFromWeb;
 const StreamRuntime = _zls.StreamRuntime;
 const SymbolRuntime = _zls.SymbolRuntime;
 const V = _zls.V;
-const WebStreamObj = _zls.WebStreamObj;
 const WebStreamOps = _zls.WebStreamOps;
 const WebStreams = _zls.WebStreams;
 const boolean = _zls.boolean;
@@ -31,13 +28,41 @@ var allocator: std.mem.Allocator = undefined;
 var pending: ?V = null;
 // @jex-zls:end
 pub const StreamWebInterop = struct {
+    const readableFromWeb = StreamFromWeb.readableFromWeb;
+    const wFromWebOk = StreamFromWeb.wFromWebOk;
+    const wFromWebErr = StreamFromWeb.wFromWebErr;
+    const wFromWebWrite = StreamFromWeb.wFromWebWrite;
+    const wFromWebFinal = StreamFromWeb.wFromWebFinal;
+    const wFromWebClose = StreamFromWeb.wFromWebClose;
+    const addListener = StreamFromWeb.addListener;
+    const isWebKind = StreamFromWeb.isWebKind;
+    const isNodeRole = StreamFromWeb.isNodeRole;
+    const openWebWritable = StreamFromWeb.openWebWritable;
+    const writableFromWeb = StreamFromWeb.writableFromWeb;
+    const duplexFromWeb = StreamFromWeb.duplexFromWeb;
+    const bridgeNodePair = StreamFromWeb.bridgeNodePair;
+    const duplexFromPairObj = StreamFromWeb.duplexFromPairObj;
+    const makeReadOnlyDuplex = StreamFromWeb.makeReadOnlyDuplex;
+    const duplexFrom = StreamFromWeb.duplexFrom;
+
     fn isAsyncIterable(v: V) bool {
         if (!v.isCol()) return false;
         const c = v.asCol();
-        if (comptime feat.async_rt) if (c.kind == .async_frame and c.data.async_frame.?.gen_mode == .async_gen) return true;
-        if (comptime feat.symbol) if (c.kind == .object) if (c.lookupSymbol(SymbolRuntime.ASYNC_ITERATOR_ID)) |sl| return sl.isCall();
+        if (comptime feat.async_rt) {
+            if (c.kind == .async_frame and c.data.async_frame.?.gen_mode == .async_gen) {
+                return true;
+            }
+        }
+
+        if (comptime feat.symbol) {
+            if (c.kind == .object) {
+                if (c.lookupSymbol(SymbolRuntime.ASYNC_ITERATOR_ID)) |sl| return sl.isCall();
+            }
+        }
+
         return c.kind == .web_stream and c.data.web_stream.?.kind == .readable;
     }
+
     fn stopAsyncPump(st: *Collection, call_return: bool) void {
         if (st.items[2].asBool()) return;
         st.items[2] = boolean(true);
@@ -53,6 +78,7 @@ pub const StreamWebInterop = struct {
             }
         }
     }
+
     fn fromAsyncOnNext(frame: Frame) V {
         defer frame.releaseExtra(1);
         const res = Builtins.arg(frame.args, 0);
@@ -65,6 +91,7 @@ pub const StreamWebInterop = struct {
             stopAsyncPump(st, true);
             return .undef;
         }
+
         const is_obj = res.isCol() and res.asCol().kind == .object;
         const is_done = if (is_obj) (if (res.asCol().lookup("done")) |d| d.truthy() else false) else true;
         const val: V = if (!is_done) (if (res.asCol().lookup("value")) |sl| sl.* else .undef) else .nil;
@@ -73,6 +100,7 @@ pub const StreamWebInterop = struct {
             stopAsyncPump(st, st.items[3].asBool());
             return .undef;
         }
+
         _ = NodeStream.pushInternal(r_col, val, .undef);
         if (pending != null) {
             const err = Flow.caught();
@@ -81,9 +109,16 @@ pub const StreamWebInterop = struct {
             stopAsyncPump(st, true);
             return .undef;
         }
-        if (ns.push_eof or ns.destroyed) stopAsyncPump(st, st.items[3].asBool()) else fromAsyncStep(st);
+
+        if (ns.push_eof or ns.destroyed) {
+            stopAsyncPump(st, st.items[3].asBool());
+        } else {
+            fromAsyncStep(st);
+        }
+
         return .undef;
     }
+
     fn fromAsyncOnErr(frame: Frame) V {
         defer frame.releaseExtra(1);
         const err = Builtins.arg(frame.args, 0);
@@ -94,12 +129,14 @@ pub const StreamWebInterop = struct {
         stopAsyncPump(st, st.items[3].asBool());
         return .undef;
     }
+
     fn fromAsyncStep(st: *Collection) void {
         if (st.items[2].asBool()) return;
         const p = AsyncIterOps.callMethod(st.items[0], 0, .undef);
         defer p.drop();
         WebStreams.attach2(p.asCol(), fromAsyncOnNext, fromAsyncOnErr, &.{V.makeCol(st)});
     }
+
     fn fromAsyncWithRole(role: NodeStreamObj.Role, src: V, opt: V, default_om: bool) V {
         if (!use_arc) fail("node:stream requires ARC");
         const s = allocator.create(NodeStreamObj) catch @panic("out of memory");
@@ -109,11 +146,13 @@ pub const StreamWebInterop = struct {
             allocator.destroy(s);
             return .undef;
         }
+
         if (role == .duplex) {
             s.writable_ended = true;
             s.writable_finished = true;
             s.finish_emitted = true;
         }
+
         const is_web = isWebKind(src, .readable);
         const iter = AsyncIterOps.init(src.read());
         if (pending != null) {
@@ -122,6 +161,7 @@ pub const StreamWebInterop = struct {
             allocator.destroy(s);
             return .undef;
         }
+
         StreamRuntime.all_streams.append(allocator, s) catch @panic("out of memory");
         const r_v = Collection.makeNodeStream(s);
         const st = Collection.make(true, &.{ iter, r_v.read(), boolean(false), boolean(is_web) });
@@ -129,20 +169,27 @@ pub const StreamWebInterop = struct {
         fromAsyncStep(st.asCol());
         return r_v;
     }
+
     fn readableFromAsyncOpts(src: V, opt: V, default_om: bool) V {
         return fromAsyncWithRole(.readable, src, opt, default_om);
     }
+
     fn readableFromAsync(src: V) V {
         return readableFromAsyncOpts(src, .undef, true);
     }
+
     fn rToWebOnData(frame: Frame) V {
         defer Builtins.release(frame.args);
         if (frame.env[0].asCol().items[0].asBool()) return .undef;
         const owner = frame.env[1].asCol().data.web_stream.?.owner orelse return .undef;
         const rs = owner.data.web_stream.?;
-        if (rs.r_state == .readable and !rs.r_close_requested) WebStreams.enqueueChunk(rs, Builtins.arg(frame.args, 0).read());
+        if (rs.r_state == .readable and !rs.r_close_requested) {
+            WebStreams.enqueueChunk(rs, Builtins.arg(frame.args, 0).read());
+        }
+
         return .undef;
     }
+
     fn rToWebOnEnd(frame: Frame) V {
         defer Builtins.release(frame.args);
         const done_box = frame.env[0].asCol();
@@ -152,6 +199,7 @@ pub const StreamWebInterop = struct {
         WebStreams.requestCloseReadable(owner.data.web_stream.?);
         return .undef;
     }
+
     fn rToWebOnErr(frame: Frame) V {
         defer Builtins.release(frame.args);
         const done_box = frame.env[0].asCol();
@@ -161,6 +209,7 @@ pub const StreamWebInterop = struct {
         WebStreams.errorReadable(owner.data.web_stream.?, Builtins.arg(frame.args, 0));
         return .undef;
     }
+
     fn rToWebStart(frame: Frame) V {
         defer Builtins.release(frame.args);
         const ctrl = Builtins.arg(frame.args, 0);
@@ -173,11 +222,13 @@ pub const StreamWebInterop = struct {
             WebStreams.errorReadable(rs, ns.errored);
             return .undef;
         }
+
         if (ns.readable_ended or ns.destroyed) {
             done_box.asCol().items[0] = boolean(true);
             WebStreams.requestCloseReadable(rs);
             return .undef;
         }
+
         addListener(ns, "data", rToWebOnData, 1, false, &.{ done_box.read(), ctrl.read() });
         addListener(ns, "end", rToWebOnEnd, 0, true, &.{ done_box.read(), ctrl.read() });
         addListener(ns, "error", rToWebOnErr, 1, true, &.{ done_box.read(), ctrl.read() });
@@ -187,12 +238,14 @@ pub const StreamWebInterop = struct {
         NodeStream.scheduleDrain(ns_col);
         return .undef;
     }
+
     fn rToWebCancel(frame: Frame) V {
         defer Builtins.release(frame.args);
         frame.env[1].asCol().items[0] = boolean(true);
         NodeStream.destroyInternal(frame.env[0].asCol(), Builtins.arg(frame.args, 0));
         return .undef;
     }
+
     fn readableToWeb(args: []const V) V {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
@@ -200,6 +253,7 @@ pub const StreamWebInterop = struct {
         if (!src.isCol() or src.asCol().kind != .node_stream or !src.asCol().data.node_stream.?.isReadable()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"streamReadable\" argument must be an instance of Readable");
         }
+
         const done_box = Collection.make(true, &.{boolean(false)});
         defer done_box.drop();
         const opts = Collection.make(false, &.{
@@ -208,32 +262,30 @@ pub const StreamWebInterop = struct {
         });
         return WebStreams.readableNew(&.{opts});
     }
-    fn readableFromWeb(args: []const V) V {
-        if (!use_arc) fail("node:stream requires ARC");
-        defer Builtins.release(args);
-        const src = Builtins.arg(args, 0);
-        if (!src.isCol() or src.asCol().kind != .web_stream or src.asCol().data.web_stream.?.kind != .readable) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"readableStream\" argument must be an instance of ReadableStream");
-        }
-        return readableFromAsyncOpts(src, Builtins.arg(args, 1), false);
-    }
+
     fn wToWebErrListener(frame: Frame) V {
         defer Builtins.release(frame.args);
         const owner = frame.env[0].asCol().data.web_stream.?.owner orelse return .undef;
         WebStreamOps.errorWritable(owner.data.web_stream.?, Builtins.arg(frame.args, 0));
         return .undef;
     }
+
     fn wToWebStart(frame: Frame) V {
         defer Builtins.release(frame.args);
         const ctrl = Builtins.arg(frame.args, 0);
         const ns = frame.env[0].asCol().data.node_stream.?;
         if (!ns.errored.isUndef()) {
-            if (ctrl.asCol().data.web_stream.?.owner) |o| WebStreamOps.errorWritable(o.data.web_stream.?, ns.errored);
+            if (ctrl.asCol().data.web_stream.?.owner) |o| {
+                WebStreamOps.errorWritable(o.data.web_stream.?, ns.errored);
+            }
+
             return .undef;
         }
+
         addListener(ns, "error", wToWebErrListener, 1, true, &.{ctrl.read()});
         return .undef;
     }
+
     fn wToWebSettle(frame: Frame) V {
         defer Builtins.release(frame.args);
         if (frame.env.len > 1) {
@@ -241,12 +293,14 @@ pub const StreamWebInterop = struct {
             if (settled.items[0].asBool()) return .undef;
             settled.items[0] = boolean(true);
         }
+
         const err = Builtins.arg(frame.args, 0);
         if (!err.isUndef() and !err.isNil()) {
             PromiseBuiltin.rejectPromise(frame.env[0].asCol(), err.read());
         } else PromiseBuiltin.resolvePromise(frame.env[0].asCol(), .undef);
         return .undef;
     }
+
     fn wToWebWrite(frame: Frame) V {
         defer Builtins.release(frame.args);
         const p = Collection.makePromise();
@@ -256,6 +310,7 @@ pub const StreamWebInterop = struct {
         if (pending != null) PromiseBuiltin.rejectPromise(p.asCol(), Flow.caught());
         return p;
     }
+
     fn wToWebClose(frame: Frame) V {
         defer Builtins.release(frame.args);
         const ns_col = frame.env[0].asCol();
@@ -272,13 +327,16 @@ pub const StreamWebInterop = struct {
             settled.asCol().items[0] = boolean(true);
             PromiseBuiltin.rejectPromise(p.asCol(), Flow.caught());
         }
+
         return p;
     }
+
     fn wToWebAbort(frame: Frame) V {
         defer Builtins.release(frame.args);
         NodeStream.destroyInternal(frame.env[0].asCol(), Builtins.arg(frame.args, 0));
         return .undef;
     }
+
     fn writableToWeb(args: []const V) V {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
@@ -286,6 +344,7 @@ pub const StreamWebInterop = struct {
         if (!dst.isCol() or dst.asCol().kind != .node_stream or !dst.asCol().data.node_stream.?.isWritable()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"streamWritable\" argument must be an instance of Writable");
         }
+
         const sink = Collection.make(false, &.{
             str("start"), Callable.make(wToWebStart, 1, 0, &.{dst.read()}),
             str("write"), Callable.make(wToWebWrite, 2, 0, &.{dst.read()}),
@@ -294,96 +353,9 @@ pub const StreamWebInterop = struct {
         });
         return WebStreams.writableNew(&.{sink});
     }
-    fn wFromWebOk(frame: Frame) V {
-        defer Builtins.release(frame.args);
-        if (frame.env.len > 1) _ = WebStreamOps.releaseLock(frame.env[1].asCol().data.web_stream.?);
-        frame.env[0].asCall().call(&.{}).drop();
-        return .undef;
-    }
-    fn wFromWebErr(frame: Frame) V {
-        defer frame.releaseExtra(1);
-        const err = Builtins.arg(frame.args, 0);
-        if (frame.env.len > 1) _ = WebStreamOps.releaseLock(frame.env[1].asCol().data.web_stream.?);
-        frame.env[0].asCall().call(&.{err}).drop();
-        return .undef;
-    }
-    fn wFromWebWrite(frame: Frame) V {
-        defer Builtins.release(frame.args);
-        const p = WebStreamOps.writerWrite(frame.env[0].asCol(), Builtins.arg(frame.args, 0));
-        defer p.drop();
-        WebStreams.attach2(p.asCol(), wFromWebOk, wFromWebErr, &.{Builtins.arg(frame.args, 2)});
-        return .undef;
-    }
-    fn wFromWebFinal(frame: Frame) V {
-        defer Builtins.release(frame.args);
-        const writer_v = frame.env[0];
-        const p = WebStreamOps.closeDispatch(writer_v.asCol());
-        defer p.drop();
-        WebStreams.attach2(p.asCol(), wFromWebOk, wFromWebErr, &.{ Builtins.arg(frame.args, 0), writer_v });
-        return .undef;
-    }
-    fn wFromWebClose(frame: Frame) V {
-        defer Builtins.release(frame.args);
-        const w = frame.env[0].asCol().data.web_stream.?;
-        if (w.owner != null) _ = WebStreamOps.releaseLock(w);
-        return .undef;
-    }
-    fn addListener(ns: *NodeStreamObj, ev: []const u8, code: *const fn (Frame) V, arity: usize, once: bool, env: []const V) void {
-        const f = Callable.make(code, arity, 0, env);
-        defer f.drop();
-        ns.addListener(ev, f, once);
-    }
-    fn isWebKind(v: V, kind: WebStreamObj.Kind) bool {
-        return v.isCol() and v.asCol().kind == .web_stream and v.asCol().data.web_stream.?.kind == kind;
-    }
-    fn isNodeRole(v: V, want_read: bool) bool {
-        return v.isCol() and v.asCol().kind == .node_stream and (if (want_read) v.asCol().data.node_stream.?.isReadable() else v.asCol().data.node_stream.?.isWritable());
-    }
-    fn openWebWritable(role: NodeStreamObj.Role, w_v: V, r_v: ?V, opt: V) V {
-        const writer_v = WebStreamOps.acquireLock(w_v.asCol(), true);
-        if (pending != null) {
-            writer_v.drop();
-            return .undef;
-        }
-        defer writer_v.drop();
-        const s = allocator.create(NodeStreamObj) catch @panic("out of memory");
-        s.* = .{ .role = role };
-        const ok = NodeStream.applyOptions(s, opt, false);
-        const iter_opt: ?V = if (ok) (if (r_v) |rv| AsyncIterOps.init(rv.read()) else null) else null;
-        if (!ok or pending != null) {
-            if (iter_opt) |it| it.drop();
-            _ = WebStreamOps.releaseLock(writer_v.asCol().data.web_stream.?);
-            s.clearCallbacks();
-            allocator.destroy(s);
-            return .undef;
-        }
-        if (r_v == null and role == .duplex) {
-            s.readable_ended = true;
-            s.end_emitted = true;
-            s.push_eof = true;
-        }
-        s.write_hook = Callable.make(wFromWebWrite, 3, 0, &.{writer_v.read()});
-        s.final_hook = Callable.make(wFromWebFinal, 1, 0, &.{writer_v.read()});
-        addListener(s, "close", wFromWebClose, 0, true, &.{writer_v.read()});
-        StreamRuntime.all_streams.append(allocator, s) catch @panic("out of memory");
-        const out_v = Collection.makeNodeStream(s);
-        if (iter_opt) |iter| {
-            const st = Collection.make(true, &.{ iter, out_v.read(), boolean(false), boolean(true) });
-            defer st.drop();
-            fromAsyncStep(st.asCol());
-        }
-        return out_v;
-    }
-    fn writableFromWeb(args: []const V) V {
-        if (!use_arc) fail("node:stream requires ARC");
-        defer Builtins.release(args);
-        const dst = Builtins.arg(args, 0);
-        if (!isWebKind(dst, .writable)) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"writableStream\" argument must be an instance of WritableStream");
-        }
-        return openWebWritable(.writable, dst, null, Builtins.arg(args, 1));
-    }
+
     const Pred = enum { errored, destroyed, readable, writable, disturbed };
+
     fn streamPred(comptime p: Pred, args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
@@ -399,6 +371,7 @@ pub const StreamWebInterop = struct {
                 .disturbed => boolean(ns.flowing or ns.end_emitted or ns.destroyed or ns.closed),
             };
         }
+
         if (v.asCol().kind == .web_stream) {
             const ws = v.asCol().data.web_stream.?;
             return switch (p) {
@@ -414,23 +387,30 @@ pub const StreamWebInterop = struct {
                 .disturbed => boolean(if (ws.kind == .readable) ws.r_locked or ws.r_state != .readable else if (ws.kind == .writable) ws.w_locked or ws.w_state != .readable else false),
             };
         }
+
         return non_res;
     }
+
     fn isErrored(args: []const V) V {
         return streamPred(.errored, args);
     }
+
     fn isDestroyed(args: []const V) V {
         return streamPred(.destroyed, args);
     }
+
     fn isReadable(args: []const V) V {
         return streamPred(.readable, args);
     }
+
     fn isWritable(args: []const V) V {
         return streamPred(.writable, args);
     }
+
     fn isDisturbed(args: []const V) V {
         return streamPred(.disturbed, args);
     }
+
     fn duplexToWeb(args: []const V) V {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
@@ -438,154 +418,20 @@ pub const StreamWebInterop = struct {
         if (!src.isCol() or src.asCol().kind != .node_stream or !src.asCol().data.node_stream.?.matchesRole(.duplex)) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"streamDuplex\" argument must be an instance of Duplex");
         }
+
         const r = readableToWeb(&.{src.read()});
         if (pending != null) {
             r.drop();
             return .undef;
         }
+
         const w = writableToWeb(&.{src.read()});
         if (pending != null) {
             r.drop();
             w.drop();
             return .undef;
         }
+
         return Collection.make(false, &.{ str("readable"), r, str("writable"), w });
-    }
-    fn duplexFromWeb(args: []const V) V {
-        if (!use_arc) fail("node:stream requires ARC");
-        defer Builtins.release(args);
-        const pair = Builtins.arg(args, 0);
-        const is_xform = isWebKind(pair, .transform) or isWebKind(pair, .compression) or isWebKind(pair, .decompression);
-        if (!pair.isCol() or (pair.asCol().kind != .object and !is_xform)) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"pair\" argument must be an object with readable and writable properties");
-        }
-        const r_v = Collection.getBorrowed(pair, str("readable"));
-        defer r_v.drop();
-        if (pending != null) return .undef;
-        const w_v = Collection.getBorrowed(pair, str("writable"));
-        defer w_v.drop();
-        if (pending != null) return .undef;
-        if (!isWebKind(r_v, .readable)) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"pair.readable\" property must be an instance of ReadableStream");
-        if (!isWebKind(w_v, .writable)) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"pair.writable\" property must be an instance of WritableStream");
-        return openWebWritable(.duplex, w_v, r_v, Builtins.arg(args, 1));
-    }
-    fn bridgeNodePair(r_v: V, w_v: V) V {
-        const outer = NodeStream.create(.duplex, &.{});
-        const os = outer.asCol().data.node_stream.?;
-        if (!r_v.isUndef()) {
-            os.readable_object_mode = r_v.asCol().data.node_stream.?.readable_object_mode;
-            os.encoding = r_v.asCol().data.node_stream.?.encoding;
-        } else {
-            os.readable_ended = true;
-            os.end_emitted = true;
-            os.push_eof = true;
-        }
-        if (!w_v.isUndef()) os.writable_object_mode = w_v.asCol().data.node_stream.?.writable_object_mode else {
-            os.writable_ended = true;
-            os.writable_finished = true;
-            os.finish_emitted = true;
-        }
-        os.object_mode = os.readable_object_mode and os.writable_object_mode;
-        for ([_]V{ r_v, w_v }) |sv| if (!sv.isUndef()) {
-            const ns = sv.asCol().data.node_stream.?;
-            if (!ns.errored.isUndef() or ns.destroyed) {
-                const err = StreamPipeline.prematureOrErr(ns);
-                defer err.drop();
-                if (!r_v.isUndef()) NodeStream.destroyInternal(r_v.asCol(), .undef);
-                if (!w_v.isUndef()) NodeStream.destroyInternal(w_v.asCol(), .undef);
-                NodeStream.destroyInternal(outer.asCol(), err);
-                return outer;
-            }
-        };
-        const same = !r_v.isUndef() and !w_v.isUndef() and r_v.asCol().id == w_v.asCol().id;
-        const inner = if (!r_v.isUndef() and !w_v.isUndef() and !same) Collection.make(true, &.{ r_v.read(), w_v.read() }) else if (!r_v.isUndef()) Collection.make(true, &.{r_v.read()}) else Collection.make(true, &.{w_v.read()});
-        const st = Collection.make(true, &.{ boolean(false), w_v.read(), w_v.read(), outer.read(), inner });
-        defer st.drop();
-        addListener(os, "close", NodeStreamExtra.composeOuterCloseFn, 0, true, &.{st.read()});
-        if (!w_v.isUndef()) {
-            os.write_hook = Callable.make(NodeStreamExtra.composeWriteHook, 3, 0, &.{st.read()});
-            os.final_hook = Callable.make(NodeStreamExtra.composeFinalHook, 1, 0, &.{st.read()});
-            if (!same) addListener(w_v.asCol().data.node_stream.?, "error", NodeStreamExtra.composeErrFn, 1, true, &.{st.read()});
-        }
-        if (!r_v.isUndef()) {
-            const rs = r_v.asCol().data.node_stream.?;
-            addListener(rs, "data", NodeStreamExtra.composeDataFn, 1, false, &.{st.read()});
-            addListener(rs, "end", NodeStreamExtra.composeEndFn, 0, true, &.{st.read()});
-            addListener(rs, "error", NodeStreamExtra.composeErrFn, 1, true, &.{st.read()});
-            rs.flowing = true;
-            rs.paused = false;
-            NodeStream.scheduleDrain(r_v.asCol());
-            if (rs.readable_ended) _ = NodeStream.pushInternal(outer.asCol(), .nil, .undef);
-        }
-        return outer;
-    }
-    fn duplexFromPairObj(src: V) ?V {
-        const r_v = Collection.getBorrowed(src, str("readable"));
-        defer r_v.drop();
-        if (pending != null) return .undef;
-        const w_v = Collection.getBorrowed(src, str("writable"));
-        defer w_v.drop();
-        if (pending != null) return .undef;
-        const has_r = !r_v.isUndef() and !r_v.isNil();
-        const has_w = !w_v.isUndef() and !w_v.isNil();
-        if (!has_r and !has_w) return null;
-        if (has_r and !isWebKind(r_v, .readable) and !isNodeRole(r_v, true)) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"readable\" property must be a readable stream");
-        if (has_w and !isWebKind(w_v, .writable) and !isNodeRole(w_v, false)) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"writable\" property must be a writable stream");
-        if (has_r and has_w) {
-            if (isWebKind(r_v, .readable) and isWebKind(w_v, .writable)) return openWebWritable(.duplex, w_v, r_v, .undef);
-            if (isNodeRole(r_v, true) and isNodeRole(w_v, false)) return bridgeNodePair(r_v, w_v);
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"body\" pair must contain valid readable and writable streams");
-        }
-        if (has_r) return if (isWebKind(r_v, .readable)) fromAsyncWithRole(.duplex, r_v, .undef, false) else bridgeNodePair(r_v, .undef);
-        return if (isWebKind(w_v, .writable)) openWebWritable(.duplex, w_v, null, .undef) else bridgeNodePair(.undef, w_v);
-    }
-    fn makeReadOnlyDuplex() *NodeStreamObj {
-        const s = allocator.create(NodeStreamObj) catch @panic("out of memory");
-        s.* = .{ .role = .duplex, .object_mode = true, .readable_object_mode = true, .writable_object_mode = true, .push_eof = true, .writable_ended = true, .writable_finished = true, .finish_emitted = true };
-        return s;
-    }
-    fn duplexFrom(args: []const V) V {
-        if (!use_arc) fail("node:stream requires ARC");
-        defer Builtins.release(args);
-        const src = Builtins.arg(args, 0);
-        if (src.isCol() and src.asCol().kind == .node_stream) {
-            const ns = src.asCol().data.node_stream.?;
-            if (ns.matchesRole(.duplex)) return src.read();
-            return if (ns.isReadable()) bridgeNodePair(src, .undef) else bridgeNodePair(.undef, src);
-        }
-        if (src.isCol() and src.asCol().kind == .web_stream) {
-            const ws = src.asCol().data.web_stream.?;
-            if (ws.kind == .readable) return fromAsyncWithRole(.duplex, src, .undef, false);
-            if (ws.kind == .writable) return openWebWritable(.duplex, src, null, .undef);
-            if (ws.kind == .transform or ws.kind == .compression or ws.kind == .decompression) return openWebWritable(.duplex, V.makeCol(ws.t_writable.?), V.makeCol(ws.t_readable.?), .undef);
-        }
-        if (src.isCol() and src.asCol().kind == .object) if (duplexFromPairObj(src)) |res| return res;
-        if (src.isStr() or (src.isCol() and (src.asCol().kind == .bytes or src.asCol().kind == .typed_array))) {
-            const s = makeReadOnlyDuplex();
-            if (!src.isStr() or src.asStr().bytes.len > 0) s.read_queue.append(allocator, src.read()) catch @panic("out of memory");
-            StreamRuntime.all_streams.append(allocator, s) catch @panic("out of memory");
-            return Collection.makeNodeStream(s);
-        }
-        if (isAsyncIterable(src)) return fromAsyncWithRole(.duplex, src, .undef, true);
-        if (Iterator.canIterate(src)) {
-            const s = makeReadOnlyDuplex();
-            var iter = Iterator.initBorrowed(src);
-            defer iter.deinit();
-            while (iter.next()) |item| {
-                if (item.isNil()) {
-                    item.drop();
-                    break;
-                }
-                s.read_queue.append(allocator, item) catch @panic("out of memory");
-            }
-            if (pending != null) {
-                s.clearCallbacks();
-                allocator.destroy(s);
-                return .undef;
-            }
-            StreamRuntime.all_streams.append(allocator, s) catch @panic("out of memory");
-            return Collection.makeNodeStream(s);
-        }
-        return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"body\" argument must be a string, Buffer, Uint8Array, Iterable, AsyncIterable, or Stream");
     }
 };

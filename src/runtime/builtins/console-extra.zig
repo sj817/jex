@@ -30,6 +30,7 @@ pub const ConsoleExtra = struct {
                 for (row.items) |cell| RtHelpers.freeBytes(allocator, cell);
                 row.deinit(allocator);
             }
+
             self.rows.deinit(allocator);
         }
     };
@@ -55,6 +56,7 @@ pub const ConsoleExtra = struct {
             list.items[idx].count += 1;
             return list.items[idx].count;
         }
+
         list.append(allocator, .{ .label = label, .count = 1 }) catch @panic("out of memory");
         return 1;
     }
@@ -62,6 +64,7 @@ pub const ConsoleExtra = struct {
     fn indentTextAlloc(depth: usize, text: []const u8) []u8 {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
+
         const pad = depth * 2;
         var start: usize = 0;
         while (true) {
@@ -73,6 +76,7 @@ pub const ConsoleExtra = struct {
             out.append(allocator, '\n') catch @panic("out of memory");
             start = end + 1;
         }
+
         return out.toOwnedSlice(allocator) catch @panic("out of memory");
     }
 
@@ -80,32 +84,40 @@ pub const ConsoleExtra = struct {
         if (depth == 0) return WebGlobals.writeLine(text, is_err);
         const indented = indentTextAlloc(depth, text);
         defer allocator.free(indented);
+
         WebGlobals.writeLine(indented, is_err);
     }
 
     fn globalCount(args: []const V) V {
         defer Builtins.release(args);
+
         const label = WebGlobals.timerLabel(Builtins.arg(args, 0));
         const copy = allocator.dupe(u8, label) catch @panic("out of memory");
         defer allocator.free(copy);
+
         const n = bumpCount(&counts, label);
         const line = std.fmt.allocPrint(allocator, "{s}: {d}", .{ copy, n }) catch @panic("out of memory");
         defer allocator.free(line);
+
         writeIndented(false, group_depth, line);
         return .undef;
     }
 
     fn globalCountReset(args: []const V) V {
         defer Builtins.release(args);
+
         const label = WebGlobals.timerLabel(Builtins.arg(args, 0));
         defer allocator.free(label);
+
         if (findCount(&counts, label)) |idx| {
             const removed = counts.orderedRemove(idx);
             allocator.free(removed.label);
             return .undef;
         }
+
         const msg = std.fmt.allocPrint(allocator, "Count for '{s}' does not exist", .{label}) catch @panic("out of memory");
         defer allocator.free(msg);
+
         writeIndented(true, group_depth, msg);
         return .undef;
     }
@@ -114,40 +126,49 @@ pub const ConsoleExtra = struct {
         if (args.len > 0) {
             const txt = NodeUtil.format(args);
             defer txt.drop();
+
             writeIndented(false, group_depth, txt.asStr().bytes);
         }
+
         group_depth += 1;
         return .undef;
     }
 
     fn globalGroupEnd(args: []const V) V {
         defer Builtins.release(args);
+
         if (group_depth > 0) group_depth -= 1;
         return .undef;
     }
 
     fn globalTable(args: []const V) V {
         defer Builtins.release(args);
+
         const txt = formatTableAlloc(Builtins.arg(args, 0), Builtins.arg(args, 1)) orelse return .undef;
         defer allocator.free(txt);
+
         writeIndented(false, group_depth, txt);
         return .undef;
     }
 
     fn globalClear(args: []const V) V {
         defer Builtins.release(args);
+
         return .undef;
     }
 
     fn globalTrace(args: []const V) V {
         const txt = NodeUtil.format(args);
         defer txt.drop();
+
         if (txt.asStr().bytes.len == 0) {
             writeIndented(true, group_depth, "Trace");
             return .undef;
         }
+
         const line = String.concat("Trace: ", txt.asStr().bytes);
         defer line.drop();
+
         writeIndented(true, group_depth, line.asStr().bytes);
         return .undef;
     }
@@ -160,9 +181,11 @@ pub const ConsoleExtra = struct {
         const label = WebGlobals.timerLabel(Builtins.arg(args, 0));
         const copy = allocator.dupe(u8, label) catch @panic("out of memory");
         defer allocator.free(copy);
+
         const n = bumpCount(&c.counts, label);
         const line = std.fmt.allocPrint(allocator, "{s}: {d}", .{ copy, n }) catch @panic("out of memory");
         defer allocator.free(line);
+
         NodeConsole.writeLineTo(c, c.stdout_col, line);
         return .undef;
     }
@@ -170,13 +193,16 @@ pub const ConsoleExtra = struct {
     fn objCountReset(c: *ConsoleObj, args: []const V) V {
         const label = WebGlobals.timerLabel(Builtins.arg(args, 0));
         defer allocator.free(label);
+
         if (findCount(&c.counts, label)) |idx| {
             const removed = c.counts.orderedRemove(idx);
             allocator.free(removed.label);
             return .undef;
         }
+
         const msg = std.fmt.allocPrint(allocator, "Count for '{s}' does not exist", .{label}) catch @panic("out of memory");
         defer allocator.free(msg);
+
         NodeConsole.writeLineTo(c, c.stderr_col, msg);
         return .undef;
     }
@@ -185,8 +211,10 @@ pub const ConsoleExtra = struct {
         if (args.len > 0) {
             const txt = NodeConsole.formatBorrowed(args);
             defer txt.drop();
+
             NodeConsole.writeLineTo(c, c.stdout_col, txt.asStr().bytes);
         }
+
         c.group_depth += 1;
         return .undef;
     }
@@ -199,6 +227,7 @@ pub const ConsoleExtra = struct {
     fn objTable(c: *ConsoleObj, args: []const V) V {
         const txt = formatTableAlloc(Builtins.arg(args, 0), Builtins.arg(args, 1)) orelse return .undef;
         defer allocator.free(txt);
+
         NodeConsole.writeLineTo(c, c.stdout_col, txt);
         return .undef;
     }
@@ -211,6 +240,7 @@ pub const ConsoleExtra = struct {
             i += @min(n, s.len - i);
             count += 1;
         }
+
         return count;
     }
 
@@ -220,6 +250,7 @@ pub const ConsoleExtra = struct {
             if (ci > 0) out.appendSlice(allocator, mid) catch @panic("out of memory");
             for (0..w + 2) |_| out.appendSlice(allocator, "─") catch @panic("out of memory");
         }
+
         out.appendSlice(allocator, right) catch @panic("out of memory");
     }
 
@@ -230,8 +261,11 @@ pub const ConsoleExtra = struct {
             const cell: []const u8 = if (ci < cells.len) cells[ci] else "";
             out.appendSlice(allocator, cell) catch @panic("out of memory");
             const cw = displayWidth(cell);
-            if (w > cw) for (0..w - cw) |_| out.append(allocator, ' ') catch @panic("out of memory");
+            if (w > cw) {
+                for (0..w - cw) |_| out.append(allocator, ' ') catch @panic("out of memory");
+            }
         }
+
         out.appendSlice(allocator, " │") catch @panic("out of memory");
     }
 
@@ -239,12 +273,15 @@ pub const ConsoleExtra = struct {
         const ncols = tbl.headers.items.len;
         const widths = allocator.alloc(usize, ncols) catch @panic("out of memory");
         defer allocator.free(widths);
+
         for (tbl.headers.items, 0..) |h, ci| widths[ci] = displayWidth(h);
         for (tbl.rows.items) |row| {
             for (row.items, 0..) |cell, ci| widths[ci] = @max(widths[ci], displayWidth(cell));
         }
+
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
+
         appendBorder(&out, widths, "┌", "┬", "┐");
         out.append(allocator, '\n') catch @panic("out of memory");
         appendTableRow(&out, widths, tbl.headers.items);
@@ -255,6 +292,7 @@ pub const ConsoleExtra = struct {
             appendTableRow(&out, widths, row.items);
             out.append(allocator, '\n') catch @panic("out of memory");
         }
+
         appendBorder(&out, widths, "└", "┴", "┘");
         return out.toOwnedSlice(allocator) catch @panic("out of memory");
     }
@@ -262,6 +300,7 @@ pub const ConsoleExtra = struct {
     fn inspectCellAlloc(v: V) []u8 {
         const s = NodeUtil.inspectToString(v, true);
         defer s.drop();
+
         return RtHelpers.dupeBytes(allocator, s.asStr().bytes);
     }
 
@@ -284,6 +323,7 @@ pub const ConsoleExtra = struct {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"properties\" argument must be an instance of Array");
             return false;
         }
+
         for (cols_arg.asCol().items) |item| {
             const s = WebGlobals.toStringOwned(item);
             var dup = false;
@@ -291,8 +331,13 @@ pub const ConsoleExtra = struct {
                 dup = true;
                 break;
             };
-            if (dup) allocator.free(s) else out.append(allocator, s) catch @panic("out of memory");
+            if (dup) {
+                allocator.free(s);
+            } else {
+                out.append(allocator, s) catch @panic("out of memory");
+            }
         }
+
         return true;
     }
 
@@ -302,35 +347,48 @@ pub const ConsoleExtra = struct {
             for (cols) |col_name| {
                 const ci = ensureCol(tbl, col_name);
                 if (c.kind == .array) {
-                    if (Objects.arrayIndex(col_name)) |ai| if (ai < c.items.len) setCell(tbl, row_idx, ci, inspectCellAlloc(c.items[ai]));
+                    if (Objects.arrayIndex(col_name)) |ai| {
+                        if (ai < c.items.len) {
+                            setCell(tbl, row_idx, ci, inspectCellAlloc(c.items[ai]));
+                        }
+                    }
                 } else if (LangOps.hasOwnPublic(c, col_name)) {
-                    const pv = LangOps.readOwnProp(item, col_name) orelse .undef;
+                    const pv = LangOps.readOwnProp(item, col_name) orelse V.undef;
                     defer pv.drop();
+
                     if (pending != null) return false;
                     setCell(tbl, row_idx, ci, inspectCellAlloc(pv));
                 }
             }
+
             return true;
         }
+
         if (c.kind == .array) {
             for (c.items, 0..) |el, ai| {
                 const kv = Objects.indexKey(ai);
                 defer kv.drop();
+
                 setCell(tbl, row_idx, ensureCol(tbl, kv.asStr().bytes), inspectCellAlloc(el));
             }
+
             return true;
         }
+
         const keys = Objects.ownVisibleKeys(c, c.is_error);
         defer {
             Builtins.release(keys);
             allocator.free(keys);
         }
+
         for (keys) |kv| {
-            const pv = LangOps.readOwnProp(item, kv.asStr().bytes) orelse .undef;
+            const pv = LangOps.readOwnProp(item, kv.asStr().bytes) orelse V.undef;
             defer pv.drop();
+
             if (pending != null) return false;
             setCell(tbl, row_idx, ensureCol(tbl, kv.asStr().bytes), inspectCellAlloc(pv));
         }
+
         return true;
     }
 
@@ -341,6 +399,7 @@ pub const ConsoleExtra = struct {
             for (prim_cells.items) |s| RtHelpers.freeBytes(allocator, s);
             prim_cells.deinit(allocator);
         }
+
         for (0..row_vals.len) |_| prim_cells.append(allocator, &.{}) catch @panic("out of memory");
         var has_primitives = false;
         for (row_keys, row_vals, 0..) |rk, item, ri| {
@@ -357,6 +416,7 @@ pub const ConsoleExtra = struct {
                 for (cols) |col_name| _ = ensureCol(tbl, col_name);
             }
         }
+
         if (has_primitives) {
             const vcol = tbl.headers.items.len;
             tbl.headers.append(allocator, RtHelpers.dupeBytes(allocator, "Values")) catch @panic("out of memory");
@@ -367,6 +427,7 @@ pub const ConsoleExtra = struct {
                 }
             }
         }
+
         return true;
     }
 
@@ -376,27 +437,33 @@ pub const ConsoleExtra = struct {
             for (filter_cols.items) |s| allocator.free(s);
             filter_cols.deinit(allocator);
         }
+
         if (!extractColsFilter(cols_arg, &filter_cols)) return null;
         if (!data.isCol() or (data.asCol().kind != .array and data.asCol().kind != .object) or data.asCol().is_class) {
             const s = NodeUtil.format(&.{data.read()});
             defer s.drop();
+
             return allocator.dupe(u8, s.asStr().bytes) catch @panic("out of memory");
         }
+
         var row_keys: std.ArrayList([]u8) = .empty;
         defer {
             for (row_keys.items) |k| RtHelpers.freeBytes(allocator, k);
             row_keys.deinit(allocator);
         }
+
         var row_vals: std.ArrayList(V) = .empty;
         defer {
             Builtins.release(row_vals.items);
             row_vals.deinit(allocator);
         }
+
         const c = data.asCol();
         if (c.kind == .array) {
             for (c.items, 0..) |item, i| {
                 const kv = Objects.indexKey(i);
                 defer kv.drop();
+
                 row_keys.append(allocator, RtHelpers.dupeBytes(allocator, kv.asStr().bytes)) catch @panic("out of memory");
                 row_vals.append(allocator, item.read()) catch @panic("out of memory");
             }
@@ -406,18 +473,22 @@ pub const ConsoleExtra = struct {
                 Builtins.release(keys);
                 allocator.free(keys);
             }
+
             for (keys) |kv| {
-                const val = LangOps.readOwnProp(data, kv.asStr().bytes) orelse .undef;
+                const val = LangOps.readOwnProp(data, kv.asStr().bytes) orelse V.undef;
                 if (pending != null) {
                     val.drop();
                     return null;
                 }
+
                 row_keys.append(allocator, RtHelpers.dupeBytes(allocator, kv.asStr().bytes)) catch @panic("out of memory");
                 row_vals.append(allocator, val) catch @panic("out of memory");
             }
         }
+
         var tbl: TableData = .{};
         defer tbl.deinit();
+
         const filter_slice: ?[]const []u8 = if (cols_arg.isUndef()) null else filter_cols.items;
         if (!populateRows(&tbl, row_keys.items, row_vals.items, filter_slice)) return null;
         return renderTableAlloc(&tbl);

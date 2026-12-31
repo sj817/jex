@@ -32,23 +32,28 @@ pub const CallStack = struct {
         if (depth < frames.len) frames[depth] = id;
         depth += 1;
     }
+
     fn pop() void {
         if (depth > 0) depth -= 1;
     }
+
     fn cleanup() void {
         prepare_stack_trace.drop();
         prepare_stack_trace = .undef;
         in_prepare_stack_trace = false;
         limit = 10.0;
     }
+
     fn effectiveLimit() usize {
         if (std.math.isNan(limit) or limit <= 0.0) return 0;
         if (std.math.isInf(limit) or limit > 256.0) return frames.len;
         return @intFromFloat(@floor(limit));
     }
+
     fn metaAt(id: usize) Meta {
         return if (id < fn_meta.len) fn_meta[id] else .{ .name = "", .file = "<native>", .line = 1 };
     }
+
     fn resolveAvail(skip_fn_id: ?usize) usize {
         const avail = @min(depth, frames.len);
         const target = skip_fn_id orelse return avail;
@@ -59,6 +64,7 @@ pub const CallStack = struct {
         }
         return 0;
     }
+
     fn appendSite(out: *std.ArrayList(u8), m: Meta) void {
         var lbuf: [32]u8 = undefined;
         const line_s = std.fmt.bufPrint(&lbuf, "{d}", .{m.line}) catch "1";
@@ -71,6 +77,7 @@ pub const CallStack = struct {
         out.appendSlice(allocator, line_s) catch @panic("out of memory");
         out.appendSlice(allocator, if (m.name.len > 0) ":1)" else ":1") catch @panic("out of memory");
     }
+
     fn formatAt(skip_fn_id: ?usize, err_name: []const u8, err_msg: []const u8) V {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
@@ -90,21 +97,27 @@ pub const CallStack = struct {
         }
         return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
     }
+
     fn format(err_name: []const u8, err_msg: []const u8) V {
         return formatAt(null, err_name, err_msg);
     }
+
     fn metaOf(recv: V) Meta {
         if (recv.isCol() and recv.asCol().kind == .object) {
-            if (recv.asCol().lookup("\x00cs")) |sl| if (sl.isNum()) return metaAt(@intFromFloat(sl.asNum()));
+            if (recv.asCol().lookup("\x00cs")) |sl| {
+                if (sl.isNum()) return metaAt(@intFromFloat(sl.asNum()));
+            }
         }
         return .{ .name = "", .file = "<native>", .line = 1 };
     }
+
     fn formatSite(m: Meta) V {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
         appendSite(&out, m);
         return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
     }
+
     fn csFn(comptime k: u8) V {
         const S = struct {
             fn run(frame: Frame) V {
@@ -126,6 +139,7 @@ pub const CallStack = struct {
         };
         return V.makeCall(.{ .code = S.run, .arity = 0, .named = 0, .env = null });
     }
+
     fn makeCallSite(id: usize) V {
         const file_fn = csFn(1);
         const null_fn = csFn(4);
@@ -151,6 +165,7 @@ pub const CallStack = struct {
             str("toString"),                 csFn(8),
         });
     }
+
     fn buildStackValue(err_obj: V, skip_fn_id: ?usize, err_name: []const u8, err_msg: []const u8) V {
         if (prepare_stack_trace.isCall() and !in_prepare_stack_trace) {
             in_prepare_stack_trace = true;
@@ -168,6 +183,7 @@ pub const CallStack = struct {
         }
         return formatAt(skip_fn_id, err_name, err_msg);
     }
+
     fn setOwnField(col: *Collection, key: []const u8, val: V) void {
         if (val.storage()) |node| {
             Collection.epoch += 1;
@@ -179,14 +195,16 @@ pub const CallStack = struct {
         if (col.lookup(key)) |slot| return slot.replace(val);
         col.appendPair(str(key), val);
     }
+
     fn readErrHeader(col: *Collection) struct { name: []const u8, msg: []const u8 } {
-        const n_v = if (col.lookup("name")) |s| s.* else .undef;
-        const m_v = if (col.lookup("message")) |s| s.* else .undef;
+        const n_v = if (col.lookup("name")) |s| s.* else V.undef;
+        const m_v = if (col.lookup("message")) |s| s.* else V.undef;
         return .{
             .name = if (n_v.isStr()) n_v.asStr().bytes else (LangOps.builtinErrorName(col) orelse "Error"),
             .msg = if (m_v.isStr()) m_v.asStr().bytes else "",
         };
     }
+
     fn attach(col: *Collection) void {
         if (col.lookup("stack") != null) return;
         const hdr = readErrHeader(col);
@@ -194,13 +212,16 @@ pub const CallStack = struct {
         if (pending != null) return stack_v.drop();
         setOwnField(col, "stack", stack_v);
     }
+
     fn captureStackTrace(args: []const V) V {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
         if (!target.isCol() or target.asCol().kind != .object)
             return Flow.throwError("TypeError", "Error.captureStackTrace target must be an object");
         const col = target.asCol();
-        if (col.is_frozen) return Flow.throwError("TypeError", "Cannot assign to read only property 'stack'");
+        if (col.is_frozen) {
+            return Flow.throwError("TypeError", "Cannot assign to read only property 'stack'");
+        }
         const ctor_v = Builtins.arg(args, 1);
         const skip_id: ?usize = if (ctor_v.isCall() and ctor_v.asCall().named != 0) ctor_v.asCall().named else null;
         const hdr = readErrHeader(col);
@@ -212,30 +233,37 @@ pub const CallStack = struct {
         setOwnField(col, "stack", stack_v);
         return .undef;
     }
+
     fn getLimit(args: []const V) V {
         defer Builtins.release(args);
         return num(limit);
     }
+
     fn setLimit(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
         limit = if (v.isNum()) v.asNum() else NumberBuiltin.toNumber(v);
         return num(limit);
     }
+
     fn getPrepareStackTrace(args: []const V) V {
         defer Builtins.release(args);
         return prepare_stack_trace.read();
     }
+
     fn setPrepareStackTrace(args: []const V) V {
         defer Builtins.release(args);
         prepare_stack_trace.replace(Builtins.arg(args, 0).read());
         return prepare_stack_trace.read();
     }
+
     fn getCallSites(args: []const V) V {
         defer Builtins.release(args);
         var max_count: usize = 10;
         const a0 = Builtins.arg(args, 0);
-        if (a0.isNum() and std.math.isFinite(a0.asNum()) and a0.asNum() >= 0.0) max_count = @intFromFloat(@min(a0.asNum(), 200.0));
+        if (a0.isNum() and std.math.isFinite(a0.asNum()) and a0.asNum() >= 0.0) {
+            max_count = @intFromFloat(@min(a0.asNum(), 200.0));
+        }
         const avail = @min(depth, frames.len);
         const count = @min(avail, max_count);
         var pack: Pack = .{};

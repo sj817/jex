@@ -22,6 +22,7 @@ pub const ArrayExtra = struct {
     fn concat(a: *Collection, args: []const V) V {
         var pack: Pack = .{};
         defer pack.free();
+
         for (a.items) |v| pack.add(v.read());
         for (args) |item| {
             if (item.isCol() and item.asCol().kind == .array) {
@@ -30,6 +31,7 @@ pub const ArrayExtra = struct {
                 pack.add(item.read());
             }
         }
+
         return Collection.make(true, pack.values.items);
     }
 
@@ -48,6 +50,7 @@ pub const ArrayExtra = struct {
         const depth: usize = if (raw <= 0) 0 else if (!std.math.isFinite(raw)) 512 else @intFromFloat(@min(raw, 512.0));
         var pack: Pack = .{};
         defer pack.free();
+
         flattenInto(&pack, a.items, depth);
         return Collection.make(true, pack.values.items);
     }
@@ -60,16 +63,19 @@ pub const ArrayExtra = struct {
         const len = a.items.len;
         var pack: Pack = .{};
         defer pack.free();
+
         for (0..len) |i| {
             if (i >= a.items.len) continue;
             const item = a.items[i].read();
             defer item.drop();
+
             const mapped = fn_value.callback(&.{ item, Builtins.size(i), original });
             if (pending != null) {
                 mapped.drop();
                 Builtins.release(pack.values.items);
                 return .undef;
             }
+
             if (mapped.isCol() and mapped.asCol().kind == .array) {
                 for (mapped.asCol().items) |sub| pack.add(sub.read());
                 mapped.drop();
@@ -77,6 +83,7 @@ pub const ArrayExtra = struct {
                 pack.add(mapped);
             }
         }
+
         return Collection.make(true, pack.values.items);
     }
 
@@ -95,12 +102,14 @@ pub const ArrayExtra = struct {
                 acc = a.items[k].read();
             }
         }
+
         while (k > 0) {
             k -= 1;
             const finding = comptime eq(u8, name, "findLast") or eq(u8, name, "findLastIndex");
             if (k >= a.items.len and !finding) continue;
             const item: V = if (k < a.items.len) a.items[k].read() else .undef;
             defer item.drop();
+
             if (comptime eq(u8, name, "reduceRight")) {
                 const next = fn_value.callback(&.{ acc, item, Builtins.size(k), original });
                 acc.replace(next);
@@ -108,17 +117,23 @@ pub const ArrayExtra = struct {
                     acc.drop();
                     return .undef;
                 }
+
                 continue;
             }
+
             const res = fn_value.callback(&.{ item, Builtins.size(k), original });
             if (pending != null) {
                 res.drop();
                 return .undef;
             }
+
             const pass = res.truth();
             res.drop();
-            if (pass) return if (comptime eq(u8, name, "findLast")) item.read() else Builtins.size(k);
+            if (pass) {
+                return if (comptime eq(u8, name, "findLast")) item.read() else Builtins.size(k);
+            }
         }
+
         if (comptime eq(u8, name, "findLastIndex")) return num(-1);
         return acc;
     }
@@ -136,6 +151,7 @@ pub const ArrayExtra = struct {
             if (i == 0) break;
             i -= 1;
         }
+
         return num(-1);
     }
 
@@ -143,10 +159,12 @@ pub const ArrayExtra = struct {
         if (cmp) |cb| {
             const res = cb.callback(&.{ x, y });
             defer res.drop();
+
             if (pending != null) return null;
             const n = res.number();
             return if (n < 0) -1 else if (n > 0) 1 else 0;
         }
+
         var bx: [64]u8 = undefined;
         var by: [64]u8 = undefined;
         const x_ascii = x.isStr() and String.isAscii(x.asStr());
@@ -160,10 +178,13 @@ pub const ArrayExtra = struct {
                 .gt => 1,
             };
         }
+
         const ux = Builtins.units(sx);
         defer allocator.free(ux);
+
         const uy = Builtins.units(sy);
         defer allocator.free(uy);
+
         return switch (std.mem.order(u16, ux, uy)) {
             .lt => -1,
             .eq => 0,
@@ -189,6 +210,7 @@ pub const ArrayExtra = struct {
                 r += 1;
             }
         }
+
         while (l < mid) : ({
             l += 1;
             out += 1;
@@ -210,10 +232,16 @@ pub const ArrayExtra = struct {
             return Flow.throwError("TypeError", "The comparison function must be either a function or undefined");
         var defined: std.ArrayList(V) = .empty;
         defer defined.deinit(allocator);
+
         var undef_count: usize = 0;
         for (a.items) |v| {
-            if (v.isUndef()) undef_count += 1 else defined.append(allocator, v.read()) catch @panic("out of memory");
+            if (v.isUndef()) {
+                undef_count += 1;
+            } else {
+                defined.append(allocator, v.read()) catch @panic("out of memory");
+            }
         }
+
         var sorted = defined.items.len <= 1;
         if (!sorted and cmp == null) {
             sorted = true;
@@ -228,22 +256,27 @@ pub const ArrayExtra = struct {
                 }
             }
         }
+
         if (!sorted) {
             const tmp = allocator.alloc(V, defined.items.len) catch @panic("out of memory");
             defer allocator.free(tmp);
+
             if (!mergeSort(defined.items, tmp, cmp)) {
                 Builtins.release(defined.items);
                 return .undef;
             }
         }
+
         const total = defined.items.len + undef_count;
         const final = allocator.alloc(V, total) catch @panic("out of memory");
         @memcpy(final[0..defined.items.len], defined.items);
         for (defined.items.len..total) |i| final[i] = .undef;
         if (!in_place) {
             defer allocator.free(final);
+
             return Collection.make(true, final);
         }
+
         for (a.items) |v| v.drop();
         a.adoptItems(final);
         return base.read();
@@ -268,15 +301,18 @@ pub const ArrayExtra = struct {
                 if (node.reaches(a)) fail("cyclic reference");
             };
         }
+
         const new_len = a.items.len - p.del + p.ins.len;
         const next = allocator.alloc(V, new_len) catch @panic("out of memory");
         if (!in_place) {
             defer allocator.free(next);
+
             for (a.items[0..p.start], 0..) |v, i| next[i] = v.read();
             for (p.ins, 0..) |v, i| next[p.start + i] = v.read();
             for (a.items[p.start + p.del ..], 0..) |v, i| next[p.start + p.ins.len + i] = v.read();
             return Collection.make(true, next);
         }
+
         const removed = Collection.make(true, a.items[p.start..][0..p.del]);
         @memcpy(next[0..p.start], a.items[0..p.start]);
         for (p.ins, 0..) |v, i| next[p.start + i] = v.read();
@@ -291,13 +327,16 @@ pub const ArrayExtra = struct {
             std.mem.reverse(V, a.items);
             return base.read();
         }
+
         var pack: Pack = .{};
         defer pack.free();
+
         var i = a.items.len;
         while (i > 0) {
             i -= 1;
             pack.add(a.items[i].read());
         }
+
         return Collection.make(true, pack.values.items);
     }
 
@@ -330,14 +369,19 @@ pub const ArrayExtra = struct {
                 Collection.epoch += 1;
                 if (node.reaches(a)) fail("cyclic reference");
             }
+
             for (start..end) |i| a.items[i].replace(val.read());
         }
+
         return base.read();
     }
 
     fn copyWithin(base: V, a: *Collection, args: []const V) V {
         if (!use_arc) fail("array mutation requires ARC");
-        if (a.is_frozen) return Flow.throwError("TypeError", "Cannot assign to read only property");
+        if (a.is_frozen) {
+            return Flow.throwError("TypeError", "Cannot assign to read only property");
+        }
+
         const len = a.items.len;
         const to = Builtins.position(Builtins.arg(args, 0), len, 0, true);
         const from = Builtins.position(Builtins.arg(args, 1), len, 0, true);
@@ -346,9 +390,11 @@ pub const ArrayExtra = struct {
         if (count > 0 and to != from) {
             const tmp = allocator.alloc(V, count) catch @panic("out of memory");
             defer allocator.free(tmp);
+
             for (0..count) |i| tmp[i] = a.items[from + i].read();
             for (0..count) |i| a.items[to + i].replace(tmp[i]);
         }
+
         return base.read();
     }
 
@@ -362,6 +408,7 @@ pub const ArrayExtra = struct {
         const val = Builtins.arg(args, 1);
         var pack: Pack = .{};
         defer pack.free();
+
         for (a.items, 0..) |v, i| pack.add(if (i == target) val.read() else v.read());
         return Collection.make(true, pack.values.items);
     }

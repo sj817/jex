@@ -23,7 +23,16 @@ pub const DateBuiltin = struct {
     const ms_per_day: f64 = 86_400_000.0;
     const max_time_ms: f64 = 8.64e15;
 
-    const Civil = struct { year: i64, month: u8, day: u8, dow: u8, hour: u8, minute: u8, second: u8, ms: u16 };
+    const Civil = struct {
+        year: i64,
+        month: u8,
+        day: u8,
+        dow: u8,
+        hour: u8,
+        minute: u8,
+        second: u8,
+        ms: u16,
+    };
 
     const SystemTime = extern struct {
         year: u16,
@@ -43,13 +52,16 @@ pub const DateBuiltin = struct {
     fn nowMs() f64 {
         return @floatFromInt(std.Io.Clock.real.now(global_io).toMilliseconds());
     }
+
     fn timeClip(t: f64) f64 {
         if (!std.math.isFinite(t) or @abs(t) > max_time_ms) return nan;
         return @trunc(t) + 0.0;
     }
+
     fn isLeap(year: i64) bool {
         return @mod(year, 4) == 0 and (@mod(year, 100) != 0 or @mod(year, 400) == 0);
     }
+
     fn daysFromCivil(y: i64, m: i64, d: i64) i64 {
         const yr = y - @intFromBool(m <= 2);
         const era = @divFloor(yr, 400);
@@ -59,6 +71,7 @@ pub const DateBuiltin = struct {
         const doe: u64 = yoe * 365 + yoe / 4 - yoe / 100 + doy;
         return era * 146097 + @as(i64, @intCast(doe)) - 719468;
     }
+
     fn decompose(ms: f64) Civil {
         const total_ms: i64 = @intFromFloat(@trunc(ms));
         const day_num = @divFloor(total_ms, 86_400_000);
@@ -84,8 +97,12 @@ pub const DateBuiltin = struct {
             .ms = @intCast(tod % 1_000),
         };
     }
+
     fn makeDay(year_f: f64, month_f: f64, date_f: f64) f64 {
-        if (!std.math.isFinite(year_f) or !std.math.isFinite(month_f) or !std.math.isFinite(date_f)) return nan;
+        if (!std.math.isFinite(year_f) or !std.math.isFinite(month_f) or !std.math.isFinite(date_f)) {
+            return nan;
+        }
+
         const y = @trunc(year_f);
         const m = @trunc(month_f);
         const dt = @trunc(date_f);
@@ -96,20 +113,29 @@ pub const DateBuiltin = struct {
         const base = daysFromCivil(@intFromFloat(ym), @as(i64, @intFromFloat(mn)) + 1, 1);
         return @as(f64, @floatFromInt(base)) + dt - 1.0;
     }
+
     fn makeTime(hr: f64, min: f64, sec: f64, ms: f64) f64 {
-        if (!std.math.isFinite(hr) or !std.math.isFinite(min) or !std.math.isFinite(sec) or !std.math.isFinite(ms)) return nan;
+        if (!std.math.isFinite(hr) or !std.math.isFinite(min) or !std.math.isFinite(sec) or !std.math.isFinite(ms)) {
+            return nan;
+        }
+
         return @trunc(hr) * 3_600_000.0 + @trunc(min) * 60_000.0 + @trunc(sec) * 1_000.0 + @trunc(ms);
     }
+
     fn equivWinYear(year: i64) u16 {
         if (year >= 1601 and year <= 9999) return @intCast(year);
         const jan1_dow = @mod(daysFromCivil(year, 1, 1) + 4, 7);
         const leap = isLeap(year);
         var probe: i64 = 2000;
         while (probe < 2040) : (probe += 1) {
-            if (isLeap(probe) == leap and @mod(daysFromCivil(probe, 1, 1) + 4, 7) == jan1_dow) return @intCast(probe);
+            if (isLeap(probe) == leap and @mod(daysFromCivil(probe, 1, 1) + 4, 7) == jan1_dow) {
+                return @intCast(probe);
+            }
         }
+
         return 2000;
     }
+
     fn toSystemTime(c: Civil, year_override: u16) SystemTime {
         return .{
             .year = year_override,
@@ -122,10 +148,12 @@ pub const DateBuiltin = struct {
             .milliseconds = c.ms,
         };
     }
+
     fn systemTimeToMs(st: SystemTime) f64 {
         const d = daysFromCivil(st.year, st.month, st.day);
         return @as(f64, @floatFromInt(d)) * ms_per_day + makeTime(@floatFromInt(st.hour), @floatFromInt(st.minute), @floatFromInt(st.second), @floatFromInt(st.milliseconds));
     }
+
     fn utcToLocal(utc_ms: f64) f64 {
         if (!std.math.isFinite(utc_ms)) return nan;
         if (builtin.os.tag != .windows) return utc_ms;
@@ -138,6 +166,7 @@ pub const DateBuiltin = struct {
         const base_out = systemTimeToMs(out_st);
         return utc_ms + (base_out - base_in);
     }
+
     fn localToUtc(local_ms: f64) f64 {
         if (!std.math.isFinite(local_ms)) return nan;
         if (builtin.os.tag != .windows) return local_ms;
@@ -156,8 +185,10 @@ pub const DateBuiltin = struct {
             const yi = @trunc(y);
             if (yi >= 0 and yi <= 99) return 1900.0 + yi;
         }
+
         return y;
     }
+
     fn dateFromArgs(args: []const V, is_utc: bool) f64 {
         const y = expandYear(NumberBuiltin.toNumber(Builtins.arg(args, 0)));
         const m = if (args.len > 1) NumberBuiltin.toNumber(args[1]) else 0.0;
@@ -172,26 +203,37 @@ pub const DateBuiltin = struct {
 
     fn dateNew(args: []const V) V {
         defer Builtins.release(args);
+
         if (args.len == 0) return Collection.makeDate(nowMs());
         if (args.len == 1) {
             const v = args[0];
-            if (v.isCol() and v.asCol().kind == .date) return Collection.makeDate(v.asCol().data.time_ms);
+            if (v.isCol() and v.asCol().kind == .date) {
+                return Collection.makeDate(v.asCol().data.time_ms);
+            }
+
             if (v.isStr()) return Collection.makeDate(DateParse.parseString(v.asStr().bytes));
             return Collection.makeDate(timeClip(NumberBuiltin.toNumber(v)));
         }
+
         return Collection.makeDate(dateFromArgs(args, false));
     }
+
     fn dateNow(args: []const V) V {
         defer Builtins.release(args);
+
         return num(nowMs());
     }
+
     fn dateUtc(args: []const V) V {
         defer Builtins.release(args);
+
         if (args.len == 0) return num(nan);
         return num(dateFromArgs(args, true));
     }
+
     fn dateParse(args: []const V) V {
         defer Builtins.release(args);
+
         var buf: [64]u8 = undefined;
         return num(DateParse.parseString(Builtins.asText(Builtins.arg(args, 0), &buf)));
     }
@@ -213,6 +255,7 @@ pub const DateBuiltin = struct {
         };
         return String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
     }
+
     fn formatUtc(ms: f64) V {
         if (!std.math.isFinite(ms)) return str("Invalid Date");
         const c = decompose(ms);
@@ -243,6 +286,7 @@ pub const DateBuiltin = struct {
             }) catch unreachable;
             return String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
         }
+
         const off_min: i64 = @intFromFloat(@round((local_ms - ms) / 60_000.0));
         const off_sign: u8 = if (off_min >= 0) '+' else '-';
         const abs_off: u64 = @abs(off_min);
@@ -261,6 +305,7 @@ pub const DateBuiltin = struct {
 
     fn dateCall(args: []const V) V {
         defer Builtins.release(args);
+
         return formatLocalString(nowMs(), .full);
     }
 
@@ -290,6 +335,7 @@ pub const DateBuiltin = struct {
             col.data.time_ms = nan;
             return num(nan);
         }
+
         const base_ms = if (std.math.isFinite(col.data.time_ms)) (if (is_utc) col.data.time_ms else utcToLocal(col.data.time_ms)) else 0.0;
         const c = decompose(base_ms);
         var y: f64 = @floatFromInt(c.year);
@@ -324,6 +370,7 @@ pub const DateBuiltin = struct {
         } else if (comptime eq(u8, field, "Milliseconds")) {
             ms = a0;
         }
+
         const combined = makeDay(y, mo, da) * ms_per_day + makeTime(hr, mi, se, ms);
         col.data.time_ms = timeClip(if (is_utc) combined else localToUtc(combined));
         return num(col.data.time_ms);
@@ -331,30 +378,51 @@ pub const DateBuiltin = struct {
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         const col = base.asCol();
-        if (comptime eq(u8, name, "getTime") or eq(u8, name, "valueOf")) return num(col.data.time_ms);
+        if (comptime eq(u8, name, "getTime") or eq(u8, name, "valueOf")) {
+            return num(col.data.time_ms);
+        }
+
         if (comptime eq(u8, name, "setTime")) {
             if (!use_arc) fail("date mutation requires ARC");
             col.data.time_ms = timeClip(NumberBuiltin.toNumber(Builtins.arg(args, 0)));
             return num(col.data.time_ms);
         }
+
         if (comptime eq(u8, name, "toISOString")) return formatIso(col.data.time_ms);
         if (comptime eq(u8, name, "toUTCString")) return formatUtc(col.data.time_ms);
-        if (comptime eq(u8, name, "toString")) return formatLocalString(col.data.time_ms, .full);
-        if (comptime eq(u8, name, "toDateString")) return formatLocalString(col.data.time_ms, .date_only);
-        if (comptime eq(u8, name, "toTimeString")) return formatLocalString(col.data.time_ms, .time_only);
+        if (comptime eq(u8, name, "toString")) {
+            return formatLocalString(col.data.time_ms, .full);
+        }
+
+        if (comptime eq(u8, name, "toDateString")) {
+            return formatLocalString(col.data.time_ms, .date_only);
+        }
+
+        if (comptime eq(u8, name, "toTimeString")) {
+            return formatLocalString(col.data.time_ms, .time_only);
+        }
+
         if (comptime eq(u8, name, "toJSON")) return toJson(col.data.time_ms);
         if (comptime eq(u8, name, "getTimezoneOffset")) {
             if (!std.math.isFinite(col.data.time_ms)) return num(nan);
             return num((col.data.time_ms - utcToLocal(col.data.time_ms)) / 60_000.0 + 0.0);
         }
+
         inline for (.{ "FullYear", "Month", "Date", "Day", "Hours", "Minutes", "Seconds", "Milliseconds" }) |f| {
-            if (comptime eq(u8, name, "getUTC" ++ f)) return getComponent(f, col.data.time_ms, true);
-            if (comptime eq(u8, name, "get" ++ f)) return getComponent(f, col.data.time_ms, false);
+            if (comptime eq(u8, name, "getUTC" ++ f)) {
+                return getComponent(f, col.data.time_ms, true);
+            }
+
+            if (comptime eq(u8, name, "get" ++ f)) {
+                return getComponent(f, col.data.time_ms, false);
+            }
         }
+
         inline for (.{ "FullYear", "Month", "Date", "Hours", "Minutes", "Seconds", "Milliseconds" }) |f| {
             if (comptime eq(u8, name, "setUTC" ++ f)) return setComponent(f, col, args, true);
             if (comptime eq(u8, name, "set" ++ f)) return setComponent(f, col, args, false);
         }
+
         fail("unsupported Date method");
     }
 };

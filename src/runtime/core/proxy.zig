@@ -5,7 +5,6 @@ const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
 const feat = _zls.feat;
-const globals = _zls.globals;
 const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
 const Class = _zls.Class;
@@ -13,16 +12,13 @@ const Collection = _zls.Collection;
 const CollectionOps = _zls.CollectionOps;
 const Flow = _zls.Flow;
 const Frame = _zls.Frame;
-const Iterator = _zls.Iterator;
 const LangOps = _zls.LangOps;
-const NumberBuiltin = _zls.NumberBuiltin;
 const ObjectExtra = _zls.ObjectExtra;
-const Objects = _zls.Objects;
+const ProxyInvariants = _zls.ProxyInvariants;
 const ReflectOps = _zls.ReflectOps;
 const V = _zls.V;
 const boolean = _zls.boolean;
 const fail = _zls.fail;
-const globalSlot = _zls.globalSlot;
 const num = _zls.num;
 const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
@@ -46,10 +42,12 @@ pub const ProxyObj = struct {
         };
         return self;
     }
+
     fn deinit(self: *ProxyObj) void {
         self.revoke();
         allocator.destroy(self);
     }
+
     fn revoke(self: *ProxyObj) void {
         if (self.revoked) return;
         self.revoked = true;
@@ -64,12 +62,18 @@ pub const ProxyObj = struct {
         t.drop();
         h.drop();
     }
+
     fn reaches(self: *const ProxyObj, needle: *Collection) bool {
         if (self.revoked) return false;
-        if (self.target.storage()) |node| if (node.reaches(needle)) return true;
-        if (self.handler.storage()) |node| if (node.reaches(needle)) return true;
+        if (self.target.storage()) |node| {
+            if (node.reaches(needle)) return true;
+        }
+        if (self.handler.storage()) |node| {
+            if (node.reaches(needle)) return true;
+        }
         return false;
     }
+
     fn checkRevoked(self: *const ProxyObj) bool {
         if (self.revoked) {
             _ = Flow.throwError("TypeError", "Cannot perform operation on a proxy that has been revoked");
@@ -123,19 +127,23 @@ pub const ProxyOps = struct {
         _ = Flow.throwError("TypeError", msg);
         return false;
     }
+
     fn dropTypeErr(v: V, msg: []const u8) V {
         v.drop();
         return Flow.throwError("TypeError", msg);
     }
+
     fn releaseAndThrow(args: []const V, msg: []const u8) V {
         Builtins.release(args);
         return Flow.throwError("TypeError", msg);
     }
+
     fn consumeBool(v: V) bool {
         if (pending == null) return v.truth();
         v.drop();
         return false;
     }
+
     fn catchAsFalse(v: V, comptime use_truth: bool) bool {
         if (pending != null) {
             v.drop();
@@ -146,26 +154,33 @@ pub const ProxyOps = struct {
         v.drop();
         return true;
     }
+
     fn abortKeyList(out: *std.ArrayList(V)) ?[]V {
         Builtins.release(out.items);
         out.deinit(allocator);
         return null;
     }
+
     fn isProxy(v: V) bool {
         return v.isCol() and v.asCol().kind == .proxy;
     }
-    fn isObjectLike(v: V) bool {
-        if (v.isCall()) return true;
-        if (!v.isCol()) return false;
-        if ((comptime feat.bigint) and v.asCol().kind == .bigint) return false;
-        return !((comptime feat.symbol) and v.asCol().kind == .symbol);
-    }
-    fn isCallableTarget(v: V) bool {
-        return v.isCall() or (v.isCol() and v.asCol().is_class) or (isProxy(v) and v.asCol().data.proxy.?.is_callable);
-    }
-    fn isConstructibleTarget(v: V) bool {
-        return (v.isCol() and v.asCol().is_class) or (v.isCall() and v.asCall().fn_kind == .normal) or (isProxy(v) and v.asCol().data.proxy.?.is_constructible);
-    }
+
+    const isObjectLike = ProxyInvariants.isObjectLike;
+    const isCallableTarget = ProxyInvariants.isCallableTarget;
+    const isConstructibleTarget = ProxyInvariants.isConstructibleTarget;
+    const normalizeKey = ProxyInvariants.normalizeKey;
+    const keyEqual = ProxyInvariants.keyEqual;
+    const hasKeyInList = ProxyInvariants.hasKeyInList;
+    const ownDataSlot = ProxyInvariants.ownDataSlot;
+    const targetHasOwn = ProxyInvariants.targetHasOwn;
+    const isLockedOwn = ProxyInvariants.isLockedOwn;
+    const isFrozenDiff = ProxyInvariants.isFrozenDiff;
+    const protoBlocked = ProxyInvariants.protoBlocked;
+    const collectTargetOwnKeys = ProxyInvariants.collectTargetOwnKeys;
+    const appendCheckedKey = ProxyInvariants.appendCheckedKey;
+    const extractKeyList = ProxyInvariants.extractKeyList;
+    const validateOwnKeysInvariants = ProxyInvariants.validateOwnKeysInvariants;
+
     fn isArray(proxy_v: V) V {
         const p = proxy_v.asCol().data.proxy.?;
         if (!p.checkRevoked()) return .undef;
@@ -173,6 +188,7 @@ pub const ProxyOps = struct {
         defer target.drop();
         return if (isProxy(target)) isArray(target) else boolean(target.isCol() and target.asCol().kind == .array);
     }
+
     fn cleanup() void {
         registry.deinit(allocator);
         registry = .empty;
@@ -191,6 +207,7 @@ pub const ProxyOps = struct {
         }
         return .undef;
     }
+
     fn createFromArgs(args: []const V) ?*ProxyObj {
         const target = Builtins.arg(args, 0);
         const handler = Builtins.arg(args, 1);
@@ -200,12 +217,14 @@ pub const ProxyOps = struct {
         }
         return ProxyObj.create(target, handler);
     }
+
     fn newProxy(args: []const V) V {
         if (!use_arc) fail("Proxy requires ARC");
         defer Builtins.release(args);
         const p = createFromArgs(args) orelse return .undef;
         return Collection.makeProxy(p);
     }
+
     fn revocable(args: []const V) V {
         if (!use_arc) fail("Proxy requires ARC");
         defer Builtins.release(args);
@@ -218,119 +237,40 @@ pub const ProxyOps = struct {
         return Collection.make(false, &.{ str("proxy"), proxy_v, str("revoke"), revoke_fn });
     }
 
-    fn normalizeKey(key_v: V) V {
-        if (key_v.isStr()) return key_v.read();
-        if (comptime feat.symbol) if (key_v.isCol() and key_v.asCol().kind == .symbol) return key_v.read();
-        return Objects.keyString(key_v);
-    }
-    fn keyEqual(a: V, b: V) bool {
-        if (a.isStr() and b.isStr()) return eq(u8, a.asStr().bytes, b.asStr().bytes);
-        if (comptime feat.symbol) if (a.isCol() and b.isCol() and a.asCol().kind == .symbol and b.asCol().kind == .symbol)
-            return a.asCol().data.symbol.?.id == b.asCol().data.symbol.?.id;
-        return false;
-    }
-    fn hasKeyInList(list: []const V, key_v: V) bool {
-        for (list) |item| if (keyEqual(item, key_v)) return true;
-        return false;
-    }
+    const readHandlerProp = ProxyInvariants.readHandlerProp;
+    const getTrapFrom = ProxyInvariants.getTrapFrom;
 
-    fn readHandlerProp(cur: V, recv: V, trap_name: []const u8, depth: u8) V {
-        if (depth >= 32) return Flow.throwError("RangeError", "Maximum call stack size exceeded");
-        if (isProxy(cur)) return trapGet(cur, str(trap_name), recv);
-        if (!cur.isCol() or cur.asCol().kind != .object) return .undef;
-        const c = cur.asCol();
-        if (c.lookup(trap_name)) |slot| return slot.read();
-        if (LangOps.lookupAccessor(c, "\x00g:", trap_name)) |g| return if (g.isCall()) g.asCall().callWithReceiver(recv, &.{}) else .undef;
-        if (LangOps.lookupAccessor(c, "\x00s:", trap_name) != null) return .undef;
-        if (c.class_id) |cid| {
-            var cursor: ?usize = cid;
-            while (cursor) |id| : (cursor = Class.table[id].parent) {
-                if (c.is_class and id != cid) if (comptime globals.len > 0) if (globalSlot(id).asCol().lookup(trap_name)) |slot| return slot.read();
-                if (Class.find(id, if (c.is_class) .static_getter else .getter, trap_name)) |m| return m.code(.{ .receiver = recv, .args = &.{} });
-                if (Class.find(id, if (c.is_class) .static_setter else .setter, trap_name) != null) return .undef;
-                if (Class.find(id, if (c.is_class) .static_method else .method, trap_name)) |m| return Callable.make(m.code, 0, @intFromPtr(m.code), &.{});
-            }
-        }
-        return if (c.lookup("\x00proto")) |ps| readHandlerProp(ps.*, recv, trap_name, depth + 1) else .undef;
-    }
-    fn getTrapFrom(handler: V, trap_name: []const u8) ?V {
-        const trap_v = readHandlerProp(handler, handler, trap_name, 0);
-        if (pending != null) {
-            trap_v.drop();
-            return null;
-        }
-        if (trap_v.isUndef() or trap_v.isNil()) return null;
-        if (isCallableTarget(trap_v)) return trap_v;
-        trap_v.drop();
-        _ = Flow.throwError("TypeError", "Proxy trap is not a function");
-        return null;
-    }
     fn getTrap(p: *ProxyObj, trap_name: []const u8) ?V {
         if (!p.checkRevoked()) return null;
         const handler = p.handler.read();
         defer handler.drop();
         return getTrapFrom(handler, trap_name);
     }
+
     fn callTrap(trap_v: V, this_v: V, args: []const V) V {
         if (trap_v.isCall()) return trap_v.asCall().callWithReceiver(this_v, args);
         if (isProxy(trap_v)) return trapApply(trap_v, this_v, args);
         return releaseAndThrow(args, "Class constructor cannot be invoked without 'new'");
     }
 
-    fn ownDataSlot(c: *Collection, key_v: V) ?*V {
-        if (comptime feat.symbol) if (key_v.isCol() and key_v.asCol().kind == .symbol) {
-            return if (c.kind == .object) c.lookupSymbol(key_v.asCol().data.symbol.?.id) else null;
-        };
-        var buf: [64]u8 = undefined;
-        const name = Collection.property(key_v, &buf);
-        return if (name.len > 0 and name[0] == 0) null else c.lookup(name);
-    }
-    fn targetHasOwn(c: *Collection, key_v: V) bool {
-        if (ownDataSlot(c, key_v) != null) return true;
-        if ((comptime feat.symbol) and key_v.isCol() and key_v.asCol().kind == .symbol) return false;
-        var buf: [64]u8 = undefined;
-        const name = Collection.property(key_v, &buf);
-        return switch (c.kind) {
-            .object => LangOps.hasOwnPublic(c, name),
-            .array => eq(u8, name, "length"),
-            .regexp => eq(u8, name, "lastIndex"),
-            else => false,
-        };
-    }
-    fn isLockedOwn(target: V, key_v: V) bool {
-        if (!target.isCol() or isProxy(target)) return false;
-        const c = target.asCol();
-        return (c.is_sealed or c.is_frozen or !c.is_extensible) and targetHasOwn(c, key_v);
-    }
-    fn isFrozenDiff(target: V, key_v: V, val_v: V) bool {
-        if (!target.isCol() or isProxy(target) or !target.asCol().is_frozen) return false;
-        return if (ownDataSlot(target.asCol(), key_v)) |slot| !val_v.sameValue(slot.*) else false;
-    }
-    fn protoBlocked(target: V, proto_v: V) bool {
-        if (!target.isCol() or isProxy(target) or target.asCol().is_extensible) return false;
-        const c = target.asCol();
-        if (c.kind != .object) return proto_v.isNil();
-        if (c.lookup("\x00proto")) |sl| return !proto_v.same(sl.*);
-        if (c.class_id) |cid| {
-            const tid: ?usize = if (c.is_class) Class.table[cid].parent else cid;
-            if (comptime globals.len > 0) if (tid) |gid| if (gid < globals.len) if (globals[gid]) |gv| return !proto_v.same(gv);
-        }
-        return proto_v.isNil();
-    }
-
-    // Borrows proxy_v, key_v, receiver_v; returns owned V.
     fn trapGet(proxy_v: V, key_v: V, receiver_v: V) V {
         const ctx = TrapCtx.open(proxy_v, "get") orelse return .undef;
         defer ctx.deinit();
         if (ctx.trap) |tv| {
             const res = ctx.invoke(tv, &.{ ctx.target.read(), normalizeKey(key_v), receiver_v.read() }) orelse return .undef;
-            if (isFrozenDiff(ctx.target, key_v, res)) return dropTypeErr(res, "'get' on proxy: property is read-only and non-configurable but proxy did not return its actual value");
+            if (isFrozenDiff(ctx.target, key_v, res)) {
+                return dropTypeErr(res, "'get' on proxy: property is read-only and non-configurable but proxy did not return its actual value");
+            }
             return res;
         }
         if (isProxy(ctx.target)) return trapGet(ctx.target, key_v, receiver_v);
-        if (comptime feat.obj_extra) return ReflectOps.get(&.{ ctx.target.read(), key_v.read(), receiver_v.read() });
+        if (comptime feat.obj_extra) {
+            return ReflectOps.get(&.{ ctx.target.read(), key_v.read(), receiver_v.read() });
+        }
         if (ctx.target.isCall()) {
-            if ((comptime feat.symbol) and key_v.isCol() and key_v.asCol().kind == .symbol) return .undef;
+            if ((comptime feat.symbol) and key_v.isCol() and key_v.asCol().kind == .symbol) {
+                return .undef;
+            }
             var buf: [64]u8 = undefined;
             const k = Collection.property(key_v, &buf);
             return if (eq(u8, k, "length")) Builtins.size(ctx.target.asCall().arity) else if (eq(u8, k, "name")) str("") else .undef;
@@ -353,8 +293,12 @@ pub const ProxyOps = struct {
             Collection.epoch += 1;
             if (node.reaches(c)) fail("cyclic reference");
         }
-        if (comptime feat.obj_extra) return consumeBool(ReflectOps.set(&.{ ctx.target.read(), key_v.read(), val_v.read(), receiver_v.read() }));
-        if (c.is_frozen or (c.kind == .object and !c.is_extensible and !targetHasOwn(c, key_v))) return false;
+        if (comptime feat.obj_extra) {
+            return consumeBool(ReflectOps.set(&.{ ctx.target.read(), key_v.read(), val_v.read(), receiver_v.read() }));
+        }
+        if (c.is_frozen or (c.kind == .object and !c.is_extensible and !targetHasOwn(c, key_v))) {
+            return false;
+        }
         CollectionOps.define(ctx.target, key_v.read(), val_v.read());
         return pending == null;
     }
@@ -365,11 +309,15 @@ pub const ProxyOps = struct {
         if (ctx.trap) |tv| {
             const res = ctx.invoke(tv, &.{ ctx.target.read(), normalizeKey(key_v) }) orelse return false;
             const found = res.truth();
-            if (!found and isLockedOwn(ctx.target, key_v)) return failType("'has' on proxy: trap returned falsish for non-configurable or non-extensible target property");
+            if (!found and isLockedOwn(ctx.target, key_v)) {
+                return failType("'has' on proxy: trap returned falsish for non-configurable or non-extensible target property");
+            }
             return found;
         }
         if (isProxy(ctx.target)) return trapHas(ctx.target, key_v);
-        if (comptime feat.lang_ops) return consumeBool(LangOps.hasProp(key_v.read(), ctx.target.read()));
+        if (comptime feat.lang_ops) {
+            return consumeBool(LangOps.hasProp(key_v.read(), ctx.target.read()));
+        }
         return ctx.target.isCol() and targetHasOwn(ctx.target.asCol(), key_v);
     }
     // Borrows proxy_v, key_v; returns boolean success (false with pending != null on throw).
@@ -379,102 +327,18 @@ pub const ProxyOps = struct {
         if (ctx.trap) |tv| {
             const res = ctx.invoke(tv, &.{ ctx.target.read(), normalizeKey(key_v) }) orelse return false;
             if (!res.truth()) return false;
-            if (isLockedOwn(ctx.target, key_v)) return failType("'deleteProperty' on proxy: trap returned truish for non-configurable or non-extensible target property");
+            if (isLockedOwn(ctx.target, key_v)) {
+                return failType("'deleteProperty' on proxy: trap returned truish for non-configurable or non-extensible target property");
+            }
             return true;
         }
         if (isProxy(ctx.target)) return trapDeleteProperty(ctx.target, key_v);
-        if (comptime feat.lang_ops) return catchAsFalse(LangOps.deleteProp(ctx.target.read(), key_v.read()), true);
+        if (comptime feat.lang_ops) {
+            return catchAsFalse(LangOps.deleteProp(ctx.target.read(), key_v.read()), true);
+        }
         return !ctx.target.isCol() or (!ctx.target.asCol().is_frozen and !ctx.target.asCol().is_sealed);
     }
 
-    fn collectTargetOwnKeys(target: V) ?[]V {
-        if (comptime feat.obj_extra) {
-            const arr = ReflectOps.ownKeys(&.{target.read()});
-            if (pending != null) {
-                arr.drop();
-                return null;
-            }
-            defer arr.drop();
-            const out = allocator.alloc(V, arr.asCol().items.len) catch @panic("out of memory");
-            for (arr.asCol().items, 0..) |item, i| out[i] = item.read();
-            return out;
-        }
-        if (target.isCol() and target.asCol().kind == .object) return Objects.ownVisibleKeys(target.asCol(), false);
-        var out: std.ArrayList(V) = .empty;
-        if (target.isCol() and target.asCol().kind == .array) {
-            for (0..target.asCol().items.len) |i| out.append(allocator, Objects.indexKey(i)) catch @panic("out of memory");
-            out.append(allocator, str("length")) catch @panic("out of memory");
-        }
-        return out.toOwnedSlice(allocator) catch @panic("out of memory");
-    }
-    fn appendCheckedKey(out: *std.ArrayList(V), elem: V) bool {
-        if (pending != null) {
-            elem.drop();
-            return false;
-        }
-        const is_sym = (comptime feat.symbol) and elem.isCol() and elem.asCol().kind == .symbol;
-        if (!elem.isStr() and !is_sym) {
-            elem.drop();
-            return failType("Type of element in ownKeys trap result is neither String nor Symbol");
-        }
-        if (hasKeyInList(out.items, elem)) {
-            elem.drop();
-            return failType("'ownKeys' on proxy: trap returned duplicate entries");
-        }
-        out.append(allocator, elem) catch @panic("out of memory");
-        return true;
-    }
-    fn extractKeyList(list_v: V) ?[]V {
-        if (!isObjectLike(list_v)) {
-            _ = Flow.throwError("TypeError", "CreateListFromArrayLike called on non-object");
-            return null;
-        }
-        var out: std.ArrayList(V) = .empty;
-        if (list_v.isCol() and list_v.asCol().kind == .array) {
-            for (list_v.asCol().items) |item| if (!appendCheckedKey(&out, item.read())) return abortKeyList(&out);
-            return out.toOwnedSlice(allocator) catch @panic("out of memory");
-        }
-        if (isProxy(list_v) or (list_v.isCol() and list_v.asCol().kind == .object)) {
-            const len_v = if (isProxy(list_v)) trapGet(list_v, str("length"), list_v) else CollectionOps.getBorrowed(list_v, str("length"));
-            defer len_v.drop();
-            if (pending != null) return abortKeyList(&out);
-            if (len_v.isCol() and !isObjectLike(len_v)) {
-                _ = Flow.throwError("TypeError", "Cannot convert a Symbol or BigInt value to a number");
-                return abortKeyList(&out);
-            }
-            if (!(len_v.isUndef() and Iterator.canIterate(list_v))) {
-                const raw: f64 = if (len_v.isNum() or len_v.isBool() or len_v.isStr()) NumberBuiltin.toNumber(len_v) else 0.0;
-                const len: usize = if (raw <= 0 or !std.math.isFinite(raw)) 0 else @intFromFloat(@min(@trunc(raw), 65536.0));
-                for (0..len) |i| {
-                    const elem = if (isProxy(list_v)) trapGet(list_v, Builtins.size(i), list_v) else CollectionOps.getBorrowed(list_v, Builtins.size(i));
-                    if (!appendCheckedKey(&out, elem)) return abortKeyList(&out);
-                }
-                return out.toOwnedSlice(allocator) catch @panic("out of memory");
-            }
-        }
-        if (Iterator.canIterate(list_v)) {
-            var iter = Iterator.initBorrowed(list_v);
-            defer iter.deinit();
-            while (iter.next()) |item| if (!appendCheckedKey(&out, item)) return abortKeyList(&out);
-            if (pending != null) return abortKeyList(&out);
-        }
-        return out.toOwnedSlice(allocator) catch @panic("out of memory");
-    }
-    fn validateOwnKeysInvariants(target: V, keys: []const V) bool {
-        if (!target.isCol() or isProxy(target)) return true;
-        const c = target.asCol();
-        if (c.kind == .array and !hasKeyInList(keys, str("length"))) return failType("'ownKeys' on proxy: trap result did not include 'length'");
-        if (c.is_extensible and !c.is_sealed and !c.is_frozen) return true;
-        const target_keys = collectTargetOwnKeys(target) orelse return false;
-        defer {
-            Builtins.release(target_keys);
-            allocator.free(target_keys);
-        }
-        for (target_keys) |tk| if (!hasKeyInList(keys, tk)) return failType("'ownKeys' on proxy: trap result did not include non-configurable or non-extensible target key");
-        if (!c.is_extensible) for (keys) |kv| if (!hasKeyInList(target_keys, kv)) return failType("'ownKeys' on proxy: trap returned extra keys but proxy target is non-extensible");
-        return true;
-    }
-    // Borrows proxy_v; returns owned slice of owned keys (caller releases elements and frees slice) or null on throw.
     fn trapOwnKeys(proxy_v: V) ?[]V {
         const ctx = TrapCtx.open(proxy_v, "ownKeys") orelse return null;
         defer ctx.deinit();
@@ -494,20 +358,26 @@ pub const ProxyOps = struct {
 
     // Borrows proxy_v and this_v; CONSUMES elements of args; returns owned V.
     fn trapApply(proxy_v: V, this_v: V, args: []const V) V {
-        if (!proxy_v.asCol().data.proxy.?.is_callable) return releaseAndThrow(args, "Proxy target is not callable");
+        if (!proxy_v.asCol().data.proxy.?.is_callable) {
+            return releaseAndThrow(args, "Proxy target is not callable");
+        }
         const ctx = TrapCtx.open(proxy_v, "apply") orelse {
             Builtins.release(args);
             return .undef;
         };
         defer ctx.deinit();
-        if (ctx.trap) |tv| return callTrap(tv, ctx.handler, &.{ ctx.target.read(), this_v.read(), Collection.make(true, args) });
+        if (ctx.trap) |tv| {
+            return callTrap(tv, ctx.handler, &.{ ctx.target.read(), this_v.read(), Collection.make(true, args) });
+        }
         if (isProxy(ctx.target)) return trapApply(ctx.target, this_v, args);
         if (ctx.target.isCall()) return ctx.target.asCall().callWithReceiver(this_v, args);
         return releaseAndThrow(args, "Class constructor cannot be invoked without 'new'");
     }
     // Borrows proxy_v and new_target; CONSUMES elements of args; returns owned V.
     fn trapConstruct(proxy_v: V, args: []const V, new_target: V) V {
-        if (!proxy_v.asCol().data.proxy.?.is_constructible) return releaseAndThrow(args, "Proxy target is not a constructor");
+        if (!proxy_v.asCol().data.proxy.?.is_constructible) {
+            return releaseAndThrow(args, "Proxy target is not a constructor");
+        }
         const ctx = TrapCtx.open(proxy_v, "construct") orelse {
             Builtins.release(args);
             return .undef;
@@ -518,7 +388,9 @@ pub const ProxyOps = struct {
             return if (isObjectLike(res)) res else dropTypeErr(res, "'construct' on proxy: trap returned non-object");
         }
         if (isProxy(ctx.target)) return trapConstruct(ctx.target, args, new_target);
-        if (ctx.target.isCol() and ctx.target.asCol().is_class) return Class.invoke(.{ .kind = .construct, .slot = 0, .base = ctx.target.read(), .key = "" }, args);
+        if (ctx.target.isCol() and ctx.target.asCol().is_class) {
+            return Class.invoke(.{ .kind = .construct, .slot = 0, .base = ctx.target.read(), .key = "" }, args);
+        }
         if (ctx.target.isCall() and ctx.target.asCall().fn_kind == .normal) {
             const inst = Collection.make(false, &.{});
             const res = ctx.target.asCall().callWithReceiver(inst, args);
@@ -543,18 +415,26 @@ pub const ProxyOps = struct {
         defer ctx.deinit();
         if (ctx.trap) |tv| {
             const res = ctx.invoke(tv, &.{ctx.target.read()}) orelse return .undef;
-            if (!res.isNil() and !isObjectLike(res)) return dropTypeErr(res, "'getPrototypeOf' on proxy: trap returned neither object nor null");
-            if (protoBlocked(ctx.target, res)) return dropTypeErr(res, "'getPrototypeOf' on proxy: proxy target is non-extensible but trap did not return its actual prototype");
+            if (!res.isNil() and !isObjectLike(res)) {
+                return dropTypeErr(res, "'getPrototypeOf' on proxy: trap returned neither object nor null");
+            }
+            if (protoBlocked(ctx.target, res)) {
+                return dropTypeErr(res, "'getPrototypeOf' on proxy: proxy target is non-extensible but trap did not return its actual prototype");
+            }
             return res;
         }
         if (isProxy(ctx.target)) return trapGetPrototypeOf(ctx.target);
         if (comptime feat.obj_extra) return ObjectExtra.getPrototypeOf(&.{ctx.target.read()});
-        if (ctx.target.isCol() and ctx.target.asCol().kind == .object) if (ctx.target.asCol().lookup("\x00proto")) |sl| return sl.read();
+        if (ctx.target.isCol() and ctx.target.asCol().kind == .object) {
+            if (ctx.target.asCol().lookup("\x00proto")) |sl| return sl.read();
+        }
         return Collection.make(false, &.{});
     }
     // Borrows proxy_v and proto_v; returns boolean success (false with pending != null on throw).
     fn trapSetPrototypeOf(proxy_v: V, proto_v: V) bool {
-        if (!proto_v.isNil() and !isObjectLike(proto_v)) return failType("Object prototype may only be an Object or null");
+        if (!proto_v.isNil() and !isObjectLike(proto_v)) {
+            return failType("Object prototype may only be an Object or null");
+        }
         const ctx = TrapCtx.open(proxy_v, "setPrototypeOf") orelse return false;
         defer ctx.deinit();
         if (ctx.trap) |tv| {
@@ -563,7 +443,9 @@ pub const ProxyOps = struct {
             return if (protoBlocked(ctx.target, proto_v)) failType("'setPrototypeOf' on proxy: trap returned truish for setting a new prototype on non-extensible target") else true;
         }
         if (isProxy(ctx.target)) return trapSetPrototypeOf(ctx.target, proto_v);
-        if (comptime feat.obj_extra) return catchAsFalse(ObjectExtra.setPrototypeOf(&.{ ctx.target.read(), proto_v.read() }), false);
+        if (comptime feat.obj_extra) {
+            return catchAsFalse(ObjectExtra.setPrototypeOf(&.{ ctx.target.read(), proto_v.read() }), false);
+        }
         return false;
     }
 };

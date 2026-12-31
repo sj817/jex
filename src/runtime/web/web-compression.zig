@@ -56,6 +56,7 @@ pub const WebCompression = struct {
             pos += slice.len;
             item.drop();
         }
+
         chunks.freeItems();
         return BufferBuiltin.makeFromRaw(out, true);
     }
@@ -71,6 +72,7 @@ pub const WebCompression = struct {
                 return RtHelpers.throwCodeError("TypeError", "Z_BUF_ERROR", "Unexpected end of compressed data");
             }
         }
+
         const out_v = if (comptime is_decompress)
             NodeZlib.decompressSync(&.{combined}, container)
         else
@@ -82,8 +84,10 @@ pub const WebCompression = struct {
                     if (pending.?.asCol().lookup("name")) |slot| slot.replace(str("TypeError"));
                 }
             }
+
             return .undef;
         }
+
         const rs = rs_col.data.web_stream.?;
         if (out_v.asCol().data.bytes.?.len > 0 and rs.r_state == .readable and !rs.r_close_requested) {
             out_v.asCol().data.bytes.?.is_buffer = false;
@@ -91,6 +95,7 @@ pub const WebCompression = struct {
         } else {
             out_v.drop();
         }
+
         WebStreams.requestCloseReadable(rs);
         return .undef;
     }

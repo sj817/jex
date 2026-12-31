@@ -110,8 +110,10 @@ pub const IoPool = struct {
                 job_head = 0;
                 job_tail = 0;
             }
+
             return job;
         }
+
         if (job_overflow.items.len > 0) return job_overflow.orderedRemove(0);
         return null;
     }
@@ -138,6 +140,7 @@ pub const IoPool = struct {
             mutex.unlock(global_io);
             return;
         }
+
         mutex.unlock(global_io);
         pushDone(executeJob(job));
     }
@@ -154,6 +157,7 @@ pub const IoPool = struct {
             batch = done_queue;
             done_queue = .empty;
         }
+
         mutex.unlock(global_io);
         if (batch.items.len == 0) return false;
         defer batch.deinit(work_alloc);
@@ -177,9 +181,11 @@ pub const IoPool = struct {
                         mutex.unlock(global_io);
                     }
                 }
+
                 break;
             }
         }
+
         return did;
     }
 
@@ -189,10 +195,12 @@ pub const IoPool = struct {
             while (job_tail == job_head and job_overflow.items.len == 0 and !shutting_down) {
                 cond.waitUncancelable(global_io, &mutex);
             }
+
             if (shutting_down and job_tail == job_head and job_overflow.items.len == 0) {
                 mutex.unlock(global_io);
                 return;
             }
+
             const job = popJobLocked() orelse {
                 mutex.unlock(global_io);
                 continue;
@@ -238,6 +246,7 @@ pub const IoPool = struct {
             file.writePositionalAll(global_io, data, 0) catch |err| failFs(done, err, "write", path);
             return;
         }
+
         if (job.flag_append) {
             const file = std.Io.Dir.cwd().createFile(global_io, path, .{ .read = true, .truncate = false }) catch |err|
                 return failFs(done, err, "open", path);
@@ -246,6 +255,7 @@ pub const IoPool = struct {
             file.writePositionalAll(global_io, data, len) catch |err| failFs(done, err, "write", path);
             return;
         }
+
         std.Io.Dir.cwd().writeFile(global_io, .{ .sub_path = path, .data = data }) catch |err| failFs(done, err, "open", path);
     }
 
@@ -292,6 +302,7 @@ pub const IoPool = struct {
                 failZlib(done, "Z_BUF_ERROR", "Decompressed output exceeds maximum buffer size");
                 return false;
             }
+
             out.appendSlice(work_alloc, chunk) catch @panic("out of memory");
             hasher.update(chunk);
             dec.reader.toss(chunk.len);
@@ -302,18 +313,26 @@ pub const IoPool = struct {
                 return false;
             },
         }
+
         if (!verifyFlateFooter(mode, hasher, dec.container_metadata)) {
             failZlib(done, "Z_DATA_ERROR", "Incorrect data check");
             return false;
         }
+
         return true;
     }
 
     fn executeFlateDecomp(job: Job, done: *DoneJob, container: ?flate.Container) void {
         const input = job.data orelse &.{};
         const mode: flate.Container = container orelse blk: {
-            if (input.len >= 2 and input[0] == 0x1f and input[1] == 0x8b) break :blk .gzip;
-            if (input.len >= 2 and isValidZlibHdr(input[0], input[1])) break :blk .zlib;
+            if (input.len >= 2 and input[0] == 0x1f and input[1] == 0x8b) {
+                break :blk .gzip;
+            }
+
+            if (input.len >= 2 and isValidZlibHdr(input[0], input[1])) {
+                break :blk .zlib;
+            }
+
             return failZlib(done, "Z_DATA_ERROR", "incorrect header check");
         };
         if (mode == .zlib and (input.len < 2 or !isValidZlibHdr(input[0], input[1])))
@@ -329,8 +348,10 @@ pub const IoPool = struct {
                 const rem = in_reader.buffered();
                 if (rem.len >= 2 and rem[0] == 0x1f and rem[1] == 0x8b) continue;
             }
+
             break;
         }
+
         done.bytes = out.toOwnedSlice(work_alloc) catch @panic("out of memory");
     }
 
@@ -351,6 +372,7 @@ pub const IoPool = struct {
             std.mem.writeInt(u32, &fcs, @intCast(input.len), .little);
             out.appendSlice(work_alloc, &.{ 0xA4, fcs[0], fcs[1], fcs[2], fcs[3] }) catch @panic("out of memory");
         }
+
         if (input.len == 0) {
             out.appendSlice(work_alloc, &.{ 1, 0, 0 }) catch @panic("out of memory");
         } else {
@@ -367,10 +389,16 @@ pub const IoPool = struct {
                 };
                 const hdr: u24 = if (uniform) size_bits | (1 << 1) | last_bit else size_bits | last_bit;
                 out.appendSlice(work_alloc, &.{ @truncate(hdr), @truncate(hdr >> 8), @truncate(hdr >> 16) }) catch @panic("out of memory");
-                if (uniform) out.append(work_alloc, chunk[0]) catch @panic("out of memory") else out.appendSlice(work_alloc, chunk) catch @panic("out of memory");
+                if (uniform) {
+                    out.append(work_alloc, chunk[0]) catch @panic("out of memory");
+                } else {
+                    out.appendSlice(work_alloc, chunk) catch @panic("out of memory");
+                }
+
                 off = end;
             }
         }
+
         var csum: [4]u8 = undefined;
         std.mem.writeInt(u32, &csum, @truncate(std.hash.XxHash64.hash(0, input)), .little);
         out.appendSlice(work_alloc, &csum) catch @panic("out of memory");
@@ -390,13 +418,17 @@ pub const IoPool = struct {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(work_alloc);
         while (dec.reader.peekGreedy(1)) |chunk| {
-            if (chunk.len > max_file_bytes -| out.items.len) return failZlib(done, "Z_BUF_ERROR", "Decompressed output exceeds maximum buffer size");
+            if (chunk.len > max_file_bytes -| out.items.len) {
+                return failZlib(done, "Z_BUF_ERROR", "Decompressed output exceeds maximum buffer size");
+            }
+
             out.appendSlice(work_alloc, chunk) catch @panic("out of memory");
             dec.reader.toss(chunk.len);
         } else |err| switch (err) {
             error.EndOfStream => {},
             error.ReadFailed => return failZlib(done, "Z_DATA_ERROR", "Zstd decompression failed"),
         }
+
         done.bytes = out.toOwnedSlice(work_alloc) catch @panic("out of memory");
     }
 
@@ -418,6 +450,7 @@ pub const IoPool = struct {
             .zlib_zstd_comp => executeZstdComp(job, &done),
             .zlib_zstd_decomp => executeZstdDecomp(job, &done),
         }
+
         return done;
     }
 

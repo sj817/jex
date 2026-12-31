@@ -44,7 +44,14 @@ pub const ProcessBuiltin = struct {
     var raw_environ: std.process.Environ = .empty;
     var lazy_env_map: ?std.process.Environ.Map = null;
     var env_cache: ?V = null;
-    const EnvL1 = struct { ptr: usize = 0, len: usize = 0, has: bool = false, found: bool = false, val: []const u8 = "" };
+
+    const EnvL1 = struct {
+        ptr: usize = 0,
+        len: usize = 0,
+        has: bool = false,
+        found: bool = false,
+        val: []const u8 = "",
+    };
     var env_l1: [16]EnvL1 = [_]EnvL1{.{}} ** 16;
     var start_ns: i96 = 0;
     var custom_title: ?[]u8 = null;
@@ -58,6 +65,7 @@ pub const ProcessBuiltin = struct {
         if (lazy_env_map == null) {
             lazy_env_map = raw_environ.createMap(allocator) catch @panic("out of memory");
         }
+
         return &lazy_env_map.?;
     }
 
@@ -75,6 +83,7 @@ pub const ProcessBuiltin = struct {
             m.deinit();
             lazy_env_map = null;
         }
+
         if (custom_title) |t| {
             allocator.free(t);
             custom_title = null;
@@ -116,10 +125,11 @@ pub const ProcessBuiltin = struct {
         arr.asCol().allocItems(total);
         const exe: V = if (args.len > 0) str(args[0]) else str("");
         arr.asCol().items[0] = exe;
-        arr.asCol().items[1] = exe;
+        arr.asCol().items[1] = exe.read();
         if (args.len > 1) {
             for (args[1..], 2..) |a, i| arr.asCol().items[i] = str(a);
         }
+
         return arr;
     }
 
@@ -127,6 +137,7 @@ pub const ProcessBuiltin = struct {
         if (env_cache) |cached| return cached.read();
         var pack: Pack = .{};
         defer pack.free();
+
         var it = envMap().iterator();
         while (it.next()) |pair| {
             const k = String.adopt(allocator.dupe(u8, pair.key_ptr.*) catch @panic("out of memory"));
@@ -134,6 +145,7 @@ pub const ProcessBuiltin = struct {
             pack.add(k);
             pack.add(v);
         }
+
         const obj = Collection.make(false, pack.values.items);
         env_cache = obj;
         return obj.read();
@@ -141,6 +153,7 @@ pub const ProcessBuiltin = struct {
 
     fn envGet(args: []const V) V {
         defer Builtins.release(args);
+
         const raw_k = Builtins.arg(args, 0);
         var buf: [64]u8 = undefined;
         const key = Collection.property(raw_k, &buf);
@@ -152,11 +165,16 @@ pub const ProcessBuiltin = struct {
                 if (!slot.found) return .undef;
                 return String.adopt(allocator.dupe(u8, slot.val) catch @panic("out of memory"));
             }
+
             const found = envMap().get(key);
             env_l1[idx] = .{ .ptr = @intFromPtr(key.ptr), .len = key.len, .has = true, .found = found != null, .val = found orelse "" };
-            if (found) |val| return String.adopt(allocator.dupe(u8, val) catch @panic("out of memory"));
+            if (found) |val| {
+                return String.adopt(allocator.dupe(u8, val) catch @panic("out of memory"));
+            }
+
             return .undef;
         }
+
         const found = envMap().get(key) orelse return .undef;
         return String.adopt(allocator.dupe(u8, found) catch @panic("out of memory"));
     }
@@ -164,6 +182,7 @@ pub const ProcessBuiltin = struct {
     fn envSet(args: []const V) V {
         if (!use_arc) fail("process.env writes require ARC");
         defer Builtins.release(args);
+
         var kbuf: [64]u8 = undefined;
         var vbuf: [64]u8 = undefined;
         const key = Collection.property(Builtins.arg(args, 0), &kbuf);
@@ -175,11 +194,13 @@ pub const ProcessBuiltin = struct {
             const kv = String.adopt(allocator.dupe(u8, key) catch @panic("out of memory"));
             Collection.setBorrowed(cached, kv, out.read());
         }
+
         return out;
     }
 
     fn cwd(args: []const V) V {
         defer Builtins.release(args);
+
         var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const n = std.process.currentPath(global_io, &buf) catch
             return Flow.throwError("Error", "failed to read current working directory");
@@ -188,10 +209,17 @@ pub const ProcessBuiltin = struct {
 
     fn chdir(args: []const V) V {
         defer Builtins.release(args);
+
         const target = Builtins.arg(args, 0);
-        if (!target.isStr()) return Flow.throwError("TypeError", "process.chdir path must be a string");
+        if (!target.isStr()) {
+            return Flow.throwError("TypeError", "process.chdir path must be a string");
+        }
+
         std.process.setCurrentPath(global_io, target.asStr().bytes) catch |err| {
-            if (comptime feat.fs_os) return NodeFs.throwFsError(err, "chdir", target.asStr().bytes);
+            if (comptime feat.fs_os) {
+                return NodeFs.throwFsError(err, "chdir", target.asStr().bytes);
+            }
+
             return Flow.throwError("Error", "chdir failed");
         };
         return .undef;
@@ -199,6 +227,7 @@ pub const ProcessBuiltin = struct {
 
     fn exit(args: []const V) V {
         defer Builtins.release(args);
+
         const code_arg = Builtins.arg(args, 0);
         const code: u8 = if (code_arg.isUndef()) (ProcessExtra.exit_code orelse 0) else @truncate(NumberBuiltin.toUint32(NumberBuiltin.toNumber(code_arg)));
         ProcessExtra.exit_code = code;
@@ -210,6 +239,7 @@ pub const ProcessBuiltin = struct {
                 ProcessEvents.cleanup();
             }
         }
+
         process_exiting = true;
         if (pending != null) Flow.caught().drop();
         output.flush() catch {};
@@ -218,14 +248,19 @@ pub const ProcessBuiltin = struct {
 
     fn writeStream(args: []const V, is_stderr: bool) V {
         defer Builtins.release(args);
+
         const arg0 = Builtins.arg(args, 0);
         const arg1 = Builtins.arg(args, 1);
         const arg2 = Builtins.arg(args, 2);
         var tmp: [64]u8 = undefined;
         var owned: ?[]u8 = null;
         defer if (owned) |o| allocator.free(o);
+
         const bytes: []const u8 = if (comptime feat.binary) blk: {
-            if (arg0.isCol() and arg0.asCol().kind == .bytes) break :blk arg0.asCol().data.bytes.?.slice();
+            if (arg0.isCol() and arg0.asCol().kind == .bytes) {
+                break :blk arg0.asCol().data.bytes.?.slice();
+            }
+
             if (arg1.isStr()) {
                 const enc = BufferBuiltin.parseEncoding(arg1) orelse {
                     _ = RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
@@ -237,6 +272,7 @@ pub const ProcessBuiltin = struct {
                     break :blk owned.?;
                 }
             }
+
             break :blk Builtins.asText(arg0, &tmp);
         } else Builtins.asText(arg0, &tmp);
         if (is_stderr) {
@@ -248,12 +284,15 @@ pub const ProcessBuiltin = struct {
             output.writeAll(bytes) catch @panic("stdout");
             output.flush() catch @panic("stdout");
         }
+
         const cb = if (arg1.isCall()) arg1 else if (arg2.isCall()) arg2 else V.undef;
         if (cb.isCall()) {
             const fn_copy = cb.read();
             defer fn_copy.drop();
+
             fn_copy.asCall().call(&.{}).drop();
         }
+
         return boolean(true);
     }
 
@@ -279,6 +318,7 @@ pub const ProcessBuiltin = struct {
 
     fn setTitle(args: []const V) V {
         defer Builtins.release(args);
+
         var buf: [64]u8 = undefined;
         const txt = Builtins.asText(Builtins.arg(args, 0), &buf);
         if (custom_title) |old| allocator.free(old);
@@ -288,10 +328,12 @@ pub const ProcessBuiltin = struct {
 
     fn nextTickThunk(frame: Frame) V {
         defer Builtins.release(frame.args);
+
         const cb = frame.env[0];
         const extra_len = frame.env.len - 1;
         const call_args = allocator.alloc(V, extra_len) catch @panic("out of memory");
         defer allocator.free(call_args);
+
         for (frame.env[1..], 0..) |v, i| call_args[i] = v.read();
         cb.asCall().call(call_args).drop();
         return .undef;
@@ -301,6 +343,7 @@ pub const ProcessBuiltin = struct {
         if (!use_arc) fail("process.nextTick requires ARC");
         if (comptime !feat.async_rt) unreachable;
         defer Builtins.release(args);
+
         const cb = Builtins.arg(args, 0);
         if (!cb.isCall())
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
@@ -309,14 +352,17 @@ pub const ProcessBuiltin = struct {
         } else {
             const env_vals = allocator.alloc(V, args.len) catch @panic("out of memory");
             defer allocator.free(env_vals);
+
             for (args, 0..) |a, i| env_vals[i] = a.read();
             Microtasks.enqueueNextTick(Callable.make(nextTickThunk, 0, 0, env_vals));
         }
+
         return .undef;
     }
 
     fn uptime(args: []const V) V {
         defer Builtins.release(args);
+
         const now_ns = std.Io.Clock.awake.now(global_io).nanoseconds;
         const diff: i96 = if (now_ns > start_ns) now_ns - start_ns else 0;
         return num(@as(f64, @floatFromInt(diff)) / 1_000_000_000.0);
@@ -324,6 +370,7 @@ pub const ProcessBuiltin = struct {
 
     fn hrtime(args: []const V) V {
         defer Builtins.release(args);
+
         const now_ns = std.Io.Clock.awake.now(global_io).nanoseconds;
         const elapsed: i96 = if (now_ns > start_ns) now_ns - start_ns else 0;
         var sec: i64 = @intCast(@divTrunc(elapsed, 1_000_000_000));
@@ -336,6 +383,7 @@ pub const ProcessBuiltin = struct {
             {
                 return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"time\" argument must be an instance of Array");
             }
+
             const psec: i64 = @intFromFloat(@trunc(prev.asCol().items[0].asNum()));
             const pnsec: i64 = @intFromFloat(@trunc(prev.asCol().items[1].asNum()));
             sec -= psec;
@@ -345,11 +393,13 @@ pub const ProcessBuiltin = struct {
                 nsec += 1_000_000_000;
             }
         }
+
         return Collection.make(true, &.{ num(@floatFromInt(sec)), num(@floatFromInt(nsec)) });
     }
 
     fn memoryUsage(args: []const V) V {
         defer Builtins.release(args);
+
         const used: f64 = @floatFromInt(live_bytes);
         const total: f64 = @floatFromInt(@max(peak_bytes, live_bytes) + 65536);
         const rss: f64 = total + 1048576.0;

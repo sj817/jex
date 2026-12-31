@@ -82,8 +82,10 @@ pub const TextCodecBuiltin = struct {
             rem_len.* = 0;
             return allocator.dupe(u8, bytes) catch @panic("out of memory");
         }
+
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
+
         var cp: u21 = 0;
         var seen: u8 = 0;
         var needed: u8 = 0;
@@ -116,9 +118,11 @@ pub const TextCodecBuiltin = struct {
                     if (fatal) return null;
                     out.appendSlice(allocator, "\xEF\xBF\xBD") catch @panic("out of memory");
                 }
+
                 i += 1;
                 continue;
             }
+
             if (b < lower or b > upper) {
                 cp = 0;
                 seen = 0;
@@ -129,6 +133,7 @@ pub const TextCodecBuiltin = struct {
                 out.appendSlice(allocator, "\xEF\xBF\xBD") catch @panic("out of memory");
                 continue;
             }
+
             lower = 0x80;
             upper = 0xBF;
             cp = (cp << 6) | @as(u21, b & 0x3F);
@@ -143,6 +148,7 @@ pub const TextCodecBuiltin = struct {
                 needed = 0;
             }
         }
+
         if (needed != 0) {
             if (stream) {
                 const tail = bytes[seq_start..];
@@ -156,27 +162,32 @@ pub const TextCodecBuiltin = struct {
         } else {
             rem_len.* = 0;
         }
+
         return out.toOwnedSlice(allocator) catch @panic("out of memory");
     }
 
     fn decodeWin1252(bytes: []const u8) []u8 {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
+
         for (bytes) |b| {
             if (b < 0x80) {
                 out.append(allocator, b) catch @panic("out of memory");
                 continue;
             }
+
             const cp: u21 = if (b <= 0x9F) win1252_hi[b - 0x80] else b;
             var tmp: [4]u8 = undefined;
             const n = std.unicode.utf8Encode(cp, &tmp) catch unreachable;
             out.appendSlice(allocator, tmp[0..n]) catch @panic("out of memory");
         }
+
         return out.toOwnedSlice(allocator) catch @panic("out of memory");
     }
 
     fn encoderNew(args: []const V) V {
         defer Builtins.release(args);
+
         const tc = allocator.create(TextCodec) catch @panic("out of memory");
         tc.* = .{ .mode = .encoder };
         return Collection.makeTextCodec(tc);
@@ -184,17 +195,20 @@ pub const TextCodecBuiltin = struct {
 
     fn decoderNew(args: []const V) V {
         defer Builtins.release(args);
+
         var label: TextCodec.Label = .utf8;
         const first = Builtins.arg(args, 0);
         if (!first.isUndef()) {
             const raw = RtHelpers.toWebString(first);
             defer allocator.free(raw);
+
             label = parseLabel(raw) orelse return RtHelpers.throwCodeError(
                 "RangeError",
                 "ERR_ENCODING_NOT_SUPPORTED",
                 "The encoding is not supported",
             );
         }
+
         var fatal = false;
         var ignore_bom = false;
         const opt = Builtins.arg(args, 1);
@@ -206,9 +220,11 @@ pub const TextCodecBuiltin = struct {
                     "The \"options\" argument must be of type object",
                 );
             }
+
             if (opt.asCol().lookup("fatal")) |slot| fatal = slot.truthy();
             if (opt.asCol().lookup("ignoreBOM")) |slot| ignore_bom = slot.truthy();
         }
+
         const tc = allocator.create(TextCodec) catch @panic("out of memory");
         tc.* = .{ .mode = .decoder, .label = label, .fatal = fatal, .ignore_bom = ignore_bom };
         return Collection.makeTextCodec(tc);
@@ -220,9 +236,14 @@ pub const TextCodecBuiltin = struct {
             if (eq(u8, name, "encode") or eq(u8, name, "encodeInto")) {
                 fail("TextEncoder methods require direct calls");
             }
+
             return .undef;
         }
-        if (eq(u8, name, "encoding")) return str(if (tc.label == .utf8) "utf-8" else "windows-1252");
+
+        if (eq(u8, name, "encoding")) {
+            return str(if (tc.label == .utf8) "utf-8" else "windows-1252");
+        }
+
         if (eq(u8, name, "fatal")) return boolean(tc.fatal);
         if (eq(u8, name, "ignoreBOM")) return boolean(tc.ignore_bom);
         if (eq(u8, name, "decode")) fail("TextDecoder methods require direct calls");
@@ -240,8 +261,10 @@ pub const TextCodecBuiltin = struct {
                 "The \"dest\" argument must be an instance of Uint8Array",
             );
         }
+
         const owned: ?[]u8 = if (src_v.isUndef()) null else RtHelpers.toWebString(src_v);
         defer if (owned) |s| allocator.free(s);
+
         const src: []const u8 = owned orelse "";
         const dst = dst_v.asCol().data.bytes.?.slice();
         var pos: usize = 0;
@@ -255,6 +278,7 @@ pub const TextCodecBuiltin = struct {
             written += n;
             read += if (n == 4) 2 else 1;
         }
+
         return Collection.make(false, &.{
             str("read"),    Builtins.size(read),
             str("written"), Builtins.size(written),
@@ -268,8 +292,10 @@ pub const TextCodecBuiltin = struct {
             if (!opt.isCol() or opt.asCol().kind != .object) {
                 return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
             }
+
             if (opt.asCol().lookup("stream")) |slot| stream = slot.truthy();
         }
+
         if (stream and !use_arc) fail("TextDecoder stream mode requires ARC");
         const src = Builtins.arg(args, 0);
         const in_bytes: []const u8 = if (src.isUndef()) &.{} else (BinaryViews.extractBytes(src) orelse return RtHelpers.throwCodeError(
@@ -279,6 +305,7 @@ pub const TextCodecBuiltin = struct {
         ));
         var owned_comb: ?[]u8 = null;
         defer if (owned_comb) |b| allocator.free(b);
+
         var bytes: []const u8 = in_bytes;
         if (tc.pending_len > 0) {
             const p_len: usize = tc.pending_len;
@@ -288,17 +315,20 @@ pub const TextCodecBuiltin = struct {
             tc.pending_len = 0;
             bytes = owned_comb.?;
         }
+
         if (tc.label == .windows1252) {
             if (!stream) tc.bom_seen = false;
             if (BufferBuiltin.isAscii64(bytes)) return BufferBuiltin.allocAsciiString(bytes);
             return String.adopt(decodeWin1252(bytes));
         }
+
         if (!tc.ignore_bom and !tc.bom_seen) {
             if (stream and bytes.len > 0 and bytes.len < 3 and std.mem.startsWith(u8, "\xEF\xBB\xBF", bytes)) {
                 @memcpy(tc.pending_buf[0..bytes.len], bytes);
                 tc.pending_len = @intCast(bytes.len);
                 return str("");
             }
+
             if (bytes.len >= 3 and bytes[0] == 0xEF and bytes[1] == 0xBB and bytes[2] == 0xBF) {
                 bytes = bytes[3..];
                 tc.bom_seen = true;
@@ -306,22 +336,26 @@ pub const TextCodecBuiltin = struct {
                 tc.bom_seen = true;
             }
         }
+
         if (BufferBuiltin.isAscii64(bytes)) {
             tc.pending_len = 0;
             if (!stream) tc.bom_seen = false;
             return BufferBuiltin.allocAsciiString(bytes);
         }
+
         const decoded = decodeUtf8Stream(bytes, tc.fatal, stream, &tc.pending_buf, &tc.pending_len) orelse {
             if (!stream) {
                 tc.pending_len = 0;
                 tc.bom_seen = false;
             }
+
             return RtHelpers.throwCodeError("TypeError", "ERR_ENCODING_INVALID_ENCODED_DATA", "The encoded data was not valid for encoding utf-8");
         };
         if (!stream) {
             tc.pending_len = 0;
             tc.bom_seen = false;
         }
+
         return String.adopt(decoded);
     }
 
@@ -333,11 +367,14 @@ pub const TextCodecBuiltin = struct {
                 if (src.isUndef()) {
                     return BufferBuiltin.makeFromRaw(allocator.alloc(u8, 0) catch @panic("out of memory"), false);
                 }
+
                 return BufferBuiltin.makeFromRaw(RtHelpers.toWebString(src), false);
             }
+
             if (comptime eq(u8, name, "encodeInto")) return encodeInto(args);
             fail("unsupported TextEncoder method");
         }
+
         if (comptime eq(u8, name, "decode")) return decode(tc, args);
         fail("unsupported TextDecoder method");
     }

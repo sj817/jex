@@ -53,14 +53,17 @@ pub const ProcessExtra = struct {
 
     fn setExitCode(args: []const V) V {
         defer Builtins.release(args);
+
         const v = Builtins.arg(args, 0);
         if (v.isUndef() or v.isNil()) {
             exit_code = null;
             return .undef;
         }
+
         if (!v.isNum() and !v.isStr() and !v.isBool()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"code\" argument must be of type number");
         }
+
         const c: u8 = @truncate(NumberBuiltin.toUint32(NumberBuiltin.toNumber(v)));
         exit_code = c;
         return num(@floatFromInt(c));
@@ -86,14 +89,17 @@ pub const ProcessExtra = struct {
             if (WinProcExtra.GetProcessTimes(WinProcExtra.GetCurrentProcess(), &creation, &exit_t, &kernel, &user) != 0) {
                 return .{ .user_us = filetimeToUs(user), .sys_us = filetimeToUs(kernel) };
             }
+
             return .{};
         }
+
         if (comptime @hasDecl(std.c, "getrusage") and @hasDecl(std.c, "rusage") and @hasDecl(std.c, "RUSAGE")) {
             var ru: std.c.rusage = std.mem.zeroes(std.c.rusage);
             if (std.c.getrusage(std.c.RUSAGE.SELF, &ru) == 0) {
                 return .{ .user_us = tvToUs(ru.utime), .sys_us = tvToUs(ru.stime) };
             }
         }
+
         return .{};
     }
 
@@ -112,8 +118,10 @@ pub const ProcessExtra = struct {
                     }
                 }
             }
+
             return .{};
         }
+
         if (comptime @hasDecl(std.c, "getrusage") and @hasDecl(std.c, "rusage") and @hasDecl(std.c, "RUSAGE")) {
             var ru: std.c.rusage = std.mem.zeroes(std.c.rusage);
             if (std.c.getrusage(std.c.RUSAGE.SELF, &ru) == 0) {
@@ -122,6 +130,7 @@ pub const ProcessExtra = struct {
                 return .{ .max_rss_kb = rss_kb, .minor_pf = @intCast(@max(ru.minflt, 0)) };
             }
         }
+
         return .{};
     }
 
@@ -134,15 +143,18 @@ pub const ProcessExtra = struct {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"previousValue\" property must be of type number");
             return null;
         }
+
         if (!std.math.isFinite(slot.asNum()) or slot.asNum() < 0.0) {
             _ = RtHelpers.throwCodeError("RangeError", "ERR_INVALID_ARG_VALUE", "The \"previousValue\" property is invalid");
             return null;
         }
+
         return slot.asNum();
     }
 
     fn cpuUsage(args: []const V) V {
         defer Builtins.release(args);
+
         const cur = sampleCpu();
         var user_f: f64 = @floatFromInt(cur.user_us);
         var sys_f: f64 = @floatFromInt(cur.sys_us);
@@ -151,11 +163,13 @@ pub const ProcessExtra = struct {
             if (!prev.isCol() or prev.asCol().kind != .object) {
                 return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"previousValue\" argument must be of type object");
             }
+
             const pu = readPrevField(prev.asCol(), "user") orelse return .undef;
             const ps = readPrevField(prev.asCol(), "system") orelse return .undef;
             user_f -= pu;
             sys_f -= ps;
         }
+
         return Collection.make(false, &.{
             str("user"),   num(user_f),
             str("system"), num(sys_f),
@@ -164,6 +178,7 @@ pub const ProcessExtra = struct {
 
     fn resourceUsage(args: []const V) V {
         defer Builtins.release(args);
+
         const cpu = sampleCpu();
         const mem = sampleMem();
         return Collection.make(false, &.{
@@ -200,6 +215,7 @@ pub const ProcessExtra = struct {
             var mode: u32 = 0;
             return if (WinProcExtra.GetConsoleMode(handle, &mode) != 0) boolean(true) else .undef;
         }
+
         return if (std.c.isatty(@intCast(fd)) != 0) boolean(true) else .undef;
     }
 };

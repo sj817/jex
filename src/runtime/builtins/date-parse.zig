@@ -15,6 +15,7 @@ pub const DateParse = struct {
             if (c < '0' or c > '9') return null;
             val = val * 10 + (c - '0');
         }
+
         return val;
     }
 
@@ -45,10 +46,12 @@ pub const DateParse = struct {
                 i += 3;
             }
         }
+
         if (i == s.len) {
             const d = DateBuiltin.makeDay(@floatFromInt(year), @floatFromInt(month - 1), @floatFromInt(day));
             return DateBuiltin.timeClip(d * DateBuiltin.ms_per_day);
         }
+
         if (s[i] != 'T' and s[i] != 't' and s[i] != ' ') return null;
         i += 1;
         if (i + 5 > s.len or s[i + 2] != ':') return null;
@@ -71,9 +74,11 @@ pub const DateParse = struct {
                         scale = @divTrunc(scale, 10);
                     }
                 }
+
                 if (i == frac_start) return null;
             }
         }
+
         if (hour > 24 or minute > 59 or second > 59) return null;
         if (hour == 24 and (minute != 0 or second != 0 or ms != 0)) return null;
 
@@ -91,6 +96,7 @@ pub const DateParse = struct {
                 has_tz = true;
             } else return null;
         }
+
         const day_num = DateBuiltin.makeDay(@floatFromInt(year), @floatFromInt(month - 1), @floatFromInt(day));
         const time_num = DateBuiltin.makeTime(@floatFromInt(hour), @floatFromInt(minute), @floatFromInt(second), @floatFromInt(ms));
         const combined = day_num * DateBuiltin.ms_per_day + time_num;
@@ -118,6 +124,7 @@ pub const DateParse = struct {
         for (names, 0..) |name, idx| {
             if (std.ascii.eqlIgnoreCase(s[0..3], name)) return @intCast(idx);
         }
+
         return null;
     }
 
@@ -125,7 +132,10 @@ pub const DateParse = struct {
     // e.g. "Thu, 01 Jan 1970 00:00:00 GMT" or "01 Jan 1970 00:00:00 +0800"
     fn parseRfc2822(s: []const u8) ?f64 {
         var slice = s;
-        if (std.mem.indexOfScalar(u8, slice, ',')) |comma| slice = std.mem.trimStart(u8, slice[comma + 1 ..], " \t");
+        if (std.mem.indexOfScalar(u8, slice, ',')) |comma| {
+            slice = std.mem.trimStart(u8, slice[comma + 1 ..], " \t");
+        }
+
         var tok = std.mem.tokenizeAny(u8, slice, " \t");
         const day_s = tok.next() orelse return null;
         const mon_s = tok.next() orelse return null;
@@ -156,8 +166,10 @@ pub const DateParse = struct {
                 const off = parseTzOffset(tz[1..]) orelse return null;
                 return DateBuiltin.timeClip(combined - sign * off);
             }
+
             return null;
         }
+
         return DateBuiltin.timeClip(DateBuiltin.localToUtc(combined));
     }
 

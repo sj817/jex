@@ -32,25 +32,31 @@ pub const FormDataObj = struct {
         fd.* = .{};
         return fd;
     }
+
     fn deinit(self: *FormDataObj) void {
         for (self.entries.items) |row| {
             allocator.free(row.name);
             row.value.drop();
         }
+
         self.entries.deinit(allocator);
         allocator.destroy(self);
     }
+
     fn clone(self: *const FormDataObj) *FormDataObj {
         const copy = create();
         for (self.entries.items) |row| {
             copy.entries.append(allocator, .{ .name = allocator.dupe(u8, row.name) catch @panic("out of memory"), .value = row.value.read() }) catch @panic("out of memory");
         }
+
         return copy;
     }
+
     fn reaches(self: *const FormDataObj, target: *Collection) bool {
         for (self.entries.items) |row| if (row.value.storage()) |node| if (node.reaches(target)) return true;
         return false;
     }
+
     fn makePairsArray(self: *const FormDataObj, mode: IterMode) V {
         var out: std.ArrayList(V) = .empty;
         defer out.deinit(allocator);
@@ -62,6 +68,7 @@ pub const FormDataObj = struct {
             };
             out.append(allocator, item) catch @panic("out of memory");
         }
+
         return Collection.make(true, out.items);
     }
 };
@@ -74,20 +81,25 @@ pub const FormDataBuiltin = struct {
         defer Builtins.release(args);
         return Collection.makeFormData(FormDataObj.create());
     }
+
     fn adoptOwnedStr(bytes: []u8) V {
         if (bytes.len == 0) {
             allocator.free(bytes);
             return str("");
         }
+
         return String.adopt(bytes);
     }
+
     fn makeFileName(bytes: []u8) []u8 {
         if (bytes.len == 0) {
             allocator.free(bytes);
             return &.{};
         }
+
         return bytes;
     }
+
     fn makeEntryValue(val: V, filename_arg: V) ?V {
         if (val.isCol() and val.asCol().kind == .blob) {
             const src = val.asCol().data.blob.?;
@@ -97,30 +109,42 @@ pub const FormDataBuiltin = struct {
             file_obj.* = .{ .data = BlobObj.dupeBytes(src.data), .mime = BlobObj.dupeBytes(src.mime), .is_file = true, .name = fname, .last_modified = lm };
             return Collection.makeBlob(file_obj);
         }
+
         if (!filename_arg.isUndef()) {
             _ = Flow.throwError("TypeError", "filename argument only allowed for Blob/File");
             return null;
         }
+
         return adoptOwnedStr(RtHelpers.toWebString(val));
     }
+
     fn getProperty(fd: *const FormDataObj, name: []const u8) V {
         _ = fd;
         const members = [_][]const u8{ "append", "delete", "get", "getAll", "has", "set", "keys", "values", "entries", "forEach" };
         for (members) |m| if (eq(u8, name, m)) fail("FormData methods require direct calls");
         return .undef;
     }
+
     fn forEachEntry(fd: *const FormDataObj, base: V, args: []const V) V {
         const cb = Builtins.arg(args, 0);
-        if (!cb.isCall()) return Flow.throwError("TypeError", "FormData.forEach callback must be a function");
-        if (args.len > 1 and !args[1].isUndef()) fail("FormData.forEach thisArg is not supported");
+        if (!cb.isCall()) {
+            return Flow.throwError("TypeError", "FormData.forEach callback must be a function");
+        }
+
+        if (args.len > 1 and !args[1].isUndef()) {
+            fail("FormData.forEach thisArg is not supported");
+        }
+
         const arr = fd.makePairsArray(.entries);
         defer arr.drop();
         for (arr.asCol().items) |pair| {
             cb.asCall().callback(&.{ pair.asCol().items[1], pair.asCol().items[0], base }).drop();
             if (pending != null) return .undef;
         }
+
         return .undef;
     }
+
     fn setEntry(fd: *FormDataObj, k: []u8, val: V) void {
         var replaced = false;
         var write: usize = 0;
@@ -138,9 +162,13 @@ pub const FormDataBuiltin = struct {
                 write += 1;
             }
         }
+
         fd.entries.items.len = write;
-        if (!replaced) fd.entries.append(allocator, .{ .name = k, .value = val }) catch @panic("out of memory");
+        if (!replaced) {
+            fd.entries.append(allocator, .{ .name = k, .value = val }) catch @panic("out of memory");
+        }
     }
+
     fn deleteEntry(fd: *FormDataObj, key: []const u8) void {
         var write: usize = 0;
         for (fd.entries.items) |row| {
@@ -152,28 +180,46 @@ pub const FormDataBuiltin = struct {
                 write += 1;
             }
         }
+
         fd.entries.items.len = write;
     }
+
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         const fd = base.asCol().data.form_data.?;
         if (comptime eq(u8, name, "append") or eq(u8, name, "set")) {
             if (!use_arc) fail("FormData mutation requires ARC");
-            if (args.len < 2) return Flow.throwError("TypeError", "FormData mutation requires at least 2 arguments");
+            if (args.len < 2) {
+                return Flow.throwError("TypeError", "FormData mutation requires at least 2 arguments");
+            }
+
             const val = makeEntryValue(args[1], Builtins.arg(args, 2)) orelse return .undef;
             const k = RtHelpers.toWebString(args[0]);
-            if (comptime eq(u8, name, "append")) fd.entries.append(allocator, .{ .name = k, .value = val }) catch @panic("out of memory") else setEntry(fd, k, val);
+            if (comptime eq(u8, name, "append")) {
+                fd.entries.append(allocator, .{ .name = k, .value = val }) catch @panic("out of memory");
+            } else {
+                setEntry(fd, k, val);
+            }
+
             return .undef;
         }
+
         if (comptime eq(u8, name, "delete")) {
             if (!use_arc) fail("FormData mutation requires ARC");
-            if (args.len < 1) return Flow.throwError("TypeError", "FormData.delete requires 1 argument");
+            if (args.len < 1) {
+                return Flow.throwError("TypeError", "FormData.delete requires 1 argument");
+            }
+
             const k = RtHelpers.toWebString(args[0]);
             defer allocator.free(k);
             deleteEntry(fd, k);
             return .undef;
         }
+
         if (comptime eq(u8, name, "get") or eq(u8, name, "has") or eq(u8, name, "getAll")) {
-            if (args.len < 1) return Flow.throwError("TypeError", "FormData lookup requires 1 argument");
+            if (args.len < 1) {
+                return Flow.throwError("TypeError", "FormData lookup requires 1 argument");
+            }
+
             const k = RtHelpers.toWebString(args[0]);
             defer allocator.free(k);
             if (comptime eq(u8, name, "getAll")) {
@@ -182,23 +228,36 @@ pub const FormDataBuiltin = struct {
                 for (fd.entries.items) |row| if (eq(u8, row.name, k)) out.append(allocator, row.value.read()) catch @panic("out of memory");
                 return Collection.make(true, out.items);
             }
+
             for (fd.entries.items) |row| if (eq(u8, row.name, k)) return if (comptime eq(u8, name, "has")) boolean(true) else row.value.read();
             return if (comptime eq(u8, name, "has")) boolean(false) else V.nil;
         }
+
         if (comptime eq(u8, name, "keys") or eq(u8, name, "values") or eq(u8, name, "entries")) {
             const mode: IterMode = if (comptime eq(u8, name, "keys")) .keys else if (comptime eq(u8, name, "values")) .values else .entries;
             const arr = fd.makePairsArray(mode);
             defer arr.drop();
             return Collection.makeIterator(arr.asCol(), .values);
         }
+
         if (comptime eq(u8, name, "forEach")) return forEachEntry(fd, base, args);
         fail("unsupported FormData method");
     }
+
     fn appendEscapedParam(out: *std.ArrayList(u8), s: []const u8) void {
         for (s) |c| {
-            if (c == '\r') out.appendSlice(allocator, "%0D") catch @panic("out of memory") else if (c == '\n') out.appendSlice(allocator, "%0A") catch @panic("out of memory") else if (c == '"') out.appendSlice(allocator, "%22") catch @panic("out of memory") else out.append(allocator, c) catch @panic("out of memory");
+            if (c == '\r') {
+                out.appendSlice(allocator, "%0D") catch @panic("out of memory");
+            } else if (c == '\n') {
+                out.appendSlice(allocator, "%0A") catch @panic("out of memory");
+            } else if (c == '"') {
+                out.appendSlice(allocator, "%22") catch @panic("out of memory");
+            } else {
+                out.append(allocator, c) catch @panic("out of memory");
+            }
         }
     }
+
     fn serializeMultipart(fd: *const FormDataObj) struct { bytes: []u8, content_type: []u8 } {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
@@ -217,11 +276,14 @@ pub const FormDataBuiltin = struct {
                 out.appendSlice(allocator, "\"\r\n\r\n") catch @panic("out of memory");
                 out.appendSlice(allocator, row.value.asStr().bytes) catch @panic("out of memory");
             }
+
             out.appendSlice(allocator, "\r\n") catch @panic("out of memory");
         }
+
         out.appendSlice(allocator, "--" ++ boundary ++ "--\r\n") catch @panic("out of memory");
         return .{ .bytes = out.toOwnedSlice(allocator) catch @panic("out of memory"), .content_type = allocator.dupe(u8, "multipart/form-data; boundary=" ++ boundary) catch @panic("out of memory") };
     }
+
     fn unescapeParam(raw: []const u8) []u8 {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
@@ -236,6 +298,7 @@ pub const FormDataBuiltin = struct {
                     continue;
                 }
             }
+
             if (raw[i] == '\\' and i + 1 < raw.len) {
                 out.append(allocator, raw[i + 1]) catch @panic("out of memory");
                 i += 2;
@@ -244,8 +307,10 @@ pub const FormDataBuiltin = struct {
                 i += 1;
             }
         }
+
         return out.toOwnedSlice(allocator) catch @panic("out of memory");
     }
+
     fn extractParam(header_val: []const u8, param_name: []const u8) ?[]const u8 {
         var pos: usize = 0;
         while (pos < header_val.len) {
@@ -257,22 +322,30 @@ pub const FormDataBuiltin = struct {
                 } else if (header_val[semi] == ';' and !in_quote) {
                     break;
                 }
+
                 semi += 1;
             }
+
             const seg = std.mem.trim(u8, header_val[pos..semi], " \t");
             if (seg.len > param_name.len and std.ascii.startsWithIgnoreCase(seg, param_name)) {
                 const rest = std.mem.trimStart(u8, seg[param_name.len..], " \t");
                 if (rest.len > 0 and rest[0] == '=') {
                     var val = std.mem.trim(u8, rest[1..], " \t");
-                    if (val.len >= 2 and val[0] == '"' and val[val.len - 1] == '"') val = val[1 .. val.len - 1];
+                    if (val.len >= 2 and val[0] == '"' and val[val.len - 1] == '"') {
+                        val = val[1 .. val.len - 1];
+                    }
+
                     return val;
                 }
             }
+
             if (semi == header_val.len) break;
             pos = semi + 1;
         }
+
         return null;
     }
+
     fn parseUrlEncoded(body: []const u8) *FormDataObj {
         const fd = FormDataObj.create();
         if (body.len == 0) return fd;
@@ -286,11 +359,14 @@ pub const FormDataBuiltin = struct {
                 const raw_v = if (eq_pos) |idx| seg[idx + 1 ..] else "";
                 fd.entries.append(allocator, .{ .name = SearchParams.decodePercent(raw_k, true), .value = adoptOwnedStr(SearchParams.decodePercent(raw_v, true)) }) catch @panic("out of memory");
             }
+
             if (end == body.len) break;
             pos = end + 1;
         }
+
         return fd;
     }
+
     fn parseMultipartPart(fd: *FormDataObj, part: []const u8) void {
         const split_crlf = std.mem.indexOf(u8, part, "\r\n\r\n");
         const split_lf = std.mem.indexOf(u8, part, "\n\n");
@@ -310,9 +386,11 @@ pub const FormDataBuiltin = struct {
                 if (std.ascii.eqlIgnoreCase(hname, "content-disposition")) disp_val = hval;
                 if (std.ascii.eqlIgnoreCase(hname, "content-type")) ct_val = hval;
             }
+
             if (nl == headers_slice.len) break;
             pos = nl + 1;
         }
+
         const disp = disp_val orelse return;
         const field_name = unescapeParam(extractParam(disp, "name") orelse return);
         if (extractParam(disp, "filename")) |raw_fname| {
@@ -329,6 +407,7 @@ pub const FormDataBuiltin = struct {
             fd.entries.append(allocator, .{ .name = field_name, .value = adoptOwnedStr(TextCodecBuiltin.decodeUtf8(payload, false).?) }) catch @panic("out of memory");
         }
     }
+
     fn parseMultipart(body: []const u8, bnd: []const u8) ?*FormDataObj {
         const delim = std.mem.concat(allocator, u8, &.{ "--", bnd }) catch @panic("out of memory");
         defer allocator.free(delim);
@@ -342,6 +421,7 @@ pub const FormDataBuiltin = struct {
                 ok = true;
                 return fd;
             }
+
             while (cursor < body.len and (body[cursor] == ' ' or body[cursor] == '\t')) cursor += 1;
             if (cursor + 2 <= body.len and eq(u8, body[cursor .. cursor + 2], "\r\n")) {
                 cursor += 2;
@@ -350,6 +430,7 @@ pub const FormDataBuiltin = struct {
             } else {
                 return null;
             }
+
             const part_start = cursor;
             var search = part_start;
             var next_delim: ?usize = null;
@@ -362,14 +443,18 @@ pub const FormDataBuiltin = struct {
                     next_delim = hit;
                     break;
                 }
+
                 search = hit + 1;
             }
+
             const found = next_delim orelse return null;
             parseMultipartPart(fd, body[part_start..part_end]);
             cursor = found + delim.len;
         }
+
         return null;
     }
+
     fn parseFromBody(body: []const u8, content_type: ?[]const u8) ?*FormDataObj {
         const ct = content_type orelse {
             _ = Flow.throwError("TypeError", "Could not parse content as FormData");
@@ -377,14 +462,20 @@ pub const FormDataBuiltin = struct {
         };
         const semi = std.mem.indexOfScalar(u8, ct, ';') orelse ct.len;
         const essence = std.mem.trim(u8, ct[0..semi], " \t");
-        if (std.ascii.eqlIgnoreCase(essence, "application/x-www-form-urlencoded")) return parseUrlEncoded(body);
+        if (std.ascii.eqlIgnoreCase(essence, "application/x-www-form-urlencoded")) {
+            return parseUrlEncoded(body);
+        }
+
         if (std.ascii.eqlIgnoreCase(essence, "multipart/form-data")) {
             const bnd = extractParam(ct[semi..], "boundary") orelse {
                 _ = Flow.throwError("TypeError", "Could not parse content as FormData");
                 return null;
             };
-            if (bnd.len > 0) if (parseMultipart(body, bnd)) |fd| return fd;
+            if (bnd.len > 0) {
+                if (parseMultipart(body, bnd)) |fd| return fd;
+            }
         }
+
         _ = Flow.throwError("TypeError", "Could not parse content as FormData");
         return null;
     }
