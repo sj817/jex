@@ -71,14 +71,30 @@ pub const Features = struct {
 };
 
 fn hasNodeExtra(f: Features) bool {
-    return f.binary or f.zlib or f.v8 or f.child_proc or f.timers_obj or f.perf_extra or f.events or f.streams or f.net or
+    return f.binary or f.zlib or f.v8 or f.child_proc or (f.async_rt and f.timers_obj) or f.perf_extra or f.events or f.streams or f.net or
         f.http_web or f.http_node or f.util_web or f.crypto or f.crypto_asym or f.als_diag or
-        f.ws or f.constants or f.mc or f.tls or f.test_rt or f.mod_builtin or f.fs_core or f.weak;
+        f.ws or f.constants or f.mc or f.tls or f.test_rt or f.mod_builtin or f.fs_core;
 }
 
-fn hasNodeDispatch(f: Features) bool {
-    return f.proc_base or f.bigint or f.url or f.fs_os or hasNodeExtra(f) or f.proc_more or f.intl or
-        f.sqlite or f.brotli or f.mbedtls or f.http2 or f.cp_ipc or f.process_binding or f.napi or f.stack_api;
+fn hasNodeDispatch39(f: Features) bool {
+    return f.fs_core or f.proc_more or f.process_binding or f.napi or f.util_web or (f.async_rt and f.perf_extra) or
+        f.http_node or f.net or f.mc or f.crypto or f.crypto_asym or (f.tls and f.mbedtls) or f.http2 or
+        f.test_rt or f.cp_ipc or f.intl or f.sqlite or f.brotli or f.mod_builtin or f.stack_api;
+}
+
+fn hasProcessBuiltin(f: Features) bool {
+    return f.proc_base or f.proc_more or f.bigint or f.node_os or f.child_proc or f.cp_ipc or
+        f.net or f.mod_builtin or f.util_web or f.mc or f.perf_extra;
+}
+
+fn hasFullNodeDispatch(f: Features) bool {
+    return f.proc_base or f.bigint or f.url or f.node_os or f.fs_core or f.fs_async or hasNodeExtra(f) or
+        f.proc_more or f.intl or f.sqlite or f.brotli or f.mbedtls or f.http2 or f.cp_ipc or
+        f.process_binding or f.napi or f.stack_api;
+}
+
+fn hasOnlyNodePath(f: Features) bool {
+    return f.fs_os and f.node_path and !hasFullNodeDispatch(f);
 }
 
 const rt_helpers_stub =
@@ -131,6 +147,33 @@ const objects_min_stub =
     "fn lessIndex(_: void, a: IndexPair, b: IndexPair) bool { return a.index < b.index; } " ++
     "fn ownVisibleKeys(c: *const Collection, skip_error_hidden: bool) []V { const items = c.items; var seen: std.ArrayList([]const u8) = .empty; defer seen.deinit(allocator); var nc: usize = 0; var i: usize = 0; while (i < items.len) : (i += 2) { if (items[i] != .str) continue; const kn = LangOps.ownKeyName(items[i].str.bytes) orelse continue; if (skip_error_hidden and LangOps.isErrorHiddenKey(c, kn)) continue; var dup = false; for (seen.items) |prev| if (eq(u8, prev, kn)) { dup = true; break; }; if (dup) continue; seen.append(allocator, kn) catch @panic(\"out of memory\"); if (arrayIndex(kn) != null) nc += 1; } const out_k = allocator.alloc(V, seen.items.len) catch @panic(\"out of memory\"); if (nc == 0) { for (seen.items, 0..) |kn, k| out_k[k] = RtHelpers.makeStr(kn); return out_k; } const idxs = allocator.alloc(IndexPair, nc) catch @panic(\"out of memory\"); defer allocator.free(idxs); var ni: usize = 0; var si: usize = nc; for (seen.items, 0..) |kn, p| { if (arrayIndex(kn)) |idx| { idxs[ni] = .{ .index = idx, .pos = p }; ni += 1; } else { out_k[si] = RtHelpers.makeStr(kn); si += 1; } } std.mem.sort(IndexPair, idxs, {}, lessIndex); for (idxs, 0..) |ip, k| out_k[k] = RtHelpers.makeStr(seen.items[ip.pos]); return out_k; } };\n";
 
+const node_path_dispatch_stub =
+    "const NodeDispatch = struct { " ++
+    "fn callPathMode(comptime suffix: []const u8, comptime win: bool, args: []const V) ?V { " ++
+    "if (comptime std.mem.eql(u8, suffix, \"sep\")) { Builtins.release(args); return NodePath.sepStr(win); } " ++
+    "if (comptime std.mem.eql(u8, suffix, \"delimiter\")) { Builtins.release(args); return NodePath.delimStr(win); } " ++
+    "if (comptime std.mem.eql(u8, suffix, \"isAbsolute\")) return NodePath.isAbsolute(args, win); " ++
+    "if (comptime std.mem.eql(u8, suffix, \"normalize\")) return NodePath.normalize(args, win); " ++
+    "if (comptime std.mem.eql(u8, suffix, \"join\")) return NodePath.join(args, win); " ++
+    "if (comptime std.mem.eql(u8, suffix, \"resolve\")) return NodePath.resolve(args, win); " ++
+    "if (comptime std.mem.eql(u8, suffix, \"dirname\")) return NodePath.dirname(args, win); " ++
+    "if (comptime std.mem.eql(u8, suffix, \"basename\")) return NodePath.basename(args, win); " ++
+    "if (comptime std.mem.eql(u8, suffix, \"extname\")) return NodePath.extname(args, win); " ++
+    "if (comptime std.mem.eql(u8, suffix, \"parse\")) return NodePath.parse(args, win); " ++
+    "if (comptime std.mem.eql(u8, suffix, \"format\")) return NodePath.format(args, win); " ++
+    "if (comptime std.mem.eql(u8, suffix, \"relative\")) return NodePath.relative(args, win); " ++
+    "if (comptime std.mem.eql(u8, suffix, \"toNamespacedPath\")) return NodePath.toNamespacedPath(args, win); " ++
+    "if (comptime std.mem.eql(u8, suffix, \"matchesGlob\")) return NodePath.matchesGlob(args, win); " ++
+    "return null; } " ++
+    "fn call(comptime name: []const u8, args: []const V) ?V { " ++
+    "if (comptime std.mem.startsWith(u8, name, \"path_\")) return callPathMode(name[5..], NodePath.native_win, args); " ++
+    "if (comptime std.mem.startsWith(u8, name, \"posix_\")) return callPathMode(name[6..], false, args); " ++
+    "if (comptime std.mem.startsWith(u8, name, \"win32_\")) return callPathMode(name[6..], true, args); " ++
+    "return null; } " ++
+    "fn readExtended(_: *Collection) ?V { return null; } fn dropExtended(_: *Collection) void { unreachable; } " ++
+    "fn getExtendedProperty(_: *Collection, _: []const u8) ?V { return null; } fn reachesExtended(_: *Collection, _: *Collection) bool { return false; } " ++
+    "fn extendedMethod(comptime _: []const u8, _: V, _: []const V) V { unreachable; } };\n";
+
 const class_stub =
     "const Class = struct { " ++
     "const Kind = enum { ctor, method, static_method, getter, setter, static_getter, static_setter, fields, statics }; " ++
@@ -154,7 +197,7 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool, has_str_ex
         try out.print(" const {s} = {};", .{ field.name, @field(f, field.name) });
     }
     try out.writeAll(" };\n");
-    try out.writeAll(if (hasNodeDispatch(f)) @embedFile("rt-helpers.zig") else rt_helpers_stub);
+    try out.writeAll(if (hasFullNodeDispatch(f)) @embedFile("rt-helpers.zig") else rt_helpers_stub);
     try out.writeAll(@embedFile("ops.zig"));
     try out.writeAll(@embedFile("prop-index.zig"));
     try out.writeAll(@embedFile("prop-shape.zig"));
@@ -192,7 +235,7 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool, has_str_ex
     }
     try out.writeAll(if (minimal_core) collections_min_stub else @embedFile("collections.zig"));
     try out.writeAll(if (minimal_core) objects_min_stub else @embedFile("objects.zig"));
-    if (hasNodeDispatch(f)) {
+    if (hasProcessBuiltin(f)) {
         try out.writeAll(@embedFile("process.zig"));
     } else {
         try out.writeAll("const ProcessBuiltin = struct { fn init(_: *std.process.Environ.Map) void {} fn initMinimal(_: std.process.Environ) void {} fn cleanup() void {} }; ");
@@ -206,7 +249,7 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool, has_str_ex
         try out.writeAll("const ProcessExtra = struct { var exit_code: ?u8 = null; }; const ProcessStdin = struct { fn cleanup() void {} }; const ProcessMore = struct {}; const ProcessExtra39 = struct { fn cleanup() void {} fn tryHandleUncaught(_: V) bool { return false; } }; ");
     }
     try emitOptionalModules(out, f);
-    if (hasNodeExtra(f) or f.proc_more or f.intl or f.sqlite or f.brotli or f.mbedtls or f.http2 or f.cp_ipc or f.process_binding or f.napi or f.stack_api) {
+    if (hasNodeDispatch39(f)) {
         try out.writeAll(@embedFile("node-dispatch-39.zig"));
     } else {
         try out.writeAll("const NodeDispatch39 = struct { fn call(comptime _: []const u8, _: []const V) ?V { return null; } }; ");
@@ -216,8 +259,10 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool, has_str_ex
     } else {
         try out.writeAll("const NodeDispatchExtra = struct { fn call(comptime _: []const u8, _: []const V) ?V { return null; } fn readExtended(_: *Collection) ?V { return null; } fn dropExtended(_: *Collection) void { unreachable; } fn getExtendedProperty(_: *Collection, _: []const u8) ?V { return null; } fn reachesExtended(_: *Collection, _: *Collection) bool { return false; } fn extendedMethod(comptime _: []const u8, _: V, _: []const V) V { unreachable; } }; ");
     }
-    if (hasNodeDispatch(f)) {
+    if (hasFullNodeDispatch(f)) {
         try out.writeAll(@embedFile("node-dispatch.zig"));
+    } else if (hasOnlyNodePath(f)) {
+        try out.writeAll(node_path_dispatch_stub);
     } else {
         try out.writeAll("const NodeDispatch = struct { fn call(comptime _: []const u8, _: []const V) ?V { return null; } fn readExtended(_: *Collection) ?V { return null; } fn dropExtended(_: *Collection) void { unreachable; } fn getExtendedProperty(_: *Collection, _: []const u8) ?V { return null; } fn reachesExtended(_: *Collection, _: *Collection) bool { return false; } fn extendedMethod(comptime _: []const u8, _: V, _: []const V) V { unreachable; } };\n");
     }

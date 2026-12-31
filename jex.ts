@@ -6,7 +6,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -17,6 +16,7 @@ import {
 } from 'node:fs'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import {
+  acquireStageSlot,
   computeBinaryCacheKey,
   getBinaryCachePath,
   getZigLocalCacheDir,
@@ -25,6 +25,8 @@ import {
   pruneBinaryCache,
   storeBinaryInCache,
   touchCacheEntry,
+  writeFileIfChanged,
+  type ZigOptMode,
 } from './src/build-cache.ts'
 import { lower } from './src/frontend.ts'
 import { ensureNativeDeps } from './src/native-deps.ts'
@@ -87,17 +89,18 @@ function run(exe: string, args: string[], env?: NodeJS.ProcessEnv) {
 function zigBuildExe(
   input: string,
   output: string,
-  optMode: 'ReleaseSmall' | 'ReleaseFast' = 'ReleaseSmall',
+  optMode: ZigOptMode = 'ReleaseSmall',
   extraLibs: string[] = [],
   linkFlags: string[] = [],
   zigLocalCache?: string,
+  strip: boolean = optMode !== 'Debug',
 ) {
   const args = [
     'build-exe',
     input,
     '-O',
     optMode,
-    '-fstrip',
+    strip ? '-fstrip' : '-fno-strip',
     `-femit-bin=${output}`,
     ...extraLibs,
     ...linkFlags,
@@ -117,7 +120,7 @@ function ensureGeneratorCompiler(work: string): { compiler: string; hit: boolean
   const hit = existsSync(compiler)
   if (!hit) {
     const staged = join(work, `gen${suffix}`)
-    zigBuildExe(src, staged, 'ReleaseSmall', [], [], getZigLocalCacheDir(cache))
+    zigBuildExe(src, staged, 'ReleaseSmall', [], [], getZigLocalCacheDir(cache), true)
     try {
       renameSync(staged, compiler)
     } catch {
@@ -127,38 +130,40 @@ function ensureGeneratorCompiler(work: string): { compiler: string; hit: boolean
   return { compiler, hit }
 }
 
+const HELP = [
+  'jex build <file.ts|file.js> [-o output] [--fast | --dev] [--no-arc] [--no-builtin-compat] [--memory-stats] [--no-cache]',
+  'jex check <file> [--no-arc] [--no-builtin-compat]',
+  'jex emit-zig <file> -o output.zig [--no-arc] [--no-builtin-compat] [--memory-stats]',
+  'jex clean',
+].join(String.fromCharCode(10))
+
 async function main([cmd, file, ...options]: string[]) {
   const start = performance.now()
   if (cmd === 'clean' && file === undefined) return clean()
   const noArc = options.includes('--no-arc')
   const stats = options.includes('--memory-stats')
   const fast = options.includes('--fast')
+  const dev = options.includes('--dev')
   const noCache = options.includes('--no-cache')
   const builtinCompat = !options.includes('--no-builtin-compat')
-  const [opt, out, ...extra] = options.filter(
-    (x) =>
-      x !== '--no-arc' &&
-      x !== '--memory-stats' &&
-      x !== '--fast' &&
-      x !== '--no-cache' &&
-      x !== '--no-builtin-compat',
-  )
+  const flags = new Set([
+    '--no-arc',
+    '--memory-stats',
+    '--fast',
+    '--dev',
+    '--no-cache',
+    '--no-builtin-compat',
+  ])
+  const [opt, out, ...extra] = options.filter((x) => !flags.has(x))
   if (cmd === '--version') return console.log(version)
-  if (!cmd || cmd === '--help')
-    return console.log(
-      [
-        'jex build <file.ts|file.js> [-o output] [--fast] [--no-arc] [--no-builtin-compat] [--memory-stats] [--no-cache]',
-        'jex check <file> [--no-arc] [--no-builtin-compat]',
-        'jex emit-zig <file> -o output.zig [--no-arc] [--no-builtin-compat] [--memory-stats]',
-        'jex clean',
-      ].join(String.fromCharCode(10)),
-    )
+  if (!cmd || cmd === '--help') return console.log(HELP)
+  if (fast && dev) throw Error('cannot combine --fast and --dev')
   if (
     !['check', 'build', 'emit-zig'].includes(cmd) ||
     !file ||
     extra.length ||
     (cmd === 'check' && stats) ||
-    (cmd !== 'build' && (fast || noCache)) ||
+    (cmd !== 'build' && (fast || dev || noCache)) ||
     (opt !== undefined && (opt !== '-o' || !out || cmd === 'check'))
   )
     throw Error('invalid arguments, see --help')
@@ -176,11 +181,13 @@ async function main([cmd, file, ...options]: string[]) {
     throw Error('invalid output extension')
   mkdirSync(cache, { recursive: true })
   mkdirSync(tmp, { recursive: true })
-  const work = mkdtempSync(join(tmp, 'build-'))
+  const slot = acquireStageSlot(cache)
+  const work = slot.dir
+  const input = join(work, 'ir.json')
+  const zig = join(work, 'app.zig')
+  const native = join(work, `app${suffix}`)
   try {
     const { compiler, hit } = ensureGeneratorCompiler(work)
-    const input = join(work, 'ir.json')
-    const zig = join(work, 'app.zig')
     writeFileSync(input, JSON.stringify(ir))
     run(compiler, [input, zig, noArc ? 'no-arc' : 'arc', stats ? 'stats' : 'quiet'])
     mkdirSync(dirname(dst), { recursive: true })
@@ -189,11 +196,13 @@ async function main([cmd, file, ...options]: string[]) {
       copyFileSync(zig, dst)
     } else {
       const depLink = await ensureNativeDeps(cache, tmp, ir.features)
-      const optMode = fast ? 'ReleaseFast' : 'ReleaseSmall'
+      const optMode: ZigOptMode = dev ? 'Debug' : fast ? 'ReleaseFast' : 'ReleaseSmall'
+      const strip = !dev
       const compacted = compactGeneratedZig(readFileSync(zig, 'utf8'))
       const cacheKey = computeBinaryCacheKey({
         zigVersion: getZigVersion(),
         optMode,
+        strip,
         memoryStats: stats,
         extraLibs: depLink.libs,
         linkFlags: depLink.linkFlags,
@@ -206,8 +215,7 @@ async function main([cmd, file, ...options]: string[]) {
         binStatus = ', binary cache hit'
       } else {
         const compactZigPath = join(work, 'app-compact.zig')
-        writeFileSync(compactZigPath, compacted)
-        const native = join(work, `app${suffix}`)
+        writeFileIfChanged(compactZigPath, compacted)
         zigBuildExe(
           compactZigPath,
           native,
@@ -215,6 +223,7 @@ async function main([cmd, file, ...options]: string[]) {
           depLink.libs,
           depLink.linkFlags,
           getZigLocalCacheDir(cache),
+          strip,
         )
         if (!noCache) {
           storeBinaryInCache(native, cachedBin)
@@ -232,7 +241,14 @@ async function main([cmd, file, ...options]: string[]) {
       `${summary}, generator cache ${hit ? 'hit' : 'miss'}${binStatus}, ${statSync(dst).size} bytes, ${(performance.now() - start).toFixed(1)} ms`,
     )
   } finally {
-    rmSync(work, { recursive: true, force: true })
+    for (const p of [input, native]) {
+      try {
+        if (existsSync(p)) rmSync(p, { force: true })
+      } catch {
+        // Best-effort cleanup of ephemeral stage outputs.
+      }
+    }
+    slot.release()
   }
 }
 
