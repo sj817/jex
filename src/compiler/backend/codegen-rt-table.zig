@@ -107,9 +107,9 @@ fn emitObjExtraModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(
             "const ErrorExtra = struct {}; const ObjectExtra = struct { fn getPrototypeOf(args: []const V) V { Builtins.release(args); return .nil; } }; const SetExtra = struct { fn setMethodExtra(comptime _: []const u8, _: V, _: []const V) ?V { return null; } }; const RegexEscape = struct {}; " ++
                 "const Es2025Extra = struct { fn objCtor(_: Frame) V { unreachable; } fn isObjectInstance(_: V) bool { return false; } fn populateProto(comptime _: usize, _: *Collection) void {} fn cleanupWeakCtors() void {} fn onProtoFreed(_: u64) void {} fn lookupWeakCtor(_: u64) ?V { return null; } fn detachProtoCtor(_: *Collection, _: V) bool { return false; } fn tryAssignWeakCtor(_: *Collection, _: V) bool { return false; } }; " ++
-                "const ReflectOps = struct {}; const FuncProtoOps = struct { fn method(comptime _: []const u8, _: V, _: []const V) V { return str(\"function () { [native code] }\"); } }; const ObjectProtoOps = struct { fn toStringCall(args: []const V) V { Builtins.release(args); return str(\"[object Object]\"); } }; const LegacyGlobals = struct {}; const NavigatorOps = struct {};\n",
+                "const Es2025Disposable = struct {}; const ReflectOps = struct {}; const FuncProtoOps = struct { fn method(comptime _: []const u8, _: V, _: []const V) V { return str(\"function () { [native code] }\"); } }; const ObjectProtoOps = struct { fn toStringCall(args: []const V) V { Builtins.release(args); return str(\"[object Object]\"); } }; const LegacyGlobals = struct {}; const NavigatorOps = struct {};\n",
         );
-    } else try out.writeAll("const ErrorExtra = struct {}; const ObjectExtra = struct {}; const SetExtra = struct {}; const RegexEscape = struct {}; const Es2025Extra = struct {}; const ReflectOps = struct {}; const FuncProtoOps = struct {}; const ObjectProtoOps = struct {}; const LegacyGlobals = struct {}; const NavigatorOps = struct {}; ");
+    } else try out.writeAll("const ErrorExtra = struct {}; const ObjectExtra = struct {}; const SetExtra = struct {}; const RegexEscape = struct {}; const Es2025Extra = struct {}; const Es2025Disposable = struct {}; const ReflectOps = struct {}; const FuncProtoOps = struct {}; const ObjectProtoOps = struct {}; const LegacyGlobals = struct {}; const NavigatorOps = struct {}; ");
     if (f.iter_helpers) {
         try emitFragment(out, rt_embed.read("collections/iterator-helpers.zig"));
         try emitFragment(out, rt_embed.read("collections/iterator-comb.zig"));
@@ -207,6 +207,7 @@ pub fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
     } else try emitFragment(out, "const BigIntObj = opaque {}; const BigIntBuiltin = struct {}; ");
     if (f.symbol) try emitFragment(out, rt_embed.read("objects/symbol.zig")) else try emitFragment(out, "const SymbolObj = opaque {}; const SymbolRuntime = struct {}; ");
     if (f.json) {
+        try emitFragment(out, rt_embed.read("builtins/json-parse-tmpl.zig"));
         try emitFragment(out, rt_embed.read("builtins/json-parse.zig"));
         try emitFragment(out, rt_embed.read("builtins/json.zig"));
         try emitFragment(out, rt_embed.read("builtins/json-stringify.zig"));

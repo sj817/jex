@@ -42,6 +42,7 @@ export type BuildCacheKeyInput = {
   optMode: ZigOptMode
   strip?: boolean
   selfHosted?: boolean
+  mcpu?: string
   memoryStats: boolean
   extraLibs: string[]
   linkFlags: string[]
@@ -57,6 +58,9 @@ export function computeBinaryCacheKey(input: BuildCacheKeyInput): string {
   )
   if (input.selfHosted) {
     h.update('backend:selfhosted\0')
+  }
+  if (input.mcpu) {
+    h.update(`mcpu:${input.mcpu}\0`)
   }
   for (const flag of [...input.linkFlags].sort()) {
     h.update(`flag:${flag}\0`)

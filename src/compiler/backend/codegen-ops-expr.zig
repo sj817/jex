@@ -4,6 +4,7 @@ const native = @import("codegen-native.zig");
 const aot_re = @import("codegen-aot-re.zig");
 const native_fn = @import("codegen-native-fn.zig");
 const ops = @import("codegen-ops.zig");
+const str_chain = @import("codegen-str-chain.zig");
 const Json = std.json.Value;
 const S = []const u8;
 const WriteError = std.Io.Writer.Error;
@@ -22,6 +23,10 @@ fn is(a: S, b: S) bool {
 
 pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
     if (!e.async_mode and try native.tryEmitCall(e, op, args)) return true;
+
+    if (is(op, "builtin") and try str_chain.tryEmitJson1(e, args)) return true;
+    if (is(op, "builtin") and try aot_re.tryEmitRegexAotCall(e, op, args)) return true;
+    if (is(op, "builtin") and try @import("codegen-fast-methods.zig").tryEmitDefineValueFast(e, args)) return true;
     if (is(op, "math") or is(op, "method") or is(op, "isArray") or is(op, "builtin")) {
         const method = is(op, "method");
         if (method and try @import("codegen-fast-methods.zig").tryEmitFastMethod(e, args)) {
@@ -29,9 +34,8 @@ pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
         }
 
         const test_array = is(op, "isArray");
-        if (test_array) {
-            try e.put("Builtins.isArray(");
-        } else {
+        if (method and @import("codegen-fast-methods.zig").canBorrowMethodBase(e, args[1], args[2..])) return try @import("codegen-xmm-acc.zig").emitMethodBorrowedICRet(e, args);
+        if (test_array) try e.put("Builtins.isArray(") else {
             try e.put(if (method) "ShapeTable.methodIC(\"" else if (is(op, "builtin")) "Builtins.call(\"" else "Builtins.math(\"");
             try e.escaped(args[0].string);
             try e.put("\", ");
@@ -40,14 +44,9 @@ pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
                 try e.put(", ");
             }
         }
-
         try e.put("&.{");
         try ops.emitArgList(e, args[if (test_array) 0 else if (method) 2 else 1..]);
-        if (method) {
-            try e.out.print("}}, &method_ics[{d}])", .{e.nextIC("method_ic_count")});
-        } else {
-            try e.put("})");
-        }
+        if (method) try e.out.print("}}, &method_ics[{d}])", .{e.nextIC("method_ic_count")}) else try e.put("})");
     } else if (is(op, "named") or is(op, "closure")) {
         const fk = e.fnKindTag(@intCast(args[0].integer));
         const custom = !is(fk, "normal");
@@ -121,9 +120,87 @@ pub fn emitLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
     return true;
 }
 
+fn exprSafeForAddInPlace(n: Json, acc: usize) bool {
+    if (n != .array or n.array.items.len == 0) return false;
+    const op = tag(n);
+    const args = n.array.items[1..];
+    if (is(op, "local")) return args.len == 1 and args[0] == .integer and @as(usize, @intCast(args[0].integer)) != acc;
+    if (isLiteralNode(n)) return true;
+    if (is(op, "call") or is(op, "invoke") or is(op, "method") or is(op, "builtin") or is(op, "callPriv") or is(op, "setPriv") or is(op, "write") or is(op, "set") or is(op, "init") or is(op, "stepLocal") or is(op, "stepGlobal") or is(op, "stepField") or is(op, "closure") or is(op, "named") or is(op, "selfClosure") or is(op, "delete") or is(op, "throw") or is(op, "try") or is(op, "seq") or is(op, "guard") or is(op, "global") or is(op, "env")) return false;
+    for (args) |ch| {
+        if (ch == .array and !exprSafeForAddInPlace(ch, acc)) return false;
+    }
+    return true;
+}
+
+fn int32ConstOf(n: Json) ?i32 {
+    if (n != .array or n.array.items.len != 2 or !is(tag(n), "num")) return null;
+    const v = at(n, 1);
+    return if (v == .integer and v.integer >= std.math.minInt(i32) and v.integer <= std.math.maxInt(i32)) @intCast(v.integer) else null;
+}
+
+fn isNoThrowAddRhs(e: anytype, n: Json) bool {
+    if (e.has_bigint or e.has_symbol or n != .array or n.array.items.len == 0) return false;
+    if (isLiteralNode(n)) return true;
+    if (!e.async_mode and (native.isProvablyNum(e, n) or native.isProvablyBool(e, n))) return true;
+    return is(tag(n), "&") and n.array.items.len == 3 and is(tag(at(n, 1)), "local") and int32ConstOf(at(n, 2)) != null;
+}
+
+fn tryEmitSetAddInPlace(e: anytype, acc: usize, rhs: Json) WriteError!bool {
+    if (e.has_proxy) return false;
+
+    if (!e.async_mode and (e.isNumSlot(acc) or e.isBoolSlot(acc) or e.isNumArrSlot(acc))) return false;
+    if (rhs != .array or rhs.array.items.len != 3 or !is(tag(rhs), "+")) return false;
+    const lhs = at(rhs, 1);
+    const add_rhs = at(rhs, 2);
+    if (lhs != .array or lhs.array.items.len != 2 or !is(tag(lhs), "local") or at(lhs, 1).integer != @as(i64, @intCast(acc))) return false;
+    if (try @import("codegen-xmm-acc.zig").tryEmitAccumAdd(e, acc, add_rhs)) return true;
+    if (!e.async_mode and add_rhs == .array and add_rhs.array.items.len == 3 and is(tag(add_rhs), "get") and isStrLit(at(add_rhs, 2))) {
+        const base = at(add_rhs, 1);
+        const key_n = at(add_rhs, 2);
+        const prop = at(key_n, 1).string;
+        if (!is(prop, "length") and ops.isBorrowableGetBase(e, base, key_n) and !(is(tag(base), "local") and at(base, 1).integer == @as(i64, @intCast(acc)))) {
+            const ic = e.nextIC("prop_ic_count");
+            try e.out.print("if (comptime @hasDecl(Collection, \"tryAddPropNumIC\")) {{\nif (!Collection.tryAddPropNumIC(&vars[{d}], ", .{acc});
+            try e.emitBorrowed(base);
+            try e.out.print(", &prop_ics[{d}])) {{\nCollection.addPropNumICSlow(&vars[{d}], ", .{ ic, acc });
+            try e.emitBorrowed(base);
+            try e.put(", \"");
+            try e.escaped(prop);
+            try e.out.print("\", &prop_ics[{d}]);\n", .{ic});
+            if (e.exceptions) try e.out.print("if (process_exiting or pending != null) break :exit{d};\n", .{e.zone});
+            try e.out.print("}}\n}} else {{\nCollection.addPropNumIC(&vars[{d}], ", .{acc});
+            try e.emitBorrowed(base);
+            try e.put(", \"");
+            try e.escaped(prop);
+            try e.out.print("\", &prop_ics[{d}]);\n", .{ic});
+            if (e.exceptions) try e.out.print("if (process_exiting or pending != null) break :exit{d};\n", .{e.zone});
+            try e.put("}\n");
+            if (e.isStrSlot(acc)) try e.out.print("sm_{d}.valid = false; sm_{d}.fast_ascii = false;\n", .{ acc, acc });
+            e.invalidateTypeofSlot(acc);
+            return true;
+        }
+    }
+
+    if (!exprSafeForAddInPlace(add_rhs, acc)) return false;
+    try e.put("Ops.addInPlace(&");
+    try @import("codegen-emitter.zig").emitSlotRef(e, acc);
+    try e.put(", ");
+    try e.emit(add_rhs);
+    try e.put(");\n");
+    if (e.exceptions and !isNoThrowAddRhs(e, add_rhs)) try e.out.print("if (process_exiting or pending != null) break :exit{d};\n", .{e.zone});
+    if (!e.async_mode) {
+        if (e.isStrSlot(acc)) try e.out.print("sm_{d}.valid = false; sm_{d}.fast_ascii = false;\n", .{ acc, acc });
+        e.invalidateTypeofSlot(acc);
+    }
+    return true;
+}
+
 fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
     if (!e.async_mode and try native_fn.tryEmitSlotOp(e, op, args)) return true;
+
     if (try emitLiteral(e, op, args)) return true;
+
     if (is(op, "parameter")) {
         if (e.direct_fn) {
             try e.out.print("p_{d}", .{args[0].integer});
@@ -156,26 +233,39 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
     } else if (is(op, "init")) {
         const s = args[0].integer;
         if (e.async_mode) {
+            e.serial += 1;
             try e.put("V.replace(&");
             try e.emitAsyncSlotPtr(s);
             try e.put(", ");
-            try e.emit(args[1]);
+            if (!try @import("codegen-fast-methods.zig").tryEmitNumPropLocal(e, args[1], e.serial, .boxed_val)) {
+                try e.emit(args[1]);
+            }
             try e.put(");\n");
         } else {
+            const su: usize = @intCast(s);
+            const is_dead_to = su < 64 and (e.dead_typeof_mask & (@as(u64, 1) << @intCast(su))) != 0;
+            if (is_dead_to and args[1] == .array and args[1].array.items.len == 2 and is(tag(args[1]), "typeof")) {
+                const tsrc = at(args[1], 1);
+                if (tsrc == .array and tsrc.array.items.len == 2 and is(tag(tsrc), "local")) {
+                    e.setTypeofSlot(su, @intCast(at(tsrc, 1).integer));
+                    return true;
+                }
+            }
             e.serial += 1;
             try e.out.print("vars[{d}] = ", .{s});
             if (!try @import("codegen-fast-methods.zig").tryEmitNumPropLocal(e, args[1], e.serial, .boxed_val)) try e.emit(args[1]);
-            if (e.isStrSlot(@intCast(s))) try e.out.print("; sm_{d}.valid = false; sm_{d}.fast_ascii = false", .{ s, s });
+            if (e.isStrSlot(su)) try e.out.print("; sm_{d}.valid = false; sm_{d}.fast_ascii = false", .{ s, s });
             try e.out.print(";\ndefer vars[{d}].drop();\n", .{s});
-            e.invalidateTypeofSlot(@intCast(s));
+            e.invalidateTypeofSlot(su);
             if (args[1] == .array and args[1].array.items.len == 2 and is(tag(args[1]), "typeof")) {
                 const tsrc = at(args[1], 1);
                 if (tsrc == .array and tsrc.array.items.len == 2 and is(tag(tsrc), "local")) {
-                    e.setTypeofSlot(@intCast(s), @intCast(at(tsrc, 1).integer));
+                    e.setTypeofSlot(su, @intCast(at(tsrc, 1).integer));
                 }
             }
         }
     } else if (is(op, "set")) {
+        if (try tryEmitSetAddInPlace(e, @intCast(args[0].integer), args[1])) return true;
         try e.put("V.replace(&");
         if (e.async_mode) {
             try e.emitAsyncSlotPtr(args[0].integer);
@@ -184,11 +274,9 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
         }
 
         try e.put(", ");
-        if (e.async_mode) {
+        e.serial += 1;
+        if (!try @import("codegen-fast-methods.zig").tryEmitNumPropLocal(e, args[1], e.serial, .boxed_val)) {
             try e.emit(args[1]);
-        } else {
-            e.serial += 1;
-            if (!try @import("codegen-fast-methods.zig").tryEmitNumPropLocal(e, args[1], e.serial, .boxed_val)) try e.emit(args[1]);
         }
         try e.put(");\n");
 
@@ -216,10 +304,10 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
 
 pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!void {
     if (try emitSlotAndLiteral(e, op, args)) return;
+
     if (!e.async_mode and try native.tryEmitExpr(e, op, args)) return;
-    if (try @import("codegen-emitter.zig").tryEmitTypeofCmp(e, op, args, true)) return;
-    if (try aot_re.tryEmitBorrowedExpr(e, op, args, id)) return;
-    if (try aot_re.tryEmitFlowOp(e, op, args)) return;
+    if (try @import("codegen-emitter.zig").tryEmitTypeofCmp(e, op, args, true) or try @import("codegen-borrow.zig").tryEmitPropEqStrLit(e, op, args, id, true)) return;
+    if (try aot_re.tryEmitBorrowedExpr(e, op, args, id) or try aot_re.tryEmitFlowOp(e, op, args)) return;
     if (is(op, "seq")) {
         try e.out.print("seq{d}: {{ ", .{id});
         for (args[0 .. args.len - 1]) |s| try e.emit(s);
@@ -268,10 +356,41 @@ pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
         try e.put(" else ");
         try e.emit(args[2]);
         try e.put(")");
-    } else if (is(op, "!") or is(op, "neg") or is(op, "pos") or is(op, "~")) {
-        try e.put(if (is(op, "!")) "boolean(!V.truth(" else if (is(op, "neg")) "Ops.neg(" else if (is(op, "~")) "Ops.bnot(" else "Ops.pos(");
+    } else if (is(op, "pos") and !e.async_mode and !e.has_bigint and args[0] == .array and args[0].array.items.len == 2 and is(tag(args[0]), "local")) {
+        const s: usize = @intCast(at(args[0], 1).integer);
+        if (@import("codegen-emitter.zig").isKnownNumLocal(s)) {
+            try e.out.print("vars[{d}]", .{s});
+        } else if (!e.isNumSlot(s) and !e.isBoolSlot(s) and !e.isNumArrSlot(s) and !e.isBit32Slot(s)) {
+            try e.out.print("(if (vars[{d}].isNum()) vars[{d}] else Ops.pos(vars[{d}].read()))", .{ s, s, s });
+        } else {
+            try e.put("Ops.pos(");
+            try e.emit(args[0]);
+            try e.put(")");
+        }
+    } else if (is(op, "!")) {
+        try @import("codegen-xmm-acc.zig").emitNotExpr(e, args[0]);
+    } else if (is(op, "neg") or is(op, "pos") or is(op, "~")) {
+        try e.put(if (is(op, "neg")) "Ops.neg(" else if (is(op, "~")) "Ops.bnot(" else "Ops.pos(");
         try e.emit(args[0]);
-        try e.put(if (is(op, "!")) "))" else ")");
+        try e.put(")");
+    } else if (try str_chain.tryEmitConcatChain(e, op, args)) {
+        return;
+    } else if (is(op, "&") and !e.async_mode and !e.has_bigint and args[0] == .array and args[0].array.items.len == 2 and is(tag(args[0]), "local") and int32ConstOf(args[1]) != null) {
+        const s: usize = @intCast(at(args[0], 1).integer);
+        const mask = int32ConstOf(args[1]).?;
+        if (@import("codegen-emitter.zig").isKnownNumLocal(s)) {
+            try e.out.print("num(@floatFromInt(NativeMath.i32Of(vars[{d}].asNum()) & @as(i32, {d})))", .{ s, mask });
+        } else if (!e.isNumSlot(s) and !e.isBoolSlot(s) and !e.isNumArrSlot(s) and !e.isBit32Slot(s)) {
+            try e.out.print("(if (vars[{d}].isNum()) num(@floatFromInt(NativeMath.i32Of(vars[{d}].asNum()) & @as(i32, {d}))) else Ops.band(vars[{d}].read(), ", .{ s, s, mask, s });
+            try e.emit(args[1]);
+            try e.put("))");
+        } else {
+            try e.put("Ops.band(");
+            try e.emit(args[0]);
+            try e.put(", ");
+            try e.emit(args[1]);
+            try e.put(")");
+        }
     } else if (is(op, "+") or is(op, "===") or is(op, "!==") or is(op, "==") or is(op, "!=") or is(op, "in") or is(op, "delete")) {
         try e.put(if (is(op, "+")) "plus(" else if (is(op, "===")) "boolean(V.equal(" else if (is(op, "!==")) "boolean(!V.equal(" else if (is(op, "==")) "boolean(LangOps.looseEqual(" else if (is(op, "!=")) "boolean(!LangOps.looseEqual(" else if (is(op, "in")) "LangOps.hasProp(" else "LangOps.deleteProp(");
         try e.emit(args[0]);
@@ -282,13 +401,82 @@ pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
         const helper: S = if (is(op, "-")) "Ops.sub" else if (is(op, "*")) "Ops.mul" else if (is(op, "/")) "Ops.div" else if (is(op, "%")) "Ops.rem" else if (is(op, "**")) "Ops.pow" else if (is(op, "&")) "Ops.band" else if (is(op, "|")) "Ops.bor" else if (is(op, "^")) "Ops.bxor" else if (is(op, "<<")) "Ops.shl" else if (is(op, ">>")) "Ops.shr" else if (is(op, ">>>")) "Ops.ushr" else if (is(op, "<")) "Ops.lt" else if (is(op, "<=")) "Ops.le" else if (is(op, ">")) "Ops.gt" else if (is(op, ">=")) "Ops.ge" else unreachable;
 
         try e.out.print("{s}(", .{helper});
-
         try e.emit(args[0]);
-
         try e.put(", ");
-
         try e.emit(args[1]);
-
         try e.put(")");
     }
+}
+
+fn isStrLit(n: Json) bool {
+    return n == .array and n.array.items.len == 2 and is(tag(n), "str") and at(n, 1) == .string;
+}
+
+pub fn canShapeObjLit(e: anytype, args: []const Json) bool {
+    if (e.has_proxy or args.len < 2 or args.len > 24 or (args.len & 1) != 0) return false;
+
+    var i: usize = 0;
+    while (i < args.len) : (i += 2) {
+        if (!isStrLit(args[i])) return false;
+        const k = at(args[i], 1).string;
+        if (k.len == 0 or k[0] == 0 or is(k, "__proto__")) return false;
+        var j: usize = 0;
+        while (j < i) : (j += 2) {
+            if (is(at(args[j], 1).string, k)) return false;
+        }
+        if (args[i + 1] == .array and args[i + 1].array.items.len > 0 and is(tag(args[i + 1]), "spread")) return false;
+    }
+    return true;
+}
+
+pub fn tryEmitShapedObjLit(e: anytype, args: []const Json, id: usize) WriteError!bool {
+    if (!canShapeObjLit(e, args)) return false;
+    const count = args.len >> 1;
+    var need_temps = false;
+    if (e.exceptions) {
+        var i: usize = 1;
+        while (i < args.len) : (i += 2) {
+            if (e.containsThrowing(args[i .. i + 1])) {
+                need_temps = true;
+                break;
+            }
+        }
+    }
+
+    try e.out.print("obj{d}: {{ ", .{id});
+    if (need_temps) {
+        try e.out.print("var _osent{d} = false;\n", .{id});
+        for (0..count) |i| {
+            try e.out.print("const _ov{d}_{d}: V = ", .{ id, i });
+            try e.emit(args[i * 2 + 1]);
+            try e.out.print("; defer if (!_osent{d}) _ov{d}_{d}.drop();\n", .{ id, id, i });
+        }
+        try e.out.print("_osent{d} = true;\n", .{id});
+    }
+
+    try e.out.print("const _S{d} = struct {{ var sid: u32 = 0; }};\n", .{id});
+    try e.put("if (comptime @hasDecl(ShapeTable, \"makeShapedObj\")) {\n");
+    try e.out.print("break :obj{d} ShapeTable.makeShapedObj({d}, .{{ ", .{ id, count });
+    for (0..count) |i| {
+        if (i != 0) try e.put(", ");
+        try e.put("\"");
+        try e.escaped(at(args[i * 2], 1).string);
+        try e.put("\"");
+    }
+    try e.put(" }, .{ ");
+    for (0..count) |i| {
+        if (i != 0) try e.put(", ");
+        if (need_temps) try e.out.print("_ov{d}_{d}", .{ id, i }) else try e.emit(args[i * 2 + 1]);
+    }
+    try e.out.print(" }}, &_S{d}.sid);\n}} else {{\n", .{id});
+    try e.out.print("break :obj{d} ShapeTable.makeObjCached(&.{{ ", .{id});
+    for (0..count) |i| {
+        if (i != 0) try e.put(", ");
+        try e.put("strLit(\"");
+        try e.escaped(at(args[i * 2], 1).string);
+        try e.put("\"), ");
+        if (need_temps) try e.out.print("_ov{d}_{d}", .{ id, i }) else try e.emit(args[i * 2 + 1]);
+    }
+    try e.out.print(" }}, &_S{d}.sid);\n}} }}", .{id});
+    return true;
 }

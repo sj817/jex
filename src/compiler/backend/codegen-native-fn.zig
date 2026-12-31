@@ -71,6 +71,8 @@ fn emitNumArrHelper(out: *std.Io.Writer) WriteError!void {
         \\    const NumArr = struct {
         \\        const Extra = struct { k: f64, v: f64 };
         \\        ptr: [*]f64 = undefined, len: u32 = 0, dense_len: u32 = 0, cap: u32 = 0, holes: ?[]u64 = null, extra: std.ArrayList(Extra) = .empty,
+        \\        fn initFilled(n: u32, val: f64) NumArr { if (n == 0) return .{}; const mem = allocator.alloc(f64, n) catch @panic("out of memory"); @memset(mem, val); return .{ .ptr = mem.ptr, .len = n, .dense_len = n, .cap = n }; }
+        \\        fn fill(self: *NumArr, val: f64) void { if (self.len > 0) @memset(self.ptr[0..self.len], val); if (self.holes) |h| { @memset(h, 0); self.dense_len = self.len; } }
         \\        fn deinit(self: *NumArr) void { if (self.cap > 0) allocator.free(self.ptr[0..self.cap]); if (self.holes) |h| allocator.free(h); self.extra.deinit(allocator); self.* = .{}; }
         \\        fn grow(self: *NumArr, min_cap: u32) void { @branchHint(.cold); var nc: u32 = if (self.cap == 0) 8 else self.cap * 2; while (nc < min_cap) nc *= 2; const mem = allocator.alloc(f64, nc) catch @panic("out of memory"); if (self.len > 0) @memcpy(mem[0..self.len], self.ptr[0..self.len]); if (self.cap > 0) allocator.free(self.ptr[0..self.cap]); self.ptr = mem.ptr; self.cap = nc; }
         \\        inline fn isHole(self: *const NumArr, i: usize) bool { const h = self.holes orelse return false; const w = i >> 6; return w < h.len and ((h[w] >> @as(u6, @truncate(i))) & 1) != 0; }
@@ -156,7 +158,7 @@ pub fn emitHelpers(out: *std.Io.Writer, code: S) WriteError!void {
         .{ "NativeMath.isSafeInteger(", "    inline fn isSafeInteger(x: f64) bool { return std.math.isFinite(x) and @trunc(x) == x and @abs(x) <= 9007199254740991.0; }\n" },
         .{ "NativeMath.pow(", "    fn pow(x: f64, y: f64) f64 { return if (std.math.isNan(y) or (@abs(x) == 1.0 and std.math.isInf(y))) std.math.nan(f64) else std.math.pow(f64, x, y); }\n" },
         .{ "NativeMath.rem(", "    fn rem(a: f64, b: f64) f64 { if (b > 0.0 and !std.math.signbit(a) and a < 9007199254740992.0 and b < 9007199254740992.0 and @trunc(a) == a and @trunc(b) == b) return @floatFromInt(@as(u64, @intFromFloat(a)) % @as(u64, @intFromFloat(b))); return @rem(a, b); }\n" },
-        .{ "NativeMath.remConst(", "    fn remConst(a: f64, comptime d: u64) f64 { if (!std.math.signbit(a) and a < 9007199254740992.0 and @trunc(a) == a) return @floatFromInt(@as(u64, @intFromFloat(a)) % d); return @rem(a, @as(f64, @floatFromInt(d))); }\n" },
+        .{ "NativeMath.remConst(", "    inline fn remConst(a: f64, comptime d: u64) f64 { if (!std.math.signbit(a) and a < 9007199254740992.0 and @trunc(a) == a) return @floatFromInt(@as(u64, @intFromFloat(a)) % d); return @rem(a, @as(f64, @floatFromInt(d))); }\n" },
         .{ "NativeMath.bnot(", "    inline fn bnot(x: f64) f64 { return @floatFromInt(~i32Of(x)); }\n" },
         .{ "NativeMath.band(", "    inline fn band(a: f64, b: f64) f64 { return @floatFromInt(i32Of(a) & i32Of(b)); }\n" },
         .{ "NativeMath.bor(", "    inline fn bor(a: f64, b: f64) f64 { return @floatFromInt(i32Of(a) | i32Of(b)); }\n" },
@@ -252,6 +254,7 @@ fn emitPureStmt(e: anytype, n: Json, is_bool_ret: bool) WriteError!void {
             try emitPureBranch(e, args[1], is_bool_ret);
             return e.put("}\n");
         }
+        if (core_len == 3 and try @import("codegen-simd-mandel.zig").tryEmitPureWhile(e, args[0], args[1], args[2])) return;
         try e.put("while (NativeMath.cond(");
         try native.emitBoolExpr(e, args[0], true);
         try e.put("))");
@@ -315,13 +318,98 @@ pub fn emitSlotDecls(e: anytype, slots: usize) WriteError!void {
     if (has_v_slot) try e.out.print("var vars: [{d}]V = undefined; _ = &vars;\n", .{slots});
 }
 
+fn isParamRef(n: Json, alias: ?usize) bool {
+    if (n != .array or n.array.items.len != 2) return false;
+    if (is(tag(n), "parameter")) return at(n, 1) == .integer and at(n, 1).integer == 0;
+    return if (alias) |a| is(tag(n), "local") and at(n, 1) == .integer and at(n, 1).integer == @as(i64, @intCast(a)) else false;
+}
+
+fn smallInt(n: Json) ?i64 {
+    return if (n == .array and n.array.items.len == 2 and is(tag(n), "num") and at(n, 1) == .integer and @abs(at(n, 1).integer) <= 16) at(n, 1).integer else null;
+}
+
+fn paramSubK(n: Json, alias: ?usize) ?i64 {
+    return if (n == .array and n.array.items.len == 3 and is(tag(n), "-") and isParamRef(at(n, 1), alias)) (if (smallInt(at(n, 2))) |k| (if (k >= 1) k else null) else null) else null;
+}
+
+fn isSimplePureExpr(n: Json, alias: ?usize) bool {
+    if (n != .array or n.array.items.len == 0) return false;
+    const op = tag(n);
+    const args = n.array.items[1..];
+    if (isParamRef(n, alias)) return true;
+    if (is(op, "num")) return args.len == 1 and (args[0] == .integer or args[0] == .float);
+    return args.len == 2 and (is(op, "+") or is(op, "-") or is(op, "*") or is(op, "<") or is(op, "<=") or is(op, ">") or is(op, ">=") or is(op, "===") or is(op, "==") or is(op, "!==") or is(op, "!=")) and isSimplePureExpr(args[0], alias) and isSimplePureExpr(args[1], alias);
+}
+
+fn emitSimplePureExpr(out: *std.Io.Writer, n: Json, alias: ?usize) WriteError!void {
+    const op = tag(n);
+    const args = n.array.items[1..];
+    if (isParamRef(n, alias)) return out.writeAll("_p0");
+    if (is(op, "num")) return if (args[0] == .integer) out.print("@as(f64, {d}.0)", .{args[0].integer}) else out.print("@as(f64, {d})", .{args[0].float});
+    const zop: S = if (is(op, "===") or is(op, "==")) "==" else if (is(op, "!==") or is(op, "!=")) "!=" else op;
+    try out.writeAll("(");
+    try emitSimplePureExpr(out, args[0], alias);
+    try out.print(" {s} ", .{zop});
+    try emitSimplePureExpr(out, args[1], alias);
+    try out.writeAll(")");
+}
+
+fn unwrapRet(n: Json) ?Json {
+    if (n != .array or n.array.items.len == 0) return null;
+    if (is(tag(n), "return") and n.array.items.len == 2) return at(n, 1);
+    return if (is(tag(n), "block") and n.array.items.len == 2) unwrapRet(at(n, 1)) else null;
+}
+
+fn isSelfCall1(n: Json, id: usize) ?Json {
+    return if (n == .array and n.array.items.len == 3 and is(tag(n), "call") and at(n, 1) == .integer and at(n, 1).integer == @as(i64, @intCast(id))) at(n, 2) else null;
+}
+
+fn tryEmitSelfRecSumLoop(e: anytype, body_in: []const Json, slots: usize, id: usize) WriteError!bool {
+    var alias: ?usize = null;
+    var body = body_in;
+    if (slots == 1 and body_in.len >= 2 and body_in[0] == .array and body_in[0].array.items.len == 3 and is(tag(body_in[0]), "init") and at(body_in[0], 1) == .integer and at(body_in[0], 1).integer == 0 and isParamRef(at(body_in[0], 2), null)) {
+        alias = 0;
+        body = body_in[1..];
+    } else if (slots != 0) return false;
+    const cond: Json = if (body.len >= 1 and body[0] == .array and is(tag(body[0]), "if")) at(body[0], 1) else return false;
+    const base = if (body.len == 2 and body[0].array.items.len == 3) unwrapRet(at(body[0], 2)) orelse return false else if (body.len == 1 and body[0].array.items.len == 4) unwrapRet(at(body[0], 2)) orelse return false else return false;
+    const rec = if (body.len == 2) unwrapRet(body[1]) orelse return false else unwrapRet(at(body[0], 3)) orelse return false;
+    if (rec != .array or rec.array.items.len != 3 or !is(tag(rec), "+")) return false;
+    const e1 = isSelfCall1(at(rec, 1), id) orelse return false;
+    const e2 = isSelfCall1(at(rec, 2), id) orelse return false;
+    if (!isSimplePureExpr(cond, alias) or !isSimplePureExpr(base, alias) or !isSimplePureExpr(e1, alias) or !isSimplePureExpr(e2, alias)) return false;
+    if ((is(tag(cond), "<") or is(tag(cond), "<=")) and cond.array.items.len == 3 and isParamRef(at(cond, 1), alias)) {
+        if (smallInt(at(cond, 2))) |lim| {
+            const c1 = paramSubK(e1, alias) orelse 0;
+            const c2 = paramSubK(e2, alias) orelse 0;
+            const bp = isParamRef(base, alias);
+            const bk = smallInt(base);
+            if (lim >= 0 and lim <= 10 and c1 >= 1 and c2 >= 1 and (bp or bk != null)) {
+                try e.out.print("if (p0 >= 0.0 and p0 <= 45.0 and @trunc(p0) == p0) {{\nconst _I = struct {{ fn f(x0: i64) i64 {{ var _x = x0; var _a: i64 = 0; while (true) {{ if (_x {s} {d}) return _a + ", .{ tag(cond), lim });
+                if (bp) try e.put("_x") else try e.out.print("{d}", .{bk.?});
+                try e.out.print("; const _nx = _x - {d}; _a += f(_x - {d}); _x = _nx; }} }} }};\nreturn @floatFromInt(_I.f(@intFromFloat(p0)));\n}}\n", .{ c1, c2 });
+            }
+        }
+    }
+    try e.put("var _p0: f64 = p0;\nvar _acc: f64 = 0.0;\nwhile (true) {\nif (NativeMath.cond(");
+    try emitSimplePureExpr(e.out, cond, alias);
+    try e.put(")) return _acc + ");
+    try emitSimplePureExpr(e.out, base, alias);
+    try e.put(";\nconst _next: f64 = ");
+    try emitSimplePureExpr(e.out, e1, alias);
+    try e.out.print(";\n_acc += jex_num_{d}(", .{id});
+    try emitSimplePureExpr(e.out, e2, alias);
+    try e.put(");\n_p0 = _next;\n}\n");
+    return true;
+}
+
 pub fn emitPureFunction(e: anytype, n: Json, id: usize, is_bool: bool) WriteError!void {
     const arity: usize = @intCast(at(n, 0).integer);
     const slots: usize = @intCast(at(n, 1).integer);
     const body = at(n, 2).array.items;
     try e.out.print("\nfn jex_{s}_{d}(", .{ if (is_bool) "bool" else "num", id });
     for (0..arity) |i| try e.out.print("{s}p{d}: f64", .{ if (i != 0) ", " else "", i });
-    try e.put(if (is_bool) ") bool {\n" else ") f64 {\n");
+    try e.put(if (is_bool) ") align(32) bool {\n" else ") align(32) f64 {\n");
     for (0..arity) |i| {
         if (!usesParam(body, @intCast(i))) try e.out.print("_ = p{d};\n", .{i});
     }
@@ -329,6 +417,10 @@ pub fn emitPureFunction(e: anytype, n: Json, id: usize, is_bool: bool) WriteErro
         if (e.isI32Slot(s)) {
             try e.out.print("var i_{d}: i32 = 0; _ = &i_{d};\n", .{ s, s });
         } else if (e.isU32Slot(s) or e.isBit32Slot(s)) try e.out.print("var u_{d}: u32 = 0; _ = &u_{d};\n", .{ s, s }) else if (e.isBoolSlot(s)) try e.out.print("var b_{d}: bool = false; _ = &b_{d};\n", .{ s, s }) else try e.out.print("var n_{d}: f64 = 0.0; _ = &n_{d};\n", .{ s, s });
+    }
+    if (!is_bool and arity == 1 and slots <= 1 and try tryEmitSelfRecSumLoop(e, body, slots, id)) {
+        try e.put("}\n");
+        return;
     }
     var returned = false;
     for (body) |s| {

@@ -54,19 +54,13 @@ pub fn hasDynamicObjKey(op: S, args: []const Json) bool {
 pub fn canThrowOp(self: anytype, op: S) bool {
     if (canThrow(op)) return true;
     if (self.has_accessors and (is(op, "get") or is(op, "stepField"))) return true;
-    if (self.has_proxy and (is(op, "get") or is(op, "stepField") or is(op, "isArray") or is(op, "object") or is(op, "array") or is(op, "omit") or is(op, "asArray"))) {
-        return true;
-    }
-    if (self.has_bigint and (isArithOrRel(op) or is(op, "neg") or is(op, "pos") or is(op, "~"))) {
-        return true;
-    }
+    if (self.has_proxy and (is(op, "get") or is(op, "stepField") or is(op, "isArray") or is(op, "object") or is(op, "array") or is(op, "omit") or is(op, "asArray"))) return true;
+    if (self.has_bigint and (isArithOrRel(op) or is(op, "neg") or is(op, "pos") or is(op, "~"))) return true;
     return self.has_symbol and (is(op, "+") or is(op, "object"));
 }
 
 pub fn isNoThrowCall(self: anytype, n: Json) bool {
-    if (self.async_mode or !is(tag(n), "call") or n.array.items.len < 2 or at(n, 1) != .integer) {
-        return false;
-    }
+    if (self.async_mode or !is(tag(n), "call") or n.array.items.len < 2 or at(n, 1) != .integer) return false;
     if (!self.isNoThrowFn(@intCast(at(n, 1).integer))) return false;
     for (n.array.items[2..]) |a| {
         if (a == .array and a.array.items.len > 0 and is(tag(a), "spread")) return false;
@@ -75,9 +69,7 @@ pub fn isNoThrowCall(self: anytype, n: Json) bool {
 }
 
 pub fn canThrowNode(self: anytype, n: Json) bool {
-    if (!self.async_mode and (native.isProvablyNum(self, n) or native.isProvablyBool(self, n))) {
-        return false;
-    }
+    if (!self.async_mode and (native.isProvablyNum(self, n) or native.isProvablyBool(self, n))) return false;
     return !isNoThrowCall(self, n) and canThrowOp(self, tag(n));
 }
 
@@ -97,9 +89,7 @@ pub fn containsThrowing(self: anytype, items: []const Json) bool {
 pub fn hasLoopControl(self: anytype, n: Json) bool {
     if (n != .array or n.array.items.len == 0) return false;
     const op = tag(n);
-    if (is(op, "stop") or is(op, "next") or is(op, "return") or is(op, "throw") or is(op, "try") or is(op, "tryDispose")) {
-        return true;
-    }
+    if (is(op, "stop") or is(op, "next") or is(op, "return") or is(op, "throw") or is(op, "try") or is(op, "tryDispose")) return true;
     if (self.exceptions) {
         if (!self.async_mode and native_fn.isNumArrOp(self, op, n.array.items[1..])) {
             const start: usize = if (is(op, "method")) 3 else 2;
@@ -203,6 +193,67 @@ pub fn isSimpleNonMutating(self: anytype, n: Json) bool {
     return false;
 }
 
+fn isPureBreakBody(self: anytype, n: Json) bool {
+    if (n != .array or n.array.items.len == 0) return false;
+    const op = tag(n);
+    const args = n.array.items[1..];
+    if (is(op, "stop")) return args.len == 0 or (args[0] == .integer and args[0].integer == 0);
+    if (is(op, "next") or is(op, "return") or is(op, "throw") or is(op, "try") or is(op, "tryDispose") or is(op, "while") or is(op, "do") or is(op, "each") or is(op, "switch") or is(op, "labeled")) return false;
+    if (self.exceptions and (canThrowNode(self, n) or is(op, "write") or is(op, "setPriv") or is(op, "define") or is(op, "defineOwn"))) return false;
+    for (args) |ch| {
+        if (ch == .array and !isPureBreakBody(self, ch)) return false;
+    }
+    return true;
+}
+
+const str_chain = @import("codegen-str-chain.zig");
+const xmm_acc = @import("codegen-xmm-acc.zig");
+const aot_re = @import("codegen-aot-re.zig");
+
+pub const isKnownNumLocal = str_chain.isKnownNumLocal;
+
+pub fn emitPureBreakBody(self: anytype, n: Json) WriteError!void {
+    const op = tag(n);
+    const args = n.array.items[1..];
+    if (is(op, "stop")) return self.put("break;\n");
+    if (is(op, "block")) {
+        const brw = @import("codegen-borrow.zig");
+        try self.put("{\n");
+        var i: usize = 0;
+        while (i < args.len) : (i += 1) {
+            if (comptime @hasDecl(aot_re, "tryEmitSraRegexPair")) {
+                if (try aot_re.tryEmitSraRegexPair(self, args, i)) {
+                    i += 1;
+                    continue;
+                }
+            }
+            if (try str_chain.tryEmitFusedConcatPair(self, args, i) or try str_chain.tryEmitSliceLenFold(self, args, i)) {
+                i += 1;
+            } else if (brw.canBorrowArrElemInit(self, args, i)) {
+                if (try brw.tryEmitHoistBorrowTail(self, args[i..], true)) break;
+                self.serial += 1;
+                try brw.emitBorrowArrElemInit(self, args[i], self.serial);
+            } else if (!try brw.tryEmitFastSetArrElem(self, args[i])) try emitPureBreakBody(self, args[i]);
+        }
+        return self.put("}\n");
+    }
+    if (is(op, "if")) {
+        const prev = str_chain.saveKnownNumMask();
+        try self.put("if (");
+        try str_chain.emitCondFast(self, args[0]);
+        try self.put(") ");
+        str_chain.markCondNumLocal(self, args[0], args[1]);
+        try emitPureBreakBody(self, args[1]);
+        str_chain.restoreKnownNumMask(prev);
+        if (args.len == 3) {
+            try self.put("else ");
+            try emitPureBreakBody(self, args[2]);
+        }
+        return;
+    }
+    return self.emit(n);
+}
+
 pub fn emitControl(self: anytype, op: S, args: []const Json, id: usize) WriteError!bool {
     if (self.async_mode and try async_gen.emitAsyncStmt(self, op, args)) return true;
     if (is(op, "try")) {
@@ -223,7 +274,7 @@ pub fn emitControl(self: anytype, op: S, args: []const Json, id: usize) WriteErr
         try self.region(args[1]);
         try self.out.print("if(!process_exiting){{\nconst prior{d}=flow.pause();\n{{ const dv{d}:V=", .{ id, id });
         try self.emit(args[0]);
-        try self.out.print("; defer dv{d}.drop(); Es2025Extra.disposeSync(dv{d}); }}\nif(!process_exiting and pending!=null and prior{d}.saved!=null){{ const de{d}=Flow.caught(); pending=Es2025Extra.combineSuppressed(de{d},prior{d}.saved.?); var p{d}=prior{d}; p{d}.saved=null; flow.restore(p{d}); }} else {{ flow.restore(prior{d}); }}\n}}\n", .{ id, id, id, id, id, id, id, id, id, id, id });
+        try self.out.print("; defer dv{d}.drop(); Es2025Disposable.disposeSync(dv{d}); }}\nif(!process_exiting and pending!=null and prior{d}.saved!=null){{ const de{d}=Flow.caught(); pending=Es2025Disposable.combineSuppressed(de{d},prior{d}.saved.?); var p{d}=prior{d}; p{d}.saved=null; flow.restore(p{d}); }} else {{ flow.restore(prior{d}); }}\n}}\n", .{ id, id, id, id, id, id, id, id, id, id, id });
         try self.propagate();
     } else if (is(op, "labeled")) {
         try self.region(args[1]);
@@ -253,10 +304,7 @@ pub fn emitControl(self: anytype, op: S, args: []const Json, id: usize) WriteErr
         if (self.control) try self.propagate();
     } else if (is(op, "block")) {
         try self.put("{\n");
-        for (args) |s| {
-            try self.emit(s);
-            if (!self.control and native_fn.definitelyReturns(s)) break;
-        }
+        _ = try @import("codegen-borrow.zig").emitStmtList(self, args, true);
         try self.put("}\n");
     } else if (is(op, "discard")) {
         if (!self.async_mode and try native_fn.tryEmitDiscard(self, args[0])) return true;
@@ -277,31 +325,49 @@ pub fn emitControl(self: anytype, op: S, args: []const Json, id: usize) WriteErr
         const has_lbl = args.len >= 3 and args[args.len - 1] == .array and is(tag(args[args.len - 1]), "loopLabels");
         const labels: []const Json = if (has_lbl) args[args.len - 1].array.items[1..] else &.{};
         const core_len = if (has_lbl) args.len - 1 else args.len;
-        if (is(op, "while") and core_len == 3 and !self.hasLoopControl(args[1]) and !self.hasLoopControl(args[2]) and try native_fn.tryEmitDenseNumArrLoop(self, args[0], args[1], args[2])) {
+        if (is(op, "while") and core_len == 3 and !self.hasLoopControl(args[2]) and (try @import("codegen-simd-mandel.zig").tryEmitMandelLoop(self, args[0], args[1], args[2]) or (!self.hasLoopControl(args[1]) and (try @import("codegen-simd-mandel.zig").tryEmitEmitterWhile(self, args[0], args[1], args[2]) or try native_fn.tryEmitDenseNumArrLoop(self, args[0], args[1], args[2]))))) {
             return true;
         }
+        const can_xmm = is(op, "while") and (core_len == 2 or core_len == 3) and !self.async_mode;
+        const is_pure = can_xmm and isPureBreakBody(self, args[1]);
+        const xmm_slot = if (can_xmm) xmm_acc.findLoopBoxedAccum(self, args[0], args[1], if (core_len == 3) args[2] else null) else null;
+        if (xmm_slot) |xs| try xmm_acc.emitPrologueMode(self, xs, !is_pure);
+        const mod_h = if (is_pure) xmm_acc.findModHoist(self, args[0], args[1], if (core_len == 3) args[2] else null) else null;
+        if (mod_h) |mh| try xmm_acc.emitModHoistPrologue(self, mh);
+        const prev_mh = xmm_acc.saveHoist();
+        xmm_acc.setHoist(mod_h);
+        defer xmm_acc.restoreHoist(prev_mh);
+        const prev_xa = xmm_acc.saveActive();
+        xmm_acc.setActive(xmm_slot);
+        defer xmm_acc.restoreActive(prev_xa);
         try self.put("while(true){\n");
         if (is(op, "while")) {
             try self.put("if(!");
-            try self.emitCond(args[0]);
+            try str_chain.emitCondFast(self, args[0]);
             try self.put(") break;\n");
         }
-        try self.loopBody(args[1], labels);
+        if (is_pure) try emitPureBreakBody(self, args[1]) else try self.loopBody(args[1], labels);
         const dead_tail = !self.control and native_fn.definitelyReturns(args[1]);
+        if (mod_h) |mh| {
+            if (!dead_tail) try xmm_acc.emitModHoistAdvance(self, mh);
+        }
         if (core_len == 3 and !dead_tail) try self.emit(args[2]);
         if (is(op, "do") and !dead_tail) {
             try self.put("if(!");
-            try self.emitCond(args[0]);
+            try str_chain.emitCondFast(self, args[0]);
             try self.put(") break;\n");
         }
         try self.put("}\n");
+        if (xmm_slot) |xs| try xmm_acc.emitEpilogueMode(self, xs, !is_pure);
         if (self.control) try self.propagate();
     } else if (is(op, "if")) {
-        const saved_to = self.typeof_slots;
+        const saved_to, const prev_kn = .{ self.typeof_slots, str_chain.saveKnownNumMask() };
         try self.put("if (");
-        try self.emitCond(args[0]);
+        try str_chain.emitCondFast(self, args[0]);
         try self.put(") ");
+        str_chain.markCondNumLocal(self, args[0], args[1]);
         try self.emit(args[1]);
+        str_chain.restoreKnownNumMask(prev_kn);
         if (args.len == 3) {
             self.typeof_slots = saved_to;
             try self.put("else ");
@@ -327,42 +393,17 @@ pub fn needsCallStack(self: anytype, items: []const Json) bool {
 }
 
 fn emitTypeofPred(e: anytype, target: Json, type_tag: S) WriteError!void {
-    if (is(type_tag, "string")) {
+    if (is(type_tag, "string") or is(type_tag, "number") or is(type_tag, "boolean") or is(type_tag, "undefined")) {
         try e.emitBorrowed(target);
-        return e.put(".isStr()");
+        return e.put(if (is(type_tag, "string")) ".isStr()" else if (is(type_tag, "number")) ".isNum()" else if (is(type_tag, "boolean")) ".isBool()" else ".isUndef()");
     }
-
-    if (is(type_tag, "number")) {
-        try e.emitBorrowed(target);
-        return e.put(".isNum()");
-    }
-
-    if (is(type_tag, "boolean")) {
-        try e.emitBorrowed(target);
-        return e.put(".isBool()");
-    }
-
-    if (is(type_tag, "undefined")) {
-        try e.emitBorrowed(target);
-        return e.put(".isUndef()");
-    }
-
-    if (is(type_tag, "bigint")) {
-        try e.put("((comptime feat.bigint) and ");
+    if (is(type_tag, "bigint") or is(type_tag, "symbol")) {
+        try e.out.print("((comptime feat.{s}) and ", .{type_tag});
         try e.emitBorrowed(target);
         try e.put(".isCol() and ");
         try e.emitBorrowed(target);
-        return e.put(".asCol().kind == .bigint)");
+        return e.out.print(".asCol().kind == .{s})", .{type_tag});
     }
-
-    if (is(type_tag, "symbol")) {
-        try e.put("((comptime feat.symbol) and ");
-        try e.emitBorrowed(target);
-        try e.put(".isCol() and ");
-        try e.emitBorrowed(target);
-        return e.put(".asCol().kind == .symbol)");
-    }
-
     if (is(type_tag, "function")) {
         try e.put("(");
         try e.emitBorrowed(target);
@@ -376,7 +417,6 @@ fn emitTypeofPred(e: anytype, target: Json, type_tag: S) WriteError!void {
         try e.emitBorrowed(target);
         return e.put(".asCol().data.proxy.?.is_callable))))");
     }
-
     if (is(type_tag, "object")) {
         try e.put("(");
         try e.emitBorrowed(target);
@@ -436,4 +476,19 @@ pub fn tryEmitTypeofCmp(e: anytype, op: S, args: []const Json, wrap_bool: bool) 
     if (is_neg) try e.put(")");
     if (wrap_bool) try e.put(")");
     return true;
+}
+
+pub fn emitCheckedPrefix(e: anytype) WriteError!void {
+    if (e.exceptions) try e.put("(Flow.checked(");
+}
+
+pub fn emitCheckedSuffix(e: anytype) WriteError!void {
+    if (e.exceptions) try e.out.print(") orelse break :exit{d})", .{e.zone});
+}
+
+pub fn emitSlotRef(e: anytype, slot: usize) WriteError!void {
+    if (e.async_mode) {
+        return e.emitAsyncSlotPtr(@intCast(slot));
+    }
+    return e.out.print("vars[{d}]", .{slot});
 }

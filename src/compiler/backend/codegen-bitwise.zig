@@ -144,6 +144,11 @@ pub fn emitI32Op(e: anytype, op: S, args: []const Json, pure: bool) WriteError!v
             return e.out.print("@as(i32, @bitCast(u_{d}))", .{s});
         }
         if (e.isBoolSlot(s)) return e.out.print("@as(i32, @intFromBool(b_{d}))", .{s});
+        if (e.async_mode) {
+            try e.put("NativeMath.i32Of(V.number(");
+            try e.emitAsyncSlotPtr(@intCast(s));
+            return e.put(".read()))");
+        }
         return e.out.print("NativeMath.i32Of(n_{d})", .{s});
     }
     if (is(op, "pos")) return emitI32Expr(e, args[0], pure);
@@ -235,6 +240,11 @@ pub fn emitU32Op(e: anytype, op: S, args: []const Json, pure: bool) WriteError!v
         if (e.isU32Slot(s) or e.isBit32Slot(s)) return e.out.print("u_{d}", .{s});
         if (e.isI32Slot(s)) return e.out.print("@as(u32, @bitCast(i_{d}))", .{s});
         if (e.isBoolSlot(s)) return e.out.print("@as(u32, @intFromBool(b_{d}))", .{s});
+        if (e.async_mode) {
+            try e.put("NativeMath.u32Of(V.number(");
+            try e.emitAsyncSlotPtr(@intCast(s));
+            return e.put(".read()))");
+        }
         return e.out.print("NativeMath.u32Of(n_{d})", .{s});
     }
     if (is(op, "pos")) return emitU32Expr(e, args[0], pure);

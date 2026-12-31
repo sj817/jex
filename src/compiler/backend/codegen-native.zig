@@ -177,6 +177,13 @@ pub fn emitNumOp(e: anytype, op: S, args: []const Json, pure: bool) WriteError!v
     }
     if (is(op, "%")) {
         if (pred.remConstDivisor(args[1])) |d| {
+            if (bitwise.isProvablyI32(e, args[0], pure)) {
+                e.serial += 1;
+                const id = e.serial;
+                try e.out.print("rem{d}: {{ const _rm{d}: i32 = ", .{ id, id });
+                try bitwise.emitI32Expr(e, args[0], pure);
+                return e.out.print("; break :rem{d} @as(f64, @floatFromInt(if (_rm{d} >= 0) @as(i32, @intCast(@rem(@as(u32, @intCast(_rm{d})), {d}))) else @rem(_rm{d}, {d}))); }}", .{ id, id, id, d, id, d });
+            }
             try e.put("NativeMath.remConst(");
             try emitNumExpr(e, args[0], pure);
             return e.out.print(", {d})", .{d});

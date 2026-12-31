@@ -140,6 +140,17 @@ pub fn tryEmitFastMethod(e: anytype, args: []const Json) !bool {
     return false;
 }
 
+pub fn tryEmitPushFastSafe(e: anytype, args: []const Json) !bool {
+    if (args.len != 3 or !std.mem.eql(u8, args[0].string, "push") or !isBorrowKind(args[1], true)) return false;
+    if (args[2] == .array and args[2].array.items.len > 0 and std.mem.eql(u8, args[2].array.items[0].string, "spread")) return false;
+    try e.put("Builtins.pushFast(");
+    try e.emitBorrowed(args[1]);
+    try e.put(", ");
+    try e.emit(args[2]);
+    try e.put(")");
+    return true;
+}
+
 pub fn tryEmitSliceFastSafe(e: anytype, args: []const Json, id: usize) !bool {
     if (args.len != 3 and args.len != 4) return false;
     if (!std.mem.eql(u8, args[0].string, "slice")) return false;
@@ -239,8 +250,46 @@ fn emitNumPropVal(e: anytype, n: Json, id: usize, idx: *usize) WriteError!void {
     return e.put(")))");
 }
 
+fn sameWriteBase(a: Json, b: Json) bool {
+    if (a != .array or b != .array or a.array.items.len != b.array.items.len or a.array.items.len == 0) return false;
+    if (!is(tag(a), tag(b))) return false;
+    if (is(tag(a), "receiver")) return true;
+    return is(tag(a), "local") and a.array.items.len == 2 and at(a, 1) == .integer and at(b, 1) == .integer and at(a, 1).integer == at(b, 1).integer;
+}
+
+fn tryEmitAppendPropInPlace(e: anytype, base: Json, key: S, val: Json, id: usize) WriteError!bool {
+    if (e.has_bigint or e.has_symbol or is(key, "length")) return false;
+    if (val != .array or val.array.items.len != 3 or !is(tag(val), "+")) return false;
+    const lhs = at(val, 1);
+    const rhs = at(val, 2);
+    if (lhs != .array or lhs.array.items.len != 3 or !is(tag(lhs), "get")) return false;
+    if (!sameWriteBase(base, at(lhs, 1))) return false;
+    if (at(lhs, 2) != .array or at(lhs, 2).array.items.len != 2 or !is(tag(at(lhs, 2)), "str")) return false;
+    if (!is(at(at(lhs, 2), 1).string, key)) return false;
+    if (!e.isSimpleNonMutating(rhs) and e.containsThrowing(&.{rhs})) return false;
+    const ic = e.nextIC("prop_ic_count");
+    try e.out.print("{{ const _ap{d}: V = ", .{id});
+    try e.emit(rhs);
+    try e.put("; if (comptime @hasDecl(Collection, \"appendPropInPlace\")) { Collection.appendPropInPlace(");
+    try e.emitBorrowed(base);
+    try e.put(", \"");
+    try e.escaped(key);
+    try e.out.print("\", _ap{d}, &prop_ics[{d}]); }} else {{ Collection.setStrBorrowedIC(", .{ id, ic });
+    try e.emitBorrowed(base);
+    try e.put(", \"");
+    try e.escaped(key);
+    try e.put("\", plus(Collection.getStrBorrowedIC(");
+    try e.emitBorrowed(base);
+    try e.put(", \"");
+    try e.escaped(key);
+    try e.out.print("\", &prop_ics[{d}]), _ap{d}), &prop_ics[{d}]); }} }}\n", .{ ic, id, ic });
+    if (e.exceptions) try e.propagate();
+    return true;
+}
+
 pub fn tryEmitNumPropWrite(e: anytype, base: Json, key: S, val: Json, id: usize) WriteError!bool {
-    if (e.async_mode or e.has_accessors or e.has_proxy or !e.isBorrowableWriteBase(base)) return false;
+    if (e.has_proxy or !e.isBorrowableWriteBase(base)) return false;
+    if (try tryEmitAppendPropInPlace(e, base, key, val, id)) return true;
     var refs: [8]PropRef = undefined;
     var count: usize = 0;
     const is_tree = collectNumPropGets(e, val, &refs, &count);
@@ -303,7 +352,8 @@ fn emitNumPropFallback(e: anytype, val: Json, mode: NumPropMode) WriteError!void
 }
 
 pub fn tryEmitNumPropLocal(e: anytype, val: Json, id: usize, mode: NumPropMode) WriteError!bool {
-    if (e.async_mode or e.has_accessors or e.has_proxy) return false;
+    if (e.has_proxy) return false;
+    if (mode == .boxed_val and (val != .array or val.array.items.len == 0 or is(tag(val), "get"))) return false;
     var refs: [8]PropRef = undefined;
     var count: usize = 0;
     if (!collectNumPropGets(e, val, &refs, &count) or count == 0) return false;
@@ -329,5 +379,81 @@ pub fn tryEmitNumPropLocal(e: anytype, val: Json, id: usize, mode: NumPropMode) 
     try e.put(") else ");
     try emitNumPropFallback(e, val, mode);
     try e.put(")");
+    return true;
+}
+
+fn boolLitOf(n: Json) ?bool {
+    if (n != .array or n.array.items.len != 2 or !is(tag(n), "bool") or at(n, 1) != .bool) return null;
+    return at(n, 1).bool;
+}
+
+pub fn tryEmitDefineValueFast(e: anytype, args: []const Json) WriteError!bool {
+    if (e.has_proxy or args.len != 4 or args[0] != .string or !is(args[0].string, "object_defineProperty")) return false;
+    const desc = args[3];
+    if (desc != .array or desc.array.items.len < 3 or !is(tag(desc), "object")) return false;
+    const props = desc.array.items[1..];
+    if ((props.len & 1) != 0) return false;
+
+    var val_expr: ?Json = null;
+    var enum_b = false;
+    var writ_b = false;
+    var conf_b = false;
+    var seen_enum = false;
+    var seen_writ = false;
+    var seen_conf = false;
+    var i: usize = 0;
+    while (i < props.len) : (i += 2) {
+        const kn = props[i];
+        const vn = props[i + 1];
+        if (kn != .array or kn.array.items.len != 2 or !is(tag(kn), "str") or at(kn, 1) != .string) return false;
+        if (vn == .array and vn.array.items.len > 0 and is(tag(vn), "spread")) return false;
+        const k = at(kn, 1).string;
+        if (is(k, "value")) {
+            if (val_expr != null) return false;
+            val_expr = vn;
+        } else if (is(k, "enumerable")) {
+            if (seen_enum) return false;
+            enum_b = boolLitOf(vn) orelse return false;
+            seen_enum = true;
+        } else if (is(k, "writable")) {
+            if (seen_writ) return false;
+            writ_b = boolLitOf(vn) orelse return false;
+            seen_writ = true;
+        } else if (is(k, "configurable")) {
+            if (seen_conf) return false;
+            conf_b = boolLitOf(vn) orelse return false;
+            seen_conf = true;
+        } else return false;
+    }
+    const ve = val_expr orelse return false;
+
+    e.serial += 1;
+    const id = e.serial;
+    try e.out.print("dp{d}: {{ const _dt{d}: V = ", .{ id, id });
+    try e.emit(args[1]);
+    try e.out.print("; defer _dt{d}.drop(); const _dk{d}: V = ", .{ id, id });
+    try e.emit(args[2]);
+    try e.out.print("; defer _dk{d}.drop(); const _dv{d}: V = ", .{ id, id });
+    try e.emit(ve);
+    try e.out.print("; defer _dv{d}.drop(); ", .{id});
+    try e.out.print("if (comptime @hasDecl(ObjectExtra, \"defineValueFast\")) {{ break :dp{d} ObjectExtra.defineValueFast(_dt{d}, _dk{d}, _dv{d}, {}, {}, {}); }} ", .{ id, id, id, id, enum_b, writ_b, conf_b });
+    try e.out.print("else {{ break :dp{d} Builtins.call(\"object_defineProperty\", &.{{ _dt{d}.read(), _dk{d}.read(), Collection.make(false, &.{{ strLit(\"value\"), _dv{d}.read()", .{ id, id, id, id });
+    if (seen_enum) try e.out.print(", strLit(\"enumerable\"), boolean({})", .{enum_b});
+    if (seen_writ) try e.out.print(", strLit(\"writable\"), boolean({})", .{writ_b});
+    if (seen_conf) try e.out.print(", strLit(\"configurable\"), boolean({})", .{conf_b});
+    try e.put(" }) }); } }");
+    return true;
+}
+
+pub fn canBorrowMethodBase(e: anytype, base: Json, call_args: []const Json) bool {
+    if (e.has_proxy or base != .array or base.array.items.len == 0) return false;
+    const bt = tag(base);
+    if (is(bt, "receiver")) return true;
+    if (!is(bt, "local") or base.array.items.len != 2) return false;
+    const s: usize = @intCast(at(base, 1).integer);
+    if (e.isNumSlot(s) or e.isBoolSlot(s) or e.isNumArrSlot(s)) return false;
+    for (call_args) |a| {
+        if (!e.isSimpleNonMutating(a)) return false;
+    }
     return true;
 }

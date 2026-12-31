@@ -117,6 +117,7 @@ function zigBuildExe(
   zigLocalCache?: string,
   strip: boolean = optMode !== 'Debug',
   selfHosted = false,
+  mcpu?: string,
 ) {
   const args = [
     'build-exe',
@@ -125,6 +126,7 @@ function zigBuildExe(
     optMode,
     strip ? '-fstrip' : '-fno-strip',
     ...(selfHosted ? ['-fno-llvm', '-fno-lld'] : []),
+    ...(mcpu ? [`-mcpu=${mcpu}`] : []),
     `-femit-bin=${output}`,
     ...extraLibs,
     ...linkFlags,
@@ -213,6 +215,8 @@ async function buildNativeOutput(opts: {
   const optMode: ZigOptMode = dev ? 'Debug' : fast ? 'ReleaseFast' : 'ReleaseSmall'
   const strip = !dev
   const selfHosted = dev && depLink.libs.length === 0 && depLink.linkFlags.length === 0
+  const hasCrossTarget = process.argv.some((a) => a === '-target' || a.startsWith('-target='))
+  const mcpu = optMode === 'ReleaseFast' && !hasCrossTarget ? 'native' : undefined
   const compacted = compactGeneratedZig(readFileSync(zig, 'utf8'))
 
   const cacheKey = computeBinaryCacheKey({
@@ -220,6 +224,7 @@ async function buildNativeOutput(opts: {
     optMode,
     strip,
     selfHosted,
+    mcpu,
     memoryStats: stats,
     extraLibs: depLink.libs,
     linkFlags: depLink.linkFlags,
@@ -254,6 +259,7 @@ async function buildNativeOutput(opts: {
     getZigLocalCacheDir(cache),
     strip,
     selfHosted,
+    mcpu,
   )
 
   if (!noCache) {

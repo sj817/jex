@@ -46,7 +46,7 @@ async function verifyWebExpress569(pass: (label: string) => void) {
     assert.ok(col && col[1] === col[2], jexRes.stderr)
     pass('web-express5-69 express@5.3.0 + node:sqlite + node:crypto CRUD parity & zero-leak')
   } finally {
-    rmSync(workDir, { recursive: true, force: true })
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
 }
 

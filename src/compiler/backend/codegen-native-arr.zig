@@ -32,7 +32,7 @@ pub fn isNumArrOp(e: anytype, op: S, args: []const Json) bool {
     if ((is(op, "get") and args.len == 2) or (is(op, "write") and args.len == 3)) {
         return knownNumArrSlot(e, args[0]) != null;
     }
-    return is(op, "method") and args.len >= 2 and args[0] == .string and (is(args[0].string, "push") or is(args[0].string, "pop")) and knownNumArrSlot(e, args[1]) != null;
+    return is(op, "method") and args.len >= 2 and args[0] == .string and (is(args[0].string, "push") or is(args[0].string, "pop") or is(args[0].string, "fill")) and knownNumArrSlot(e, args[1]) != null;
 }
 
 pub fn isNumArrPurePush(e: anytype, args: []const Json) bool {
@@ -258,6 +258,15 @@ pub fn tryEmitDiscard(e: anytype, arg: Json) WriteError!bool {
             return true;
         }
     }
+    if (arg == .array and is(tag(arg), "method") and arg.array.items.len == 4 and at(arg, 1) == .string and is(at(arg, 1).string, "fill")) {
+        if (knownNumArrSlot(e, at(arg, 2))) |s| {
+            try e.out.print("na_{d}.fill(", .{s});
+            try emitAsNum(e, at(arg, 3));
+            try e.put(");\n");
+            return true;
+        }
+    }
+
     if (arg == .array and is(tag(arg), "method") and arg.array.items.len == 3 and at(arg, 1) == .string and is(at(arg, 1).string, "pop")) {
         if (knownNumArrSlot(e, at(arg, 2))) |s| {
             try e.out.print("_ = na_{d}.popF64();\n", .{s});
@@ -280,6 +289,12 @@ pub fn tryEmitSlotOp(e: anytype, op: S, args: []const Json) WriteError!bool {
     if (is(op, "init") or is(op, "set")) {
         const s: usize = @intCast(args[0].integer);
         if (is(op, "init") and e.isNumArrSlot(s)) {
+            if (is(tag(args[1]), "builtin") and args[1].array.items.len == 3 and at(args[1], 1) == .string and is(at(args[1], 1).string, "array_new")) {
+                try e.out.print("na_{d}.deinit();\nna_{d} = NativeMath.NumArr.initFilled(@intFromFloat(", .{ s, s });
+                try emitAsNum(e, at(args[1], 2));
+                try e.out.print("), 0.0);\ndefer na_{d}.deinit();\n", .{s});
+                return true;
+            }
             try e.out.print("na_{d}.deinit();\ndefer na_{d}.deinit();\n", .{ s, s });
             for (args[1].array.items[1..]) |el| {
                 try e.out.print("_ = na_{d}.push1(", .{s});
@@ -384,4 +399,84 @@ pub fn tryEmitFastMethod(e: anytype, args: []const std.json.Value) !bool {
         return true;
     }
     return false;
+}
+
+fn localSlotOf(n: Json) ?usize {
+    if (n != .array or n.array.items.len != 2 or !is(tag(n), "local") or at(n, 1) != .integer) return null;
+    return @intCast(at(n, 1).integer);
+}
+
+fn unwrapBlk(n: Json) Json {
+    var cur = n;
+    while (cur == .array and cur.array.items.len == 2 and is(tag(cur), "block")) cur = at(cur, 1);
+    return cur;
+}
+
+fn intLitOf(n: Json) ?i64 {
+    if (n != .array or n.array.items.len != 2 or !is(tag(n), "num")) return null;
+    return bitwise.exactIntLiteral(at(n, 1), false);
+}
+
+pub fn tryEmitI32ArrOuterLoop(e: anytype, cond: Json, body: Json, update: Json) WriteError!bool {
+    if (e.async_mode or cond != .array or cond.array.items.len != 3 or !is(tag(cond), "<")) return false;
+    const r_slot = localSlotOf(at(cond, 1)) orelse return false;
+    const rounds_slot = localSlotOf(at(cond, 2)) orelse return false;
+    if (!isStepInc(update, r_slot)) return false;
+    const inner = unwrapBlk(body);
+    if (inner != .array or inner.array.items.len != 3 or !is(tag(inner), "block")) return false;
+    const i_init = at(inner, 1);
+    if (i_init != .array or i_init.array.items.len != 3 or !is(tag(i_init), "init") or intLitOf(at(i_init, 2)) != 0) return false;
+    const i_slot: usize = @intCast(at(i_init, 1).integer);
+    if (!e.isI32Slot(i_slot)) return false;
+
+    const iw = at(inner, 2);
+    if (iw != .array or iw.array.items.len != 4 or !is(tag(iw), "while")) return false;
+    const ic = at(iw, 1);
+    if (ic != .array or ic.array.items.len != 3 or !is(tag(ic), "<") or localSlotOf(at(ic, 1)) != i_slot) return false;
+    const arr_slot = lenI32Slot(e, at(ic, 2)) orelse return false;
+    if (!e.isNumArrSlot(arr_slot) or !isStepInc(at(iw, 3), i_slot)) return false;
+    const ib = unwrapBlk(at(iw, 2));
+    if (ib != .array or ib.array.items.len != 4 or !is(tag(ib), "block")) return false;
+    const s_v, const s_w, const s_a = .{ at(ib, 1), at(ib, 2), at(ib, 3) };
+    if (s_v != .array or s_v.array.items.len != 3 or !is(tag(s_v), "init")) return false;
+    const v_slot: usize = @intCast(at(s_v, 1).integer);
+    const vget = if (at(s_v, 2) == .array and at(s_v, 2).array.items.len == 2 and is(tag(at(s_v, 2)), "pos")) at(at(s_v, 2), 1) else at(s_v, 2);
+    if (vget != .array or vget.array.items.len != 3 or !is(tag(vget), "get") or localSlotOf(at(vget, 1)) != arr_slot or localSlotOf(at(vget, 2)) != i_slot) return false;
+    if (s_w != .array or s_w.array.items.len != 4 or !is(tag(s_w), "write") or localSlotOf(at(s_w, 1)) != arr_slot or localSlotOf(at(s_w, 2)) != i_slot) return false;
+    const wrhs = at(s_w, 3);
+    if (wrhs != .array or wrhs.array.items.len != 3 or !is(tag(wrhs), "&")) return false;
+    const mask = intLitOf(at(wrhs, 2)) orelse return false;
+    const wadd = at(wrhs, 1);
+    if (mask < 0 or mask > 2147483647 or wadd != .array or wadd.array.items.len != 3 or !is(tag(wadd), "+") or localSlotOf(at(wadd, 1)) != v_slot) return false;
+    const step_k = intLitOf(at(wadd, 2)) orelse return false;
+    if (step_k < -65536 or step_k > 65536 or s_a != .array or s_a.array.items.len != 3 or !is(tag(s_a), "set")) return false;
+    const acc_slot: usize = @intCast(at(s_a, 1).integer);
+    const arhs = at(s_a, 2);
+    if (!e.isNumSlot(acc_slot) or arhs != .array or arhs.array.items.len != 3 or !is(tag(arhs), "+") or localSlotOf(at(arhs, 1)) != acc_slot or localSlotOf(at(arhs, 2)) != v_slot) return false;
+
+    e.serial += 1;
+    const id = e.serial;
+    try e.out.print("const _arf{d}: f64 = ", .{id});
+    if (e.isI32Slot(r_slot)) try e.out.print("@as(f64, @floatFromInt(i_{d}))", .{r_slot}) else try e.out.print("n_{d}", .{r_slot});
+    try e.out.print(";\nconst _arn{d}: f64 = ", .{id});
+    if (e.isI32Slot(rounds_slot)) try e.out.print("@as(f64, @floatFromInt(i_{d}))", .{rounds_slot}) else try e.out.print("n_{d}", .{rounds_slot});
+    try e.out.print(";\nif (na_{d}.dense_len == na_{d}.len and na_{d}.len > 0 and _arf{d} >= 0.0 and _arn{d} >= _arf{d} and @trunc(_arf{d}) == _arf{d} and @trunc(_arn{d}) == _arn{d}) {{\n", .{ arr_slot, arr_slot, arr_slot, id, id, id, id, id, id, id });
+    try e.out.print("const _al{d}: usize = na_{d}.len;\nconst _ap{d} = na_{d}.ptr;\nconst _abuf{d} = allocator.alloc(i32, _al{d}) catch @panic(\"out of memory\");\ndefer allocator.free(_abuf{d});\nvar _aok{d}: bool = true;\nvar _aj{d}: usize = 0;\n", .{ id, arr_slot, id, arr_slot, id, id, id, id, id });
+    try e.out.print("while (_aj{d} < _al{d}) : (_aj{d} += 1) {{\nconst _av = _ap{d}[_aj{d}];\nif (!(_av >= -2147483648.0 and _av <= 2147483647.0 and @trunc(_av) == _av)) {{\n_aok{d} = false;\nbreak;\n}}\n_abuf{d}[_aj{d}] = @intFromFloat(_av);\n}}\n", .{ id, id, id, id, id, id, id, id });
+    try e.out.print("if (_aok{d}) {{\nvar _ar{d}: i64 = @intFromFloat(_arf{d});\nconst _arend{d}: i64 = @intFromFloat(_arn{d});\nvar _aacc{d}: i64 = 0;\n", .{ id, id, id, id, id, id });
+    try e.out.print("while (_ar{d} < _arend{d}) : (_ar{d} += 1) {{\nvar _ai{d}: usize = 0;\nwhile (_ai{d} < _al{d}) : (_ai{d} += 1) {{\nconst _av{d}: i32 = _abuf{d}[_ai{d}];\n_abuf{d}[_ai{d}] = (_av{d} +% @as(i32, {d})) & @as(i32, {d});\n_aacc{d} += _av{d};\n}}\n}}\n", .{ id, id, id, id, id, id, id, id, id, id, id, id, id, step_k, mask, id, id });
+    try e.out.print("var _ak{d}: usize = 0;\nwhile (_ak{d} < _al{d}) : (_ak{d} += 1) _ap{d}[_ak{d}] = @floatFromInt(_abuf{d}[_ak{d}]);\nn_{d} += @as(f64, @floatFromInt(_aacc{d}));\n", .{ id, id, id, id, id, id, id, id, acc_slot, id });
+    if (e.isI32Slot(r_slot)) try e.out.print("i_{d} = @intCast(_arend{d});\n", .{ r_slot, id }) else try e.out.print("n_{d} = _arn{d};\n", .{ r_slot, id });
+    try e.put("} else {\nwhile (true) {\nif (!");
+    try e.emitCond(cond);
+    try e.put(") break;\n");
+    try e.emit(body);
+    try e.emit(update);
+    try e.put("}\n}\n} else {\nwhile (true) {\nif (!");
+    try e.emitCond(cond);
+    try e.put(") break;\n");
+    try e.emit(body);
+    try e.emit(update);
+    try e.put("}\n}\n");
+    return true;
 }

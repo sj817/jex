@@ -22,6 +22,7 @@ fn is(a: S, b: S) bool {
 }
 
 const em = @import("codegen-emitter.zig");
+const borrow = @import("codegen-borrow.zig");
 
 pub const isEqOp = em.isEqOp;
 
@@ -53,6 +54,7 @@ const Emitter = struct {
     define_ic_count: usize = 0,
     class_cap_hints: []const Json = &.{},
     typeof_slots: [64]?usize = @splat(null),
+    dead_typeof_mask: u64 = 0,
 
     pub fn setTypeofSlot(self: *Emitter, ty: usize, src: ?usize) void {
         for (&self.typeof_slots) |*entry| {
@@ -165,7 +167,7 @@ const Emitter = struct {
         return em.canThrowNode(self, n);
     }
 
-    fn containsThrowing(self: *const Emitter, items: []const Json) bool {
+    pub fn containsThrowing(self: *const Emitter, items: []const Json) bool {
         return em.containsThrowing(self, items);
     }
 
@@ -286,6 +288,8 @@ const Emitter = struct {
             try self.put("))");
         } else if (try em.tryEmitTypeofCmp(self, op, args, false)) {
             return true;
+        } else if (try borrow.tryEmitPropEqStrLit(self, op, args, self.serial, false)) {
+            return true;
         } else if (isEqOp(op) and args.len == 2 and self.isBorrowable(args[0]) and self.isBorrowable(args[1])) {
             try self.put("(");
             try self.emitEqPrefix(op);
@@ -364,6 +368,8 @@ const Emitter = struct {
         if (n.array.items.len >= 4) return async_gen.emitAsyncFunction(self, n, id);
         self.cur_fn_id = id;
         self.typeof_slots = @splat(null);
+        const saved_dto = self.dead_typeof_mask;
+        defer self.dead_typeof_mask = saved_dto;
         const arity: usize = @intCast(at(n, 0).integer);
         const slots: usize = @intCast(at(n, 1).integer);
         const body = at(n, 2).array.items;
@@ -402,14 +408,8 @@ const Emitter = struct {
         try native_fn.emitSlotDecls(self, slots);
         if (self.control) try self.put("var flow:Flow=.{}; _=&flow;\n");
         const previous = if (self.control) try self.beginZone() else 0;
-        var returned = false;
-        for (body) |s| {
-            try self.emit(s);
-            if (!self.control and native_fn.definitelyReturns(s)) {
-                returned = true;
-                break;
-            }
-        }
+        self.dead_typeof_mask = if (self.async_mode) 0 else borrow.analyzeDeadTypeofSlots(body);
+        const returned = try borrow.emitStmtList(self, body, true);
         if (self.control) {
             try self.endZone(previous);
             try self.put("return flow.value;\n");

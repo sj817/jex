@@ -103,7 +103,10 @@ pub fn selection(e: anytype, args: []const Json, id: usize) WriteError!void {
 
 pub fn expanded(e: anytype, op: S, args: []const Json, id: usize) WriteError!void {
     if (is(op, "call") and try tryEmitDirectCall(e, args, id, true)) return;
+    if (is(op, "method") and try @import("codegen-fast-methods.zig").tryEmitPushFastSafe(e, args)) return;
     if (is(op, "method") and try @import("codegen-fast-methods.zig").tryEmitSliceFastSafe(e, args, id)) return;
+    if (is(op, "object") and try ops_expr.tryEmitShapedObjLit(e, args, id)) return;
+    if (is(op, "builtin") and try @import("codegen-fast-methods.zig").tryEmitDefineValueFast(e, args)) return;
     const object = is(op, "object");
     const method = is(op, "method");
     const invoke = is(op, "invoke");
@@ -113,14 +116,15 @@ pub fn expanded(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
     if (e.exceptions) {
         try e.out.print("var sent{d}=false; defer if(!sent{d}) Builtins.release(pack{d}.values.items);\n", .{ id, id, id });
     }
+
+    const brw_method = method and @import("codegen-fast-methods.zig").canBorrowMethodBase(e, args[1], args[2..]);
     if (invoke or method or call_priv) {
         try e.out.print("const base{d}: {s} = ", .{ id, if (invoke and is(tag(args[0]), "target")) "Class.Target" else "V" });
-        try e.emit(if (call_priv) args[2] else args[start - 1]);
+        if (brw_method) try e.emitBorrowed(args[1]) else try e.emit(if (call_priv) args[2] else args[start - 1]);
         try e.put(";\n");
-        if (e.exceptions) {
+        if (e.exceptions and !brw_method) {
             const target = invoke and is(tag(args[0]), "target");
-            if (!target or !is(at(args[0], 1).string, "base"))
-                try e.out.print("defer if(!sent{d}) base{d}{s}.drop();\n", .{ id, id, if (target) ".base" else "" });
+            if (!target or !is(at(args[0], 1).string, "base")) try e.out.print("defer if(!sent{d}) base{d}{s}.drop();\n", .{ id, id, if (target) ".base" else "" });
         }
     }
     var i = start;
@@ -147,15 +151,17 @@ pub fn expanded(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
         try e.out.print("LangOps.callPriv({d},{},base{d},\"", .{ args[0].integer, args[1].bool, id });
         try e.escaped(at(args[3], 1).string);
         try e.put("\",");
+    } else if (method and brw_method) {
+        try @import("codegen-xmm-acc.zig").emitExpandedMethodBorrowedIC(e, args[0].string, id);
     } else if (method) {
         try e.put("ShapeTable.methodIC(\"");
         try e.escaped(args[0].string);
         try e.out.print("\",base{d},", .{id});
     } else if (is(op, "builtin")) try e.out.print("Builtins.call(\"{s}\",", .{args[0].string}) else if (is(op, "math")) try e.out.print("Builtins.math(\"{s}\",", .{args[0].string}) else if (is(op, "isArray")) try e.put("Builtins.isArray(") else try e.put("log(");
-    try e.out.print("pack{d}.values.items", .{id});
-    if (method) try e.out.print(",&method_ics[{d}]", .{e.nextIC("method_ic_count")});
+    if (!brw_method) try e.out.print("pack{d}.values.items", .{id});
+    if (method and !brw_method) try e.out.print(",&method_ics[{d}]", .{e.nextIC("method_ic_count")});
     if (is(op, "call")) try e.put("}");
-    try e.put("); }");
+    try e.put(if (brw_method) "; }" else "); }");
 }
 
 pub fn emitOwnedBinary(e: anytype, op: S, args: []const Json, id: usize) WriteError!void {
@@ -186,6 +192,10 @@ pub fn emitOwnedBinary(e: anytype, op: S, args: []const Json, id: usize) WriteEr
 
     if (any_drop) try e.out.print("sent{d}=true; ", .{id});
     if (static_key) {
+        if (!write and is(at(args[1], 1).string, "length")) {
+            try e.out.print("break :operands{d} Collection.getLength(op{d}_0); }}", .{ id, id });
+            return;
+        }
         if (write) {
             try e.out.print("Collection.setStrIC(op{d}_0, \"", .{id});
         } else {
@@ -290,15 +300,81 @@ pub fn isBorrowableGetBase(e: anytype, base: Json, key: Json) bool {
     return !e.isNumSlot(s) and !e.isBoolSlot(s);
 }
 
+fn constUintOf(n: Json) ?u32 {
+    if (n != .array or n.array.items.len != 2 or !is(tag(n), "num") or at(n, 1) != .integer) return null;
+    const v = at(n, 1).integer;
+    return if (v >= 0 and v <= std.math.maxInt(u32)) @intCast(v) else null;
+}
+
+fn sameGetExpr(a: Json, b: Json) bool {
+    if (a != .array or b != .array or a.array.items.len != b.array.items.len) return false;
+    for (a.array.items, b.array.items) |x, y| {
+        if (x == .string and y == .string and is(x.string, y.string)) continue;
+        if (x == .integer and y == .integer and x.integer == y.integer) continue;
+        if (x == .array and y == .array and sameGetExpr(x, y)) continue;
+        return false;
+    }
+    return true;
+}
+
 fn emitGetOrWrite(e: anytype, write: bool, args: []const Json) WriteError!void {
     if (try native.tryEmitGetOrWrite(e, write, args)) return;
+
     if (write and args.len == 3 and args[1] == .array and is(tag(args[1]), "str")) {
+        const key = at(args[1], 1).string;
+        if (!e.has_accessors and !e.has_proxy and is(tag(args[2]), "?:") and args[2].array.items.len == 4) {
+            const c, const t, const f = .{ at(args[2], 1), at(args[2], 2), at(args[2], 3) };
+            if (is(tag(c), "get") and c.array.items.len == 3 and sameGetExpr(at(c, 1), args[0]) and sameGetExpr(at(c, 2), args[1]) and is(tag(t), "+") and t.array.items.len == 3 and sameGetExpr(at(t, 1), c) and sameGetExpr(at(t, 2), f) and e.isBorrowableWriteBase(args[0])) {
+                try e.put("if (comptime @hasDecl(Collection, \"appendTruthPropInPlace\")) {\nCollection.appendTruthPropInPlace(");
+                try e.emitBorrowed(args[0]);
+                try e.put(", \"");
+                try e.escaped(key);
+                try e.put("\", ");
+                try e.emit(f);
+                try e.out.print(", &prop_ics[{d}]);\n}} else {{\nCollection.setStrBorrowedIC(", .{e.nextIC("prop_ic_count")});
+                try e.emitBorrowed(args[0]);
+                try e.put(", \"");
+                try e.escaped(key);
+                try e.put("\", ");
+                try e.emit(args[2]);
+                try e.out.print(", &prop_ics[{d}]);\n}}\n", .{e.nextIC("prop_ic_count")});
+                if (e.exceptions) try e.propagate();
+                return;
+            }
+        }
         e.serial += 1;
-        if (try @import("codegen-fast-methods.zig").tryEmitNumPropWrite(e, args[0], at(args[1], 1).string, args[2], e.serial)) return;
+        if (try @import("codegen-fast-methods.zig").tryEmitNumPropWrite(e, args[0], key, args[2], e.serial)) return;
     }
     const borrow = if (write) e.isBorrowableWriteBase(args[0]) and e.isSimpleNonMutating(args[1]) and e.isSimpleNonMutating(args[2]) else isBorrowableGetBase(e, args[0], args[1]);
     const is_str = args[1] == .array and is(tag(args[1]), "str");
+    if (!write and is_str and is(at(args[1], 1).string, "length")) {
+        if (!e.has_accessors and !e.has_proxy and args[0] == .array and args[0].array.items.len == 3 and is(tag(args[0]), "get") and isBorrowableGetBase(e, at(args[0], 1), at(args[0], 2))) {
+            if (constUintOf(at(args[0], 2))) |idx| {
+                e.serial += 1;
+                const bid = e.serial;
+                try e.out.print("blen{d}: {{ const _lb{d} = ", .{ bid, bid });
+                try e.emitBorrowed(at(args[0], 1));
+                try e.out.print("; if (_lb{d}.isCol() and _lb{d}.asCol().kind == .array and {d} < _lb{d}.asCol().items.len) break :blen{d} Collection.getLengthBorrowed(_lb{d}.asCol().items[{d}]); break :blen{d} Collection.getLength(Collection.getNumBorrowed(_lb{d}, {d}.0)); }}", .{ bid, bid, idx, bid, bid, bid, idx, bid, bid, idx });
+                return;
+            }
+        }
+        try e.put(if (borrow) "Collection.getLengthBorrowed(" else "Collection.getLength(");
+        if (borrow) try e.emitBorrowed(args[0]) else try e.emit(args[0]);
+        try e.put(")");
+        return;
+    }
     const is_num = !is_str and !e.async_mode and native.isProvablyNum(e, args[1]);
+
+    if (!write and !borrow and is_num and !e.has_accessors and !e.has_proxy) {
+        if (constUintOf(args[1])) |idx| {
+            e.serial += 1;
+            const gid = e.serial;
+            try e.out.print("gi{d}: {{ const _gb{d}: V = ", .{ gid, gid });
+            try e.emit(args[0]);
+            try e.out.print("; if (_gb{d}.isCol() and _gb{d}.asCol().kind == .array and {d} < _gb{d}.asCol().items.len) {{ const _gv{d} = _gb{d}.asCol().items[{d}].read(); _gb{d}.drop(); break :gi{d} _gv{d}; }} break :gi{d} Collection.getNum(_gb{d}, {d}.0); }}", .{ gid, gid, idx, gid, gid, gid, idx, gid, gid, gid, gid, gid, idx });
+            return;
+        }
+    }
     const fn_name: S = if (write) (if (is_str) (if (borrow) "Collection.setStrBorrowedIC(" else "Collection.setStrIC(") else if (is_num) (if (borrow) "Collection.setNumBorrowed(" else "Collection.setNum(") else if (borrow) "Collection.setBorrowed(" else "Collection.set(") else (if (is_str) (if (borrow) "Collection.getStrBorrowedIC(" else "Collection.getStrIC(") else if (is_num) (if (borrow) "Collection.getNumBorrowed(" else "Collection.getNum(") else if (borrow) "Collection.getBorrowed(" else "Collection.get(");
     try e.put(fn_name);
     if (borrow) try e.emitBorrowed(args[0]) else try e.emit(args[0]);
@@ -387,6 +463,10 @@ pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!
     } else if (is(op, "get") or is(op, "write")) {
         try emitGetOrWrite(e, is(op, "write"), args);
     } else if (is(op, "array") or is(op, "object")) {
+        if (is(op, "object")) {
+            e.serial += 1;
+            if (try ops_expr.tryEmitShapedObjLit(e, args, e.serial)) return true;
+        }
         const cached_obj = is(op, "object") and canCacheObjLit(args);
         try e.put(if (is(op, "array")) "Collection.make(true, &.{" else if (cached_obj) "ShapeTable.makeObjCached(&.{" else "Collection.make(false, &.{");
         try emitArgList(e, args);
