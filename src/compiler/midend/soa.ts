@@ -577,6 +577,6 @@ function runSoaFn(fn: Compiled): void {
 }
 
 export function decomposeStructArrays(functions: Compiled[], flags: OptFlags): void {
-  if (flags.noArc || flags.hasProxy || flags.hasAccessorsOrProtoTrap) return
+  if (flags.noArc || flags.hasProxy) return
   for (const fn of functions) if (fn.length < 4) runSoaFn(fn)
 }

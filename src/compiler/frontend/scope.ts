@@ -4,6 +4,7 @@ import {
   type CompilerState,
   type IR,
   type Local,
+  needsCell,
   type PrivateInfo,
   type PrivateScope,
   rawSlot,
@@ -83,7 +84,7 @@ export class ScopeEnv {
     this.noReturn = noReturn
     this.scopes = [new Map()]
     this.captured = sharedCaptured ?? new Map()
-    this.fixups = []
+    this.fixups = state.fixups
     this.replacements = new Map()
     this.labels = []
     this.pendingLoopLabels = []
@@ -177,7 +178,7 @@ export class ScopeEnv {
   load(ref: Local): IR {
     const op = rawSlot(ref)
     this.fixups.push(() => {
-      if (ref.state.captured && !ref.constant && !this.state.noArc) {
+      if (needsCell(ref, this.state.noArc)) {
         op.splice(0, 2, 'get', rawSlot(ref), ['num', 0])
       }
     })
@@ -284,7 +285,7 @@ export class ScopeEnv {
     ref.state.written = true
     const store: IR = ['set', ref.slot, value]
     this.fixups.push(() => {
-      if (ref.state.captured && !this.state.noArc) {
+      if (needsCell(ref, this.state.noArc)) {
         store.splice(0, 3, 'write', rawSlot(ref), ['num', 0], value)
       }
     })
@@ -305,7 +306,7 @@ export class ScopeEnv {
     ref.state.written = true
     const step: IR = ['stepLocal', ref.slot, inc, prefix]
     this.fixups.push(() => {
-      if (ref.state.captured && !this.state.noArc) step.splice(0, 2, 'stepCell', rawSlot(ref))
+      if (needsCell(ref, this.state.noArc)) step.splice(0, 2, 'stepCell', rawSlot(ref))
     })
     return step
   }

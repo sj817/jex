@@ -16,8 +16,12 @@ export function emitRegexAotPrelude(): string {
     'pub const RegexAotResult = enum { matched, missed, fallback_utf8 };',
     '',
     'inline fn jex_re_aot_is_ascii(input: []const u8) bool {',
-    '    for (input) |b| {',
-    '        if (b >= 0x80) return false;',
+    '    var i: usize = 0;',
+    '    while (i + 8 <= input.len) : (i += 8) {',
+    '        if ((std.mem.readInt(u64, input[i..][0..8], .little) & 0x8080_8080_8080_8080) != 0) return false;',
+    '    }',
+    '    while (i < input.len) : (i += 1) {',
+    '        if (input[i] >= 0x80) return false;',
     '    }',
     '    return true;',
     '}',
@@ -327,10 +331,10 @@ export function emitRegexAotZig(compiled: RegexAotCompiled, id: number): string 
   out.push(
     `pub fn ${execName}(input: []const u8, from: usize, anchored_only: bool, caps: []isize) RegexAotResult {`,
   )
+  out.push(`    if (from > input.len or input.len - from < ${compiled.minLen}) return .missed;`)
   if (compiled.mayCrossNonAscii) {
     out.push(`    if (!jex_re_aot_is_ascii(input)) return .fallback_utf8;`)
   }
-  out.push(`    if (from > input.len or input.len - from < ${compiled.minLen}) return .missed;`)
   if (compiled.anchoredStart) {
     out.push(`    _ = anchored_only;`)
     out.push(`    if (from != 0) return .missed;`)

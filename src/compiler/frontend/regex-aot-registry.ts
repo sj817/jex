@@ -71,7 +71,7 @@ export function resolveRegexLitCall(
   flags: string,
 ): RegexLitDispatch {
   const entry = registerStaticRegex(pattern, flags)
-  const useAot = emitterEnabled && (!compilerHook || entry.compiled !== null)
+  const useAot = emitterEnabled && entry.compiled !== null
   return {
     op: useAot ? regexAotBuiltins[kind] : regexLitBuiltins[kind],
     id: entry.id,

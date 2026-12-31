@@ -1,5 +1,5 @@
 import type { Node, Function as OxcFunction, VariableDeclaration } from 'oxc-parser'
-import type { IR } from '../midend/ir.ts'
+import { type IR, needsCell } from '../midend/ir.ts'
 import { rewriteNamespaceSelfRefs } from './lower-ns.ts'
 import {
   collectNonAdjacentSiblingGroups,
@@ -493,7 +493,7 @@ export function hoistFunctionVars(
     const ref = env.declare(fakeId, false)
     const decl: IR = ['init', ref.slot, ['undefined']]
     env.fixups.push(() => {
-      if (ref.state.captured && !env.state.noArc) decl[2] = ['array', ['undefined']]
+      if (needsCell(ref, env.state.noArc)) decl[2] = ['array', ['undefined']]
     })
     out.push(decl)
   }

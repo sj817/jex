@@ -172,7 +172,11 @@ const Emitter = struct {
         const previous = self.zone;
         self.serial += 1;
         self.zone = self.serial;
-        try self.out.print("exit{d}: {{ if(flow.kind!=.normal) break :exit{d};\n", .{ self.zone, self.zone });
+        if (self.async_mode) {
+            try self.out.print("exit{d}: {{ if(process_exiting or pending!=null or flow.kind!=.normal) break :exit{d};\n", .{ self.zone, self.zone });
+        } else {
+            try self.out.print("exit{d}: {{ if(flow.kind!=.normal) break :exit{d};\n", .{ self.zone, self.zone });
+        }
         return previous;
     }
     pub fn endZone(self: *Emitter, previous: usize) WriteError!void {
@@ -185,7 +189,7 @@ const Emitter = struct {
         try self.endZone(previous);
     }
     pub fn propagate(self: *Emitter) WriteError!void {
-        return self.out.print("if({s}) break :exit{d};\n", .{ if (self.async_mode) "process_exiting or pending!=null" else "flow.abrupt()", self.zone });
+        return self.out.print("if({s}) break :exit{d};\n", .{ if (self.async_mode) "process_exiting or pending!=null or flow.kind!=.normal" else "flow.abrupt()", self.zone });
     }
     fn hasLoopControl(self: *const Emitter, n: Json) bool {
         if (n != .array or n.array.items.len == 0) return false;

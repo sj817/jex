@@ -41,7 +41,7 @@ export function lowerAsyncNew(ctx: AsyncCtx, n: NewExpression): IR {
   ]
 }
 
-export function lowerAsyncAssign(ctx: AsyncCtx, n: AssignmentExpression): IR {
+export function lowerAsyncAssign(ctx: AsyncCtx, n: AssignmentExpression, discard = false): IR {
   const { env } = ctx
   if (n.operator === '=' && (n.left.type === 'ArrayPattern' || n.left.type === 'ObjectPattern')) {
     const val = spill(ctx, lowerAsyncExpr(ctx, n.right))
@@ -81,6 +81,10 @@ export function lowerAsyncAssign(ctx: AsyncCtx, n: AssignmentExpression): IR {
     const rhs = lowerAsyncExpr(ctx, n.right)
     const finalVal: IR =
       n.operator === '=' ? rhs : [n.operator.slice(0, -1), lowerExpr(env, n.left), rhs]
+    if (discard) {
+      ctx.emit(env.storeBinding(n.left, finalVal))
+      return ['undefined']
+    }
     const res = spill(ctx, finalVal)
     ctx.emit(env.storeBinding(n.left, res))
     return res
@@ -162,7 +166,7 @@ export function lowerAsyncEffect(ctx: AsyncCtx, n: Node): void {
     ctx.clearTemps(mark)
     return
   }
-  if (expr.type === 'AssignmentExpression') lowerAsyncAssign(ctx, expr)
+  if (expr.type === 'AssignmentExpression') lowerAsyncAssign(ctx, expr, true)
   else ctx.emit(['discard', lowerAsyncExpr(ctx, expr)])
   ctx.clearTemps(mark)
 }

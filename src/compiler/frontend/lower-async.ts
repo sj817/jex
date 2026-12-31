@@ -5,6 +5,7 @@ import {
   type CompilerState,
   type GenKind,
   type IR,
+  needsCell,
   runtimeParams,
 } from '../midend/ir.ts'
 import { lowerAsyncForIn, lowerAsyncWhile } from './lower-async-assign.ts'
@@ -25,7 +26,7 @@ import {
   lowerAsyncTry,
 } from './lower-async-loops.ts'
 import { lowerClassDeclaration } from './lower-class.ts'
-import { lowerAsyncLabeled, lowerAsyncUsing } from './lower-gen.ts'
+import { lowerAsyncLabeled, lowerAsyncUsing, nodeHasSuspend } from './lower-gen.ts'
 import {
   emitNestedFnBucket,
   hoistFunctionVars,
@@ -39,6 +40,58 @@ import { bindings, type Stmt, type Unit } from './modules.ts'
 import { ScopeEnv } from './scope.ts'
 
 const loopOps: AsyncLoopOps = { lowerAsyncBlock, lowerAsyncSequence }
+
+const STRUCT_BLOCKED = new Set([
+  'ReturnStatement',
+  'ThrowStatement',
+  'TryStatement',
+  'SwitchStatement',
+  'LabeledStatement',
+  'ForOfStatement',
+  'ForInStatement',
+])
+
+function hasStructuredBlocker(node: Node | null | undefined, inLoop = false): boolean {
+  if (!node) return false
+  if (node.type === 'BreakStatement' || node.type === 'ContinueStatement')
+    return !inLoop || !!node.label
+  if (STRUCT_BLOCKED.has(node.type)) return true
+  if (node.type === 'VariableDeclaration' && (node.kind === 'using' || node.kind === 'await using'))
+    return true
+  if (
+    node.type === 'FunctionExpression' ||
+    node.type === 'ArrowFunctionExpression' ||
+    node.type === 'FunctionDeclaration' ||
+    node.type === 'ClassDeclaration' ||
+    node.type === 'ClassExpression'
+  )
+    return false
+  const isLoop =
+    node.type === 'WhileStatement' ||
+    node.type === 'DoWhileStatement' ||
+    node.type === 'ForStatement'
+  for (const [k, val] of Object.entries(node)) {
+    if (!val || typeof val !== 'object') continue
+    const childInLoop = inLoop || (isLoop && k === 'body')
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        if (
+          item &&
+          typeof item === 'object' &&
+          'type' in item &&
+          hasStructuredBlocker(item as Node, childInLoop)
+        )
+          return true
+      }
+    } else if ('type' in val && hasStructuredBlocker(val as Node, childInLoop)) return true
+  }
+  return false
+}
+
+function canStayStructured(ctx: AsyncCtx, n: Node): boolean {
+  if (ctx.env.pendingLoopLabels.length > 0) return false
+  return !nodeHasSuspend(n) && !hasStructuredBlocker(n)
+}
 
 function lowerAsyncBlock(ctx: AsyncCtx, n: Stmt) {
   if (n.type === 'BlockStatement') {
@@ -114,6 +167,10 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
       return
     }
     case 'IfStatement': {
+      if (canStayStructured(ctx, n)) {
+        for (const s of lowerStmt(ctx.env, n)) ctx.emit(s)
+        return
+      }
       const staticGuard = evalStaticTypeofGuard(ctx.env, n.test)
       if (staticGuard === true) return lowerAsyncBlock(ctx, n.consequent)
       if (staticGuard === false) return n.alternate ? lowerAsyncBlock(ctx, n.alternate) : undefined
@@ -136,8 +193,16 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
     }
     case 'WhileStatement':
     case 'DoWhileStatement':
+      if (canStayStructured(ctx, n)) {
+        for (const s of lowerStmt(ctx.env, n)) ctx.emit(s)
+        return
+      }
       return lowerAsyncWhile(ctx, n, lowerAsyncBlock)
     case 'ForStatement':
+      if (canStayStructured(ctx, n)) {
+        for (const s of lowerStmt(ctx.env, n)) ctx.emit(s)
+        return
+      }
       return lowerAsyncFor(ctx, n, loopOps)
     case 'ForOfStatement':
       return lowerAsyncForOf(ctx, n, loopOps)
@@ -272,11 +337,10 @@ export function compileAsyncFunction(
     const argRef = env.argumentsSlot
     const argInit: IR = ['init', argRef.slot, ['rest', 0]]
     env.fixups.push(() => {
-      if (argRef.state.captured && !env.state.noArc) argInit[2] = ['array', ['rest', 0]]
+      if (needsCell(argRef, env.state.noArc)) argInit[2] = ['array', ['rest', 0]]
     })
     initStmts.unshift(argInit)
   }
-  env.runFixups()
   return genKind === 'async'
     ? [fixed, env.count, initStmts, ctx.states]
     : [fixed, env.count, initStmts, ctx.states, genKind]
@@ -293,6 +357,5 @@ export function compileTopLevelAsync(state: CompilerState, units: Unit[]): Compi
     lowerAsyncSequence(ctx, unit.body)
   }
   if (!ctx.isTerminated()) ctx.emit(['asyncReturn', ['undefined']])
-  env.runFixups()
   return [0, env.count, [], ctx.states]
 }

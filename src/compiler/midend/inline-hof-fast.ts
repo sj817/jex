@@ -48,8 +48,6 @@ export function scanMutatedHofProps(functions: readonly Compiled[]): Set<string>
       (ir[1] === 'object_defineProperty' || ir[1] === 'reflect_defineProperty')
     ) {
       markStr(ir[3])
-    } else if (op === 'object') {
-      for (let i = 1; i + 1 < ir.length; i += 2) markStr(ir[i])
     }
     for (let i = 1; i < ir.length; i++) if (isIR(ir[i])) walk(ir[i] as IR)
   }
@@ -93,7 +91,12 @@ function checkGuardedExpr(
   if (op === 'get') return ir.length === 3 && check(ir[1]) && check(ir[2])
   if (op === 'guard')
     return (
-      ir.length === 4 && typeof ir[1] === 'number' && ir[1] >= 0 && check(ir[2]) && check(ir[3])
+      ir.length === 4 &&
+      typeof ir[1] === 'number' &&
+      ir[1] >= 0 &&
+      ir[1] < slots &&
+      check(ir[2]) &&
+      check(ir[3])
     )
   if (op === '?:') return ir.length === 4 && check(ir[1]) && check(ir[2]) && check(ir[3])
   if (op === 'lazy')
@@ -261,11 +264,12 @@ export function expandGuardedArrayHof(
         ]
   const cbStmts = info.bodyStmts.map((s) => substGuardedIR(s, paramMap, slotMap, captures))
   const cbRet = substGuardedIR(info.retExpr, paramMap, slotMap, captures)
-  const loopUpdate: IR = ['set', idxSlot, ['+', ['local', idxSlot], ['num', 1]]]
+  const loopUpdate: IR = ['discard', ['stepLocal', idxSlot, true, false]]
 
   const fastBody: IR[] = [
     ['init', lenSlot, ['get', ['local', recvSlot], ['str', 'length']]],
     ['init', idxSlot, ['num', 0]],
+    ['init', elemSlot, ['undefined']],
   ]
   if (isFind) {
     fastBody.push(['init', foundSlot, ['bool', false]])
@@ -274,7 +278,7 @@ export function expandGuardedArrayHof(
       ['lazy', '&&', ['<', ['local', idxSlot], ['local', lenSlot]], ['!', ['local', foundSlot]]],
       [
         'block',
-        ['init', elemSlot, ['get', ['local', recvSlot], ['local', idxSlot]]],
+        ['set', elemSlot, ['get', ['local', recvSlot], ['local', idxSlot]]],
         ...cbStmts,
         [
           'if',
@@ -295,7 +299,7 @@ export function expandGuardedArrayHof(
       ],
       [
         'block',
-        ['init', elemSlot, ['get', ['local', recvSlot], ['local', idxSlot]]],
+        ['set', elemSlot, ['get', ['local', recvSlot], ['local', idxSlot]]],
         ...cbStmts,
         ['set', resSlot, ['!', ['!', cbRet]]],
       ],
@@ -303,6 +307,7 @@ export function expandGuardedArrayHof(
     ])
   }
 
+  fastBody.push(['set', elemSlot, ['undefined']])
   const slowStmt: IR = ['set', resSlot, ['method', opName, ['local', recvSlot], cloneIR(cb)]]
   const initRes: IR = isFind ? ['undefined'] : ['bool', opName === 'every']
   ctx.addedNodes += info.nodeCount
@@ -311,6 +316,7 @@ export function expandGuardedArrayHof(
       ['init', recvSlot, recv],
       ['init', resSlot, initRes],
       ['if', ['isArray', ['local', recvSlot]], ['block', ...fastBody], slowStmt],
+      ['set', recvSlot, ['undefined']],
     ],
     retExpr: ['local', resSlot],
   }

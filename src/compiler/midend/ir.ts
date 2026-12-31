@@ -105,6 +105,7 @@ export type CompilerState = {
   all: Compiled[]
   fnMeta: FnMeta[]
   nextId: number
+  fixups: (() => void)[]
   compile: (
     unit: Unit,
     params: OxcFunction['params'],
@@ -120,6 +121,10 @@ export function runtimeParams(params: OxcFunction['params']): OxcFunction['param
 export function callbackArity(params: OxcFunction['params']): number {
   const real = runtimeParams(params)
   return real.at(-1)?.type === 'RestElement' ? 64 : real.length
+}
+
+export function needsCell(ref: Local, noArc: boolean): boolean {
+  return ref.state.captured && ref.state.written && !ref.constant && !noArc
 }
 
 export function rawSlot(ref: Local): IR {

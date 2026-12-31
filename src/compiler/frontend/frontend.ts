@@ -6,6 +6,7 @@ import {
   type CompilerState,
   type IR,
   type LazyJsonEntry,
+  needsCell,
   runtimeParams,
 } from '../midend/ir.ts'
 import { decomposeStructArrays } from '../midend/soa.ts'
@@ -143,11 +144,10 @@ function compileFunction(
     const argRef = env.argumentsSlot
     const argInit: IR = ['init', argRef.slot, ['rest', 0]]
     env.fixups.push(() => {
-      if (argRef.state.captured && !env.state.noArc) argInit[2] = ['array', ['rest', 0]]
+      if (needsCell(argRef, env.state.noArc)) argInit[2] = ['array', ['rest', 0]]
     })
     code.unshift(argInit)
   }
-  env.runFixups()
   return [fixed, env.count, code]
 }
 
@@ -203,6 +203,7 @@ export function lower(
     all: [],
     fnMeta: [],
     nextId: graph.functions,
+    fixups: [],
     compile: (unit, params, body, options) => compileFunction(state, unit, params, body, options),
   }
   // Keep every module initializer in dependency order. Only omit function
@@ -236,6 +237,7 @@ export function lower(
       })
     }
   }
+  for (const finish of state.fixups) finish()
   const entryFile = graph.units.at(-1)?.file ?? file
   const pureFnIds = new Set<number>()
   for (const unit of graph.units) {

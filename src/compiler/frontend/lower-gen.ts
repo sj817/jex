@@ -329,12 +329,12 @@ export function nodeHasSuspend(node: Node | null | undefined): boolean {
   if (node.type === 'AwaitExpression' || node.type === 'YieldExpression') return true
   if (node.type === 'ForOfStatement' && node.await) return true
   if (node.type === 'VariableDeclaration' && node.kind === 'await using') return true
-  if (node.type === 'ClassExpression') return nodeHasSuspend(node.superClass)
+  if (node.type === 'ClassExpression' || node.type === 'ClassDeclaration')
+    return nodeHasSuspend(node.superClass)
   if (
     node.type === 'FunctionExpression' ||
     node.type === 'ArrowFunctionExpression' ||
-    node.type === 'FunctionDeclaration' ||
-    node.type === 'ClassDeclaration'
+    node.type === 'FunctionDeclaration'
   )
     return false
   for (const val of Object.values(node)) {

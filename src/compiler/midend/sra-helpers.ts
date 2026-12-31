@@ -268,3 +268,109 @@ export function locateCleanupClears(cands: Map<number, SraCand>): void {
     }
   }
 }
+
+export type PodField =
+  { key: string; kind: 'param'; idx: number } | { key: string; kind: 'lit'; val: IR }
+
+export type PodClassInfo = {
+  readonly gid: number
+  readonly fields: readonly PodField[]
+}
+
+const isPodLit = (ir: IR): boolean =>
+  ir[0] === 'num' ||
+  ir[0] === 'str' ||
+  ir[0] === 'bool' ||
+  ir[0] === 'null' ||
+  ir[0] === 'undefined' ||
+  ir[0] === 'special'
+
+export const isSimplePodArg = (ir: IR): boolean =>
+  isPodLit(ir) ||
+  ir[0] === 'local' ||
+  ir[0] === 'global' ||
+  ir[0] === 'parameter' ||
+  ir[0] === 'receiver'
+
+function parsePodCtor(fn: Compiled | undefined): PodField[] | null {
+  if (!fn || fn.length >= 4) return null
+  const fields: PodField[] = []
+  const seen = new Set<string>()
+  for (const st of fn[2]) {
+    if (!isIR(st) || st[0] !== 'write' || st.length !== 4) return null
+    const recv = st[1]
+    const key = st[2]
+    const val = st[3]
+    if (!isIR(recv) || recv[0] !== 'receiver') return null
+    if (!isIR(key) || key[0] !== 'str' || typeof key[1] !== 'string' || key[1] === '__proto__')
+      return null
+    if (seen.has(key[1]) || !isIR(val)) return null
+    if (val[0] === 'parameter' && typeof val[1] === 'number' && val[1] >= 0) {
+      fields.push({ key: key[1], kind: 'param', idx: val[1] })
+    } else if (isPodLit(val)) {
+      fields.push({ key: key[1], kind: 'lit', val })
+    } else {
+      return null
+    }
+    seen.add(key[1])
+  }
+  return fields.length > 0 ? fields : null
+}
+
+export function scanPodClasses(functions: readonly Compiled[]): Map<number, PodClassInfo> {
+  const initCount = new Map<number, number>()
+  const writtenGlobals = new Set<number>()
+  const rawDefs = new Map<number, IR>()
+  const walk = (ir: IR): void => {
+    const op = ir[0]
+    if (op === 'globalSet' && typeof ir[1] === 'number') writtenGlobals.add(ir[1])
+    if (op === 'globalInit' && typeof ir[1] === 'number') {
+      initCount.set(ir[1], (initCount.get(ir[1]) ?? 0) + 1)
+      if (isIR(ir[2]) && ir[2][0] === 'class') rawDefs.set(ir[1], ir[2])
+    }
+    for (let i = 1; i < ir.length; i++) if (isIR(ir[i])) walk(ir[i] as IR)
+  }
+  for (const fn of functions) {
+    for (const st of fn[2]) walk(st)
+    if (fn[3]) for (const br of fn[3]) for (const st of br[2]) walk(st)
+  }
+  const result = new Map<number, PodClassInfo>()
+  for (const [gid, def] of rawDefs) {
+    if (initCount.get(gid) !== 1 || writtenGlobals.has(gid)) continue
+    if (def.length < 5 || !isIR(def[2]) || def[2][0] !== 'undefined' || def[3] !== false) continue
+    let ctorId = -1
+    let ok = true
+    for (let i = 4; i < def.length; i++) {
+      const m = def[i]
+      if (!isIR(m) || m[0] !== 'member' || m.length !== 4) {
+        ok = false
+        break
+      }
+      if (m[1] === 'get' || m[1] === 'set') {
+        ok = false
+        break
+      }
+      if (m[1] === 'ctor') {
+        if (!isIR(m[3]) || m[3][0] !== 'named' || typeof m[3][1] !== 'number') {
+          ok = false
+          break
+        }
+        ctorId = m[3][1]
+      }
+    }
+    if (!ok || ctorId < 1 || ctorId >= functions.length) continue
+    const fields = parsePodCtor(functions[ctorId])
+    if (fields) result.set(gid, { gid, fields })
+  }
+  return result
+}
+
+export function buildPodObjLit(info: PodClassInfo, args: readonly IR[]): IR {
+  const out: IR = ['object']
+  for (const f of info.fields) {
+    out.push(['str', f.key])
+    if (f.kind === 'param') out.push(f.idx < args.length ? args[f.idx] : ['undefined'])
+    else out.push(f.val)
+  }
+  return out
+}

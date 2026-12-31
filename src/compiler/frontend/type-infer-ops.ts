@@ -240,7 +240,10 @@ export function inferSlotExpr(ir: IR, ctx: SlotCtx): ValType {
   if (op === 'stepLocal') {
     const s = ir[1]
     if (typeof s !== 'number' || s < 0 || s >= ctx.slots) return ctx.opts.hasBigInt ? 'any' : 'num'
-    const res: ValType = ctx.opts.hasBigInt && !isPrimOrStr(ctx.types[s]) ? 'any' : 'num'
+    const res: ValType =
+      ctx.opts.hasBigInt && !isNonStrPrim(ctx.types[s]) && !isPrimOrStr(ctx.types[s])
+        ? 'any'
+        : 'num'
     updateSlot(s, res, ctx)
     return res
   }

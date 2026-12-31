@@ -32,6 +32,15 @@ const statBigIntBuiltins = words('fs_statSync fs_lstatSync fs_fstatSync fsp_stat
 const bigIntBuiltinRe =
   /^(global_BigInt|bigint_|process_hrtime_bigint|ta_bigu?int64_|sqlite_|crypto_.*Prime)/
 
+const isBigStat = (ir: IR): boolean => {
+  const a = ir[ir.length - 1]
+  if (ir.length < 4) return false
+  if (!isIR(a) || a[0] !== 'object' || (a.length - 1) % 2 !== 0) return true
+  for (let i = 1; i < a.length; i += 2)
+    if (!isIR(a[i]) || (a[i] as IR)[0] !== 'str' || (a[i] as IR)[1] === 'bigint') return true
+  return false
+}
+
 export function scanOptFlags(
   functions: readonly Compiled[],
   noArc: boolean,
@@ -50,12 +59,11 @@ export function scanOptFlags(
       const b = ir[1]
       if (b.startsWith('proxy_')) hasProxy = true
       if (protoTrapBuiltins.has(b)) hasTrap = true
-      if (bigIntBuiltinRe.test(b) || (ir.length >= 4 && statBigIntBuiltins.has(b))) hasBigInt = true
+      if (bigIntBuiltinRe.test(b) || (statBigIntBuiltins.has(b) && isBigStat(ir))) hasBigInt = true
       if (/^(symbol_|dispose_|sqlite_)/.test(b) || symbolBuiltins.has(b)) hasSymbol = true
     } else if (op === 'method' && typeof ir[1] === 'string') {
-      if (/^(read|write|get|set)Big/.test(ir[1]) || (ir[1] === 'stat' && ir.length >= 4))
+      if (/^(read|write|get|set)Big/.test(ir[1]) || (ir[1] === 'stat' && isBigStat(ir)))
         hasBigInt = true
-      if (ir[1] === 'take' || ir[1] === 'drop' || ir[1] === 'toArray') hasSymbol = true
     }
     for (let i = 1; i < ir.length; i++) if (isIR(ir[i])) walk(ir[i] as IR)
   }
@@ -160,8 +168,7 @@ const EXPR_SITE_SCALAR_MAX_NODES = 28
 const HOF_METHODS = words('forEach every some find')
 
 function findArraySlots(fn: Compiled, flags: OptFlags): Set<number> {
-  if (flags.hasProxy || flags.hasAccessorsOrProtoTrap || flags.hasBigInt || flags.hasSymbol)
-    return new Set()
+  if (flags.hasProxy || flags.hasAccessorsOrProtoTrap) return new Set()
   const slots = fn[1]
   const inited = new Array<boolean>(slots).fill(false)
   const bad = new Array<boolean>(slots).fill(false)
@@ -402,7 +409,7 @@ function analyzeCapturedHofCallee(
 
 function expandArrayHof(ir: IR, ctx: InlineCtx): { preStmts: IR[]; retExpr: IR } | null {
   const f = ctx.flags
-  if (f.hasProxy || f.hasAccessorsOrProtoTrap || f.hasBigInt || f.hasSymbol) return null
+  if (f.hasProxy || f.hasAccessorsOrProtoTrap) return null
   if (ir[0] !== 'method' || ir.length !== 4 || typeof ir[1] !== 'string') return null
   const m = ir[1]
   if (!HOF_METHODS.has(m)) return null

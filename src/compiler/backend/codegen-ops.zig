@@ -136,14 +136,27 @@ pub fn emitOwnedBinary(e: anytype, op: S, args: []const Json, id: usize) WriteEr
     const write, const get_op = .{ is(op, "write"), is(op, "get") };
     const static_key = (if (write) args.len == 3 else get_op and args.len == 2) and args[1] == .array and is(tag(args[1]), "str");
     if (write) try e.put("{") else try e.out.print("operands{d}: {{", .{id});
-    try e.out.print("var sent{d}=false;\n", .{id});
+    var any_drop = false;
     for (args, 0..) |arg, i| {
         if (static_key and i == 1) continue;
+        if (!isLiteralNode(arg) and (e.async_mode or (!native.isProvablyNum(e, arg) and !native.isProvablyBool(e, arg)))) {
+            any_drop = true;
+            break;
+        }
+    }
+    if (any_drop) try e.out.print("var sent{d}=false;\n", .{id});
+    for (args, 0..) |arg, i| {
+        if (static_key and i == 1) continue;
+        const drop_needed = !isLiteralNode(arg) and (e.async_mode or (!native.isProvablyNum(e, arg) and !native.isProvablyBool(e, arg)));
         try e.out.print("const op{d}_{d}:V=", .{ id, i });
         try e.emit(arg);
-        try e.out.print("; defer if(!sent{d}) op{d}_{d}.drop();\n", .{ id, id, i });
+        if (drop_needed) {
+            try e.out.print("; defer if(!sent{d}) op{d}_{d}.drop();\n", .{ id, id, i });
+        } else {
+            try e.put(";\n");
+        }
     }
-    try e.out.print("sent{d}=true; ", .{id});
+    if (any_drop) try e.out.print("sent{d}=true; ", .{id});
     if (static_key) {
         if (write) try e.out.print("Collection.setStrIC(op{d}_0, \"", .{id}) else try e.out.print("break :operands{d} Collection.getStrIC(op{d}_0, \"", .{ id, id });
         try e.escaped(at(args[1], 1).string);

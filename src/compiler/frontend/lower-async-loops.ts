@@ -1,4 +1,5 @@
 import type { ForOfStatement, ForStatement, SwitchStatement, TryStatement } from 'oxc-parser'
+import { needsCell } from '../midend/ir.ts'
 import {
   type AsyncCtx,
   emitJump,
@@ -260,7 +261,7 @@ export function lowerAsyncFor(ctx: AsyncCtx, n: ForStatement, ops: AsyncLoopOps)
 
     ctx.switchTo(updatePc)
     for (const ref of ctx.env.current().values()) {
-      if (!ref.pending && !ref.constant && ref.state.captured)
+      if (!ref.pending && needsCell(ref, ctx.env.state.noArc))
         ctx.emit(['set', ref.slot, ['array', ctx.env.load(ref)]])
     }
     if (n.update) lowerAsyncEffect(ctx, n.update)

@@ -8,7 +8,7 @@ import type {
   TryStatement,
   VariableDeclaration,
 } from 'oxc-parser'
-import type { IR } from '../midend/ir.ts'
+import { type IR, needsCell } from '../midend/ir.ts'
 import { lowerAssignment, lowerPatternAssign } from './lower-assign.ts'
 import { lowerClassDeclaration, lowerClassExpression } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
@@ -42,7 +42,7 @@ export function lowerBind(
     const ref = env.declare(n, kind === 'const')
     const decl: IR = ['init', ref.slot, value]
     env.fixups.push(() => {
-      if (ref.state.captured && !ref.constant && !env.state.noArc) decl[2] = ['array', value]
+      if (needsCell(ref, env.state.noArc)) decl[2] = ['array', value]
     })
     return [decl]
   }
@@ -267,12 +267,13 @@ function lowerFor(env: ScopeEnv, n: ForStatement): IR[] {
         : [lowerEffect(env, n.init)]
     const loop = lowerBlock(env, n.body)
     const update: IR = ['block']
+    const updateEff = n.update ? lowerEffect(env, n.update) : null
     // Each for-let iteration gets a fresh binding before the update.
     for (const ref of env.current().values()) {
-      if (!ref.pending && !ref.constant && ref.state.captured && !env.state.noArc)
+      if (!ref.pending && needsCell(ref, env.state.noArc))
         update.push(['set', ref.slot, ['array', env.load(ref)]])
     }
-    if (n.update) update.push(lowerEffect(env, n.update))
+    if (updateEff) update.push(updateEff)
     return [
       [
         'block',

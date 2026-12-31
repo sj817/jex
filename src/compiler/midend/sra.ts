@@ -2,15 +2,19 @@ import { localOf, type OptFlags, sameKeySet, strOf, visitControlStmt } from './i
 import { type Compiled, type IR, isIR } from './ir.ts'
 import {
   arrIdxOf,
+  buildPodObjLit,
   type CollectCtx,
   collectFromList,
   foldCopyAliasesInFn,
+  isSimplePodArg,
   locateCleanupClears,
+  type PodClassInfo,
   parseStaticArrLit,
   parseStaticObjLit,
   type RewriteCtx,
   type SraCand,
   type SraPlan,
+  scanPodClasses,
   type VerifyCtx,
 } from './sra-helpers.ts'
 
@@ -321,12 +325,85 @@ function runSraPass(fn: Compiled, flags: OptFlags): boolean {
   return true
 }
 
+function lowerNonEscapingPodNews(
+  fn: Compiled,
+  podClasses: ReadonlyMap<number, PodClassInfo>,
+): void {
+  if (podClasses.size === 0) return
+  const podInitCount = new Map<number, number>()
+  const podSlots = new Map<number, { stmt: IR; info: PodClassInfo; args: IR[] }>()
+  const bad = new Set<number>()
+  const scan = (list: unknown[]): void => {
+    for (const st of list) {
+      if (!isIR(st)) continue
+      if (st[0] === 'block') {
+        scan(st.slice(1))
+        continue
+      }
+      if (st[0] === 'while' || st[0] === 'do' || st[0] === 'if' || st[0] === 'each') {
+        for (let i = 1; i < st.length; i++) if (isIR(st[i])) scan([st[i]])
+        continue
+      }
+      if (
+        st[0] === 'init' &&
+        typeof st[1] === 'number' &&
+        isIR(st[2]) &&
+        st[2][0] === 'new' &&
+        isIR(st[2][1]) &&
+        st[2][1][0] === 'global' &&
+        typeof st[2][1][1] === 'number'
+      ) {
+        const slot = st[1]
+        const info = podClasses.get(st[2][1][1])
+        podInitCount.set(slot, (podInitCount.get(slot) ?? 0) + 1)
+        const args = st[2].slice(2).filter(isIR)
+        if (info && args.length === st[2].length - 2 && args.every(isSimplePodArg)) {
+          podSlots.set(slot, { stmt: st, info, args })
+        } else {
+          bad.add(slot)
+        }
+        for (const a of args) scanExpr(a)
+        continue
+      }
+      scanExpr(st)
+    }
+  }
+  const scanExpr = (ir: IR): void => {
+    const op = ir[0]
+    if ((op === 'local' || op === 'stepLocal') && typeof ir[1] === 'number') {
+      bad.add(ir[1])
+      return
+    }
+    if (
+      (op === 'get' || op === 'write' || op === 'stepField') &&
+      isIR(ir[1]) &&
+      ir[1][0] === 'local'
+    ) {
+      for (let i = 2; i < ir.length; i++) if (isIR(ir[i])) scanExpr(ir[i] as IR)
+      return
+    }
+    if (op === 'set' && typeof ir[1] === 'number') {
+      if (!(isIR(ir[2]) && (ir[2][0] === 'undefined' || ir[2][0] === 'null'))) bad.add(ir[1])
+      if (isIR(ir[2])) scanExpr(ir[2])
+      return
+    }
+    for (let i = 1; i < ir.length; i++) if (isIR(ir[i])) scanExpr(ir[i] as IR)
+  }
+  scan(fn[2])
+  for (const [slot, rec] of podSlots) {
+    if (bad.has(slot) || podInitCount.get(slot) !== 1) continue
+    rec.stmt[2] = buildPodObjLit(rec.info, rec.args)
+  }
+}
+
 export function scalarReplaceAggregates(functions: Compiled[], flags: OptFlags): void {
   // Candidates never escape and only access own data properties defined in the literal,
   // so unrelated accessors or prototype mutations cannot intercept them.
   if (flags.hasProxy) return
+  const podClasses = scanPodClasses(functions)
   for (const fn of functions) {
     if (fn.length >= 4) continue
+    lowerNonEscapingPodNews(fn, podClasses)
     for (let iter = 0; iter < 4; iter++) if (!runSraPass(fn, flags)) break
   }
 }

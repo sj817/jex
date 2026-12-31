@@ -290,7 +290,7 @@ fn emitAsyncChunksAndStep(e: anytype, id: usize, slots: usize, states: []const J
             ci += 1;
         }) {
             const end = @min(off + chunk_size, stmts.len);
-            try e.out.print("\nfn jex_chunk_{d}_{d}_{d}(af_col: *Collection) u8 {{\nconst af = af_col.data.async_frame.?;\n_ = &af;\n", .{ id, si, ci });
+            try e.out.print("\nfn jex_chunk_{d}_{d}_{d}(af_col: *Collection) u8 {{\nconst af = af_col.data.async_frame.?;\n_ = &af;\nvar flow: Flow = .{{}};\n_ = &flow;\n", .{ id, si, ci });
             if (new_slots > 0) try e.put("const slots = af.slots.ptr; _ = &slots;\n");
             e.serial += 1;
             e.zone = e.serial;
@@ -303,7 +303,7 @@ fn emitAsyncChunksAndStep(e: anytype, id: usize, slots: usize, states: []const J
 
     try e.out.print("\nfn jex_step_{d}(af_col: *Collection) void {{\n", .{id});
     if (e.exceptions) try e.out.print("CallStack.push({d}); defer CallStack.pop();\n", .{id});
-    try e.put("const af = af_col.data.async_frame.?;\n");
+    try e.put("const af = af_col.data.async_frame.?;\nvar flow: Flow = .{};\n_ = &flow;\n");
     if (new_slots > 0) try e.put("const slots = af.slots.ptr; _ = &slots;\n");
     try e.put("while(true){\nconst cur = af.pc;\nswitch(cur){\n");
     for (states, 0..) |st, si| {
@@ -408,7 +408,7 @@ pub fn emitAsyncFunction(e: anytype, n: Json, id: usize) WriteError!void {
 
     try e.out.print("\nfn jex_init_{d}(af_col: *Collection, frame: Frame) void {{\n", .{id});
     if (init_body.len > 0) {
-        try e.put("const af = af_col.data.async_frame.?;\n_ = &af;\n");
+        try e.put("const af = af_col.data.async_frame.?;\n_ = &af;\nvar flow: Flow = .{};\n_ = &flow;\n");
         if (new_slots > 0) try e.put("const slots = af.slots.ptr; _ = &slots;\n");
     } else try e.put("_ = af_col;\n");
     if (arity > 0) try e.put("var consumed:usize=0; defer frame.releaseExtra(consumed);\n") else try e.put("defer frame.releaseExtra(0);\n");
