@@ -247,7 +247,10 @@ function loadCompatFile(cfgPath: string, builtin: boolean): CompatOverrideMap {
 }
 
 export function getBuiltinCompatDir(): string {
-  return resolve(dirname(fileURLToPath(import.meta.url)), '..', 'compat')
+  const here = dirname(fileURLToPath(import.meta.url))
+  const primary = resolve(here, '..', '..', '..', 'compat')
+  if (existsSync(primary)) return primary
+  return resolve(here, '..', 'compat')
 }
 
 export function loadBuiltinCompatOverrides(): CompatOverrideMap | null {

@@ -10,6 +10,7 @@ import {
   localOf,
   type OptFlags,
 } from './inline-helpers.ts'
+import { expandGuardedArrayHof, scanMutatedHofProps } from './inline-hof-fast.ts'
 import { type Compiled, type IR, isIR, loopCoreEnd, words } from './ir.ts'
 
 export {
@@ -205,10 +206,13 @@ function substIR(
   paramMap: readonly IR[],
   paramAliases: ReadonlyMap<number, number>,
   slotMap: ReadonlyMap<number, number>,
+  envMap?: readonly IR[],
 ): IR {
   const op = ir[0]
   if (op === 'parameter' && typeof ir[1] === 'number' && ir[1] < paramMap.length)
     return cloneIR(paramMap[ir[1]])
+  if (op === 'env' && envMap && typeof ir[1] === 'number' && ir[1] < envMap.length)
+    return cloneIR(envMap[ir[1]])
   if (op === 'local' && typeof ir[1] === 'number') {
     const pIdx = paramAliases.get(ir[1])
     return pIdx !== undefined ? cloneIR(paramMap[pIdx]) : ['local', slotMap.get(ir[1]) ?? ir[1]]
@@ -221,7 +225,7 @@ function substIR(
   }
   for (let i = start; i < ir.length; i++) {
     const ch = ir[i]
-    out.push(isIR(ch) ? substIR(ch, paramMap, paramAliases, slotMap) : ch)
+    out.push(isIR(ch) ? substIR(ch, paramMap, paramAliases, slotMap, envMap) : ch)
   }
   return out as IR
 }
@@ -234,6 +238,8 @@ type InlineCtx = {
   readonly objSlots: Set<number>
   readonly arrSlots: ReadonlySet<number>
   readonly flags: OptFlags
+  readonly mutatedHofProps: ReadonlySet<string>
+  readonly maxNodeGrowth: number
   addedNodes: number
 }
 
@@ -267,6 +273,7 @@ function buildExpansion(
   info: CalleeInfo,
   args: readonly IR[],
   ctx: InlineCtx,
+  envMap?: readonly IR[],
 ): { preStmts: IR[]; retExpr: IR } {
   const preStmts: IR[] = []
   const paramMap: IR[] = []
@@ -284,9 +291,10 @@ function buildExpansion(
   for (let i = info.arity; i < args.length; i++) preStmts.push(['discard', args[i]])
   const slotMap = new Map<number, number>()
   for (let s = 0; s < info.slots; s++) if (!info.paramAliases.has(s)) slotMap.set(s, ctx.fn[1]++)
-  for (const st of info.bodyStmts) preStmts.push(substIR(st, paramMap, info.paramAliases, slotMap))
+  for (const st of info.bodyStmts)
+    preStmts.push(substIR(st, paramMap, info.paramAliases, slotMap, envMap))
   ctx.addedNodes += info.nodeCount
-  return { preStmts, retExpr: substIR(info.retExpr, paramMap, info.paramAliases, slotMap) }
+  return { preStmts, retExpr: substIR(info.retExpr, paramMap, info.paramAliases, slotMap, envMap) }
 }
 
 function expandCall(
@@ -312,6 +320,86 @@ function expandCall(
   return buildExpansion(info, args, ctx)
 }
 
+function extractReadOnlyCaptures(cb: IR): IR[] | null {
+  const out: IR[] = []
+  for (let i = 3; i < cb.length; i++) {
+    const c = cb[i]
+    if (!isIR(c)) return null
+    if ((c[0] === 'local' && typeof c[1] === 'number' && c[1] >= 0) || litOps.has(c[0])) out.push(c)
+    else return null
+  }
+  return out.length > 0 ? out : null
+}
+
+const countIrNodes = (ir: IR): number =>
+  ir.slice(1).reduce<number>((n, c) => n + (isIR(c) ? countIrNodes(c) : 0), 1)
+
+function analyzeCapturedHofCallee(
+  fn: Compiled,
+  id: number,
+  flags: OptFlags,
+  captures: readonly IR[],
+  objSlots: ReadonlySet<number>,
+): CalleeInfo | null {
+  if (id < 1 || fn.length >= 4) return null
+  const [arity, slots, body] = fn
+  if (arity > 2 || slots > 12 || body.length === 0) return null
+  const nodeCount = body.reduce((acc, s) => acc + countIrNodes(s), 0)
+  const last = body[body.length - 1]
+  if (nodeCount > 45 || last[0] !== 'return' || last.length !== 2 || !isIR(last[1])) return null
+  const bodyStmts = body.slice(0, -1)
+  const numSafe = !flags.hasBigInt && !flags.hasSymbol
+  const checkGet = (ir: IR): boolean => {
+    if (flags.hasAccessorsOrProtoTrap || flags.hasProxy || !numSafe || ir.length !== 3) return false
+    const [base, key] = [ir[1], ir[2]]
+    if (!isIR(base) || !isIR(key)) return false
+    const isStr = key[0] === 'str' && typeof key[1] === 'string' && !key[1].startsWith(' ')
+    const isIdx = key[0] === 'num' && typeof key[1] === 'number' && Number.isInteger(key[1])
+    if (!isStr && !(isIdx && (key[1] as number) >= 0)) return false
+    if (base[0] === 'env' && typeof base[1] === 'number') {
+      const cap = captures[base[1]]
+      return cap !== undefined && objSlots.has(localOf(cap))
+    }
+    return isPlainObjOrArrLit(base) && checkExpr(base)
+  }
+  const checkExpr = (ir: IR): boolean => {
+    const op = ir[0]
+    if (litOps.has(op)) return true
+    if (op === 'parameter') return typeof ir[1] === 'number' && ir[1] >= 0 && ir[1] < arity
+    if (op === 'local') return typeof ir[1] === 'number'
+    if (op === 'env') return typeof ir[1] === 'number' && ir[1] >= 0 && ir[1] < captures.length
+    if (op === 'get') return checkGet(ir)
+    return checkPureOps(ir, numSafe, checkExpr)
+  }
+  const checkStmt = (st: IR): boolean => {
+    const op = st[0]
+    if (op === 'init' || op === 'set')
+      return st.length === 3 && typeof st[1] === 'number' && isIR(st[2]) && checkExpr(st[2])
+    if (op === 'discard') return st.length === 2 && isIR(st[1]) && checkExpr(st[1])
+    if (op === 'block') return st.slice(1).every((s) => isIR(s) && checkStmt(s))
+    return (
+      op === 'if' &&
+      isIR(st[1]) &&
+      checkExpr(st[1]) &&
+      st.slice(2).every((s) => isIR(s) && checkStmt(s))
+    )
+  }
+  if (!bodyStmts.every(checkStmt) || !checkExpr(last[1])) return null
+  return {
+    arity,
+    slots,
+    paramAliases: new Map<number, number>(),
+    bodyStmts,
+    retExpr: last[1],
+    isExprBody: bodyStmts.length === 0,
+    paramUses: new Array<number>(arity).fill(0),
+    exactLinearParams: false,
+    reqNonNullObjParams: new Set<number>(),
+    returnsObjOrArr: isPlainObjOrArrLit(last[1]),
+    nodeCount,
+  }
+}
+
 function expandArrayHof(ir: IR, ctx: InlineCtx): { preStmts: IR[]; retExpr: IR } | null {
   const f = ctx.flags
   if (f.hasProxy || f.hasAccessorsOrProtoTrap || f.hasBigInt || f.hasSymbol) return null
@@ -320,14 +408,18 @@ function expandArrayHof(ir: IR, ctx: InlineCtx): { preStmts: IR[]; retExpr: IR }
   if (!HOF_METHODS.has(m)) return null
   const recv = ir[2]
   const cb = ir[3]
-  if (!isIR(recv) || !isIR(cb) || cb[0] !== 'closure' || cb.length !== 3) return null
+  if (!isIR(recv) || !isIR(cb) || cb[0] !== 'closure' || cb.length < 3) return null
+  const captures = cb.length > 3 ? (extractReadOnlyCaptures(cb) ?? undefined) : undefined
+  if (cb.length > 3 && !captures) return null
   const ls = localOf(recv)
   if (!isDenseArrLit(recv) && !(ls >= 0 && ctx.arrSlots.has(ls))) return null
   const fnId = cb[1]
   if (typeof fnId !== 'number' || fnId < 1 || fnId >= ctx.functions.length || ctx.cyclic.has(fnId))
     return null
-  const info = ctx.callees.get(fnId) ?? analyzeCallee(ctx.functions[fnId], fnId, ctx.flags)
-  if (!info) return null
+  const info = captures
+    ? analyzeCapturedHofCallee(ctx.functions[fnId], fnId, ctx.flags, captures, ctx.objSlots)
+    : (ctx.callees.get(fnId) ?? analyzeCallee(ctx.functions[fnId], fnId, ctx.flags))
+  if (!info || info.arity > 2) return null
   const isForEach = m === 'forEach'
   const isFind = m === 'find'
   if (
@@ -354,9 +446,8 @@ function expandArrayHof(ir: IR, ctx: InlineCtx): { preStmts: IR[]; retExpr: IR }
     const cbArgs: IR[] = [
       ['local', elemSlot],
       ['local', idxSlot],
-      ['local', arrSlot],
     ]
-    const cbExp = buildExpansion(info, cbArgs.slice(0, info.arity), ctx)
+    const cbExp = buildExpansion(info, cbArgs.slice(0, info.arity), ctx, captures)
     const loopBody: IR = [
       'block',
       ['init', elemSlot, ['get', ['local', arrSlot], ['local', idxSlot]]],
@@ -381,9 +472,8 @@ function expandArrayHof(ir: IR, ctx: InlineCtx): { preStmts: IR[]; retExpr: IR }
   const allCbArgs: IR[] = [
     ['get', ['local', arrSlot], ['local', idxSlot]],
     ['local', idxSlot],
-    ['local', arrSlot],
   ]
-  const cbExp = buildExpansion(info, allCbArgs.slice(0, info.arity), ctx)
+  const cbExp = buildExpansion(info, allCbArgs.slice(0, info.arity), ctx, captures)
   const step: IR = isForEach
     ? ['discard', cbExp.retExpr]
     : ['set', resSlot, ['!', ['!', cbExp.retExpr]]]
@@ -412,7 +502,7 @@ function rwExpr(ir: IR, ctx: InlineCtx): IR {
   }
   for (let i = 1; i < ir.length; i++) if (isIR(ir[i])) ir[i] = rwExpr(ir[i] as IR, ctx)
   if (op === 'method') {
-    const hof = expandArrayHof(ir, ctx)
+    const hof = expandArrayHof(ir, ctx) ?? expandGuardedArrayHof(ir, ctx)
     if (hof) return ['seq', ...hof.preStmts, hof.retExpr]
     return ir
   }
@@ -460,6 +550,7 @@ const rwStmtList = (stmts: readonly IR[], ctx: InlineCtx): IR[] =>
 
 export function inlineSmallFunctions(functions: Compiled[], flags: OptFlags): void {
   const { order, cyclic } = buildCallOrder(functions)
+  const mutatedHofProps = scanMutatedHofProps(functions)
   const callees = new Map<number, CalleeInfo>()
   for (const id of order) {
     const fn = functions[id]
@@ -474,6 +565,8 @@ export function inlineSmallFunctions(functions: Compiled[], flags: OptFlags): vo
       objSlots,
       arrSlots,
       flags,
+      mutatedHofProps,
+      maxNodeGrowth: MAX_NODE_GROWTH,
       addedNodes: 0,
     })
     if (id >= 1 && !cyclic.has(id)) {

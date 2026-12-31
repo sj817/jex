@@ -259,11 +259,35 @@ pub const Builtins = struct {
         }
         if (comptime eq(u8, name, "regex_aot_exec")) {
             if (args.len >= 4 and args[0].isNum() and args[0].asNum() >= 0 and args[3].isStr()) {
-                var caps: [32]isize = undefined;
+                var caps: [32]isize = @splat(-2);
                 const rid: usize = @intFromFloat(args[0].asNum());
-                if (jex_re_aot_dispatch(rid, args[3].asStr().bytes, 0, false, &caps) == .missed) {
+                const res = jex_re_aot_dispatch(rid, args[3].asStr().bytes, 0, false, &caps);
+                if (res == .missed) {
                     release(args);
                     return V.nil;
+                }
+                if (res == .matched and caps[0] >= 0 and caps[1] >= caps[0]) {
+                    var n_groups: usize = 0;
+                    while (n_groups < 15 and caps[(1 + n_groups) * 2] != -2) : (n_groups += 1) {}
+                    const in_v = args[3];
+                    const s = in_v.asStr();
+                    const arr = Collection.make(true, &.{});
+                    arr.asCol().allocItems(1 + n_groups);
+                    const s0: usize = @intCast(caps[0]);
+                    const e0: usize = @intCast(caps[1]);
+                    arr.asCol().items[0] = String.sliceOf(s, s.bytes[s0..e0]);
+                    var gi: usize = 0;
+                    while (gi < n_groups) : (gi += 1) {
+                        const cs = caps[(1 + gi) * 2];
+                        const ce = caps[(1 + gi) * 2 + 1];
+                        arr.asCol().items[1 + gi] = if (cs >= 0 and ce >= cs) String.sliceOf(s, s.bytes[@intCast(cs)..@intCast(ce)]) else .undef;
+                    }
+                    const ex = arr.asCol().ensureArrayExtras();
+                    ex.match_index = s0;
+                    ex.match_input = in_v.read();
+                    ex.match_groups = null;
+                    release(args);
+                    return arr;
                 }
             }
             return RegexCache.litExec(args[1..]);
@@ -631,12 +655,8 @@ pub const Builtins = struct {
         if (comptime eq(u8, name, "concat")) return StringExtra.concat(base, args);
         if (comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toUpperCase") or eq(u8, name, "toLocaleLowerCase") or eq(u8, name, "toLocaleUpperCase")) return StringExtra.changeCase(base, comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toLocaleLowerCase"));
         if (comptime eq(u8, name, "trim") or eq(u8, name, "trimStart") or eq(u8, name, "trimLeft") or eq(u8, name, "trimEnd") or eq(u8, name, "trimRight")) return StringExtra.trimUtf8(name, base);
-        if (comptime eq(u8, name, "startsWith") or eq(u8, name, "endsWith") or eq(u8, name, "includes")) {
-            if (args.len <= 1 or args[1].isUndef()) return StringExtra.searchUtf8NoPos(name, bytes, arg(args, 0));
-        }
-        if (comptime eq(u8, name, "split")) {
-            if (StringExtra.splitUtf8(base, arg(args, 0), arg(args, 1))) |res| return res;
-        }
+        if (comptime eq(u8, name, "startsWith") or eq(u8, name, "endsWith") or eq(u8, name, "includes")) if (args.len <= 1 or args[1].isUndef()) return StringExtra.searchUtf8NoPos(name, bytes, arg(args, 0));
+        if (comptime eq(u8, name, "split")) if (StringExtra.splitUtf8(base, arg(args, 0), arg(args, 1))) |res| return res;
         if (String.isAscii(base.asStr())) if (StringExtra.unitMethod(u8, name, base, bytes, args)) |res| return res;
         return @call(.never_inline, stringUtf16, .{ name, base, bytes, args });
     }

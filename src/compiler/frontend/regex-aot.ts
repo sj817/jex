@@ -96,7 +96,7 @@ class Parser {
   constructor(src: string, flags: RegexAotFlags) {
     this.src = src
     this.flags = flags
-    if (flags.multiline) this.mayCrossNonAscii = true
+    if (flags.multiline || flags.ignoreCase) this.mayCrossNonAscii = true
   }
 
   parseTop(): RegexAotAlt[] | null {
@@ -225,7 +225,7 @@ class Parser {
       if (this.src[this.pos + 1] !== ':') return null
       this.pos += 2
     } else {
-      if (++this.capCount > 16) return null
+      if (++this.capCount > 15) return null
       capIndex = this.capCount
     }
     const alts = this.parseAlts(depth + 1)

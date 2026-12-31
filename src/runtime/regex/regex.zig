@@ -25,12 +25,10 @@ var pending: ?V = null;
 // @jex-zls:end
 pub const RegexBuiltin = struct {
     const eq = std.mem.eql;
-
     const UnitsBuf = struct {
         stack: [256]u16 = undefined,
         owned: ?[]u16 = null,
         ascii: bool = false,
-
         fn fill(self: *UnitsBuf, bytes: []const u8) []const u16 {
             self.owned = null;
             self.ascii = Builtins.isAscii(bytes);
@@ -50,7 +48,6 @@ pub const RegexBuiltin = struct {
             if (self.owned) |buf| allocator.free(buf);
         }
     };
-
     inline fn sliceToV(input_v: V, units: []const u16, ascii: bool, start: usize, end: usize) V {
         if (start == 0 and end == units.len) return input_v.read();
         return if (ascii) String.sliceOf(input_v.asStr(), input_v.asStr().bytes[start..end]) else Builtins.fromUnits(units[start..end]);
@@ -73,7 +70,9 @@ pub const RegexBuiltin = struct {
             error.InvalidFlags => return Flow.throwError("SyntaxError", "Invalid flags supplied to RegExp constructor"),
             error.InvalidPattern => return Flow.throwError("SyntaxError", "Invalid regular expression"),
         };
-        return Collection.makeRegex(cached.clone());
+        const cloned = cached.clone();
+        RegexCache.copyAotSlot(cached, cloned);
+        return Collection.makeRegex(cloned);
     }
     fn create(args: []const V, is_new: bool) V {
         defer Builtins.release(args);
@@ -151,9 +150,7 @@ pub const RegexBuiltin = struct {
         ex.match_index = m.start;
         ex.match_input = input_v.read();
         ex.match_groups = if (m.re.has_named_groups) buildGroupsObject(m.re, input_v, input_u16, ascii, m) else null;
-        if (m.re.flags.has_indices) {
-            arr.asCol().props = Collection.make(false, &.{ str("indices"), buildIndicesArray(m) }).asCol();
-        }
+        if (m.re.flags.has_indices) arr.asCol().props = Collection.make(false, &.{ str("indices"), buildIndicesArray(m) }).asCol();
         return arr;
     }
     fn advanceIndex(input: []const u16, pos: usize, unicode: bool) usize {
@@ -214,12 +211,19 @@ pub const RegexBuiltin = struct {
         if (eq(u8, name, "test") or eq(u8, name, "exec")) fail("regexp methods require direct calls");
         return .undef;
     }
-
     inline fn testFast(base: V, input: V) V {
         if (base.isCol() and base.asCol().kind == .regexp and input.isStr()) {
             const re = base.asCol().data.regex.?;
             if (!re.flags.isUnicode() and String.isAscii(input.asStr())) {
                 const start_idx = startIndexFor(re, input.asStr().bytes.len) orelse return boolean(false);
+                if (start_idx == 0 and !re.flags.sticky) if (RegexCache.getAot(re)) |afn| {
+                    var caps: [32]isize = undefined;
+                    const r = afn(input.asStr().bytes, &caps);
+                    if (r != -2) {
+                        if (re.flags.global) re.last_index = if (r >= 0) @floatFromInt(caps[1]) else 0.0;
+                        return boolean(r >= 0);
+                    }
+                };
                 const found = RegexAscii.testAt(re, input.asStr().bytes, start_idx, re.flags.sticky);
                 if (re.flags.global or re.flags.sticky) re.last_index = if (found) |sp| @floatFromInt(sp.end) else 0.0;
                 return boolean(found != null);
@@ -236,6 +240,14 @@ pub const RegexBuiltin = struct {
             const bytes = Builtins.asText(raw_in, &buf);
             if (!re.flags.isUnicode() and (if (raw_in.isStr()) String.isAscii(raw_in.asStr()) else Builtins.isAscii(bytes))) {
                 const start_idx = startIndexFor(re, bytes.len) orelse return boolean(false);
+                if (start_idx == 0 and !re.flags.sticky) if (RegexCache.getAot(re)) |afn| {
+                    var caps: [32]isize = undefined;
+                    const r = afn(bytes, &caps);
+                    if (r != -2) {
+                        if (re.flags.global) re.last_index = if (r >= 0) @floatFromInt(caps[1]) else 0.0;
+                        return boolean(r >= 0);
+                    }
+                };
                 const found = RegexAscii.testAt(re, bytes, start_idx, re.flags.sticky);
                 if (re.flags.global or re.flags.sticky) re.last_index = if (found) |sp| @floatFromInt(sp.end) else 0.0;
                 return boolean(found != null);
@@ -257,6 +269,18 @@ pub const RegexBuiltin = struct {
             const bytes = in_v.asStr().bytes;
             if (!re.flags.isUnicode() and String.isAscii(in_v.asStr())) {
                 const start_idx = startIndexFor(re, bytes.len) orelse return V.nil;
+                if (start_idx == 0 and !re.flags.sticky and !re.flags.has_indices and !re.has_named_groups) if (RegexCache.getAot(re)) |afn| {
+                    var caps: [32]isize = @splat(-2);
+                    const r = afn(bytes, &caps);
+                    if (r == -1) {
+                        if (re.flags.global) re.last_index = 0.0;
+                        return V.nil;
+                    }
+                    if (r >= 0 and caps[0] >= 0 and caps[1] >= caps[0]) {
+                        if (re.flags.global) re.last_index = @floatFromInt(caps[1]);
+                        return RegexCache.buildAotMatch(in_v, bytes, &caps);
+                    }
+                };
                 var gbuf: [RegexAscii.max_stack_caps]?RegexVm.Span = undefined;
                 const found = RegexAscii.execAtBuf(re, bytes, start_idx, re.flags.sticky, &gbuf) orelse {
                     if (re.flags.global or re.flags.sticky) re.last_index = 0.0;
@@ -511,27 +535,11 @@ pub const RegexBuiltin = struct {
         return res;
     }
 };
-
 // Unicode character property and ES2024 string property tables for \p{...} / \P{...}.
 pub const RegexProps = struct {
     const eq = std.mem.eql;
     fn appendScriptProp(prop: []const u8, out: *std.ArrayList(CharRange)) bool {
-        const sc: []const CharRange = if (eq(u8, prop, "Latin") or eq(u8, prop, "Latn"))
-            &.{ .{ .lo = 'A', .hi = 'Z' }, .{ .lo = 'a', .hi = 'z' }, .{ .lo = 0x00C0, .hi = 0x00D6 }, .{ .lo = 0x00D8, .hi = 0x00F6 }, .{ .lo = 0x00F8, .hi = 0x024F } }
-        else if (eq(u8, prop, "Greek") or eq(u8, prop, "Grek"))
-            &.{.{ .lo = 0x0370, .hi = 0x03FF }}
-        else if (eq(u8, prop, "Cyrillic") or eq(u8, prop, "Cyrl"))
-            &.{.{ .lo = 0x0400, .hi = 0x052F }}
-        else if (eq(u8, prop, "Han") or eq(u8, prop, "Hani"))
-            &.{.{ .lo = 0x4E00, .hi = 0x9FFF }}
-        else if (eq(u8, prop, "Hiragana") or eq(u8, prop, "Hira"))
-            &.{.{ .lo = 0x3041, .hi = 0x3096 }}
-        else if (eq(u8, prop, "Katakana") or eq(u8, prop, "Kana"))
-            &.{.{ .lo = 0x30A1, .hi = 0x30FA }}
-        else if (eq(u8, prop, "Hangul") or eq(u8, prop, "Hang"))
-            &.{.{ .lo = 0xAC00, .hi = 0xD7A3 }}
-        else
-            return false;
+        const sc: []const CharRange = if (eq(u8, prop, "Latin") or eq(u8, prop, "Latn")) &.{ .{ .lo = 'A', .hi = 'Z' }, .{ .lo = 'a', .hi = 'z' }, .{ .lo = 0x00C0, .hi = 0x00D6 }, .{ .lo = 0x00D8, .hi = 0x00F6 }, .{ .lo = 0x00F8, .hi = 0x024F } } else if (eq(u8, prop, "Greek") or eq(u8, prop, "Grek")) &.{.{ .lo = 0x0370, .hi = 0x03FF }} else if (eq(u8, prop, "Cyrillic") or eq(u8, prop, "Cyrl")) &.{.{ .lo = 0x0400, .hi = 0x052F }} else if (eq(u8, prop, "Han") or eq(u8, prop, "Hani")) &.{.{ .lo = 0x4E00, .hi = 0x9FFF }} else if (eq(u8, prop, "Hiragana") or eq(u8, prop, "Hira")) &.{.{ .lo = 0x3041, .hi = 0x3096 }} else if (eq(u8, prop, "Katakana") or eq(u8, prop, "Kana")) &.{.{ .lo = 0x30A1, .hi = 0x30FA }} else if (eq(u8, prop, "Hangul") or eq(u8, prop, "Hang")) &.{.{ .lo = 0xAC00, .hi = 0xD7A3 }} else return false;
         out.appendSlice(allocator, sc) catch @panic("out of memory");
         return true;
     }

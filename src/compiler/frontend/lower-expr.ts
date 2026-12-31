@@ -31,6 +31,7 @@ import {
   materializeNamespace,
   wrapBuiltinFn,
 } from './node-builtins.ts'
+import { registerStaticRegex } from './regex-aot-registry.ts'
 import type { ScopeEnv } from './scope.ts'
 
 export function lowerMember(env: ScopeEnv, n: MemberExpression): [IR, IR] {
@@ -338,6 +339,7 @@ function lowerLiteral(env: ScopeEnv, n: Extract<Node, { type: 'Literal' }>): IR 
   if ('regex' in n && n.regex) {
     if (!n.regex.pattern.isWellFormed()) env.unit.fail(n, 'invalid RegExp literal')
     env.state.control = env.state.exceptions = true
+    registerStaticRegex(n.regex.pattern, n.regex.flags)
     return ['builtin', 'regex_new', ['str', n.regex.pattern], ['str', n.regex.flags]]
   }
   if ('bigint' in n && typeof n.bigint === 'string') {

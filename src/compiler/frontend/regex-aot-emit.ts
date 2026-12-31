@@ -120,6 +120,7 @@ class ZigEmitter {
     for (const alt of alts) {
       this.emit(indent, '{')
       this.emit(indent + 1, 'var pos: usize = start;')
+      this.emit(indent + 1, '_ = &pos;')
       this.emitSeq(alt, 0, indent + 1, () => {
         this.emit(indent + 1, 'caps[0] = @intCast(start);')
         this.emit(indent + 1, 'caps[1] = @intCast(pos);')
@@ -144,12 +145,12 @@ class ZigEmitter {
     if (q.atom.kind === 'group') {
       const cap = q.atom.capIndex
       for (const sub of q.atom.alts) {
+        const id = this.nextId()
         this.emit(indent, '{')
+        this.emit(indent + 1, `const gs_${id}: usize = pos;`)
         if (cap > 0) {
-          const id = this.nextId()
           const sIdx = cap * 2
           const eIdx = cap * 2 + 1
-          this.emit(indent + 1, `const gs_${id}: usize = pos;`)
           this.emit(indent + 1, `const os_${id}: isize = caps[${sIdx}];`)
           this.emit(indent + 1, `const oe_${id}: isize = caps[${eIdx}];`)
           this.emitSeq(sub, 0, indent + 1, () => {
@@ -164,6 +165,7 @@ class ZigEmitter {
             this.emitSeq(alt, idx + 1, indent + 1, onSuccess)
           })
         }
+        this.emit(indent + 1, `pos = gs_${id};`)
         this.emit(indent, '}')
       }
       return
@@ -283,14 +285,14 @@ function emitPrefixScan(compiled: RegexAotCompiled, out: string[]): void {
   } else if (p.kind === 'u32') {
     out.push(`        while (start <= max_start) : (start += 1) {`)
     out.push(
-      `            if ((@as(u32, @bitCast(input[start..][0..4].*)) & ${fmtHexU32(p.mask)}) == ${fmtHexU32(p.val)}) break;`,
+      `            if ((std.mem.readInt(u32, input[start..][0..4], .little) & ${fmtHexU32(p.mask)}) == ${fmtHexU32(p.val)}) break;`,
     )
     out.push(`        }`)
     out.push(`        if (start > max_start) return .missed;`)
   } else if (p.kind === 'u16') {
     out.push(`        while (start <= max_start) : (start += 1) {`)
     out.push(
-      `            if ((@as(u16, @bitCast(input[start..][0..2].*)) & ${fmtHexU16(p.mask)}) == ${fmtHexU16(p.val)}) break;`,
+      `            if ((std.mem.readInt(u16, input[start..][0..2], .little) & ${fmtHexU16(p.mask)}) == ${fmtHexU16(p.val)}) break;`,
     )
     out.push(`        }`)
     out.push(`        if (start > max_start) return .missed;`)
@@ -309,12 +311,16 @@ export function emitRegexAotZig(compiled: RegexAotCompiled, id: number): string 
   const fnName = `jex_re_aot_${id}`
 
   out.push(`fn ${atName}(input: []const u8, start: usize, caps: []isize) bool {`)
+  const bodyLines: string[] = []
   if (compiled.capCount > 0) {
-    out.push(`    @memset(caps[2..${(compiled.capCount + 1) * 2}], -1);`)
+    bodyLines.push(`    @memset(caps[2..${(compiled.capCount + 1) * 2}], -1);`)
   }
   const emitter = new ZigEmitter(compiled.parsedFlags)
   emitter.emitTopAlts(compiled.alts, 1)
-  out.push(...emitter.getLines())
+  bodyLines.push(...emitter.getLines())
+  if (!bodyLines.some((l) => l.includes('input'))) out.push(`    _ = input;`)
+  if (!bodyLines.some((l) => l.includes('caps'))) out.push(`    _ = caps;`)
+  out.push(...bodyLines)
   out.push(`    return false;`)
   out.push(`}`)
   out.push(``)
@@ -349,5 +355,58 @@ export function emitRegexAotZig(compiled: RegexAotCompiled, id: number): string 
   out.push(`    return ${execName}(input, from, anchored_only, caps) == .matched;`)
   out.push(`}`)
   out.push(``)
+  return out.join(String.fromCharCode(10))
+}
+function fmtZigStr(s: string): string {
+  const buf = Buffer.from(s, 'utf8')
+  let out = '"'
+  for (let i = 0; i < buf.length; i++) {
+    const b = buf[i]
+    if (b === 0x5c) out += '\\\\'
+    else if (b === 0x22) out += '\\"'
+    else if (b === 0x0a) out += '\\n'
+    else if (b === 0x0d) out += '\\r'
+    else if (b === 0x09) out += '\\t'
+    else if (b >= 0x20 && b <= 0x7e) out += String.fromCharCode(b)
+    else out += `\\x${b.toString(16).padStart(2, '0')}`
+  }
+  return `${out}"`
+}
+
+export function emitRegexAotLookup(
+  entries: readonly { readonly id: number; readonly pattern: string; readonly flags: string }[],
+): string {
+  const out: string[] = []
+  out.push('pub const JexReAotFastFn = *const fn ([]const u8, *[32]isize) i32;')
+  for (const e of entries) {
+    out.push(
+      `fn jex_re_aot_${e.id}_fast(input: []const u8, caps: *[32]isize) i32 {`,
+      `    return switch (jex_re_aot_${e.id}_exec(input, 0, false, caps)) {`,
+      `        .matched => @intCast(caps[0]),`,
+      `        .missed => -1,`,
+      `        .fallback_utf8 => -2,`,
+      `    };`,
+      `}`,
+    )
+  }
+  const byLen = new Map<number, { id: number; pattern: string; flags: string }[]>()
+  for (const e of entries) {
+    const len = Buffer.byteLength(e.pattern, 'utf8')
+    const bucket = byLen.get(len)
+    if (bucket) bucket.push(e)
+    else byLen.set(len, [e])
+  }
+  out.push('pub fn jex_re_aot_lookup(pat: []const u8, flags: []const u8) ?JexReAotFastFn {')
+  out.push('    return switch (pat.len) {')
+  for (const [len, bucket] of byLen) {
+    out.push(`        ${len} => blk: {`)
+    for (const e of bucket) {
+      out.push(
+        `            if (std.mem.eql(u8, pat, ${fmtZigStr(e.pattern)}) and std.mem.eql(u8, flags, ${fmtZigStr(e.flags)})) break :blk &jex_re_aot_${e.id}_fast;`,
+      )
+    }
+    out.push('            break :blk null;', '        },')
+  }
+  out.push('        else => null,', '    };', '}', '')
   return out.join(String.fromCharCode(10))
 }

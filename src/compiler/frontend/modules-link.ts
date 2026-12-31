@@ -1,8 +1,15 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { type Node, type StringLiteral, visitorKeys } from 'oxc-parser'
 import { ResolverFactory } from 'oxc-resolver'
-import { getBuiltinCompatDir, loadLayeredCompatOverrides } from './compat-config.ts'
+import {
+  type CompatOverrideMap,
+  type CompatOverrideRule,
+  getBuiltinCompatDir,
+  loadCompatOverrides,
+  loadLayeredCompatOverrides,
+} from './compat-config.ts'
 import {
   type Binding,
   bindName,
@@ -179,9 +186,41 @@ export function linkGraph(order: ModuleRecord[]): void {
   }
 }
 
+function resolveBuiltinCompatDir(): string {
+  const fromCfg = getBuiltinCompatDir()
+  if (existsSync(join(fromCfg, 'jex.compat.json'))) return fromCfg
+  const repoCompat = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'compat')
+  return existsSync(join(repoCompat, 'jex.compat.json')) ? repoCompat : fromCfg
+}
+
+function loadCompatWithBuiltinFallback(
+  startDir: string,
+  builtinDir: string,
+  useBuiltin: boolean,
+): CompatOverrideMap | null {
+  if (!useBuiltin || builtinDir === getBuiltinCompatDir()) {
+    return loadLayeredCompatOverrides(startDir, useBuiltin)
+  }
+  const rawBuiltin = loadCompatOverrides(builtinDir)
+  const userCfg = loadCompatOverrides(startDir)
+  if (!rawBuiltin) return userCfg
+  const packages = new Map<string, readonly CompatOverrideRule[]>()
+  for (const [spec, rules] of rawBuiltin.packages) {
+    packages.set(
+      spec,
+      rules.map((r) => ({ ...r, builtin: true as const })),
+    )
+  }
+  if (!userCfg) return { rootDir: rawBuiltin.rootDir, packages }
+  for (const [spec, rules] of userCfg.packages) {
+    packages.set(spec, rules)
+  }
+  return { rootDir: userCfg.rootDir, packages }
+}
+
 export function link(entry: string, source?: string, { builtinCompat = true }: LinkOptions = {}) {
   const root = source === undefined ? realpathSync.native(entry) : resolve(entry)
-  const rawCompatDir = getBuiltinCompatDir()
+  const rawCompatDir = resolveBuiltinCompatDir()
   const builtinCompatDir = existsSync(rawCompatDir)
     ? realpathSync.native(rawCompatDir)
     : rawCompatDir
@@ -193,7 +232,7 @@ export function link(entry: string, source?: string, { builtinCompat = true }: L
       conditionNames: ['node', 'import', 'require', 'default'],
       mainFields: ['module', 'main'],
     }),
-    compat: loadLayeredCompatOverrides(dirname(root), builtinCompat),
+    compat: loadCompatWithBuiltinFallback(dirname(root), rawCompatDir, builtinCompat),
     builtinCompatDir,
     records: new Map(),
     path: [],

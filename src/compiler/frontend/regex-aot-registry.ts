@@ -1,6 +1,6 @@
 import { type RegexLitKind, regexAotBuiltins, regexLitBuiltins } from '../midend/ir-tables.ts'
 import type { RegexAotCompiled } from './regex-aot.ts'
-import { emitRegexAotPrelude, emitRegexAotZig } from './regex-aot-emit.ts'
+import { emitRegexAotLookup, emitRegexAotPrelude, emitRegexAotZig } from './regex-aot-emit.ts'
 
 export type { RegexAotCompiled }
 
@@ -94,5 +94,6 @@ export function emitRegexAotPayload(): string {
     parts.push(`        ${e.id} => jex_re_aot_${e.id}_exec(input, from, anchored_only, caps),`)
   }
   parts.push('        else => .fallback_utf8,', '    };', '}', '')
+  parts.push(emitRegexAotLookup(compiled))
   return parts.join(String.fromCharCode(10))
 }

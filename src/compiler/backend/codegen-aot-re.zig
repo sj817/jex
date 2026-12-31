@@ -23,6 +23,8 @@ pub fn emitRegexAot(out: *std.Io.Writer, ir: Json) WriteError!void {
     }
     try out.writeAll("\npub const RegexAotResult = enum { matched, missed, fallback_utf8 };\n");
     try out.writeAll("pub fn jex_re_aot_dispatch(_: usize, _: []const u8, _: usize, _: bool, _: []isize) RegexAotResult { return .fallback_utf8; }\n");
+    try out.writeAll("pub const JexReAotFastFn = *const fn ([]const u8, *[32]isize) i32;\n");
+    try out.writeAll("pub fn jex_re_aot_lookup(_: []const u8, _: []const u8) ?JexReAotFastFn { return null; }\n");
 }
 
 pub fn emitLazyGlobals(emitter: anytype, ir: Json) WriteError!void {

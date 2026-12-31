@@ -8,7 +8,11 @@ import {
   type PrivateInfo,
   type PrivateScope,
 } from '../midend/ir.ts'
-import { analyzeClassShape, type ClassShapeInfo } from './class-shape-aot.ts'
+import {
+  analyzeClassShape,
+  type ClassShapeInfo,
+  collectModuleClassShapes,
+} from './class-shape-aot.ts'
 import {
   addDecoratedField,
   addDecoratedMethod,
@@ -25,7 +29,17 @@ import type { Unit } from './modules.ts'
 import type { ScopeEnv } from './scope.ts'
 
 const classShapeCache = new WeakMap<Class, ClassShapeInfo>()
+const moduleShapeCache = new WeakMap<Unit, ReadonlyMap<string, ClassShapeInfo>>()
 const classCapHints = new Map<number, number>()
+
+function getModuleClassShapes(unit: Unit): ReadonlyMap<string, ClassShapeInfo> {
+  let cached = moduleShapeCache.get(unit)
+  if (!cached) {
+    cached = collectModuleClassShapes(unit.body)
+    moduleShapeCache.set(unit, cached)
+  }
+  return cached
+}
 
 export function getClassShapeInfo(n: Class): ClassShapeInfo | undefined {
   return classShapeCache.get(n)
@@ -486,7 +500,8 @@ export function lowerClassDeclaration(env: ScopeEnv, n: Class): IR[] {
   const binding = env.unit.names.get(n.id.name)
   if (binding?.kind !== 'value') env.unit.fail(n)
   const slot = binding.id
-  const shapeInfo = analyzeClassShape(n)
+  const known = getModuleClassShapes(env.unit)
+  const shapeInfo = known.get(n.id.name) ?? analyzeClassShape(n, known)
   classShapeCache.set(n, shapeInfo)
   recordClassCapHint(slot, shapeInfo)
   const errBase = findBuiltinErrorBase(env, n.superClass)
@@ -512,7 +527,8 @@ export function lowerClassDeclaration(env: ScopeEnv, n: Class): IR[] {
 export function lowerClassExpression(env: ScopeEnv, n: Class, superOverride?: IR): IR {
   if (n.abstract || n.declare) env.unit.fail(n, 'expected concrete class expression')
   const slot = env.state.globals++
-  const shapeInfo = analyzeClassShape(n)
+  const known = getModuleClassShapes(env.unit)
+  const shapeInfo = analyzeClassShape(n, known)
   classShapeCache.set(n, shapeInfo)
   recordClassCapHint(slot, shapeInfo)
   const errBase = findBuiltinErrorBase(env, n.superClass)

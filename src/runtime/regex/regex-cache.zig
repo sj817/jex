@@ -26,38 +26,38 @@ pub const RegexCache = struct {
     const L1Slot = struct { pat_ptr: usize = 0, pat_len: usize = 0, flags_mask: u8 = 0, obj: ?*RegexObject = null };
     const FastMeta = struct { qc_len: u8 = 0, qc_mask: u32 = 0, qc_val: u32 = 0, anchor_off: u8 = 0, anchor_byte: u8 = 0, anchor_ic: bool = false, has_back_walk: bool = false, lead_rep_cls: u128 = 0 };
     const MetaSlot = struct { re_ptr: usize = 0, meta: FastMeta = .{} };
-
+    pub const AotFn = *const fn ([]const u8, *[32]isize) i32;
+    const AotSlot = struct { re_ptr: usize = 0, aot_fn: ?AotFn = null };
+    pub var aot_lookup_fn: ?*const fn ([]const u8, []const u8) ?AotFn = if (@hasDecl(@import("root"), "jex_re_aot_lookup")) @import("root").jex_re_aot_lookup else null;
     var entries: std.StringHashMapUnmanaged(*RegexObject) = .empty;
     var l1_cache: [64]L1Slot = [_]L1Slot{.{}} ** 64;
     var meta_slots: [256]MetaSlot = [_]MetaSlot{.{}} ** 256;
-
+    var aot_slots: [256]AotSlot = [_]AotSlot{.{}} ** 256;
     inline fn flagsMask(raw: []const u8) ?u8 {
         var m: u8 = 0;
         for (raw) |c| {
-            const bit: u8 = switch (c) {
-                'd' => 1,
-                'g' => 2,
-                'i' => 4,
-                'm' => 8,
-                's' => 16,
-                'u' => 32,
-                'v' => 64,
-                'y' => 128,
-                else => return null,
-            };
-            if ((m & bit) != 0) return null;
-            m |= bit;
+            const bit = std.mem.indexOfScalar(u8, "dgimsuvy", c) orelse return null;
+            const mask: u8 = @as(u8, 1) << @intCast(bit);
+            if ((m & mask) != 0) return null;
+            m |= mask;
         }
         return if ((m & 96) == 96) null else m;
     }
-
     inline fn getMeta(re: *const RegexObject) FastMeta {
         const p = @intFromPtr(re);
-        const slot = meta_slots[(p >> 4) & (meta_slots.len - 1)];
-        if (slot.re_ptr == p) return slot.meta;
-        return .{};
+        const sl = meta_slots[(p >> 4) & (meta_slots.len - 1)];
+        return if (sl.re_ptr == p) sl.meta else .{};
     }
-
+    inline fn getAot(re: *const RegexObject) ?AotFn {
+        const p = @intFromPtr(re);
+        const sl = aot_slots[(p >> 4) & (aot_slots.len - 1)];
+        return if (sl.re_ptr == p) sl.aot_fn else null;
+    }
+    inline fn copyAotSlot(src: *const RegexObject, dst: *const RegexObject) void {
+        const afn = getAot(src) orelse return;
+        const p = @intFromPtr(dst);
+        aot_slots[(p >> 4) & (aot_slots.len - 1)] = .{ .re_ptr = p, .aot_fn = afn };
+    }
     fn parseFlags(raw: []const u8) ?struct { flags: RegexFlags, str: []u8 } {
         var f: RegexFlags = .{};
         for (raw) |c| {
@@ -87,7 +87,6 @@ pub const RegexCache = struct {
         }
         return .{ .flags = f, .str = allocator.dupe(u8, buf[0..len]) catch @panic("out of memory") };
     }
-
     fn escapeSource(raw: []const u8, unicode_sets: bool) []u8 {
         if (raw.len == 0) return allocator.dupe(u8, "(?:)") catch @panic("out of memory");
         var out: std.ArrayList(u8) = .empty;
@@ -108,7 +107,6 @@ pub const RegexCache = struct {
         }
         return out.toOwnedSlice(allocator) catch @panic("out of memory");
     }
-
     fn computeAsciiMask(cls: CharClass, ignore_case: bool) u128 {
         var mask: u128 = 0;
         var cp: u32 = 0;
@@ -126,12 +124,10 @@ pub const RegexCache = struct {
                     (cls.not_space and !RegexAscii.isSpaceByte(b));
                 if (!hit) {
                     const alt: ?u32 = if (ignore_case) RegexVm.altFold(cp) else null;
-                    for (cls.ranges) |r| {
-                        if ((cp >= r.lo and cp <= r.hi) or (alt != null and alt.? >= r.lo and alt.? <= r.hi)) {
-                            hit = true;
-                            break;
-                        }
-                    }
+                    for (cls.ranges) |r| if ((cp >= r.lo and cp <= r.hi) or (alt != null and alt.? >= r.lo and alt.? <= r.hi)) {
+                        hit = true;
+                        break;
+                    };
                 }
                 if (cls.negated) hit = !hit;
             }
@@ -139,7 +135,6 @@ pub const RegexCache = struct {
         }
         return mask;
     }
-
     fn prepareFastAlt(obj: *RegexObject) void {
         if (obj.flags.ignore_case or obj.flags.isUnicode() or obj.capture_count != 0 or obj.classes.len != 1) return;
         const pat = obj.source;
@@ -216,7 +211,6 @@ pub const RegexCache = struct {
         obj.fast_pref_lens = lens;
         obj.fast_prefs = prefs;
     }
-
     fn instAsciiMask(obj: *const RegexObject, inst: RegInst) ?u128 {
         return switch (inst) {
             .char => |ch| blk: {
@@ -396,7 +390,6 @@ pub const RegexCache = struct {
         prepareFastAlt(obj);
         prepareFastMeta(obj);
     }
-
     fn buildKey(buf: *[256]u8, flags: []const u8, pat: []const u8) struct { slice: []const u8, heap: bool } {
         const total = flags.len + 1 + pat.len;
         const dst = if (total <= buf.len) buf[0..total] else allocator.alloc(u8, total) catch @panic("out of memory");
@@ -405,7 +398,6 @@ pub const RegexCache = struct {
         @memcpy(dst[flags.len + 1 ..], pat);
         return .{ .slice = dst, .heap = total > buf.len };
     }
-
     fn get(pat: []const u8, flags: []const u8) RegexParser.CompileErr!*RegexObject {
         var kbuf: [256]u8 = undefined;
         const key = buildKey(&kbuf, flags, pat);
@@ -413,27 +405,28 @@ pub const RegexCache = struct {
         if (entries.get(key.slice)) |cached| return cached;
         const obj = try RegexParser.compileResult(pat, flags);
         prepare(obj);
+        if (aot_lookup_fn) |lu| if (lu(pat, flags)) |afn| {
+            const p = @intFromPtr(obj);
+            aot_slots[(p >> 4) & (aot_slots.len - 1)] = .{ .re_ptr = p, .aot_fn = afn };
+        };
         const owned_key = allocator.dupe(u8, key.slice) catch @panic("out of memory");
         entries.put(allocator, owned_key, obj) catch @panic("out of memory");
         return obj;
     }
-
     fn getStatic(pat: []const u8, flags: []const u8) RegexParser.CompileErr!*RegexObject {
         const fm = flagsMask(flags) orelse return get(pat, flags);
         const p_ptr = @intFromPtr(pat.ptr);
         const idx = ((p_ptr >> 3) ^ (pat.len *% 0x9e3779b9) ^ (@as(usize, fm) *% 0x45d9f3b)) & (l1_cache.len - 1);
         const slot = &l1_cache[idx];
-        if (slot.obj) |cached| {
-            if (slot.pat_ptr == p_ptr and slot.pat_len == pat.len and slot.flags_mask == fm) return cached;
-        }
+        if (slot.obj) |cached| if (slot.pat_ptr == p_ptr and slot.pat_len == pat.len and slot.flags_mask == fm) return cached;
         const obj = try get(pat, flags);
         slot.* = .{ .pat_ptr = p_ptr, .pat_len = pat.len, .flags_mask = fm, .obj = obj };
         return obj;
     }
-
     fn cleanup() void {
         l1_cache = [_]L1Slot{.{}} ** 64;
         meta_slots = [_]MetaSlot{.{}} ** 256;
+        aot_slots = [_]AotSlot{.{}} ** 256;
         var it = entries.iterator();
         while (it.next()) |item| {
             allocator.free(item.key_ptr.*);
@@ -442,7 +435,6 @@ pub const RegexCache = struct {
         entries.deinit(allocator);
         entries = .empty;
     }
-
     fn getOrThrow(args: []const V) ?*RegexObject {
         var pbuf: [64]u8 = undefined;
         var fbuf: [64]u8 = undefined;
@@ -450,7 +442,7 @@ pub const RegexCache = struct {
         const flags_v = Builtins.arg(args, 1);
         const pat = Builtins.asText(pat_v, &pbuf);
         const flags = Builtins.asText(flags_v, &fbuf);
-        const is_static_pat = pat_v.isStr() and (if (use_arc) pat_v.asStr().owner == 0 else !pat_v.asStr().owner);
+        const is_static_pat = String.isStatic(pat_v);
         const res = if (is_static_pat) getStatic(pat, flags) else get(pat, flags);
         return res catch |err| switch (err) {
             error.InvalidFlags => {
@@ -463,7 +455,6 @@ pub const RegexCache = struct {
             },
         };
     }
-
     fn litTest(args: []const V) V {
         defer Builtins.release(args);
         const re = getOrThrow(args) orelse return .undef;
@@ -471,12 +462,35 @@ pub const RegexCache = struct {
         if (dispatchObjRegex("search", raw_recv, re, null)) |res| return res;
         var buf: [64]u8 = undefined;
         const bytes = Builtins.asText(raw_recv, &buf);
+        if (!re.flags.sticky) if (getAot(re)) |afn| {
+            var caps: [32]isize = undefined;
+            const r = afn(bytes, &caps);
+            if (r != -2) return boolean(r >= 0);
+        };
         if (RegexAscii.canUse(re, bytes)) return boolean(RegexAscii.testAt(re, bytes, 0, re.flags.sticky) != null);
         var ubuf: RegexBuiltin.UnitsBuf = .{};
         defer ubuf.deinit();
         return boolean(RegexVm.testAt(re, ubuf.fill(bytes), 0, re.flags.sticky) != null);
     }
-
+    fn buildAotMatch(in_v: V, bytes: []const u8, caps: *const [32]isize) V {
+        var n: usize = 0;
+        while (n < 15 and caps[(1 + n) * 2] != -2) : (n += 1) {}
+        const arr = Collection.make(true, &.{});
+        arr.asCol().allocItems(1 + n);
+        const s0: usize = @intCast(caps[0]);
+        const e0: usize = @intCast(caps[1]);
+        arr.asCol().items[0] = String.sliceOf(in_v.asStr(), bytes[s0..e0]);
+        for (0..n) |i| {
+            const cs = caps[(1 + i) * 2];
+            const ce = caps[(1 + i) * 2 + 1];
+            arr.asCol().items[1 + i] = if (cs >= 0 and ce >= cs) String.sliceOf(in_v.asStr(), bytes[@intCast(cs)..@intCast(ce)]) else .undef;
+        }
+        const ex = arr.asCol().ensureArrayExtras();
+        ex.match_index = s0;
+        ex.match_input = in_v.read();
+        ex.match_groups = null;
+        return arr;
+    }
     fn litExec(args: []const V) V {
         defer Builtins.release(args);
         const re = getOrThrow(args) orelse return .undef;
@@ -490,6 +504,12 @@ pub const RegexCache = struct {
             break :blk s;
         };
         const bytes = in_v.asStr().bytes;
+        if (!re.flags.sticky and !re.flags.has_indices and !re.has_named_groups) if (getAot(re)) |afn| {
+            var caps: [32]isize = @splat(-2);
+            const r = afn(bytes, &caps);
+            if (r == -1) return V.nil;
+            if (r >= 0 and caps[0] >= 0 and caps[1] >= caps[0]) return buildAotMatch(in_v, bytes, &caps);
+        };
         if (RegexAscii.canUse(re, bytes)) {
             const found = RegexAscii.execAt(re, bytes, 0, re.flags.sticky) orelse return V.nil;
             defer found.deinit();
@@ -502,7 +522,6 @@ pub const RegexCache = struct {
         defer found.deinit();
         return RegexBuiltin.buildMatchArray(in_v, units, found);
     }
-
     fn dispatchObjRegex(method: []const u8, recv: V, re: *RegexObject, extra: ?V) ?V {
         if (comptime use_arc) {
             if (recv.isCol() and recv.asCol().kind == .object) {
@@ -522,12 +541,16 @@ pub const RegexCache = struct {
         }
         return null;
     }
-
     fn litSearch(args: []const V) V {
         defer Builtins.release(args);
         const re = getOrThrow(args) orelse return .undef;
         var buf: [64]u8 = undefined;
         const bytes = Builtins.asText(Builtins.arg(args, 2), &buf);
+        if (getAot(re)) |afn| {
+            var caps: [32]isize = undefined;
+            const r = afn(bytes, &caps);
+            if (r != -2) return if (r >= 0) Builtins.size(@intCast(r)) else num(-1);
+        }
         if (RegexAscii.canUse(re, bytes)) {
             const sp = RegexAscii.testAt(re, bytes, 0, false) orelse return num(-1);
             return Builtins.size(sp.start);
@@ -537,7 +560,6 @@ pub const RegexCache = struct {
         const sp = RegexVm.testAt(re, ubuf.fill(bytes), 0, false) orelse return num(-1);
         return Builtins.size(sp.start);
     }
-
     fn litReplace(args: []const V) V {
         defer Builtins.release(args);
         const re = getOrThrow(args) orelse return .undef;
@@ -571,7 +593,6 @@ pub const RegexCache = struct {
         defer cloned.deinit();
         return RegexBuiltin.stringReplace(recv_v, units, cloned, repl_v, false);
     }
-
     fn litSplit(args: []const V) V {
         defer Builtins.release(args);
         const re = getOrThrow(args) orelse return .undef;
