@@ -8,6 +8,17 @@ import {
   type PrivateInfo,
   type PrivateScope,
 } from './ir.ts'
+import {
+  addDecoratedField,
+  addDecoratedMethod,
+  type DecoratorPlan,
+  emitDecoratorApplyIR,
+  makeDecoratorPlan,
+  needsFieldsMember,
+  needsStaticsMember,
+  patchFieldsCompiled,
+  patchStaticsCompiled,
+} from './lower-class-ext.ts'
 import { lowerExpr } from './lower-expr.ts'
 import type { Unit } from './modules.ts'
 import type { ScopeEnv } from './scope.ts'
@@ -57,7 +68,9 @@ function walkNodeForMethods(
   }
   const n = node as Node
   if (n.type === 'ClassDeclaration' || n.type === 'ClassExpression') {
+    if (n.decorators?.length) objectMethods.add('addInitializer')
     for (const m of n.body.body) {
+      if ('decorators' in m && m.decorators?.length) objectMethods.add('addInitializer')
       if (m.type === 'MethodDefinition') {
         if (isMethodOverload(m)) continue
         if (m.computed && m.kind === 'method') flags.dynamic = true
@@ -247,7 +260,9 @@ function lowerMethodMember(
   privates: PrivateScope | undefined,
   classSelfs: Map<string, number>,
   seen: Set<string>,
-): IR {
+  plan: DecoratorPlan | null,
+  forceProps = false,
+): IR | null {
   const isPriv = m.key.type === 'PrivateIdentifier'
   const rawName =
     m.key.type === 'Identifier' || m.key.type === 'PrivateIdentifier' ? m.key.name : ''
@@ -291,6 +306,10 @@ function lowerMethodMember(
     isAsync: fn.async,
     isGenerator: fn.generator,
   })
+  if (plan && (m.decorators?.length || forceProps)) {
+    addDecoratedMethod(plan, m, key, rawName, id)
+    return null
+  }
   return [
     'member',
     memberKindTag(!!m.static, mk),
@@ -306,7 +325,8 @@ function lowerComputedMethod(
   derived: boolean,
   privates: PrivateScope | undefined,
   classSelfs: Map<string, number>,
-): ComputedMember {
+  plan: DecoratorPlan | null,
+): ComputedMember | null {
   const mk = m.kind
   if (mk !== 'method' && mk !== 'get' && mk !== 'set')
     env.unit.fail(m, 'unsupported computed class member kind')
@@ -327,6 +347,10 @@ function lowerComputedMethod(
     isAsync: fn.async,
     isGenerator: fn.generator,
   })
+  if (plan && m.decorators?.length) {
+    addDecoratedMethod(plan, m, '[computed]', '[computed]', id)
+    return null
+  }
   return { kind: mk, isStatic: !!m.static, key: m.key, id, arity: callbackArity(fn.params) }
 }
 
@@ -337,8 +361,18 @@ function lowerClassBody(
   derived: boolean,
   definition: IR,
   classSelfs: Map<string, number>,
-): void {
+): DecoratorPlan | null {
   const privates = registerPrivateMembers(env, n, slot)
+  const plan = makeDecoratorPlan(env, n)
+  const pairedDecAcc = new Set<string>()
+  if (plan) {
+    for (const m of n.body.body) {
+      if (m.type !== 'MethodDefinition' || (m.kind !== 'get' && m.kind !== 'set')) continue
+      if (!m.decorators?.length || m.computed) continue
+      if (m.key.type !== 'Identifier' && m.key.type !== 'PrivateIdentifier') continue
+      pairedDecAcc.add(`${m.static ? 'static' : 'instance'}:${m.key.name}`)
+    }
+  }
   const fields: Field[] = []
   const staticItems: (Field | StaticBlock)[] = []
   const computedMembers: ComputedMember[] = []
@@ -348,15 +382,20 @@ function lowerClassBody(
       staticItems.push(m)
       continue
     }
-    if ((m.type !== 'MethodDefinition' && m.type !== 'PropertyDefinition') || m.decorators?.length)
+    if (m.type !== 'MethodDefinition' && m.type !== 'PropertyDefinition')
       env.unit.fail(m, 'expected class member with a static or private name')
     if (m.type === 'MethodDefinition' && isMethodOverload(m)) continue
     if (m.computed) {
       if (m.type === 'PropertyDefinition') {
         env.state.control = env.state.exceptions = true
-        if (!m.declare) (m.static ? staticItems : fields).push(m)
+        if (!m.declare) {
+          if (plan && m.decorators?.length)
+            addDecoratedField(env, plan, m, '[computed]', '[computed]')
+          else (m.static ? staticItems : fields).push(m)
+        }
       } else if (m.type === 'MethodDefinition') {
-        computedMembers.push(lowerComputedMethod(env, m, slot, derived, privates, classSelfs))
+        const cm = lowerComputedMethod(env, m, slot, derived, privates, classSelfs, plan)
+        if (cm) computedMembers.push(cm)
       }
       continue
     }
@@ -377,35 +416,50 @@ function lowerClassBody(
       )
         env.unit.fail(m, 'duplicate or unsupported member')
       seen.add(dupKey)
-      if (!m.declare) (m.static ? staticItems : fields).push(m)
+      if (!m.declare) {
+        if (plan && m.decorators?.length) addDecoratedField(env, plan, m, key, rawName)
+        else (m.static ? staticItems : fields).push(m)
+      }
       continue
     }
-    if (m.type === 'MethodDefinition')
-      definition.push(lowerMethodMember(env, m, slot, derived, privates, classSelfs, seen))
+    if (m.type === 'MethodDefinition') {
+      const force =
+        (m.kind === 'get' || m.kind === 'set') &&
+        !m.computed &&
+        (m.key.type === 'Identifier' || m.key.type === 'PrivateIdentifier') &&
+        pairedDecAcc.has(`${m.static ? 'static' : 'instance'}:${m.key.name}`)
+      const mem = lowerMethodMember(env, m, slot, derived, privates, classSelfs, seen, plan, force)
+      if (mem) definition.push(mem)
+    }
   }
-  if (fields.length) {
+  if (needsFieldsMember(fields.length, computedMembers, plan)) {
     const id = ++env.state.nextId
-    env.state.all[id] = env.state.compile(env.unit, [], [], {
+    const compiled = env.state.compile(env.unit, [], [], {
       home: { slot, derived, kind: 'fields', fields, privates },
       privates,
       classSelfs,
     })
+    patchFieldsCompiled(env, compiled, computedMembers, plan)
+    env.state.all[id] = compiled
     definition.push(['member', 'fields', ['str', ''], ['named', id, 0]])
   }
-  if (staticItems.length || computedMembers.length) {
+  if (needsStaticsMember(staticItems.length, computedMembers.length, plan)) {
     const id = ++env.state.nextId
-    env.state.all[id] = env.state.compile(env.unit, [], [], {
+    const compiled = env.state.compile(env.unit, [], [], {
       home: { slot, derived, kind: 'static_block', staticItems, computedMembers, privates },
       privates,
       classSelfs,
       noReturn: true,
     })
+    patchStaticsCompiled(env, compiled, plan)
+    env.state.all[id] = compiled
     definition.push(['member', 'statics', ['str', ''], ['named', id, 0]])
   }
+  return plan
 }
 
 export function lowerClassDeclaration(env: ScopeEnv, n: Class): IR[] {
-  if (!env.moduleScope() || !n.id || n.abstract || n.declare || n.decorators?.length)
+  if (!env.moduleScope() || !n.id || n.abstract || n.declare)
     env.unit.fail(n, 'expected concrete module class')
   const binding = env.unit.names.get(n.id.name)
   if (binding?.kind !== 'value') env.unit.fail(n)
@@ -419,7 +473,11 @@ export function lowerClassDeclaration(env: ScopeEnv, n: Class): IR[] {
   const definition: IR = errBase
     ? ['classError', slot, ['str', errBase]]
     : ['class', slot, n.superClass ? lowerExpr(env, n.superClass) : ['undefined'], derived]
-  lowerClassBody(env, n, slot, derived, definition, env.classSelfs)
+  const plan = lowerClassBody(env, n, slot, derived, definition, env.classSelfs)
+  if (plan) {
+    const { preInits, applyExpr } = emitDecoratorApplyIR(env, slot, plan)
+    return [...preInits, ['globalInit', slot, definition], ['discard', applyExpr]]
+  }
   return [
     ['globalInit', slot, definition],
     ['initialize', slot],
@@ -427,8 +485,7 @@ export function lowerClassDeclaration(env: ScopeEnv, n: Class): IR[] {
 }
 
 export function lowerClassExpression(env: ScopeEnv, n: Class, superOverride?: IR): IR {
-  if (n.abstract || n.declare || n.decorators?.length)
-    env.unit.fail(n, 'expected concrete class expression')
+  if (n.abstract || n.declare) env.unit.fail(n, 'expected concrete class expression')
   const slot = env.state.globals++
   const errBase = findBuiltinErrorBase(env, n.superClass)
   const derived = !!n.superClass
@@ -445,6 +502,20 @@ export function lowerClassExpression(env: ScopeEnv, n: Class, superOverride?: IR
   const definition: IR = errBase
     ? ['classExprError', slot, named, ['str', errBase]]
     : ['classExpr', slot, named, superIr, derived]
-  lowerClassBody(env, n, slot, derived, definition, childSelfs)
+  const plan = lowerClassBody(env, n, slot, derived, definition, childSelfs)
+  if (plan) {
+    const exprDef: IR = errBase
+      ? ['classError', slot, ['str', errBase], ...definition.slice(4)]
+      : ['class', slot, superIr, derived, ...definition.slice(5)]
+    const { preInits, applyExpr } = emitDecoratorApplyIR(env, slot, plan)
+    const wrapId = ++env.state.nextId
+    env.state.fnMeta[wrapId] = ['decoratedClassExpr', env.unit.file, env.unit.lineOf(n.start)]
+    env.state.all[wrapId] = [
+      0,
+      0,
+      [...preInits, ['globalInit', slot, exprDef], ['return', applyExpr]],
+    ]
+    return ['invoke', ['named', wrapId, 0]]
+  }
   return definition
 }

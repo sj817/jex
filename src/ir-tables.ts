@@ -265,6 +265,14 @@ export const builtinNewOps: readonly (readonly [string, string, boolean, boolean
   ['Set', 'setNew', false, false],
   ['WeakMap', 'weakmap_new', true, true, 'WeakMap requires ARC'],
   ['WeakSet', 'weakset_new', true, true, 'WeakSet requires ARC'],
+  ['WeakRef', 'weakref_new', true, true, 'WeakRef requires ARC'],
+  [
+    'FinalizationRegistry',
+    'finalization_registry_new',
+    true,
+    true,
+    'FinalizationRegistry requires ARC',
+  ],
   ['Proxy', 'proxy_new', true, true, 'Proxy requires ARC'],
   ['Date', 'date_new', false, false],
   ['RegExp', 'regex_new', true, false],
@@ -357,6 +365,8 @@ export const builtinFunctionNames = new Set([
   'Set',
   'WeakMap',
   'WeakSet',
+  'WeakRef',
+  'FinalizationRegistry',
   'Proxy',
   'Object',
   'Date',
@@ -446,6 +456,8 @@ export const bareNewOnlyNames = [
   'Set',
   'WeakMap',
   'WeakSet',
+  'WeakRef',
+  'FinalizationRegistry',
   'Proxy',
   'Promise',
   'Uint8Array',
@@ -506,6 +518,9 @@ export const intlCtors = new Map([
   ['Collator', 'intl_Collator_new'],
   ['PluralRules', 'intl_PluralRules_new'],
   ['Segmenter', 'intl_Segmenter_new'],
+  ['RelativeTimeFormat', 'intl_RelativeTimeFormat_new'],
+  ['ListFormat', 'intl_ListFormat_new'],
+  ['DisplayNames', 'intl_DisplayNames_new'],
 ])
 
 export const importedCtorNewOps: readonly (readonly [string, string, string | null])[] = [

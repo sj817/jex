@@ -13,6 +13,7 @@ import { lowerAssignment, lowerPatternAssign } from './lower-assign.ts'
 import { lowerClassDeclaration, lowerClassExpression } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
 import { emitNestedFnBucket, type NestedFnPlan, prepareNestedFunctions } from './lower-hoist.ts'
+import { lowerEnumDecl, lowerNamespaceDecl } from './lower-ts.ts'
 import {
   evalStaticTypeofGuard,
   isFalsyTypeofChain,
@@ -341,9 +342,9 @@ export function lowerStatement(env: ScopeEnv, n: Stmt): IR[] {
     case 'FunctionDeclaration':
       return []
     case 'TSModuleDeclaration':
+      return lowerNamespaceDecl(env, n, { lowerExpr, lowerBind, lowerStmt: lowerStatement })
     case 'TSEnumDeclaration':
-      if (n.declare) return []
-      return env.unit.fail(n)
+      return lowerEnumDecl(env, n, lowerExpr)
     case 'BlockStatement':
       return env.scoped(() => [['block', ...lowerSequence(env, n.body)]])
     case 'VariableDeclaration':

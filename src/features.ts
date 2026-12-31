@@ -108,8 +108,11 @@ function markFsOsOp(f: RuntimeFeatures, op: string): boolean {
 }
 
 function markCoreBuiltinOp(f: RuntimeFeatures, op: string): boolean {
-  if (op === 'weakmap_new' || op === 'weakset_new') f.weak = true
-  else if (op === 'proxy_new' || op === 'proxy_revocable') f.proxy = true
+  if (op === 'weakmap_new' || op === 'weakset_new' || op === 'weakref_new') f.weak = true
+  else if (op === 'finalization_registry_new') {
+    f.weak = true
+    f.async_rt = true
+  } else if (op === 'proxy_new' || op === 'proxy_revocable') f.proxy = true
   else if (markObjExtraOp(f, op)) return true
   else if (op === 'global_BigInt' || op.startsWith('bigint_') || op === 'process_hrtime_bigint')
     f.bigint = true

@@ -1,11 +1,11 @@
-import type {
-  ArrowFunctionExpression,
-  Node,
-  Function as OxcFunction,
-  VariableDeclaration,
-} from 'oxc-parser'
+import type { Node, Function as OxcFunction, VariableDeclaration } from 'oxc-parser'
 import type { IR } from './ir.ts'
 import { rewriteNamespaceSelfRefs } from './lower-ns.ts'
+import {
+  collectNonAdjacentSiblingGroups,
+  isEs5ProtoVar,
+  rewriteEs5ProtoIifes,
+} from './lower-proto.ts'
 import {
   lowerFunctionExpr,
   lowerSiblingClosures,
@@ -78,73 +78,6 @@ export type NestedFnPlan = {
   selfClosures: Set<string>
   siblingGroups: Map<number, SiblingClosureGroup>
   fnSiblingBuckets: Set<number>
-}
-
-function isAnonFnExpr(n: Node | null | undefined): n is ArrowFunctionExpression | OxcFunction {
-  return !!n && (n.type === 'ArrowFunctionExpression' || (n.type === 'FunctionExpression' && !n.id))
-}
-
-function collectSiblingGroups(
-  nodes: Stmt[],
-  stmtRefs: Set<string>[],
-  allAssigned: Set<string>,
-): { siblingGroups: Map<number, SiblingClosureGroup>; siblingNames: Set<string> } {
-  const siblingGroups = new Map<number, SiblingClosureGroup>()
-  const siblingNames = new Set<string>()
-  const extract = (n: Stmt): { isArrow: boolean; items: SiblingClosureItem[] } | null => {
-    if (n.type !== 'VariableDeclaration' || (n.kind !== 'let' && n.kind !== 'const')) return null
-    const items: SiblingClosureItem[] = []
-    let mode: boolean | null = null
-    for (const d of n.declarations) {
-      if (d.id.type !== 'Identifier' || allAssigned.has(d.id.name) || !isAnonFnExpr(d.init))
-        return null
-      if (d.init.async || d.init.generator) return null
-      const isArrow = d.init.type === 'ArrowFunctionExpression'
-      if (mode === null) mode = isArrow
-      else if (mode !== isArrow) return null
-      items.push({ id: d.id, fn: d.init, isConst: n.kind === 'const' })
-    }
-    return mode === null ? null : { isArrow: mode, items }
-  }
-  let i = 0
-  while (i < nodes.length) {
-    const first = extract(nodes[i])
-    if (!first) {
-      i++
-      continue
-    }
-    const items: SiblingClosureItem[] = [...first.items]
-    let j = i + 1
-    while (j < nodes.length) {
-      const next = extract(nodes[j])
-      if (!next || next.isArrow !== first.isArrow) break
-      items.push(...next.items)
-      j++
-    }
-    if (items.length >= 2) {
-      const names = new Set(items.map((x) => x.id.name))
-      let usedBefore = false
-      for (let b = 0; b < i; b++) {
-        for (const nm of names) if (stmtRefs[b].has(nm)) usedBefore = true
-      }
-      let hasForward = false
-      if (!usedBefore) {
-        const seen = new Set<string>()
-        for (const item of items) {
-          seen.add(item.id.name)
-          const r = new Set<string>()
-          walkRefs(item.fn.body, r, new Set())
-          for (const ref of r) if (names.has(ref) && !seen.has(ref)) hasForward = true
-        }
-      }
-      if (hasForward) {
-        siblingGroups.set(i, { count: j - i, isArrow: first.isArrow, items })
-        for (const nm of names) siblingNames.add(nm)
-      }
-    }
-    i = j
-  }
-  return { siblingGroups, siblingNames }
 }
 
 function collectSelfClosures(
@@ -333,6 +266,14 @@ function placeFnDecls(
 }
 
 export function planNestedFunctions(nodes: Stmt[]): NestedFnPlan | null {
+  let stmtRefs: Set<string>[] = []
+  const allAssigned = new Set<string>()
+  for (const n of nodes) {
+    const r = new Set<string>()
+    walkRefs(n, r, allAssigned)
+    stmtRefs.push(r)
+  }
+  rewriteEs5ProtoIifes(nodes, allAssigned, stmtRefs, walkRefs)
   const fnDecls: { fn: OxcFunction; idx: number; name: string }[] = []
   const varDeclIdx = new Map<string, { idx: number; kind: string; simple: boolean }>()
   for (let i = 0; i < nodes.length; i++) {
@@ -354,15 +295,18 @@ export function planNestedFunctions(nodes: Stmt[]): NestedFnPlan | null {
       }
     }
   }
-  const stmtRefs: Set<string>[] = []
-  const allAssigned = new Set<string>()
-  for (const n of nodes) {
+  stmtRefs = nodes.map((n) => {
     const r = new Set<string>()
-    walkRefs(n, r, allAssigned)
-    stmtRefs.push(r)
-  }
+    walkRefs(n, r, new Set())
+    return r
+  })
   if (fnDecls.length) rewriteNamespaceSelfRefs(nodes, fnDecls, allAssigned, stmtRefs, walkRefs)
-  const { siblingGroups, siblingNames } = collectSiblingGroups(nodes, stmtRefs, allAssigned)
+  const { siblingGroups, siblingNames } = collectNonAdjacentSiblingGroups(
+    nodes,
+    stmtRefs,
+    allAssigned,
+    walkRefs,
+  )
   const selfClosures = collectSelfClosures(nodes, allAssigned, siblingNames)
   const hoistedVars = new Set<string>()
   for (let i = 0; i < nodes.length; i++) {
@@ -539,7 +483,8 @@ export function hoistFunctionVars(
   const names = collectVarDeclNames(nodes)
   const out: IR[] = []
   for (const name of names) {
-    if (paramNames.has(name) || env.current().has(name)) continue
+    if (paramNames.has(name) || env.current().has(name) || isEs5ProtoVar(nodes, name, walkRefs))
+      continue
     env.varDecls.add(name)
     const fakeId = { type: 'Identifier', name, start: 0, end: 0 } as Extract<
       Node,

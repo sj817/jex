@@ -31,7 +31,8 @@ import {
   type NestedFnPlan,
   prepareNestedFunctions,
 } from './lower-hoist.ts'
-import { lowerBind } from './lower-stmt.ts'
+import { lowerBind, lowerStatement as lowerStmt } from './lower-stmt.ts'
+import { emitTsDecl } from './lower-ts.ts'
 import { evalStaticTypeofGuard, lowerFunctionExpr, lowerSiblingClosures } from './lower-values.ts'
 import { bindings, type Stmt, type Unit } from './modules.ts'
 import { ScopeEnv } from './scope.ts'
@@ -344,10 +345,10 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
       return
     case 'TSModuleDeclaration':
     case 'TSEnumDeclaration':
-      return n.declare ? undefined : ctx.env.unit.fail(n)
+      return emitTsDecl(ctx, n, (_, x) => lowerAsyncExpr(ctx, x), lowerBind, lowerStmt)
     case 'BlockStatement':
       return lowerAsyncBlock(ctx, n)
-    case 'VariableDeclaration': {
+    case 'VariableDeclaration':
       if (n.declare) return
       if (!['const', 'let', 'var'].includes(n.kind))
         ctx.env.unit.fail(n, 'only const, let and var supported')
@@ -360,14 +361,12 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
         ctx.clearTemps(mark)
       }
       return
-    }
     case 'ExpressionStatement':
       return lowerAsyncEffect(ctx, n.expression)
-    case 'ClassDeclaration': {
+    case 'ClassDeclaration':
       if (n.declare) return
       for (const s of lowerClassDeclaration(ctx.env, n)) ctx.emit(s)
       return
-    }
     case 'ExportDefaultDeclaration': {
       const d = n.declaration
       if (d.type === 'Identifier' && ctx.env.unit.names.get(d.name)?.kind === 'fn') return

@@ -68,6 +68,8 @@ const builtinCtorValues = new Map<string, [string, number, boolean, boolean]>([
   ['Set', ['setNew', 0, true, false]],
   ['WeakMap', ['weakmap_new', 0, true, true]],
   ['WeakSet', ['weakset_new', 0, true, true]],
+  ['WeakRef', ['weakref_new', 1, true, true]],
+  ['FinalizationRegistry', ['finalization_registry_new', 1, true, true]],
   ['Promise', ['promise_new', 1, true, true]],
   ['URL', ['url_new', 1, true, false]],
   ['URLSearchParams', ['urlparams_new', 1, true, false]],
@@ -237,7 +239,6 @@ export function lowerGlobalIdentValue(
       needsArc: false,
     })
   }
-  if (n.name === 'WeakRef' || n.name === 'FinalizationRegistry') return ['undefined']
   if (n.name === 'Reflect') {
     const pairs: IR[] = []
     for (const m of reflectCalls) {

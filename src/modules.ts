@@ -29,6 +29,13 @@ import {
   formatModuleError,
   isPackageMainEntry,
 } from './pkg-diag.ts'
+import {
+  type BarrelInfo,
+  getRequestedExports,
+  inspectPureBarrel,
+  isFileSideEffectFree,
+  materializeBarrel,
+} from './side-effects.ts'
 import { collectNoSideEffectsRanges, hasNoSideEffectsAnnotation } from './tree-shake.ts'
 
 export type Stmt = Statement | Directive
@@ -78,6 +85,7 @@ export type ModuleRecord = {
   imports: PendingImport[]
   pureCommentEnds?: number[]
   pureCode?: string
+  barrel?: BarrelInfo
 }
 export type LinkerState = {
   resolver: ResolverFactory
@@ -257,7 +265,12 @@ function resolveEffectiveCompat(
   return { target: join(state.builtinCompatDir, rel), builtin: true }
 }
 
-function resolveDependency(state: LinkerState, rec: ModuleRecord, site: StringLiteral): Exports {
+function resolveDependency(
+  state: LinkerState,
+  rec: ModuleRecord,
+  site: StringLiteral,
+  needed: ReadonlySet<string> | null = null,
+): Exports {
   const spec = site.value
   const installed = state.compat ? probeInstalledPackage(state, rec, spec) : null
   const compatRes = resolveEffectiveCompat(state, spec, installed?.version ?? null)
@@ -291,7 +304,13 @@ function resolveDependency(state: LinkerState, rec: ModuleRecord, site: StringLi
   if ((!isJson && !/\.[cm]?[jt]s$/i.test(dest)) || /\.d\.[cm]?ts$/i.test(dest))
     rec.unit.fail(site, `unsupported dependency "${spec}"`)
   const cached = state.records.get(dest)
-  if (cached) return cached.exports
+  if (cached) {
+    if (cached.barrel)
+      materializeBarrel(cached, needed, state.path, (st, req) =>
+        resolveDependency(state, cached, st, req),
+      )
+    return cached.exports
+  }
   const raw = readFileSync(dest, 'utf8')
   if (isJson) {
     let compact: string
@@ -312,7 +331,7 @@ function resolveDependency(state: LinkerState, rec: ModuleRecord, site: StringLi
       ? rec.originDir
       : undefined
   const pkgDir = effBuiltin ? (effPkgDir ?? rec.pkgDir) : inBuiltin ? rec.pkgDir : undefined
-  return loadModule(state, dest, raw, { compatNote: effNote, originDir, pkgDir })
+  return loadModule(state, dest, raw, { compatNote: effNote, originDir, pkgDir }, needed)
 }
 
 function isAmbientDecl(n: Node): boolean {
@@ -371,6 +390,16 @@ function declareStmt(
         if (n.kind === 'var') unit.varGlobals.push(id)
         if (publish) exports.set(name, b)
       }
+    }
+  } else if (n.type === 'TSEnumDeclaration' || n.type === 'TSModuleDeclaration') {
+    const id = n.id?.type === 'Identifier' ? n.id : null
+    if (id) {
+      const existing = unit.names.get(id.name)
+      const b =
+        existing && unit.own.has(id.name)
+          ? existing
+          : bindName(unit, id.name, { kind: 'value', id: state.globals++, mutable: true }, n)
+      if (publish) exports.set(id.name, b)
     }
   } else if (publish) unit.fail(n, 'unsupported exported declaration')
   unit.body.push(n)
@@ -440,6 +469,7 @@ export function loadModule(
   file: string,
   code: string,
   meta: LoadMeta = {},
+  needed: ReadonlySet<string> | null = null,
 ): Exports {
   const { compatNote, originDir, pkgDir } = meta
   let curCode = code
@@ -500,13 +530,28 @@ export function loadModule(
   }
   registerNestedTopVars(state, rec, rec.unit.body)
 
+  const barrel =
+    needed !== null && !cjsExports && isFileSideEffectFree(file)
+      ? inspectPureBarrel(ast.program.body)
+      : null
+  if (barrel) {
+    rec.barrel = barrel
+    state.path.pop()
+    materializeBarrel(rec, needed, state.path, (st, req) => resolveDependency(state, rec, st, req))
+    state.order.push(rec)
+    return rec.exports
+  }
+
   // Pass 1b: walk dependencies in source order and record post-order initialization.
   for (const n of ast.program.body) {
     if (n.type === 'ImportDeclaration') {
       if (n.importKind === 'type') continue
       if (n.phase || (n.attributes.length > 0 && !isJsonImportAttr(n)))
         fail(n, 'import attributes or phase')
-      rec.imports.push({ node: n, dep: resolveDependency(state, rec, n.source) })
+      rec.imports.push({
+        node: n,
+        dep: resolveDependency(state, rec, n.source, getRequestedExports(n)),
+      })
     } else if (n.type === 'ExportAllDeclaration') {
       if (n.exportKind === 'type') continue
       if (n.attributes.length) fail(n, 'export attributes')
@@ -514,7 +559,9 @@ export function loadModule(
       if (n.exported) rec.exports.set(key(n.exported), { kind: 'namespace', exports: dep })
       else rec.stars.push(dep)
     } else if (n.type === 'ExportNamedDeclaration' && n.exportKind !== 'type' && n.source) {
-      const dep = resolveDependency(state, rec, n.source)
+      const req = new Set<string>()
+      for (const s of n.specifiers) if (s.exportKind !== 'type') req.add(key(s.local))
+      const dep = resolveDependency(state, rec, n.source, req)
       for (const s of n.specifiers) {
         if (s.exportKind === 'type') continue
         rec.reexports.push({
