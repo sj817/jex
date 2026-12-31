@@ -81,6 +81,120 @@ function emitClassHomeInits(env: ScopeEnv, code: IR[]) {
   }
 }
 
+function hasUnsafeParamDefault(n: Node | null | undefined, blocked: ReadonlySet<string>): boolean {
+  if (!n || typeof n !== 'object') {
+    return false
+  }
+  if (n.type === 'Identifier') {
+    return n.name === 'arguments' || n.name === 'eval' || blocked.has(n.name)
+  }
+  for (const [k, v] of Object.entries(n)) {
+    if (k === 'start' || k === 'end' || k === 'loc' || k === 'span') {
+      continue
+    }
+    if (Array.isArray(v)) {
+      for (const item of v) {
+        if (
+          item &&
+          typeof item === 'object' &&
+          'type' in item &&
+          hasUnsafeParamDefault(item as Node, blocked)
+        ) {
+          return true
+        }
+      }
+    } else if (v && typeof v === 'object' && 'type' in v) {
+      if (hasUnsafeParamDefault(v as Node, blocked)) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function isSimpleObjectPatternParam(p: Node, laterNames: ReadonlySet<string>): boolean {
+  if (p.type !== 'ObjectPattern') {
+    return false
+  }
+  for (const prop of p.properties) {
+    if (prop.type === 'RestElement' || prop.computed) {
+      return false
+    }
+    const val = prop.value
+    if (val.type === 'Identifier') {
+      continue
+    }
+    if (val.type === 'AssignmentPattern') {
+      if (hasUnsafeParamDefault(val.right, laterNames)) {
+        return false
+      }
+      if (val.left.type !== 'Identifier' && !isSimpleObjectPatternParam(val.left, laterNames)) {
+        return false
+      }
+      continue
+    }
+    if (val.type === 'ObjectPattern') {
+      if (!isSimpleObjectPatternParam(val, laterNames)) {
+        return false
+      }
+      continue
+    }
+    return false
+  }
+  return true
+}
+
+function lowerParamPrologue(env: ScopeEnv, realParams: readonly Node[]): IR[] {
+  const hasRest = realParams.at(-1)?.type === 'RestElement'
+  const canDeferObjParams =
+    !hasRest &&
+    realParams.some((p) => p.type === 'ObjectPattern') &&
+    realParams.every((p, i) => {
+      if (p.type === 'Identifier') {
+        return true
+      }
+      if (p.type !== 'ObjectPattern') {
+        return false
+      }
+      const laterNames = new Set<string>()
+      for (let j = i + 1; j < realParams.length; j++) {
+        for (const id of bindings(realParams[j])) {
+          laterNames.add(id.name)
+        }
+      }
+      return isSimpleObjectPatternParam(p, laterNames)
+    })
+
+  if (!canDeferObjParams) {
+    return realParams.flatMap((p, i) =>
+      p.type === 'RestElement'
+        ? lowerBind(env, p.argument, ['rest', i], 'let')
+        : lowerBind(env, p, ['parameter', i], 'let'),
+    )
+  }
+
+  const code: IR[] = []
+  const deferred: { pattern: Node; slot: number }[] = []
+
+  for (let i = 0; i < realParams.length; i++) {
+    const p = realParams[i]
+    if (p.type === 'Identifier') {
+      code.push(...lowerBind(env, p, ['parameter', i], 'let'))
+    } else {
+      const tmp = env.allocSlot()
+      code.push(['init', tmp, ['parameter', i]])
+      deferred.push({ pattern: p, slot: tmp })
+    }
+  }
+
+  for (const item of deferred) {
+    code.push(...lowerBind(env, item.pattern, ['local', item.slot], 'let'))
+    code.push(['set', item.slot, ['undefined']])
+  }
+
+  return code
+}
+
 function compileFunction(
   state: CompilerState,
   unit: Unit,
@@ -128,11 +242,7 @@ function compileFunction(
     }
   }
 
-  const code: IR[] = realParams.flatMap((p, i) =>
-    p.type === 'RestElement'
-      ? lowerBind(env, p.argument, ['rest', i], 'let')
-      : lowerBind(env, p, ['parameter', i], 'let'),
-  )
+  const code: IR[] = lowerParamPrologue(env, realParams)
 
   if (options.top) {
     for (const id of unit.varGlobals) {

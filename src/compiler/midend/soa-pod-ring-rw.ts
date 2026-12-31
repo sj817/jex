@@ -238,8 +238,12 @@ function isPodScalarLit(ir: IR): boolean {
   )
 }
 
+function isNumLit(ir: IR): boolean {
+  return ir[0] === 'num' || ir[0] === 'special'
+}
+
 function matchConstFillLoop(st: IR, ringSlot: number, ring: RingPlan): Map<string, IR> | null {
-  if (ring.len > 64 || st[0] !== 'block' || st.length !== 3) {
+  if (ring.len > 4096 || st[0] !== 'block' || st.length !== 3) {
     return null
   }
   const initSt = st[1]
@@ -258,14 +262,15 @@ function matchConstFillLoop(st: IR, ringSlot: number, ring: RingPlan): Map<strin
     return null
   }
   const cond = wh[1]
-  if (
-    !isIR(cond) ||
-    cond[0] !== '<' ||
-    localOf(cond[1]) !== idxSlot ||
-    !isIR(cond[2]) ||
-    cond[2][0] !== 'num' ||
-    cond[2][1] !== ring.len
-  ) {
+  const isRingLen =
+    isIR(cond) &&
+    isIR(cond[2]) &&
+    ((cond[2][0] === 'num' && cond[2][1] === ring.len) ||
+      (cond[2][0] === 'get' &&
+        cond[2].length === 3 &&
+        localOf(cond[2][1]) === ringSlot &&
+        strOf(cond[2][2]) === 'length'))
+  if (!isIR(cond) || cond[0] !== '<' || localOf(cond[1]) !== idxSlot || !isRingLen) {
     return null
   }
   const upd = wh[3]
@@ -322,16 +327,36 @@ export const rwList = (stmts: readonly IR[], ctx: RingRewriteCtx): IR[] => {
       const ring = ctx.rings.get(st[1])
       const fill = ring ? matchConstFillLoop(stmts[i + 1], st[1], ring) : null
       if (ring && fill) {
-        for (const f of ring.info.fields) {
-          const cs = ring.colSlots.get(f.key)
-          const v = fill.get(f.key) ?? (['undefined'] as IR)
-          if (cs !== undefined) {
-            const elems: IR[] = Array.from({ length: ring.len }, () => [v[0], ...v.slice(1)] as IR)
-            out.push(['init', cs, ['array', ...elems]])
+        if (ring.len <= 64) {
+          for (const f of ring.info.fields) {
+            const cs = ring.colSlots.get(f.key)
+            const v = fill.get(f.key) ?? (['undefined'] as IR)
+            if (cs !== undefined) {
+              const elems: IR[] = Array.from(
+                { length: ring.len },
+                () => [v[0], ...v.slice(1)] as IR,
+              )
+              out.push(['init', cs, ['array', ...elems]])
+            }
           }
+          i++
+          continue
         }
-        i++
-        continue
+        const allNum = ring.info.fields.every((f) =>
+          isNumLit(fill.get(f.key) ?? (['undefined'] as IR)),
+        )
+        if (allNum) {
+          for (const f of ring.info.fields) {
+            const cs = ring.colSlots.get(f.key)
+            const v = fill.get(f.key) ?? (['num', 0] as IR)
+            if (cs !== undefined) {
+              out.push(['init', cs, ['builtin', 'array_new', ['num', ring.len]]])
+              out.push(['discard', ['method', 'fill', ['local', cs], [v[0], ...v.slice(1)] as IR]])
+            }
+          }
+          i++
+          continue
+        }
       }
     }
     out.push(...rwStmtToList(st, ctx))

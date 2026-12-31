@@ -462,6 +462,9 @@ export function resolveConstRegexBinding(env: ScopeEnv, raw: Node): RegexLit | n
   if (!map) {
     map = new Map()
     indexConstRegexStmts(env.unit.body, map, true)
+    for (const fn of env.unit.functions) {
+      walkConstRegexScopes(fn.n, map)
+    }
     constRegexCache.set(env.unit, map)
   }
 

@@ -5,70 +5,17 @@
 import type { RegexAotAlt, RegexAotAtom, RegexAotCompiled, RegexAotFlags } from './regex-aot.ts'
 
 import { isLazyUtf8Atom, needsFullAsciiScan } from './regex-aot-emit-runtime.ts'
+import {
+  anchorCond,
+  atomByteCond,
+  byteExpr,
+  fmtHexU16,
+  fmtHexU32,
+  fmtHexU128,
+  isPossessiveDisjoint,
+} from './regex-aot-possessive.ts'
 
 export { emitRegexAotLookup, emitRegexAotPrelude } from './regex-aot-emit-runtime.ts'
-
-function fmtHexU128(mask: bigint): string {
-  return `0x${mask.toString(16)}`
-}
-
-function fmtHexU32(val: number): string {
-  return `0x${(val >>> 0).toString(16)}`
-}
-
-function fmtHexU16(val: number): string {
-  return `0x${(val & 0xffff).toString(16)}`
-}
-
-function byteExpr(b: number): string {
-  if (b >= 0x20 && b <= 0x7e && b !== 0x27 && b !== 0x5c) {
-    return `'${String.fromCharCode(b)}'`
-  }
-  return `0x${b.toString(16).padStart(2, '0')}`
-}
-
-function isAsciiLetter(b: number): boolean {
-  return (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a)
-}
-
-function atomByteCond(atom: RegexAotAtom, byteVar: string, flags: RegexAotFlags): string {
-  if (atom.kind === 'lit') {
-    if (flags.ignoreCase && isAsciiLetter(atom.byte)) {
-      return `jex_re_aot_fold(${byteVar}) == ${byteExpr(atom.byte)}`
-    }
-    return `${byteVar} == ${byteExpr(atom.byte)}`
-  }
-  if (atom.kind === 'class') {
-    return `jex_re_aot_match_mask(${byteVar}, ${fmtHexU128(atom.mask)})`
-  }
-  if (atom.kind === 'dot') {
-    return flags.dotAll
-      ? `${byteVar} < 128`
-      : `(${byteVar} < 128 and ${byteVar} != 0x0a and ${byteVar} != 0x0d)`
-  }
-  return 'false'
-}
-
-function anchorCond(anchor: '^' | '$' | 'b' | 'B', flags: RegexAotFlags): string {
-  if (anchor === '^') {
-    if (flags.multiline) {
-      return '(pos == 0 or input[pos - 1] == 0x0a or input[pos - 1] == 0x0d)'
-    }
-    return 'pos == 0'
-  }
-
-  if (anchor === '$') {
-    if (flags.multiline) {
-      return '(pos == input.len or input[pos] == 0x0a or input[pos] == 0x0d)'
-    }
-    return 'pos == input.len'
-  }
-
-  const prev = '(pos > 0 and jex_re_aot_is_word(input[pos - 1]))'
-  const curr = '(pos < input.len and jex_re_aot_is_word(input[pos]))'
-
-  return anchor === 'b' ? `(${prev} != ${curr})` : `(${prev} == ${curr})`
-}
 
 function collectGroupCaps(alts: RegexAotAlt[], out: Set<number>): void {
   for (const alt of alts) {
@@ -86,25 +33,30 @@ function collectGroupCaps(alts: RegexAotAlt[], out: Set<number>): void {
 class ZigEmitter {
   private readonly flags: RegexAotFlags
   private readonly lazyUtf8: boolean
+  private readonly writeCaps: boolean
   private readonly lines: string[] = []
   private uid = 0
 
-  constructor(flags: RegexAotFlags, lazyUtf8: boolean) {
+  constructor(flags: RegexAotFlags, lazyUtf8: boolean, writeCaps = true) {
     this.flags = flags
     this.lazyUtf8 = lazyUtf8
+    this.writeCaps = writeCaps
   }
 
-  private nextId(): number {
-    return this.uid++
-  }
-
-  private emit(indent: number, line: string): void {
+  private nextId = () => this.uid++
+  private emit = (indent: number, line: string) => {
     this.lines.push(`${'    '.repeat(indent)}${line}`)
   }
 
-  getLines(): string[] {
-    return this.lines
+  private lastLineReturnsAt(indent: number): boolean {
+    const last = this.lines[this.lines.length - 1] ?? ''
+    const t = last.trimStart()
+    return (
+      last.length - t.length <= indent * 4 && (t === 'return .matched;' || t === 'return true;')
+    )
   }
+
+  getLines = () => this.lines
 
   emitTopAlts(alts: RegexAotAlt[], indent: number): void {
     for (const alt of alts) {
@@ -112,8 +64,10 @@ class ZigEmitter {
       this.emit(indent + 1, 'var pos: usize = start;')
       this.emit(indent + 1, '_ = &pos;')
       this.emitSeq(alt, 0, indent + 1, () => {
-        this.emit(indent + 1, 'caps[0] = @intCast(start);')
-        this.emit(indent + 1, 'caps[1] = @intCast(pos);')
+        if (this.writeCaps) {
+          this.emit(indent + 1, 'caps[0] = @intCast(start);')
+          this.emit(indent + 1, 'caps[1] = @intCast(pos);')
+        }
         this.emit(indent + 1, this.lazyUtf8 ? 'return .matched;' : 'return true;')
       })
       this.emit(indent, '}')
@@ -197,18 +151,21 @@ class ZigEmitter {
     indent: number,
     onSuccess: () => void,
   ): void {
-    const cap = group.capIndex
+    const cap = this.writeCaps ? group.capIndex : 0
     const savedCaps = new Set<number>()
-    if (cap > 0) {
-      savedCaps.add(cap)
+    if (this.writeCaps) {
+      if (cap > 0) {
+        savedCaps.add(cap)
+      }
+      collectGroupCaps(group.alts, savedCaps)
     }
-    collectGroupCaps(group.alts, savedCaps)
     const capList = [...savedCaps]
-
     for (const sub of group.alts) {
       const id = this.nextId()
       this.emit(indent, '{')
+      const gsIdx = this.lines.length
       this.emit(indent + 1, `const gs_${id}: usize = pos;`)
+      const savedStart = this.lines.length
       for (const c of capList) {
         this.emit(indent + 1, `const os_${id}_${c}: isize = caps[${c * 2}];`)
         this.emit(indent + 1, `const oe_${id}_${c}: isize = caps[${c * 2 + 1}];`)
@@ -220,6 +177,14 @@ class ZigEmitter {
         }
         this.emitSeq(alt, idx + 1, indent + 1, onSuccess)
       })
+      if (this.lastLineReturnsAt(indent + 1)) {
+        this.lines.splice(savedStart, capList.length * 2)
+        if (cap === 0) {
+          this.lines.splice(gsIdx, 1)
+        }
+        this.emit(indent, '}')
+        break
+      }
       for (const c of capList) {
         this.emit(indent + 1, `caps[${c * 2}] = os_${id}_${c};`)
         this.emit(indent + 1, `caps[${c * 2 + 1}] = oe_${id}_${c};`)
@@ -239,8 +204,14 @@ class ZigEmitter {
     if (isOpt && !q.greedy) {
       const id = this.nextId()
       this.emit(indent, '{')
+      const skipIdx = this.lines.length
       this.emit(indent + 1, `const skip_${id}: usize = pos;`)
       this.emitSeq(alt, idx + 1, indent + 1, onSuccess)
+      if (this.lastLineReturnsAt(indent + 1)) {
+        this.lines.splice(skipIdx, 1)
+        this.emit(indent, '}')
+        return
+      }
       this.emit(indent + 1, `pos = skip_${id};`)
       this.emit(indent, '}')
       this.emitGroupAlts(q.atom, alt, idx, indent, onSuccess)
@@ -279,18 +250,25 @@ class ZigEmitter {
           `if (p_${id} < input.len${maxCond} and input[p_${id}] >= 0x80) return .fallback_utf8;`,
         )
       }
-      if (isTail) {
+      if (isTail || isPossessiveDisjoint(alt, idx, this.flags)) {
         this.emit(indent, `if (c_${id} >= ${q.min}) {`)
         this.emit(indent + 1, `pos = p_${id};`)
-        onSuccess()
+        this.emitSeq(alt, idx + 1, indent + 1, onSuccess)
         this.emit(indent, '}')
         return
       }
       this.emit(indent, `if (c_${id} >= ${q.min}) {`)
+      const spIdx = this.lines.length
       this.emit(indent + 1, `const sp_${id}: usize = pos;`)
       this.emit(indent + 1, 'while (true) {')
       this.emit(indent + 2, `pos = p_${id};`)
       this.emitSeq(alt, idx + 1, indent + 2, onSuccess)
+      if (this.lastLineReturnsAt(indent + 2)) {
+        this.lines.splice(spIdx, 1)
+        this.emit(indent + 1, '}')
+        this.emit(indent, '}')
+        return
+      }
       this.emit(indent + 2, `pos = sp_${id};`)
       this.emit(indent + 2, `if (c_${id} == ${q.min}) break;`)
       this.emit(indent + 2, `c_${id} -= 1;`)
@@ -323,10 +301,17 @@ class ZigEmitter {
     }
 
     this.emit(indent, `if (c_${id} == ${q.min}) {`)
+    const spIdx = this.lines.length
     this.emit(indent + 1, `const sp_${id}: usize = pos;`)
     this.emit(indent + 1, `while (true) {`)
     this.emit(indent + 2, `pos = p_${id};`)
     this.emitSeq(alt, idx + 1, indent + 2, onSuccess)
+    if (this.lastLineReturnsAt(indent + 2)) {
+      this.lines.splice(spIdx, 1)
+      this.emit(indent + 1, `}`)
+      this.emit(indent, `}`)
+      return
+    }
     this.emit(indent + 2, `pos = sp_${id};`)
     const maxStop = q.max === null ? '' : ` or c_${id} >= ${q.max}`
     this.emit(indent + 2, `if (p_${id} >= input.len${maxStop}) break;`)
@@ -344,30 +329,29 @@ class ZigEmitter {
 function emitPrefixScan(compiled: RegexAotCompiled, out: string[]): void {
   const p = compiled.prefix
   if (p.kind === 'byte') {
+    const h = `std.mem.indexOfScalarPos(u8, input, start, ${byteExpr(p.byte)}) orelse return .missed;`
     out.push(
-      `        const hit = std.mem.indexOfScalarPos(u8, input, start, ${byteExpr(p.byte)}) orelse return .missed;`,
+      `        const hit = ${h}`,
+      `        if (hit > max_start) return .missed;`,
+      `        start = hit;`,
     )
-    out.push(`        if (hit > max_start) return .missed;`)
-    out.push(`        start = hit;`)
-  } else if (p.kind === 'u32') {
-    out.push(`        while (start <= max_start) : (start += 1) {`)
+    return
+  }
+  const c =
+    p.kind === 'u32'
+      ? `(std.mem.readInt(u32, input[start..][0..4], .little) & ${fmtHexU32(p.mask)}) == ${fmtHexU32(p.val)}`
+      : p.kind === 'u16'
+        ? `(std.mem.readInt(u16, input[start..][0..2], .little) & ${fmtHexU16(p.mask)}) == ${fmtHexU16(p.val)}`
+        : p.kind === 'class'
+          ? `jex_re_aot_match_mask(input[start], ${fmtHexU128(p.mask)})`
+          : null
+  if (c) {
     out.push(
-      `            if ((std.mem.readInt(u32, input[start..][0..4], .little) & ${fmtHexU32(p.mask)}) == ${fmtHexU32(p.val)}) break;`,
+      `        while (start <= max_start) : (start += 1) {`,
+      `            if (${c}) break;`,
+      `        }`,
+      `        if (start > max_start) return .missed;`,
     )
-    out.push(`        }`)
-    out.push(`        if (start > max_start) return .missed;`)
-  } else if (p.kind === 'u16') {
-    out.push(`        while (start <= max_start) : (start += 1) {`)
-    out.push(
-      `            if ((std.mem.readInt(u16, input[start..][0..2], .little) & ${fmtHexU16(p.mask)}) == ${fmtHexU16(p.val)}) break;`,
-    )
-    out.push(`        }`)
-    out.push(`        if (start > max_start) return .missed;`)
-  } else if (p.kind === 'class') {
-    out.push(`        while (start <= max_start) : (start += 1) {`)
-    out.push(`            if (jex_re_aot_match_mask(input[start], ${fmtHexU128(p.mask)})) break;`)
-    out.push(`        }`)
-    out.push(`        if (start > max_start) return .missed;`)
   }
 }
 
@@ -375,8 +359,6 @@ export function emitRegexAotZig(compiled: RegexAotCompiled, id: number): string 
   const out: string[] = []
   const atName = `jex_re_aot_${id}_at`
   const execName = `jex_re_aot_${id}_exec`
-  const fnName = `jex_re_aot_${id}`
-
   const fullScan = needsFullAsciiScan(
     compiled.mayCrossNonAscii,
     compiled.parsedFlags.multiline,
@@ -385,68 +367,109 @@ export function emitRegexAotZig(compiled: RegexAotCompiled, id: number): string 
   )
   const lazyUtf8 = compiled.mayCrossNonAscii && !fullScan
   const atRet = lazyUtf8 ? 'RegexAotResult' : 'bool'
-  const callAt = (s: string) =>
-    lazyUtf8
-      ? `${atName}(input, ${s}, caps)`
-      : `if (${atName}(input, ${s}, caps)) .matched else .missed`
-
-  out.push(`fn ${atName}(input: []const u8, start: usize, caps: []isize) ${atRet} {`)
-  const bodyLines: string[] = []
-  if (compiled.capCount > 0) {
-    bodyLines.push(`    @memset(caps[2..${(compiled.capCount + 1) * 2}], -1);`)
-  }
-
-  const emitter = new ZigEmitter(compiled.parsedFlags, lazyUtf8)
+  const bodyLines: string[] =
+    compiled.capCount > 0 ? [`    @memset(caps[2..${(compiled.capCount + 1) * 2}], -1);`] : []
+  const emitter = new ZigEmitter(compiled.parsedFlags, lazyUtf8, true)
   emitter.emitTopAlts(compiled.alts, 1)
   bodyLines.push(...emitter.getLines())
-  if (!bodyLines.some((l) => l.includes('input'))) {
-    out.push(`    _ = input;`)
-  }
-  if (!bodyLines.some((l) => l.includes('caps'))) {
-    out.push(`    _ = caps;`)
-  }
-  out.push(...bodyLines)
-  out.push(lazyUtf8 ? `    return .missed;` : `    return false;`)
-  out.push(`}`, ``)
-  out.push(
-    `pub fn ${execName}(input: []const u8, from: usize, anchored_only: bool, caps: []isize) RegexAotResult {`,
-  )
-  out.push(`    if (from > input.len or input.len - from < ${compiled.minLen}) return .missed;`)
-
-  if (fullScan) {
-    out.push(`    if (!jex_re_aot_is_ascii(input)) return .fallback_utf8;`)
-  }
-  if (compiled.anchoredStart) {
+  const testEmitter = new ZigEmitter(compiled.parsedFlags, lazyUtf8, false)
+  testEmitter.emitTopAlts(compiled.alts, 1)
+  const testBody = testEmitter.getLines()
+  const kw = bodyLines.length <= 100 ? 'inline fn' : 'fn'
+  const emitDrv = (sig: string, call: string, atCall: string, loop: string, hasK: boolean) => {
+    if (compiled.anchoredStart && !compiled.parsedFlags.multiline && !fullScan && !lazyUtf8) {
+      const lenChk = compiled.minLen > 0 ? ` and input.len >= ${compiled.minLen}` : ''
+      out.push(sig)
+      if (hasK) {
+        out.push(`    _ = known_ascii;`)
+      }
+      out.push(
+        `    _ = anchored_only;`,
+        `    return if (from == 0${lenChk} and ${atCall.replace('$S', '0')}) .matched else .missed;`,
+        `}`,
+        ``,
+      )
+      return
+    }
     out.push(
-      `    _ = anchored_only;`,
-      `    if (from != 0) return .missed;`,
-      `    return ${callAt('0')};`,
+      sig,
+      `    if (from > input.len or input.len - from < ${compiled.minLen}) return .missed;`,
     )
-  } else {
-    out.push(`    if (anchored_only) return ${callAt('from')};`)
+    if (fullScan) {
+      out.push(
+        `    if (${hasK ? '!known_ascii and ' : ''}!jex_re_aot_is_ascii(input)) return .fallback_utf8;`,
+      )
+    } else if (hasK) {
+      out.push(`    _ = known_ascii;`)
+    }
+    if (compiled.anchoredStart) {
+      out.push(
+        `    _ = anchored_only;`,
+        `    if (from != 0) return .missed;`,
+        `    return ${call.replace('$S', '0')};`,
+        `}`,
+        ``,
+      )
+      return
+    }
     out.push(
+      `    if (anchored_only) return ${call.replace('$S', 'from')};`,
       `    const max_start: usize = input.len - ${compiled.minLen};`,
       `    var start: usize = from;`,
+      `    while (start <= max_start) : (start += 1) {`,
     )
-    out.push(`    while (start <= max_start) : (start += 1) {`)
     emitPrefixScan(compiled, out)
-    out.push(
-      lazyUtf8
-        ? `        const r = ${atName}(input, start, caps); if (r != .missed) return r;`
-        : `        if (${atName}(input, start, caps)) return .matched;`,
-      `    }`,
-      `    return .missed;`,
-    )
+    out.push(loop, `    }`, `    return .missed;`, `}`, ``)
   }
 
-  out.push(`}`)
-  out.push(``)
-  out.push(
-    `pub fn ${fnName}(input: []const u8, from: usize, anchored_only: bool, caps: []isize) bool {`,
-  )
-  out.push(`    return ${execName}(input, from, anchored_only, caps) == .matched;`)
-  out.push(`}`)
-  out.push(``)
+  const emitAt = (sig: string, lines: string[], chkCaps: boolean) => {
+    out.push(sig)
+    if (!lines.some((l) => l.includes('input'))) {
+      out.push(`    _ = input;`)
+    }
+    if (chkCaps && !lines.some((l) => l.includes('caps'))) {
+      out.push(`    _ = caps;`)
+    }
+    out.push(...lines, lazyUtf8 ? `    return .missed;` : `    return false;`, `}`, ``)
+  }
 
+  const mkPair = (base: string, at: string, extra: string, arg: string) => {
+    const atCall = `${at}(input, $S${arg})`
+    const call = lazyUtf8 ? atCall : `if (${atCall}) .matched else .missed`
+    const loop = lazyUtf8
+      ? `        const r = ${at}(input, start${arg}); if (r != .missed) return r;`
+      : `        if (${at}(input, start${arg})) return .matched;`
+    const drvKw = compiled.anchoredStart ? 'inline fn' : kw
+    emitDrv(
+      `pub ${drvKw} ${base}_ascii(input: []const u8, from: usize, anchored_only: bool${extra}, known_ascii: bool) RegexAotResult {`,
+      call,
+      atCall,
+      loop,
+      true,
+    )
+    emitDrv(
+      `pub ${drvKw} ${base}(input: []const u8, from: usize, anchored_only: bool${extra}) RegexAotResult {`,
+      call,
+      atCall,
+      loop,
+      false,
+    )
+  }
+  emitAt(
+    `${kw} ${atName}(input: []const u8, start: usize, caps: []isize) ${atRet} {`,
+    bodyLines,
+    true,
+  )
+  mkPair(execName, atName, ', caps: []isize', ', caps')
+  const tAt = `jex_re_aot_${id}_test_at`
+  emitAt(`${kw} ${tAt}(input: []const u8, start: usize) ${atRet} {`, testBody, false)
+  mkPair(`jex_re_aot_${id}_test`, tAt, '', '')
+  out.push(
+    `pub const jex_re_aot_${id}_ncaps: usize = ${compiled.capCount + 1};`,
+    `pub fn jex_re_aot_${id}(input: []const u8, from: usize, anchored_only: bool, caps: []isize) bool {`,
+    `    return ${execName}(input, from, anchored_only, caps) == .matched;`,
+    `}`,
+    ``,
+  )
   return out.join(String.fromCharCode(10))
 }

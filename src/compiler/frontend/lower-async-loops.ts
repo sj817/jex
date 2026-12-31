@@ -1,5 +1,5 @@
 import type { ForOfStatement, ForStatement, SwitchStatement, TryStatement } from 'oxc-parser'
-import { needsCell } from '../midend/ir.ts'
+import { type IR, needsCell } from '../midend/ir.ts'
 import {
   type AsyncCtx,
   emitJump,
@@ -316,14 +316,20 @@ export function lowerAsyncFor(ctx: AsyncCtx, n: ForStatement, ops: AsyncLoopOps)
 
     ctx.switchTo(updatePc)
 
-    for (const ref of ctx.env.current().values()) {
-      if (!ref.pending && needsCell(ref, ctx.env.state.noArc)) {
-        ctx.emit(['set', ref.slot, ['array', ctx.env.load(ref)]])
-      }
-    }
-
+    const updateStmts = ctx.states[ctx.cur][2]
+    const updateStart = updateStmts.length
     if (n.update) {
       lowerAsyncEffect(ctx, n.update)
+    }
+
+    const cloneStmts: IR[] = []
+    for (const ref of ctx.env.current().values()) {
+      if (!ref.pending && needsCell(ref, ctx.env.state.noArc)) {
+        cloneStmts.push(['set', ref.slot, ['array', ctx.env.load(ref)]])
+      }
+    }
+    if (cloneStmts.length) {
+      updateStmts.splice(updateStart, 0, ...cloneStmts)
     }
     ctx.emit(['asyncGoto', testPc])
     ctx.switchTo(afterPc)

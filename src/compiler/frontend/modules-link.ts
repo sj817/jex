@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type Node, type StringLiteral, visitorKeys } from 'oxc-parser'
 import { ResolverFactory } from 'oxc-resolver'
+import { devirtCjsConsumers } from './cjs-devirt.ts'
 import {
   type CompatOverrideMap,
   type CompatOverrideRule,
@@ -257,6 +258,8 @@ export function linkGraph(order: ModuleRecord[]): void {
       }
     }
   }
+
+  devirtCjsConsumers(order)
 }
 
 function resolveBuiltinCompatDir(): string {

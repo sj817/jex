@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { dirname, extname, resolve, sep } from 'node:path'
 import type { Expression, Node, Program, VariableDeclaration } from 'oxc-parser'
+import { hoistTopArrowFunctions } from './cjs-arrow-hoist.ts'
+import { analyzeCjsExports, type CjsExportAnalysis } from './cjs-devirt.ts'
 import {
   applyEdits,
   canBind,
@@ -221,10 +223,25 @@ function emitReexport(obj: string, key: string, st: TxCtx): string {
   return `const ${tmp} = ${acc};\nexport { ${tmp} as ${keyLit(key)} };`
 }
 
+function emitStaticOrReexport(
+  obj: string,
+  key: string,
+  st: TxCtx,
+  analysis: CjsExportAnalysis,
+): string {
+  const se = analysis.safe ? analysis.staticExports.get(key) : undefined
+  if (se) {
+    const exp = keyLit(key)
+    return se.localName === exp ? `export { ${exp} };` : `export { ${se.localName} as ${exp} };`
+  }
+  return emitReexport(obj, key, st)
+}
+
 function emitExports(
   st: TxCtx,
   { modExps, propExps }: ReturnType<typeof classifyTop>,
   body: ReturnType<typeof rewriteBody>,
+  analysis: CjsExportAnalysis,
 ): string[] {
   const wrap = (stmt: Node, rhs: Node, a: string, b: string) =>
     st.edits.push(
@@ -261,7 +278,14 @@ function emitExports(
       if (!isDef) {
         named.push(prop)
       }
-      if (!isDef && canBind(prop, st.topNames)) {
+      const se = !isDef && analysis.safe ? analysis.staticExports.get(prop) : undefined
+      if (se && unwrap(rhs).type === 'Identifier') {
+        const exp = keyLit(prop)
+        const decl =
+          se.localName === exp ? `export { ${exp} };` : `export { ${se.localName} as ${exp} };`
+        st.edits.push({ start: stmt.start, end: stmt.end, text: decl })
+        defs.push(se.localName === exp ? exp : `${exp}: ${se.localName}`)
+      } else if (!isDef && canBind(prop, st.topNames)) {
         st.topNames.add(prop)
         const u = unwrap(rhs)
         if (u.type === 'FunctionExpression' && u.id?.name === prop) {
@@ -287,7 +311,7 @@ function emitExports(
     st.topNames.add('exports')
     st.post.push(
       'export default exports;',
-      ...body.staticKeys.map((k) => emitReexport('exports', k, st)),
+      ...body.staticKeys.map((k) => emitStaticOrReexport('exports', k, st, analysis)),
     )
     return body.staticKeys
   }
@@ -297,7 +321,7 @@ function emitExports(
   st.topNames.add('module')
   st.post.push(
     'export default module.exports;',
-    ...body.staticKeys.map((k) => emitReexport('module.exports', k, st)),
+    ...body.staticKeys.map((k) => emitStaticOrReexport('module.exports', k, st, analysis)),
   )
 
   return body.staticKeys
@@ -399,8 +423,10 @@ export function transformCommonJs(
 ): CjsTransformResult {
   const st = makeCtx(file, source, ast, canResolve)
   const top = classifyTop(ast, st)
+  const analysis = analyzeCjsExports(ast, st.topNames)
   const body = rewriteBody(ast, st)
-  const hasNamedExports = emitExports(st, top, body)
+  hoistTopArrowFunctions(ast, source, st.edits, st.skip)
+  const hasNamedExports = emitExports(st, top, body, analysis)
   let pos = ast.hashbang?.end ?? 0
 
   if (pos && source[pos] === '\r') {

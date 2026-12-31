@@ -1,8 +1,18 @@
 import { cloneIR, litOps, localOf, type OptFlags, strOf } from './inline-helpers.ts'
+import {
+  buildFindIndexLoop,
+  collectMutatedLocals,
+  countIrNodes,
+  extractAnyCaptures as extractCaptures,
+  foldEarlyReturns,
+  isHofRecvRef as isRecvRef,
+} from './inline-hof.ts'
+import { expandGuardedHofChain } from './inline-hof-chain.ts'
 import { buildGuardedHofLoop } from './inline-hof-fast-build.ts'
 import { type Compiled, type IR, isIR, isNativeMathArity, words } from './ir.ts'
 
-export const GUARDED_HOF_METHODS = words('find some every filter map forEach reduce')
+export const GUARDED_HOF_METHODS = words('find findIndex some every forEach reduce')
+const WATCHED_HOF_PROPS = words('find findIndex some every forEach filter map reduce')
 
 const UNARY_OPS = words('! typeof void isArray neg pos ~')
 const BINARY_OPS = words('=== !== == != < <= > >= + - * / % ** & | ^ << >> >>>')
@@ -20,7 +30,7 @@ export type GuardedHofCtx = {
   addedNodes: number
 }
 
-type GuardedCallback = {
+export type GuardedCallback = {
   readonly arity: number
   readonly slots: number
   readonly paramAliases: ReadonlyMap<number, number>
@@ -29,26 +39,35 @@ type GuardedCallback = {
   readonly nodeCount: number
 }
 
-const countNodes = (ir: IR): number =>
-  ir.slice(1).reduce<number>((n, c) => n + (isIR(c) ? countNodes(c) : 0), 1)
-
 export function scanMutatedHofProps(functions: readonly Compiled[]): Set<string> {
   const mutated = new Set<string>()
   const markStr = (node: unknown): void => {
     const s = strOf(node)
-    if (s !== null && GUARDED_HOF_METHODS.has(s)) {
+    if (s !== null && WATCHED_HOF_PROPS.has(s)) {
       mutated.add(s)
     }
   }
   const walk = (ir: IR): void => {
-    if (mutated.size === GUARDED_HOF_METHODS.size) {
+    if (mutated.size === WATCHED_HOF_PROPS.size) {
       return
     }
-
     const op = ir[0]
+    if (
+      (op === 'get' && ir.length === 3) ||
+      (op === 'builtin' && ir[1] === 'get_callable_member' && ir.length === 4)
+    ) {
+      const base = op === 'get' ? ir[1] : ir[2]
+      const key = op === 'get' ? ir[2] : ir[3]
+      if (isIR(base) && base[0] === 'builtin' && base[1] === 'proto_array') {
+        if (isIR(key)) {
+          walk(key)
+        }
+        return
+      }
+    }
 
     if (op === 'builtin' && ir[1] === 'proto_array') {
-      for (const m of GUARDED_HOF_METHODS) {
+      for (const m of WATCHED_HOF_PROPS) {
         mutated.add(m)
       }
       return
@@ -84,30 +103,6 @@ export function scanMutatedHofProps(functions: readonly Compiled[]): Set<string>
   return mutated
 }
 
-function extractCaptures(cb: IR): IR[] | null {
-  const out: IR[] = []
-  for (let i = 3; i < cb.length; i++) {
-    const c = cb[i]
-    if (!isIR(c)) {
-      return null
-    }
-    if ((c[0] === 'local' && typeof c[1] === 'number' && c[1] >= 0) || litOps.has(c[0])) {
-      out.push(c)
-    } else {
-      return null
-    }
-  }
-  return out
-}
-
-function isRecvRef(node: IR, captures: readonly IR[], recvLocal: number): boolean {
-  if (recvLocal < 0 || node[0] !== 'env' || typeof node[1] !== 'number') {
-    return false
-  }
-  const cap = captures[node[1]]
-  return cap !== undefined && localOf(cap) === recvLocal
-}
-
 function checkGuardedExpr(
   ir: IR,
   arity: number,
@@ -137,20 +132,19 @@ function checkGuardedExpr(
     return ir.length === 3 && check(ir[1]) && check(ir[2])
   }
   if (op === 'guard') {
+    const k = ir[1]
     return (
       ir.length === 4 &&
-      typeof ir[1] === 'number' &&
-      ir[1] >= 0 &&
-      ir[1] < slots &&
+      typeof k === 'number' &&
+      k >= 0 &&
+      k < slots &&
       check(ir[2]) &&
       check(ir[3])
     )
   }
-
   if (op === '?:') {
     return ir.length === 4 && check(ir[1]) && check(ir[2]) && check(ir[3])
   }
-
   if (op === 'lazy') {
     return (
       ir.length === 4 &&
@@ -239,6 +233,15 @@ function checkGuardedStmt(
       .every((c) => isIR(c) && checkGuardedStmt(c, arity, slots, captures, recvLocal))
   }
 
+  if (op === 'if') {
+    return (
+      (st.length === 3 || st.length === 4) &&
+      isIR(st[1]) &&
+      checkGuardedExpr(st[1], arity, slots, captures, recvLocal) &&
+      st.slice(2).every((c) => isIR(c) && checkGuardedStmt(c, arity, slots, captures, recvLocal))
+    )
+  }
+
   return false
 }
 
@@ -259,27 +262,13 @@ function analyzeGuardedCallback(
     return null
   }
 
-  const nodeCount = body.reduce((acc, s) => acc + countNodes(s), 0)
-  const last = body[body.length - 1]
+  const nodeCount = body.reduce((acc, s) => acc + countIrNodes(s), 0)
 
-  if (nodeCount > MAX_CB_NODES || last[0] !== 'return' || last.length !== 2 || !isIR(last[1])) {
+  if (nodeCount > MAX_CB_NODES) {
     return null
   }
 
-  const mutated = new Set<number>()
-  const markMut = (n: IR): void => {
-    if ((n[0] === 'set' || n[0] === 'stepLocal') && typeof n[1] === 'number') {
-      mutated.add(n[1])
-    }
-    for (let i = 1; i < n.length; i++) {
-      if (isIR(n[i])) {
-        markMut(n[i] as IR)
-      }
-    }
-  }
-  for (const s of body) {
-    markMut(s)
-  }
+  const mutated = collectMutatedLocals(body)
 
   const paramAliases = new Map<number, number>()
   let lead = 0
@@ -300,16 +289,23 @@ function analyzeGuardedCallback(
     paramAliases.set(st[1], p)
   }
 
-  const bodyStmts = body.slice(lead, -1)
+  const folded = foldEarlyReturns(body.slice(lead))
 
   if (
-    !bodyStmts.every((s) => checkGuardedStmt(s, arity, slots, captures, recvLocal)) ||
-    !checkGuardedExpr(last[1], arity, slots, captures, recvLocal)
+    !folded?.bodyStmts.every((s) => checkGuardedStmt(s, arity, slots, captures, recvLocal)) ||
+    !checkGuardedExpr(folded.retExpr, arity, slots, captures, recvLocal)
   ) {
     return null
   }
 
-  return { arity, slots, paramAliases, bodyStmts, retExpr: last[1], nodeCount }
+  return {
+    arity,
+    slots,
+    paramAliases,
+    bodyStmts: folded.bodyStmts,
+    retExpr: folded.retExpr,
+    nodeCount,
+  }
 }
 
 function substGuardedIR(
@@ -364,14 +360,22 @@ export function expandGuardedArrayHof(
     return null
   }
 
+  const fused = expandGuardedHofChain(ir, ctx, {
+    maxSlots: MAX_SLOTS,
+    extractCaptures,
+    analyzeCallback: analyzeGuardedCallback,
+    substIR: substGuardedIR,
+  })
+  if (fused) {
+    return fused
+  }
   const opName = ir[1]
   const isReduce = opName === 'reduce'
-
-  if (ir.length !== (isReduce ? 5 : 4)) {
-    return null
-  }
-
-  if (!GUARDED_HOF_METHODS.has(opName) || ctx.mutatedHofProps.has(opName)) {
+  if (
+    ir.length !== (isReduce ? 5 : 4) ||
+    !GUARDED_HOF_METHODS.has(opName) ||
+    ctx.mutatedHofProps.has(opName)
+  ) {
     return null
   }
 
@@ -418,7 +422,9 @@ export function expandGuardedArrayHof(
   }
 
   const isFind = opName === 'find'
-  const neededSlots = info.slots + (isFind ? 6 : 5)
+  const isFindIdx = opName === 'findIndex'
+  const needsFound = isFind || isFindIdx
+  const neededSlots = info.slots + (needsFound ? 6 : 5)
 
   if (ctx.addedNodes + info.nodeCount > ctx.maxNodeGrowth || ctx.fn[1] + neededSlots > MAX_SLOTS) {
     return null
@@ -429,7 +435,7 @@ export function expandGuardedArrayHof(
   const lenSlot = ctx.fn[1]++
   const idxSlot = ctx.fn[1]++
   const elemSlot = ctx.fn[1]++
-  const foundSlot = isFind ? ctx.fn[1]++ : -1
+  const foundSlot = needsFound ? ctx.fn[1]++ : -1
   const slotMap = new Map<number, number>()
 
   for (let s = 0; s < info.slots; s++) {
@@ -454,6 +460,22 @@ export function expandGuardedArrayHof(
   )
   const cbRet = substGuardedIR(info.retExpr, paramMap, info.paramAliases, slotMap, captures)
   ctx.addedNodes += info.nodeCount
+
+  if (isFindIdx) {
+    return buildFindIndexLoop({
+      opName,
+      recv,
+      cb,
+      recvSlot,
+      resSlot,
+      lenSlot,
+      idxSlot,
+      elemSlot,
+      foundSlot,
+      cbStmts,
+      cbRet,
+    })
+  }
 
   return buildGuardedHofLoop({
     opName,
