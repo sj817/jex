@@ -130,6 +130,8 @@ const Builtins = struct {
         if (comptime feat.weak) {
             if (comptime eq(u8, name, "weakmap_new")) return WeakCollections.weakMapNew(args);
             if (comptime eq(u8, name, "weakset_new")) return WeakCollections.weakSetNew(args);
+            if (comptime eq(u8, name, "weakref_new")) return WeakCollections.weakRefNew(args);
+            if (comptime eq(u8, name, "finalization_registry_new")) return WeakCollections.finalizationRegistryNew(args);
         }
         if (comptime feat.bigint) {
             inline for (.{ .{ "global_BigInt", "call" }, .{ "bigint_asIntN", "asIntN" }, .{ "bigint_asUintN", "asUintN" }, .{ "process_hrtime_bigint", "hrtimeBigInt" } }) |p| {
@@ -287,7 +289,7 @@ const Builtins = struct {
         .{ .map, true, Collections, "mapMethod", "|clear|delete|entries|forEach|get|has|keys|set|values|" },
         .{ .set, true, Collections, "setMethod", "|add|clear|delete|entries|forEach|has|keys|values|" ++ if (feat.obj_extra) "difference|intersection|isDisjointFrom|isSubsetOf|isSupersetOf|symmetricDifference|union|" else "" },
         .{ .weak_map, feat.weak, WeakCollections, "weakMapMethod", "|delete|get|has|set|" },
-        .{ .weak_set, feat.weak, WeakCollections, "weakSetMethod", "|add|delete|has|" },
+        .{ .weak_set, feat.weak, WeakCollections, "weakSetMethod", "|add|delete|deref|has|register|unregister|" },
         .{ .bigint, feat.bigint, BigIntBuiltin, "method", "|toString|valueOf|" },
         .{ .symbol, feat.symbol, SymbolRuntime, "method", "|toString|valueOf|" },
         .{ .regexp, feat.regex, RegexBuiltin, "method", "|exec|test|toString|" },

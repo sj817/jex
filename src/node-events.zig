@@ -1,21 +1,22 @@
 // Native node:events (EventEmitter, once) and WHATWG Event, CustomEvent, EventTarget runtime.
 const EventEmitterObj = struct {
-    const Listener = struct { key: EventKey, fn_val: V, once: bool, pair_id: u64 = 0 };
-
+    const Listener = struct { key: EventKey, fn_val: V, once: bool, pair_id: u64 = 0, orig_env_id: u64 = 0, detached: bool = false };
+    const ActiveMap = struct { active_id: u64 = 0, det_id: u64 = 0 };
+    var active_maps: [8]ActiveMap = [_]ActiveMap{.{}} ** 8;
+    var active_len: usize = 0;
     listeners: std.ArrayList(Listener) = .empty,
     max_listeners: usize = 10,
-
     fn create() *EventEmitterObj {
-        const self = allocator.create(EventEmitterObj) catch @panic("out of memory");
-        self.* = .{};
-        return self;
+        const s = allocator.create(EventEmitterObj) catch @panic("out of memory");
+        s.* = .{};
+        return s;
     }
     fn freeItem(item: Listener) void {
         item.key.deinit();
         item.fn_val.drop();
     }
     fn deinit(self: *EventEmitterObj) void {
-        for (self.listeners.items) |item| freeItem(item);
+        for (self.listeners.items) |it| freeItem(it);
         self.listeners.deinit(allocator);
         allocator.destroy(self);
     }
@@ -33,38 +34,28 @@ const EventEmitterObj = struct {
     fn hasStr(self: *const EventEmitterObj, name: []const u8) bool {
         return self.hasKey(EventKey.strRef(name));
     }
-    fn checkCycle(owner: *Collection, fn_val: V) void {
-        if (fn_val.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(owner)) fail("cyclic reference");
-        }
+    fn matchesFn(it: Listener, fv: V) bool {
+        if (V.same(it.fn_val, fv)) return true;
+        if (it.orig_env_id == 0 or fv != .callable or it.fn_val.callable.code != fv.callable.code) return false;
+        const env = fv.callable.env orelse return false;
+        if (env.id == it.orig_env_id) return true;
+        const did = if (it.fn_val == .callable and it.fn_val.callable.env != null) it.fn_val.callable.env.?.id else 0;
+        for (active_maps[0..active_len]) |m| if (m.active_id == env.id and m.det_id == did) return true;
+        return false;
     }
-    fn emitRemoved(self: *EventEmitterObj, receiver: V, removed: Listener) void {
-        defer freeItem(removed);
-        if (pending == null and self.hasStr("removeListener")) {
-            const ev_v = removed.key.toV();
-            defer ev_v.drop();
-            _ = NodeEvents.emitKey(self, receiver, EventKey.strRef("removeListener"), &.{ ev_v, removed.fn_val });
-        }
-    }
+    const reachesCol = NodeEventsSelf.reachesCol;
+    const detachSelf = NodeEventsSelf.detachSelf;
+    const rehydrateSelf = NodeEventsSelf.rehydrateSelf;
+    const emitRemoved = NodeEventsSelf.emitRemoved;
     fn addListener(self: *EventEmitterObj, receiver: V, owner: *Collection, key: EventKey, fn_val: V, once_flag: bool, prepend: bool, pair_id: u64) void {
-        checkCycle(owner, fn_val);
-        if (self.hasStr("newListener")) {
-            const ev_v = key.toV();
-            defer ev_v.drop();
-            _ = NodeEvents.emitKey(self, receiver, EventKey.strRef("newListener"), &.{ ev_v, fn_val });
-            if (pending != null) return;
-            checkCycle(owner, fn_val);
-        }
-        const item = Listener{ .key = key.clone(), .fn_val = fn_val.read(), .once = once_flag, .pair_id = pair_id };
-        if (prepend) self.listeners.insert(allocator, 0, item) catch @panic("out of memory") else self.listeners.append(allocator, item) catch @panic("out of memory");
+        NodeEventsSelf.addListener(self, receiver, owner, key, fn_val, once_flag, prepend, pair_id);
     }
     fn removeListener(self: *EventEmitterObj, receiver: V, key: EventKey, fn_val: V) void {
         var i = self.listeners.items.len;
         while (i > 0) {
             i -= 1;
             const item = self.listeners.items[i];
-            if (item.key.matches(key) and V.same(item.fn_val, fn_val)) {
+            if (item.key.matches(key) and matchesFn(item, fn_val)) {
                 self.emitRemoved(receiver, self.listeners.orderedRemove(i));
                 return;
             }
@@ -88,7 +79,6 @@ const NodeEvents = struct {
     const eq = std.mem.eql;
     var next_pair_id: u64 = 1;
     var default_max_listeners: usize = 10;
-
     fn unwrapEmitterCol(v: V) ?*Collection {
         if (v == .callable) {
             const p = CallableProps.getProps(v.callable) orelse return null;
@@ -106,7 +96,6 @@ const NodeEvents = struct {
         }
         return null;
     }
-
     fn callBorrowedWithReceiver(cb: Callable, receiver: V, borrowed: []const V) V {
         if (borrowed.len <= 16) {
             var call_args: [16]V = undefined;
@@ -234,7 +223,7 @@ const NodeEvents = struct {
         _ = e;
         return NodeEventsExtra.lookupProtoMethod(name);
     }
-    const SnapItem = struct { fn_val: V, ev_val: V = .undef, was_once: bool = false };
+    const SnapItem = struct { fn_val: V, ev_val: V = .undef, was_once: bool = false, detached: bool = false };
     fn emitKey(e: *EventEmitterObj, receiver: V, key: EventKey, emit_args: []const V) V {
         const guard = receiver.read();
         defer guard.drop();
@@ -255,9 +244,9 @@ const NodeEvents = struct {
                     const removed = e.listeners.orderedRemove(i);
                     const ev_v = removed.key.toV();
                     removed.key.deinit();
-                    snap.append(allocator, .{ .fn_val = removed.fn_val, .ev_val = ev_v, .was_once = true }) catch @panic("out of memory");
+                    snap.append(allocator, .{ .fn_val = removed.fn_val, .ev_val = ev_v, .was_once = true, .detached = removed.detached }) catch @panic("out of memory");
                 } else {
-                    snap.append(allocator, .{ .fn_val = item.fn_val.read() }) catch @panic("out of memory");
+                    snap.append(allocator, .{ .fn_val = item.fn_val.read(), .detached = item.detached }) catch @panic("out of memory");
                     i += 1;
                 }
             } else i += 1;
@@ -275,7 +264,20 @@ const NodeEvents = struct {
             if (pending == null and it.was_once and e.hasStr("removeListener")) {
                 _ = emitKey(e, receiver, EventKey.strRef("removeListener"), &.{ it.ev_val, it.fn_val });
             }
-            if (pending == null) callBorrowedWithReceiver(it.fn_val.callable, receiver, emit_args).drop();
+            if (pending == null) {
+                const rf = if (it.detached) EventEmitterObj.rehydrateSelf(it.fn_val, receiver, 0) else it.fn_val.read();
+                defer rf.drop();
+                var pushed = false;
+                if (it.detached and EventEmitterObj.active_len < EventEmitterObj.active_maps.len and rf == .callable and rf.callable.env != null and it.fn_val == .callable and it.fn_val.callable.env != null) {
+                    EventEmitterObj.active_maps[EventEmitterObj.active_len] = .{ .active_id = rf.callable.env.?.id, .det_id = it.fn_val.callable.env.?.id };
+                    EventEmitterObj.active_len += 1;
+                    pushed = true;
+                }
+                defer if (pushed) {
+                    EventEmitterObj.active_len -= 1;
+                };
+                callBorrowedWithReceiver(rf.callable, receiver, emit_args).drop();
+            }
         }
         return boolean(true);
     }
@@ -333,7 +335,7 @@ const NodeEvents = struct {
             defer key.deinit();
             const filter_cb = if (args.len > 1 and args[1] == .callable) args[1] else null;
             var count: usize = 0;
-            for (e.listeners.items) |item| if (item.key.matches(key) and (filter_cb == null or V.same(item.fn_val, filter_cb.?))) {
+            for (e.listeners.items) |item| if (item.key.matches(key) and (filter_cb == null or EventEmitterObj.matchesFn(item, filter_cb.?))) {
                 count += 1;
             };
             return Builtins.size(count);
@@ -373,7 +375,6 @@ const EventObj = struct {
     target_borrowed: bool = false,
     current_borrowed: bool = false,
     dispatching: bool = false,
-
     fn create(ev_type: []const u8, bubbles: bool, cancelable: bool, composed: bool, is_custom: bool, detail: V) *EventObj {
         const self = allocator.create(EventObj) catch @panic("out of memory");
         self.* = .{ .ev_type = allocator.dupe(u8, ev_type) catch @panic("out of memory"), .bubbles = bubbles, .cancelable = cancelable, .composed = composed, .is_custom = is_custom, .detail = detail };
@@ -424,9 +425,7 @@ const EventObj = struct {
 
 const EventTargetObj = struct {
     const Entry = struct { ev_type: []u8, listener: V, once: bool };
-
     entries: std.ArrayList(Entry) = .empty,
-
     fn create() *EventTargetObj {
         const self = allocator.create(EventTargetObj) catch @panic("out of memory");
         self.* = .{};
@@ -466,7 +465,6 @@ const EventTargetObj = struct {
 
 const WebEventsBuiltin = struct {
     const eq = std.mem.eql;
-
     fn eventNew(args: []const V, is_custom: bool) V {
         defer Builtins.release(args);
         if (args.len < 1) return Flow.throwError("TypeError", if (is_custom) "CustomEvent constructor requires at least 1 argument" else "Event constructor requires at least 1 argument");
@@ -491,11 +489,7 @@ const WebEventsBuiltin = struct {
     }
     fn eventGetProperty(ev: *const EventObj, name: []const u8) V {
         if (eq(u8, name, "type")) return String.adopt(allocator.dupe(u8, ev.ev_type) catch @panic("out of memory"));
-        if (eq(u8, name, "bubbles")) return boolean(ev.bubbles);
-        if (eq(u8, name, "cancelable")) return boolean(ev.cancelable);
-        if (eq(u8, name, "composed")) return boolean(ev.composed);
-        if (eq(u8, name, "defaultPrevented")) return boolean(ev.default_prevented);
-        if (eq(u8, name, "cancelBubble")) return boolean(ev.stop_prop);
+        inline for (.{ .{ "bubbles", "bubbles" }, .{ "cancelable", "cancelable" }, .{ "composed", "composed" }, .{ "defaultPrevented", "default_prevented" }, .{ "cancelBubble", "stop_prop" } }) |sp| if (eq(u8, name, sp[0])) return boolean(@field(ev, sp[1]));
         if (eq(u8, name, "detail")) return if (ev.is_custom) ev.detail.read() else .undef;
         if (eq(u8, name, "target")) return ev.target.read();
         if (eq(u8, name, "currentTarget")) return ev.current_target.read();
