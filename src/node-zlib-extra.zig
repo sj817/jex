@@ -160,6 +160,43 @@ const NodeZlibExtra = struct {
         };
     }
 
+    const AsyncCtx = struct {
+        cb: V,
+    };
+
+    fn toPoolOp(op: AsyncOp) IoPool.OpKind {
+        return switch (op) {
+            .gzip_comp => .zlib_gzip_comp,
+            .gzip_decomp => .zlib_gzip_decomp,
+            .zlib_comp => .zlib_deflate_comp,
+            .zlib_decomp => .zlib_inflate_decomp,
+            .raw_comp => .zlib_raw_comp,
+            .raw_decomp => .zlib_raw_decomp,
+            .unzip => .zlib_unzip,
+            .zstd_comp => .zlib_zstd_comp,
+            .zstd_decomp => .zlib_zstd_decomp,
+        };
+    }
+
+    fn onAsyncDone(done: *IoPool.DoneJob) void {
+        const ctx: *AsyncCtx = @ptrCast(@alignCast(done.ctx.?));
+        const cb = ctx.cb;
+        IoPool.work_alloc.destroy(ctx);
+        defer cb.drop();
+        if (done.zlib_err_code) |code| {
+            _ = NodeZlib.throwZlibError(code, done.zlib_err_msg orelse "Zlib error");
+            const err_v = Flow.caught();
+            defer err_v.drop();
+            cb.callable.call(&.{err_v.read()}).drop();
+            return;
+        }
+        const raw = done.bytes orelse &.{};
+        const owned = allocator.dupe(u8, raw) catch @panic("out of memory");
+        const buf = BufferBuiltin.makeFromRaw(owned, true);
+        defer buf.drop();
+        cb.callable.call(&.{ V.nil, buf.read() }).drop();
+    }
+
     fn runAsync(args: []const V, comptime op: AsyncOp) V {
         if (comptime !feat.async_rt) unreachable;
         if (!use_arc) fail("callback zlib APIs require ARC");
@@ -169,17 +206,29 @@ const NodeZlibExtra = struct {
         }
         const cb = args[args.len - 1];
         const prefix = args[0 .. args.len - 1];
-        const cloned = allocator.alloc(V, prefix.len) catch @panic("out of memory");
-        defer allocator.free(cloned);
-        for (prefix, 0..) |v, i| cloned[i] = v.read();
-        const res = runSyncOp(op, cloned);
-        if (pending != null) {
-            const err_v = Flow.caught();
-            res.drop();
-            Microtasks.enqueue(.{ .callback = Callable.make(cbThunk, 0, 0, &.{ cb.read(), err_v }) });
-        } else {
-            Microtasks.enqueue(.{ .callback = Callable.make(cbThunk, 0, 0, &.{ cb.read(), V.nil, res }) });
+        const input = NodeZlib.extractInput(Builtins.arg(prefix, 0)) orelse return .undef;
+        var flate_opts: std.compress.flate.Compress.Options = .default;
+        switch (op) {
+            .gzip_comp, .zlib_comp, .raw_comp => {
+                flate_opts = NodeZlib.parseCompressOptions(Builtins.arg(prefix, 1)) orelse return .undef;
+            },
+            .zstd_comp, .zstd_decomp => {
+                const opt = Builtins.arg(prefix, 1);
+                if (opt != .undef and opt != .nil and (opt != .collection or opt.collection.kind != .object)) {
+                    return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+                }
+            },
+            else => {},
         }
+        const ctx = IoPool.work_alloc.create(AsyncCtx) catch @panic("out of memory");
+        ctx.* = .{ .cb = cb.read() };
+        IoPool.submit(.{
+            .kind = toPoolOp(op),
+            .data = IoPool.dupeBytes(input),
+            .flate_opts = flate_opts,
+            .ctx = ctx,
+            .on_done = onAsyncDone,
+        });
         return .undef;
     }
 

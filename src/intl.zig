@@ -4,7 +4,6 @@ const IntlBuiltin = struct {
     const eq = std.mem.eql;
     const Err = error{Thrown};
     const DateMode = enum { full, date_only, time_only };
-
     const style_names = [_][]const u8{ "decimal", "currency", "percent" };
     const curr_disp_names = [_][]const u8{ "symbol", "narrowSymbol", "code", "name" };
     const date_style_names = [_][]const u8{ "full", "long", "medium", "short" };
@@ -14,18 +13,12 @@ const IntlBuiltin = struct {
     const plural_type_names = [_][]const u8{ "cardinal", "ordinal" };
     const gran_names = [_][]const u8{ "grapheme", "word", "sentence" };
     const hcycle_names = [_][]const u8{ "h11", "h12", "h23", "h24" };
-
-    const NumCfg = struct {
-        locale: []u8,
-        style_idx: u8,
-        currency: [3]u8,
-        has_curr: bool,
-        disp_idx: u8,
-        use_grouping: bool,
-        min_int: ?i32,
-        min_frac: ?i32,
-        max_frac: ?i32,
-    };
+    const rtf_num_names = [_][]const u8{ "always", "auto" };
+    const rtf_style_names = [_][]const u8{ "long", "short", "narrow" };
+    const list_type_names = [_][]const u8{ "conjunction", "disjunction", "unit" };
+    const dn_type_names = [_][]const u8{ "language", "region", "currency", "script" };
+    const rtf_units = [_][]const u8{ "year", "quarter", "month", "week", "day", "hour", "minute", "second" };
+    const NumCfg = struct { locale: []u8, style_idx: u8, currency: [3]u8, has_curr: bool, disp_idx: u8, use_grouping: bool, min_int: ?i32, min_frac: ?i32, max_frac: ?i32 };
     const DateCfg = struct {
         locale: []u8,
         tz: ?[]u8,
@@ -39,15 +32,7 @@ const IntlBuiltin = struct {
             if (self.skeleton) |s| allocator.free(s);
         }
     };
-    const ColCfg = struct {
-        locale: []u8,
-        usage_idx: u8,
-        sens_idx: u8,
-        ignore_punct: bool,
-        numeric: bool,
-        case_first_idx: u8,
-    };
-
+    const ColCfg = struct { locale: []u8, usage_idx: u8, sens_idx: u8, ignore_punct: bool, numeric: bool, case_first_idx: u8 };
     fn throwErr(name: []const u8, msg: []const u8) Err {
         _ = Flow.throwError(name, msg);
         return error.Thrown;
@@ -67,10 +52,6 @@ const IntlBuiltin = struct {
     }
     fn asInt(comptime T: type, v: V) T {
         return @intFromFloat(v.num);
-    }
-    fn packKV(pack: *Pack, k: []const u8, v: V) void {
-        pack.add(str(k));
-        pack.add(v);
     }
     fn makeIntlObj(comptime tag: []const u8, comptime mname: []const u8, mfn: *const fn (Frame) V, arity: usize, rfn: *const fn (Frame) V, st: V) V {
         defer st.drop();
@@ -156,20 +137,11 @@ const IntlBuiltin = struct {
         if (list.items.len > 0) return allocator.dupe(u8, list.items[0].str.bytes) catch @panic("out of memory");
         return IcuLoader.defaultLocaleUtf8();
     }
-    fn parseSimpleOpt(locales_v: V, opts_v: V, key: []const u8, comptime vals: []const []const u8) Err!struct { locale: []u8, idx: u8 } {
-        const locale = try resolveLocale(locales_v);
-        errdefer allocator.free(locale);
-        const opts = try checkOptionsObj(opts_v);
-        return .{ .locale = locale, .idx = try optEnum(opts, key, vals, 0) };
-    }
     fn currencyDefaultDigits(code: []const u8) i32 {
-        const zero_c = [_][]const u8{ "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF" };
-        for (zero_c) |z| if (eq(u8, code, z)) return 0;
-        const three_c = [_][]const u8{ "BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND" };
-        for (three_c) |t| if (eq(u8, code, t)) return 3;
+        inline for (.{ "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF" }) |z| if (eq(u8, code, z)) return 0;
+        inline for (.{ "BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND" }) |t| if (eq(u8, code, t)) return 3;
         return 2;
     }
-
     fn parseNumCfg(locales_v: V, opts_v: V) Err!NumCfg {
         const locale = try resolveLocale(locales_v);
         errdefer allocator.free(locale);
@@ -211,7 +183,6 @@ const IntlBuiltin = struct {
         var buf: [64]u8 = undefined;
         return RtHelpers.makeStr(Builtins.asText(num(n), &buf));
     }
-
     fn appendPart(skel: *std.ArrayList(u8), c: *Collection, key: []const u8, comptime vals: []const []const u8, comptime pats: []const []const u8) Err!bool {
         var buf: [64]u8 = undefined;
         const s = (try optText(c, key, &buf)) orelse return false;
@@ -224,19 +195,14 @@ const IntlBuiltin = struct {
     fn appendSkeletonParts(skel: *std.ArrayList(u8), opts: ?*Collection, hc: u8) Err!bool {
         const c = opts orelse return false;
         var any = false;
-        if (try appendPart(skel, c, "weekday", &.{ "narrow", "short", "long" }, &.{ "EEEEE", "EEE", "EEEE" })) any = true;
-        if (try appendPart(skel, c, "era", &.{ "narrow", "short", "long" }, &.{ "GGGGG", "G", "GGGG" })) any = true;
-        if (try appendPart(skel, c, "year", &.{ "numeric", "2-digit" }, &.{ "y", "yy" })) any = true;
-        if (try appendPart(skel, c, "month", &.{ "numeric", "2-digit", "narrow", "short", "long" }, &.{ "M", "MM", "MMMMM", "MMM", "MMMM" })) any = true;
-        if (try appendPart(skel, c, "day", &.{ "numeric", "2-digit" }, &.{ "d", "dd" })) any = true;
+        inline for (.{ .{ "weekday", &.{ "narrow", "short", "long" }, &.{ "EEEEE", "EEE", "EEEE" } }, .{ "era", &.{ "narrow", "short", "long" }, &.{ "GGGGG", "G", "GGGG" } }, .{ "year", &.{ "numeric", "2-digit" }, &.{ "y", "yy" } }, .{ "month", &.{ "numeric", "2-digit", "narrow", "short", "long" }, &.{ "M", "MM", "MMMMM", "MMM", "MMMM" } }, .{ "day", &.{ "numeric", "2-digit" }, &.{ "d", "dd" } }, .{ "minute", &.{ "numeric", "2-digit" }, &.{ "m", "mm" } }, .{ "second", &.{ "numeric", "2-digit" }, &.{ "s", "ss" } }, .{ "timeZoneName", &.{ "short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric" }, &.{ "z", "zzzz", "O", "OOOO", "v", "vvvv" } } }) |e| if (try appendPart(skel, c, e[0], e[1], e[2])) {
+            any = true;
+        };
         var buf: [64]u8 = undefined;
-        if (try optText(c, "hour", &buf)) |s| {
-            if (eq(u8, s, "numeric")) skel.append(allocator, hc) catch @panic("out of memory") else if (eq(u8, s, "2-digit")) skel.appendSlice(allocator, &.{ hc, hc }) catch @panic("out of memory") else return throwErr("RangeError", "Invalid hour option");
+        if (try optText(c, "hour", &buf)) |hs| {
+            if (eq(u8, hs, "numeric")) skel.append(allocator, hc) catch @panic("out of memory") else if (eq(u8, hs, "2-digit")) skel.appendSlice(allocator, &.{ hc, hc }) catch @panic("out of memory") else return throwErr("RangeError", "Invalid hour option");
             any = true;
         }
-        if (try appendPart(skel, c, "minute", &.{ "numeric", "2-digit" }, &.{ "m", "mm" })) any = true;
-        if (try appendPart(skel, c, "second", &.{ "numeric", "2-digit" }, &.{ "s", "ss" })) any = true;
-        if (try appendPart(skel, c, "timeZoneName", &.{ "short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric" }, &.{ "z", "zzzz", "O", "OOOO", "v", "vvvv" })) any = true;
         return any;
     }
     fn parseDateCfg(locales_v: V, opts_v: V, mode: DateMode, allow_ds: bool, allow_ts: bool) Err!DateCfg {
@@ -251,9 +217,8 @@ const IntlBuiltin = struct {
             tz = allocator.dupe(u8, tz_s) catch @panic("out of memory");
         }
         const ds_u = try optEnum(opts, "dateStyle", &date_style_names, 255);
-        if (ds_u != 255 and !allow_ds) return throwErr("TypeError", "Invalid option: dateStyle");
         const ts_u = try optEnum(opts, "timeStyle", &date_style_names, 255);
-        if (ts_u != 255 and !allow_ts) return throwErr("TypeError", "Invalid option: timeStyle");
+        if ((ds_u != 255 and !allow_ds) or (ts_u != 255 and !allow_ts)) return throwErr("TypeError", "Invalid option: dateStyle/timeStyle");
         const h12 = optBool(opts, "hour12");
         const cy_u = try optEnum(opts, "hourCycle", &hcycle_names, 255);
         const hc: u8 = if (h12) |b| (if (b) 'h' else 'H') else switch (cy_u) {
@@ -266,12 +231,11 @@ const IntlBuiltin = struct {
         var skel: std.ArrayList(u8) = .empty;
         defer skel.deinit(allocator);
         const has_comp = try appendSkeletonParts(&skel, opts, hc);
-        const has_style = ds_u != 255 or ts_u != 255;
-        if (has_style and has_comp) return throwErr("TypeError", "Invalid option: dateStyle/timeStyle cannot be combined with component options");
+        if ((ds_u != 255 or ts_u != 255) and has_comp) return throwErr("TypeError", "Invalid option: dateStyle/timeStyle cannot be combined with component options");
         var skel_owned: ?[]u8 = null;
         if (has_comp) {
             skel_owned = skel.toOwnedSlice(allocator) catch @panic("out of memory");
-        } else if (!has_style) {
+        } else if (ds_u == 255 and ts_u == 255) {
             const t_buf = [_]u8{ hc, 'm', 's' };
             const f_buf = [_]u8{ 'y', 'M', 'd', hc, 'm', 's' };
             const def_s: []const u8 = switch (mode) {
@@ -302,16 +266,12 @@ const IntlBuiltin = struct {
             .case_first_idx = try optEnum(opts, "caseFirst", &case_first_names, 0),
         };
     }
-
     fn stringNormalize(base: V, args: []const V) V {
         const form_arg = Builtins.arg(args, 0);
         var buf: [64]u8 = undefined;
         const form: IcuLoader.NormForm = if (form_arg == .undef) .nfc else blk: {
             const s = textOrThrow(form_arg, &buf) catch return .undef;
-            if (eq(u8, s, "NFC")) break :blk .nfc;
-            if (eq(u8, s, "NFD")) break :blk .nfd;
-            if (eq(u8, s, "NFKC")) break :blk .nfkc;
-            if (eq(u8, s, "NFKD")) break :blk .nfkd;
+            inline for (.{ .{ "NFC", .nfc }, .{ "NFD", .nfd }, .{ "NFKC", .nfkc }, .{ "NFKD", .nfkd } }) |p| if (eq(u8, s, p[0])) break :blk p[1];
             return Flow.throwError("RangeError", "The normalization form should be one of NFC, NFD, NFKC, NFKD.");
         };
         const bytes = base.str.bytes;
@@ -345,7 +305,6 @@ const IntlBuiltin = struct {
         defer cfg.deinit();
         return formatDateRaw(cfg.locale, cfg.tz, cfg.skeleton, cfg.date_style, cfg.time_style, ms);
     }
-
     fn getCanonicalLocales(args: []const V) V {
         defer Builtins.release(args);
         var list = canonicalizeLocaleList(Builtins.arg(args, 0)) catch return .undef;
@@ -369,7 +328,6 @@ const IntlBuiltin = struct {
         if (eq(u8, key, "unit")) return strArrayV(&.{ "acre", "bit", "byte", "celsius", "centimeter", "day", "degree", "fahrenheit", "fluid-ounce", "foot", "gallon", "gigabit", "gigabyte", "gram", "hectare", "hour", "inch", "kilobit", "kilobyte", "kilogram", "kilometer", "liter", "megabit", "megabyte", "meter", "microsecond", "mile", "mile-scandinavian", "milliliter", "millimeter", "millisecond", "minute", "month", "nanosecond", "ounce", "percent", "petabyte", "pound", "second", "stone", "terabit", "terabyte", "week", "yard", "year" });
         return Flow.throwError("RangeError", "Invalid key");
     }
-
     fn numFormatThunk(frame: Frame) V {
         defer Builtins.release(frame.args);
         const st = frame.env[0].collection.items;
@@ -379,25 +337,14 @@ const IntlBuiltin = struct {
     fn numResolvedThunk(frame: Frame) V {
         defer Builtins.release(frame.args);
         const st = frame.env[0].collection.items;
-        const style_idx = asInt(usize, st[1]);
-        const def_min_f: i32 = if (style_idx == 1 and st[2] == .str) currencyDefaultDigits(st[2].str.bytes) else 0;
-        const def_max_f: i32 = if (style_idx == 0) 3 else if (style_idx == 1) def_min_f else 0;
-        const min_f: i32 = if (st[6] == .num) asInt(i32, st[6]) else if (st[7] == .num) @min(def_min_f, asInt(i32, st[7])) else def_min_f;
-        const max_f: i32 = if (st[7] == .num) asInt(i32, st[7]) else @max(min_f, def_max_f);
-        var pack: Pack = .{};
-        defer pack.free();
-        packKV(&pack, "locale", st[0].read());
-        packKV(&pack, "numberingSystem", str("latn"));
-        packKV(&pack, "style", str(style_names[style_idx]));
-        if (style_idx == 1) {
-            packKV(&pack, "currency", st[2].read());
-            packKV(&pack, "currencyDisplay", str(curr_disp_names[asInt(usize, st[3])]));
-        }
-        packKV(&pack, "minimumIntegerDigits", if (st[5] == .num) st[5] else num(1));
-        packKV(&pack, "minimumFractionDigits", num(@floatFromInt(min_f)));
-        packKV(&pack, "maximumFractionDigits", num(@floatFromInt(max_f)));
-        packKV(&pack, "useGrouping", st[4]);
-        return Collection.make(false, pack.values.items);
+        const si = asInt(usize, st[1]);
+        const dmf: i32 = if (si == 1 and st[2] == .str) currencyDefaultDigits(st[2].str.bytes) else 0;
+        const dxf: i32 = if (si == 0) 3 else if (si == 1) dmf else 0;
+        const mn: i32 = if (st[6] == .num) asInt(i32, st[6]) else if (st[7] == .num) @min(dmf, asInt(i32, st[7])) else dmf;
+        const mx: i32 = if (st[7] == .num) asInt(i32, st[7]) else @max(mn, dxf);
+        const mi = if (st[5] == .num) st[5] else num(1);
+        if (si == 1) return Collection.make(false, &.{ str("locale"), st[0].read(), str("numberingSystem"), str("latn"), str("style"), str(style_names[si]), str("currency"), st[2].read(), str("currencyDisplay"), str(curr_disp_names[asInt(usize, st[3])]), str("minimumIntegerDigits"), mi, str("minimumFractionDigits"), num(@floatFromInt(mn)), str("maximumFractionDigits"), num(@floatFromInt(mx)), str("useGrouping"), st[4] });
+        return Collection.make(false, &.{ str("locale"), st[0].read(), str("numberingSystem"), str("latn"), str("style"), str(style_names[si]), str("minimumIntegerDigits"), mi, str("minimumFractionDigits"), num(@floatFromInt(mn)), str("maximumFractionDigits"), num(@floatFromInt(mx)), str("useGrouping"), st[4] });
     }
     fn newNumberFormat(args: []const V) V {
         defer Builtins.release(args);
@@ -405,7 +352,6 @@ const IntlBuiltin = struct {
         const st = Collection.make(true, &.{ adoptOrEmpty(cfg.locale), num(@floatFromInt(cfg.style_idx)), if (cfg.style_idx == 1 and cfg.has_curr) RtHelpers.makeStr(&cfg.currency) else .undef, num(@floatFromInt(cfg.disp_idx)), boolean(cfg.use_grouping), if (cfg.min_int) |v| num(@floatFromInt(v)) else .undef, if (cfg.min_frac) |v| num(@floatFromInt(v)) else .undef, if (cfg.max_frac) |v| num(@floatFromInt(v)) else .undef });
         return makeIntlObj("IntlNumberFormat", "format", numFormatThunk, 1, numResolvedThunk, st);
     }
-
     fn dateFormatThunk(frame: Frame) V {
         defer Builtins.release(frame.args);
         const st = frame.env[0].collection.items;
@@ -419,15 +365,10 @@ const IntlBuiltin = struct {
         const st = frame.env[0].collection.items;
         var pack: Pack = .{};
         defer pack.free();
-        packKV(&pack, "locale", st[0].read());
-        packKV(&pack, "calendar", str("gregory"));
-        packKV(&pack, "numberingSystem", str("latn"));
-        packKV(&pack, "timeZone", if (st[1] == .str) st[1].read() else adoptOrEmpty(IcuLoader.defaultTimeZoneUtf8()));
-        const ds = asInt(i32, st[3]);
-        const ts = asInt(i32, st[4]);
-        if (ds >= 0 and ds < 4) packKV(&pack, "dateStyle", str(date_style_names[@intCast(ds)]));
-        if (ts >= 0 and ts < 4) packKV(&pack, "timeStyle", str(date_style_names[@intCast(ts)]));
-        if (st[5] == .boolean) packKV(&pack, "hour12", st[5]);
+        for ([_]V{ str("locale"), st[0].read(), str("calendar"), str("gregory"), str("numberingSystem"), str("latn"), str("timeZone"), if (st[1] == .str) st[1].read() else adoptOrEmpty(IcuLoader.defaultTimeZoneUtf8()) }) |v| pack.add(v);
+        if (asInt(i32, st[3]) >= 0 and asInt(i32, st[3]) < 4) for ([_]V{ str("dateStyle"), str(date_style_names[@intCast(asInt(i32, st[3]))]) }) |v| pack.add(v);
+        if (asInt(i32, st[4]) >= 0 and asInt(i32, st[4]) < 4) for ([_]V{ str("timeStyle"), str(date_style_names[@intCast(asInt(i32, st[4]))]) }) |v| pack.add(v);
+        if (st[5] == .boolean) for ([_]V{ str("hour12"), st[5] }) |v| pack.add(v);
         return Collection.make(false, pack.values.items);
     }
     fn newDateTimeFormat(args: []const V) V {
@@ -436,7 +377,6 @@ const IntlBuiltin = struct {
         const st = Collection.make(true, &.{ adoptOrEmpty(cfg.locale), if (cfg.tz) |t| adoptOrEmpty(t) else .undef, if (cfg.skeleton) |s| adoptOrEmpty(s) else .undef, num(@floatFromInt(cfg.date_style)), num(@floatFromInt(cfg.time_style)), if (cfg.hour12) |b| boolean(b) else .undef });
         return makeIntlObj("IntlDateTimeFormat", "format", dateFormatThunk, 1, dateResolvedThunk, st);
     }
-
     fn collatorCompareThunk(frame: Frame) V {
         defer Builtins.release(frame.args);
         const st = frame.env[0].collection.items;
@@ -458,7 +398,6 @@ const IntlBuiltin = struct {
         const st = Collection.make(true, &.{ adoptOrEmpty(cfg.locale), num(@floatFromInt(cfg.usage_idx)), num(@floatFromInt(cfg.sens_idx)), boolean(cfg.ignore_punct), boolean(cfg.numeric), num(@floatFromInt(cfg.case_first_idx)) });
         return makeIntlObj("IntlCollator", "compare", collatorCompareThunk, 2, collatorResolvedThunk, st);
     }
-
     fn pluralSelectThunk(frame: Frame) V {
         defer Builtins.release(frame.args);
         const st = frame.env[0].collection.items;
@@ -474,13 +413,8 @@ const IntlBuiltin = struct {
     }
     fn newPluralRules(args: []const V) V {
         defer Builtins.release(args);
-        const cfg = parseSimpleOpt(Builtins.arg(args, 0), Builtins.arg(args, 1), "type", &plural_type_names) catch return .undef;
-        return makeIntlObj("IntlPluralRules", "select", pluralSelectThunk, 1, pluralResolvedThunk, Collection.make(true, &.{ adoptOrEmpty(cfg.locale), num(@floatFromInt(cfg.idx)) }));
-    }
-
-    fn segmentsIterThunk(frame: Frame) V {
-        defer Builtins.release(frame.args);
-        return Collection.makeIterator(frame.env[0].collection, .values);
+        const cfg = parseTwoOpts(args, "type", &plural_type_names, 0, null, &.{}) catch return .undef;
+        return makeIntlObj("IntlPluralRules", "select", pluralSelectThunk, 1, pluralResolvedThunk, Collection.make(true, &.{ adoptOrEmpty(cfg.loc), num(@floatFromInt(cfg.a)) }));
     }
     fn segmentsContainingThunk(frame: Frame) V {
         defer Builtins.release(frame.args);
@@ -513,10 +447,7 @@ const IntlBuiltin = struct {
         defer out.deinit(allocator);
         for (segs) |sg| {
             const piece = RtHelpers.makeStr(text[sg.utf8_start..sg.utf8_end]);
-            const item = if (gran == 1)
-                Collection.make(false, &.{ str("segment"), piece, str("index"), num(@floatFromInt(sg.start_u16)), str("input"), input_v.read(), str("isWordLike"), boolean(sg.is_word_like) })
-            else
-                Collection.make(false, &.{ str("segment"), piece, str("index"), num(@floatFromInt(sg.start_u16)), str("input"), input_v.read() });
+            const item = if (gran == 1) Collection.make(false, &.{ str("segment"), piece, str("index"), num(@floatFromInt(sg.start_u16)), str("input"), input_v.read(), str("isWordLike"), boolean(sg.is_word_like) }) else Collection.make(false, &.{ str("segment"), piece, str("index"), num(@floatFromInt(sg.start_u16)), str("input"), input_v.read() });
             out.append(allocator, item) catch @panic("out of memory");
         }
         const total_u16: usize = if (segs.len > 0) segs[segs.len - 1].end_u16 else 0;
@@ -524,7 +455,12 @@ const IntlBuiltin = struct {
         defer items_arr.drop();
         const cont_fn = Callable.make(segmentsContainingThunk, 1, 0, &.{ items_arr.read(), num(@floatFromInt(total_u16)) });
         if (comptime feat.symbol) {
-            return Collection.make(false, &.{ str("\x00tag"), str("IntlSegments"), str("containing"), cont_fn, SymbolRuntime.makeWellKnown(SymbolRuntime.ITERATOR_ID, "Symbol.iterator"), Callable.make(segmentsIterThunk, 0, 0, &.{items_arr.read()}) });
+            return Collection.make(false, &.{ str("\x00tag"), str("IntlSegments"), str("containing"), cont_fn, SymbolRuntime.makeWellKnown(SymbolRuntime.ITERATOR_ID, "Symbol.iterator"), Callable.make(struct {
+                fn f(fr: Frame) V {
+                    defer Builtins.release(fr.args);
+                    return Collection.makeIterator(fr.env[0].collection, .values);
+                }
+            }.f, 0, 0, &.{items_arr.read()}) });
         }
         return Collection.make(false, &.{ str("\x00tag"), str("IntlSegments"), str("containing"), cont_fn });
     }
@@ -535,7 +471,125 @@ const IntlBuiltin = struct {
     }
     fn newSegmenter(args: []const V) V {
         defer Builtins.release(args);
-        const cfg = parseSimpleOpt(Builtins.arg(args, 0), Builtins.arg(args, 1), "granularity", &gran_names) catch return .undef;
-        return makeIntlObj("IntlSegmenter", "segment", segmenterSegmentThunk, 1, segmenterResolvedThunk, Collection.make(true, &.{ adoptOrEmpty(cfg.locale), num(@floatFromInt(cfg.idx)) }));
+        const cfg = parseTwoOpts(args, "granularity", &gran_names, 0, null, &.{}) catch return .undef;
+        return makeIntlObj("IntlSegmenter", "segment", segmenterSegmentThunk, 1, segmenterResolvedThunk, Collection.make(true, &.{ adoptOrEmpty(cfg.loc), num(@floatFromInt(cfg.a)) }));
+    }
+    fn rtfFormatThunk(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const st = frame.env[0].collection.items;
+        const val = NumberBuiltin.toNumber(Builtins.arg(frame.args, 0));
+        if (!std.math.isFinite(val)) return Flow.throwError("RangeError", "Invalid value");
+        var buf: [64]u8 = undefined;
+        const us = textOrThrow(Builtins.arg(frame.args, 1), &buf) catch return .undef;
+        var uid: i32 = -1;
+        inline for (rtf_units, 0..) |nm, i| if (eq(u8, us, nm) or (us.len == nm.len + 1 and us[nm.len] == 's' and eq(u8, us[0..nm.len], nm))) {
+            uid = @intCast(i);
+        };
+        if (uid < 0) return Flow.throwError("RangeError", "Invalid unit argument");
+        var loc_z: [260]u8 = undefined;
+        if (IcuLoader.formatRelativeTimeUtf8(toLocaleZ(st[0].str.bytes, &loc_z), val, uid, asInt(i32, st[2]), st[1].num == 0)) |out| return adoptOrEmpty(out);
+        var fbuf: [128]u8 = undefined;
+        const un = rtf_units[@intCast(uid)];
+        const out = if (val < 0) std.fmt.bufPrint(&fbuf, "{d} {s}{s} ago", .{ -val, un, if (-val == 1) "" else "s" }) else std.fmt.bufPrint(&fbuf, "in {d} {s}{s}", .{ val, un, if (val == 1) "" else "s" });
+        return RtHelpers.makeStr(out catch un);
+    }
+    fn parseTwoOpts(args: []const V, k1: []const u8, comptime v1: []const []const u8, d1: u8, k2: ?[]const u8, comptime v2: []const []const u8) Err!struct { loc: []u8, a: u8, b: u8 } {
+        const loc = try resolveLocale(Builtins.arg(args, 0));
+        errdefer allocator.free(loc);
+        const opts = try checkOptionsObj(Builtins.arg(args, 1));
+        const a = try optEnum(opts, k1, v1, d1);
+        const b = if (k2) |k| try optEnum(opts, k, v2, 0) else 0;
+        return .{ .loc = loc, .a = a, .b = b };
+    }
+    fn newRelativeTimeFormat(args: []const V) V {
+        defer Builtins.release(args);
+        const p = parseTwoOpts(args, "numeric", &rtf_num_names, 0, "style", &rtf_style_names) catch return .undef;
+        return makeIntlObj("IntlRelativeTimeFormat", "format", rtfFormatThunk, 2, struct {
+            fn f(fr: Frame) V {
+                defer Builtins.release(fr.args);
+                const st = fr.env[0].collection.items;
+                return Collection.make(false, &.{ str("locale"), st[0].read(), str("style"), str(rtf_style_names[asInt(usize, st[2])]), str("numeric"), str(rtf_num_names[asInt(usize, st[1])]), str("numberingSystem"), str("latn") });
+            }
+        }.f, Collection.make(true, &.{ adoptOrEmpty(p.loc), num(@floatFromInt(p.a)), num(@floatFromInt(p.b)) }));
+    }
+    fn listFormatImpl(frame: Frame, to_parts: bool) V {
+        defer Builtins.release(frame.args);
+        const st = frame.env[0].collection.items;
+        var items: std.ArrayList([]const u8) = .empty;
+        defer items.deinit(allocator);
+        const arg = Builtins.arg(frame.args, 0);
+        if (arg != .undef) {
+            if (arg != .collection or arg.collection.kind != .array) return Flow.throwError("TypeError", "List must be array");
+            for (arg.collection.items) |it| {
+                if (it != .str) return Flow.throwError("TypeError", "List elements must be strings");
+                items.append(allocator, it.str.bytes) catch @panic("out of memory");
+            }
+        }
+        var loc_z: [260]u8 = undefined;
+        const out = IcuLoader.formatListUtf8(toLocaleZ(st[0].str.bytes, &loc_z), items.items, asInt(i32, st[1]), asInt(i32, st[2])) orelse blk: {
+            var fb: std.ArrayList(u8) = .empty;
+            for (items.items, 0..) |it, i| {
+                if (i > 0) fb.appendSlice(allocator, ", ") catch @panic("out of memory");
+                fb.appendSlice(allocator, it) catch @panic("out of memory");
+            }
+            break :blk fb.toOwnedSlice(allocator) catch @panic("out of memory");
+        };
+        if (!to_parts) return adoptOrEmpty(out);
+        defer allocator.free(out);
+        var parts: std.ArrayList(V) = .empty;
+        defer parts.deinit(allocator);
+        var pos: usize = 0;
+        for (items.items) |it| {
+            const idx = std.mem.indexOfPos(u8, out, pos, it) orelse continue;
+            if (idx > pos) parts.append(allocator, Collection.make(false, &.{ str("type"), str("literal"), str("value"), RtHelpers.makeStr(out[pos..idx]) })) catch @panic("out of memory");
+            parts.append(allocator, Collection.make(false, &.{ str("type"), str("element"), str("value"), RtHelpers.makeStr(it) })) catch @panic("out of memory");
+            pos = idx + it.len;
+        }
+        if (pos < out.len) parts.append(allocator, Collection.make(false, &.{ str("type"), str("literal"), str("value"), RtHelpers.makeStr(out[pos..]) })) catch @panic("out of memory");
+        return Collection.make(true, parts.items);
+    }
+    fn newListFormat(args: []const V) V {
+        defer Builtins.release(args);
+        const p = parseTwoOpts(args, "type", &list_type_names, 0, "style", &rtf_style_names) catch return .undef;
+        const st = Collection.make(true, &.{ adoptOrEmpty(p.loc), num(@floatFromInt(p.a)), num(@floatFromInt(p.b)) });
+        defer st.drop();
+        return Collection.make(false, &.{ str("\x00tag"), str("IntlListFormat"), str("format"), Callable.make(struct {
+            fn f(fr: Frame) V {
+                return listFormatImpl(fr, false);
+            }
+        }.f, 1, 0, &.{st.read()}), str("formatToParts"), Callable.make(struct {
+            fn f(fr: Frame) V {
+                return listFormatImpl(fr, true);
+            }
+        }.f, 1, 0, &.{st.read()}), str("resolvedOptions"), Callable.make(struct {
+            fn f(fr: Frame) V {
+                defer Builtins.release(fr.args);
+                const cf = fr.env[0].collection.items;
+                return Collection.make(false, &.{ str("locale"), cf[0].read(), str("type"), str(list_type_names[asInt(usize, cf[1])]), str("style"), str(rtf_style_names[asInt(usize, cf[2])]) });
+            }
+        }.f, 0, 0, &.{st.read()}) });
+    }
+    fn dnOfThunk(frame: Frame) V {
+        defer Builtins.release(frame.args);
+        const st = frame.env[0].collection.items;
+        var buf: [64]u8 = undefined;
+        const code = textOrThrow(Builtins.arg(frame.args, 0), &buf) catch return .undef;
+        var loc_z: [260]u8 = undefined;
+        return if (IcuLoader.displayNameUtf8(toLocaleZ(st[0].str.bytes, &loc_z), code, asInt(u8, st[1]))) |out| adoptOrEmpty(out) else RtHelpers.makeStr(code);
+    }
+    fn newDisplayNames(args: []const V) V {
+        defer Builtins.release(args);
+        const p = parseTwoOpts(args, "type", &dn_type_names, 255, null, &.{}) catch return .undef;
+        if (p.a == 255) {
+            allocator.free(p.loc);
+            return Flow.throwError("TypeError", "Option type is required");
+        }
+        return makeIntlObj("IntlDisplayNames", "of", dnOfThunk, 1, struct {
+            fn f(fr: Frame) V {
+                defer Builtins.release(fr.args);
+                const st = fr.env[0].collection.items;
+                return Collection.make(false, &.{ str("locale"), st[0].read(), str("style"), str("long"), str("type"), str(dn_type_names[asInt(usize, st[1])]), str("fallback"), str("code") });
+            }
+        }.f, Collection.make(true, &.{ adoptOrEmpty(p.loc), num(@floatFromInt(p.a)) }));
     }
 };

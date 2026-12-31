@@ -189,12 +189,12 @@ const NodeDispatch = struct {
         if (comptime eq(u8, name, "fs_chmodSync")) return NodeFsExtra.chmodSync(args);
         if (comptime eq(u8, name, "fs_utimesSync")) return NodeFsExtra.utimesSync(args);
         if (comptime feat.async_rt) {
-            if (comptime eq(u8, name, "fsp_readFile")) return NodeFs.wrapAsync(NodeFs.readFileSync(args));
-            if (comptime eq(u8, name, "fsp_writeFile")) return NodeFs.wrapAsync(NodeFs.writeFileSync(args));
+            if (comptime eq(u8, name, "fsp_readFile")) return NodeFs37.fspReadFile(args);
+            if (comptime eq(u8, name, "fsp_writeFile")) return NodeFs37.fspWriteFile(args);
             if (comptime eq(u8, name, "fsp_appendFile")) return NodeFs.wrapAsync(NodeFs.appendFileSync(args));
             if (comptime eq(u8, name, "fsp_access")) return NodeFs.wrapAsync(NodeFs.accessSync(args));
-            if (comptime eq(u8, name, "fsp_stat")) return NodeFs.wrapAsync(NodeFs.statSync(args));
-            if (comptime eq(u8, name, "fsp_lstat")) return NodeFs.wrapAsync(NodeFs.lstatSync(args));
+            if (comptime eq(u8, name, "fsp_stat")) return NodeFs37.fspStat(args, true);
+            if (comptime eq(u8, name, "fsp_lstat")) return NodeFs37.fspStat(args, false);
             if (comptime eq(u8, name, "fsp_readdir")) return NodeFs.wrapAsync(NodeFs.readdirSync(args));
             if (comptime eq(u8, name, "fsp_mkdir")) return NodeFs.wrapAsync(NodeFs.mkdirSync(args));
             if (comptime eq(u8, name, "fsp_mkdtemp")) return NodeFs.wrapAsync(NodeFsExtra.mkdtempSync(args));

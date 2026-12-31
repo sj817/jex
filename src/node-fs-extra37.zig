@@ -388,6 +388,145 @@ const NodeFs37 = struct {
         return .undef;
     }
 
+    const FspCtx = struct {
+        promise: V,
+        enc: ?BufferEncoding = null,
+        throw_if_no_entry: bool = true,
+        want_bigint: bool = false,
+    };
+
+    fn decodeFspUtf8Fast(raw: []const u8) V {
+        if (raw.len == 0) return str("");
+        if (comptime use_arc) {
+            const mem = String.allocInline(raw.len);
+            @memcpy(mem.dst, raw);
+            const hdr: *String.Header = @ptrFromInt(mem.owner & ~@as(usize, 1));
+            if (Builtins.isAscii(mem.dst)) {
+                hdr.alloc_len = raw.len | (@as(usize, 1) << String.len_shift);
+                return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
+            }
+            if (std.unicode.utf8ValidateSlice(mem.dst)) {
+                hdr.alloc_len = raw.len | (@as(usize, 2) << String.len_shift);
+                return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
+            }
+            (V{ .str = .{ .bytes = mem.dst, .owner = mem.owner } }).drop();
+        }
+        return BufferBuiltin.decodeBytes(raw, .utf8);
+    }
+
+    fn onFspDone(done: *IoPool.DoneJob) void {
+        if (comptime !feat.async_rt) return;
+        const ctx: *FspCtx = @ptrCast(@alignCast(done.ctx.?));
+        const p = ctx.promise;
+        const enc = ctx.enc;
+        const throw_missing = ctx.throw_if_no_entry;
+        const want_bigint = ctx.want_bigint;
+        IoPool.work_alloc.destroy(ctx);
+        defer p.drop();
+        if (done.fs_err) |err| {
+            if ((done.kind == .fs_stat or done.kind == .fs_lstat) and !throw_missing and (err == error.FileNotFound or err == error.NotDir)) {
+                PromiseBuiltin.resolvePromise(p.collection, .undef);
+                return;
+            }
+            _ = NodeFs.throwFsError(err, done.err_op, done.err_path orelse "");
+            PromiseBuiltin.rejectPromise(p.collection, Flow.caught());
+            return;
+        }
+        switch (done.kind) {
+            .fs_read_file => {
+                const raw = done.bytes orelse &.{};
+                const val = if (enc) |e|
+                    (if (e == .utf8) decodeFspUtf8Fast(raw) else BufferBuiltin.decodeBytes(raw, e))
+                else
+                    BufferBuiltin.makeFromRaw(allocator.dupe(u8, raw) catch @panic("out of memory"), true);
+                PromiseBuiltin.resolvePromise(p.collection, val);
+            },
+            .fs_write_file, .fs_append_file => {
+                PromiseBuiltin.resolvePromise(p.collection, .undef);
+            },
+            .fs_stat, .fs_lstat => {
+                PromiseBuiltin.resolvePromise(p.collection, NodeFs.buildStats(done.stat.?, want_bigint));
+            },
+            else => {},
+        }
+    }
+
+    fn fspReadFile(args: []const V) V {
+        if (comptime !feat.async_rt) fail("Promise and async require async runtime");
+        if (!use_arc) fail("fs.promises.readFile requires ARC");
+        defer Builtins.release(args);
+        const path = NodeFs.requirePath(args, 0) orelse return NodeFs.wrapAsync(.undef);
+        const opt = Builtins.arg(args, 1);
+        const has_enc_opt = opt == .str or (opt == .collection and opt.collection.kind == .object and blk: {
+            const slot = opt.collection.lookup("encoding") orelse break :blk false;
+            break :blk slot.* != .undef and slot.* != .nil;
+        });
+        const enc = NodeFs.optEncoding(opt);
+        if (has_enc_opt and enc == null) {
+            _ = Flow.throwError("TypeError", "Unknown encoding");
+            return NodeFs.wrapAsync(.undef);
+        }
+        const p = Collection.makePromise();
+        const ctx = IoPool.work_alloc.create(FspCtx) catch @panic("out of memory");
+        ctx.* = .{ .promise = p.read(), .enc = enc };
+        IoPool.submit(.{
+            .kind = .fs_read_file,
+            .path = IoPool.dupeBytes(path),
+            .ctx = ctx,
+            .on_done = onFspDone,
+        });
+        return p;
+    }
+
+    fn fspWriteFile(args: []const V) V {
+        if (comptime !feat.async_rt) fail("Promise and async require async runtime");
+        if (!use_arc) fail("fs.promises.writeFile requires ARC");
+        defer Builtins.release(args);
+        const path = NodeFs.requirePath(args, 0) orelse return NodeFs.wrapAsync(.undef);
+        const opt = Builtins.arg(args, 2);
+        const enc_in = NodeFs.encodeInput(Builtins.arg(args, 1), opt) orelse return NodeFs.wrapAsync(.undef);
+        defer if (enc_in.owned) |o| allocator.free(o);
+        const flag: []const u8 = if (opt == .collection and opt.collection.kind == .object) blk: {
+            const sl = opt.collection.lookup("flag") orelse break :blk "w";
+            break :blk if (sl.* == .str) sl.str.bytes else "w";
+        } else "w";
+        const excl_w = eq(u8, flag, "wx") or eq(u8, flag, "wx+") or eq(u8, flag, "xw") or eq(u8, flag, "xw+");
+        const excl_a = eq(u8, flag, "ax") or eq(u8, flag, "ax+") or eq(u8, flag, "xa") or eq(u8, flag, "xa+");
+        const append = eq(u8, flag, "a") or eq(u8, flag, "a+");
+        const p = Collection.makePromise();
+        const ctx = IoPool.work_alloc.create(FspCtx) catch @panic("out of memory");
+        ctx.* = .{ .promise = p.read() };
+        IoPool.submit(.{
+            .kind = .fs_write_file,
+            .path = IoPool.dupeBytes(path),
+            .data = IoPool.dupeBytes(enc_in.bytes),
+            .flag_excl = excl_w or excl_a,
+            .flag_trunc = excl_w,
+            .flag_append = append,
+            .ctx = ctx,
+            .on_done = onFspDone,
+        });
+        return p;
+    }
+
+    fn fspStat(args: []const V, comptime follow: bool) V {
+        if (comptime !feat.async_rt) fail("Promise and async require async runtime");
+        if (!use_arc) fail("fs.promises.stat requires ARC");
+        defer Builtins.release(args);
+        const path = NodeFs.requirePath(args, 0) orelse return NodeFs.wrapAsync(.undef);
+        const opts = NodeFs.parseStatOpts(Builtins.arg(args, 1)) orelse return NodeFs.wrapAsync(.undef);
+        const p = Collection.makePromise();
+        const ctx = IoPool.work_alloc.create(FspCtx) catch @panic("out of memory");
+        ctx.* = .{ .promise = p.read(), .throw_if_no_entry = opts.throw_if_no_entry, .want_bigint = opts.want_bigint };
+        IoPool.submit(.{
+            .kind = if (follow) .fs_stat else .fs_lstat,
+            .path = IoPool.dupeBytes(path),
+            .ctx = ctx,
+            .on_done = onFspDone,
+        });
+        return p;
+    }
+
     fn cleanup() void {
         while (watchers.items.len > 0) {
             stopWatcherAt(watchers.items.len - 1);

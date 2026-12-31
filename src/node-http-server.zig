@@ -1,57 +1,14 @@
-// Native node:http server runtime: HttpHeaderPair, PendingExchange, ExchangePool, HttpServer, HttpServerRuntime, NodeHttpServer.
-// SWAR 64-bit case-folding header matcher, stride-4 head-end scanner, and pre-baked status line table.
+// Native node:http server runtime: HttpSwar, PendingExchange, ExchangePool, HttpServer, HttpServerRuntime, NodeHttpServer, WsServerHub.
 const HttpSwar = struct {
-    inline fn foldMask(comptime s: []const u8) u64 {
-        comptime var m: u64 = 0;
-        inline for (s, 0..) |c, i| {
-            if (c >= 'a' and c <= 'z') m |= (@as(u64, 0x20) << @intCast(i * 8));
-        }
-        return m;
-    }
-    inline fn eq8(p: []const u8, off: usize, comptime lit: *const [8]u8) bool {
-        const w = std.mem.readInt(u64, p[off..][0..8], .little);
-        return (w | comptime foldMask(lit)) == comptime std.mem.readInt(u64, lit, .little);
-    }
-    inline fn eq4(p: []const u8, off: usize, comptime lit: *const [4]u8) bool {
-        const w = std.mem.readInt(u32, p[off..][0..4], .little);
-        return (w | comptime @as(u32, @truncate(foldMask(lit)))) == comptime std.mem.readInt(u32, lit, .little);
-    }
-    inline fn eq2(p: []const u8, off: usize, comptime lit: *const [2]u8) bool {
-        const w = std.mem.readInt(u16, p[off..][0..2], .little);
-        return (w | comptime @as(u16, @truncate(foldMask(lit)))) == comptime std.mem.readInt(u16, lit, .little);
-    }
-    inline fn eqTail(p: []const u8, comptime lit: []const u8) bool {
-        if (comptime lit.len >= 8) {
-            return eq8(p, 0, lit[0..8]) and eqTail(p[8..], lit[8..]);
-        } else if (comptime lit.len >= 4) {
-            return eq4(p, 0, lit[0..4]) and eqTail(p[4..], lit[4..]);
-        } else if (comptime lit.len >= 2) {
-            return eq2(p, 0, lit[0..2]) and eqTail(p[2..], lit[2..]);
-        } else if (comptime lit.len == 1) {
-            const c = lit[0];
-            return if (c >= 'a' and c <= 'z') (p[0] | 0x20) == c else p[0] == c;
-        }
-        return true;
-    }
+    const static_hdrs = std.StaticStringMap(void).initComptime(.{ .{"host"}, .{"etag"}, .{"date"}, .{"vary"}, .{"accept"}, .{"origin"}, .{"cookie"}, .{"expect"}, .{"referer"}, .{"location"}, .{"connection"}, .{"user-agent"}, .{"keep-alive"}, .{"set-cookie"}, .{"content-type"}, .{"x-powered-by"}, .{"authorization"}, .{"if-none-match"}, .{"cache-control"}, .{"content-length"}, .{"sec-fetch-mode"}, .{"sec-fetch-site"}, .{"sec-fetch-dest"}, .{"accept-encoding"}, .{"accept-language"}, .{"x-forwarded-for"}, .{"content-encoding"}, .{"x-requested-with"}, .{"transfer-encoding"} });
     inline fn eqlLower(name: []const u8, comptime lower: []const u8) bool {
-        if (name.len != lower.len) return false;
-        return eqTail(name, lower);
+        return name.len == lower.len and std.ascii.eqlIgnoreCase(name, lower);
     }
-    inline fn matchStaticLower(name: []const u8) ?[]const u8 {
-        return switch (name.len) {
-            4 => if (eq4(name, 0, "host")) "host" else if (eq4(name, 0, "etag")) "etag" else if (eq4(name, 0, "date")) "date" else if (eq4(name, 0, "vary")) "vary" else null,
-            6 => if (eqTail(name, "accept")) "accept" else if (eqTail(name, "origin")) "origin" else if (eqTail(name, "cookie")) "cookie" else if (eqTail(name, "expect")) "expect" else null,
-            7 => if (eqTail(name, "referer")) "referer" else null,
-            8 => if (eq8(name, 0, "location")) "location" else null,
-            10 => if (eqTail(name, "connection")) "connection" else if (eqTail(name, "user-agent")) "user-agent" else if (eqTail(name, "keep-alive")) "keep-alive" else if (eqTail(name, "set-cookie")) "set-cookie" else null,
-            12 => if (eqTail(name, "content-type")) "content-type" else if (eqTail(name, "x-powered-by")) "x-powered-by" else null,
-            13 => if (eqTail(name, "authorization")) "authorization" else if (eqTail(name, "if-none-match")) "if-none-match" else if (eqTail(name, "cache-control")) "cache-control" else null,
-            14 => if (eqTail(name, "content-length")) "content-length" else if (eqTail(name, "sec-fetch-mode")) "sec-fetch-mode" else if (eqTail(name, "sec-fetch-site")) "sec-fetch-site" else if (eqTail(name, "sec-fetch-dest")) "sec-fetch-dest" else null,
-            15 => if (eqTail(name, "accept-encoding")) "accept-encoding" else if (eqTail(name, "accept-language")) "accept-language" else if (eqTail(name, "x-forwarded-for")) "x-forwarded-for" else null,
-            16 => if (eqTail(name, "content-encoding")) "content-encoding" else if (eqTail(name, "x-requested-with")) "x-requested-with" else null,
-            17 => if (eqTail(name, "transfer-encoding")) "transfer-encoding" else null,
-            else => null,
-        };
+    fn matchStaticLower(name: []const u8) ?[]const u8 {
+        if (name.len < 4 or name.len > 17) return null;
+        var buf: [17]u8 = undefined;
+        for (name, 0..) |c, i| buf[i] = std.ascii.toLower(c);
+        return if (static_hdrs.getIndex(buf[0..name.len])) |idx| static_hdrs.keys()[idx] else null;
     }
     inline fn findHeaderEnd(buf: []const u8) ?usize {
         if (buf.len < 4) return null;
@@ -59,32 +16,16 @@ const HttpSwar = struct {
         var i: usize = 0;
         while (i + 4 <= buf.len) {
             if (std.mem.readInt(u32, buf[i..][0..4], .little) == target) return i;
-            const b = buf[i + 3];
-            i += if (b == '\r' or b == '\n') 1 else 4;
+            i += if (buf[i + 3] == '\r' or buf[i + 3] == '\n') 1 else 4;
         }
         return null;
     }
-    inline fn statusLine(code: u16) ?[]const u8 {
-        return switch (code) {
-            200 => "HTTP/1.1 200 OK\r\n",
-            201 => "HTTP/1.1 201 Created\r\n",
-            204 => "HTTP/1.1 204 No Content\r\n",
-            301 => "HTTP/1.1 301 Moved Permanently\r\n",
-            302 => "HTTP/1.1 302 Found\r\n",
-            304 => "HTTP/1.1 304 Not Modified\r\n",
-            400 => "HTTP/1.1 400 Bad Request\r\n",
-            401 => "HTTP/1.1 401 Unauthorized\r\n",
-            403 => "HTTP/1.1 403 Forbidden\r\n",
-            404 => "HTTP/1.1 404 Not Found\r\n",
-            422 => "HTTP/1.1 422 Unprocessable Content\r\n",
-            500 => "HTTP/1.1 500 Internal Server Error\r\n",
-            else => null,
-        };
+    fn statusLine(code: u16) ?[]const u8 {
+        inline for (.{ .{ 200, "200 OK" }, .{ 201, "201 Created" }, .{ 204, "204 No Content" }, .{ 301, "301 Moved Permanently" }, .{ 302, "302 Found" }, .{ 304, "304 Not Modified" }, .{ 400, "400 Bad Request" }, .{ 401, "401 Unauthorized" }, .{ 403, "403 Forbidden" }, .{ 404, "404 Not Found" }, .{ 422, "422 Unprocessable Content" }, .{ 500, "500 Internal Server Error" } }) |p| if (code == p[0]) return "HTTP/1.1 " ++ p[1] ++ "\r\n";
+        return null;
     }
 };
-
 const HttpHeaderPair = struct { name: []const u8, value: []const u8, name_owned: bool = true, value_owned: bool = true };
-
 const PendingExchange = struct {
     const work_alloc = std.heap.smp_allocator;
     method: []const u8 = &.{},
@@ -110,9 +51,8 @@ const PendingExchange = struct {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         if (self.method_owned) RtHelpers.freeConstBytes(work_alloc, self.method);
         if (self.http_ver_owned) RtHelpers.freeConstBytes(work_alloc, self.http_version);
-        inline for (.{ self.url, self.req_body, self.status_message, self.res_body }) |s| RtHelpers.freeBytes(work_alloc, s);
-        NodeHttpClient.resetPairs(work_alloc, &self.req_headers, 32);
-        NodeHttpClient.resetPairs(work_alloc, &self.res_headers, 32);
+        inline for (.{ self.url, self.req_body, self.status_message, self.res_body }) |b| RtHelpers.freeBytes(work_alloc, b);
+        inline for (.{ &self.req_headers, &self.res_headers }) |h| NodeHttpClient.resetPairs(work_alloc, h, 32);
         self.* = .{ .req_headers = self.req_headers, .res_headers = self.res_headers };
         ExchangePool.recycle(self);
     }
@@ -131,16 +71,15 @@ const PendingExchange = struct {
     fn abort(self: *PendingExchange) void {
         if (self.fast_wait) return self.signalFast(3);
         self.mutex.lockUncancelable(global_io);
+        defer self.mutex.unlock(global_io);
         self.aborted = true;
         self.cond.signal(global_io);
-        self.mutex.unlock(global_io);
     }
     fn abortAndRelease(self: *PendingExchange) void {
         self.abort();
         self.release();
     }
 };
-
 const ExchangePool = struct {
     const work_alloc = std.heap.smp_allocator;
     const cap = 64;
@@ -150,23 +89,12 @@ const ExchangePool = struct {
     var ex_q: [cap]*PendingExchange = undefined;
     var hb_n: usize = 0;
     var hb_q: [cap]std.ArrayList(HttpHeaderPair) = undefined;
-    fn popPool(comptime T: type, q: *[cap]T, n: *usize) ?T {
-        if (n.* == 0) return null;
-        n.* -= 1;
-        return q[n.*];
-    }
     fn pushPool(comptime T: type, q: *[cap]T, n: *usize, v: T) bool {
         mu.lockUncancelable(global_io);
         defer mu.unlock(global_io);
         if (closed or n.* >= cap) return false;
-        q[n.*] = v;
-        n.* += 1;
+        q[n.*], n.* = .{ v, n.* + 1 };
         return true;
-    }
-    fn destroyEx(ex: *PendingExchange) void {
-        ex.req_headers.deinit(work_alloc);
-        ex.res_headers.deinit(work_alloc);
-        work_alloc.destroy(ex);
     }
     fn recycle(ex: *PendingExchange) void {
         if (!pushPool(*PendingExchange, &ex_q, &ex_n, ex)) destroyEx(ex);
@@ -176,21 +104,26 @@ const ExchangePool = struct {
         if (list.capacity > 0 and !pushPool(std.ArrayList(HttpHeaderPair), &hb_q, &hb_n, list.*)) list.deinit(work_alloc);
         list.* = .empty;
     }
+    fn destroyEx(ex: *PendingExchange) void {
+        inline for (.{ &ex.req_headers, &ex.res_headers }) |h| h.deinit(work_alloc);
+        work_alloc.destroy(ex);
+    }
     fn cleanup() void {
         mu.lockUncancelable(global_io);
         defer mu.unlock(global_io);
         closed = true;
-        while (popPool(*PendingExchange, &ex_q, &ex_n)) |ex| destroyEx(ex);
+        for (ex_q[0..ex_n]) |ex| destroyEx(ex);
         for (hb_q[0..hb_n]) |*h| h.deinit(work_alloc);
-        hb_n = 0;
+        ex_n, hb_n = .{ 0, 0 };
     }
 };
-
 const HttpServer = struct {
     request_listeners: std.ArrayList(V) = .empty,
     listening_listeners: std.ArrayList(V) = .empty,
     close_listeners: std.ArrayList(V) = .empty,
     error_listeners: std.ArrayList(V) = .empty,
+    upgrade_listeners: std.ArrayList(V) = .empty,
+    ws_conns: std.ArrayList(*WsServerConn) = .empty,
     listening: bool = false,
     closed: bool = false,
     stopping: bool = false,
@@ -200,44 +133,46 @@ const HttpServer = struct {
     bound_port: u16 = 0,
     listen_sock: HttpNbIo.Sock = HttpNbIo.invalid_sock,
     conns: std.ArrayList(*HttpNbConn) = .empty,
-
     fn clearListeners(self: *HttpServer) void {
-        RtHelpers.clearVLists(.{ &self.request_listeners, &self.listening_listeners, &self.close_listeners, &self.error_listeners });
+        RtHelpers.clearVLists(.{ &self.request_listeners, &self.listening_listeners, &self.close_listeners, &self.error_listeners, &self.upgrade_listeners });
     }
     fn stopListen(self: *HttpServer) void {
         self.stopping = true;
-        if (self.listen_sock != HttpNbIo.invalid_sock) {
-            HttpNbIo.nbClose(self.listen_sock);
-            self.listen_sock = HttpNbIo.invalid_sock;
-        }
-    }
-    fn closeIdleConns(self: *HttpServer) void {
-        var i: usize = self.conns.items.len;
-        while (i > 0) {
-            i -= 1;
-            const c = self.conns.items[i];
-            if (c.isIdle()) c.drainAndClose();
-        }
+        if (self.listen_sock != HttpNbIo.invalid_sock) HttpNbIo.nbClose(self.listen_sock);
+        self.listen_sock = HttpNbIo.invalid_sock;
     }
     fn checkIdle(self: *HttpServer) bool {
-        if (self.stopping) self.closeIdleConns();
+        if (self.stopping) {
+            var i = self.conns.items.len;
+            while (i > 0) {
+                i -= 1;
+                if (self.conns.items[i].isIdle()) self.conns.items[i].drainAndClose();
+            }
+        }
         return self.conns.items.len == 0;
     }
     fn forceStop(self: *HttpServer) void {
         self.stopListen();
+        while (self.ws_conns.items.len > 0) WsServerHub.remove(self.ws_conns.items[self.ws_conns.items.len - 1]);
         while (self.conns.items.len > 0) self.conns.items[self.conns.items.len - 1].closeSocket();
         self.has_ready_pipeline = false;
     }
     fn deinit(self: *HttpServer) void {
         if (std.mem.indexOfScalar(*HttpServer, HttpServerRuntime.all_servers.items, self)) |i| _ = HttpServerRuntime.all_servers.swapRemove(i);
         self.forceStop();
+        self.ws_conns.deinit(allocator);
         self.conns.deinit(allocator);
         self.clearListeners();
         RtHelpers.freeBytes(allocator, self.bound_host);
         allocator.destroy(self);
     }
+    fn findWs(self: *HttpServer, conn: *HttpNbConn) ?*WsServerConn {
+        for (self.ws_conns.items) |w| if (w.conn == conn) return w;
+        return null;
+    }
     fn dispatchParsed(srv: *HttpServer, conn: *HttpNbConn, raw_head: []const u8, method: []const u8, url_off: u32, url_len: u32, is_http10: bool, body_owned: []u8) void {
         conn.state = .awaiting_res;
+        if (srv.upgrade_listeners.items.len > 0 and body_owned.len == 0) if (WsServerConn.findKey(raw_head, conn.hdr_spans.items)) |k| return WsServerHub.upgrade(srv, conn, k, raw_head, method, url_off, url_len, is_http10);
         const pair = HttpObjPool.acquireServerPair(conn, raw_head, method, url_off, url_len, is_http10, conn.hdr_spans.items, body_owned);
         const inc_v, const res_v = .{ Collection.makeHttpIncoming(pair.inc), Collection.makeHttpServerRes(pair.res) };
         defer inc_v.drop();
@@ -249,16 +184,15 @@ const HttpServer = struct {
         if (comptime feat.async_rt) if (pending == null) Microtasks.drainTick();
     }
     fn reaches(self: *const HttpServer, target: *Collection) bool {
-        return RtHelpers.reachesLists(.{ self.request_listeners.items, self.listening_listeners.items, self.close_listeners.items, self.error_listeners.items }, target);
+        for (self.ws_conns.items) |w| if (NetEventList.reachesAll(&w.listeners, target)) return true;
+        return RtHelpers.reachesLists(.{ self.request_listeners.items, self.listening_listeners.items, self.close_listeners.items, self.error_listeners.items, self.upgrade_listeners.items }, target);
     }
 };
-
 const HttpServerRuntime = struct {
     const PollEntry = struct { srv: *HttpServer, conn: ?*HttpNbConn, fd_idx: usize };
     var active_servers: std.ArrayList(*Collection) = .empty;
     var all_servers: std.ArrayList(*HttpServer) = .empty;
     const scheduleCallback = RtHelpers.scheduleCallback;
-
     fn hasActive() bool {
         return active_servers.items.len > 0;
     }
@@ -267,14 +201,10 @@ const HttpServerRuntime = struct {
         return false;
     }
     fn acceptLoop(srv: *HttpServer) bool {
-        var did = false;
-        var n: usize = 0;
+        var did, var n: usize = .{ false, 0 };
         while (!srv.stopping and srv.listen_sock != HttpNbIo.invalid_sock and n < HttpNbIo.max_accept_batch) : (n += 1) {
             const s = HttpNbIo.nbAccept(srv.listen_sock) orelse break;
-            const c = allocator.create(HttpNbConn) catch {
-                HttpNbIo.nbClose(s);
-                break;
-            };
+            const c = allocator.create(HttpNbConn) catch break;
             c.* = .{ .srv = srv, .sock = s };
             srv.conns.append(allocator, c) catch @panic("out of memory");
             did = true;
@@ -313,8 +243,7 @@ const HttpServerRuntime = struct {
     }
     fn pushPollFd(fds_s: *[64]HttpNbIo.PollFd, ent_s: *[64]PollEntry, fds_h: *std.ArrayList(HttpNbIo.PollFd), ent_h: *std.ArrayList(PollEntry), count: *usize, use_h: *bool, f: HttpNbIo.PollFd, e: PollEntry) void {
         if (!use_h.* and count.* < 64) {
-            fds_s[count.*] = f;
-            ent_s[count.*] = e;
+            fds_s[count.*], ent_s[count.*] = .{ f, e };
         } else {
             if (!use_h.*) {
                 fds_h.appendSlice(allocator, fds_s[0..count.*]) catch @panic("out of memory");
@@ -335,16 +264,11 @@ const HttpServerRuntime = struct {
         const snap = if (n_srv <= 8) snap_stack[0..n_srv] else snap_heap;
         for (active_servers.items, 0..) |c, i| snap[i] = c.read().collection;
         defer for (snap) |c| c.drop();
-        var fds_stack: [64]HttpNbIo.PollFd = undefined;
-        var entries_stack: [64]PollEntry = undefined;
-        var fds_heap: std.ArrayList(HttpNbIo.PollFd) = .empty;
-        var entries_heap: std.ArrayList(PollEntry) = .empty;
+        var fds_stack: [64]HttpNbIo.PollFd, var entries_stack: [64]PollEntry = .{ undefined, undefined };
+        var fds_heap: std.ArrayList(HttpNbIo.PollFd), var entries_heap: std.ArrayList(PollEntry) = .{ .empty, .empty };
         defer fds_heap.deinit(allocator);
         defer entries_heap.deinit(allocator);
-        var fd_count: usize = 0;
-        var use_heap = false;
-        var did_work = false;
-        var any_pipe = false;
+        var fd_count: usize, var use_heap, var did_work, var any_pipe = .{ 0, false, false, false };
         for (snap) |srv_col| {
             const srv = srv_col.data.http_server.?;
             if (srv.has_ready_pipeline) {
@@ -355,7 +279,7 @@ const HttpServerRuntime = struct {
                 pushPollFd(&fds_stack, &entries_stack, &fds_heap, &entries_heap, &fd_count, &use_heap, .{ .fd = srv.listen_sock, .events = HttpNbIo.ev_in, .revents = 0 }, .{ .srv = srv, .conn = null, .fd_idx = fd_count });
             }
             for (srv.conns.items) |c| if (!c.closed and c.sock != HttpNbIo.invalid_sock) {
-                var ev: i16 = if (c.sent_fin or (c.state != .awaiting_res and c.state != .closing)) HttpNbIo.ev_in else 0;
+                var ev: i16 = if (c.sent_fin or srv.findWs(c) != null or (c.state != .awaiting_res and c.state != .closing)) HttpNbIo.ev_in else 0;
                 if (c.outLen() > 0) ev |= HttpNbIo.ev_out;
                 if (ev != 0) {
                     c.retain();
@@ -371,17 +295,17 @@ const HttpServerRuntime = struct {
             if (pending != null) break;
             const rev = fds[e.fd_idx].revents;
             if (e.conn) |c| {
-                const pipe_ready = c.state == .read_head and c.read_pos < c.read_len;
-                if ((rev != 0 or pipe_ready) and handleConnEvents(c, rev)) did_work = true;
+                if (e.srv.findWs(c)) |w| {
+                    if ((rev != 0 or w.recv_buf.items.len > w.recv_pos) and WsServerHub.handlePoll(w, rev)) did_work = true;
+                } else if ((rev != 0 or (c.state == .read_head and c.read_pos < c.read_len)) and handleConnEvents(c, rev)) did_work = true;
             } else if (rev & HttpNbIo.ev_in != 0 and acceptLoop(e.srv)) did_work = true;
         }
+        const now = EventLoop.monotonicNs();
         for (snap) |srv_col| {
             const srv = srv_col.data.http_server.?;
-            const now = EventLoop.monotonicNs();
             var ci: usize = srv.conns.items.len;
-            while (ci > 0) {
-                ci -= 1;
-                const c = srv.conns.items[ci];
+            while (ci > 0) : (ci -= 1) {
+                const c = srv.conns.items[ci - 1];
                 if (!c.closed and c.sent_fin and c.outLen() == 0 and now - c.fin_ns > 5000 * std.time.ns_per_ms) c.drainAndClose();
             }
             if (srv.closed and pending == null and srv.checkIdle()) {
@@ -406,11 +330,11 @@ const HttpServerRuntime = struct {
         while (all_servers.items.len > 0) all_servers.pop().?.clearListeners();
         all_servers.deinit(allocator);
         active_servers, all_servers = .{ .empty, .empty };
+        WsServerHub.cleanup();
         ExchangePool.cleanup();
         HttpNbIo.cleanup();
     }
 };
-
 const NodeHttpServer = struct {
     const eq = std.mem.eql;
     const static_methods = std.StaticStringMap(void).initComptime(.{ .{"GET"}, .{"POST"}, .{"PUT"}, .{"DELETE"}, .{"PATCH"}, .{"HEAD"}, .{"OPTIONS"}, .{"CONNECT"}, .{"TRACE"} });
@@ -420,8 +344,7 @@ const NodeHttpServer = struct {
     fn statusPhrase(code: u16) []const u8 {
         if (code == 300) return "Multiple Choices";
         if (code == 418) return "I'm a Teapot";
-        if (code <= 1023) if (@as(std.http.Status, @enumFromInt(@as(u10, @intCast(code)))).phrase()) |p| return p;
-        return "unknown";
+        return if (code <= 1023) (@as(std.http.Status, @enumFromInt(@as(u10, @intCast(code)))).phrase() orelse "unknown") else "unknown";
     }
     fn createServer(args: []const V) V {
         if (!use_arc) fail("node:http requires ARC");
@@ -476,7 +399,7 @@ const NodeHttpServer = struct {
         if (comptime eq(u8, name, "address")) return if (!srv.listening) .nil else Collection.make(false, &.{ str("address"), RtHelpers.makeStr(srv.bound_host), str("family"), str(if (srv.bound_addr == .ip4) "IPv4" else "IPv6"), str("port"), num(@floatFromInt(srv.bound_port)) });
         if (comptime eq(u8, name, "on") or eq(u8, name, "once") or eq(u8, name, "addListener")) {
             if (Builtins.arg(args, 0) != .str or Builtins.arg(args, 1) != .callable) return Flow.throwError("TypeError", "Server.on requires event name and callback");
-            inline for (.{ .{ "request", &srv.request_listeners }, .{ "listening", &srv.listening_listeners }, .{ "close", &srv.close_listeners }, .{ "error", &srv.error_listeners } }) |p| if (eq(u8, args[0].str.bytes, p[0])) p[1].append(allocator, args[1].read()) catch @panic("out of memory");
+            inline for (.{ .{ "request", &srv.request_listeners }, .{ "listening", &srv.listening_listeners }, .{ "close", &srv.close_listeners }, .{ "error", &srv.error_listeners }, .{ "upgrade", &srv.upgrade_listeners } }) |p| if (eq(u8, args[0].str.bytes, p[0])) p[1].append(allocator, args[1].read()) catch @panic("out of memory");
             return base.read();
         }
         if (comptime eq(u8, name, "off") or eq(u8, name, "removeListener")) return base.read();
@@ -491,5 +414,179 @@ const NodeHttpServer = struct {
     const resMethod = NodeHttpAgent.resMethod;
     fn isResEnded(res_col: *const Collection) bool {
         return res_col.data.http_server_res.?.writable_ended or res_col.data.http_server_res.?.destroyed;
+    }
+};
+const WsServerHub = struct {
+    var next_id: u32 = 1;
+    var map: std.AutoHashMapUnmanaged(u32, *WsServerConn) = .empty;
+    fn lookup(f: Frame) ?*WsServerConn {
+        return if (f.env.len > 0 and f.env[0] == .num) map.get(@intFromFloat(f.env[0].num)) else null;
+    }
+    fn remove(w: *WsServerConn) void {
+        _ = map.remove(w.id);
+        if (std.mem.indexOfScalar(*WsServerConn, w.srv.ws_conns.items, w)) |i| _ = w.srv.ws_conns.swapRemove(i);
+        w.clearListeners();
+        inline for (.{ &w.recv_buf, &w.frag_buf }) |b| b.deinit(allocator);
+        w.conn.release();
+        allocator.destroy(w);
+    }
+    fn cleanup() void {
+        map.deinit(allocator);
+        map = .empty;
+    }
+    fn sendOrPing(comptime is_ping: bool, f: Frame) V {
+        defer Builtins.release(f.args);
+        const w = lookup(f) orelse return .undef;
+        if (!is_ping and (f.args.len == 0 or w.ready_state != 1)) return .undef;
+        const bin: ?[]const u8 = if (f.args.len == 0) &.{} else BinaryViews.extractBytes(f.args[0]) orelse if (f.args[0] == .collection and f.args[0].collection.kind == .blob) f.args[0].collection.data.blob.?.data else null;
+        var owned: ?[]u8 = null;
+        defer if (owned) |t| allocator.free(t);
+        const p = bin orelse if (f.args[0] == .str) f.args[0].str.bytes else if (is_ping) &.{} else blk: {
+            owned = RtHelpers.toWebString(f.args[0]);
+            break :blk owned.?;
+        };
+        w.sendFrame(if (is_ping) 0x9 else if (bin != null) 0x2 else 0x1, p);
+        return .undef;
+    }
+    fn closeFn(f: Frame) V {
+        defer Builtins.release(f.args);
+        const w = lookup(f) orelse return .undef;
+        if (w.ready_state >= 2) return .undef;
+        const code: u16 = if (f.args.len > 0 and f.args[0] == .num) @intFromFloat(@trunc(f.args[0].num)) else 1000;
+        const ro: ?[]u8 = if (f.args.len > 1 and f.args[1] != .undef) RtHelpers.toWebString(f.args[1]) else null;
+        defer if (ro) |r| allocator.free(r);
+        var buf: [125]u8 = undefined;
+        std.mem.writeInt(u16, buf[0..2], code, .big);
+        const r: []const u8 = ro orelse "";
+        @memcpy(buf[2 .. 2 + @min(r.len, 123)], r[0..@min(r.len, 123)]);
+        w.sendClose(buf[0 .. 2 + @min(r.len, 123)]);
+        return .undef;
+    }
+    fn reg(comptime m: u8) *const fn (Frame) V {
+        return struct {
+            fn f(fr: Frame) V {
+                defer Builtins.release(fr.args);
+                const w = lookup(fr) orelse return .undef;
+                if (Builtins.arg(fr.args, 0) == .str and Builtins.arg(fr.args, 1) == .callable) inline for (.{ "message", "close", "pong", "error" }, 0..) |e, i| if (std.mem.eql(u8, fr.args[0].str.bytes, e)) {
+                    if (m == 2) w.listeners[i].remove(fr.args[1]) else w.listeners[i].add(fr.args[1], m == 1);
+                };
+                return if (w.js_obj) |o| o.read() else .undef;
+            }
+        }.f;
+    }
+    fn act(comptime is_ping: bool) *const fn (Frame) V {
+        return struct {
+            fn f(fr: Frame) V {
+                return sendOrPing(is_ping, fr);
+            }
+        }.f;
+    }
+    // __REST__
+    fn drainFrames(w: *WsServerConn) bool {
+        var did = false;
+        while (w.ready_state < 3 and pending == null) {
+            const avail = w.recv_buf.items[w.recv_pos..];
+            if (avail.len < 2) break;
+            if ((avail[0] & 0x70) != 0) return blk: {
+                w.failProto();
+                break :blk did;
+            };
+            const fin, const op, const masked = .{ (avail[0] & 0x80) != 0, avail[0] & 0x0F, (avail[1] & 0x80) != 0 };
+            var plen: u64, var off: usize = .{ avail[1] & 0x7F, 2 };
+            if (plen == 126) {
+                if (avail.len < 4) break;
+                plen, off = .{ std.mem.readInt(u16, avail[2..4], .big), 4 };
+            } else if (plen == 127) {
+                if (avail.len < 10) break;
+                if ((avail[2] & 0x80) != 0) {
+                    w.failProto();
+                    break;
+                }
+                plen, off = .{ std.mem.readInt(u64, avail[2..10], .big), 10 };
+            }
+            if ((op >= 8 and (!fin or plen > 125)) or plen > WsServerConn.max_msg) {
+                w.failProto();
+                break;
+            }
+            const moff = off;
+            if (masked) off += 4;
+            const len: usize = @intCast(plen);
+            if (avail.len < off + len) break;
+            const payload = allocator.alloc(u8, len) catch @panic("out of memory");
+            defer allocator.free(payload);
+            if (len > 0) @memcpy(payload, avail[off .. off + len]);
+            if (masked) for (payload, 0..) |*b, i| {
+                b.* ^= avail[moff + (i & 3)];
+            };
+            w.recv_pos, did = .{ w.recv_pos + off + len, true };
+            if (!w.dispatchFrame(fin, op, payload)) break;
+        }
+        if (w.ready_state < 3 and w.recv_pos >= w.recv_buf.items.len) {
+            w.recv_pos = 0;
+            w.recv_buf.clearRetainingCapacity();
+        } else if (w.ready_state < 3 and w.recv_pos > 4096) {
+            const rem = w.recv_buf.items.len - w.recv_pos;
+            std.mem.copyForwards(u8, w.recv_buf.items[0..rem], w.recv_buf.items[w.recv_pos..]);
+            w.recv_buf.items.len, w.recv_pos = .{ rem, 0 };
+        }
+        return did;
+    }
+    fn handlePoll(w: *WsServerConn, rev: i16) bool {
+        var did, const c = .{ false, w.conn };
+        if (rev & HttpNbIo.ev_out != 0 and c.outLen() > 0) {
+            c.flushOut();
+            did = true;
+        }
+        if (!c.closed and (rev & HttpNbIo.ev_in != 0)) {
+            var tmp: [16384]u8 = undefined;
+            while (!c.closed and w.ready_state < 3) {
+                const r = HttpNbIo.nbRecv(c.sock, &tmp);
+                if (r.status == .ok and r.n > 0) {
+                    w.recv_buf.appendSlice(allocator, tmp[0..r.n]) catch @panic("out of memory");
+                    did = true;
+                    continue;
+                }
+                if (r.status == .err or (r.status == .ok and r.n == 0)) {
+                    _ = drainFrames(w);
+                    if (w.ready_state < 3) w.finalize(1006, "", false);
+                    return true;
+                }
+                break;
+            }
+        }
+        if (w.ready_state < 3 and drainFrames(w)) did = true;
+        if (w.ready_state < 3 and (rev & HttpNbIo.ev_err_hup != 0) and c.outLen() == 0) {
+            w.finalize(1006, "", false);
+            did = true;
+        }
+        return did;
+    }
+    fn upgrade(srv: *HttpServer, conn: *HttpNbConn, key: []const u8, raw_head: []const u8, method: []const u8, url_off: u32, url_len: u32, is_http10: bool) void {
+        var digest: [20]u8, var accept: [28]u8, var resp: [160]u8, var h = .{ undefined, undefined, undefined, std.crypto.hash.Sha1.init(.{}) };
+        h.update(key);
+        h.update(WsServerConn.guid);
+        h.final(&digest);
+        _ = std.base64.standard.Encoder.encode(&accept, &digest);
+        conn.enqueueOut(std.fmt.bufPrint(&resp, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {s}\r\n\r\n", .{accept}) catch return conn.closeSocket());
+        const w, const id = .{ allocator.create(WsServerConn) catch @panic("out of memory"), next_id };
+        next_id += 1;
+        conn.retain();
+        w.* = .{ .id = id, .srv = srv, .conn = conn };
+        if (conn.read_pos < conn.read_len) {
+            w.recv_buf.appendSlice(allocator, conn.read_buf.items[conn.read_pos..conn.read_len]) catch @panic("out of memory");
+            conn.read_pos, conn.read_len = .{ 0, 0 };
+        }
+        const iv = num(@floatFromInt(id));
+        const ws_v = Collection.make(false, &.{ str("readyState"), num(1), str("send"), Callable.make(act(false), 1, 0, &.{iv}), str("ping"), Callable.make(act(true), 1, 0, &.{iv}), str("close"), Callable.make(closeFn, 2, 0, &.{iv}), str("on"), Callable.make(reg(0), 2, 0, &.{iv}), str("once"), Callable.make(reg(1), 2, 0, &.{iv}), str("addListener"), Callable.make(reg(0), 2, 0, &.{iv}), str("addEventListener"), Callable.make(reg(0), 2, 0, &.{iv}), str("off"), Callable.make(reg(2), 2, 0, &.{iv}), str("removeListener"), Callable.make(reg(2), 2, 0, &.{iv}), str("removeEventListener"), Callable.make(reg(2), 2, 0, &.{iv}), str("CONNECTING"), num(0), str("OPEN"), num(1), str("CLOSING"), num(2), str("CLOSED"), num(3) });
+        w.js_obj = ws_v.read().collection;
+        map.put(allocator, id, w) catch @panic("out of memory");
+        srv.ws_conns.append(allocator, w) catch @panic("out of memory");
+        const pair = HttpObjPool.acquireServerPair(conn, raw_head, method, url_off, url_len, is_http10, conn.hdr_spans.items, &.{});
+        const inc_v, const head_v = .{ Collection.makeHttpIncoming(pair.inc), BufferBuiltin.makeFromRaw(allocator.alloc(u8, 0) catch @panic("out of memory"), true) };
+        pair.res.writable_ended = true;
+        defer inline for (.{ inc_v, ws_v, head_v, Collection.makeHttpServerRes(pair.res) }) |v| v.drop();
+        RtHelpers.callVList(srv.upgrade_listeners.items, &.{ inc_v, ws_v, head_v });
+        if (w.ready_state < 3 and w.recv_buf.items.len > w.recv_pos) _ = drainFrames(w);
+        if (comptime feat.async_rt) if (pending == null) Microtasks.drainTick();
     }
 };

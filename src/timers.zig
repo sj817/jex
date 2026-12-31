@@ -416,6 +416,7 @@ const EventLoop = struct {
         }
         if (comptime feat.http2) if (NodeHttp2.hasPending()) return true;
         if (comptime feat.test_rt) if (TestRuntime.hasActive()) return true;
+        if (comptime feat.fs_core or feat.fs_async or feat.zlib) if (IoPool.hasActive()) return true;
         return false;
     }
     fn hasNetworkWork() bool {
@@ -456,6 +457,7 @@ const EventLoop = struct {
         }
         if (comptime feat.http2) did = (!process_exiting and pending == null and NodeHttp2.pump()) or did;
         if (comptime feat.test_rt) did = (!process_exiting and pending == null and TestRuntime.poll()) or did;
+        if (comptime feat.fs_core or feat.fs_async or feat.zlib) did = (!process_exiting and pending == null and IoPool.poll()) or did;
         return did;
     }
     fn run() void {
@@ -522,6 +524,7 @@ const EventLoop = struct {
         Microtasks.finishAndCleanup();
     }
     fn cleanup() void {
+        if (comptime feat.fs_core or feat.fs_async or feat.zlib) IoPool.cleanup();
         PerfEntries.cleanup();
         RtHelpers.cleanupPendingCalls();
         if (comptime feat.fetch) FetchRuntime.cleanup();

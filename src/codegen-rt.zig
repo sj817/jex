@@ -301,6 +301,7 @@ fn emitAsyncModules(out: *std.Io.Writer, f: Features) WriteError!void {
     if (f.promise_comb) {
         try out.writeAll(@embedFile("promise-comb.zig"));
     } else try out.writeAll("const PromiseComb = struct { fn resolve(args: []const V) V { if (!use_arc) fail(\"Promise and async require ARC\"); defer Builtins.release(args); return PromiseBuiltin.resolveValue(Builtins.arg(args, 0).read()); } fn reject(args: []const V) V { if (!use_arc) fail(\"Promise and async require ARC\"); defer Builtins.release(args); const p = Collection.makePromise(); PromiseBuiltin.rejectPromise(p.collection, Builtins.arg(args, 0).read()); return p; } };\n");
+    if (f.fs_core or f.fs_async or f.zlib) try out.writeAll(@embedFile("io-pool.zig")) else try out.writeAll("const IoPool = struct { fn hasActive() bool { return false; } fn poll() bool { return false; } fn cleanup() void {} }; ");
     try out.writeAll(@embedFile("timers.zig"));
     if (f.timers_obj) {
         try out.writeAll(@embedFile("node-timers-perf.zig"));
@@ -417,6 +418,7 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
 fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
     if (f.events) {
         try out.writeAll(@embedFile("node-events.zig"));
+        try out.writeAll(@embedFile("node-events-self.zig"));
         try out.writeAll(@embedFile("abort-signal.zig"));
         try out.writeAll(@embedFile("node-events-extra.zig"));
         try out.writeAll(@embedFile("process-events.zig"));

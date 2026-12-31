@@ -59,25 +59,16 @@ const HttpIncoming = struct {
         }
         self.url_v.drop();
         self.headers_obj.drop();
-        self.method = &.{};
-        self.url = &.{};
-        self.http_version = &.{};
-        self.method_owned = true;
-        self.url_owned = true;
-        self.http_ver_owned = true;
+        self.method, self.url, self.http_version = .{ &.{}, &.{}, &.{} };
+        self.method_owned, self.url_owned, self.http_ver_owned = .{ true, true, true };
         self.slices_on_work_alloc = false;
         self.status_code = null;
         self.status_message = null;
         self.url_v = .undef;
         self.headers_obj = .undef;
         self.body = &.{};
-        self.delivered = false;
-        self.destroyed = false;
-        self.paused = false;
-        self.resumed = false;
-        self.in_dispatch = false;
-        self.flush_scheduled = false;
-        self.encoding = null;
+        self.delivered, self.destroyed, self.paused, self.resumed = .{ false, false, false, false };
+        self.in_dispatch, self.flush_scheduled, self.encoding = .{ false, false, null };
     }
     fn deinit(self: *HttpIncoming) void {
         if (self.pool_idx < HttpObjPool.max_pool) return HttpObjPool.releaseIncoming(self);
@@ -321,14 +312,9 @@ const HttpServerRes = struct {
             self.body.deinit(work_alloc);
             self.body = .empty;
         }
-        self.status_code = 200;
-        self.scratch_used = 0;
-        self.headers_sent = false;
-        self.wire_head_flushed = false;
-        self.stream_chunked = false;
-        self.writable_ended = false;
-        self.writable_finished = false;
-        self.destroyed = false;
+        self.status_code, self.scratch_used = .{ 200, 0 };
+        self.headers_sent, self.wire_head_flushed, self.stream_chunked = .{ false, false, false };
+        self.writable_ended, self.writable_finished, self.destroyed = .{ false, false, false };
     }
     fn deinit(self: *HttpServerRes) void {
         if (self.pool_idx < HttpObjPool.max_pool) return HttpObjPool.releaseRes(self);
@@ -448,16 +434,7 @@ const HttpObjPool = struct {
         }
         return obj;
     }
-    fn acquireServerPair(
-        conn: *HttpNbConn,
-        raw_head: []const u8,
-        method_raw: []const u8,
-        url_off: usize,
-        url_len: usize,
-        is_http10: bool,
-        spans: []const HttpHdrSpan,
-        body_owned_main: []u8,
-    ) HttpServerPair {
+    fn acquireServerPair(conn: *HttpNbConn, raw_head: []const u8, method_raw: []const u8, url_off: usize, url_len: usize, is_http10: bool, spans: []const HttpHdrSpan, body_owned_main: []u8) HttpServerPair {
         const inc = acquireIncoming();
         inc.scratch.clearRetainingCapacity();
         inc.scratch.appendSlice(allocator, raw_head) catch @panic("out of memory");
@@ -492,5 +469,124 @@ const HttpObjPool = struct {
     fn cleanup() void {
         inc_pool.cleanup();
         res_pool.cleanup();
+    }
+};
+const WsServerConn = struct {
+    const max_msg: usize = 64 * 1024 * 1024;
+    const guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    id: u32 = 0,
+    srv: *HttpServer,
+    conn: *HttpNbConn,
+    js_obj: ?*Collection = null,
+    ready_state: u8 = 1,
+    close_sent: bool = false,
+    recv_buf: std.ArrayList(u8) = .empty,
+    recv_pos: usize = 0,
+    frag_op: u8 = 0,
+    frag_buf: std.ArrayList(u8) = .empty,
+    listeners: [4]NetEventList = .{ .{}, .{}, .{}, .{} },
+
+    fn clearListeners(self: *WsServerConn) void {
+        NetEventList.clearAll(&self.listeners);
+        if (self.js_obj) |o| {
+            inline for (.{ "onmessage", "onclose", "onpong", "onerror", "onopen" }) |k| if (o.lookup(k)) |s| s.replace(.nil);
+            o.drop();
+            self.js_obj = null;
+        }
+    }
+    fn emitOn(self: *WsServerConn, idx: usize, ev_name: []const u8, ev_args: []const V, ev_type: []const u8, code: ?u16, clean: bool) void {
+        if (pending == null) if (self.js_obj) |o| if (o.lookup(ev_name)) |s| if (s.* == .callable) {
+            const h = s.read();
+            defer h.drop();
+            const ev = if (code) |c| Collection.make(false, &.{ str("type"), str(ev_type), str("code"), num(@floatFromInt(c)), str("reason"), ev_args[1].read(), str("wasClean"), boolean(clean) }) else if (idx == 0) Collection.make(false, &.{ str("type"), str(ev_type), str("data"), ev_args[0].read(), str("isBinary"), ev_args[1] }) else Collection.make(false, &.{ str("type"), str(ev_type), str("data"), ev_args[0].read() });
+            defer ev.drop();
+            NodeEvents.callBorrowed(h.callable, &.{ev}).drop();
+            if (pending == null) Microtasks.drainTick();
+        };
+        if (pending == null) self.listeners[idx].emit(ev_args);
+    }
+    fn findKey(raw_head: []const u8, spans: []const HttpHdrSpan) ?[]const u8 {
+        var is_ws, var key: ?[]const u8 = .{ false, null };
+        for (spans) |sp| {
+            const nm, const vl = .{ raw_head[sp.name_off .. sp.name_off + sp.name_len], raw_head[sp.val_off .. sp.val_off + sp.val_len] };
+            if (HttpSwar.eqlLower(nm, "upgrade") and HttpNbIo.hasConnToken(vl, "websocket")) is_ws = true else if (std.ascii.eqlIgnoreCase(nm, "sec-websocket-key") and vl.len > 0) key = vl;
+        }
+        return if (is_ws) key else null;
+    }
+    fn sendFrame(self: *WsServerConn, op: u8, payload: []const u8) void {
+        if (self.conn.closed or self.ready_state >= 3) return;
+        var h: [10]u8 = undefined;
+        h[0] = 0x80 | (op & 0x0F);
+        var hl: usize = 2;
+        if (payload.len <= 125) h[1] = @intCast(payload.len) else if (payload.len <= 65535) {
+            h[1] = 126;
+            std.mem.writeInt(u16, h[2..4], @intCast(payload.len), .big);
+            hl = 4;
+        } else {
+            h[1] = 127;
+            std.mem.writeInt(u64, h[2..10], @intCast(payload.len), .big);
+            hl = 10;
+        }
+        self.conn.sendPair(h[0..hl], payload);
+    }
+    fn sendClose(self: *WsServerConn, payload: []const u8) void {
+        if (self.close_sent) return;
+        self.close_sent = true;
+        if (self.ready_state < 2) {
+            self.ready_state = 2;
+            if (self.js_obj) |obj| if (obj.lookup("readyState")) |rs| rs.replace(num(2));
+        }
+        if (!self.conn.closed) self.sendFrame(0x8, payload);
+    }
+    fn failProto(self: *WsServerConn) void {
+        self.sendClose(&.{ 0x03, 0xEA });
+        self.finalize(1002, "Protocol error", false);
+    }
+    fn finalize(self: *WsServerConn, code: u16, reason: []const u8, was_clean: bool) void {
+        if (self.ready_state == 3) return;
+        self.ready_state = 3;
+        if (self.js_obj) |o| if (o.lookup("readyState")) |rs| rs.replace(num(3));
+        if (!self.conn.closed) self.conn.finishGracefulClose();
+        const rv = RtHelpers.makeStr(reason);
+        defer rv.drop();
+        self.emitOn(1, "onclose", &.{ num(@floatFromInt(code)), rv }, "close", code, was_clean);
+        WsServerHub.remove(self);
+    }
+    fn dispatchFrame(self: *WsServerConn, fin: bool, op: u8, payload: []const u8) bool {
+        if (op == 0x8) {
+            const code: u16 = if (payload.len >= 2) std.mem.readInt(u16, payload[0..2], .big) else if (payload.len == 1) 1002 else 1005;
+            self.sendClose(if (payload.len == 1) &.{ 0x03, 0xEA } else if (payload.len >= 2) payload[0..2] else &.{});
+            self.finalize(code, if (payload.len > 2) payload[2..] else &.{}, payload.len != 1);
+            return false;
+        }
+        if (op == 0x9) {
+            self.sendFrame(0xA, payload);
+            return true;
+        }
+        if (op == 0xA) {
+            const b = BufferBuiltin.makeFromRaw(allocator.dupe(u8, payload) catch @panic("out of memory"), true);
+            defer b.drop();
+            self.emitOn(2, "onpong", &.{b}, "pong", null, false);
+            return true;
+        }
+        const is_c = op == 0x0;
+        if ((op != 0x1 and op != 0x2 and !is_c) or (is_c and (self.frag_op == 0 or self.frag_buf.items.len + payload.len > max_msg)) or (!is_c and self.frag_op != 0)) {
+            self.sendClose(&.{ 0x03, 0xEA });
+            self.finalize(1002, "Protocol error", false);
+            return false;
+        }
+        if (!is_c) self.frag_op = op;
+        const mb: []const u8 = if (!is_c and fin) payload else blk: {
+            self.frag_buf.appendSlice(allocator, payload) catch @panic("out of memory");
+            if (!fin) return true;
+            break :blk self.frag_buf.items;
+        };
+        const is_bin = self.frag_op == 0x2;
+        self.frag_op = 0;
+        defer if (is_c or !fin) self.frag_buf.clearRetainingCapacity();
+        const dv = if (is_bin) BufferBuiltin.makeFromRaw(allocator.dupe(u8, mb) catch @panic("out of memory"), true) else BufferBuiltin.decodeBytes(mb, .utf8);
+        defer dv.drop();
+        self.emitOn(0, "onmessage", &.{ dv, boolean(is_bin) }, "message", null, false);
+        return true;
     }
 };

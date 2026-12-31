@@ -207,6 +207,9 @@ const NodeDispatch39 = struct {
             if (comptime eq(u8, name, "intl_Collator_new")) return IntlBuiltin.newCollator(args);
             if (comptime eq(u8, name, "intl_PluralRules_new")) return IntlBuiltin.newPluralRules(args);
             if (comptime eq(u8, name, "intl_Segmenter_new")) return IntlBuiltin.newSegmenter(args);
+            if (comptime eq(u8, name, "intl_RelativeTimeFormat_new")) return IntlBuiltin.newRelativeTimeFormat(args);
+            if (comptime eq(u8, name, "intl_ListFormat_new")) return IntlBuiltin.newListFormat(args);
+            if (comptime eq(u8, name, "intl_DisplayNames_new")) return IntlBuiltin.newDisplayNames(args);
         }
         if (comptime feat.sqlite) {
             if (comptime eq(u8, name, "sqlite_database_new")) return NodeSqlite.newDatabaseSync(args);

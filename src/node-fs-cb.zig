@@ -331,7 +331,142 @@ const NodeFsCb = struct {
         return .undef;
     }
 
+    const PoolCtx = struct {
+        cb: V,
+        enc: ?BufferEncoding = null,
+    };
+
+    fn decodeReadUtf8Fast(raw: []const u8) V {
+        if (raw.len == 0) return str("");
+        if (comptime use_arc) {
+            const mem = String.allocInline(raw.len);
+            @memcpy(mem.dst, raw);
+            const hdr: *String.Header = @ptrFromInt(mem.owner & ~@as(usize, 1));
+            if (Builtins.isAscii(mem.dst)) {
+                hdr.alloc_len = raw.len | (@as(usize, 1) << String.len_shift);
+                return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
+            }
+            if (std.unicode.utf8ValidateSlice(mem.dst)) {
+                hdr.alloc_len = raw.len | (@as(usize, 2) << String.len_shift);
+                return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
+            }
+            (V{ .str = .{ .bytes = mem.dst, .owner = mem.owner } }).drop();
+        }
+        return BufferBuiltin.decodeBytes(raw, .utf8);
+    }
+
+    fn onPoolDone(done: *IoPool.DoneJob) void {
+        const ctx: *PoolCtx = @ptrCast(@alignCast(done.ctx.?));
+        const cb = ctx.cb;
+        const enc = ctx.enc;
+        IoPool.work_alloc.destroy(ctx);
+        defer cb.drop();
+        if (done.fs_err) |err| {
+            _ = throwCbFsError(err, done.err_op, done.err_path orelse "");
+            const err_v = Flow.caught();
+            defer err_v.drop();
+            cb.callable.call(&.{err_v.read()}).drop();
+            return;
+        }
+        switch (done.kind) {
+            .fs_read_file => {
+                const raw = done.bytes orelse &.{};
+                const val = if (enc) |e|
+                    (if (e == .utf8) decodeReadUtf8Fast(raw) else BufferBuiltin.decodeBytes(raw, e))
+                else
+                    BufferBuiltin.makeFromRaw(allocator.dupe(u8, raw) catch @panic("out of memory"), true);
+                defer val.drop();
+                cb.callable.call(&.{ V.nil, val.read() }).drop();
+            },
+            .fs_write_file, .fs_append_file => {
+                cb.callable.call(&.{V.nil}).drop();
+            },
+            .fs_stat, .fs_lstat => {
+                const obj = buildStatsObj(done.stat.?);
+                defer obj.drop();
+                cb.callable.call(&.{ V.nil, obj.read() }).drop();
+            },
+            else => {},
+        }
+    }
+
+    fn runPoolReadFile(args: []const V) V {
+        if (!use_arc) fail("callback fs APIs require ARC");
+        defer Builtins.release(args);
+        const parts = extractCb(args) orelse return .undef;
+        const path = NodeFs.requirePath(parts.prefix, 0) orelse return .undef;
+        const opt = Builtins.arg(parts.prefix, 1);
+        const has_enc_opt = opt == .str or (opt == .collection and opt.collection.kind == .object and blk: {
+            const slot = opt.collection.lookup("encoding") orelse break :blk false;
+            break :blk slot.* != .undef and slot.* != .nil;
+        });
+        const enc = NodeFs.optEncoding(opt);
+        if (has_enc_opt and enc == null) {
+            _ = Flow.throwError("TypeError", "Unknown encoding");
+            return .undef;
+        }
+        const ctx = IoPool.work_alloc.create(PoolCtx) catch @panic("out of memory");
+        ctx.* = .{ .cb = parts.cb.read(), .enc = enc };
+        IoPool.submit(.{
+            .kind = .fs_read_file,
+            .path = IoPool.dupeBytes(path),
+            .ctx = ctx,
+            .on_done = onPoolDone,
+        });
+        return .undef;
+    }
+
+    fn runPoolWriteFile(args: []const V) V {
+        if (!use_arc) fail("callback fs APIs require ARC");
+        defer Builtins.release(args);
+        const parts = extractCb(args) orelse return .undef;
+        const path = NodeFs.requirePath(parts.prefix, 0) orelse return .undef;
+        const opt = Builtins.arg(parts.prefix, 2);
+        const enc_in = NodeFs.encodeInput(Builtins.arg(parts.prefix, 1), opt) orelse return .undef;
+        defer if (enc_in.owned) |o| allocator.free(o);
+        const flag: []const u8 = if (opt == .collection and opt.collection.kind == .object) blk: {
+            const sl = opt.collection.lookup("flag") orelse break :blk "w";
+            break :blk if (sl.* == .str) sl.str.bytes else "w";
+        } else "w";
+        const excl_w = eq(u8, flag, "wx") or eq(u8, flag, "wx+") or eq(u8, flag, "xw") or eq(u8, flag, "xw+");
+        const excl_a = eq(u8, flag, "ax") or eq(u8, flag, "ax+") or eq(u8, flag, "xa") or eq(u8, flag, "xa+");
+        const append = eq(u8, flag, "a") or eq(u8, flag, "a+");
+        const ctx = IoPool.work_alloc.create(PoolCtx) catch @panic("out of memory");
+        ctx.* = .{ .cb = parts.cb.read() };
+        IoPool.submit(.{
+            .kind = .fs_write_file,
+            .path = IoPool.dupeBytes(path),
+            .data = IoPool.dupeBytes(enc_in.bytes),
+            .flag_excl = excl_w or excl_a,
+            .flag_trunc = excl_w,
+            .flag_append = append,
+            .ctx = ctx,
+            .on_done = onPoolDone,
+        });
+        return .undef;
+    }
+
+    fn runPoolStat(args: []const V, comptime follow: bool) V {
+        if (!use_arc) fail("callback fs APIs require ARC");
+        defer Builtins.release(args);
+        const parts = extractCb(args) orelse return .undef;
+        const path = NodeFs.requirePath(parts.prefix, 0) orelse return .undef;
+        const ctx = IoPool.work_alloc.create(PoolCtx) catch @panic("out of memory");
+        ctx.* = .{ .cb = parts.cb.read() };
+        IoPool.submit(.{
+            .kind = if (follow) .fs_stat else .fs_lstat,
+            .path = IoPool.dupeBytes(path),
+            .ctx = ctx,
+            .on_done = onPoolDone,
+        });
+        return .undef;
+    }
+
     fn call(comptime name: []const u8, args: []const V) ?V {
+        if (comptime eq(u8, name, "fs_cb_readFile")) return runPoolReadFile(args);
+        if (comptime eq(u8, name, "fs_cb_writeFile")) return runPoolWriteFile(args);
+        if (comptime eq(u8, name, "fs_cb_stat")) return runPoolStat(args, true);
+        if (comptime eq(u8, name, "fs_cb_lstat")) return runPoolStat(args, false);
         inline for (single_ops) |spec| {
             if (comptime eq(u8, name, spec[0])) return runSingle(args, spec[1]);
         }

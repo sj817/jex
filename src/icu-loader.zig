@@ -1,60 +1,23 @@
-// Dynamic Windows ICU (icu.dll) loader and stateless UTF-8 helper wrappers.
+// Dynamic cross-platform ICU loader (Windows icu.dll, Linux libicui18n/libicuuc, macOS libicucore).
 // Every per-operation ICU handle is opened and closed via defer within each call.
 const IcuLoader = struct {
     const builtin = @import("builtin");
     const eq = std.mem.eql;
-
     const U_BUFFER_OVERFLOW_ERROR: i32 = 15;
-    const UCOL_ALTERNATE_HANDLING: i32 = 1;
-    const UCOL_CASE_FIRST: i32 = 2;
-    const UCOL_CASE_LEVEL: i32 = 3;
-    const UCOL_STRENGTH: i32 = 5;
-    const UCOL_NUMERIC_COLLATION: i32 = 7;
-    const UCOL_PRIMARY: i32 = 0;
-    const UCOL_SECONDARY: i32 = 1;
-    const UCOL_TERTIARY: i32 = 2;
-    const UCOL_ON: i32 = 17;
-    const UCOL_SHIFTED: i32 = 20;
-    const UCOL_LOWER_FIRST: i32 = 24;
-    const UCOL_UPPER_FIRST: i32 = 25;
-
-    const UNUM_DECIMAL: i32 = 1;
-    const UNUM_CURRENCY: i32 = 2;
-    const UNUM_PERCENT: i32 = 3;
-    const UNUM_CURRENCY_ISO: i32 = 10;
-    const UNUM_CURRENCY_PLURAL: i32 = 11;
-    const UNUM_GROUPING_USED: i32 = 1;
-    const UNUM_MIN_INTEGER_DIGITS: i32 = 4;
-    const UNUM_MAX_FRACTION_DIGITS: i32 = 6;
-    const UNUM_MIN_FRACTION_DIGITS: i32 = 7;
-    const UNUM_CURRENCY_CODE: i32 = 5;
-
     const UDAT_NONE: i32 = -1;
     const UDAT_PATTERN: i32 = -2;
-    const UBRK_CHARACTER: i32 = 0;
-    const UBRK_WORD: i32 = 1;
-    const UBRK_SENTENCE: i32 = 3;
-    const UBRK_DONE: i32 = -1;
-
     const NormForm = enum { nfc, nfd, nfkc, nfkd };
     const NumStyle = enum { decimal, currency, percent, currency_iso, currency_plural };
-    const SegmentItem = struct {
-        start_u16: usize,
-        end_u16: usize,
-        utf8_start: usize,
-        utf8_end: usize,
-        is_word_like: bool,
-    };
-
+    const SegmentItem = struct { start_u16: usize, end_u16: usize, utf8_start: usize, utf8_end: usize, is_word_like: bool };
     const WinApi = if (builtin.os.tag == .windows) struct {
         extern "kernel32" fn LoadLibraryA(lpLibFileName: [*:0]const u8) callconv(.winapi) ?*anyopaque;
         extern "kernel32" fn GetProcAddress(hModule: *anyopaque, lpProcName: [*:0]const u8) callconv(.winapi) ?*anyopaque;
     } else struct {};
-
     const GetNormFn = *const fn (*i32) callconv(.c) ?*const anyopaque;
     const CloseFn = *const fn (*anyopaque) callconv(.c) void;
     const BrkPosFn = *const fn (*anyopaque) callconv(.c) i32;
-
+    const RelFmtFn = *const fn (*const anyopaque, f64, i32, ?[*]u16, i32, *i32) callconv(.c) i32;
+    const LdnNameFn = *const fn (*const anyopaque, [*:0]const u8, ?[*]u16, i32, *i32) callconv(.c) i32;
     const Api = struct {
         unorm2_getNFCInstance: ?GetNormFn = null,
         unorm2_getNFDInstance: ?GetNormFn = null,
@@ -90,34 +53,64 @@ const IcuLoader = struct {
         uloc_getDefault: ?*const fn () callconv(.c) [*:0]const u8 = null,
         ucal_getCanonicalTimeZoneID: ?*const fn ([*]const u16, i32, ?[*]u16, i32, ?*i8, *i32) callconv(.c) i32 = null,
         ucal_getDefaultTimeZone: ?*const fn (?[*]u16, i32, *i32) callconv(.c) i32 = null,
+        ureldatefmt_open: ?*const fn ([*:0]const u8, ?*anyopaque, i32, i32, *i32) callconv(.c) ?*anyopaque = null,
+        ureldatefmt_format: ?RelFmtFn = null,
+        ureldatefmt_formatNumeric: ?RelFmtFn = null,
+        ureldatefmt_close: ?CloseFn = null,
+        ulistfmt_openForType: ?*const fn ([*:0]const u8, i32, i32, *i32) callconv(.c) ?*anyopaque = null,
+        ulistfmt_format: ?*const fn (*const anyopaque, [*]const [*]const u16, [*]const i32, i32, ?[*]u16, i32, *i32) callconv(.c) i32 = null,
+        ulistfmt_close: ?CloseFn = null,
+        uldn_open: ?*const fn ([*:0]const u8, i32, *i32) callconv(.c) ?*anyopaque = null,
+        uldn_localeDisplayName: ?LdnNameFn = null,
+        uldn_regionDisplayName: ?LdnNameFn = null,
+        uldn_scriptDisplayName: ?LdnNameFn = null,
+        uldn_close: ?CloseFn = null,
+        ucurr_getName: ?*const fn ([*]const u16, [*:0]const u8, i32, ?*i8, *i32, *i32) callconv(.c) ?[*]const u16 = null,
     };
-
     var init_done: bool = false;
     var loaded: bool = false;
     var api: Api = .{};
-
+    var posix_libs: [2]?std.DynLib = .{ null, null };
+    fn openPosixLib(base: []const u8) ?std.DynLib {
+        if (std.DynLib.open(base)) |l| return l else |_| {}
+        var buf: [64]u8 = undefined;
+        var ver: u32 = 78;
+        while (ver >= 70) : (ver -= 1) if (std.DynLib.open(std.fmt.bufPrint(&buf, "{s}.{d}", .{ base, ver }) catch continue)) |l| return l else |_| {};
+        return null;
+    }
+    fn lookupPosixSym(comptime name: [:0]const u8) ?*anyopaque {
+        inline for (0..2) |i| if (posix_libs[i]) |*lib| if (lib.lookup(*anyopaque, name)) |p| return p;
+        var buf: [96]u8 = undefined;
+        var ver: u32 = 78;
+        while (ver >= 70) : (ver -= 1) {
+            const sym = std.fmt.bufPrintZ(&buf, "{s}_{d}", .{ name, ver }) catch continue;
+            inline for (0..2) |i| if (posix_libs[i]) |*lib| if (lib.lookup(*anyopaque, sym)) |p| return p;
+        }
+        return null;
+    }
     fn ensureLoaded() bool {
         if (init_done) return loaded;
         init_done = true;
-        if (comptime builtin.os.tag != .windows) return false;
-        const lib = WinApi.LoadLibraryA("icu.dll") orelse return false;
-        inline for (@typeInfo(Api).@"struct".fields) |fld| {
-            if (WinApi.GetProcAddress(lib, fld.name.ptr)) |raw| {
-                const FnPtr = @typeInfo(fld.type).optional.child;
-                const fptr: FnPtr = @ptrCast(@alignCast(raw));
-                @field(api, fld.name) = fptr;
+        if (comptime builtin.os.tag == .windows) {
+            const lib = WinApi.LoadLibraryA("icu.dll") orelse return false;
+            inline for (@typeInfo(Api).@"struct".fields) |fld| if (WinApi.GetProcAddress(lib, fld.name.ptr)) |raw| {
+                @field(api, fld.name) = @ptrCast(@alignCast(raw));
+            };
+        } else {
+            if (comptime builtin.os.tag == .macos) {
+                posix_libs[0] = std.DynLib.open("libicucore.A.dylib") catch std.DynLib.open("/usr/lib/libicucore.A.dylib") catch null;
+            } else {
+                posix_libs[0] = openPosixLib("libicui18n.so");
+                posix_libs[1] = openPosixLib("libicuuc.so");
             }
+            if (posix_libs[0] == null and posix_libs[1] == null) return false;
+            inline for (@typeInfo(Api).@"struct".fields) |fld| if (lookupPosixSym(fld.name)) |raw| {
+                @field(api, fld.name) = @ptrCast(@alignCast(raw));
+            };
         }
-        loaded = api.unorm2_normalize != null and api.ucol_open != null and api.ucol_close != null and
-            api.ucol_strcoll != null and api.unum_open != null and api.unum_formatDouble != null and
-            api.unum_close != null and api.udat_open != null and api.udat_format != null and
-            api.udat_close != null and api.uplrules_openForType != null and api.uplrules_select != null and
-            api.uplrules_close != null and api.ubrk_open != null and api.ubrk_first != null and
-            api.ubrk_next != null and api.ubrk_getRuleStatus != null and api.ubrk_close != null and
-            api.uloc_forLanguageTag != null and api.uloc_toLanguageTag != null;
+        loaded = api.unorm2_normalize != null and api.ucol_open != null and api.ucol_close != null and api.ucol_strcoll != null and api.unum_open != null and api.unum_formatDouble != null and api.unum_close != null and api.udat_open != null and api.udat_format != null and api.udat_close != null and api.uplrules_openForType != null and api.uplrules_select != null and api.uplrules_close != null and api.ubrk_open != null and api.ubrk_first != null and api.ubrk_next != null and api.ubrk_getRuleStatus != null and api.ubrk_close != null and api.uloc_forLanguageTag != null and api.uloc_toLanguageTag != null;
         return loaded;
     }
-
     fn toIcuLocale(locale_z: [*:0]const u8, buf: *[128]u8) [*:0]const u8 {
         if (api.uloc_forLanguageTag) |for_tag| {
             var err: i32 = 0;
@@ -130,11 +123,9 @@ const IcuLoader = struct {
         }
         return locale_z;
     }
-
     fn utf16ToUtf8(slice: []const u16) ?[]u8 {
         return std.unicode.utf16LeToUtf8Alloc(allocator, slice) catch null;
     }
-
     fn callU16Buf(ctx: anytype, comptime invoke: anytype) ?[]u16 {
         var stack_buf: [256]u16 = undefined;
         var err: i32 = 0;
@@ -154,13 +145,11 @@ const IcuLoader = struct {
         if (err > 0 or needed < 0 or needed > stack_buf.len) return null;
         return allocator.dupe(u16, stack_buf[0..@intCast(needed)]) catch @panic("out of memory");
     }
-
     fn callU16ToUtf8(ctx: anytype, comptime invoke: anytype) ?[]u8 {
         const u16_out = callU16Buf(ctx, invoke) orelse return null;
         defer allocator.free(u16_out);
         return utf16ToUtf8(u16_out);
     }
-
     fn defaultLocaleUtf8() []u8 {
         if (ensureLoaded()) {
             if (api.uloc_getDefault) |get_def| {
@@ -177,7 +166,6 @@ const IcuLoader = struct {
         }
         return allocator.dupe(u8, "en-US") catch @panic("out of memory");
     }
-
     fn defaultTimeZoneUtf8() []u8 {
         if (ensureLoaded()) {
             if (api.ucal_getDefaultTimeZone) |get_tz| {
@@ -191,7 +179,6 @@ const IcuLoader = struct {
         }
         return allocator.dupe(u8, "UTC") catch @panic("out of memory");
     }
-
     fn validateTimeZoneUtf8(tz: []const u8) bool {
         if (tz.len == 0 or tz.len > 128) return false;
         if (!ensureLoaded()) return true;
@@ -208,7 +195,6 @@ const IcuLoader = struct {
         defer allocator.free(res);
         return !eq(u8, res, "Etc/Unknown");
     }
-
     fn normalizeUtf8(form: NormForm, input: []const u8) ?[]u8 {
         if (input.len == 0) return allocator.dupe(u8, "") catch @panic("out of memory");
         if (!ensureLoaded()) return null;
@@ -230,7 +216,6 @@ const IcuLoader = struct {
             }
         }.f);
     }
-
     fn strcollFullUtf8(locale_z: [*:0]const u8, a: []const u8, b: []const u8, sensitivity: u8, numeric: bool, ignore_punct: bool, case_first: u8) i32 {
         if (!ensureLoaded()) return switch (std.mem.order(u8, a, b)) {
             .lt => -1,
@@ -245,26 +230,26 @@ const IcuLoader = struct {
         if (api.ucol_setAttribute) |set_attr| {
             var ae: i32 = 0;
             switch (sensitivity) {
-                0 => set_attr(coll, UCOL_STRENGTH, UCOL_PRIMARY, &ae),
-                1 => set_attr(coll, UCOL_STRENGTH, UCOL_SECONDARY, &ae),
+                0 => set_attr(coll, 5, 0, &ae),
+                1 => set_attr(coll, 5, 1, &ae),
                 2 => {
-                    set_attr(coll, UCOL_STRENGTH, UCOL_PRIMARY, &ae);
+                    set_attr(coll, 5, 0, &ae);
                     ae = 0;
-                    set_attr(coll, UCOL_CASE_LEVEL, UCOL_ON, &ae);
+                    set_attr(coll, 3, 17, &ae);
                 },
-                else => set_attr(coll, UCOL_STRENGTH, UCOL_TERTIARY, &ae),
+                else => set_attr(coll, 5, 2, &ae),
             }
             if (numeric) {
                 ae = 0;
-                set_attr(coll, UCOL_NUMERIC_COLLATION, UCOL_ON, &ae);
+                set_attr(coll, 7, 17, &ae);
             }
             if (ignore_punct) {
                 ae = 0;
-                set_attr(coll, UCOL_ALTERNATE_HANDLING, UCOL_SHIFTED, &ae);
+                set_attr(coll, 1, 20, &ae);
             }
             if (case_first == 1 or case_first == 2) {
                 ae = 0;
-                set_attr(coll, UCOL_CASE_FIRST, if (case_first == 1) UCOL_UPPER_FIRST else UCOL_LOWER_FIRST, &ae);
+                set_attr(coll, 2, if (case_first == 1) 25 else 24, &ae);
             }
         }
         const w1 = std.unicode.utf8ToUtf16LeAlloc(allocator, a) catch return 0;
@@ -274,19 +259,17 @@ const IcuLoader = struct {
         const dummy = [_]u16{0};
         return api.ucol_strcoll.?(coll, if (w1.len > 0) w1.ptr else &dummy, @intCast(w1.len), if (w2.len > 0) w2.ptr else &dummy, @intCast(w2.len));
     }
-
     fn strcollUtf8(locale_z: [*:0]const u8, a: []const u8, b: []const u8, sensitivity: u8, numeric: bool, ignore_punct: bool) i32 {
         return strcollFullUtf8(locale_z, a, b, sensitivity, numeric, ignore_punct, 0);
     }
-
     fn formatNumberUtf8(locale_z: [*:0]const u8, value: f64, style: NumStyle, currency: ?[]const u8, use_grouping: bool, min_int: ?i32, min_frac: ?i32, max_frac: ?i32) ?[]u8 {
         if (!ensureLoaded()) return null;
         const icu_style: i32 = switch (style) {
-            .decimal => UNUM_DECIMAL,
-            .currency => UNUM_CURRENCY,
-            .percent => UNUM_PERCENT,
-            .currency_iso => UNUM_CURRENCY_ISO,
-            .currency_plural => UNUM_CURRENCY_PLURAL,
+            .decimal => 1,
+            .currency => 2,
+            .percent => 3,
+            .currency_iso => 10,
+            .currency_plural => 11,
         };
         var loc_buf: [128]u8 = undefined;
         var err: i32 = 0;
@@ -299,14 +282,14 @@ const IcuLoader = struct {
             for (currency.?, 0..) |ch, i| curr_u16[i] = ch;
             if (api.unum_setTextAttribute) |set_txt| {
                 var terr: i32 = 0;
-                set_txt(fmt, UNUM_CURRENCY_CODE, &curr_u16, 3, &terr);
+                set_txt(fmt, 5, &curr_u16, 3, &terr);
             }
         }
         if (api.unum_setAttribute) |set_attr| {
-            set_attr(fmt, UNUM_GROUPING_USED, if (use_grouping) 1 else 0);
-            if (min_int) |mi| set_attr(fmt, UNUM_MIN_INTEGER_DIGITS, mi);
-            if (min_frac) |mn| set_attr(fmt, UNUM_MIN_FRACTION_DIGITS, mn);
-            if (max_frac) |mx| set_attr(fmt, UNUM_MAX_FRACTION_DIGITS, mx);
+            set_attr(fmt, 1, if (use_grouping) 1 else 0);
+            if (min_int) |mi| set_attr(fmt, 4, mi);
+            if (min_frac) |mn| set_attr(fmt, 7, mn);
+            if (max_frac) |mx| set_attr(fmt, 6, mx);
         }
         const Ctx = struct { fmt: *const anyopaque, val: f64, curr: [*]const u16, use_curr: bool };
         return callU16ToUtf8(Ctx{
@@ -321,7 +304,6 @@ const IcuLoader = struct {
             }
         }.f);
     }
-
     fn resolveBestPattern(icu_loc: [*:0]const u8, skel_utf8: []const u8) ?[]u16 {
         const pg_open = api.udatpg_open orelse return null;
         const pg_best = api.udatpg_getBestPattern orelse return null;
@@ -339,7 +321,6 @@ const IcuLoader = struct {
             }
         }.f);
     }
-
     fn formatDateUtf8(locale_z: [*:0]const u8, date_ms: f64, tz_utf8: ?[]const u8, skeleton_utf8: ?[]const u8, date_style: i32, time_style: i32) ?[]u8 {
         if (!ensureLoaded()) return null;
         var loc_buf: [128]u8 = undefined;
@@ -353,16 +334,7 @@ const IcuLoader = struct {
         defer if (pat_u16) |p| allocator.free(p);
         if (skeleton_utf8) |skel| pat_u16 = resolveBestPattern(icu_loc, skel) orelse return null;
         var err: i32 = 0;
-        const fmt = api.udat_open.?(
-            if (pat_u16 != null) UDAT_PATTERN else time_style,
-            if (pat_u16 != null) UDAT_PATTERN else date_style,
-            icu_loc,
-            if (tz_u16) |t| t.ptr else null,
-            if (tz_u16) |t| @intCast(t.len) else 0,
-            if (pat_u16) |p| p.ptr else null,
-            if (pat_u16) |p| @intCast(p.len) else 0,
-            &err,
-        ) orelse return null;
+        const fmt = api.udat_open.?(if (pat_u16 != null) UDAT_PATTERN else time_style, if (pat_u16 != null) UDAT_PATTERN else date_style, icu_loc, if (tz_u16) |t| t.ptr else null, if (tz_u16) |t| @intCast(t.len) else 0, if (pat_u16) |p| p.ptr else null, if (pat_u16) |p| @intCast(p.len) else 0, &err) orelse return null;
         defer api.udat_close.?(fmt);
         if (err > 0) return null;
         const Ctx = struct { fmt: *const anyopaque, ms: f64 };
@@ -372,7 +344,6 @@ const IcuLoader = struct {
             }
         }.f);
     }
-
     fn selectPluralUtf8(locale_z: [*:0]const u8, value: f64, is_ordinal: bool) ?[]u8 {
         if (!std.math.isFinite(value)) return allocator.dupe(u8, "other") catch @panic("out of memory");
         if (!ensureLoaded()) {
@@ -390,11 +361,9 @@ const IcuLoader = struct {
         if (err > 0 or n < 0 or n > stack_buf.len) return null;
         return utf16ToUtf8(stack_buf[0..@intCast(n)]);
     }
-
     fn isAlnum(c: u8) bool {
         return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9');
     }
-
     fn isValidBcp47Shape(tag: []const u8) bool {
         if (tag.len < 2 or tag.len > 256) return false;
         var pos: usize = 0;
@@ -427,7 +396,6 @@ const IcuLoader = struct {
         }
         return !prev_sing;
     }
-
     fn canonicalizeFallback(tag: []const u8) []u8 {
         const out = allocator.dupe(u8, tag) catch @panic("out of memory");
         var pos: usize = 0;
@@ -447,7 +415,6 @@ const IcuLoader = struct {
         }
         return out;
     }
-
     fn canonicalizeLocaleUtf8(tag: []const u8) ?[]u8 {
         if (!isValidBcp47Shape(tag)) return null;
         if (!ensureLoaded()) return canonicalizeFallback(tag);
@@ -466,7 +433,6 @@ const IcuLoader = struct {
         if (err > 0 or out_len <= 0 or out_len >= out_buf.len) return null;
         return allocator.dupe(u8, out_buf[0..@intCast(out_len)]) catch @panic("out of memory");
     }
-
     fn advanceUtf8ToU16(text: []const u8, cur_u8: *usize, cur_u16: *usize, target_u16: usize) void {
         while (cur_u16.* < target_u16 and cur_u8.* < text.len) {
             const seq = std.unicode.utf8ByteSequenceLength(text[cur_u8.*]) catch 1;
@@ -475,7 +441,6 @@ const IcuLoader = struct {
             cur_u16.* += if (step == 4) 2 else 1;
         }
     }
-
     fn segmentUtf8(locale_z: [*:0]const u8, text: []const u8, granularity: u8) ?[]SegmentItem {
         if (text.len == 0) return allocator.alloc(SegmentItem, 0) catch @panic("out of memory");
         var list: std.ArrayList(SegmentItem) = .empty;
@@ -493,9 +458,9 @@ const IcuLoader = struct {
             return list.toOwnedSlice(allocator) catch @panic("out of memory");
         }
         const brk_type: i32 = switch (granularity) {
-            1 => UBRK_WORD,
-            2 => UBRK_SENTENCE,
-            else => UBRK_CHARACTER,
+            1 => 1,
+            2 => 3,
+            else => 0,
         };
         const u16_text = std.unicode.utf8ToUtf16LeAlloc(allocator, text) catch return null;
         defer allocator.free(u16_text);
@@ -507,9 +472,9 @@ const IcuLoader = struct {
         var cur_u8: usize = 0;
         var cur_u16: usize = 0;
         var prev = api.ubrk_first.?(bi);
-        while (prev != UBRK_DONE) {
+        while (prev != -1) {
             const next = api.ubrk_next.?(bi);
-            if (next == UBRK_DONE or next < prev) break;
+            if (next == -1 or next < prev) break;
             const s_u16: usize = @intCast(prev);
             const e_u16: usize = @intCast(next);
             advanceUtf8ToU16(text, &cur_u8, &cur_u16, s_u16);
@@ -520,5 +485,103 @@ const IcuLoader = struct {
             prev = next;
         }
         return list.toOwnedSlice(allocator) catch @panic("out of memory");
+    }
+    fn formatRelativeTimeUtf8(locale_z: [*:0]const u8, value: f64, unit: i32, style: i32, numeric_always: bool) ?[]u8 {
+        if (!ensureLoaded()) return null;
+        const open_fn = api.ureldatefmt_open orelse return null;
+        const close_fn = api.ureldatefmt_close orelse return null;
+        const fmt_fn = (if (numeric_always) api.ureldatefmt_formatNumeric else api.ureldatefmt_format) orelse return null;
+        var loc_buf: [128]u8 = undefined;
+        var err: i32 = 0;
+        const rtf = open_fn(toIcuLocale(locale_z, &loc_buf), null, style, 256, &err) orelse return null;
+        defer close_fn(rtf);
+        if (err > 0) return null;
+        const Ctx = struct { rtf: *const anyopaque, val: f64, unit: i32, ffn: RelFmtFn };
+        return callU16ToUtf8(Ctx{ .rtf = rtf, .val = value, .unit = unit, .ffn = fmt_fn }, struct {
+            fn f(c: Ctx, dst: ?[*]u16, cap: i32, e: *i32) i32 {
+                return c.ffn(c.rtf, c.val, c.unit, dst, cap, e);
+            }
+        }.f);
+    }
+    fn formatListUtf8(locale_z: [*:0]const u8, items: []const []const u8, list_type: i32, width: i32) ?[]u8 {
+        if (items.len == 0) return allocator.dupe(u8, "") catch @panic("out of memory");
+        if (items.len == 1) return allocator.dupe(u8, items[0]) catch @panic("out of memory");
+        if (!ensureLoaded()) return null;
+        const open_fn = api.ulistfmt_openForType orelse return null;
+        const fmt_fn = api.ulistfmt_format orelse return null;
+        const close_fn = api.ulistfmt_close orelse return null;
+        const u16s = allocator.alloc([]u16, items.len) catch return null;
+        const ptrs = allocator.alloc([*]const u16, items.len) catch {
+            allocator.free(u16s);
+            return null;
+        };
+        const lens = allocator.alloc(i32, items.len) catch {
+            allocator.free(ptrs);
+            allocator.free(u16s);
+            return null;
+        };
+        var n_init: usize = 0;
+        defer {
+            for (u16s[0..n_init]) |x| allocator.free(x);
+            allocator.free(lens);
+            allocator.free(ptrs);
+            allocator.free(u16s);
+        }
+        const dummy = [_]u16{0};
+        for (items, 0..) |it, i| {
+            u16s[i] = std.unicode.utf8ToUtf16LeAlloc(allocator, it) catch return null;
+            n_init = i + 1;
+            ptrs[i] = if (u16s[i].len > 0) u16s[i].ptr else &dummy;
+            lens[i] = @intCast(u16s[i].len);
+        }
+        var loc_buf: [128]u8 = undefined;
+        var err: i32 = 0;
+        const lf = open_fn(toIcuLocale(locale_z, &loc_buf), list_type, width, &err) orelse return null;
+        defer close_fn(lf);
+        if (err > 0) return null;
+        const Ctx = struct { lf: *const anyopaque, ptrs: [*]const [*]const u16, lens: [*]const i32, n: i32, ffn: @TypeOf(fmt_fn) };
+        return callU16ToUtf8(Ctx{ .lf = lf, .ptrs = ptrs.ptr, .lens = lens.ptr, .n = @intCast(items.len), .ffn = fmt_fn }, struct {
+            fn f(c: Ctx, dst: ?[*]u16, cap: i32, e: *i32) i32 {
+                return c.ffn(c.lf, c.ptrs, c.lens, c.n, dst, cap, e);
+            }
+        }.f);
+    }
+    fn displayNameUtf8(locale_z: [*:0]const u8, code: []const u8, kind: u8) ?[]u8 {
+        if (!ensureLoaded() or code.len == 0 or code.len > 128) return null;
+        var loc_buf: [128]u8 = undefined;
+        const icu_loc = toIcuLocale(locale_z, &loc_buf);
+        if (kind == 2) {
+            const gfn = api.ucurr_getName orelse return null;
+            if (code.len != 3) return null;
+            var cu: [4]u16 = .{ std.ascii.toUpper(code[0]), std.ascii.toUpper(code[1]), std.ascii.toUpper(code[2]), 0 };
+            var is_ch: i8 = 0;
+            var out_len: i32 = 0;
+            var err: i32 = 0;
+            const p = gfn(&cu, icu_loc, 1, &is_ch, &out_len, &err) orelse return null;
+            if (err > 0 or out_len <= 0) return null;
+            return utf16ToUtf8(p[0..@intCast(out_len)]);
+        }
+        const open_fn = api.uldn_open orelse return null;
+        const close_fn = api.uldn_close orelse return null;
+        const name_fn = (switch (kind) {
+            0 => api.uldn_localeDisplayName,
+            1 => api.uldn_regionDisplayName,
+            else => api.uldn_scriptDisplayName,
+        }) orelse return null;
+        var code_z: [130]u8 = undefined;
+        @memcpy(code_z[0..code.len], code);
+        code_z[code.len] = 0;
+        var norm_buf: [128]u8 = undefined;
+        const arg_z: [*:0]const u8 = if (kind == 0) toIcuLocale(@ptrCast(&code_z), &norm_buf) else @ptrCast(&code_z);
+        var err: i32 = 0;
+        const ldn = open_fn(icu_loc, 0, &err) orelse return null;
+        defer close_fn(ldn);
+        if (err > 0) return null;
+        const Ctx = struct { ldn: *const anyopaque, cz: [*:0]const u8, nfn: LdnNameFn };
+        return callU16ToUtf8(Ctx{ .ldn = ldn, .cz = arg_z, .nfn = name_fn }, struct {
+            fn f(c: Ctx, dst: ?[*]u16, cap: i32, e: *i32) i32 {
+                return c.nfn(c.ldn, c.cz, dst, cap, e);
+            }
+        }.f);
     }
 };
