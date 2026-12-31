@@ -245,11 +245,11 @@ const WeakTable = struct {
                     if (self.finalizers.items[i].target_id == id) {
                         const fin = self.finalizers.swapRemove(i);
                         if (comptime feat.async_rt) {
-                            const thunk = Callable.make(cleanupThunk, 0, 0, &.{ self.cleanup_cb.read(), fin.held });
-                            Microtasks.enqueue(.{ .callback = thunk });
-                        } else {
-                            fin.held.drop();
-                        }
+                            if (!Microtasks.pool_closed) {
+                                const thunk = Callable.make(cleanupThunk, 0, 0, &.{ self.cleanup_cb.read(), fin.held });
+                                Microtasks.enqueue(.{ .callback = thunk });
+                            } else fin.held.drop();
+                        } else fin.held.drop();
                     }
                 }
             },

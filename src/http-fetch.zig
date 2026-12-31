@@ -181,7 +181,6 @@ const FetchJob = struct {
     // Main-thread ONLY handle; worker thread must never read or mutate this.
     promise_col: ?*Collection,
     signal_col: ?*Collection = null,
-    thread: ?std.Thread = null,
 
     url: []u8,
     method: []u8,
@@ -256,13 +255,43 @@ const FetchJob = struct {
 const FetchRuntime = struct {
     const work_alloc = std.heap.smp_allocator;
 
+    const max_workers: usize = 4;
     var mutex: std.Io.Mutex = .init;
+    var cond: std.Io.Condition = .init;
     var jobs: std.ArrayList(*FetchJob) = .empty;
-
-    fn register(job: *FetchJob) void {
+    var queue: std.ArrayList(*FetchJob) = .empty;
+    var workers: [max_workers]?std.Thread = [_]?std.Thread{null} ** max_workers;
+    var worker_count: usize = 0;
+    var shutting_down: bool = false;
+    fn workerLoop() void {
+        while (true) {
+            mutex.lockUncancelable(global_io);
+            while (queue.items.len == 0 and !shutting_down) cond.waitUncancelable(global_io, &mutex);
+            if (queue.items.len == 0 and shutting_down) return mutex.unlock(global_io);
+            const job = queue.orderedRemove(0);
+            mutex.unlock(global_io);
+            FetchBuiltin.runJob(job);
+            mutex.lockUncancelable(global_io);
+            job.done = true;
+            mutex.unlock(global_io);
+            if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
+        }
+    }
+    fn submit(job: *FetchJob) bool {
         mutex.lockUncancelable(global_io);
         defer mutex.unlock(global_io);
         jobs.append(work_alloc, job) catch @panic("out of memory");
+        queue.append(work_alloc, job) catch @panic("out of memory");
+        if (worker_count < max_workers) if (std.Thread.spawn(.{}, workerLoop, .{})) |th| {
+            workers[worker_count] = th;
+            worker_count += 1;
+        } else |_| if (worker_count == 0) {
+            _ = jobs.pop();
+            _ = queue.pop();
+            return false;
+        };
+        cond.signal(global_io);
+        return true;
     }
     fn hasActive() bool {
         mutex.lockUncancelable(global_io);
@@ -328,7 +357,6 @@ const FetchRuntime = struct {
         }
         if (completed.items.len == 0) return did_abort;
         for (completed.items) |job| {
-            if (job.thread) |th| th.join();
             settleJob(job);
             if (job.signal_col) |sig| sig.drop();
             job.deinitWork();
@@ -338,14 +366,27 @@ const FetchRuntime = struct {
     fn cleanup() void {
         var remaining: std.ArrayList(*FetchJob) = .empty;
         defer remaining.deinit(work_alloc);
+        var joined: [max_workers]?std.Thread = undefined;
+        var count: usize = 0;
         {
             mutex.lockUncancelable(global_io);
             defer mutex.unlock(global_io);
+            shutting_down = true;
+            queue.deinit(work_alloc);
+            queue = .empty;
             remaining = jobs;
             jobs = .empty;
+            joined = workers;
+            count = worker_count;
+            workers = [_]?std.Thread{null} ** max_workers;
+            worker_count = 0;
+            cond.broadcast(global_io);
         }
+        for (joined[0..count]) |mt| if (mt) |th| th.join();
+        mutex.lockUncancelable(global_io);
+        shutting_down = false;
+        mutex.unlock(global_io);
         for (remaining.items) |job| {
-            if (job.thread) |th| th.join();
             if (job.promise_col) |p| p.drop();
             if (job.signal_col) |sig| sig.drop();
             job.deinitWork();
@@ -380,23 +421,9 @@ const FetchBuiltin = struct {
     ) !std.http.Client.Request.Headers {
         var std_headers: std.http.Client.Request.Headers = .{};
         for (req_headers) |h| {
-            if (eq(u8, h.name, "content-type")) {
-                std_headers.content_type = .{ .override = h.value };
-            } else if (eq(u8, h.name, "host")) {
-                std_headers.host = .{ .override = h.value };
-            } else if (eq(u8, h.name, "user-agent")) {
-                std_headers.user_agent = .{ .override = h.value };
-            } else if (eq(u8, h.name, "authorization")) {
-                std_headers.authorization = .{ .override = h.value };
-            } else if (eq(u8, h.name, "connection")) {
-                std_headers.connection = .{ .override = h.value };
-            } else if (eq(u8, h.name, "accept-encoding")) {
-                std_headers.accept_encoding = .{ .override = h.value };
-            } else if (eq(u8, h.name, "transfer-encoding") or (has_content_length and eq(u8, h.name, "content-length"))) {
+            if (eq(u8, h.name, "content-type")) std_headers.content_type = .{ .override = h.value } else if (eq(u8, h.name, "host")) std_headers.host = .{ .override = h.value } else if (eq(u8, h.name, "user-agent")) std_headers.user_agent = .{ .override = h.value } else if (eq(u8, h.name, "authorization")) std_headers.authorization = .{ .override = h.value } else if (eq(u8, h.name, "connection")) std_headers.connection = .{ .override = h.value } else if (eq(u8, h.name, "accept-encoding")) std_headers.accept_encoding = .{ .override = h.value } else if (eq(u8, h.name, "transfer-encoding") or (has_content_length and eq(u8, h.name, "content-length"))) {
                 continue;
-            } else {
-                try extra.append(work_alloc, .{ .name = h.name, .value = h.value });
-            }
+            } else try extra.append(work_alloc, .{ .name = h.name, .value = h.value });
         }
         return std_headers;
     }
@@ -503,15 +530,11 @@ const FetchBuiltin = struct {
         if (has_resp_body) try readResponseBody(job, &resp, encoding) else req.reader.state = .closing;
         job.ok = true;
     }
-    fn fetchWorker(job: *FetchJob) void {
+    fn runJob(job: *FetchJob) void {
         performFetch(job) catch |err| {
             job.ok = false;
             job.err_msg = std.fmt.allocPrint(work_alloc, "fetch failed: {s}", .{@errorName(err)}) catch &.{};
         };
-        FetchRuntime.mutex.lockUncancelable(global_io);
-        job.done = true;
-        FetchRuntime.mutex.unlock(global_io);
-        if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
     }
     fn fetch(args: []const V) V {
         if (!use_arc) fail("fetch requires ARC");
@@ -551,14 +574,13 @@ const FetchBuiltin = struct {
         const p_col = promise_v.collection.read().collection;
         const job = FetchJob.createFromRequest(req, p_col);
         job.signal_col = sig_col;
-        job.thread = std.Thread.spawn(.{}, fetchWorker, .{job}) catch {
+        if (!FetchRuntime.submit(job)) {
             if (sig_col) |sc| sc.drop();
             job.deinitWork();
             PromiseBuiltin.rejectPromise(p_col, Flow.makeNamedError("TypeError", str("fetch failed: unable to spawn worker thread")));
             p_col.drop();
             return promise_v;
-        };
-        FetchRuntime.register(job);
+        }
         return promise_v;
     }
 };

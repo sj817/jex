@@ -1,13 +1,22 @@
 // Function-as-object properties, ES5 prototype constructors, prototype-chain lookup, and host expando props.
 const CallableProps = struct {
     const eq = std.mem.eql;
+    const ProtoKey = struct { code: usize, env: usize };
     var named_props: std.AutoHashMapUnmanaged(usize, *Collection) = .empty;
+    var env_protos: std.AutoHashMapUnmanaged(ProtoKey, V) = .empty;
     fn cleanup() void {
         var it = named_props.valueIterator();
         while (it.next()) |ptr| ptr.*.drop();
+        var pit = env_protos.valueIterator();
+        while (pit.next()) |vp| vp.drop();
         named_props.deinit(allocator);
+        env_protos.deinit(allocator);
         named_props = .empty;
+        env_protos = .empty;
         ShapeTable.cleanup();
+    }
+    fn getEnvProto(c: Callable) ?V {
+        return if (c.env) |env| env_protos.get(.{ .code = @intFromPtr(c.code), .env = @intFromPtr(env) }) else null;
     }
     fn getProps(c: Callable) ?*Collection {
         if (c.env) |env| return env.props;
@@ -32,6 +41,13 @@ const CallableProps = struct {
         c.appendPair(key, val);
     }
     fn ensurePrototype(c: Callable) V {
+        if (c.env) |env| {
+            const k = ProtoKey{ .code = @intFromPtr(c.code), .env = @intFromPtr(env) };
+            if (env_protos.get(k)) |v| return v.read();
+            const proto = Collection.make(false, &.{});
+            env_protos.put(allocator, k, proto.read()) catch @panic("out of memory");
+            return proto;
+        }
         const p = ensureProps(c);
         if (p.lookup("prototype")) |slot| return slot.read();
         const proto = Collection.make(false, &.{});
@@ -133,13 +149,11 @@ const CallableProps = struct {
         if (LangOps.lookupAccessor(p, "\x00s:", key) != null) return .undef;
         return lookupProtoProp(base, p, key);
     }
-
     fn lookupExpandoMethod(self: *Collection, name: []const u8) ?*V {
         const p = self.props orelse return null;
         if (p.lookup(name)) |sl| return sl;
         return lookupProtoSlot(p, name);
     }
-
     fn detachBoxedOwner(cell: *Collection, obj: *Collection) bool {
         if (cell.kind != .array or cell.items.len != 1 or cell.items[0] != .undef or obj.kind != .object) return false;
         var changed = false;
@@ -165,7 +179,6 @@ const CallableProps = struct {
         Collection.epoch += 1;
         return !obj.reaches(cell);
     }
-
     inline fn ownerMaskBit(i: usize) u64 {
         return if (i < 32) ((@as(u64, 1) << @as(u6, @intCast(i))) | (@as(u64, 1) << @as(u6, @intCast(i + 32)))) else 0;
     }
@@ -213,7 +226,6 @@ const CallableProps = struct {
             return if (detachBoxedOwner(self, value.collection)) value else null;
         return if (self.kind == .object) detachClosureFor(self, value) else null;
     }
-
     fn rehydrateOwner(val: V, owner: V) V {
         if (val == .callable) if (val.callable.env) |env| if (env.owner_slots != 0) {
             const copy = Collection.make(true, &.{});
@@ -233,7 +245,6 @@ const CallableProps = struct {
         };
         return val.read();
     }
-
     fn invokeVal(fn_val: V, base: V, args: []const V) V {
         defer fn_val.drop();
         if (pending != null) {
@@ -253,7 +264,6 @@ const CallableProps = struct {
         defer Builtins.release(args);
         return Flow.throwError("TypeError", "Property is not a function");
     }
-
     fn callGetterVal(base: V, g: *const V) V {
         const gf = rehydrateOwner(g.*, base);
         defer gf.drop();
@@ -285,10 +295,9 @@ const CallableProps = struct {
         if (comptime feat.test_rt) if (eq(u8, name, "mock")) {
             if (NodeTestMock.getMockProp(c)) |mv| return mv;
         };
-        if (comptime feat.util_web) {
-            if (NodeUtilMore.getDebuglogProp(c, name)) |dv| return dv;
-        }
+        if (comptime feat.util_web) if (NodeUtilMore.getDebuglogProp(c, name)) |dv| return dv;
         if (name.len > 0 and name[0] == 0) return .undef;
+        if (eq(u8, name, "prototype")) if (getEnvProto(c)) |pv| return pv.read();
         if (getProps(c)) |p| {
             if (p.lookup(name)) |sl| return rehydrateOwner(sl.*, base);
             if (LangOps.lookupAccessor(p, "\x00g:", name)) |g| return callGetterVal(base, g);
@@ -337,24 +346,25 @@ const CallableProps = struct {
         }
         CollectionOps.define(.{ .collection = p }, key.read(), val);
     }
-
     fn setProp(base: V, key: V, value: V) void {
-        const p = ensureProps(base.callable);
-        defineOnProps(base, p, base.callable.env, key, value);
+        const c = base.callable;
+        var buf: [64]u8 = undefined;
+        if (c.env) |env| if (eq(u8, Collection.property(key, &buf), "prototype")) {
+            const k = ProtoKey{ .code = @intFromPtr(c.code), .env = @intFromPtr(env) };
+            if (env_protos.getPtr(k)) |sl| sl.replace(value) else env_protos.put(allocator, k, value) catch @panic("out of memory");
+            return key.drop();
+        };
+        defineOnProps(base, ensureProps(c), c.env, key, value);
     }
-
     fn defineExpando(self: *Collection, key: V, value: V) void {
         const p = ensureExpando(self);
         defineOnProps(.{ .collection = self }, p, self, key, value);
     }
-
     fn construct(c: Callable, args: []const V) V {
         const receiver = Collection.make(false, &.{});
         const proto = ensurePrototype(c);
         defer proto.drop();
-        if ((proto == .collection and proto.collection.kind == .object) or proto == .callable) {
-            appendRaw(receiver.collection, str("\x00proto"), proto.read());
-        }
+        if ((proto == .collection and proto.collection.kind == .object) or proto == .callable) appendRaw(receiver.collection, str("\x00proto"), proto.read());
         const ret = c.callWithReceiver(receiver, args);
         if (pending != null) {
             ret.drop();
@@ -371,12 +381,11 @@ const CallableProps = struct {
         ret.drop();
         return receiver;
     }
-
     fn isInstanceOf(value: V, c: Callable) bool {
         if (comptime feat.obj_extra) if (c.code == Es2025Extra.objCtor) return Es2025Extra.isObjectInstance(value);
         const target_proto = blk: {
-            const p = getProps(c) orelse return false;
-            const sl = p.lookup("prototype") orelse return false;
+            const pv = getEnvProto(c) orelse (if (getProps(c)) |p| (if (p.lookup("prototype")) |sl| sl.* else null) else null) orelse return false;
+            const sl = &pv;
             if (sl.* == .collection and sl.collection.kind == .object) break :blk sl.collection.id;
             if (sl.* == .callable) {
                 const cp = getProps(sl.callable) orelse return false;
@@ -400,7 +409,6 @@ const CallableProps = struct {
         }
         return false;
     }
-
     fn hasCallableProp(c: Callable, prop: []const u8) bool {
         if (getProps(c)) |p| {
             if (LangOps.hasOwnPublic(p, prop) or hasProtoProp(p, prop)) return true;
@@ -408,7 +416,6 @@ const CallableProps = struct {
         return eq(u8, prop, "prototype") or eq(u8, prop, "length") or eq(u8, prop, "name") or
             eq(u8, prop, "call") or eq(u8, prop, "apply") or eq(u8, prop, "bind") or eq(u8, prop, "toString");
     }
-
     fn appendProtoKeys(obj: *Collection, out: *std.ArrayList(V)) void {
         var cur = nextProto(obj);
         var depth: usize = 0;
@@ -427,12 +434,8 @@ const CallableProps = struct {
             cur = nextProto(p);
         }
     }
-
     fn resolveMetaTarget(obj: V, create_if_missing: bool) ?struct { props: *Collection, owner: ?*Collection } {
-        if (obj == .callable) {
-            const p = if (create_if_missing) ensureProps(obj.callable) else (getProps(obj.callable) orelse return null);
-            return .{ .props = p, .owner = obj.callable.env };
-        }
+        if (obj == .callable) return .{ .props = (if (create_if_missing) ensureProps(obj.callable) else (getProps(obj.callable) orelse return null)), .owner = obj.callable.env };
         if (obj == .collection) {
             if (obj.collection.kind == .object) return .{ .props = obj.collection, .owner = obj.collection };
             if (canHaveExpando(obj.collection.kind)) {
@@ -442,7 +445,6 @@ const CallableProps = struct {
         }
         return null;
     }
-
     fn getCallableOwnNames(c: Callable, include_symbols: bool, pack: *Pack) void {
         var has_len = false;
         var has_name = false;
@@ -464,15 +466,12 @@ const CallableProps = struct {
         if (!has_len) pack.add(str("length"));
         if (!has_name) pack.add(str("name"));
     }
-
     fn httpListenThunk(frame: Frame) V {
         defer Builtins.release(frame.args);
         if (comptime !feat.http_node) unreachable;
-        if (frame.receiver != .collection or frame.receiver.collection.kind != .http_server)
-            return Flow.throwError("TypeError", "Server.listen called on incompatible receiver");
+        if (frame.receiver != .collection or frame.receiver.collection.kind != .http_server) return Flow.throwError("TypeError", "Server.listen called on incompatible receiver");
         return NodeHttpServer.serverListen(frame.receiver, frame.args);
     }
-
     fn arraySliceThunk(frame: Frame) V {
         defer Builtins.release(frame.args);
         if (frame.receiver == .collection) {
@@ -486,7 +485,6 @@ const CallableProps = struct {
         }
         return Flow.throwError("TypeError", "Array.prototype.slice called on non-array");
     }
-
     fn callComputed(args: []const V) V {
         if (args.len < 2) {
             Builtins.release(args);
@@ -538,7 +536,6 @@ const CallableProps = struct {
         const fv = CollectionOps.getBorrowed(base, key.read());
         return invokeVal(fv, base, rest);
     }
-
     fn getCallableMember(args: []const V) V {
         defer Builtins.release(args);
         const base = Builtins.arg(args, 0);
@@ -566,7 +563,6 @@ const CallableProps = struct {
         }
         return CollectionOps.getBorrowed(base, key.read());
     }
-
     fn getCallableDesc(c: Callable, key: []const u8) V {
         if (getProps(c)) |p| {
             if (key.len > 0 and key[0] == 0) return .undef;

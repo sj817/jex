@@ -402,20 +402,22 @@ const EventLoop = struct {
     fn hasRefedWork() bool {
         return hasRefedTimers() or hasRefedImmediates() or Microtasks.hasPending() or hasNetworkWork();
     }
-    fn hasPollingNetworkWork() bool {
+    fn hasUnwakedPollWork() bool {
         if (comptime feat.http_node and feat.tls and feat.mbedtls) if (NodeHttpsServer.hasPending()) return true;
+        if (comptime feat.streams) if (StreamRuntime.hasActive() or WebStreamRuntime.hasActive()) return true;
+        if (comptime feat.ws) if (WebSocketRuntime.hasActive()) return true;
+        if (comptime feat.mc) if (MessageChannelRuntime.hasActive() or BroadcastRuntime.hasActive()) return true;
+        if (comptime feat.tls) if (TlsRuntime.hasActive() or (if (comptime feat.mbedtls) NodeTlsServer.hasPending() else false)) return true;
+        if (comptime feat.test_rt) if (TestRuntime.hasActive()) return true;
+        return false;
+    }
+    fn hasPollingNetworkWork() bool {
+        if (hasUnwakedPollWork()) return true;
         if (comptime feat.child_proc) if (ChildProcessRuntime.hasActive()) return true;
         if (comptime feat.cp_ipc) if (NodeCpIpc.hasPending()) return true;
-        if (comptime feat.streams) if (StreamRuntime.hasActive() or WebStreamRuntime.hasActive()) return true;
         if (comptime feat.net) if (NetRuntime.hasActive() or DgramRuntime.hasActive() or DnsRuntime.hasActive() or DnsRecordRuntime.hasActive()) return true;
-        if (comptime feat.ws) if (WebSocketRuntime.hasActive()) return true;
-        if (comptime feat.mc) if (MessageChannelRuntime.hasActive() or BroadcastRuntime.hasActive() or WorkerBuiltin.hasActive()) return true;
-        if (comptime feat.tls) {
-            if (TlsRuntime.hasActive()) return true;
-            if (comptime feat.mbedtls) if (NodeTlsServer.hasPending()) return true;
-        }
+        if (comptime feat.mc) if (WorkerBuiltin.hasActive()) return true;
         if (comptime feat.http2) if (NodeHttp2.hasPending()) return true;
-        if (comptime feat.test_rt) if (TestRuntime.hasActive()) return true;
         if (comptime feat.fs_core or feat.fs_async or feat.zlib) if (IoPool.hasActive()) return true;
         return false;
     }
@@ -498,7 +500,7 @@ const EventLoop = struct {
             if ((comptime feat.http_node) and HttpServerRuntime.hasActive()) {
                 just_did_work = false;
                 const other_io = (if (comptime feat.http_node) HttpClientRuntime.hasActive() else false) or (if (comptime feat.fetch) FetchRuntime.hasActive() else false) or hasPollingNetworkWork();
-                var cap_ms: i32 = if (HttpServerRuntime.hasPendingPipeline()) 0 else if (other_io) 1 else 50;
+                var cap_ms: i32 = if (HttpServerRuntime.hasPendingPipeline()) 0 else if (hasUnwakedPollWork()) 5 else if (other_io) 20 else 50;
                 if (nextWaitNs()) |wait_ns| {
                     if (wait_ns <= 0) cap_ms = 0 else {
                         const t_ms: i32 = @intCast(@min(@divTrunc(wait_ns + std.time.ns_per_ms - 1, std.time.ns_per_ms), @as(i96, cap_ms)));
@@ -515,7 +517,7 @@ const EventLoop = struct {
             }
             const allow_spin = just_did_work and hasFastWakeIo();
             just_did_work = false;
-            const wait_cap: i96 = if (hasPollingNetworkWork()) 250 * std.time.ns_per_us else 50 * std.time.ns_per_ms;
+            const wait_cap: i96 = if (hasUnwakedPollWork()) 5 * std.time.ns_per_ms else if (hasPollingNetworkWork()) 20 * std.time.ns_per_ms else 50 * std.time.ns_per_ms;
             if (nextWaitNs()) |wait_ns| {
                 if (wait_ns > 0) waitForWork(@intCast(@min(wait_ns, wait_cap)), allow_spin);
             } else if (hasNetworkWork()) waitForWork(@intCast(wait_cap), allow_spin);

@@ -1,8 +1,6 @@
 // Native node:http client runtime: HttpClientReq, streaming/keep-alive worker bridge, header codecs, and request/get APIs.
 const HttpAgentCfg = struct { use_pool: bool = true, keep_alive: bool = true, agent_id: u64 = 0, max_free_sockets: usize = 256, max_sockets: usize = std.math.maxInt(usize), fifo: bool = false };
-
 const HttpClientReq = struct {
-    // 0=response, 1=error, 2=finish, 3=close, 4=pipe, 5=unpipe
     method: []u8 = &.{},
     url: []u8 = &.{},
     headers: std.ArrayList(HttpHeaderPair) = .empty,
@@ -16,7 +14,6 @@ const HttpClientReq = struct {
     reused_socket: bool = false,
     active_job: ?*HttpClientRuntime.ClientJob = null,
     listeners: [6]NetEventList = .{ .{}, .{}, .{}, .{}, .{}, .{} },
-
     fn deinit(self: *HttpClientReq) void {
         if (std.mem.indexOfScalar(*HttpClientReq, HttpClientRuntime.all_reqs.items, self)) |i| _ = HttpClientRuntime.all_reqs.swapRemove(i);
         NetEventList.clearAll(&self.listeners);
@@ -28,13 +25,11 @@ const HttpClientReq = struct {
         return false;
     }
 };
-
 const HttpClientRuntime = struct {
     const work_alloc = std.heap.smp_allocator;
     const max_body_bytes: usize = 64 * 1024 * 1024;
     const ClientJob = struct {
         req_col: *Collection,
-        thread: ?std.Thread = null,
         done: std.atomic.Value(bool) = .init(false),
         reused_socket: std.atomic.Value(bool) = .init(false),
         method: []u8 = &.{},
@@ -64,7 +59,6 @@ const HttpClientRuntime = struct {
         res_body: []u8 = &.{},
         err_code: []const u8 = "ECONNREFUSED",
         err_msg: []u8 = &.{},
-
         fn setActiveStream(self: *ClientJob, s: ?std.Io.net.Stream) void {
             self.stream_mutex.lockUncancelable(global_io);
             self.active_stream = s;
@@ -120,25 +114,41 @@ const HttpClientRuntime = struct {
             work_alloc.destroy(self);
         }
     };
-
+    const max_workers: usize = 4;
+    var pool_mutex: std.Io.Mutex = .init;
+    var pool_cond: std.Io.Condition = .init;
+    var queue: std.ArrayList(*ClientJob) = .empty;
+    var workers: [max_workers]?std.Thread = [_]?std.Thread{null} ** max_workers;
+    var worker_count: usize = 0;
+    var shutting_down: bool = false;
     var jobs: std.ArrayList(*ClientJob) = .empty;
     var all_reqs: std.ArrayList(*HttpClientReq) = .empty;
-
+    fn workerLoop() void {
+        while (true) {
+            pool_mutex.lockUncancelable(global_io);
+            while (queue.items.len == 0 and !shutting_down) pool_cond.waitUncancelable(global_io, &pool_mutex);
+            if (queue.items.len == 0 and shutting_down) return pool_mutex.unlock(global_io);
+            const j = queue.orderedRemove(0);
+            pool_mutex.unlock(global_io);
+            clientWorker(j);
+        }
+    }
+    fn enqueueJob(job: *ClientJob) void {
+        pool_mutex.lockUncancelable(global_io);
+        defer pool_mutex.unlock(global_io);
+        queue.append(work_alloc, job) catch @panic("out of memory");
+        if (worker_count < max_workers) if (std.Thread.spawn(.{}, workerLoop, .{})) |t| {
+            workers[worker_count] = t;
+            worker_count += 1;
+        } else |_| if (worker_count == 0) @panic("thread spawn failed");
+        pool_cond.signal(global_io);
+    }
     fn hasActive() bool {
         return jobs.items.len > 0;
     }
     fn setJobErr(job: *ClientJob, err: anyerror) void {
         job.ok = false;
-        job.err_code = switch (err) {
-            error.ConnectionRefused => "ECONNREFUSED",
-            error.Timeout => "ETIMEDOUT",
-            error.UnknownHostName, error.NoAddressReturned, error.NameServerFailure => "ENOTFOUND",
-            error.HostUnreachable => "EHOSTUNREACH",
-            error.NetworkUnreachable, error.NetworkDown => "ENETUNREACH",
-            error.InvalidFormat, error.UnexpectedCharacter, error.InvalidPort, error.InvalidHostName, error.UriMissingHost => "ERR_INVALID_URL",
-            error.UnsupportedUriScheme => "ERR_INVALID_PROTOCOL",
-            else => "ECONNRESET",
-        };
+        job.err_code = if (err == error.ConnectionRefused) "ECONNREFUSED" else if (err == error.Timeout) "ETIMEDOUT" else if (err == error.UnknownHostName or err == error.NoAddressReturned or err == error.NameServerFailure) "ENOTFOUND" else if (err == error.HostUnreachable) "EHOSTUNREACH" else if (err == error.NetworkUnreachable or err == error.NetworkDown) "ENETUNREACH" else if (err == error.InvalidFormat or err == error.UnexpectedCharacter or err == error.InvalidPort or err == error.InvalidHostName or err == error.UriMissingHost) "ERR_INVALID_URL" else if (err == error.UnsupportedUriScheme) "ERR_INVALID_PROTOCOL" else "ECONNRESET";
         RtHelpers.freeBytes(work_alloc, job.err_msg);
         job.err_msg = std.fmt.allocPrint(work_alloc, "request failed: {s} ({s})", .{ job.err_code, @errorName(err) }) catch @panic("out of memory");
     }
@@ -165,8 +175,8 @@ const HttpClientRuntime = struct {
             }
         } else |_| {}
         req.active_job = job;
-        job.thread = std.Thread.spawn(.{}, clientWorker, .{job}) catch @panic("thread spawn failed");
         jobs.append(allocator, job) catch @panic("out of memory");
+        enqueueJob(job);
     }
     fn clientWorker(job: *ClientJob) void {
         defer {
@@ -232,7 +242,6 @@ const HttpClientRuntime = struct {
             if (jobs.items[i].done.load(.acquire)) finished.append(allocator, jobs.orderedRemove(i)) catch @panic("out of memory") else i += 1;
         }
         for (finished.items) |job| {
-            if (job.thread) |t| t.join();
             deliverJob(job);
             job.req_col.drop();
             job.freeWorkMemory();
@@ -242,8 +251,18 @@ const HttpClientRuntime = struct {
     fn cleanup() void {
         HttpAgentPool.beginShutdown();
         for (jobs.items) |job| job.abort();
+        pool_mutex.lockUncancelable(global_io);
+        shutting_down = true;
+        queue.clearRetainingCapacity();
+        pool_cond.broadcast(global_io);
+        pool_mutex.unlock(global_io);
+        for (workers[0..worker_count]) |mt| if (mt) |t| t.join();
+        workers = [_]?std.Thread{null} ** max_workers;
+        worker_count = 0;
+        shutting_down = false;
+        queue.deinit(work_alloc);
+        queue = .empty;
         for (jobs.items) |job| {
-            if (job.thread) |t| t.join();
             if (job.req_col.data.http_client_req) |r| {
                 r.active_job = null;
                 NetEventList.clearAll(&r.listeners);
@@ -258,28 +277,16 @@ const HttpClientRuntime = struct {
         all_reqs = .empty;
     }
 };
-
 const NodeHttpClient = struct {
     const eq = std.mem.eql;
     const TargetSpec = struct { protocol: []u8, hostname: []u8, port: []u8, path: []u8, method: []u8, reject_unauth: bool = true, ca_pem: []u8 = &.{}, servername: []u8 = &.{}, agent_mode: enum { default, disabled, custom } = .default, agent_obj: ?*Collection = null };
     const LowerKey = struct { low: []const u8, static: ?[]const u8 };
-
     const dupeBytes = RtHelpers.dupeBytes;
     const statusCodes = NodeHttpAgent.statusCodes;
     const methodsList = NodeHttpAgent.methodsList;
-    const common_headers = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
-        .{"host"},             .{"connection"},     .{"accept"},         .{"accept-encoding"}, .{"accept-language"}, .{"user-agent"}, .{"content-type"},
-        .{"content-length"},   .{"cookie"},         .{"authorization"},  .{"cache-control"},   .{"origin"},          .{"referer"},    .{"x-forwarded-for"},
-        .{"x-requested-with"}, .{"x-powered-by"},   .{"etag"},           .{"date"},            .{"vary"},            .{"keep-alive"}, .{"transfer-encoding"},
-        .{"sec-fetch-mode"},   .{"sec-fetch-site"}, .{"sec-fetch-dest"}, .{"if-none-match"},   .{"set-cookie"},      .{"location"},   .{"content-encoding"},
-    });
-    const static_raw_headers = std.StaticStringMap(void).initComptime(.{
-        .{"Host"}, .{"host"}, .{"Connection"}, .{"connection"}, .{"Content-Type"}, .{"content-type"}, .{"Content-Length"}, .{"content-length"}, .{"User-Agent"}, .{"user-agent"}, .{"Accept"}, .{"accept"}, .{"Accept-Encoding"}, .{"accept-encoding"}, .{"Authorization"}, .{"authorization"}, .{"Cookie"}, .{"cookie"}, .{"Cache-Control"}, .{"cache-control"}, .{"Keep-Alive"}, .{"keep-alive"}, .{"Transfer-Encoding"}, .{"transfer-encoding"}, .{"Set-Cookie"}, .{"set-cookie"}, .{"X-Powered-By"}, .{"x-powered-by"}, .{"ETag"}, .{"etag"}, .{"Vary"}, .{"vary"}, .{"Date"}, .{"date"},
-    });
-    const common_hdr_vals = std.StaticStringMap(void).initComptime(.{
-        .{"keep-alive"}, .{"close"}, .{"*/*"}, .{"application/json"}, .{"application/json; charset=utf-8"}, .{"text/plain"}, .{"text/plain; charset=utf-8"}, .{"text/html"}, .{"text/html; charset=utf-8"}, .{"gzip, deflate, br"}, .{"gzip, deflate"}, .{"gzip"}, .{"chunked"}, .{"no-cache"}, .{"Express"}, .{"Accept-Encoding"}, .{"jex-express"}, .{"jex-koa"}, .{"jex-hono"}, .{"jex-polka"}, .{"jex-fastify"}, .{"0"},
-    });
-
+    const common_headers = std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{ .{"host"}, .{"connection"}, .{"accept"}, .{"accept-encoding"}, .{"accept-language"}, .{"user-agent"}, .{"content-type"}, .{"content-length"}, .{"cookie"}, .{"authorization"}, .{"cache-control"}, .{"origin"}, .{"referer"}, .{"x-forwarded-for"}, .{"x-requested-with"}, .{"x-powered-by"}, .{"etag"}, .{"date"}, .{"vary"}, .{"keep-alive"}, .{"transfer-encoding"}, .{"sec-fetch-mode"}, .{"sec-fetch-site"}, .{"sec-fetch-dest"}, .{"if-none-match"}, .{"set-cookie"}, .{"location"}, .{"content-encoding"} });
+    const static_raw_headers = std.StaticStringMap(void).initComptime(.{ .{"Host"}, .{"host"}, .{"Connection"}, .{"connection"}, .{"Content-Type"}, .{"content-type"}, .{"Content-Length"}, .{"content-length"}, .{"User-Agent"}, .{"user-agent"}, .{"Accept"}, .{"accept"}, .{"Accept-Encoding"}, .{"accept-encoding"}, .{"Authorization"}, .{"authorization"}, .{"Cookie"}, .{"cookie"}, .{"Cache-Control"}, .{"cache-control"}, .{"Keep-Alive"}, .{"keep-alive"}, .{"Transfer-Encoding"}, .{"transfer-encoding"}, .{"Set-Cookie"}, .{"set-cookie"}, .{"X-Powered-By"}, .{"x-powered-by"}, .{"ETag"}, .{"etag"}, .{"Vary"}, .{"vary"}, .{"Date"}, .{"date"} });
+    const common_hdr_vals = std.StaticStringMap(void).initComptime(.{ .{"keep-alive"}, .{"close"}, .{"*/*"}, .{"application/json"}, .{"application/json; charset=utf-8"}, .{"text/plain"}, .{"text/plain; charset=utf-8"}, .{"text/html"}, .{"text/html; charset=utf-8"}, .{"gzip, deflate, br"}, .{"gzip, deflate"}, .{"gzip"}, .{"chunked"}, .{"no-cache"}, .{"Express"}, .{"Accept-Encoding"}, .{"jex-express"}, .{"jex-koa"}, .{"jex-hono"}, .{"jex-polka"}, .{"jex-fastify"}, .{"0"} });
     fn makePair(alloc: std.mem.Allocator, name: []const u8, val: []const u8) HttpHeaderPair {
         const sn = if (static_raw_headers.getIndex(name)) |i| static_raw_headers.keys()[i] else null;
         const sv = if (common_hdr_vals.getIndex(val)) |i| common_hdr_vals.keys()[i] else null;
@@ -448,12 +455,14 @@ const NodeHttpClient = struct {
         if (opts.lookup("rejectUnauthorized")) |s| spec.reject_unauth = if (s.* == .boolean) s.boolean else spec.reject_unauth;
         if (optStr(opts, "servername")) |sn| RtHelpers.replaceStr(&spec.servername, sn);
         if (optStr(opts, "ca")) |ca| RtHelpers.replaceStr(&spec.ca_pem, ca) else if (opts.lookup("ca")) |s| if (BinaryViews.extractBytes(s.*)) |b| if (b.len > 0) RtHelpers.replaceStr(&spec.ca_pem, b);
-        if (opts.lookup("agent")) |s| if ((s.* == .boolean and !s.boolean) or s.* == .nil) {
-            spec.agent_mode = .disabled;
-        } else if (s.* == .collection and s.collection.kind == .object) {
-            spec.agent_mode = .custom;
-            spec.agent_obj = s.collection;
-        };
+        if (opts.lookup("agent")) |s| {
+            if ((s.* == .boolean and !s.boolean) or s.* == .nil) {
+                spec.agent_mode = .disabled;
+            } else if (s.* == .collection and s.collection.kind == .object) {
+                spec.agent_mode = .custom;
+                spec.agent_obj = s.collection;
+            }
+        }
         return true;
     }
     fn request(args: []const V, auto_end: bool) V {
