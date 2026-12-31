@@ -15,6 +15,7 @@ const NodeWorkerWire = _zls.NodeWorkerWire;
 const Objects = _zls.Objects;
 const RtHelpers = _zls.RtHelpers;
 const SearchParams = _zls.SearchParams;
+const ShapeTable = _zls.ShapeTable;
 const SymbolRuntime = _zls.SymbolRuntime;
 const V = _zls.V;
 const WorkerBuiltin = _zls.WorkerBuiltin;
@@ -325,13 +326,24 @@ pub const WorkerArgs = if (feat.mc) struct {
         if (isShareEnv(v)) return true;
         if (!v.isCol() or v.asCol().kind != .object) return badType("The \"options.env\" property must be an object");
         spec.custom_env = std.process.Environ.Map.init(allocator);
-        const order = Objects.ownIndices(v.asCol().items);
+        const ec = v.asCol();
+        var pbuf: [ShapeTable.max_dense_props * 2]V = undefined;
+        const pairs: []const V = if (ec.isDense()) blk: {
+            var kbuf: [ShapeTable.max_dense_props]V = undefined;
+            const n = ShapeTable.fillKeys(ec.shape_id, kbuf[0..ec.items.len]);
+            for (0..n) |j| {
+                pbuf[j * 2] = kbuf[j];
+                pbuf[j * 2 + 1] = ec.items[j];
+            }
+            break :blk pbuf[0 .. n * 2];
+        } else ec.items;
+        const order = Objects.ownIndices(pairs);
         defer allocator.free(order);
         var nbuf: [64]u8 = undefined;
         for (order) |pos| {
-            const ev = v.asCol().items[pos + 1];
-            if (!ev.isUndef() and !ev.isCol() and !ev.isCall() and std.process.Environ.Map.validateKeyForPut(v.asCol().items[pos].asStr().bytes))
-                spec.custom_env.?.put(v.asCol().items[pos].asStr().bytes, Builtins.asText(ev, &nbuf)) catch @panic("out of memory");
+            const ev = pairs[pos + 1];
+            if (!ev.isUndef() and !ev.isCol() and !ev.isCall() and std.process.Environ.Map.validateKeyForPut(pairs[pos].asStr().bytes))
+                spec.custom_env.?.put(pairs[pos].asStr().bytes, Builtins.asText(ev, &nbuf)) catch @panic("out of memory");
         }
         return true;
     }

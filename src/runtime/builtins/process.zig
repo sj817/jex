@@ -61,12 +61,16 @@ pub const ProcessBuiltin = struct {
         return &lazy_env_map.?;
     }
 
-    fn cleanup() void {
+    pub fn invalidateEnvCache() void {
         env_l1 = [_]EnvL1{.{}} ** 16;
         if (env_cache) |v| {
             env_cache = null;
             v.drop();
         }
+    }
+
+    fn cleanup() void {
+        invalidateEnvCache();
         if (lazy_env_map) |*m| {
             m.deinit();
             lazy_env_map = null;
@@ -140,7 +144,7 @@ pub const ProcessBuiltin = struct {
         const raw_k = Builtins.arg(args, 0);
         var buf: [64]u8 = undefined;
         const key = Collection.property(raw_k, &buf);
-        const is_static_k = raw_k.isStr() and (if (use_arc) raw_k.asStr().owner == 0 else !raw_k.asStr().owner);
+        const is_static_k = raw_k.isStr() and String.isStatic(raw_k);
         if (is_static_k) {
             const idx = (@intFromPtr(key.ptr) ^ (key.len *% 0x9e3779b9)) & 15;
             const slot = env_l1[idx];

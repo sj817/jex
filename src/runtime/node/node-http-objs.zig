@@ -25,6 +25,7 @@ const NumberBuiltin = _zls.NumberBuiltin;
 const Objects = _zls.Objects;
 const PendingExchange = _zls.PendingExchange;
 const RtHelpers = _zls.RtHelpers;
+const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
 const V = _zls.V;
 const WsServerHub = _zls.WsServerHub;
@@ -206,12 +207,21 @@ pub const HttpServerRes = struct {
         return true;
     }
     fn applyResHeaderObject(self: *HttpServerRes, hc: *Collection) bool {
-        hc.ensurePairs();
+        var pbuf: [ShapeTable.max_dense_props * 2]V = undefined;
+        const pairs: []const V = if (hc.isDense()) blk: {
+            var kbuf: [ShapeTable.max_dense_props]V = undefined;
+            const n = ShapeTable.fillKeys(hc.shape_id, kbuf[0..hc.items.len]);
+            for (0..n) |j| {
+                pbuf[j * 2] = kbuf[j];
+                pbuf[j * 2 + 1] = hc.items[j];
+            }
+            break :blk pbuf[0 .. n * 2];
+        } else hc.items;
         var has_index = false;
         var i: usize = 0;
-        while (i < hc.items.len) : (i += 2) {
-            if (!hc.items[i].isStr()) continue;
-            const k = hc.items[i].asStr().bytes;
+        while (i < pairs.len) : (i += 2) {
+            if (!pairs[i].isStr()) continue;
+            const k = pairs[i].asStr().bytes;
             if (k.len > 0 and k[0] == 0) continue;
             if (k.len > 0 and k[0] >= '0' and k[0] <= '9' and Objects.arrayIndex(k) != null) {
                 has_index = true;
@@ -220,17 +230,17 @@ pub const HttpServerRes = struct {
         }
         if (!has_index) {
             i = 0;
-            while (i + 1 < hc.items.len) : (i += 2) {
-                if (!hc.items[i].isStr()) continue;
-                const k = hc.items[i].asStr().bytes;
+            while (i + 1 < pairs.len) : (i += 2) {
+                if (!pairs[i].isStr()) continue;
+                const k = pairs[i].asStr().bytes;
                 if (k.len > 0 and k[0] == 0) continue;
-                if (!hc.items[i + 1].isUndef() and !self.setResHeader(k, hc.items[i + 1])) return false;
+                if (!pairs[i + 1].isUndef() and !self.setResHeader(k, pairs[i + 1])) return false;
             }
             return true;
         }
-        const order = Objects.ownIndices(hc.items);
+        const order = Objects.ownIndices(pairs);
         defer allocator.free(order);
-        for (order) |pos| if (!hc.items[pos + 1].isUndef() and !self.setResHeader(hc.items[pos].asStr().bytes, hc.items[pos + 1])) return false;
+        for (order) |pos| if (!pairs[pos + 1].isUndef() and !self.setResHeader(pairs[pos].asStr().bytes, pairs[pos + 1])) return false;
         return true;
     }
     fn isUtf8Encoding(enc_arg: V) bool {

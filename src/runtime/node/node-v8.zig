@@ -16,6 +16,7 @@ const Flow = _zls.Flow;
 const Pack = _zls.Pack;
 const RegexBuiltin = _zls.RegexBuiltin;
 const RtHelpers = _zls.RtHelpers;
+const ShapeTable = _zls.ShapeTable;
 const TypedArrayObj = _zls.TypedArrayObj;
 const V = _zls.V;
 const boolean = _zls.boolean;
@@ -117,7 +118,18 @@ pub const NodeV8 = struct {
     fn writePlainObject(out: *std.ArrayList(u8), c: *Collection, depth: usize) bool {
         if (c.is_class) return serError("could not be cloned.");
         if (c.is_error) return writeErrorObj(out, c, depth);
-        c.ensurePairs();
+        if (c.isDense()) {
+            var kbuf: [ShapeTable.max_dense_props]V = undefined;
+            const n = ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]);
+            if (n > std.math.maxInt(u32)) return serError("could not be cloned.");
+            writeByte(out, 0x0A);
+            writeU32(out, @intCast(n));
+            for (0..n) |i| {
+                if (!writeBytes(out, kbuf[i].asStr().bytes)) return false;
+                if (!writeVal(out, c.items[i], depth + 1)) return false;
+            }
+            return true;
+        }
         var pair_count: usize = 0;
         var i: usize = 0;
         while (i < c.items.len) : (i += 2) {

@@ -14,7 +14,6 @@ const V = _zls.V;
 const boolean = _zls.boolean;
 const fail = _zls.fail;
 const num = _zls.num;
-const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 var pending: ?V = null;
 // @jex-zls:end

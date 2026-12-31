@@ -27,25 +27,22 @@ pub const StringExtra = struct {
         return ((w +% (0x0101010101010101 * lo)) & ~(w +% (0x0101010101010101 * hi))) & 0x8080808080808080;
     }
     fn changeCaseSlow(bytes: []const u8, start: usize, comptime lower: bool) V {
-        const dst = if (use_arc) blk: {
-            const mem = String.allocInline(bytes.len);
-            @as(*String.Header, @ptrFromInt(mem.owner & ~@as(usize, 1))).alloc_len = bytes.len | (@as(usize, 1) << String.len_shift);
-            break :blk .{ .dst = mem.dst, .owner = mem.owner };
-        } else .{ .dst = allocator.alloc(u8, bytes.len) catch @panic("out of memory"), .owner = @as(usize, 0) };
-        if (start > 0) @memcpy(dst.dst[0..start], bytes[0..start]);
+        const mem = if (use_arc) String.allocInline(bytes.len) else undefined;
+        const dst = if (use_arc) mem.dst else allocator.alloc(u8, bytes.len) catch @panic("out of memory");
+        if (start > 0) @memcpy(dst[0..start], bytes[0..start]);
         var i = start;
         while (i + 8 <= bytes.len) : (i += 8) {
             const w = std.mem.readInt(u64, bytes[i..][0..8], .little);
             if ((w & 0x8080808080808080) != 0) fail("case conversion requires ASCII");
             const m = swarCaseMask(w, lower);
-            std.mem.writeInt(u64, dst.dst[i..][0..8], if (lower) (w | (m >> 2)) else (w ^ (m >> 2)), .little);
+            std.mem.writeInt(u64, dst[i..][0..8], if (lower) (w | (m >> 2)) else (w ^ (m >> 2)), .little);
         }
         while (i < bytes.len) : (i += 1) {
             const b = bytes[i];
             if (b >= 0x80) fail("case conversion requires ASCII");
-            dst.dst[i] = if (lower) (if (b >= 'A' and b <= 'Z') b + 32 else b) else (if (b >= 'a' and b <= 'z') b - 32 else b);
+            dst[i] = if (lower) (if (b >= 'A' and b <= 'Z') b + 32 else b) else (if (b >= 'a' and b <= 'z') b - 32 else b);
         }
-        return if (use_arc) V.makeStr(.{ .bytes = dst.dst, .owner = dst.owner }) else String.adopt(dst.dst);
+        return if (use_arc) String.finishInline(mem, bytes.len, 1) else String.adopt(dst);
     }
     fn changeCase(base: V, comptime lower: bool) V {
         const bytes = base.asStr().bytes;
@@ -208,7 +205,7 @@ pub const StringExtra = struct {
             if (haystack[hit + last_idx] == last_b and eq(u8, haystack[hit + 1 .. hit + last_idx], needle[1..last_idx])) return hit;
             pos = hit + 1;
             probes += 1;
-            if (needle.len >= 7 and haystack.len - start >= 64 and probes >= 16 and max_pos - pos >= 32) {
+            if (needle.len >= 7 and haystack.len - start >= 64 and probes >= 16 and pos <= max_pos and max_pos - pos >= 32) {
                 const span: usize = @min(last_idx, 255);
                 var shift = [_]u8{@intCast(span)} ** 256;
                 for (last_idx - span..last_idx) |i| shift[needle[i]] = @intCast(last_idx - i);

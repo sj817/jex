@@ -72,9 +72,7 @@ pub const NodePath = struct {
         if (comptime use_arc) {
             const mem = String.allocInline(s.len);
             @memcpy(mem.dst, s);
-            const flag: usize = if (Builtins.isAscii(s)) 1 else 2;
-            @as(*String.Header, @ptrFromInt(mem.owner & ~@as(usize, 1))).alloc_len = s.len | (flag << String.len_shift);
-            return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
+            return String.finishInline(mem, s.len, if (Builtins.isAscii(s)) 1 else 2);
         }
         return String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
     }

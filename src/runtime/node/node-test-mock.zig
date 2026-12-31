@@ -12,7 +12,6 @@ const Frame = _zls.Frame;
 const RtHelpers = _zls.RtHelpers;
 const V = _zls.V;
 const fail = _zls.fail;
-const num = _zls.num;
 const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 var pending: ?V = null;

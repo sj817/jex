@@ -338,6 +338,7 @@ pub const ProcessExtra39 = struct {
         while (it.next()) |kv| {
             if (ProcessBuiltin.envMap().get(kv.key_ptr.*) == null) {
                 ProcessBuiltin.envMap().put(kv.key_ptr.*, kv.value_ptr.*) catch @panic("out of memory");
+                ProcessBuiltin.invalidateEnvCache();
             }
         }
         return .undef;

@@ -394,9 +394,11 @@ pub const DefineIC = struct {
         return ((s *% 2654435761) ^ PropIndex.hashKey(key)) & 255;
     }
     inline fn checkFast(c: *Collection, comptime key: []const u8, value: V) void {
+        @setEvalBranchQuota(100_000);
         if (value.isCol() and !(use_arc and c.refs == 1 and !c.has_weak and value.asCol().id != c.id)) CollectionOps.checkCycleNamed(c, key, value);
     }
     inline fn tryApply(c: *Collection, from_s: u32, to_s: u32, slot_i: u32, comptime key: []const u8, value: V) bool {
+        @setEvalBranchQuota(100_000);
         if (to_s == from_s) {
             checkFast(c, key, value);
             c.items[slot_i].replace(value);
@@ -425,6 +427,7 @@ pub const DefineIC = struct {
         return false;
     }
     inline fn defineStr(comptime own: bool, base: V, comptime key: []const u8, value: V, ic: *DefineIC) void {
+        @setEvalBranchQuota(100_000);
         if (base.isCol()) {
             const c = base.asCol();
             if (!c.is_frozen and !value.isCall()) {

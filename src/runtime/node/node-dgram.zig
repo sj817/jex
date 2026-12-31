@@ -350,7 +350,7 @@ pub const NodeDgram = struct {
         const ds = allocator.create(DgramSocketObj) catch @panic("out of memory");
         ds.* = .{ .family = fam };
         DgramRuntime.all_sockets.append(allocator, ds) catch @panic("out of memory");
-        if (Builtins.arg(args, 1) == .asCall()) ds.listeners[1].add(args[1], false);
+        if (Builtins.arg(args, 1).isCall()) ds.listeners[1].add(args[1], false);
         return Collection.makeDgramSocket(ds);
     }
     fn getProperty(ds: *const DgramSocketObj, name: []const u8) V {
@@ -405,7 +405,7 @@ pub const NodeDgram = struct {
             if (!a0.isUndef() and !a0.isNil()) port = RtHelpers.parsePortOrThrow(a0) orelse return .undef;
             if (a1.isCall()) cb = a1 else {
                 if (a1.isStr() and a1.asStr().bytes.len > 0) host = a1.asStr().bytes;
-                if (Builtins.arg(args, 2) == .asCall()) cb = args[2];
+                if (Builtins.arg(args, 2).isCall()) cb = args[2];
             }
         }
         return if (bindSocket(base, port, host, cb) or pending == null) base.read() else .undef;
@@ -593,7 +593,7 @@ pub const NodeDgram = struct {
                 ds.bound = false;
                 ds.stopRecv();
                 const active = std.mem.indexOfScalar(*Collection, DgramRuntime.active_sockets.items, base.asCol()) != null;
-                if (Builtins.arg(args, 0) == .asCall()) if (active) ds.listeners[2].add(args[0], true) else DgramRuntime.schedule(args[0], null, null, 0);
+                if (Builtins.arg(args, 0).isCall()) if (active) ds.listeners[2].add(args[0], true) else DgramRuntime.schedule(args[0], null, null, 0);
                 if (!active) {
                     for (ds.listeners[2].items.items) |it| DgramRuntime.schedule(it.cb, null, null, 0);
                     ds.clearListeners();

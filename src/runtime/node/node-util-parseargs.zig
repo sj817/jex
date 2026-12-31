@@ -7,6 +7,7 @@ const Collection = _zls.Collection;
 const Objects = _zls.Objects;
 const Pack = _zls.Pack;
 const RtHelpers = _zls.RtHelpers;
+const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
 const V = _zls.V;
 const boolean = _zls.boolean;
@@ -261,10 +262,20 @@ pub const NodeParseArgs = struct {
                     return false;
                 }
                 const opt_obj = osl.asCol();
-                const order = Objects.ownIndices(opt_obj.items);
+                var pbuf: [ShapeTable.max_dense_props * 2]V = undefined;
+                const pairs: []const V = if (opt_obj.isDense()) blk: {
+                    var kbuf: [ShapeTable.max_dense_props]V = undefined;
+                    const n = ShapeTable.fillKeys(opt_obj.shape_id, kbuf[0..opt_obj.items.len]);
+                    for (0..n) |j| {
+                        pbuf[j * 2] = kbuf[j];
+                        pbuf[j * 2 + 1] = opt_obj.items[j];
+                    }
+                    break :blk pbuf[0 .. n * 2];
+                } else opt_obj.items;
+                const order = Objects.ownIndices(pairs);
                 defer allocator.free(order);
                 for (order) |pos| {
-                    if (!parseOptSpec(cfg, opt_obj.items[pos].asStr().bytes, opt_obj.items[pos + 1])) return false;
+                    if (!parseOptSpec(cfg, pairs[pos].asStr().bytes, pairs[pos + 1])) return false;
                 }
             }
         }

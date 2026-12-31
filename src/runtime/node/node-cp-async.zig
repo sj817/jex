@@ -16,6 +16,7 @@ const Objects = _zls.Objects;
 const Pack = _zls.Pack;
 const ProcessBuiltin = _zls.ProcessBuiltin;
 const RtHelpers = _zls.RtHelpers;
+const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
 const V = _zls.V;
 const boolean = _zls.boolean;
@@ -593,9 +594,19 @@ pub const CpSpawnExtra = struct {
     }
     fn parseEnvMap(col: *Collection) std.process.Environ.Map {
         var env_map = std.process.Environ.Map.init(allocator);
+        var buf: [64]u8 = undefined;
+        if (col.isDense()) {
+            var kbuf: [ShapeTable.max_dense_props]V = undefined;
+            const n = ShapeTable.fillKeys(col.shape_id, kbuf[0..col.items.len]);
+            for (0..n) |i| {
+                const key = kbuf[i].asStr().bytes;
+                const ev = col.items[i];
+                if (!ev.isUndef() and !ev.isCol() and !ev.isCall() and std.process.Environ.Map.validateKeyForPut(key)) env_map.put(key, Builtins.asText(ev, &buf)) catch @panic("out of memory");
+            }
+            return env_map;
+        }
         const order = Objects.ownIndices(col.items);
         defer allocator.free(order);
-        var buf: [64]u8 = undefined;
         for (order) |pos| {
             const key = col.items[pos].asStr().bytes;
             const ev = col.items[pos + 1];

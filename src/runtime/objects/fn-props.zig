@@ -249,8 +249,9 @@ pub const CallableProps = struct {
         for (env.items, 0..) |it, i| copy.asCol().items[i] = if ((mask & ownerMaskBit(i)) != 0) .undef else it.read();
         if (env.props) |p| copy.asCol().props = p.read().asCol();
         copy.asCol().owner_slots = env.owner_slots | mask;
+        const old = value.asCall();
         value.drop();
-        return V.makeCall(.{ .code = value.asCall().code, .arity = value.asCall().arity, .named = 0, .env = copy.asCol(), .fn_kind = value.asCall().fn_kind });
+        return V.makeCall(.{ .code = old.code, .arity = old.arity, .named = 0, .env = copy.asCol(), .fn_kind = old.fn_kind });
     }
     fn detachOwnerClosure(self: *Collection, value: V) ?V {
         if (!use_arc) return null;

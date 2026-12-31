@@ -156,22 +156,15 @@ pub const NodeFs = struct {
                 const size: usize = @intCast(st.size);
                 const mem = String.allocInline(size);
                 const n = file.readPositionalAll(global_io, mem.dst, 0) catch |err| {
-                    V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner }).drop();
+                    String.dropInline(mem);
                     return throwFsError(err, "read", path);
                 };
                 if (n == size) {
-                    const hdr: *String.Header = @ptrFromInt(mem.owner & ~@as(usize, 1));
-                    if (Builtins.isAscii(mem.dst)) {
-                        hdr.alloc_len = size | (@as(usize, 1) << String.len_shift);
-                        return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
-                    }
-                    if (std.unicode.utf8ValidateSlice(mem.dst)) {
-                        hdr.alloc_len = size | (@as(usize, 2) << String.len_shift);
-                        return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
-                    }
+                    if (Builtins.isAscii(mem.dst)) return String.finishInline(mem, size, 1);
+                    if (std.unicode.utf8ValidateSlice(mem.dst)) return String.finishInline(mem, size, 2);
                 }
                 const out = BufferBuiltin.decodeBytes(mem.dst[0..n], .utf8);
-                V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner }).drop();
+                String.dropInline(mem);
                 return out;
             }
         }

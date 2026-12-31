@@ -23,6 +23,7 @@ const RegexBuiltin = _zls.RegexBuiltin;
 const RegexObject = _zls.RegexObject;
 const RegexVm = _zls.RegexVm;
 const RtHelpers = _zls.RtHelpers;
+const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
 const V = _zls.V;
 const boolean = _zls.boolean;
@@ -106,9 +107,18 @@ pub const NodeUtil = struct {
             .object => blk: {
                 if (ca.is_error != cb.is_error or ca.is_class != cb.is_class) break :blk false;
                 if (strict and ca.class_id != cb.class_id) break :blk false;
-                ca.ensurePairs();
-                cb.ensurePairs();
-                if (ca.items.len != cb.items.len) break :blk false;
+                const na = if (ca.isDense()) ca.items.len else ca.items.len / 2;
+                const nb = if (cb.isDense()) cb.items.len else cb.items.len / 2;
+                if (na != nb) break :blk false;
+                if (ca.isDense()) {
+                    var kbuf: [ShapeTable.max_dense_props]V = undefined;
+                    const n = ShapeTable.fillKeys(ca.shape_id, kbuf[0..ca.items.len]);
+                    for (0..n) |i| {
+                        const slot = cb.lookup(kbuf[i].asStr().bytes) orelse break :blk false;
+                        if (!deepEqInner(ca.items[i], slot.*, strict, seen)) break :blk false;
+                    }
+                    break :blk true;
+                }
                 var i: usize = 0;
                 while (i < ca.items.len) : (i += 2) {
                     const slot = if (ca.items[i].isStr())
@@ -232,24 +242,31 @@ pub const NodeUtil = struct {
                 if (c.is_class) return push(out, "[class]");
                 if (c.is_error) if (c.lookup("name")) |ns| if (ns.*.isStr()) {
                     push(out, ns.*.asStr().bytes);
-                    if (c.lookup("message")) |ms| if (ms.*.isStr() and ms.*.asStr().bytes.len > 0) {
-                        push(out, ": ");
-                        push(out, ms.*.asStr().bytes);
-                    };
+                    if (c.lookup("message")) |ms| if (ms.*.isStr() and ms.*.asStr().bytes.len > 0) pushFmt(out, ": {s}", .{ms.*.asStr().bytes});
                     return;
                 };
                 if (depth > 4) return push(out, "[Object]");
                 if (c.items.len == 0) return push(out, "{}");
                 stack.append(allocator, c.id) catch @panic("out of memory");
                 defer _ = stack.pop();
-                const order = Objects.ownIndices(c.items);
+                var pbuf: [ShapeTable.max_dense_props * 2]V = undefined;
+                const pairs: []const V = if (c.isDense()) blk: {
+                    var kbuf: [ShapeTable.max_dense_props]V = undefined;
+                    const n = ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]);
+                    for (0..n) |j| {
+                        pbuf[j * 2] = kbuf[j];
+                        pbuf[j * 2 + 1] = c.items[j];
+                    }
+                    break :blk pbuf[0 .. n * 2];
+                } else c.items;
+                const order = Objects.ownIndices(pairs);
                 defer allocator.free(order);
                 for (order, 0..) |pos, i| {
                     push(out, if (i == 0) "{ " else ", ");
-                    const k = c.items[pos].asStr().bytes;
+                    const k = pairs[pos].asStr().bytes;
                     if (isIdentKey(k)) push(out, k) else appendQuoted(out, k);
                     push(out, ": ");
-                    formatValue(c.items[pos + 1], out, depth + 1, stack, true);
+                    formatValue(pairs[pos + 1], out, depth + 1, stack, true);
                 }
                 push(out, " }");
             },
@@ -423,10 +440,7 @@ pub const NodeUtil = struct {
         const res = Flow.checked(frame.env[0].asCall().call(frame.args[0 .. frame.args.len - 1])) orelse return .undef;
         const p = PromiseComb.resolve(&.{res});
         defer p.drop();
-        PromiseBuiltin.attachReaction(p.asCol(), .{
-            .on_fulfilled = Callable.make(callbackifyDone, 1, 0, &.{ cb.read(), boolean(true) }),
-            .on_rejected = Callable.make(callbackifyDone, 1, 0, &.{ cb.read(), boolean(false) }),
-        });
+        PromiseBuiltin.attachReaction(p.asCol(), .{ .on_fulfilled = Callable.make(callbackifyDone, 1, 0, &.{ cb.read(), boolean(true) }), .on_rejected = Callable.make(callbackifyDone, 1, 0, &.{ cb.read(), boolean(false) }) });
         return .undef;
     }
     fn callbackify(args: []const V) V {
@@ -454,7 +468,6 @@ pub const NodeUtil = struct {
         return boolean(false);
     }
 };
-
 pub const NodeAssert = struct {
     fn makeAssertionError(actual: V, expected: V, op: []const u8, msg_arg: V, default_msg: []const u8) V {
         if (!msg_arg.isUndef() and msg_arg.isCol() and msg_arg.asCol().is_error) return msg_arg.read();
@@ -506,11 +519,22 @@ pub const NodeAssert = struct {
             .object => blk: {
                 if (validator.asCol().is_class) break :blk Class.instance(err.read(), validator.read()).truth();
                 if (!err.isCol() or err.asCol().kind != .object) break :blk false;
-                validator.asCol().ensurePairs();
+                const vc = validator.asCol();
+                if (vc.isDense()) {
+                    var kbuf: [ShapeTable.max_dense_props]V = undefined;
+                    const n = ShapeTable.fillKeys(vc.shape_id, kbuf[0..vc.items.len]);
+                    for (0..n) |i| {
+                        const slot = err.asCol().lookup(kbuf[i].asStr().bytes) orelse break :blk false;
+                        const exp = vc.items[i];
+                        const hit = if (exp.isCol() and exp.asCol().kind == .regexp and slot.*.isStr()) regexMatches(exp.asCol().data.regex.?, slot.*.asStr().bytes) else NodeUtil.deepEqual(slot.*, exp, true);
+                        if (!hit) break :blk false;
+                    }
+                    break :blk true;
+                }
                 var i: usize = 0;
-                while (i < validator.asCol().items.len) : (i += 2) {
-                    const slot = err.asCol().lookup(validator.asCol().items[i].asStr().bytes) orelse break :blk false;
-                    const exp = validator.asCol().items[i + 1];
+                while (i < vc.items.len) : (i += 2) {
+                    const slot = err.asCol().lookup(vc.items[i].asStr().bytes) orelse break :blk false;
+                    const exp = vc.items[i + 1];
                     const hit = if (exp.isCol() and exp.asCol().kind == .regexp and slot.*.isStr()) regexMatches(exp.asCol().data.regex.?, slot.*.asStr().bytes) else NodeUtil.deepEqual(slot.*, exp, true);
                     if (!hit) break :blk false;
                 }
@@ -583,10 +607,7 @@ pub const NodeAssert = struct {
         } else if (first.isCol() and first.asCol().kind == .promise) first.read() else return rejectedCode("ERR_INVALID_ARG_TYPE", "The \"asyncFn\" argument must be of type function or an instance of Promise");
         defer target_p.drop();
         const out_p = Collection.makePromise();
-        PromiseBuiltin.attachReaction(target_p.asCol(), .{
-            .on_fulfilled = Callable.make(rejectsDone, 1, 0, &.{ out_p.read(), boolean(expect_reject), ea.val.read(), ea.msg.read(), boolean(false) }),
-            .on_rejected = Callable.make(rejectsDone, 1, 0, &.{ out_p.read(), boolean(expect_reject), ea.val.read(), ea.msg.read(), boolean(true) }),
-        });
+        PromiseBuiltin.attachReaction(target_p.asCol(), .{ .on_fulfilled = Callable.make(rejectsDone, 1, 0, &.{ out_p.read(), boolean(expect_reject), ea.val.read(), ea.msg.read(), boolean(false) }), .on_rejected = Callable.make(rejectsDone, 1, 0, &.{ out_p.read(), boolean(expect_reject), ea.val.read(), ea.msg.read(), boolean(true) }) });
         return out_p;
     }
     fn matchCheck(args: []const V, expect_match: bool) V {

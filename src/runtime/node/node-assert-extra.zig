@@ -11,6 +11,7 @@ const NodeAssert = _zls.NodeAssert;
 const NodeUtil = _zls.NodeUtil;
 const NumberBuiltin = _zls.NumberBuiltin;
 const RtHelpers = _zls.RtHelpers;
+const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
 const V = _zls.V;
 const WebGlobals = _zls.WebGlobals;
@@ -40,7 +41,15 @@ pub const NodeAssertExtra = struct {
 
     fn partialMatchObject(ca: *Collection, cb: *Collection, depth: usize) bool {
         if (ca.is_error != cb.is_error) return false;
-        cb.ensurePairs();
+        if (cb.isDense()) {
+            var kbuf: [ShapeTable.max_dense_props]V = undefined;
+            const n = ShapeTable.fillKeys(cb.shape_id, kbuf[0..cb.items.len]);
+            for (0..n) |i| {
+                const actual_slot = ca.lookup(kbuf[i].asStr().bytes) orelse return false;
+                if (!partialMatch(actual_slot.*, cb.items[i], depth + 1)) return false;
+            }
+            return true;
+        }
         var i: usize = 0;
         while (i < cb.items.len) : (i += 2) {
             const key_v = cb.items[i];

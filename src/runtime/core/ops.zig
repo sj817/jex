@@ -2,8 +2,6 @@
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
-const use_arc = _zls.use_arc;
-const report_memory = _zls.report_memory;
 const feat = _zls.feat;
 const BigIntBuiltin = _zls.BigIntBuiltin;
 const CallStack = _zls.CallStack;
@@ -23,44 +21,33 @@ const boolean = _zls.boolean;
 const num = _zls.num;
 const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
-var live_bytes: usize = 0;
 var output: *std.Io.Writer = undefined;
-var peak_bytes: usize = 0;
 var pending: ?V = null;
 // @jex-zls:end
 pub const Ops = struct {
     fn tryAppendInPlace(a: V, b: V) ?V {
-        const left, const right = .{ a.asStr(), b.asStr() };
-        if (!use_arc or (left.owner & 1) == 0) return null;
-        const base: [*]align(@alignOf(String.Header)) u8 = @ptrFromInt(left.owner & ~@as(usize, 1));
-        const hdr: *String.Header = @ptrCast(base);
-        const cur = hdr.alloc_len & String.len_mask;
-        const total = left.bytes.len + right.bytes.len;
-        if (hdr.refs != 1 or cur != left.bytes.len or left.bytes.ptr != base + @sizeOf(String.Header)) return null;
-        if (cur > String.slab_caps[String.slab_classes - 1] or total > String.slab_caps[String.slabClass(cur)]) return null;
-        @memcpy(base[@sizeOf(String.Header) + cur ..][0..right.bytes.len], right.bytes);
-        hdr.raw_hash = 0;
-        hdr.alloc_len = total;
-        if (report_memory) {
-            live_bytes += total - cur;
-            peak_bytes = @max(peak_bytes, live_bytes);
-        }
+        var lhs = a;
+        if (!String.tryAppend(&lhs, b.asStr().bytes)) return null;
         b.drop();
-        return V.makeStr(.{ .bytes = base[@sizeOf(String.Header)..][0..total], .owner = left.owner });
+        return lhs;
     }
     inline fn isBig(v: V) bool {
         return (comptime feat.bigint) and v.isCol() and v.asCol().kind == .bigint;
     }
     inline fn sub(a: V, b: V) V {
+        @setEvalBranchQuota(100_000);
         return if (a.isNum() and b.isNum()) num(a.asNum() - b.asNum()) else if ((comptime feat.bigint) and (isBig(a) or isBig(b))) BigIntBuiltin.sub(a, b) else num(a.number() - b.number());
     }
     inline fn mul(a: V, b: V) V {
+        @setEvalBranchQuota(100_000);
         return if (a.isNum() and b.isNum()) num(a.asNum() * b.asNum()) else if ((comptime feat.bigint) and (isBig(a) or isBig(b))) BigIntBuiltin.mul(a, b) else num(a.number() * b.number());
     }
     inline fn div(a: V, b: V) V {
+        @setEvalBranchQuota(100_000);
         return if (a.isNum() and b.isNum()) num(a.asNum() / b.asNum()) else if ((comptime feat.bigint) and (isBig(a) or isBig(b))) BigIntBuiltin.div(a, b) else num(a.number() / b.number());
     }
     inline fn rem(a: V, b: V) V {
+        @setEvalBranchQuota(100_000);
         return if (a.isNum() and b.isNum()) num(@rem(a.asNum(), b.asNum())) else if ((comptime feat.bigint) and (isBig(a) or isBig(b))) BigIntBuiltin.rem(a, b) else num(@rem(a.number(), b.number()));
     }
     fn pow(a: V, b: V) V {
@@ -278,6 +265,7 @@ fn plusSlow(a: V, b: V) V {
     return String.concat(sa, sb);
 }
 pub inline fn plus(a: V, b: V) V {
+    @setEvalBranchQuota(100_000);
     if (a.isNum() and b.isNum()) return num(a.asNum() + b.asNum());
     if (a.isStr() and b.isStr()) return String.concatValues(a, b);
     return @call(.never_inline, plusSlow, .{ a, b });

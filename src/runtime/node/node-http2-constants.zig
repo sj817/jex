@@ -12,6 +12,7 @@ const Microtasks = _zls.Microtasks;
 const NetEventList = _zls.NetEventList;
 const NodeHttp2Io = _zls.NodeHttp2Io;
 const RtHelpers = _zls.RtHelpers;
+const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
 const V = _zls.V;
 const boolean = _zls.boolean;
@@ -192,30 +193,43 @@ pub const NodeHttp2Codec = struct {
         var tbuf: [64]u8 = undefined;
         list.append(work_alloc, .{ .name = dupeLower(work_alloc, name), .value = RtHelpers.dupeBytes(work_alloc, Builtins.asText(val_v, &tbuf)) }) catch @panic("out of memory");
     }
+    fn pushH2Pair(pseudos: *std.ArrayList(HdrPair), regs: *std.ArrayList(HdrPair), flags: *[5]bool, k: []const u8, val_v: V, method_out: ?*[16]u8, method_len: ?*usize) void {
+        if (k[0] == ':') {
+            appendHdrPair(pseudos, k, val_v);
+            inline for (.{ ":method", ":path", ":scheme", ":authority", ":status" }, 0..) |pn, idx| if (std.ascii.eqlIgnoreCase(k, pn)) {
+                flags[idx] = true;
+            };
+            if (std.ascii.eqlIgnoreCase(k, ":method") and method_out != null and method_len != null and pseudos.items.len > 0) {
+                const mv = pseudos.items[pseudos.items.len - 1].value;
+                const take = @min(mv.len, 16);
+                @memcpy(method_out.?[0..take], mv[0..take]);
+                method_len.?.* = take;
+            }
+        } else appendHdrPair(regs, k, val_v);
+    }
     fn buildH2Headers(hdr_v: V, is_req: bool, def_scheme: []const u8, def_auth: []const u8, method_out: ?*[16]u8, method_len: ?*usize) []HdrPair {
         var pseudos: std.ArrayList(HdrPair) = .empty;
         var regs: std.ArrayList(HdrPair) = .empty;
         var flags: [5]bool = .{ false, false, false, false, false };
         if (hdr_v.isCol() and hdr_v.asCol().kind == .object) {
-            hdr_v.asCol().ensurePairs();
-            var i: usize = 0;
-            while (i + 1 < hdr_v.asCol().items.len) : (i += 2) {
-                const k_v = hdr_v.asCol().items[i];
-                const val_v = hdr_v.asCol().items[i + 1];
-                if (!k_v.isStr() or val_v.isUndef() or k_v.asStr().bytes.len == 0 or k_v.asStr().bytes[0] == 0) continue;
-                const k = k_v.asStr().bytes;
-                if (k[0] == ':') {
-                    appendHdrPair(&pseudos, k, val_v);
-                    inline for (.{ ":method", ":path", ":scheme", ":authority", ":status" }, 0..) |pn, idx| if (std.ascii.eqlIgnoreCase(k, pn)) {
-                        flags[idx] = true;
-                    };
-                    if (std.ascii.eqlIgnoreCase(k, ":method") and method_out != null and method_len != null and pseudos.items.len > 0) {
-                        const mv = pseudos.items[pseudos.items.len - 1].value;
-                        const take = @min(mv.len, 16);
-                        @memcpy(method_out.?[0..take], mv[0..take]);
-                        method_len.?.* = take;
-                    }
-                } else appendHdrPair(&regs, k, val_v);
+            const hc = hdr_v.asCol();
+            if (hc.isDense()) {
+                var kbuf: [ShapeTable.max_dense_props]V = undefined;
+                const n = ShapeTable.fillKeys(hc.shape_id, kbuf[0..hc.items.len]);
+                for (0..n) |i| {
+                    const k_v = kbuf[i];
+                    const val_v = hc.items[i];
+                    if (!k_v.isStr() or val_v.isUndef() or k_v.asStr().bytes.len == 0 or k_v.asStr().bytes[0] == 0) continue;
+                    pushH2Pair(&pseudos, &regs, &flags, k_v.asStr().bytes, val_v, method_out, method_len);
+                }
+            } else {
+                var i: usize = 0;
+                while (i + 1 < hc.items.len) : (i += 2) {
+                    const k_v = hc.items[i];
+                    const val_v = hc.items[i + 1];
+                    if (!k_v.isStr() or val_v.isUndef() or k_v.asStr().bytes.len == 0 or k_v.asStr().bytes[0] == 0) continue;
+                    pushH2Pair(&pseudos, &regs, &flags, k_v.asStr().bytes, val_v, method_out, method_len);
+                }
             }
         }
         var out: std.ArrayList(HdrPair) = .empty;

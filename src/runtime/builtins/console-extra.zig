@@ -12,7 +12,6 @@ const RtHelpers = _zls.RtHelpers;
 const String = _zls.String;
 const V = _zls.V;
 const WebGlobals = _zls.WebGlobals;
-const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 var pending: ?V = null;
 // @jex-zls:end

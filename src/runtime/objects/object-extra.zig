@@ -29,6 +29,7 @@ const Pack = _zls.Pack;
 const PromiseComb = _zls.PromiseComb;
 const ProxyOps = _zls.ProxyOps;
 const ReflectOps = _zls.ReflectOps;
+const ShapeTable = _zls.ShapeTable;
 const StringExtra = _zls.StringExtra;
 const SymbolRuntime = _zls.SymbolRuntime;
 const V = _zls.V;
@@ -172,7 +173,19 @@ pub const ObjectExtra = struct {
     }
     fn applyPropsObject(dst: *Collection, props: *Collection) bool {
         if (props.kind == .object and !props.is_error) {
-            props.ensurePairs();
+            if (props.isDense()) {
+                var kbuf: [ShapeTable.max_dense_props]V = undefined;
+                const n = ShapeTable.fillKeys(props.shape_id, kbuf[0..props.items.len]);
+                var pbuf: [ShapeTable.max_dense_props * 2]V = undefined;
+                for (0..n) |i| {
+                    pbuf[i * 2] = kbuf[i];
+                    pbuf[i * 2 + 1] = props.items[i];
+                }
+                const order = Objects.ownIndices(pbuf[0 .. n * 2]);
+                defer allocator.free(order);
+                for (order) |pos| if (!applyDescriptor(dst, dst, pbuf[pos], pbuf[pos + 1])) return false;
+                return Es2025Extra.applyPropsSymbols(dst, props);
+            }
             const order = Objects.ownIndices(props.items);
             defer allocator.free(order);
             for (order) |pos| if (!applyDescriptor(dst, dst, props.items[pos], props.items[pos + 1])) return false;

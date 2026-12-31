@@ -350,11 +350,11 @@ const NapiExports = struct {
         result.?.* = switch (v.view()) {
             .undef => .undefined,
             .nil => .null,
-            .asBool() => .asBool(),
-            .asNum() => .number,
-            .asStr() => .string,
-            .asCall() => .function,
-            .asCol() => |c| blk: {
+            .boolean => .boolean,
+            .num => .number,
+            .str => .string,
+            .callable => .function,
+            .collection => |c| blk: {
                 if (comptime feat.bigint) if (c.kind == .bigint) break :blk .bigint;
                 if (comptime feat.symbol) if (c.kind == .symbol) break :blk .symbol;
                 if (comptime feat.proxy) if (c.kind == .proxy) break :blk if (c.data.proxy.?.is_callable) .function else .object;

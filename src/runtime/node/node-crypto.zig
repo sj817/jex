@@ -238,22 +238,17 @@ pub const NodeCrypto = struct {
         for (0..256) |i| t[i] = .{ d[i >> 4], d[i & 0x0f] };
         break :blk t;
     };
-    const AsciiBuf = if (use_arc) struct { dst: []u8, owner: usize } else []u8;
+    const AsciiBuf = if (use_arc) @TypeOf(String.allocInline(0)) else []u8;
     var uuid_rand_buf: [512]u8 = undefined;
     var uuid_rand_pos: usize = 512;
 
     inline fn allocAscii(len: usize) AsciiBuf {
-        if (comptime use_arc) {
-            const mem = String.allocInline(len);
-            const hdr: *String.Header = @ptrFromInt(mem.owner & ~@as(usize, 1));
-            hdr.alloc_len = len | (@as(usize, 1) << String.len_shift);
-            return .{ .dst = mem.dst, .owner = mem.owner };
-        }
+        if (comptime use_arc) return String.allocInline(len);
         return allocator.alloc(u8, len) catch @panic("out of memory");
     }
 
     inline fn finishAscii(mem: AsciiBuf) V {
-        return if (comptime use_arc) V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner }) else String.adopt(mem);
+        return if (comptime use_arc) String.finishInline(mem, mem.dst.len, 1) else String.adopt(mem);
     }
 
     inline fn writeHex(dst: []u8, src: []const u8) void {

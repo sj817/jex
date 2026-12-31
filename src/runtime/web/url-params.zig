@@ -9,6 +9,7 @@ const Collection = _zls.Collection;
 const Iterator = _zls.Iterator;
 const Objects = _zls.Objects;
 const RtHelpers = _zls.RtHelpers;
+const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
 const TextCodecBuiltin = _zls.TextCodecBuiltin;
 const UrlObject = _zls.UrlObject;
@@ -284,11 +285,21 @@ pub const UrlParamsBuiltin = struct {
             }
             if (c.kind == .object) {
                 if (!c.is_error) {
-                    const order = Objects.ownIndices(c.items);
+                    var pbuf: [ShapeTable.max_dense_props * 2]V = undefined;
+                    const pairs: []const V = if (c.isDense()) blk: {
+                        var kbuf: [ShapeTable.max_dense_props]V = undefined;
+                        const n = ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]);
+                        for (0..n) |j| {
+                            pbuf[j * 2] = kbuf[j];
+                            pbuf[j * 2 + 1] = c.items[j];
+                        }
+                        break :blk pbuf[0 .. n * 2];
+                    } else c.items;
+                    const order = Objects.ownIndices(pairs);
                     defer allocator.free(order);
                     for (order) |pos| {
-                        const k = allocator.dupe(u8, c.items[pos].asStr().bytes) catch @panic("out of memory");
-                        sp.entries.append(allocator, .{ .key = k, .value = toWebString(c.items[pos + 1]) }) catch @panic("out of memory");
+                        const k = allocator.dupe(u8, pairs[pos].asStr().bytes) catch @panic("out of memory");
+                        sp.entries.append(allocator, .{ .key = k, .value = toWebString(pairs[pos + 1]) }) catch @panic("out of memory");
                     }
                 }
                 return Collection.makeSearchParams(sp);

@@ -20,6 +20,7 @@ const Pack = _zls.Pack;
 const RegexBuiltin = _zls.RegexBuiltin;
 const RtHelpers = _zls.RtHelpers;
 const SearchParams = _zls.SearchParams;
+const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
 const V = _zls.V;
 const boolean = _zls.boolean;
@@ -130,15 +131,26 @@ pub const NodeQuerystring = struct {
         const eq_v = Builtins.arg(args, 2);
         const sep: []const u8 = if (sep_v.isStr() and sep_v.asStr().bytes.len > 0) sep_v.asStr().bytes else "&";
         const eq_s: []const u8 = if (eq_v.isStr() and eq_v.asStr().bytes.len > 0) eq_v.asStr().bytes else "=";
-        const order = Objects.ownIndices(obj.asCol().items);
+        const col = obj.asCol();
+        var pbuf: [ShapeTable.max_dense_props * 2]V = undefined;
+        const pairs: []const V = if (col.isDense()) blk: {
+            var kbuf: [ShapeTable.max_dense_props]V = undefined;
+            const n = ShapeTable.fillKeys(col.shape_id, kbuf[0..col.items.len]);
+            for (0..n) |j| {
+                pbuf[j * 2] = kbuf[j];
+                pbuf[j * 2 + 1] = col.items[j];
+            }
+            break :blk pbuf[0 .. n * 2];
+        } else col.items;
+        const order = Objects.ownIndices(pairs);
         defer allocator.free(order);
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
         var buf: [64]u8 = undefined;
         var emitted: usize = 0;
         for (order) |pos| {
-            const key = obj.asCol().items[pos].asStr().bytes;
-            const val = obj.asCol().items[pos + 1];
+            const key = pairs[pos].asStr().bytes;
+            const val = pairs[pos + 1];
             if (val.isCol() and val.asCol().kind == .array) {
                 for (val.asCol().items) |elem| emitPair(&out, &emitted, sep, eq_s, key, stringifyPrimitive(elem, &buf));
             } else emitPair(&out, &emitted, sep, eq_s, key, stringifyPrimitive(val, &buf));

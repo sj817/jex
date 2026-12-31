@@ -309,6 +309,7 @@ pub const ProcessMore = struct {
         } else if (comptime @hasDecl(EnvMap, "orderedRemove")) {
             callEnvRemove(EnvMap.orderedRemove, key);
         }
+        ProcessBuiltin.invalidateEnvCache();
         return boolean(true);
     }
 

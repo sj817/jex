@@ -17,6 +17,7 @@ const Objects = _zls.Objects;
 const ProcessBuiltin = _zls.ProcessBuiltin;
 const ProcessEvents = _zls.ProcessEvents;
 const RtHelpers = _zls.RtHelpers;
+const ShapeTable = _zls.ShapeTable;
 const V = _zls.V;
 const boolean = _zls.boolean;
 const fail = _zls.fail;
@@ -386,10 +387,21 @@ pub const NodeCpIpc = struct {
             if (optVal(opts, "env")) |v| {
                 if (!v.isCol() or v.asCol().kind != .object) return badType("The \"options.env\" property must be an object");
                 spec.custom_env = std.process.Environ.Map.init(allocator);
-                const order = Objects.ownIndices(v.asCol().items);
+                const ec = v.asCol();
+                var pbuf: [ShapeTable.max_dense_props * 2]V = undefined;
+                const pairs: []const V = if (ec.isDense()) blk: {
+                    var kbuf: [ShapeTable.max_dense_props]V = undefined;
+                    const n = ShapeTable.fillKeys(ec.shape_id, kbuf[0..ec.items.len]);
+                    for (0..n) |j| {
+                        pbuf[j * 2] = kbuf[j];
+                        pbuf[j * 2 + 1] = ec.items[j];
+                    }
+                    break :blk pbuf[0 .. n * 2];
+                } else ec.items;
+                const order = Objects.ownIndices(pairs);
                 defer allocator.free(order);
                 var buf: [64]u8 = undefined;
-                for (order) |pos| if (!v.asCol().items[pos + 1].isUndef() and !v.asCol().items[pos + 1].isCol() and !v.asCol().items[pos + 1].isCall() and std.process.Environ.Map.validateKeyForPut(v.asCol().items[pos].asStr().bytes)) spec.custom_env.?.put(v.asCol().items[pos].asStr().bytes, Builtins.asText(v.asCol().items[pos + 1], &buf)) catch @panic("out of memory");
+                for (order) |pos| if (!pairs[pos + 1].isUndef() and !pairs[pos + 1].isCol() and !pairs[pos + 1].isCall() and std.process.Environ.Map.validateKeyForPut(pairs[pos].asStr().bytes)) spec.custom_env.?.put(pairs[pos].asStr().bytes, Builtins.asText(pairs[pos + 1], &buf)) catch @panic("out of memory");
             }
         }
         const mod_path = a0.asStr().bytes;

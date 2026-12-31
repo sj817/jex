@@ -19,7 +19,6 @@ const TextCodecBuiltin = _zls.TextCodecBuiltin;
 const TypedArrayObj = _zls.TypedArrayObj;
 const V = _zls.V;
 const fail = _zls.fail;
-const num = _zls.num;
 const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 var global_io: std.Io = undefined;

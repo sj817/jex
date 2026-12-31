@@ -17,6 +17,7 @@ const NetEventList = _zls.NetEventList;
 const NodeHttpAgent = _zls.NodeHttpAgent;
 const Objects = _zls.Objects;
 const RtHelpers = _zls.RtHelpers;
+const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
 const UrlBuiltin = _zls.UrlBuiltin;
 const V = _zls.V;
@@ -401,10 +402,19 @@ pub const NodeHttpClient = struct {
         };
         return if (matches.items.len > 0) Collection.make(true, matches.items) else if (first) |m| makeHeaderVal(m) else .undef;
     }
+    fn ownPairs(c: *Collection, pbuf: *[ShapeTable.max_dense_props * 2]V) []const V {
+        if (!c.isDense()) return c.items;
+        var kbuf: [ShapeTable.max_dense_props]V = undefined;
+        const n = ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]);
+        for (0..n) |j| pbuf[j * 2 ..][0..2].* = .{ kbuf[j], c.items[j] };
+        return pbuf[0 .. n * 2];
+    }
     fn applyHeaderObject(alloc: std.mem.Allocator, list: *std.ArrayList(HttpHeaderPair), hc: *Collection) bool {
-        const order = Objects.ownIndices(hc.items);
+        var pbuf: [ShapeTable.max_dense_props * 2]V = undefined;
+        const pairs = ownPairs(hc, &pbuf);
+        const order = Objects.ownIndices(pairs);
         defer allocator.free(order);
-        for (order) |pos| if (!hc.items[pos + 1].isUndef() and !setHeaderInList(alloc, list, hc.items[pos].asStr().bytes, hc.items[pos + 1])) return false;
+        for (order) |pos| if (!pairs[pos + 1].isUndef() and !setHeaderInList(alloc, list, pairs[pos].asStr().bytes, pairs[pos + 1])) return false;
         return true;
     }
     fn buildHeadersMap(comptime distinct: bool, pairs: []const HttpHeaderPair) V {
@@ -442,21 +452,21 @@ pub const NodeHttpClient = struct {
             return out;
         }
         if (!fallback_obj.isCol() or fallback_obj.asCol().kind != .object) return out;
-        const order = Objects.ownIndices(fallback_obj.asCol().items);
+        var pbuf: [ShapeTable.max_dense_props * 2]V = undefined;
+        const fb_pairs = ownPairs(fallback_obj.asCol(), &pbuf);
+        const order = Objects.ownIndices(fb_pairs);
         defer allocator.free(order);
         for (order) |pos| {
-            const k = fallback_obj.asCol().items[pos];
-            const v = fallback_obj.asCol().items[pos + 1];
-            const vals: []const V = if (v.isCol() and v.asCol().kind == .array) v.asCol().items else if (!v.isUndef()) &.{v} else &.{};
+            const vals: []const V = if (fb_pairs[pos + 1].isCol() and fb_pairs[pos + 1].asCol().kind == .array) fb_pairs[pos + 1].asCol().items else if (!fb_pairs[pos + 1].isUndef()) &.{fb_pairs[pos + 1]} else &.{};
             if (comptime raw) {
                 for (vals) |it| {
-                    out.asCol().pushItem(k.read());
+                    out.asCol().pushItem(fb_pairs[pos].read());
                     out.asCol().pushItem(it.read());
                 }
             } else if (vals.len > 0) {
                 const copy = Collection.make(true, &.{});
                 for (vals) |it| copy.asCol().pushItem(it.read());
-                out.asCol().appendPair(k.read(), copy);
+                out.asCol().appendPair(fb_pairs[pos].read(), copy);
             }
         }
         return out;
@@ -470,8 +480,7 @@ pub const NodeHttpClient = struct {
         } else RtHelpers.replaceStr(&spec.hostname, h);
         if (opts.lookup("port")) |s| if (!s.*.isUndef() and !s.*.isNil()) {
             var pbuf: [64]u8 = undefined;
-            const ptxt = Builtins.asText(s.*, &pbuf);
-            if (ptxt.len > 0) RtHelpers.replaceStr(&spec.port, ptxt);
+            if (Builtins.asText(s.*, &pbuf).len > 0) RtHelpers.replaceStr(&spec.port, Builtins.asText(s.*, &pbuf));
         };
         if (optStr(opts, "path")) |p| RtHelpers.adoptStr(&spec.path, if (p[0] == '/') dupeBytes(allocator, p) else std.mem.concat(allocator, u8, &.{ "/", p }) catch @panic("out of memory"));
         if (optStr(opts, "method")) |m| {
@@ -483,14 +492,12 @@ pub const NodeHttpClient = struct {
         if (opts.lookup("rejectUnauthorized")) |s| spec.reject_unauth = if (s.*.isBool()) s.asBool() else spec.reject_unauth;
         if (optStr(opts, "servername")) |sn| RtHelpers.replaceStr(&spec.servername, sn);
         if (optStr(opts, "ca")) |ca| RtHelpers.replaceStr(&spec.ca_pem, ca) else if (opts.lookup("ca")) |s| if (BinaryViews.extractBytes(s.*)) |b| if (b.len > 0) RtHelpers.replaceStr(&spec.ca_pem, b);
-        if (opts.lookup("agent")) |s| {
-            if ((s.*.isBool() and !s.asBool()) or s.*.isNil()) {
-                spec.agent_mode = .disabled;
-            } else if (s.*.isCol() and s.asCol().kind == .object) {
-                spec.agent_mode = .custom;
-                spec.agent_obj = s.asCol();
-            }
-        }
+        if (opts.lookup("agent")) |s| if ((s.*.isBool() and !s.asBool()) or s.*.isNil()) {
+            spec.agent_mode = .disabled;
+        } else if (s.*.isCol() and s.asCol().kind == .object) {
+            spec.agent_mode = .custom;
+            spec.agent_obj = s.asCol();
+        };
         return true;
     }
     fn request(args: []const V, auto_end: bool) V {

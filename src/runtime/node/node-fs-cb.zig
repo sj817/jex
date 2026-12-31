@@ -371,16 +371,9 @@ pub const NodeFsCb = struct {
         if (comptime use_arc) {
             const mem = String.allocInline(raw.len);
             @memcpy(mem.dst, raw);
-            const hdr: *String.Header = @ptrFromInt(mem.owner & ~@as(usize, 1));
-            if (Builtins.isAscii(mem.dst)) {
-                hdr.alloc_len = raw.len | (@as(usize, 1) << String.len_shift);
-                return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
-            }
-            if (std.unicode.utf8ValidateSlice(mem.dst)) {
-                hdr.alloc_len = raw.len | (@as(usize, 2) << String.len_shift);
-                return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
-            }
-            V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner }).drop();
+            if (Builtins.isAscii(mem.dst)) return String.finishInline(mem, raw.len, 1);
+            if (std.unicode.utf8ValidateSlice(mem.dst)) return String.finishInline(mem, raw.len, 2);
+            String.dropInline(mem);
         }
         return BufferBuiltin.decodeBytes(raw, .utf8);
     }

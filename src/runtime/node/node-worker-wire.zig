@@ -24,6 +24,7 @@ const NodeNetWt39 = _zls.NodeNetWt39;
 const Pack = _zls.Pack;
 const RegexBuiltin = _zls.RegexBuiltin;
 const RtHelpers = _zls.RtHelpers;
+const ShapeTable = _zls.ShapeTable;
 const TypedArrayObj = _zls.TypedArrayObj;
 const V = _zls.V;
 const WorkerPortBridge = _zls.WorkerPortBridge;
@@ -258,7 +259,21 @@ pub const NodeWorkerWire = struct {
                 break :blk true;
             },
             .object => if (c.is_error) writeError(ctx, c, depth) else blk: {
-                c.ensurePairs();
+                if (c.isDense()) {
+                    var kbuf: [ShapeTable.max_dense_props]V = undefined;
+                    const n = ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]);
+                    var cnt: u32 = 0;
+                    for (0..n) |i| if (isPublicKey(kbuf[i])) {
+                        cnt += 1;
+                    };
+                    putU8(&ctx.body, @intFromEnum(Tag.object));
+                    putInt(&ctx.body, u32, cnt);
+                    for (0..n) |i| {
+                        if (!isPublicKey(kbuf[i])) continue;
+                        if (!putSlice(&ctx.body, kbuf[i].asStr().bytes) or !writeVal(ctx, c.items[i], depth + 1)) break :blk false;
+                    }
+                    break :blk true;
+                }
                 var cnt: u32 = 0;
                 var i: usize = 0;
                 while (i < c.items.len) : (i += 2) if (isPublicKey(c.items[i])) {

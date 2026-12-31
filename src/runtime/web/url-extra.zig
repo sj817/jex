@@ -12,6 +12,7 @@ const Objects = _zls.Objects;
 const Pack = _zls.Pack;
 const RtHelpers = _zls.RtHelpers;
 const SearchParams = _zls.SearchParams;
+const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
 const UrlBuiltin = _zls.UrlBuiltin;
 const UrlObject = _zls.UrlObject;
@@ -241,12 +242,22 @@ pub const UrlExtra = struct {
 
     fn appendQueryObj(out: *std.ArrayList(u8), q: *Collection) void {
         if (q.is_error) return;
-        const order = Objects.ownIndices(q.items);
+        var pbuf: [ShapeTable.max_dense_props * 2]V = undefined;
+        const pairs: []const V = if (q.isDense()) blk: {
+            var kbuf: [ShapeTable.max_dense_props]V = undefined;
+            const n = ShapeTable.fillKeys(q.shape_id, kbuf[0..q.items.len]);
+            for (0..n) |j| {
+                pbuf[j * 2] = kbuf[j];
+                pbuf[j * 2 + 1] = q.items[j];
+            }
+            break :blk pbuf[0 .. n * 2];
+        } else q.items;
+        const order = Objects.ownIndices(pairs);
         defer allocator.free(order);
         var wrote_any = false;
         for (order) |pos| {
-            const k = q.items[pos].asStr().bytes;
-            const val = q.items[pos + 1];
+            const k = pairs[pos].asStr().bytes;
+            const val = pairs[pos + 1];
             if (val.isCol() and val.asCol().kind == .array) {
                 for (val.asCol().items) |item| appendQueryPair(out, k, item, &wrote_any);
             } else {

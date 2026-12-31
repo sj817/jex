@@ -20,6 +20,7 @@ const JsonBuiltin = _zls.JsonBuiltin;
 const Objects = _zls.Objects;
 const PromiseBuiltin = _zls.PromiseBuiltin;
 const RtHelpers = _zls.RtHelpers;
+const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
 const TextCodecBuiltin = _zls.TextCodecBuiltin;
 const UrlBuiltin = _zls.UrlBuiltin;
@@ -53,10 +54,7 @@ pub const HeadersObject = struct {
         allocator.destroy(self);
     }
     fn appendRaw(self: *HeadersObject, name: []const u8, value: []const u8) void {
-        self.entries.append(allocator, .{
-            .name = allocator.dupe(u8, name) catch @panic("out of memory"),
-            .value = allocator.dupe(u8, value) catch @panic("out of memory"),
-        }) catch @panic("out of memory");
+        self.entries.append(allocator, .{ .name = allocator.dupe(u8, name) catch @panic("out of memory"), .value = allocator.dupe(u8, value) catch @panic("out of memory") }) catch @panic("out of memory");
     }
     fn clone(self: *const HeadersObject) *HeadersObject {
         const copy = create();
@@ -206,12 +204,22 @@ pub const HeadersObject = struct {
         }
         if (c.kind == .object) {
             if (c.is_error) return true;
-            const order = Objects.ownIndices(c.items);
+            var pbuf: [ShapeTable.max_dense_props * 2]V = undefined;
+            const pairs: []const V = if (c.isDense()) blk: {
+                var kbuf: [ShapeTable.max_dense_props]V = undefined;
+                const n = ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]);
+                for (0..n) |j| {
+                    pbuf[j * 2] = kbuf[j];
+                    pbuf[j * 2 + 1] = c.items[j];
+                }
+                break :blk pbuf[0 .. n * 2];
+            } else c.items;
+            const order = Objects.ownIndices(pairs);
             defer allocator.free(order);
             for (order) |pos| {
-                const v = RtHelpers.toWebString(c.items[pos + 1]);
+                const v = RtHelpers.toWebString(pairs[pos + 1]);
                 defer allocator.free(v);
-                if (!self.appendChecked(c.items[pos].asStr().bytes, v)) return HttpBody.failType("Invalid header name or value");
+                if (!self.appendChecked(pairs[pos].asStr().bytes, v)) return HttpBody.failType("Invalid header name or value");
             }
             return true;
         }
@@ -241,10 +249,7 @@ pub const HeadersBuiltin = struct {
     }
     fn getProperty(h: *const HeadersObject, name: []const u8) V {
         _ = h;
-        const members = [_][]const u8{
-            "append", "delete", "get",    "getSetCookie", "has",
-            "set",    "keys",   "values", "entries",      "forEach",
-        };
+        const members = [_][]const u8{ "append", "delete", "get", "getSetCookie", "has", "set", "keys", "values", "entries", "forEach" };
         for (members) |m| if (eq(u8, name, m)) fail("Headers methods require direct calls");
         return .undef;
     }
@@ -308,12 +313,7 @@ pub const HeadersBuiltin = struct {
             return Collection.make(true, out.items);
         }
         if (comptime eq(u8, name, "keys") or eq(u8, name, "values") or eq(u8, name, "entries")) {
-            const mode: IterMode = if (comptime eq(u8, name, "keys"))
-                .keys
-            else if (comptime eq(u8, name, "values"))
-                .values
-            else
-                .entries;
+            const mode: IterMode = if (comptime eq(u8, name, "keys")) .keys else if (comptime eq(u8, name, "values")) .values else .entries;
             const arr = h.makePairsArray(mode);
             defer arr.drop();
             return Collection.makeIterator(arr.asCol(), .values);
@@ -359,11 +359,7 @@ pub const HttpBody = struct {
         if (v.isStr()) return .{ .bytes = UrlObject.dupe(v.asStr().bytes), .content_type = "text/plain;charset=UTF-8", .has_body = true };
         if (v.isCol()) {
             if (v.asCol().kind == .search_params) {
-                return .{
-                    .bytes = v.asCol().data.search_params.?.serialize(),
-                    .content_type = "application/x-www-form-urlencoded;charset=UTF-8",
-                    .has_body = true,
-                };
+                return .{ .bytes = v.asCol().data.search_params.?.serialize(), .content_type = "application/x-www-form-urlencoded;charset=UTF-8", .has_body = true };
             }
             if (v.asCol().kind == .form_data) {
                 const ser = FormDataBuiltin.serializeMultipart(v.asCol().data.form_data.?);
@@ -371,11 +367,7 @@ pub const HttpBody = struct {
             }
             if (v.asCol().kind == .blob) {
                 const b = v.asCol().data.blob.?;
-                return .{
-                    .bytes = UrlObject.dupe(b.data),
-                    .content_type = if (b.mime.len > 0) b.mime else null,
-                    .has_body = true,
-                };
+                return .{ .bytes = UrlObject.dupe(b.data), .content_type = if (b.mime.len > 0) b.mime else null, .has_body = true };
             }
             if (BinaryViews.extractBytes(v)) |bs| return .{ .bytes = UrlObject.dupe(bs), .content_type = null, .has_body = true };
             if (comptime feat.streams) if (v.asCol().kind == .web_stream and v.asCol().data.web_stream.?.kind == .readable) {
@@ -515,14 +507,7 @@ pub const RequestBuiltin = struct {
         }
         const href = HttpBody.parseUrlArg(input) orelse return null;
         const r = allocator.create(RequestObject) catch @panic("out of memory");
-        r.* = .{
-            .url = href,
-            .method = UrlObject.dupe("GET"),
-            .headers_col = Collection.makeHeaders(HeadersObject.create()).asCol(),
-            .body = &.{},
-            .has_body = false,
-            .redirect = UrlObject.dupe("follow"),
-        };
+        r.* = .{ .url = href, .method = UrlObject.dupe("GET"), .headers_col = Collection.makeHeaders(HeadersObject.create()).asCol(), .body = &.{}, .has_body = false, .redirect = UrlObject.dupe("follow") };
         return r;
     }
     fn applyInit(r: *RequestObject, init_v: V) bool {
