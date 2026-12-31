@@ -206,6 +206,7 @@ pub fn isSimpleNonMutating(self: anytype, n: Json) bool {
 pub fn emitControl(self: anytype, op: S, args: []const Json, id: usize) WriteError!bool {
     if (self.async_mode and try async_gen.emitAsyncStmt(self, op, args)) return true;
     if (is(op, "try")) {
+        self.typeof_slots = @splat(null);
         try self.region(args[0]);
         if (!is(tag(args[1]), "none")) {
             try self.put("if(!process_exiting and pending!=null){\n");
@@ -272,6 +273,7 @@ pub fn emitControl(self: anytype, op: S, args: []const Json, id: usize) WriteErr
         try self.emit(args[0]);
         try self.put(";\n");
     } else if (is(op, "while") or is(op, "do")) {
+        self.typeof_slots = @splat(null);
         const has_lbl = args.len >= 3 and args[args.len - 1] == .array and is(tag(args[args.len - 1]), "loopLabels");
         const labels: []const Json = if (has_lbl) args[args.len - 1].array.items[1..] else &.{};
         const core_len = if (has_lbl) args.len - 1 else args.len;
@@ -295,14 +297,143 @@ pub fn emitControl(self: anytype, op: S, args: []const Json, id: usize) WriteErr
         try self.put("}\n");
         if (self.control) try self.propagate();
     } else if (is(op, "if")) {
+        const saved_to = self.typeof_slots;
         try self.put("if (");
         try self.emitCond(args[0]);
         try self.put(") ");
         try self.emit(args[1]);
         if (args.len == 3) {
+            self.typeof_slots = saved_to;
             try self.put("else ");
             try self.emit(args[2]);
         }
+        self.typeof_slots = @splat(null);
     } else return false;
+    return true;
+}
+
+pub fn needsCallStack(self: anytype, items: []const Json) bool {
+    for (items) |item| {
+        if (item != .array or item.array.items.len == 0) continue;
+        if (!self.async_mode and (native.isProvablyNum(self, item) or native.isProvablyBool(self, item))) {
+            continue;
+        }
+        const op = tag(item);
+        const args = item.array.items[1..];
+        const self_stack = !isNoThrowCall(self, item) and (is(op, "throw") or is(op, "errorObject") or is(op, "try") or is(op, "tryDispose") or is(op, "caught") or is(op, "class") or is(op, "classError") or is(op, "setPriv") or is(op, "define") or is(op, "defineOwn") or canThrowOp(self, op));
+        if (self_stack or needsCallStack(self, args)) return true;
+    }
+    return false;
+}
+
+fn emitTypeofPred(e: anytype, target: Json, type_tag: S) WriteError!void {
+    if (is(type_tag, "string")) {
+        try e.emitBorrowed(target);
+        return e.put(".isStr()");
+    }
+
+    if (is(type_tag, "number")) {
+        try e.emitBorrowed(target);
+        return e.put(".isNum()");
+    }
+
+    if (is(type_tag, "boolean")) {
+        try e.emitBorrowed(target);
+        return e.put(".isBool()");
+    }
+
+    if (is(type_tag, "undefined")) {
+        try e.emitBorrowed(target);
+        return e.put(".isUndef()");
+    }
+
+    if (is(type_tag, "bigint")) {
+        try e.put("((comptime feat.bigint) and ");
+        try e.emitBorrowed(target);
+        try e.put(".isCol() and ");
+        try e.emitBorrowed(target);
+        return e.put(".asCol().kind == .bigint)");
+    }
+
+    if (is(type_tag, "symbol")) {
+        try e.put("((comptime feat.symbol) and ");
+        try e.emitBorrowed(target);
+        try e.put(".isCol() and ");
+        try e.emitBorrowed(target);
+        return e.put(".asCol().kind == .symbol)");
+    }
+
+    if (is(type_tag, "function")) {
+        try e.put("(");
+        try e.emitBorrowed(target);
+        try e.put(".isCall() or (");
+        try e.emitBorrowed(target);
+        try e.put(".isCol() and (");
+        try e.emitBorrowed(target);
+        try e.put(".asCol().is_class or ((comptime feat.proxy) and ");
+        try e.emitBorrowed(target);
+        try e.put(".asCol().kind == .proxy and ");
+        try e.emitBorrowed(target);
+        return e.put(".asCol().data.proxy.?.is_callable))))");
+    }
+
+    if (is(type_tag, "object")) {
+        try e.put("(");
+        try e.emitBorrowed(target);
+        try e.put(".isNil() or (");
+        try e.emitBorrowed(target);
+        try e.put(".isCol() and !");
+        try e.emitBorrowed(target);
+        try e.put(".asCol().is_class and (!(comptime feat.bigint) or ");
+        try e.emitBorrowed(target);
+        try e.put(".asCol().kind != .bigint) and (!(comptime feat.symbol) or ");
+        try e.emitBorrowed(target);
+        try e.put(".asCol().kind != .symbol) and (!(comptime feat.proxy) or ");
+        try e.emitBorrowed(target);
+        try e.put(".asCol().kind != .proxy or !");
+        try e.emitBorrowed(target);
+        return e.put(".asCol().data.proxy.?.is_callable)))");
+    }
+    return e.put("false");
+}
+
+fn emitTypeofPredSlot(e: anytype, slot: usize, type_tag: S) WriteError!void {
+    if (is(type_tag, "string")) return e.out.print("vars[{d}].isStr()", .{slot});
+    if (is(type_tag, "number")) return e.out.print("vars[{d}].isNum()", .{slot});
+    if (is(type_tag, "boolean")) return e.out.print("vars[{d}].isBool()", .{slot});
+    if (is(type_tag, "undefined")) return e.out.print("vars[{d}].isUndef()", .{slot});
+    if (is(type_tag, "bigint")) return e.out.print("((comptime feat.bigint) and vars[{d}].isCol() and vars[{d}].asCol().kind == .bigint)", .{ slot, slot });
+    if (is(type_tag, "symbol")) return e.out.print("((comptime feat.symbol) and vars[{d}].isCol() and vars[{d}].asCol().kind == .symbol)", .{ slot, slot });
+    if (is(type_tag, "function")) return e.out.print("(vars[{d}].isCall() or (vars[{d}].isCol() and (vars[{d}].asCol().is_class or ((comptime feat.proxy) and vars[{d}].asCol().kind == .proxy and vars[{d}].asCol().data.proxy.?.is_callable))))", .{ slot, slot, slot, slot, slot });
+    if (is(type_tag, "object")) return e.out.print("(vars[{d}].isNil() or (vars[{d}].isCol() and !vars[{d}].asCol().is_class and (!(comptime feat.bigint) or vars[{d}].asCol().kind != .bigint) and (!(comptime feat.symbol) or vars[{d}].asCol().kind != .symbol) and (!(comptime feat.proxy) or vars[{d}].asCol().kind != .proxy or !vars[{d}].asCol().data.proxy.?.is_callable)))", .{ slot, slot, slot, slot, slot, slot, slot });
+    return e.put("false");
+}
+
+fn typeofSlotOf(e: anytype, n: Json) ?usize {
+    if (e.async_mode or n != .array or n.array.items.len != 2 or !is(tag(n), "local")) return null;
+    const src = e.typeofSrcSlot(@intCast(at(n, 1).integer)) orelse return null;
+    if (e.isNumSlot(src) or e.isBoolSlot(src)) return null;
+    return src;
+}
+
+pub fn tryEmitTypeofCmp(e: anytype, op: S, args: []const Json, wrap_bool: bool) WriteError!bool {
+    if (!isEqOp(op) or args.len != 2) return false;
+    const is_neg = is(op, "!==") or is(op, "!=");
+    const a_str = args[0] == .array and args[0].array.items.len == 2 and is(tag(args[0]), "str") and at(args[0], 1) == .string;
+    const b_str = args[1] == .array and args[1].array.items.len == 2 and is(tag(args[1]), "str") and at(args[1], 1) == .string;
+    if (!a_str and !b_str) return false;
+    const lhs = if (b_str) args[0] else args[1];
+    const type_tag: S = if (b_str) at(args[1], 1).string else at(args[0], 1).string;
+    const is_to = lhs == .array and lhs.array.items.len == 2 and is(tag(lhs), "typeof");
+    const slot_src = if (is_to) null else typeofSlotOf(e, lhs);
+    if (!is_to and slot_src == null) return false;
+    if (is_to and !e.isBorrowable(at(lhs, 1))) return false;
+    if (wrap_bool) try e.put("boolean(");
+    if (is_neg) try e.put("(!");
+    try e.put("(");
+    if (slot_src) |s| try emitTypeofPredSlot(e, s, type_tag) else try emitTypeofPred(e, at(lhs, 1), type_tag);
+    try e.put(")");
+    if (is_neg) try e.put(")");
+    if (wrap_bool) try e.put(")");
     return true;
 }

@@ -103,6 +103,7 @@ pub fn selection(e: anytype, args: []const Json, id: usize) WriteError!void {
 
 pub fn expanded(e: anytype, op: S, args: []const Json, id: usize) WriteError!void {
     if (is(op, "call") and try tryEmitDirectCall(e, args, id, true)) return;
+    if (is(op, "method") and try @import("codegen-fast-methods.zig").tryEmitSliceFastSafe(e, args, id)) return;
     const object = is(op, "object");
     const method = is(op, "method");
     const invoke = is(op, "invoke");
@@ -160,6 +161,7 @@ pub fn expanded(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
 pub fn emitOwnedBinary(e: anytype, op: S, args: []const Json, id: usize) WriteError!void {
     const write, const get_op = .{ is(op, "write"), is(op, "get") };
     const static_key = (if (write) args.len == 3 else get_op and args.len == 2) and args[1] == .array and is(tag(args[1]), "str");
+    if (write and static_key and try @import("codegen-fast-methods.zig").tryEmitNumPropWrite(e, args[0], at(args[1], 1).string, args[2], id)) return;
     if (write) try e.put("{") else try e.out.print("operands{d}: {{", .{id});
     var any_drop = false;
     for (args, 0..) |arg, i| {
@@ -279,7 +281,7 @@ fn canCacheObjLit(args: []const Json) bool {
     return true;
 }
 
-fn isBorrowableGetBase(e: anytype, base: Json, key: Json) bool {
+pub fn isBorrowableGetBase(e: anytype, base: Json, key: Json) bool {
     if (!e.isSimpleNonMutating(key)) return false;
     const bt = tag(base);
     if (is(bt, "global")) return is(tag(key), "str") or is(tag(key), "num");
@@ -290,6 +292,10 @@ fn isBorrowableGetBase(e: anytype, base: Json, key: Json) bool {
 
 fn emitGetOrWrite(e: anytype, write: bool, args: []const Json) WriteError!void {
     if (try native.tryEmitGetOrWrite(e, write, args)) return;
+    if (write and args.len == 3 and args[1] == .array and is(tag(args[1]), "str")) {
+        e.serial += 1;
+        if (try @import("codegen-fast-methods.zig").tryEmitNumPropWrite(e, args[0], at(args[1], 1).string, args[2], e.serial)) return;
+    }
     const borrow = if (write) e.isBorrowableWriteBase(args[0]) and e.isSimpleNonMutating(args[1]) and e.isSimpleNonMutating(args[2]) else isBorrowableGetBase(e, args[0], args[1]);
     const is_str = args[1] == .array and is(tag(args[1]), "str");
     const is_num = !is_str and !e.async_mode and native.isProvablyNum(e, args[1]);

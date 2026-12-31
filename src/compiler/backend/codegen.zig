@@ -52,6 +52,27 @@ const Emitter = struct {
     lit_shape_count: usize = 0,
     define_ic_count: usize = 0,
     class_cap_hints: []const Json = &.{},
+    typeof_slots: [64]?usize = @splat(null),
+
+    pub fn setTypeofSlot(self: *Emitter, ty: usize, src: ?usize) void {
+        for (&self.typeof_slots) |*entry| {
+            if (entry.* == ty) entry.* = null;
+        }
+        if (ty < self.typeof_slots.len) {
+            self.typeof_slots[ty] = if (src) |s| (if (s != ty) s else null) else null;
+        }
+    }
+
+    pub fn invalidateTypeofSlot(self: *Emitter, slot: usize) void {
+        if (slot < self.typeof_slots.len) self.typeof_slots[slot] = null;
+        for (&self.typeof_slots) |*entry| {
+            if (entry.* == slot) entry.* = null;
+        }
+    }
+
+    pub fn typeofSrcSlot(self: *const Emitter, ty: usize) ?usize {
+        return if (ty < self.typeof_slots.len) self.typeof_slots[ty] else null;
+    }
 
     pub fn emitAsyncSlotPtr(self: *Emitter, s: i64) WriteError!void {
         const u: usize = @intCast(s);
@@ -263,6 +284,8 @@ const Emitter = struct {
             try self.put(if (is(args[0].string, "&&")) ") and (" else ") or (");
             try self.emitCond(args[2]);
             try self.put("))");
+        } else if (try em.tryEmitTypeofCmp(self, op, args, false)) {
+            return true;
         } else if (isEqOp(op) and args.len == 2 and self.isBorrowable(args[0]) and self.isBorrowable(args[1])) {
             try self.put("(");
             try self.emitEqPrefix(op);
@@ -340,6 +363,7 @@ const Emitter = struct {
     fn function(self: *Emitter, n: Json, id: usize) WriteError!void {
         if (n.array.items.len >= 4) return async_gen.emitAsyncFunction(self, n, id);
         self.cur_fn_id = id;
+        self.typeof_slots = @splat(null);
         const arity: usize = @intCast(at(n, 0).integer);
         const slots: usize = @intCast(at(n, 1).integer);
         const body = at(n, 2).array.items;
@@ -365,7 +389,7 @@ const Emitter = struct {
             self.exceptions = false;
             if (!aot_re.needsFlowObj(body)) self.control = false;
         }
-        if (self.exceptions) {
+        if (self.exceptions and em.needsCallStack(self, body)) {
             try self.out.print("CallStack.push({d}); defer CallStack.pop();\n", .{id});
         }
         if (id != 0 and !is_direct) {

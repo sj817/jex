@@ -162,10 +162,18 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
             try e.emit(args[1]);
             try e.put(");\n");
         } else {
+            e.serial += 1;
             try e.out.print("vars[{d}] = ", .{s});
-            try e.emit(args[1]);
-            if (e.isStrSlot(@intCast(s))) try e.out.print("; sm_{d}.valid = false", .{s});
+            if (!try @import("codegen-fast-methods.zig").tryEmitNumPropLocal(e, args[1], e.serial, .boxed_val)) try e.emit(args[1]);
+            if (e.isStrSlot(@intCast(s))) try e.out.print("; sm_{d}.valid = false; sm_{d}.fast_ascii = false", .{ s, s });
             try e.out.print(";\ndefer vars[{d}].drop();\n", .{s});
+            e.invalidateTypeofSlot(@intCast(s));
+            if (args[1] == .array and args[1].array.items.len == 2 and is(tag(args[1]), "typeof")) {
+                const tsrc = at(args[1], 1);
+                if (tsrc == .array and tsrc.array.items.len == 2 and is(tag(tsrc), "local")) {
+                    e.setTypeofSlot(@intCast(s), @intCast(at(tsrc, 1).integer));
+                }
+            }
         }
     } else if (is(op, "set")) {
         try e.put("V.replace(&");
@@ -176,10 +184,24 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
         }
 
         try e.put(", ");
-        try e.emit(args[1]);
+        if (e.async_mode) {
+            try e.emit(args[1]);
+        } else {
+            e.serial += 1;
+            if (!try @import("codegen-fast-methods.zig").tryEmitNumPropLocal(e, args[1], e.serial, .boxed_val)) try e.emit(args[1]);
+        }
         try e.put(");\n");
-        if (!e.async_mode and e.isStrSlot(@intCast(args[0].integer))) {
-            try e.out.print("sm_{d}.valid = false;\n", .{args[0].integer});
+
+        if (!e.async_mode) {
+            const ds: usize = @intCast(args[0].integer);
+            if (e.isStrSlot(ds)) try e.out.print("sm_{d}.valid = false; sm_{d}.fast_ascii = false;\n", .{ ds, ds });
+            e.invalidateTypeofSlot(ds);
+            if (args[1] == .array and args[1].array.items.len == 2 and is(tag(args[1]), "typeof")) {
+                const tsrc = at(args[1], 1);
+                if (tsrc == .array and tsrc.array.items.len == 2 and is(tag(tsrc), "local")) {
+                    e.setTypeofSlot(ds, @intCast(at(tsrc, 1).integer));
+                }
+            }
         }
     } else if (is(op, "argv")) {
         try e.out.print("argument({d})", .{args[0].integer});
@@ -195,6 +217,7 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
 pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!void {
     if (try emitSlotAndLiteral(e, op, args)) return;
     if (!e.async_mode and try native.tryEmitExpr(e, op, args)) return;
+    if (try @import("codegen-emitter.zig").tryEmitTypeofCmp(e, op, args, true)) return;
     if (try aot_re.tryEmitBorrowedExpr(e, op, args, id)) return;
     if (try aot_re.tryEmitFlowOp(e, op, args)) return;
     if (is(op, "seq")) {

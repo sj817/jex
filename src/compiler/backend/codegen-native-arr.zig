@@ -290,14 +290,17 @@ pub fn tryEmitSlotOp(e: anytype, op: S, args: []const Json) WriteError!bool {
         }
         if (!e.isNumSlot(s) and !e.isBoolSlot(s) and !e.isPrimSlot(s)) return false;
         if (e.isI32Slot(s)) {
+            e.serial += 1;
             try e.out.print("i_{d} = ", .{s});
-            try bitwise.emitI32Expr(e, args[1], false);
+            if (!try @import("codegen-fast-methods.zig").tryEmitNumPropLocal(e, args[1], e.serial, .i32_val)) try bitwise.emitI32Expr(e, args[1], false);
         } else if (e.isU32Slot(s) or e.isBit32Slot(s)) {
+            e.serial += 1;
             try e.out.print("u_{d} = ", .{s});
-            try bitwise.emitU32Expr(e, args[1], false);
+            if (!try @import("codegen-fast-methods.zig").tryEmitNumPropLocal(e, args[1], e.serial, .u32_val)) try bitwise.emitU32Expr(e, args[1], false);
         } else if (e.isNumSlot(s)) {
+            e.serial += 1;
             try e.out.print("n_{d} = ", .{s});
-            try emitAsNum(e, args[1]);
+            if (!try @import("codegen-fast-methods.zig").tryEmitNumPropLocal(e, args[1], e.serial, .f64_val)) try emitAsNum(e, args[1]);
         } else if (e.isBoolSlot(s)) {
             try e.out.print("b_{d} = ", .{s});
             if (native.isProvablyBool(e, args[1])) try native.emitBoolExpr(e, args[1], false) else if (native.isFastCond(e, args[1])) try native.emitFastCond(e, args[1]) else {
@@ -308,7 +311,15 @@ pub fn tryEmitSlotOp(e: anytype, op: S, args: []const Json) WriteError!bool {
         } else {
             try e.out.print("vars[{d}] = ", .{s});
             try e.emit(args[1]);
-            if (e.isStrSlot(s)) try e.out.print("; sm_{d}.valid = false", .{s});
+            if (e.isStrSlot(s)) try e.out.print("; sm_{d}.valid = false; sm_{d}.fast_ascii = false", .{ s, s });
+
+            e.invalidateTypeofSlot(s);
+            if (args[1] == .array and args[1].array.items.len == 2 and is(tag(args[1]), "typeof")) {
+                const tsrc = at(args[1], 1);
+                if (tsrc == .array and tsrc.array.items.len == 2 and is(tag(tsrc), "local")) {
+                    e.setTypeofSlot(s, @intCast(at(tsrc, 1).integer));
+                }
+            }
         }
         try e.put(";\n");
         return true;
