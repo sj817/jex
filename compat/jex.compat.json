@@ -72,10 +72,6 @@
       "exact": true,
       "notes": "Zero-code redirect to native node:buffer"
     },
-    "dotenv": {
-      "target": "./dotenv.ts",
-      "notes": "Built-in acyclic ESM dotenv shim replacing esbuild __commonJS wrapper cycle"
-    },
     "chalk": {
       "target": "./chalk.ts",
       "notes": "Built-in acyclic chainable ANSI chalk shim replacing Function.prototype cached builder cycle"
@@ -99,11 +95,6 @@
       "target": "./fast-xml-parser.ts",
       "versions": "^5.0.0",
       "notes": "Built-in acyclic dual-mode (ARC and --no-arc) XMLParser, XMLBuilder, and XMLValidator replacing upstream dead-code ESM exports reference"
-    },
-    "p-limit": {
-      "target": "./p-limit.ts",
-      "exact": true,
-      "notes": "Built-in acyclic p-limit concurrency limiter avoiding Promise/reject cycle under ARC"
     }
   }
 }

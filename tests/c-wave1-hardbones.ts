@@ -80,6 +80,54 @@ async function verifyPLimitNoCompat(
   pass('wave1 p-limit --no-builtin-compat & SCC zero-leak')
 }
 
+const WS_CODE = [
+  "import net from 'node:net'; import crypto from 'node:crypto'",
+  'const srv = net.createServer((sock) => {',
+  'let upgraded = false, buf: Buffer = Buffer.alloc(0)',
+  "sock.on('data', (chunk: Buffer) => {",
+  '    buf = Buffer.concat([buf, chunk])',
+  '    if (!upgraded) {',
+  "      const txt = buf.toString('utf8')",
+  '      const crlf = String.fromCharCode(13, 10), idx = txt.indexOf(crlf + crlf)',
+  '      if (idx === -1) return',
+  '      const m = /Sec-WebSocket-Key: (.+)/i.exec(txt)',
+  "      const accept = crypto.createHash('sha1').update((m ? m[1].trim() : '') + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')",
+  "      sock.write('HTTP/1.1 101 Switching Protocols' + crlf + 'Upgrade: websocket' + crlf + 'Connection: Upgrade' + crlf + 'Sec-WebSocket-Accept: ' + accept + crlf + crlf)",
+  '      upgraded = true; buf = buf.subarray(idx + 4)',
+  '    }',
+  '    while (buf.length >= 6) {',
+  '      const op = buf[0] & 0x0f, len = buf[1] & 0x7f, mask = buf.subarray(2, 6)',
+  '      if (buf.length < 6 + len) break',
+  '      const frame = Buffer.alloc(2 + len); frame[0] = op === 8 ? 0x88 : 0x81; frame[1] = len',
+  '      for (let i = 0; i < len; i++) frame[2 + i] = buf[6 + i] ^ mask[i & 3]',
+  '      buf = buf.subarray(6 + len); sock.write(frame); if (op === 8) sock.end()',
+  '    }',
+  '  })',
+  '})',
+  "await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()))",
+  'const echoed = await new Promise<string>((resolve) => {',
+  "  const ws = new WebSocket('ws://127.0.0.1:' + (srv.address() as { port: number }).port + '/ws')",
+  "  ws.onopen = () => ws.send('ping-w2')",
+  '  ws.onmessage = (ev) => { const d = String(ev.data); ws.close(); resolve(d) }',
+  '})',
+  'await new Promise<void>((r) => srv.close(() => r()))',
+  'console.log(echoed)',
+].join('\n')
+
+const POOLED_FETCH_CODE = [
+  "import http from 'node:http'",
+  "const srv = http.createServer((req, res) => { res.writeHead(200); res.end('ok:' + (req.url || '/')) })",
+  "await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()))",
+  "const base = 'http://127.0.0.1:' + (srv.address() as { port: number }).port",
+  "const list = await Promise.all(Array.from({ length: 8 }, (_, i) => fetch(base + '/p' + i).then((r) => r.text())))",
+  "const reader = (await fetch(base + '/stream')).body!.getReader()",
+  'const dec = new TextDecoder()',
+  "let st = ''",
+  'while (true) { const { done, value } = await reader.read(); if (done) break; st += dec.decode(value) }',
+  'await new Promise<void>((r) => srv.close(() => r()))',
+  'console.log(list.length, list[0], list[7], st)',
+].join('\n')
+
 export function stage52Wave1HardbonesTests({ tmp, add, pass }: RunnerHooks): void {
   const root = resolve(import.meta.dirname, '..')
   add(() => verifyLodashBarrel(root, tmp, pass))
@@ -149,5 +197,15 @@ export function stage52Wave1HardbonesTests({ tmp, add, pass }: RunnerHooks): voi
     )
     assert.match(out, /^hello-iopool 12 hello-iopool /)
     pass('wave1 IoPool fsp + zlib + Intl RelativeTimeFormat/ListFormat/DisplayNames')
+  })
+  add(async () => {
+    const out = await buildAndRun(tmp, 'w1-pooled-fetch', POOLED_FETCH_CODE)
+    assert.equal(out.trim(), '8 ok:/p0 ok:/p7 ok:/stream')
+    pass('wave2 pooled fetch + res.body.getReader() zero-leak')
+  })
+  add(async () => {
+    const out = await buildAndRun(tmp, 'w1-ws-server', WS_CODE)
+    assert.equal(out.trim(), 'ping-w2')
+    pass('wave1 non-blocking WS Upgrade + WebSocket round-trip zero-leak')
   })
 }
