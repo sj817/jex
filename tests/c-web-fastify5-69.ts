@@ -50,7 +50,7 @@ async function testWebFastify5FullStack(tmpDir: string): Promise<void> {
 export function stage50WebFastify569Tests({ add, pass }: RunnerHooks): void {
   add(async () => {
     mkdirSync('.jex/tmp', { recursive: true })
-    const tmpDir = mkdtempSync('.jex/tmp/s23-')
+    const tmpDir = resolve(mkdtempSync('.jex/tmp/s23-'))
     try {
       await testWebFastify5FullStack(tmpDir)
       pass('stage50 fastify@5.12.10 + node:sqlite fullstack parity & zero-leak')

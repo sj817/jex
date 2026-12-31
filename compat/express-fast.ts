@@ -19,6 +19,7 @@ export interface ExpressRes {
 export interface ExpressRouter { handle(req: ExpressReq, res: ExpressRes, done: unknown): void }
 export type NextFn = (err?: unknown) => void
 export type MiddlewareFn = (req: ExpressReq, res: ExpressRes, next: NextFn) => void
+export type ErrorMiddlewareFn = (err: unknown, req: ExpressReq, res: ExpressRes, next: NextFn) => unknown
 export type BodyParserFactory = (options?: unknown) => MiddlewareFn
 export type ProtoSetFn = (this: ExpressRes, ...args: unknown[]) => ExpressRes
 export type ProtoJsonFn = (this: ExpressRes, obj: unknown) => ExpressRes
@@ -50,10 +51,15 @@ interface FastMiddleware {
   kind: 'global' | 'prefix'; order: number; fn: MiddlewareFn
   prefix: string; prefixSlash: string; lowerPrefix: string; lowerPrefixSlash: string
 }
+interface FastErrorMiddleware {
+  kind: 'global' | 'prefix'; order: number; fn: ErrorMiddlewareFn
+  prefix: string; prefixSlash: string; lowerPrefix: string; lowerPrefixSlash: string
+}
 interface FastSegment { lit: string; param: string | null }
 interface FastRoute { order: number; handlers: MiddlewareFn[]; segments: FastSegment[] | null; exactPath: string }
 interface FastState {
   disabled: boolean; hasErrorHandler: boolean; seq: number; middlewares: FastMiddleware[]
+  errorMiddlewares: FastErrorMiddleware[]
   staticRoutes: Map<string, Map<string, FastRoute>>; paramRoutes: Map<string, FastRoute[]>
 }
 
@@ -348,7 +354,9 @@ function matchParamRoute(route: FastRoute, pathname: string, caseSensitive: bool
   return pos <= len ? null : params
 }
 
-function matchesPrefix(pathname: string, mw: FastMiddleware, caseSensitive: boolean): boolean {
+function matchesPrefix(
+  pathname: string, mw: FastMiddleware | FastErrorMiddleware, caseSensitive: boolean,
+): boolean {
   if (caseSensitive) return pathname === mw.prefix || pathname.startsWith(mw.prefixSlash)
   const lower = pathname.toLowerCase()
   return lower === mw.lowerPrefix || lower.startsWith(mw.lowerPrefixSlash)
@@ -380,12 +388,21 @@ function recordUse(state: FastState, args: unknown[]): void {
   const normPrefix = stripTrailingSlash(prefix)
   const lowerPrefix = normPrefix.toLowerCase()
   for (const fn of handlers) {
-    if (fn.length === 4) { state.hasErrorHandler = true; continue }
+    const prefixSlash = isGlobal ? '/' : `${normPrefix}/`
+    const lowerPrefixSlash = isGlobal ? '/' : `${lowerPrefix}/`
+    if (fn.length === 4) {
+      state.hasErrorHandler = true
+      state.errorMiddlewares.push({
+        kind: isGlobal ? 'global' : 'prefix', order: state.seq++,
+        fn: fn as unknown as ErrorMiddlewareFn,
+        prefix: normPrefix, prefixSlash, lowerPrefix, lowerPrefixSlash,
+      })
+      continue
+    }
     if (fn.length > 4) { state.disabled = true; return }
     state.middlewares.push({
       kind: isGlobal ? 'global' : 'prefix', order: state.seq++, fn,
-      prefix: normPrefix, prefixSlash: isGlobal ? '/' : `${normPrefix}/`,
-      lowerPrefix, lowerPrefixSlash: isGlobal ? '/' : `${lowerPrefix}/`,
+      prefix: normPrefix, prefixSlash, lowerPrefix, lowerPrefixSlash,
     })
   }
 }
@@ -418,7 +435,7 @@ function recordRoute(app: ExpressApp, state: FastState, method: string, args: un
 
 export function installFastRouter(app: ExpressApp): void {
   const state: FastState = {
-    disabled: false, hasErrorHandler: false, seq: 0, middlewares: [],
+    disabled: false, hasErrorHandler: false, seq: 0, middlewares: [], errorMiddlewares: [],
     staticRoutes: new Map(), paramRoutes: new Map(),
   }
   app._jexFastState = state
@@ -470,6 +487,11 @@ function findFastRoute(
   return staticHit ? { route: staticHit, params: EMPTY_PARAMS } : null
 }
 
+function isPromiseLike(val: unknown): val is PromiseLike<unknown> {
+  return (typeof val === 'object' || typeof val === 'function') && val !== null &&
+    typeof (val as { then?: unknown }).then === 'function'
+}
+
 export function tryFastHandle(
   app: ExpressApp, req: ExpressReq, res: ExpressRes, fallback: (err?: unknown) => void,
 ): boolean {
@@ -495,20 +517,50 @@ export function tryFastHandle(
   req.baseUrl = ''
   req.params = params
   const handlers = route.handlers
+  const errorMiddlewares = state.errorMiddlewares
   let mwIdx = 0
   let hIdx = 0
+  let errMwIdx = 0
+  let lastOrder = -1
+  let minErrOrder = -1
+  const nextErr: NextFn = (e?: unknown) => {
+    if (e === undefined) { next(); return }
+    while (errMwIdx < errorMiddlewares.length) {
+      const emw = errorMiddlewares[errMwIdx++]
+      if (emw.order <= minErrOrder) continue
+      if (emw.kind === 'prefix' && !matchesPrefix(pathname, emw, caseSensitive)) continue
+      try {
+        const ret: unknown = emw.fn(e, req, res, nextErr)
+        if (isPromiseLike(ret)) ret.then(undefined, (asyncErr: unknown) => { nextErr(asyncErr) })
+      } catch (syncErr) { nextErr(syncErr) }
+      return
+    }
+    fallback(e)
+  }
+  const dispatchErr = (e: unknown): void => {
+    if (minErrOrder < lastOrder) minErrOrder = lastOrder
+    nextErr(e)
+  }
   const next: NextFn = (err?: unknown) => {
-    if (err !== undefined) { fallback(err); return }
+    if (err !== undefined) { dispatchErr(err); return }
     while (mwIdx < middlewares.length) {
       const mw = middlewares[mwIdx++]
       if (mw.order >= route.order) { mwIdx = middlewares.length; break }
       if (mw.kind === 'global') {
-        try { mw.fn(req, res, next) } catch (syncErr) { fallback(syncErr) }
+        lastOrder = mw.order
+        try {
+          const ret: unknown = mw.fn(req, res, next)
+          if (isPromiseLike(ret)) ret.then(undefined, dispatchErr)
+        } catch (syncErr) { dispatchErr(syncErr) }
         return
       }
     }
     if (hIdx < handlers.length) {
-      try { handlers[hIdx++](req, res, next) } catch (syncErr) { fallback(syncErr) }
+      lastOrder = route.order
+      try {
+        const ret: unknown = handlers[hIdx++](req, res, next)
+        if (isPromiseLike(ret)) ret.then(undefined, dispatchErr)
+      } catch (syncErr) { dispatchErr(syncErr) }
       return
     }
     fallback()

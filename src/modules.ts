@@ -1,5 +1,5 @@
 import { readFileSync, realpathSync } from 'node:fs'
-import { dirname, isAbsolute, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import {
   type Directive,
   type ExportDefaultDeclaration,
@@ -14,7 +14,11 @@ import {
 } from 'oxc-parser'
 import type { ResolverFactory } from 'oxc-resolver'
 import { detectCommonJs, isExplicitCjsExt, transformCommonJs } from './cjs-compat.ts'
-import { type CompatOverrideMap, resolveCompatRule } from './compat-config.ts'
+import {
+  type CompatOverrideMap,
+  type CompatResolution,
+  resolveCompatRule,
+} from './compat-config.ts'
 import { rewriteCreateRequire } from './create-require.ts'
 import { collectVarDeclNames } from './lower-hoist.ts'
 import { scanDynamicImports } from './modules-link.ts'
@@ -236,10 +240,27 @@ function registerJsonModule(state: LinkerState, file: string, compact: string): 
   return jsonRec.exports
 }
 
+const BUILTIN_COMPAT: ReadonlyMap<string, string> = new Map([
+  ['dayjs', 'dayjs.ts'],
+  ['p-limit', 'p-limit.ts'],
+])
+
+function resolveEffectiveCompat(
+  state: LinkerState,
+  spec: string,
+  version: string | null,
+): CompatResolution {
+  const res = resolveCompatRule(state.compat, spec, version)
+  if (res.target || !state.compat || res.skippedReason) return res
+  const rel = BUILTIN_COMPAT.get(spec)
+  if (!rel) return res
+  return { target: join(state.builtinCompatDir, rel), builtin: true }
+}
+
 function resolveDependency(state: LinkerState, rec: ModuleRecord, site: StringLiteral): Exports {
   const spec = site.value
   const installed = state.compat ? probeInstalledPackage(state, rec, spec) : null
-  const compatRes = resolveCompatRule(state.compat, spec, installed?.version ?? null)
+  const compatRes = resolveEffectiveCompat(state, spec, installed?.version ?? null)
   const effective = compatRes.target ?? spec
   const builtin = resolveBuiltinModule(effective)
   if (builtin) return builtin
@@ -406,7 +427,7 @@ function makeCanResolve(state: LinkerState, file: string, originDir?: string, pk
   const ctx: ResolveCtx = { file, originDir, pkgDir }
   return (spec: string) => {
     const ver = state.compat ? (probeInstalledPackage(state, ctx, spec)?.version ?? null) : null
-    const eff = resolveCompatRule(state.compat, spec, ver).target ?? spec
+    const eff = resolveEffectiveCompat(state, spec, ver).target ?? spec
     if (resolveBuiltinModule(eff)) return true
     if (isBuiltinSpecifier(eff)) return false
     const r = resolveSpec(state, ctx, eff)
