@@ -331,6 +331,10 @@ pub const Collection = struct {
         return ShapeTable.getStrBorrowedIC(base, key, ic);
     }
 
+    pub inline fn getStrNumIC(base: V, ic: *PropIC) ?f64 {
+        return PropIC.getStrNumIC(base, ic);
+    }
+
     fn getNum(base: V, idx_f: f64) V {
         defer base.drop();
         return ShapeTable.getNumBorrowed(base, idx_f);
@@ -364,6 +368,10 @@ pub const Collection = struct {
     fn setStrBorrowedIC(base: V, key: []const u8, value: V, ic: *PropIC) void {
         if (!use_arc) @compileError("property writes require ARC");
         ShapeTable.setStrBorrowedIC(base, key, value, ic);
+    }
+
+    pub inline fn setStrNumIC(base: V, ic: *PropIC, num_val: f64) bool {
+        return PropIC.setStrNumIC(base, ic, num_val);
     }
 
     fn setNum(base: V, idx_f: f64, value: V) void {

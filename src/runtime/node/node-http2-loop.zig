@@ -17,7 +17,6 @@ var pending: ?V = null;
 
 pub const NodeHttp2Loop = struct {
     const StOp = NodeHttp2.StOp;
-    const next_id = NodeHttp2.next_id;
     const EvOp = NodeHttp2.EvOp;
     const clearStream = NodeHttp2.clearStream;
     const makeServerObj = NodeHttp2.makeServerObj;
@@ -28,7 +27,6 @@ pub const NodeHttp2Loop = struct {
     const findStreamBySid = NodeHttp2.findStreamBySid;
     const flushStreamBuffered = NodeHttp2.flushStreamBuffered;
     const meth = NodeHttp2.meth;
-    const streams = NodeHttp2.streams;
     const work_alloc = NodeHttp2.work_alloc;
     const Codec = NodeHttp2.Codec;
     const H2Help = NodeHttp2.H2Help;
@@ -36,12 +34,10 @@ pub const NodeHttp2Loop = struct {
     const ServerState = NodeHttp2.ServerState;
     const SessionState = NodeHttp2.SessionState;
     const StreamState = NodeHttp2.StreamState;
-    const servers = NodeHttp2.servers;
-    const sessions = NodeHttp2.sessions;
     pub fn createStreamState(sess_id: u64, sid: i32, is_server: bool, headers_sent: bool, write_ended: bool) *StreamState {
         const st = allocator.create(StreamState) catch @panic("out of memory");
         st.* = .{ .id = allocId(), .sess_id = sess_id, .stream_id = sid, .f = .{ .is_server = is_server, .headers_sent = headers_sent, .write_ended = write_ended } };
-        streams.append(allocator, st) catch @panic("out of memory");
+        NodeHttp2.streams.append(allocator, st) catch @panic("out of memory");
         st.obj = makeStreamObj(st.id, is_server);
         return st;
     }
@@ -55,7 +51,7 @@ pub const NodeHttp2Loop = struct {
         sess.* = .{ .id = allocId(), .server_id = srv_id, .f = .{ .is_server = is_srv, .is_tls = is_tls, .active = true, .referenced = referenced }, .authority = RtHelpers.dupeBytes(allocator, auth), .core = core };
         sess.obj = makeSessionObj(sess.id, is_srv);
         if (on_connect) |cb| sess.listeners[0].add(cb, true);
-        sessions.append(allocator, sess) catch @panic("out of memory");
+        NodeHttp2.sessions.append(allocator, sess) catch @panic("out of memory");
         core.thread = std.Thread.spawn(.{}, H2Io.ConnCore.workerMain, .{core}) catch @panic("thread spawn failed");
         return sess;
     }
@@ -74,7 +70,7 @@ pub const NodeHttp2Loop = struct {
             H2Help.saveReqMeta(ev.headers, &st.authority, &st.scheme);
             H2Help.emitEv(&sess.listeners[1], &.{ st.obj, headers_v, flags_v });
             if (pending == null)
-                if (sess.server_id) |sid| if (findById(ServerState, servers.items, sid)) |srv| {
+                if (sess.server_id) |sid| if (findById(ServerState, NodeHttp2.servers.items, sid)) |srv| {
                     H2Help.emitEv(&srv.listeners[1], &.{ st.obj, headers_v, flags_v });
                     emitCompatRequest(srv, st, headers_v);
                 };
@@ -120,7 +116,7 @@ pub const NodeHttp2Loop = struct {
             .connected => {
                 sess.f.connected = true;
                 RtHelpers.replaceStr(&sess.alpn, ev.data);
-                if (!sess.f.is_server) H2Help.emitEv(&sess.listeners[0], &.{ sess.obj, .undef }) else if (sess.server_id) |sid| if (findById(ServerState, servers.items, sid)) |srv| H2Help.emitEv(&srv.listeners[2], &.{sess.obj});
+                if (!sess.f.is_server) H2Help.emitEv(&sess.listeners[0], &.{ sess.obj, .undef }) else if (sess.server_id) |sid| if (findById(ServerState, NodeHttp2.servers.items, sid)) |srv| H2Help.emitEv(&srv.listeners[2], &.{sess.obj});
             },
             .headers => handleHeadersEvent(sess, ev),
             .push_promise => handlePushPromiseEvent(sess, ev),
@@ -157,7 +153,7 @@ pub const NodeHttp2Loop = struct {
             c.stopAndDestroy();
             sess.core = null;
         }
-        for (streams.items) |st| if (st.sess_id == sess.id and !st.f.closed) finishStreamClose(st, 0);
+        for (NodeHttp2.streams.items) |st| if (st.sess_id == sess.id and !st.f.closed) finishStreamClose(st, 0);
         sess.f.closed = true;
         sess.f.destroyed = true;
         sess.f.active = false;
@@ -168,7 +164,7 @@ pub const NodeHttp2Loop = struct {
             if (pending == null and sess.listeners[3].items.items.len == 0 and sess.server_id == null) pending = err_v else {
                 defer err_v.drop();
                 if (pending == null) {
-                    if (sess.listeners[3].items.items.len > 0) H2Help.emitEv(&sess.listeners[3], &.{err_v}) else if (findById(ServerState, servers.items, sess.server_id.?)) |srv| {
+                    if (sess.listeners[3].items.items.len > 0) H2Help.emitEv(&sess.listeners[3], &.{err_v}) else if (findById(ServerState, NodeHttp2.servers.items, sess.server_id.?)) |srv| {
                         if (srv.listeners[6].items.items.len > 0) H2Help.emitEv(&srv.listeners[6], &.{ err_v, sess.obj }) else H2Help.emitEv(&srv.listeners[5], &.{err_v});
                     }
                 }
@@ -183,7 +179,7 @@ pub const NodeHttp2Loop = struct {
     }
 
     pub fn hasActiveServerSessions(srv_id: u64) bool {
-        for (sessions.items) |sess| if (sess.server_id == srv_id and sess.f.active) return true;
+        for (NodeHttp2.sessions.items) |sess| if (sess.server_id == srv_id and sess.f.active) return true;
         return false;
     }
 
@@ -232,39 +228,39 @@ pub const NodeHttp2Loop = struct {
 
     pub fn pump() bool {
         var did = false;
-        for (0..servers.items.len) |i| {
-            if (pending == null and servers.items[i].f.active) {
-                did = pollServer(servers.items[i]) or did;
+        for (0..NodeHttp2.servers.items.len) |i| {
+            if (pending == null and NodeHttp2.servers.items[i].f.active) {
+                did = pollServer(NodeHttp2.servers.items[i]) or did;
             }
         }
-        for (0..sessions.items.len) |i| {
-            if (pending == null and sessions.items[i].f.active) {
-                did = pollSession(sessions.items[i]) or did;
+        for (0..NodeHttp2.sessions.items.len) |i| {
+            if (pending == null and NodeHttp2.sessions.items[i].f.active) {
+                did = pollSession(NodeHttp2.sessions.items[i]) or did;
             }
         }
-        for (0..servers.items.len) |i| {
-            if (pending == null and servers.items[i].f.active and servers.items[i].f.closing and !hasActiveServerSessions(servers.items[i].id)) {
-                did = pollServer(servers.items[i]) or did;
+        for (0..NodeHttp2.servers.items.len) |i| {
+            if (pending == null and NodeHttp2.servers.items[i].f.active and NodeHttp2.servers.items[i].f.closing and !hasActiveServerSessions(NodeHttp2.servers.items[i].id)) {
+                did = pollServer(NodeHttp2.servers.items[i]) or did;
             }
         }
         return did;
     }
 
     pub fn hasPending() bool {
-        for (servers.items) |s| if (s.f.active and s.f.referenced) return true;
-        for (sessions.items) |s| if (s.f.active and s.f.referenced) return true;
+        for (NodeHttp2.servers.items) |s| if (s.f.active and s.f.referenced) return true;
+        for (NodeHttp2.sessions.items) |s| if (s.f.active and s.f.referenced) return true;
         return false;
     }
 
     pub fn cleanup() void {
-        for (servers.items) |s| {
+        for (NodeHttp2.servers.items) |s| {
             if (s.accept_core) |ac| ac.stopAndDestroy();
             if (s.tls_cfg) |cfg| cfg.release();
             NetEventList.clearAll(&s.listeners);
             s.obj.replace(.undef);
             allocator.destroy(s);
         }
-        for (sessions.items) |s| {
+        for (NodeHttp2.sessions.items) |s| {
             if (s.core) |c| c.stopAndDestroy();
             H2Help.clearPendingPushes(&s.pending_pushes);
             NetEventList.clearAll(&s.listeners);
@@ -272,21 +268,21 @@ pub const NodeHttp2Loop = struct {
             inline for (.{ s.authority, s.alpn }) |b| RtHelpers.freeBytes(allocator, b);
             allocator.destroy(s);
         }
-        for (streams.items) |st| {
+        for (NodeHttp2.streams.items) |st| {
             clearStream(st);
             allocator.destroy(st);
         }
-        inline for (.{ &servers, &sessions, &streams }) |l| {
+        inline for (.{ &NodeHttp2.servers, &NodeHttp2.sessions, &NodeHttp2.streams }) |l| {
             l.deinit(allocator);
             l.* = .empty;
         }
-        next_id = 1;
+        NodeHttp2.next_id = 1;
     }
 
     pub fn initServer(is_tls: bool, tls_cfg: ?*H2Io.SharedTlsCfg, cb: V) V {
         const srv = allocator.create(ServerState) catch @panic("out of memory");
         srv.* = .{ .id = allocId(), .f = .{ .is_tls = is_tls }, .tls_cfg = tls_cfg };
-        servers.append(allocator, srv) catch @panic("out of memory");
+        NodeHttp2.servers.append(allocator, srv) catch @panic("out of memory");
         if (cb.isCall()) srv.listeners[3].add(cb, false);
         return makeServerObj(srv.id);
     }

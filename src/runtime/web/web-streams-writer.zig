@@ -168,9 +168,11 @@ pub const WebStreamWriter = struct {
     fn abortDispatch(col: *Collection, reason: V) V {
         const ws = col.data.web_stream.?;
         if (ws.kind == .writable) {
-            return if (ws.w_locked) WebStreams.rejectType("Cannot abort a locked WritableStream");
-        } else {
-            abortWritableInternal(col, reason);
+            if (ws.w_locked) {
+                return WebStreams.rejectType("Cannot abort a locked WritableStream");
+            } else {
+                return abortWritableInternal(col, reason);
+            }
         }
 
         if (ws.kind == .writer) {

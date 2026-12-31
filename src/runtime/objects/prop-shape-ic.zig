@@ -1,6 +1,7 @@
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
+const use_arc = _zls.use_arc;
 const Class = _zls.Class;
 const Frame = _zls.Frame;
 const PropIndex = _zls.PropIndex;
@@ -114,6 +115,16 @@ pub const PropIC = struct {
 
     inline fn lookupOrStub(self: *PropIC, shape: u32, key: []const u8, require_set: bool, neg_ep: u32) ?u32 {
         const ep = StubCache.curEpoch();
+        if (self.shapes[0] == shape) {
+            const sl0 = self.slots[0];
+            if (sl0 != absent_slot) {
+                if (self.pos_epoch == ep and (!require_set or (self.can_set_mask & 1) != 0)) {
+                    return sl0;
+                }
+                return null;
+            }
+            return if (!require_set and neg_ep != 0 and self.epoch == neg_ep) absent_slot else null;
+        }
         if (self.lookupIdx(shape)) |i| {
             const sl = self.slots[i];
             if (sl == absent_slot) {
@@ -189,6 +200,59 @@ pub const PropIC = struct {
         self.slots[v] = slot;
         const bit: u8 = @as(u8, 1) << @intCast(v);
         self.can_set_mask = if (can_set and slot != absent_slot) (self.can_set_mask | bit) else (self.can_set_mask & ~bit);
+    }
+
+    pub inline fn getStrNumIC(base: V, ic: *PropIC) ?f64 {
+        if (!base.isCol()) return null;
+        const c = base.asCol();
+        const s = c.shape_id;
+        const ep = StubCache.curEpoch();
+        if (s == ic.shapes[0] and ic.pos_epoch == ep and ic.slots[0] != absent_slot) {
+            const v = c.items[ic.slots[0]];
+            if (v.isNum()) return v.asNum();
+            return null;
+        }
+        if (ic.pos_epoch != ep) return null;
+        inline for (1..8) |k| {
+            if (s == ic.shapes[k] and ic.slots[k] != absent_slot) {
+                const v = c.items[ic.slots[k]];
+                if (v.isNum()) return v.asNum();
+                return null;
+            }
+        }
+        return null;
+    }
+
+    pub inline fn setStrNumIC(base: V, ic: *PropIC, num_val: f64) bool {
+        if (!base.isCol()) return false;
+        const c = base.asCol();
+        if (c.is_frozen) return false;
+        const s = c.shape_id;
+        const ep = StubCache.curEpoch();
+        if (s == ic.shapes[0] and ic.pos_epoch == ep and (ic.can_set_mask & 1) != 0) {
+            const slot = ic.slots[0];
+            const nv = V.makeNum(num_val);
+            if (!use_arc or c.items[slot].isNum()) {
+                c.items[slot] = nv;
+            } else {
+                c.items[slot].replace(nv);
+            }
+            return true;
+        }
+        if (ic.pos_epoch != ep) return false;
+        inline for (1..8) |k| {
+            if (s == ic.shapes[k] and (ic.can_set_mask & (@as(u8, 1) << @intCast(k))) != 0) {
+                const slot = ic.slots[k];
+                const nv = V.makeNum(num_val);
+                if (!use_arc or c.items[slot].isNum()) {
+                    c.items[slot] = nv;
+                } else {
+                    c.items[slot].replace(nv);
+                }
+                return true;
+            }
+        }
+        return false;
     }
 };
 pub const MethodIC = struct {

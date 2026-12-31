@@ -255,9 +255,11 @@ pub const UrlParse = struct {
 
     fn parseHost(raw: []const u8, special: bool, is_file: bool) ?[]u8 {
         if (raw.len == 0) {
-            return if (special and !is_file) null;
-        } else {
-            dupe("");
+            if (special and !is_file) {
+                return null;
+            } else {
+                return dupe("");
+            }
         }
 
         if (raw[0] == '[') {
@@ -293,9 +295,11 @@ pub const UrlParse = struct {
         if (hp.len > 0 and hp[0] == '[') {
             const close = std.mem.indexOfScalar(u8, hp, ']') orelse return null;
             if (close + 1 < hp.len) {
-                return if (hp[close + 1] == ':') .{ .host = hp[0 .. close + 1], .port = hp[close + 2 ..] };
-            } else {
-                null;
+                if (hp[close + 1] == ':') {
+                    return .{ .host = hp[0 .. close + 1], .port = hp[close + 2 ..] };
+                } else {
+                    return null;
+                }
             }
 
             return .{ .host = hp, .port = "" };

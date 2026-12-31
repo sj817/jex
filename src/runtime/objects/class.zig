@@ -427,6 +427,7 @@ pub const Class = struct {
                     Collection.next_id += 1;
                     const c = Collection.createWithCap(.object, 0, cap, Collection.next_id);
                     c.shape_id = cls.inst_shape;
+                    if (Collection.use_dense_vals) c.setDense(true);
                     break :blk V.makeCol(c);
                 };
                 receiver.asCol().class_id = slot;

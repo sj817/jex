@@ -42,7 +42,14 @@ pub const ShapeTableIcOps = struct {
         if (base.isCol()) {
             const c = base.asCol();
             if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense())) {
-                if (ic.lookupOrStub(c.shape_id, key, false, negEpoch())) |slot_idx| {
+                const s = c.shape_id;
+                const ep = StubCache.curEpoch();
+                const fast_slot: ?u32 = if (s == ic.shapes[0] and ic.pos_epoch == ep and ic.slots[0] != PropIC.absent_slot)
+                    ic.slots[0]
+                else
+                    ic.lookupOrStub(s, key, false, negEpoch());
+
+                if (fast_slot) |slot_idx| {
                     if (slot_idx == PropIC.absent_slot) return .undef;
                     const slot = &c.items[slot_idx];
                     if (slot.isCall()) if (slot.asCall().env) |env| if (env.owner_slots != 0)
@@ -92,6 +99,20 @@ pub const ShapeTableIcOps = struct {
         if (base.isCol()) {
             const c = base.asCol();
             if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense()) and !c.is_frozen) {
+                const s = c.shape_id;
+                const ep = StubCache.curEpoch();
+                if (!value.isCall() and !value.isCol()) {
+                    if (s == ic.shapes[0] and ic.pos_epoch == ep and (ic.can_set_mask & 1) != 0) {
+                        c.items[ic.slots[0]].replace(value);
+                        return;
+                    }
+                    if (Collection.use_dense_vals and s == ic.w_from and ic.w_to != 0 and ic.w_epoch == ep and c.items.len == ic.w_slot and ic.w_slot < c.cap and !c.is_sealed and c.is_extensible and !c.has_proto and !c.has_accessor) {
+                        c.items = c.items.ptr[0 .. ic.w_slot + 1];
+                        c.items[ic.w_slot] = value;
+                        c.shape_id = ic.w_to;
+                        return;
+                    }
+                }
                 const safe_val = (!value.isCol() and (!value.isCall() or value.asCall().env == null)) or (use_arc and value.isCol() and c.refs == 1 and !c.has_weak and value.asCol().id != c.id);
                 if (ic.lookupOrStub(c.shape_id, key, true, 0)) |slot_idx| {
                     if (safe_val) {

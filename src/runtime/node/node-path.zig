@@ -329,12 +329,16 @@ pub const NodePath = struct {
         return String.adopt(resolveSlice(parts, win));
     }
 
-    const dirname = NodePathOps.dirname;
-    const basename = NodePathOps.basename;
-    const extname = NodePathOps.extname;
-    const parse = NodePathOps.parse;
-    const format = NodePathOps.format;
-    const relative = NodePathOps.relative;
-    const toNamespacedPath = NodePathOps.toNamespacedPath;
-    const matchesGlob = NodePathOps.matchesGlob;
+    pub const parseParts = NodePathOps.parseParts;
+    pub const segEql = NodePathOps.segEql;
+    pub const normalizeSlashes = NodePathOps.normalizeSlashes;
+    pub const globMatchBraces = NodePathOps.globMatchBraces;
+    pub const dirname = NodePathOps.dirname;
+    pub const basename = NodePathOps.basename;
+    pub const extname = NodePathOps.extname;
+    pub const parse = NodePathOps.parse;
+    pub const format = NodePathOps.format;
+    pub const relative = NodePathOps.relative;
+    pub const toNamespacedPath = NodePathOps.toNamespacedPath;
+    pub const matchesGlob = NodePathOps.matchesGlob;
 };

@@ -80,7 +80,6 @@ pub const BuiltinArray = struct {
                 value.drop();
             } else {
                 const pass = value.truth();
-                value.drop();
                 if (comptime eq(u8, name, "filter")) {
                     if (pass) {
                         output_items.append(allocator, item.read()) catch @panic("out of memory");

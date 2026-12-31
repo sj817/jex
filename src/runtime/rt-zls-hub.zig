@@ -187,6 +187,7 @@ pub const globalSlot = @import("core/runtime.zig").globalSlot;
 pub const num = @import("core/runtime.zig").num;
 pub const SliceObj = @import("core/runtime.zig").SliceObj;
 pub const str = @import("core/runtime.zig").str;
+pub const strLit = @import("core/runtime.zig").strLit;
 pub const V = @import("core/runtime.zig").V;
 pub const ValueNanbox = @import("core/value-nanbox.zig").ValueNanbox;
 pub const DnsWireSys = @import("node/dns-wire-sys.zig").DnsWireSys;

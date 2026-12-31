@@ -123,15 +123,19 @@ pub const BroadcastChannelBuiltin = struct {
     fn getProperty(self: *const BroadcastChannelObj, name: []const u8) V {
         if (eq(u8, name, "name")) return RtHelpers.makeStr(self.name);
         if (eq(u8, name, "onmessage")) {
-            return if (self.onmessage.isUndef()) V.nil;
-        } else {
-            self.onmessage.read();
+            if (self.onmessage.isUndef()) {
+                return V.nil;
+            } else {
+                return self.onmessage.read();
+            }
         }
 
         if (eq(u8, name, "onmessageerror")) {
-            return if (self.onmessageerror.isUndef()) V.nil;
-        } else {
-            self.onmessageerror.read();
+            if (self.onmessageerror.isUndef()) {
+                return V.nil;
+            } else {
+                return self.onmessageerror.read();
+            }
         }
 
         const methods = [_][]const u8{

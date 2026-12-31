@@ -108,8 +108,8 @@ pub const NodeCpHandle = struct {
         var out: SendOpts = .{};
         if (extra.len == 0) return out;
         const a1 = extra[0];
-        const a2 = if (extra.len > 1) extra[1] else .undef;
-        const a3 = if (extra.len > 2) extra[2] else .undef;
+        const a2 = if (extra.len > 1) extra[1] else V.undef;
+        const a3 = if (extra.len > 2) extra[2] else V.undef;
         if (a1.isCall()) {
             out.cb = a1;
             return out;

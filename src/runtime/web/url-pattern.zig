@@ -191,9 +191,11 @@ pub const UrlPatternOps = struct {
             } else if ((c == ')' or c == '}') and d > 0) d -= 1 else if (d == 0) {
                 if (c == '/' or c == '?' or c == '#') return null;
                 if (c == ':') {
-                    return if (i > 0 and (pure or (i + 2 < raw.len and raw[i + 1] == '/' and raw[i + 2] == '/'))) i;
-                } else {
-                    null;
+                    if (i > 0 and (pure or (i + 2 < raw.len and raw[i + 1] == '/' and raw[i + 2] == '/'))) {
+                        return i;
+                    } else {
+                        return null;
+                    }
                 }
 
                 if (!UrlBuiltin.isSchemeChar(c)) pure = false;

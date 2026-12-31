@@ -259,7 +259,7 @@ pub const MessageChannelBuiltin = struct {
     fn portSetProperty(col: *Collection, name: []const u8, val: V) void {
         const mp = col.data.message_port.?;
         if (eq(u8, name, "onmessage")) {
-            const next = if (val.isCall()) val.read() else .nil;
+            const next = if (val.isCall()) val.read() else V.nil;
             const old = mp.onmessage;
             mp.onmessage = next;
             old.drop();
@@ -274,7 +274,7 @@ pub const MessageChannelBuiltin = struct {
         }
 
         if (eq(u8, name, "onmessageerror")) {
-            const next = if (val.isCall()) val.read() else .nil;
+            const next = if (val.isCall()) val.read() else V.nil;
             const old = mp.onmessageerror;
             mp.onmessageerror = next;
             old.drop();
@@ -385,7 +385,7 @@ pub const MessageChannelBuiltin = struct {
         ev.beginDispatch(base);
         defer ev.endDispatch(ev_col, base.asCol());
         const idx = evIndex(ev.ev_type) orelse return boolean(!ev.default_prevented);
-        const handler = if (idx == 0) mp.onmessage else if (idx == 1) mp.onmessageerror else .nil;
+        const handler = if (idx == 0) mp.onmessage else if (idx == 1) mp.onmessageerror else V.nil;
         if (pending == null and !ev.stop_imm and handler.isCall()) {
             const h = handler.read();
             defer h.drop();

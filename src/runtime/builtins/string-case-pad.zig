@@ -221,32 +221,34 @@ pub const StringCasePad = struct {
         if (needle.len == 0) return @min(start, haystack.len);
         if (start > haystack.len or needle.len > haystack.len - start) return null;
         if (needle.len == 1) return std.mem.indexOfScalarPos(u8, haystack, start, needle[0]);
+
         const last_idx, const max_pos = .{ needle.len - 1, haystack.len - needle.len };
         const first_b, const last_b = .{ needle[0], needle[last_idx] };
-        var pos, var probes: usize = .{ start, 0 };
+        const first_v: @Vector(16, u8) = @splat(first_b);
+        const last_v: @Vector(16, u8) = @splat(last_b);
+        var pos: usize = start;
+
+        while (pos + 16 <= max_pos + 1) : (pos += 16) {
+            const hv0: @Vector(16, u8) = haystack[pos..][0..16].*;
+            const hv1: @Vector(16, u8) = haystack[pos + last_idx ..][0..16].*;
+            var mask: u16 = @bitCast((hv0 == first_v) & (hv1 == last_v));
+            while (mask != 0) {
+                const hit = pos + @ctz(mask);
+                if (needle.len <= 2 or eq(u8, haystack[hit + 1 .. hit + last_idx], needle[1..last_idx])) {
+                    return hit;
+                }
+
+                mask &= mask - 1;
+            }
+        }
+
         while (pos <= max_pos) {
             const hit = std.mem.indexOfScalarPos(u8, haystack[0 .. max_pos + 1], pos, first_b) orelse return null;
-            if (haystack[hit + last_idx] == last_b and eq(u8, haystack[hit + 1 .. hit + last_idx], needle[1..last_idx])) {
+            if (haystack[hit + last_idx] == last_b and (needle.len <= 2 or eq(u8, haystack[hit + 1 .. hit + last_idx], needle[1..last_idx]))) {
                 return hit;
             }
 
             pos = hit + 1;
-            probes += 1;
-            if (needle.len >= 7 and haystack.len - start >= 64 and probes >= 16 and pos <= max_pos and max_pos - pos >= 32) {
-                const span: usize = @min(last_idx, 255);
-                var shift = [_]u8{@intCast(span)} ** 256;
-                for (last_idx - span..last_idx) |i| shift[needle[i]] = @intCast(last_idx - i);
-                while (pos <= max_pos) {
-                    const tail = haystack[pos + last_idx];
-                    if (tail == last_b and haystack[pos] == first_b and eq(u8, haystack[pos + 1 .. pos + last_idx], needle[1..last_idx])) {
-                        return pos;
-                    }
-
-                    pos += shift[tail];
-                }
-
-                return null;
-            }
         }
 
         return null;

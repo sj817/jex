@@ -183,10 +183,10 @@ pub const BinaryViewsOps = struct {
                 defer res.drop();
 
                 if (comptime eq(u8, name, "filter")) {
-                    if (res.truth()) kept.append(allocator, x) catch @panic("out of memory");
+                    if (res.truthy()) kept.append(allocator, x) catch @panic("out of memory");
                 } else if (comptime eq(u8, name, "every")) {
-                    if (!res.truth()) return boolean(false);
-                } else if (res.truth()) return if (comptime eq(u8, name, "some")) boolean(true) else if (comptime eq(u8, name, "find")) num(x) else Builtins.size(i);
+                    if (!res.truthy()) return boolean(false);
+                } else if (res.truthy()) return if (comptime eq(u8, name, "some")) boolean(true) else if (comptime eq(u8, name, "find")) num(x) else Builtins.size(i);
             }
         }
 

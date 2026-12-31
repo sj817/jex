@@ -168,7 +168,7 @@ pub const GlobalThisOps = struct {
             .{ "\x00g:global", gfn },
             .{ "Infinity", num(std.math.inf(f64)) },
             .{ "NaN", num(std.math.nan(f64)) },
-            .{ "undefined", .undef },
+            .{ "undefined", V.undef },
         }) |e| put(col, str(e[0]), e[1]);
         inline for (.{
             .{ "isFinite", NumberBuiltin.globalIsFinite, 1, 20 },

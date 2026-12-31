@@ -71,10 +71,25 @@ pub const DefineIC = struct {
         @setEvalBranchQuota(100_000);
         if (base.isCol()) {
             const c = base.asCol();
+
             if (!c.is_frozen and !value.isCall()) {
                 const s = c.shape_id;
                 if (s == ic.from_shape) {
-                    if (tryApply(c, ic.from_shape, ic.to_shape, ic.slot_idx, key, value)) {
+                    if (Collection.use_dense_vals and !value.isCol() and c.isDense() and c.refs == 1) {
+                        const slot_i = ic.slot_idx;
+                        if (ic.to_shape == s) {
+                            c.items[slot_i].replace(value);
+                            return;
+                        }
+
+                        if (c.items.len == slot_i and slot_i < c.cap and c.is_extensible) {
+                            const idx: usize = slot_i;
+                            c.items = c.items.ptr[0 .. idx + 1];
+                            c.items[idx] = value;
+                            c.shape_id = ic.to_shape;
+                            return;
+                        }
+                    } else if (tryApply(c, ic.from_shape, ic.to_shape, ic.slot_idx, key, value)) {
                         return;
                     }
                 } else if (s == ic.from_shape2) {

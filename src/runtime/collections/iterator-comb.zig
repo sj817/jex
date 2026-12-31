@@ -53,7 +53,6 @@ pub const IteratorComb = struct {
             }
 
             const pass = keep.truth();
-            keep.drop();
             if (pass) return IteratorHelpers.makeIterResult(val, false);
             val.drop();
         }
@@ -248,7 +247,6 @@ pub const IteratorComb = struct {
             }
 
             const pass = res.truth();
-            res.drop();
             switch (mode) {
                 .some => {
                     val.drop();

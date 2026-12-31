@@ -34,18 +34,15 @@ pub const NodeCpIpcOps = struct {
     const WinApi = NodeCpIpc.WinApi;
     const is_windows = NodeCpIpc.is_windows;
     const sig_rows = NodeCpIpc.sig_rows;
-    const child_ppid = NodeCpIpc.child_ppid;
     const clearInherit = NodeCpIpc.clearInherit;
     const closePipe = NodeCpIpc.closePipe;
     const cp_ev_names = NodeCpIpc.cp_ev_names;
     const makeCodeErr = NodeCpIpc.makeCodeErr;
     const ParentCore = NodeCpIpc.ParentCore;
     const badType = NodeCpIpc.badType;
-    const child_pipe = NodeCpIpc.child_pipe;
     const createPipePair = NodeCpIpc.createPipePair;
     const emitProcessEv = NodeCpIpc.emitProcessEv;
     const eq = std.mem.eql;
-    const next_id = NodeCpIpc.next_id;
     const parseHandle = NodeCpIpc.parseHandle;
     const sendViaPipe = NodeCpIpc.sendViaPipe;
     const work_alloc = NodeCpIpc.work_alloc;
@@ -54,8 +51,6 @@ pub const NodeCpIpcOps = struct {
     const ForkState = NodeCpIpc.ForkState;
     const IpcPipe = NodeCpIpc.IpcPipe;
     const StateFlags = NodeCpIpc.StateFlags;
-    const child_f = NodeCpIpc.child_f;
-    const children = NodeCpIpc.children;
     const meth = NodeCpIpc.meth;
     pub fn ChildOp(comptime act: ChildAct) *const fn (Frame) V {
         return &struct {
@@ -63,7 +58,7 @@ pub const NodeCpIpcOps = struct {
                 defer Builtins.release(frame.args);
                 const st: *ForkState = blk: {
                     if (frame.receiver.isCol() and frame.receiver.asCol().kind == .object) if (frame.receiver.asCol().lookup("\x00tag")) |t| if (t.*.isStr() and eq(u8, t.asStr().bytes, "ForkChildProcess")) if (frame.receiver.asCol().lookup("\x00id")) |sl| if (sl.*.isNum()) {
-                        for (children.items) |it| if (it.id == @as(u64, @intFromFloat(sl.asNum()))) break :blk it;
+                        for (NodeCpIpc.children.items) |it| if (it.id == @as(u64, @intFromFloat(sl.asNum()))) break :blk it;
                     };
                     return Flow.throwError("TypeError", "Illegal invocation");
                 };
@@ -239,8 +234,8 @@ pub const NodeCpIpcOps = struct {
         const core = work_alloc.create(ParentCore) catch @panic("out of memory");
         core.* = .{};
         const st = allocator.create(ForkState) catch @panic("out of memory");
-        st.* = .{ .id = next_id, .core = core };
-        next_id += 1;
+        st.* = .{ .id = NodeCpIpc.next_id, .core = core };
+        NodeCpIpc.next_id += 1;
         const spawned = std.process.spawn(global_io, .{ .argv = spec.argv.items, .cwd = spec.cwd, .environ_map = &env_map, .stdin = stdio, .stdout = stdio, .stderr = stdio, .create_no_window = true });
         inline for (.{ p2c[0], c2p[1] }) |h| closePipe(h);
 
@@ -262,53 +257,53 @@ pub const NodeCpIpcOps = struct {
             core.spawn_err_msg = std.fmt.allocPrint(work_alloc, "spawn {s} {s}", .{ spec.argv.items[0], core.spawn_err_code.? }) catch @panic("out of memory");
             core.done.store(true, .release);
         }
-        children.append(allocator, st) catch @panic("out of memory");
+        NodeCpIpc.children.append(allocator, st) catch @panic("out of memory");
 
         return makeChildObj(st.id, st.pid);
     }
 
     pub fn processHasChannel() bool {
-        if (child_f.checked) return child_f.has_channel;
+        if (NodeCpIpc.child_f.checked) return NodeCpIpc.child_f.has_channel;
         return parseHandle(ProcessBuiltin.envMap().get("JEX_IPC_IN") orelse return false) != null and parseHandle(ProcessBuiltin.envMap().get("JEX_IPC_OUT") orelse return false) != null;
     }
 
     pub fn ensureChildIpc() void {
-        if (child_f.checked) return;
-        child_f.checked = true;
+        if (NodeCpIpc.child_f.checked) return;
+        NodeCpIpc.child_f.checked = true;
         const in_h = parseHandle(ProcessBuiltin.envMap().get("JEX_IPC_IN") orelse return) orelse return;
         const out_h = parseHandle(ProcessBuiltin.envMap().get("JEX_IPC_OUT") orelse return) orelse return;
         if (!use_arc) fail("process IPC requires ARC");
-        child_f = .{ .checked = true, .has_channel = true, .connected = true };
-        child_pipe = .{ .in_h = in_h, .out_h = out_h };
+        NodeCpIpc.child_f = .{ .checked = true, .has_channel = true, .connected = true };
+        NodeCpIpc.child_pipe = .{ .in_h = in_h, .out_h = out_h };
         inline for (.{ in_h, out_h }) |h| clearInherit(h);
         _ = ProcessBuiltin.envMap().orderedRemove("JEX_IPC_IN");
         _ = ProcessBuiltin.envMap().orderedRemove("JEX_IPC_OUT");
         if (ProcessBuiltin.envMap().get("JEX_IPC_PPID")) |raw_ppid| {
-            child_ppid = std.fmt.parseInt(u32, raw_ppid, 10) catch 0;
+            NodeCpIpc.child_ppid = std.fmt.parseInt(u32, raw_ppid, 10) catch 0;
             _ = ProcessBuiltin.envMap().orderedRemove("JEX_IPC_PPID");
         }
-        child_pipe.thread = std.Thread.spawn(.{}, IpcPipe.readLoop, .{ &child_pipe, false }) catch @panic("thread spawn failed");
+        NodeCpIpc.child_pipe.thread = std.Thread.spawn(.{}, IpcPipe.readLoop, .{ &NodeCpIpc.child_pipe, false }) catch @panic("thread spawn failed");
     }
 
     pub fn processConnected(args: []const V) V {
         defer Builtins.release(args);
         ensureChildIpc();
-        return if (child_f.has_channel) boolean(child_f.connected) else .undef;
+        return if (NodeCpIpc.child_f.has_channel) boolean(NodeCpIpc.child_f.connected) else .undef;
     }
 
     pub fn processSend(args: []const V) V {
         defer Builtins.release(args);
         ensureChildIpc();
-        return if (!child_f.has_channel) RtHelpers.throwCodeError("TypeError", "ERR_IPC_CHANNEL_CLOSED", "process.send is not a function") else sendViaPipe(args, &child_f, &child_pipe, child_ppid, if (comptime is_windows) null else {});
+        return if (!NodeCpIpc.child_f.has_channel) RtHelpers.throwCodeError("TypeError", "ERR_IPC_CHANNEL_CLOSED", "process.send is not a function") else sendViaPipe(args, &NodeCpIpc.child_f, &NodeCpIpc.child_pipe, NodeCpIpc.child_ppid, if (comptime is_windows) null else {});
     }
 
     pub fn processDisconnect(args: []const V) V {
         defer Builtins.release(args);
         ensureChildIpc();
-        if (child_f.has_channel and child_f.connected) {
-            child_f.connected = false;
-            child_pipe.stopAll(false);
-            if (!child_f.disc_emitted) child_f.pending_disc = true;
+        if (NodeCpIpc.child_f.has_channel and NodeCpIpc.child_f.connected) {
+            NodeCpIpc.child_f.connected = false;
+            NodeCpIpc.child_pipe.stopAll(false);
+            if (!NodeCpIpc.child_f.disc_emitted) NodeCpIpc.child_f.pending_disc = true;
         }
         return .undef;
     }
@@ -355,7 +350,7 @@ pub const NodeCpIpcOps = struct {
                 }
             } else {
                 f.connected = false;
-                if (parent_opt == null) child_pipe.stopAll(false);
+                if (parent_opt == null) NodeCpIpc.child_pipe.stopAll(false);
                 if (!f.disc_emitted) f.pending_disc = true;
             }
         }
@@ -393,8 +388,8 @@ pub const NodeCpIpcOps = struct {
     pub fn pump() bool {
         var did = false;
         var i: usize = 0;
-        while (i < children.items.len) : (i += 1) {
-            const st = children.items[i];
+        while (i < NodeCpIpc.children.items.len) : (i += 1) {
+            const st = NodeCpIpc.children.items[i];
             if (pending == null and st.f.active)
                 if (st.core) |core| {
                     if (core.pipe.ready.load(.acquire) and drainPipeEvs(&core.pipe, &st.f, st)) {
@@ -407,16 +402,16 @@ pub const NodeCpIpcOps = struct {
                     }
                 };
         }
-        if (pending == null and child_pipe.ready.load(.acquire) and drainPipeEvs(&child_pipe, &child_f, null)) {
+        if (pending == null and NodeCpIpc.child_pipe.ready.load(.acquire) and drainPipeEvs(&NodeCpIpc.child_pipe, &NodeCpIpc.child_f, null)) {
             did = true;
         }
-        return flushDisconnect(&child_f, null) or did;
+        return flushDisconnect(&NodeCpIpc.child_f, null) or did;
     }
 
     pub fn hasPending() bool {
-        for (children.items) |st| if (st.f.active and st.f.referenced) return true;
-        if (child_f.pending_disc or child_pipe.ready.load(.acquire)) return true;
-        if (child_f.connected) {
+        for (NodeCpIpc.children.items) |st| if (st.f.active and st.f.referenced) return true;
+        if (NodeCpIpc.child_f.pending_disc or NodeCpIpc.child_pipe.ready.load(.acquire)) return true;
+        if (NodeCpIpc.child_f.connected) {
             if (comptime feat.events) {
                 for (ProcessEvents.list.items) |item| if (eq(u8, item.event, "message")) return true;
             }
@@ -425,17 +420,17 @@ pub const NodeCpIpcOps = struct {
     }
 
     pub fn cleanup() void {
-        for (children.items) |st| {
+        for (NodeCpIpc.children.items) |st| {
             if (st.core) |c| c.destroy(true);
             NetEventList.clearAll(&st.listeners);
             allocator.destroy(st);
         }
-        children.deinit(allocator);
-        children = .empty;
-        next_id = 1;
-        child_f = .{};
-        child_ppid = 0;
-        child_pipe.stopAll(true);
-        child_pipe = .{};
+        NodeCpIpc.children.deinit(allocator);
+        NodeCpIpc.children = .empty;
+        NodeCpIpc.next_id = 1;
+        NodeCpIpc.child_f = .{};
+        NodeCpIpc.child_ppid = 0;
+        NodeCpIpc.child_pipe.stopAll(true);
+        NodeCpIpc.child_pipe = .{};
     }
 };

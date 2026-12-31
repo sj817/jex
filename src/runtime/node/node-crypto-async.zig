@@ -274,8 +274,8 @@ pub const NodeCryptoAsync = struct {
             Microtasks.enqueue(.{ .callback = Callable.make(callCbErr, 0, 0, &.{ cb_owned, err_v }) });
             return .undef;
         }
-        const pub_v = if (res.asCol().lookup("publicKey")) |s| s.read() else .undef;
-        const priv_v = if (res.asCol().lookup("privateKey")) |s| s.read() else .undef;
+        const pub_v = if (res.asCol().lookup("publicKey")) |s| s.read() else V.undef;
+        const priv_v = if (res.asCol().lookup("privateKey")) |s| s.read() else V.undef;
         res.drop();
         Microtasks.enqueue(.{ .callback = Callable.make(callCb2, 0, 0, &.{ cb_owned, pub_v, priv_v }) });
         return .undef;

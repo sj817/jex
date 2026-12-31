@@ -167,9 +167,11 @@ pub const WebStreamReader = struct {
     fn cancelDispatch(col: *Collection, reason: V) V {
         const ws = col.data.web_stream.?;
         if (ws.kind == .readable) {
-            return if (ws.r_locked) WebStreams.rejectType("Cannot cancel a locked ReadableStream");
-        } else {
-            cancelReadableInternal(col, reason);
+            if (ws.r_locked) {
+                return WebStreams.rejectType("Cannot cancel a locked ReadableStream");
+            } else {
+                return cancelReadableInternal(col, reason);
+            }
         }
 
         if (ws.kind == .reader) {

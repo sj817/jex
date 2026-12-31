@@ -173,7 +173,7 @@ pub const NodeHttp2Helpers = struct {
         const a0 = Builtins.arg(args, 0);
         const a1 = Builtins.arg(args, 1);
         const has_opts = !a1.isCall();
-        const opts = if (has_opts) a1 else .undef;
+        const opts = if (has_opts) a1 else V.undef;
         const cb = if (has_opts) Builtins.arg(args, 2) else a1;
         if (!cb.isCall()) {
             return failNull(PushArgs, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");

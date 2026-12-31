@@ -271,8 +271,8 @@ pub const NodeModuleExtra = struct {
         var b1: [64]u8 = undefined;
         var bs: [64]u8 = undefined;
         const ok = use_arc and wrapper_arr.isCol() and wrapper_arr.asCol().kind == .array;
-        const s0 = if (ok) Builtins.asText(if (wrapper_arr.asCol().items.len > 0) wrapper_arr.asCol().items[0] else .undef, &b0) else wrapper_head;
-        const s1 = if (ok) Builtins.asText(if (wrapper_arr.asCol().items.len > 1) wrapper_arr.asCol().items[1] else .undef, &b1) else wrapper_tail;
+        const s0 = if (ok) Builtins.asText(if (wrapper_arr.asCol().items.len > 0) wrapper_arr.asCol().items[0] else V.undef, &b0) else wrapper_head;
+        const s1 = if (ok) Builtins.asText(if (wrapper_arr.asCol().items.len > 1) wrapper_arr.asCol().items[1] else V.undef, &b1) else wrapper_tail;
         return String.adopt(std.mem.concat(allocator, u8, &.{ s0, Builtins.asText(Builtins.arg(args, 0), &bs), s1 }) catch @panic("out of memory"));
     }
 

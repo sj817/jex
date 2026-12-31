@@ -39,9 +39,11 @@ pub const WebCryptoSubtleKeys = struct {
     fn parseHmacBitLen(alg_v: V, h: CryptoHasher.Algo) ?usize {
         const lv = K.objField(alg_v, "length");
         if (lv.isUndef()) {
-            return if (h == .sha384 or h == .sha512) 1024;
-        } else {
-            512;
+            if (h == .sha384 or h == .sha512) {
+                return 1024;
+            } else {
+                return 512;
+            }
         }
 
         if (!lv.isNum() or !std.math.isFinite(lv.asNum()) or @trunc(lv.asNum()) != lv.asNum()) {

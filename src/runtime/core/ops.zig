@@ -20,6 +20,7 @@ const WebStreamObj = _zls.WebStreamObj;
 const boolean = _zls.boolean;
 const num = _zls.num;
 const str = _zls.str;
+const strLit = _zls.strLit;
 var allocator: std.mem.Allocator = undefined;
 var output: *std.Io.Writer = undefined;
 var pending: ?V = null;
@@ -216,30 +217,28 @@ pub const Ops = struct {
     }
 
     fn typeNameBorrowed(value: V) V {
-        return str(switch (value.view()) {
-            .nil => "object",
-            .undef => "undefined",
-            .str => "string",
-            .boolean => "boolean",
-            .num => "number",
+        return switch (value.view()) {
+            .nil => strLit("object"),
+            .undef => strLit("undefined"),
+            .str => strLit("string"),
+            .boolean => strLit("boolean"),
+            .num => strLit("number"),
             .collection => |obj| blk: {
                 if (comptime feat.bigint) {
-                    if (obj.kind == .bigint) break :blk "bigint";
+                    if (obj.kind == .bigint) break :blk strLit("bigint");
                 }
                 if (comptime feat.symbol) {
-                    if (obj.kind == .symbol) break :blk "symbol";
+                    if (obj.kind == .symbol) break :blk strLit("symbol");
                 }
                 if (comptime feat.proxy) {
                     if (obj.kind == .proxy) {
-                        break :blk if (obj.data.proxy.?.is_callable) "function";
-                    } else {
-                        "object";
+                        break :blk if (obj.data.proxy.?.is_callable) strLit("function") else strLit("object");
                     }
                 }
-                break :blk if (obj.is_class) "function" else "object";
+                break :blk if (obj.is_class) strLit("function") else strLit("object");
             },
-            .callable => "function",
-        });
+            .callable => strLit("function"),
+        };
     }
 
     fn typeName(value: V) V {
@@ -248,8 +247,8 @@ pub const Ops = struct {
     }
 
     fn makeNamedError(name: []const u8, message: V) V {
-        const text = if (message.isUndef()) str("") else if (message.isStr()) message else plus(str(""), message);
-        const value = Collection.make(false, &.{ str("name"), str(name), str("message"), text });
+        const text = if (message.isUndef()) strLit("") else if (message.isStr()) message else plus(strLit(""), message);
+        const value = Collection.make(false, &.{ strLit("name"), str(name), strLit("message"), text });
         value.asCol().is_error = true;
         CallStack.attach(value.asCol());
         return value;

@@ -2,20 +2,25 @@
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
+const use_arc = _zls.use_arc;
 const feat = _zls.feat;
 const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
 const Collection = _zls.Collection;
+const CollectionOps = _zls.CollectionOps;
 const Flow = _zls.Flow;
 const JsonParse = _zls.JsonParse;
 const JsonStringify = _zls.JsonStringify;
 const NumberBuiltin = _zls.NumberBuiltin;
+const Objects = _zls.Objects;
+const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
 const V = _zls.V;
 const boolean = _zls.boolean;
 const fail = _zls.fail;
 const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
+var pending: ?V = null;
 // @jex-zls:end
 pub const JsonBuiltin = struct {
     const max_depth: usize = 512;
@@ -24,9 +29,105 @@ pub const JsonBuiltin = struct {
 
     const parseSlice = JsonParse.parseSlice;
 
-    const parseStatic = JsonParse.parseStatic;
+    fn parseStatic(raw: []const u8) V {
+        return if (pending != null) fail("corrupt static JSON") else parseSlice(raw, true) catch fail("corrupt static JSON");
+    }
 
-    const parse = JsonParse.parse;
+    fn removeObjectKey(c: *Collection, key_bytes: []const u8) void {
+        if (c.is_frozen or c.is_sealed) return;
+        if (c.isDense()) c.ensurePairs();
+        var i: usize = 0;
+        while (i < c.items.len) : (i += 2) {
+            if (c.items[i].isStr() and std.mem.eql(u8, c.items[i].asStr().bytes, key_bytes)) {
+                return c.removePairAt(i);
+            }
+        }
+    }
+
+    fn setObjectKey(c: *Collection, key_v: V, val_v: V) void {
+        if (c.is_frozen) return val_v.drop();
+        if (use_arc) CollectionOps.checkCycle(c, val_v);
+        if (c.lookup(key_v.asStr().bytes)) |slot| return slot.replace(val_v);
+        if (c.is_extensible) c.appendPair(key_v.read(), val_v) else val_v.drop();
+    }
+
+    fn setArrayElem(c: *Collection, idx: usize, val_v: V) void {
+        if (c.is_frozen or (idx >= c.items.len and (val_v.isUndef() or !c.is_extensible))) {
+            return val_v.drop();
+        }
+
+        if (use_arc) CollectionOps.checkCycle(c, val_v);
+        if (idx < c.items.len) return c.items[idx].replace(val_v);
+        const old_len = c.items.len;
+        c.resizeItems(idx + 1);
+        @memset(c.items[old_len..idx], .undef);
+        c.items[idx] = val_v;
+    }
+
+    fn reviveWalk(reviver: Callable, holder: V, key: V, depth: usize) V {
+        if (depth > max_depth + 2) {
+            return Flow.throwError("RangeError", "Maximum JSON depth exceeded");
+        }
+
+        const val = Flow.checked(Collection.getBorrowed(holder, key.read())) orelse return .undef;
+        if (val.isCol() and val.asCol().kind == .array) {
+            const c = val.asCol();
+            const len = c.items.len;
+            for (0..len) |i| {
+                const idx_key = Objects.indexKey(i);
+                defer idx_key.drop();
+
+                const new_el = Flow.checked(reviveWalk(reviver, val, idx_key, depth + 1)) orelse {
+                    val.drop();
+                    return .undef;
+                };
+                if (new_el.isUndef()) {
+                    if (i < c.items.len and !c.is_frozen and !c.is_sealed) {
+                        c.items[i].replace(.undef);
+                    }
+                } else setArrayElem(c, i, new_el);
+            }
+        } else if (val.isCol() and val.asCol().kind == .object and !val.asCol().is_class) {
+            const c = val.asCol();
+            const keys = Objects.ownVisibleKeys(c, c.is_error);
+            defer {
+                Builtins.release(keys);
+                allocator.free(keys);
+            }
+
+            for (keys) |k| {
+                const new_v = Flow.checked(reviveWalk(reviver, val, k, depth + 1)) orelse {
+                    val.drop();
+                    return .undef;
+                };
+                if (new_v.isUndef()) {
+                    removeObjectKey(c, k.asStr().bytes);
+                } else {
+                    setObjectKey(c, k, new_v);
+                }
+            }
+        }
+
+        return reviver.callWithReceiver(holder, &.{ key.read(), val });
+    }
+
+    fn parse(args: []const V) V {
+        defer Builtins.release(args);
+
+        const input = Builtins.arg(args, 0);
+        if (input.isUndef()) {
+            return Flow.throwError("SyntaxError", "Unexpected end of JSON input");
+        }
+
+        if (input.isCol() or input.isCall()) fail("JSON.parse expects a string");
+        var buf: [64]u8 = undefined;
+        const parsed_val = parseSlice(Builtins.asText(input, &buf), false) catch |err| return Flow.throwError(if (err == error.DepthExceeded) "RangeError" else "SyntaxError", if (err == error.DepthExceeded) "Maximum JSON depth exceeded" else "Invalid JSON");
+        if (args.len < 2 or !args[1].isCall()) return parsed_val;
+        const root = Collection.make(false, &.{ str(""), parsed_val });
+        defer root.drop();
+
+        return Flow.checked(reviveWalk(args[1].asCall(), root, str(""), 0)) orelse .undef;
+    }
 
     fn stringify(args: []const V) V {
         defer Builtins.release(args);
@@ -138,6 +239,73 @@ pub const JsonBuiltin = struct {
         obj.asCol().is_sealed = true;
         obj.asCol().is_extensible = false;
         return obj;
+    }
+
+    const max_ser_prefix_bytes: usize = 320;
+    const ShapeSerEntry = struct {
+        shape_id: u32 = 0,
+        key_count: u8 = 0,
+        is_simple: bool = false,
+        has_prefixes: bool = false,
+        valid: bool = false,
+        offs: [ShapeTable.max_dense_props]u16 = .{0} ** ShapeTable.max_dense_props,
+        lens: [ShapeTable.max_dense_props]u16 = .{0} ** ShapeTable.max_dense_props,
+        buf: [max_ser_prefix_bytes]u8 = undefined,
+
+        inline fn prefix(self: *const ShapeSerEntry, k: usize) []const u8 {
+            return self.buf[self.offs[k]..][0..self.lens[k]];
+        }
+    };
+
+    var shape_ser_cache: [256]ShapeSerEntry = [_]ShapeSerEntry{.{}} ** 256;
+
+    fn lookupShapeSer(shape_id: u32, count: usize) *ShapeSerEntry {
+        const ser_entry = &shape_ser_cache[shape_id & 255];
+        if (ser_entry.valid and ser_entry.shape_id == shape_id and ser_entry.key_count == count) return ser_entry;
+        ser_entry.valid = true;
+        ser_entry.shape_id = shape_id;
+        ser_entry.key_count = @intCast(count);
+        ser_entry.is_simple = false;
+        ser_entry.has_prefixes = false;
+
+        var kbuf: [ShapeTable.max_dense_props]V = undefined;
+        if (ShapeTable.fillKeys(shape_id, kbuf[0..count]) != count) return ser_entry;
+        var pos: usize = 0;
+        var fit = true;
+
+        for (kbuf[0..count], 0..) |kv, k| {
+            const kb = kv.asStr().bytes;
+            if (kb.len > 0 and (kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and Objects.arrayIndex(kb) != null))) return ser_entry;
+            if (!fit or pos + kb.len + 4 > max_ser_prefix_bytes) {
+                fit = false;
+                continue;
+            }
+
+            const start = pos;
+            ser_entry.buf[pos] = ',';
+            ser_entry.buf[pos + 1] = '"';
+            pos += 2;
+            for (kb) |b| {
+                if (b < 0x20 or b == '"' or b == '\\') {
+                    fit = false;
+                    break;
+                }
+
+                ser_entry.buf[pos] = b;
+                pos += 1;
+            }
+
+            if (!fit) continue;
+            ser_entry.buf[pos] = '"';
+            ser_entry.buf[pos + 1] = ':';
+            pos += 2;
+            ser_entry.offs[k] = @intCast(start);
+            ser_entry.lens[k] = @intCast(pos - start);
+        }
+
+        ser_entry.is_simple = true;
+        ser_entry.has_prefixes = fit;
+        return ser_entry;
     }
 
     const Serializer = JsonStringify.Serializer;

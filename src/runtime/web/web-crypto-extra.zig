@@ -240,9 +240,11 @@ pub const WebCryptoExtra = struct {
     fn rsaKindOfKey(k: *const K) ?RsaKind {
         if (k.algo == .rsa_pss) return .pss;
         if (k.algo == .rsa) {
-            return if (k.aes_bits == 1) .oaep;
-        } else {
-            .pkcs1;
+            if (k.aes_bits == 1) {
+                return .oaep;
+            } else {
+                return .pkcs1;
+            }
         }
 
         return null;

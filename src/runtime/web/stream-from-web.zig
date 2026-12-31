@@ -263,9 +263,11 @@ pub const StreamFromWeb = struct {
         }
 
         if (has_r) {
-            return if (isWebKind(r_v, .readable)) fromAsyncWithRole(.duplex, r_v, .undef, false);
-        } else {
-            bridgeNodePair(r_v, .undef);
+            if (isWebKind(r_v, .readable)) {
+                return fromAsyncWithRole(.duplex, r_v, .undef, false);
+            } else {
+                return bridgeNodePair(r_v, .undef);
+            }
         }
 
         return if (isWebKind(w_v, .writable)) openWebWritable(.duplex, w_v, null, .undef) else bridgeNodePair(.undef, w_v);

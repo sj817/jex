@@ -128,7 +128,6 @@ pub const ArrayExtra = struct {
             }
 
             const pass = res.truth();
-            res.drop();
             if (pass) {
                 return if (comptime eq(u8, name, "findLast")) item.read() else Builtins.size(k);
             }

@@ -16,6 +16,7 @@ const Flow = _zls.Flow;
 const JsonBuiltin = _zls.JsonBuiltin;
 const LangOps = _zls.LangOps;
 const NodeCryptoAsym = _zls.NodeCryptoAsym;
+const NumberConv = _zls.NumberConv;
 const Objects = _zls.Objects;
 const ProxyOps = _zls.ProxyOps;
 const ShapeTable = _zls.ShapeTable;
@@ -31,7 +32,8 @@ var pending: ?V = null;
 pub const JsonStringify = struct {
     const isRawJsonObj = JsonBuiltin.isRawJsonObj;
     const max_depth = JsonBuiltin.max_depth;
-
+    const ShapeSerEntry = JsonBuiltin.ShapeSerEntry;
+    const lookupShapeSer = JsonBuiltin.lookupShapeSer;
     const Serializer = struct {
         out: std.ArrayList(u8) = .empty,
         gap: []const u8,
@@ -39,43 +41,27 @@ pub const JsonStringify = struct {
         property_list: ?[]const []const u8 = null,
         stack: std.ArrayList(u64) = .empty,
         indent_depth: usize = 0,
-
         fn deinit(self: *Serializer) void {
             self.out.deinit(allocator);
             self.stack.deinit(allocator);
         }
-
         inline fn putByte(self: *Serializer, b: u8) void {
             self.out.append(allocator, b) catch @panic("out of memory");
         }
-
         inline fn putSlice(self: *Serializer, s: []const u8) void {
             self.out.appendSlice(allocator, s) catch @panic("out of memory");
         }
-
         fn isOmitted(v: V) bool {
             if (v.isUndef() or v.isCall()) return true;
             return v.isCol() and (v.asCol().is_class or v.asCol().kind == .symbol or (if (comptime feat.proxy) v.asCol().kind == .proxy and v.asCol().data.proxy.?.is_callable else false));
         }
-
         fn writeIndent(self: *Serializer) void {
             if (self.gap.len == 0) return;
             self.putByte('\n');
             for (0..self.indent_depth) |_| self.putSlice(self.gap);
         }
-
-        fn writeString(self: *Serializer, s: []const u8) void {
-            self.out.ensureUnusedCapacity(allocator, s.len + 2) catch @panic("out of memory");
-            self.out.appendAssumeCapacity('"');
-            var i: usize = 0;
-            const lo: u64 = 0x0101010101010101;
-            while (i + 8 <= s.len) : (i += 8) {
-                const w = std.mem.readInt(u64, s[i..][0..8], .little);
-                if ((((w -% (0x20 * lo)) & ~w) | (((w ^ (0x22 * lo)) -% lo) & ~(w ^ (0x22 * lo))) | (((w ^ (0x5c * lo)) -% lo) & ~(w ^ (0x5c * lo)))) & 0x8080808080808080 != 0) {
-                    break;
-                }
-            }
-
+        fn writeEscapedTail(self: *Serializer, s: []const u8, first_esc: usize) void {
+            var i: usize = first_esc;
             var start: usize = 0;
             while (i < s.len) : (i += 1) {
                 const b = s[i];
@@ -86,14 +72,29 @@ pub const JsonStringify = struct {
                 } else {
                     self.putSlice(&.{ '\\', 'u', '0', '0', "0123456789abcdef"[b >> 4], "0123456789abcdef"[b & 0xF] });
                 }
-
                 start = i + 1;
             }
-
-            if (start == 0) {
-                self.out.appendSliceAssumeCapacity(s);
-            } else if (start < s.len) self.putSlice(s[start..]);
+            if (start < s.len) self.putSlice(s[start..]);
             self.putByte('"');
+        }
+        fn writeString(self: *Serializer, s: []const u8) void {
+            self.out.ensureUnusedCapacity(allocator, s.len + 2) catch @panic("out of memory");
+            self.out.appendAssumeCapacity('"');
+            var i: usize = 0;
+            const v_sp: @Vector(16, u8) = @splat(0x20);
+            const v_q: @Vector(16, u8) = @splat('"');
+            const v_bs: @Vector(16, u8) = @splat('\\');
+            while (i + 16 <= s.len) : (i += 16) {
+                const chunk: @Vector(16, u8) = s[i..][0..16].*;
+                const hit: u16 = @bitCast((chunk < v_sp) | (chunk == v_q) | (chunk == v_bs));
+                if (hit != 0) return self.writeEscapedTail(s, i + @ctz(hit));
+            }
+            while (i < s.len) : (i += 1) {
+                const b = s[i];
+                if (b < 0x20 or b == '"' or b == '\\') return self.writeEscapedTail(s, i);
+            }
+            self.out.appendSliceAssumeCapacity(s);
+            self.out.appendAssumeCapacity('"');
         }
 
         fn writePrimitive(self: *Serializer, val: V) void {
@@ -106,7 +107,7 @@ pub const JsonStringify = struct {
                     if (n == 0) return self.putByte('0');
                     if (n >= -9007199254740991.0 and n <= 9007199254740991.0 and @trunc(n) == n) {
                         var tmp: [24]u8 = undefined;
-                        return self.putSlice(std.fmt.bufPrint(&tmp, "{d}", .{@as(i64, @intFromFloat(n))}) catch unreachable);
+                        return self.putSlice(NumberConv.formatUint(@intFromFloat(@abs(n)), &tmp, n < 0));
                     }
 
                     var buf: [64]u8 = undefined;
@@ -189,9 +190,7 @@ pub const JsonStringify = struct {
 
         fn pushAncestor(self: *Serializer, id: u64) bool {
             for (self.stack.items) |active_id| if (active_id == id) return !Flow.throwError("TypeError", "Converting circular structure to JSON").isUndef();
-            if (self.stack.items.len >= max_depth) {
-                return !Flow.throwError("RangeError", "Maximum JSON depth exceeded").isUndef();
-            }
+            if (self.stack.items.len >= max_depth) return !Flow.throwError("RangeError", "Maximum JSON depth exceeded").isUndef();
 
             self.stack.append(allocator, id) catch @panic("out of memory");
             return true;
@@ -200,17 +199,11 @@ pub const JsonStringify = struct {
         fn isSimplePlainObject(c: *const Collection) bool {
             if (c.isDense()) {
                 var kbuf: [ShapeTable.max_dense_props]V = undefined;
-                if (ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]) != c.items.len) {
-                    return false;
-                }
-
+                if (ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]) != c.items.len) return false;
                 for (kbuf[0..c.items.len]) |kv| {
                     const kb = kv.asStr().bytes;
-                    if (kb.len > 0 and (kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and Objects.arrayIndex(kb) != null))) {
-                        return false;
-                    }
+                    if (kb.len > 0 and (kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and Objects.arrayIndex(kb) != null))) return false;
                 }
-
                 return true;
             }
 
@@ -218,9 +211,7 @@ pub const JsonStringify = struct {
             while (i < c.items.len) : (i += 2) {
                 if (!c.items[i].isStr()) return false;
                 const kb = c.items[i].asStr().bytes;
-                if (kb.len > 0 and (kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and Objects.arrayIndex(kb) != null))) {
-                    return false;
-                }
+                if (kb.len > 0 and (kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and Objects.arrayIndex(kb) != null))) return false;
             }
 
             return true;
@@ -236,6 +227,52 @@ pub const JsonStringify = struct {
             defer if (use_arc) hold.drop();
 
             return self.writeValue(hold);
+        }
+
+        fn writeObjectCached(self: *Serializer, c: *Collection, ser_entry: *const ShapeSerEntry) bool {
+            if (self.out.capacity - self.out.items.len < 640) self.out.ensureUnusedCapacity(allocator, 640) catch @panic("out of memory");
+            self.out.appendAssumeCapacity('{');
+            var wrote_any = false;
+            for (c.items, 0..) |raw, k| {
+                if (isOmitted(raw)) continue;
+                const pfx = ser_entry.prefix(k);
+                if (!self.needsPrepare(raw)) {
+                    const slice = if (wrote_any) pfx else pfx[1..];
+                    if (self.out.capacity - self.out.items.len < slice.len + 40) self.out.ensureUnusedCapacity(allocator, slice.len + 128) catch @panic("out of memory");
+                    self.out.appendSliceAssumeCapacity(slice);
+                    wrote_any = true;
+                    if (!raw.isCol()) {
+                        self.writePrimitiveFast(raw);
+                    } else if (!self.writeUnprepared(raw)) return false;
+                } else if (!self.writePreparedField(pfx[2 .. pfx.len - 2], raw, &wrote_any)) return false;
+            }
+
+            if (self.out.capacity == self.out.items.len) self.out.ensureUnusedCapacity(allocator, 1) catch @panic("out of memory");
+            self.out.appendAssumeCapacity('}');
+            return true;
+        }
+
+        inline fn writePrimitiveFast(self: *Serializer, val: V) void {
+            switch (val.view()) {
+                .nil => self.out.appendSliceAssumeCapacity("null"),
+                .boolean => |b| self.out.appendSliceAssumeCapacity(if (b) "true" else "false"),
+                .str => |s| {
+                    const b = s.bytes;
+                    if (b.len < 32 and self.out.capacity - self.out.items.len >= b.len + 2) {
+                        for (b) |ch| if (ch < 0x20 or ch == '"' or ch == '\\') return self.writeString(b);
+                        self.out.appendAssumeCapacity('"');
+                        self.out.appendSliceAssumeCapacity(b);
+                        self.out.appendAssumeCapacity('"');
+                    } else self.writeString(b);
+                },
+                .num => |n| {
+                    if (n >= -9007199254740991.0 and n <= 9007199254740991.0 and @trunc(n) == n) {
+                        var tmp: [24]u8 = undefined;
+                        self.out.appendSliceAssumeCapacity(if (n == 0) "0" else NumberConv.formatUint(@intFromFloat(@abs(n)), &tmp, n < 0));
+                    } else self.writePrimitive(val);
+                },
+                else => unreachable,
+            }
         }
 
         fn writeObjectFast(self: *Serializer, c: *Collection) bool {
@@ -267,9 +304,7 @@ pub const JsonStringify = struct {
                     const key_v = c.items[i].read();
                     defer key_v.drop();
 
-                    if (!self.writePreparedField(key_v.asStr().bytes, raw, &wrote_any)) {
-                        return false;
-                    }
+                    if (!self.writePreparedField(key_v.asStr().bytes, raw, &wrote_any)) return false;
                 }
             }
 
@@ -282,16 +317,14 @@ pub const JsonStringify = struct {
             defer _ = self.stack.pop();
 
             const len = c.items.len;
-            if (len > 0 and self.gap.len == 0) {
-                self.out.ensureUnusedCapacity(allocator, @min(len * 64 + 2, 1 << 20)) catch @panic("out of memory");
-            }
+            if (len > 0 and self.gap.len == 0) self.out.ensureUnusedCapacity(allocator, @min(len * 64 + 2, 4 << 20)) catch @panic("out of memory");
 
             self.putByte('[');
             self.indent_depth += 1;
             for (0..len) |i| {
                 if (i > 0) self.putByte(',');
                 if (self.gap.len > 0) self.writeIndent();
-                const raw_elem: V = if (i < c.items.len) c.items[i] else .undef;
+                const raw_elem: V = if (i < c.items.len) c.items[i] else V.undef;
                 if (!self.needsPrepare(raw_elem)) {
                     if (isOmitted(raw_elem)) {
                         self.putSlice("null");
@@ -334,8 +367,12 @@ pub const JsonStringify = struct {
             if (!self.pushAncestor(c.id)) return false;
             defer _ = self.stack.pop();
 
-            if (!c.is_error and !c.has_accessor and self.property_list == null and self.replacer_fn == null and self.gap.len == 0 and isSimplePlainObject(c))
-                return self.writeObjectFast(c);
+            if (!c.is_error and !c.has_accessor and self.property_list == null and self.replacer_fn == null and self.gap.len == 0) {
+                if (c.isDense() and c.shape_id != ShapeTable.dict_shape and c.items.len <= ShapeTable.max_dense_props) {
+                    const ser_entry = lookupShapeSer(c.shape_id, c.items.len);
+                    if (ser_entry.is_simple) return if (ser_entry.has_prefixes) self.writeObjectCached(c, ser_entry) else self.writeObjectFast(c);
+                } else if (isSimplePlainObject(c)) return self.writeObjectFast(c);
+            }
             self.putByte('{');
             self.indent_depth += 1;
             var wrote_any = false;
@@ -361,9 +398,7 @@ pub const JsonStringify = struct {
             var kbuf: [32]u8 = undefined;
             const key = std.fmt.bufPrint(&kbuf, "{d}", .{i}) catch unreachable;
             if (self.property_list) |allow| for (allow) |a| {
-                if (std.mem.eql(u8, a, key)) {
-                    return self.writePreparedField(key, raw, wrote_any);
-                }
+                if (std.mem.eql(u8, a, key)) return self.writePreparedField(key, raw, wrote_any);
             } else return self.writePreparedField(key, raw, wrote_any);
             return true;
         }
