@@ -1,0 +1,214 @@
+// Native Object.* and Array.from / Array.of built-ins plus ECMA-262 own key order.
+// @jex-zls:begin
+const _zls = @import("../rt-zls-hub.zig");
+const std = _zls.std;
+const feat = _zls.feat;
+const Builtins = _zls.Builtins;
+const Callable = _zls.Callable;
+const CallableProps = _zls.CallableProps;
+const Collection = _zls.Collection;
+const Es2025Extra = _zls.Es2025Extra;
+const Flow = _zls.Flow;
+const Iterator = _zls.Iterator;
+const LangOps = _zls.LangOps;
+const ObjectsEnum = _zls.ObjectsEnum;
+const Pack = _zls.Pack;
+const ProxyOps = _zls.ProxyOps;
+const V = _zls.V;
+const boolean = _zls.boolean;
+const fail = _zls.fail;
+const num = _zls.num;
+const str = _zls.str;
+var allocator: std.mem.Allocator = undefined;
+var pending: ?V = null;
+// @jex-zls:end
+pub const Objects = struct {
+    const eq = std.mem.eql;
+    const arrayIndex = ObjectsEnum.arrayIndex;
+    const freeKeys = ObjectsEnum.freeKeys;
+    const assignChecked = ObjectsEnum.assignChecked;
+    const ownVisibleKeys = ObjectsEnum.ownVisibleKeys;
+    const ownIndices = ObjectsEnum.ownIndices;
+    const indexKey = ObjectsEnum.indexKey;
+    const keyString = ObjectsEnum.keyString;
+    const objectEnum = ObjectsEnum.objectEnum;
+    const objectFromEntries = ObjectsEnum.objectFromEntries;
+    const objectAssign = ObjectsEnum.objectAssign;
+    fn objectHasOwn(args: []const V) V {
+        defer Builtins.release(args);
+        const obj = Builtins.arg(args, 0);
+        if (obj == .nil or obj == .undef)
+            return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+        const key_v = Builtins.arg(args, 1);
+        if (comptime feat.proxy) if (ProxyOps.isProxy(obj)) {
+            const p = obj.collection.data.proxy.?;
+            if (!p.checkRevoked()) return .undef;
+            return objectHasOwn(&.{ p.target.read(), key_v.read() });
+        };
+        if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
+            if (obj == .callable) {
+                const p = CallableProps.getProps(obj.callable) orelse return boolean(false);
+                return boolean(p.lookupSymbol(key_v.collection.data.symbol.?.id) != null);
+            }
+            return boolean(obj == .collection and obj.collection.kind == .object and obj.collection.lookupSymbol(key_v.collection.data.symbol.?.id) != null);
+        };
+        var buf: [64]u8 = undefined;
+        const key = Collection.property(key_v, &buf);
+        if (obj == .callable) {
+            if (eq(u8, key, "length") or eq(u8, key, "name")) return boolean(true);
+            const p = CallableProps.getProps(obj.callable) orelse return boolean(false);
+            return boolean(LangOps.hasOwnPublic(p, key));
+        }
+        if (obj == .str) {
+            if (eq(u8, key, "length")) return boolean(true);
+            if (arrayIndex(key)) |idx| {
+                const len = std.unicode.calcUtf16LeLen(obj.str.bytes) catch fail("invalid UTF-8");
+                return boolean(idx < len);
+            }
+            return boolean(false);
+        }
+        if (obj != .collection) return boolean(false);
+        return switch (obj.collection.kind) {
+            .array => boolean(eq(u8, key, "length") or obj.collection.lookup(key) != null or ((if (obj.collection.arrayExtras()) |ex| ex.match_index != null else false) and (eq(u8, key, "index") or eq(u8, key, "input") or eq(u8, key, "groups")))),
+            .object => boolean(LangOps.hasOwnPublic(obj.collection, key)),
+            .regexp => boolean(eq(u8, key, "lastIndex")),
+            .bytes => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.data.bytes.?.len else false) else boolean(false),
+            .typed_array => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.data.typed_array.?.len else false) else boolean(false),
+            .map, .set, .weak_map, .weak_set, .bigint, .symbol, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .proxy, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => boolean(false),
+        };
+    }
+    fn objectIs(args: []const V) V {
+        defer Builtins.release(args);
+        return boolean(Builtins.arg(args, 0).sameValue(Builtins.arg(args, 1)));
+    }
+    fn arrayOf(args: []const V) V {
+        defer Builtins.release(args);
+        var pack: Pack = .{};
+        defer pack.free();
+        for (args) |item| pack.add(item.read());
+        return Collection.make(true, pack.values.items);
+    }
+    fn appendMapped(out_items: *std.ArrayList(V), item: V, idx: usize, map_fn: ?Callable) bool {
+        if (map_fn) |cb| {
+            defer item.drop();
+            const mapped = cb.callback(&.{ item, Builtins.size(idx) });
+            if (pending != null) {
+                mapped.drop();
+                Builtins.release(out_items.items);
+                return false;
+            }
+            out_items.append(allocator, mapped) catch @panic("out of memory");
+        } else {
+            out_items.append(allocator, item) catch @panic("out of memory");
+        }
+        return true;
+    }
+    fn arrayFrom(args: []const V) V {
+        defer Builtins.release(args);
+        const src = Builtins.arg(args, 0);
+        if (src == .nil or src == .undef)
+            return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+        const map_arg = Builtins.arg(args, 1);
+        const map_fn: ?Callable = if (map_arg == .undef) null else if (map_arg == .callable)
+            map_arg.callable
+        else
+            return Flow.throwError("TypeError", "Array.from mapFn must be a function");
+        if (args.len > 2 and args[2] != .undef) fail("Array.from thisArg is not supported");
+        var out_items: std.ArrayList(V) = .empty;
+        defer out_items.deinit(allocator);
+        if (Iterator.canIterate(src)) {
+            var iter = Iterator.initBorrowed(src);
+            defer iter.deinit();
+            var idx: usize = 0;
+            while (iter.next()) |item| : (idx += 1) {
+                if (!appendMapped(&out_items, item, idx, map_fn)) return .undef;
+            }
+            if (pending != null) {
+                Builtins.release(out_items.items);
+                return .undef;
+            }
+        } else if (pending != null) {
+            return .undef;
+        } else if (src == .collection and (src.collection.kind == .object or ((comptime feat.proxy) and src.collection.kind == .proxy))) {
+            const len_v = Collection.getBorrowed(src, str("length"));
+            defer len_v.drop();
+            if (pending != null) return .undef;
+            const raw = if (len_v == .undef) 0.0 else Builtins.integer(len_v);
+            const len: usize = if (raw <= 0 or !std.math.isFinite(raw)) 0 else @intFromFloat(@min(raw, 4294967295.0));
+            for (0..len) |i| {
+                const item = Collection.getBorrowed(src, Builtins.size(i));
+                if (pending != null) {
+                    item.drop();
+                    Builtins.release(out_items.items);
+                    return .undef;
+                }
+                if (!appendMapped(&out_items, item, i, map_fn)) return .undef;
+            }
+        }
+        return Collection.make(true, out_items.items);
+    }
+    var proto_sentinels: [12]?*Collection = .{null} ** 12;
+    fn protoSentinel(comptime idx: usize, args: []const V) V {
+        defer Builtins.release(args);
+        if (proto_sentinels[idx] == null) {
+            const v = Collection.make(false, &.{});
+            if (comptime feat.obj_extra) Es2025Extra.populateProto(idx, v.collection);
+            proto_sentinels[idx] = v.collection;
+        }
+        return (V{ .collection = proto_sentinels[idx].? }).read();
+    }
+    fn protoBuiltin(comptime name: []const u8, args: []const V) ?V {
+        const names = .{
+            "proto_object",   "proto_array",     "proto_string",  "proto_number",
+            "proto_function", "global_this_obj", "proto_regexp",  "proto_date",
+            "proto_map",      "proto_set",       "proto_weakmap", "proto_weakset",
+        };
+        inline for (names, 0..) |pn, idx| {
+            if (comptime std.mem.eql(u8, name, pn)) return protoSentinel(idx, args);
+        }
+        if (comptime feat.obj_extra and std.mem.eql(u8, name, "proto_bind_ctor")) return Es2025Extra.bindCtorProto(args);
+        return null;
+    }
+    fn cleanup() void {
+        if (comptime feat.obj_extra) Es2025Extra.cleanupWeakCtors();
+        for (&proto_sentinels) |*slot| {
+            if (slot.*) |c| {
+                slot.* = null;
+                c.drop();
+            }
+        }
+    }
+    fn templateObj(args: []const V) V {
+        const cooked = Builtins.arg(args, 0);
+        const raw = Builtins.arg(args, 1);
+        if (args.len > 2) Builtins.release(args[2..]);
+        raw.collection.is_frozen = true;
+        raw.collection.is_sealed = true;
+        raw.collection.is_extensible = false;
+        cooked.collection.ensureArrayExtras().template_raw = raw;
+        cooked.collection.is_frozen = true;
+        cooked.collection.is_sealed = true;
+        cooked.collection.is_extensible = false;
+        return cooked;
+    }
+    fn arrayNew(args: []const V) V {
+        defer Builtins.release(args);
+        if (args.len == 0) return Collection.make(true, &.{});
+        if (args.len == 1 and args[0] == .num) {
+            const n = args[0].num;
+            if (!std.math.isFinite(n) or n < 0 or n > 4294967295.0 or @trunc(n) != n)
+                return Flow.throwError("RangeError", "Invalid array length");
+            const len: usize = @intFromFloat(n);
+            const arr = Collection.make(true, &.{});
+            if (len > 0) {
+                arr.collection.allocItems(len);
+                @memset(arr.collection.items, .undef);
+            }
+            return arr;
+        }
+        var pack: Pack = .{};
+        defer pack.free();
+        for (args) |item| pack.add(item.read());
+        return Collection.make(true, pack.values.items);
+    }
+};
