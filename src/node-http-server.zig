@@ -457,9 +457,9 @@ const WsServerHub = struct {
         defer if (ro) |r| allocator.free(r);
         var buf: [125]u8 = undefined;
         std.mem.writeInt(u16, buf[0..2], code, .big);
-        const r: []const u8 = ro orelse "";
-        @memcpy(buf[2 .. 2 + @min(r.len, 123)], r[0..@min(r.len, 123)]);
-        w.sendClose(buf[0 .. 2 + @min(r.len, 123)]);
+        const r: []const u8, const n = .{ ro orelse "", if (ro) |x| @min(x.len, 123) else 0 };
+        @memcpy(buf[2 .. 2 + n], r[0..n]);
+        w.sendClose(buf[0 .. 2 + n]);
         return .undef;
     }
     fn reg(comptime m: u8) *const fn (Frame) V {
@@ -467,30 +467,27 @@ const WsServerHub = struct {
             fn f(fr: Frame) V {
                 defer Builtins.release(fr.args);
                 const w = lookup(fr) orelse return .undef;
-                if (Builtins.arg(fr.args, 0) == .str and Builtins.arg(fr.args, 1) == .callable) inline for (.{ "message", "close", "pong", "error" }, 0..) |e, i| if (std.mem.eql(u8, fr.args[0].str.bytes, e)) {
-                    if (m == 2) w.listeners[i].remove(fr.args[1]) else w.listeners[i].add(fr.args[1], m == 1);
-                };
+                if (Builtins.arg(fr.args, 0) == .str and Builtins.arg(fr.args, 1) == .callable) inline for (.{ "message", "close", "pong", "error" }, 0..) |e, i| if (std.mem.eql(u8, fr.args[0].str.bytes, e)) if (m == 2) w.listeners[i].remove(fr.args[1]) else w.listeners[i].add(fr.args[1], m == 1);
                 return if (w.js_obj) |o| o.read() else .undef;
             }
         }.f;
     }
     fn act(comptime is_ping: bool) *const fn (Frame) V {
-        return struct {
+        return (struct {
             fn f(fr: Frame) V {
                 return sendOrPing(is_ping, fr);
             }
-        }.f;
+        }).f;
     }
-    // __REST__
     fn drainFrames(w: *WsServerConn) bool {
         var did = false;
         while (w.ready_state < 3 and pending == null) {
             const avail = w.recv_buf.items[w.recv_pos..];
             if (avail.len < 2) break;
-            if ((avail[0] & 0x70) != 0) return blk: {
+            if ((avail[0] & 0x70) != 0) {
                 w.failProto();
-                break :blk did;
-            };
+                return did;
+            }
             const fin, const op, const masked = .{ (avail[0] & 0x80) != 0, avail[0] & 0x0F, (avail[1] & 0x80) != 0 };
             var plen: u64, var off: usize = .{ avail[1] & 0x7F, 2 };
             if (plen == 126) {
@@ -563,30 +560,33 @@ const WsServerHub = struct {
     }
     fn upgrade(srv: *HttpServer, conn: *HttpNbConn, key: []const u8, raw_head: []const u8, method: []const u8, url_off: u32, url_len: u32, is_http10: bool) void {
         var digest: [20]u8, var accept: [28]u8, var resp: [160]u8, var h = .{ undefined, undefined, undefined, std.crypto.hash.Sha1.init(.{}) };
-        h.update(key);
-        h.update(WsServerConn.guid);
+        for ([_][]const u8{ key, WsServerConn.guid }) |s| h.update(s);
         h.final(&digest);
         _ = std.base64.standard.Encoder.encode(&accept, &digest);
         conn.enqueueOut(std.fmt.bufPrint(&resp, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {s}\r\n\r\n", .{accept}) catch return conn.closeSocket());
         const w, const id = .{ allocator.create(WsServerConn) catch @panic("out of memory"), next_id };
-        next_id += 1;
+        next_id, w.* = .{ id + 1, .{ .id = id, .srv = srv, .conn = conn } };
         conn.retain();
-        w.* = .{ .id = id, .srv = srv, .conn = conn };
-        if (conn.read_pos < conn.read_len) {
-            w.recv_buf.appendSlice(allocator, conn.read_buf.items[conn.read_pos..conn.read_len]) catch @panic("out of memory");
-            conn.read_pos, conn.read_len = .{ 0, 0 };
-        }
+        if (conn.read_pos < conn.read_len) w.recv_buf.appendSlice(allocator, conn.read_buf.items[conn.read_pos..conn.read_len]) catch @panic("out of memory");
+        conn.read_pos, conn.read_len = .{ 0, 0 };
         const iv = num(@floatFromInt(id));
         const ws_v = Collection.make(false, &.{ str("readyState"), num(1), str("send"), Callable.make(act(false), 1, 0, &.{iv}), str("ping"), Callable.make(act(true), 1, 0, &.{iv}), str("close"), Callable.make(closeFn, 2, 0, &.{iv}), str("on"), Callable.make(reg(0), 2, 0, &.{iv}), str("once"), Callable.make(reg(1), 2, 0, &.{iv}), str("addListener"), Callable.make(reg(0), 2, 0, &.{iv}), str("addEventListener"), Callable.make(reg(0), 2, 0, &.{iv}), str("off"), Callable.make(reg(2), 2, 0, &.{iv}), str("removeListener"), Callable.make(reg(2), 2, 0, &.{iv}), str("removeEventListener"), Callable.make(reg(2), 2, 0, &.{iv}), str("CONNECTING"), num(0), str("OPEN"), num(1), str("CLOSING"), num(2), str("CLOSED"), num(3) });
-        w.js_obj = ws_v.read().collection;
-        map.put(allocator, id, w) catch @panic("out of memory");
+        w.js_obj, _ = .{ ws_v.read().collection, map.put(allocator, id, w) catch @panic("out of memory") };
         srv.ws_conns.append(allocator, w) catch @panic("out of memory");
         const pair = HttpObjPool.acquireServerPair(conn, raw_head, method, url_off, url_len, is_http10, conn.hdr_spans.items, &.{});
         const inc_v, const head_v = .{ Collection.makeHttpIncoming(pair.inc), BufferBuiltin.makeFromRaw(allocator.alloc(u8, 0) catch @panic("out of memory"), true) };
         pair.res.writable_ended = true;
         defer inline for (.{ inc_v, ws_v, head_v, Collection.makeHttpServerRes(pair.res) }) |v| v.drop();
-        RtHelpers.callVList(srv.upgrade_listeners.items, &.{ inc_v, ws_v, head_v });
+        const ul = allocator.dupe(V, srv.upgrade_listeners.items) catch @panic("out of memory");
+        defer allocator.free(ul);
+        defer for (ul) |cb| cb.drop();
+        for (ul) |cb| _ = cb.read();
+        for (ul) |cb| {
+            if (pending != null) break;
+            var owned: [3]V = .{ inc_v.read(), ws_v.read(), head_v.read() };
+            cb.callable.call(&owned).drop();
+            if (comptime feat.async_rt) if (pending == null) Microtasks.drainTick();
+        }
         if (w.ready_state < 3 and w.recv_buf.items.len > w.recv_pos) _ = drainFrames(w);
-        if (comptime feat.async_rt) if (pending == null) Microtasks.drainTick();
     }
 };
