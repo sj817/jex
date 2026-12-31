@@ -1,11 +1,4 @@
-import type {
-  ForOfStatement,
-  ForStatement,
-  Node,
-  Function as OxcFunction,
-  SwitchStatement,
-  TryStatement,
-} from 'oxc-parser'
+import type { Node, Function as OxcFunction } from 'oxc-parser'
 import {
   type Compiled,
   type CompileOptions,
@@ -19,12 +12,20 @@ import {
   AsyncCtx,
   emitJump,
   emitReturn,
-  type FinFrame,
   lowerAsyncEffect,
   lowerAsyncExpr,
 } from './lower-async-expr.ts'
+import {
+  type AsyncLoopOps,
+  clearScopeSlots,
+  lowerAsyncFor,
+  lowerAsyncForOf,
+  lowerAsyncJump,
+  lowerAsyncSwitch,
+  lowerAsyncTry,
+} from './lower-async-loops.ts'
 import { lowerClassDeclaration } from './lower-class.ts'
-import { lowerAsyncLabeled, lowerAsyncUsing, lowerForAwaitOf } from './lower-gen.ts'
+import { lowerAsyncLabeled, lowerAsyncUsing } from './lower-gen.ts'
 import {
   emitNestedFnBucket,
   hoistFunctionVars,
@@ -37,265 +38,7 @@ import { evalStaticTypeofGuard, lowerFunctionExpr, lowerSiblingClosures } from '
 import { bindings, type Stmt, type Unit } from './modules.ts'
 import { ScopeEnv } from './scope.ts'
 
-function lowerAsyncFinally(
-  ctx: AsyncCtx,
-  finFrame: FinFrame,
-  finCatchPc: number,
-  finalizer: NonNullable<TryStatement['finalizer']>,
-  afterPc: number,
-) {
-  ctx.fins.pop()
-  ctx.switchTo(finCatchPc)
-  ctx.emit(['set', finFrame.kindSlot, ['num', 2]])
-  ctx.emit(['asyncGoto', finFrame.startPc])
-
-  ctx.switchTo(finFrame.startPc)
-  lowerAsyncBlock(ctx, finalizer)
-  if (ctx.isTerminated()) return
-
-  const finRetPc = ctx.newState()
-  const finThrowPc = ctx.newState()
-  const jumpFlat: number[] = []
-  const jumpTargets: [number, number][] = []
-  for (const [targetPc, code] of finFrame.jumps) {
-    const proxyPc = ctx.newState()
-    jumpFlat.push(code, proxyPc)
-    jumpTargets.push([proxyPc, targetPc])
-  }
-  ctx.emit(['asyncFinDispatch', finFrame.kindSlot, afterPc, finRetPc, finThrowPc, ...jumpFlat])
-
-  ctx.switchTo(finRetPc)
-  const retTmp = ctx.env.allocSlot()
-  ctx.emit(['set', retTmp, ['local', finFrame.valSlot]])
-  ctx.emit(['asyncClear', finFrame.valSlot])
-  emitReturn(ctx, ['local', retTmp])
-
-  ctx.switchTo(finThrowPc)
-  const errTmp = ctx.env.allocSlot()
-  ctx.emit(['set', errTmp, ['local', finFrame.valSlot]])
-  ctx.emit(['asyncClear', finFrame.valSlot])
-  ctx.emit(['asyncThrow', ['local', errTmp]])
-
-  for (const [proxyPc, targetPc] of jumpTargets) {
-    ctx.switchTo(proxyPc)
-    const loop = ctx.loops.find((l) => l.breakPc === targetPc || l.continuePc === targetPc)
-    emitJump(ctx, targetPc, loop ? loop.depth : 0)
-  }
-}
-
-function lowerAsyncTry(ctx: AsyncCtx, n: TryStatement) {
-  const afterPc = ctx.newState()
-  const hasCatch = !!n.handler
-  const hasFin = !!n.finalizer
-  let finFrame: FinFrame | undefined
-  let finCatchPc = -1
-
-  if (hasFin) {
-    const kindSlot = ctx.env.allocSlot()
-    const valSlot = ctx.env.allocSlot()
-    const startPc = ctx.newState()
-    finCatchPc = ctx.newState()
-    finFrame = { startPc, kindSlot, valSlot, depth: ctx.fins.length + 1, jumps: new Map() }
-  }
-
-  let catchPc = -1
-  let catchErrSlot = -1
-  if (hasCatch) {
-    catchErrSlot = ctx.env.allocSlot()
-    if (finFrame) ctx.handlers.push({ pc: finCatchPc, errSlot: finFrame.valSlot })
-    catchPc = ctx.newState()
-    if (finFrame) ctx.handlers.pop()
-  }
-
-  // Lower try body
-  if (finFrame) ctx.fins.push(finFrame)
-  const tryHandler = hasCatch
-    ? { pc: catchPc, errSlot: catchErrSlot }
-    : finFrame
-      ? { pc: finCatchPc, errSlot: finFrame.valSlot }
-      : null
-  if (tryHandler) ctx.handlers.push(tryHandler)
-  const tryBodyPc = ctx.newState()
-  ctx.emit(['asyncGoto', tryBodyPc])
-  ctx.switchTo(tryBodyPc)
-  lowerAsyncBlock(ctx, n.block)
-  if (!ctx.isTerminated()) {
-    if (finFrame) {
-      ctx.emit(['set', finFrame.kindSlot, ['num', 0]])
-      ctx.emit(['asyncGoto', finFrame.startPc])
-    } else ctx.emit(['asyncGoto', afterPc])
-  }
-  if (tryHandler) ctx.handlers.pop()
-
-  // Lower catch body
-  if (n.handler) {
-    const handler = n.handler
-    if (finFrame) ctx.handlers.push({ pc: finCatchPc, errSlot: finFrame.valSlot })
-    ctx.switchTo(catchPc)
-    ctx.env.scoped(() => {
-      if (handler.param) {
-        ctx.env.reserve(handler.param)
-        for (const s of lowerBind(ctx.env, handler.param, ['local', catchErrSlot], 'let'))
-          ctx.emit(s)
-      }
-      ctx.emit(['asyncClear', catchErrSlot])
-      lowerAsyncBlock(ctx, handler.body)
-      clearScopeSlots(ctx)
-    })
-    if (!ctx.isTerminated()) {
-      if (finFrame) {
-        ctx.emit(['set', finFrame.kindSlot, ['num', 0]])
-        ctx.emit(['asyncGoto', finFrame.startPc])
-      } else ctx.emit(['asyncGoto', afterPc])
-    }
-    if (finFrame) ctx.handlers.pop()
-  }
-
-  // Lower finally body & dispatch
-  if (finFrame && n.finalizer) lowerAsyncFinally(ctx, finFrame, finCatchPc, n.finalizer, afterPc)
-  ctx.switchTo(afterPc)
-}
-
-function lowerAsyncSwitch(ctx: AsyncCtx, n: SwitchStatement) {
-  const discSlot = ctx.env.allocSlot()
-  const mark = ctx.temps.length
-  ctx.emit(['set', discSlot, lowerAsyncExpr(ctx, n.discriminant)])
-  ctx.clearTemps(mark)
-  const afterPc = ctx.newState()
-  const bodyPcs = n.cases.map(() => ctx.newState())
-  let defaultPc = afterPc
-
-  for (const [i, c] of n.cases.entries()) {
-    if (!c.test) {
-      defaultPc = bodyPcs[i]
-      continue
-    }
-    const nextTestPc = ctx.newState()
-    const m = ctx.temps.length
-    const testVal = lowerAsyncExpr(ctx, c.test)
-    ctx.emitBranch(['===', ['local', discSlot], testVal], bodyPcs[i], nextTestPc, m)
-    ctx.switchTo(nextTestPc)
-  }
-  ctx.emit(['asyncGoto', defaultPc])
-
-  ctx.loops.push({ breakPc: afterPc, continuePc: null, depth: ctx.fins.length })
-  for (const [i, c] of n.cases.entries()) {
-    for (const s of c.consequent)
-      if (s.type === 'VariableDeclaration' && s.kind !== 'var')
-        ctx.env.unit.fail(s, 'wrap case declarations in a block')
-    ctx.switchTo(bodyPcs[i])
-    lowerAsyncSequence(ctx, c.consequent)
-    if (!ctx.isTerminated())
-      ctx.emit(['asyncGoto', i + 1 < bodyPcs.length ? bodyPcs[i + 1] : afterPc])
-  }
-  ctx.loops.pop()
-  ctx.switchTo(afterPc)
-  ctx.emit(['asyncClear', discSlot])
-}
-
-function lowerAsyncForOf(ctx: AsyncCtx, n: ForOfStatement) {
-  if (n.await)
-    return lowerForAwaitOf(ctx, n, lowerAsyncBlock, clearScopeSlots, emitReturn, emitJump)
-  const labels = ctx.pendingLabels.splice(0)
-  ctx.env.scoped(() => {
-    const left = n.left
-    if (
-      left.type !== 'VariableDeclaration' ||
-      !['const', 'let', 'using', 'await using'].includes(left.kind)
-    )
-      ctx.env.unit.fail(n, 'expected for-of with let, const or using')
-    const pattern = left.declarations[0].id
-    ctx.env.reserve(pattern)
-    const mark = ctx.temps.length
-    const src = lowerAsyncExpr(ctx, n.right)
-    const iterSlot = ctx.env.allocSlot()
-    const elemSlot = ctx.env.allocSlot()
-    ctx.emit(['asyncIterInit', iterSlot, src])
-    ctx.clearTemps(mark)
-    const headPc = ctx.newState()
-    const bodyPc = ctx.newState()
-    const afterPc = ctx.newState()
-    ctx.emit(['asyncGoto', headPc])
-    ctx.switchTo(headPc)
-    ctx.emit(['asyncIterNext', iterSlot, elemSlot, bodyPc, afterPc])
-    ctx.switchTo(bodyPc)
-    ctx.loops.push({
-      breakPc: afterPc,
-      continuePc: headPc,
-      depth: ctx.fins.length,
-      iterSlot,
-      labels,
-    })
-    if (left.kind === 'using' || left.kind === 'await using') {
-      lowerAsyncUsing(
-        ctx,
-        left,
-        0,
-        [n.body],
-        (c, nodes) => lowerAsyncBlock(c, nodes[0]),
-        emitReturn,
-        emitJump,
-        ['local', elemSlot],
-      )
-      ctx.emit(['asyncClear', elemSlot])
-    } else {
-      const bindKind = left.kind === 'const' ? 'const' : 'let'
-      for (const s of lowerBind(ctx.env, pattern, ['local', elemSlot], bindKind)) ctx.emit(s)
-      ctx.emit(['asyncClear', elemSlot])
-      lowerAsyncBlock(ctx, n.body)
-    }
-    clearScopeSlots(ctx)
-    if (!ctx.isTerminated()) ctx.emit(['asyncGoto', headPc])
-    ctx.loops.pop()
-    ctx.switchTo(afterPc)
-    ctx.emit(['asyncClear', iterSlot, elemSlot])
-  })
-}
-
-function lowerAsyncFor(ctx: AsyncCtx, n: ForStatement) {
-  const labels = ctx.pendingLabels.splice(0)
-  ctx.env.scoped(() => {
-    if (n.init) {
-      if (n.init.type === 'VariableDeclaration') lowerAsyncSequence(ctx, [n.init])
-      else lowerAsyncEffect(ctx, n.init)
-    }
-    const testPc = ctx.newState()
-    const bodyPc = ctx.newState()
-    const updatePc = ctx.newState()
-    const afterPc = ctx.newState()
-    ctx.emit(['asyncGoto', testPc])
-    ctx.switchTo(testPc)
-    if (n.test) {
-      const mark = ctx.temps.length
-      const cond = lowerAsyncExpr(ctx, n.test)
-      ctx.emitBranch(cond, bodyPc, afterPc, mark)
-    } else ctx.emit(['asyncGoto', bodyPc])
-
-    ctx.switchTo(bodyPc)
-    ctx.loops.push({ breakPc: afterPc, continuePc: updatePc, depth: ctx.fins.length, labels })
-    lowerAsyncBlock(ctx, n.body)
-    if (!ctx.isTerminated()) ctx.emit(['asyncGoto', updatePc])
-    ctx.loops.pop()
-
-    ctx.switchTo(updatePc)
-    for (const ref of ctx.env.current().values()) {
-      if (!ref.pending && !ref.constant && ref.state.captured)
-        ctx.emit(['set', ref.slot, ['array', ctx.env.load(ref)]])
-    }
-    if (n.update) lowerAsyncEffect(ctx, n.update)
-    ctx.emit(['asyncGoto', testPc])
-    ctx.switchTo(afterPc)
-    clearScopeSlots(ctx)
-  })
-}
-
-function clearScopeSlots(ctx: AsyncCtx) {
-  const slots: number[] = []
-  for (const ref of ctx.env.current().values()) {
-    if (!ref.pending && ref.slot >= 0) slots.push(ref.slot)
-  }
-  if (slots.length && !ctx.isTerminated()) ctx.emit(['asyncClear', ...slots])
-}
+const loopOps: AsyncLoopOps = { lowerAsyncBlock, lowerAsyncSequence }
 
 function lowerAsyncBlock(ctx: AsyncCtx, n: Stmt) {
   if (n.type === 'BlockStatement') {
@@ -304,34 +47,6 @@ function lowerAsyncBlock(ctx: AsyncCtx, n: Stmt) {
       clearScopeSlots(ctx)
     })
   } else lowerAsyncStmt(ctx, n)
-}
-
-function lowerAsyncJump(
-  ctx: AsyncCtx,
-  n: Extract<Stmt, { type: 'BreakStatement' | 'ContinueStatement' }>,
-) {
-  const isBreak = n.type === 'BreakStatement'
-  const lbl = n.label?.name
-  const idx = lbl
-    ? ctx.loops.findLastIndex((l) => l.labels?.includes(lbl))
-    : isBreak
-      ? ctx.loops.length - 1
-      : ctx.loops.findLastIndex((l) => l.continuePc !== null)
-  if (idx < 0)
-    ctx.env.unit.fail(
-      n,
-      lbl ? `unknown label ${lbl}` : isBreak ? 'break outside loop' : 'continue outside loop',
-    )
-  const loop = ctx.loops[idx]
-  const targetPc = isBreak ? loop.breakPc : loop.continuePc
-  if (targetPc === null)
-    ctx.env.unit.fail(n, lbl ? 'continue target must be a loop' : 'continue outside loop')
-  const clear: number[] = []
-  for (let j = isBreak ? idx : idx + 1; j < ctx.loops.length; j++) {
-    const sl = ctx.loops[j].iterSlot
-    if (sl !== undefined) clear.push(sl)
-  }
-  emitJump(ctx, targetPc, loop.depth, clear)
 }
 
 function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
@@ -423,15 +138,15 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
     case 'DoWhileStatement':
       return lowerAsyncWhile(ctx, n, lowerAsyncBlock)
     case 'ForStatement':
-      return lowerAsyncFor(ctx, n)
+      return lowerAsyncFor(ctx, n, loopOps)
     case 'ForOfStatement':
-      return lowerAsyncForOf(ctx, n)
+      return lowerAsyncForOf(ctx, n, loopOps)
     case 'ForInStatement':
       return lowerAsyncForIn(ctx, n, lowerAsyncBlock, clearScopeSlots)
     case 'SwitchStatement':
-      return lowerAsyncSwitch(ctx, n)
+      return lowerAsyncSwitch(ctx, n, loopOps)
     case 'TryStatement':
-      return lowerAsyncTry(ctx, n)
+      return lowerAsyncTry(ctx, n, loopOps)
     case 'LabeledStatement':
       return lowerAsyncLabeled(ctx, n, lowerAsyncStmt, lowerAsyncBlock)
     case 'BreakStatement':
