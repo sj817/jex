@@ -75,5 +75,32 @@ pub fn tryEmitFastMethod(e: anytype, args: []const Json) !bool {
         try e.out.print(", {}, {}, {})", .{ has_pos, !bn, if (has_pos) !bp else false });
         return true;
     }
+    if (args.len == 2 and std.mem.eql(u8, mn, "trim")) {
+        try e.put("StringExtra.trimFast(");
+        try e.emitBorrowed(args[1]);
+        try e.put(")");
+        return true;
+    }
+    if (args.len == 2 and (std.mem.eql(u8, mn, "toLowerCase") or std.mem.eql(u8, mn, "toUpperCase"))) {
+        try e.put("StringExtra.caseFast(");
+        try e.emitBorrowed(args[1]);
+        try e.put(if (std.mem.eql(u8, mn, "toLowerCase")) ", true)" else ", false)");
+        return true;
+    }
+    if (args.len == 3 and (std.mem.eql(u8, mn, "startsWith") or std.mem.eql(u8, mn, "endsWith"))) {
+        const bn = isBorrowKind(args[2], true);
+        try e.out.print("StringExtra.strBoolFast(\"{s}\", ", .{mn});
+        try e.emitBorrowed(args[1]);
+        try e.put(", ");
+        if (bn) try e.emitBorrowed(args[2]) else try e.emit(args[2]);
+        try e.put(if (bn) ", false)" else ", true)");
+        return true;
+    }
+    if (args.len == 2 and std.mem.eql(u8, mn, "pop")) {
+        try e.put("StringExtra.popFast(");
+        try e.emitBorrowed(args[1]);
+        try e.put(")");
+        return true;
+    }
     return false;
 }

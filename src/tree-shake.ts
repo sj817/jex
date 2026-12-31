@@ -53,8 +53,13 @@ const PURE_BUILTINS = new Set([
   'symbol_for',
   'global_Symbol',
   'object_freeze',
+  'proto_object',
+  'proto_array',
+  'proto_function',
+  'global_this_obj',
 ])
 const PURE_OBJ_ENTRIES = new Set(['prop', 'getter', 'setter', 'method', 'spread'])
+const PURE_LAZY_KINDS = new Set(['&&', '||', '??'])
 const NO_SIDE_EFFECTS_RE = /^[@#]__NO_SIDE_EFFECTS__$/
 const BETWEEN_PURE_FN_RE = /^(?:\s|export\b|default\b|async\b)*$/
 
@@ -85,17 +90,25 @@ export function hasNoSideEffectsAnnotation(
   return false
 }
 
-function isPureExpr(ir: unknown, pureFnIds: ReadonlySet<number>): boolean {
+function isPureExpr(ir: unknown, pureFnIds: ReadonlySet<number>, allowLocal = false): boolean {
   if (!Array.isArray(ir)) return true
   const op = ir[0]
   if (typeof op !== 'string') return false
   if (PURE_OPS.has(op)) return true
+  if (allowLocal && op === 'local' && typeof ir[1] === 'number') return true
+  if (op === 'lazy') {
+    return (
+      typeof ir[1] === 'string' &&
+      PURE_LAZY_KINDS.has(ir[1]) &&
+      ir.slice(2).every((x) => isPureExpr(x, pureFnIds, allowLocal))
+    )
+  }
   if (op === 'array' || op === 'object' || op === 'template') {
     for (let i = 1; i < ir.length; i++) {
       const item = ir[i]
       if (Array.isArray(item) && typeof item[0] === 'string' && PURE_OBJ_ENTRIES.has(item[0])) {
-        if (!item.slice(1).every((x) => isPureExpr(x, pureFnIds))) return false
-      } else if (!isPureExpr(item, pureFnIds)) return false
+        if (!item.slice(1).every((x) => isPureExpr(x, pureFnIds, allowLocal))) return false
+      } else if (!isPureExpr(item, pureFnIds, allowLocal)) return false
     }
     return true
   }
@@ -103,21 +116,69 @@ function isPureExpr(ir: unknown, pureFnIds: ReadonlySet<number>): boolean {
     return (
       typeof ir[1] === 'string' &&
       PURE_BUILTINS.has(ir[1]) &&
-      ir.slice(2).every((x) => isPureExpr(x, pureFnIds))
+      ir.slice(2).every((x) => isPureExpr(x, pureFnIds, allowLocal))
     )
   }
   if (op === 'call') {
     return (
       typeof ir[1] === 'number' &&
       pureFnIds.has(ir[1]) &&
-      ir.slice(2).every((x) => isPureExpr(x, pureFnIds))
+      ir.slice(2).every((x) => isPureExpr(x, pureFnIds, allowLocal))
     )
   }
-  if (PURE_UNARY_BINARY.has(op)) return ir.slice(1).every((x) => isPureExpr(x, pureFnIds))
+  if (PURE_UNARY_BINARY.has(op)) {
+    return ir.slice(1).every((x) => isPureExpr(x, pureFnIds, allowLocal))
+  }
   return false
 }
 
-interface PureGlobalInit {
+function isParamSource(expr: unknown): boolean {
+  return Array.isArray(expr) && (expr[0] === 'parameter' || expr[0] === 'rest')
+}
+
+function isPureParamInit(stmt: IR): boolean {
+  if (stmt[0] !== 'init' || typeof stmt[1] !== 'number' || !Array.isArray(stmt[2])) return false
+  if (isParamSource(stmt[2])) return true
+  return stmt[2][0] === 'array' && stmt[2].length === 2 && isParamSource(stmt[2][1])
+}
+
+function isSingleReturnPureFn(fn: Compiled, pureFnIds: ReadonlySet<number>): boolean {
+  if (fn[3]) return false
+  const body = fn[2]
+  let retStmt: IR | null = null
+  for (const stmt of body) {
+    if (isPureParamInit(stmt)) continue
+    if (stmt[0] === 'return' && retStmt === null) {
+      retStmt = stmt
+      continue
+    }
+    return false
+  }
+  return retStmt !== null && isPureExpr(retStmt[1], pureFnIds, true)
+}
+
+function inferPureFactoryFns(
+  all: readonly Compiled[],
+  initialPure: ReadonlySet<number>,
+): Set<number> {
+  const pure = new Set(initialPure)
+  let changed = true
+  for (let pass = 0; changed && pass < 4; pass++) {
+    changed = false
+    for (let id = 0; id < all.length; id++) {
+      if (pure.has(id)) continue
+      const fn = all[id]
+      if (!fn) continue
+      if (isSingleReturnPureFn(fn, pure)) {
+        pure.add(id)
+        changed = true
+      }
+    }
+  }
+  return pure
+}
+
+interface IndexedInit {
   readonly blockIdx: number
   readonly stmtIdx: number
   readonly rhs: unknown
@@ -128,6 +189,27 @@ export interface TreeShakeResult {
   readonly fnMeta: FnMeta[]
   readonly removed: number
   readonly removedGlobals: number
+}
+
+function getProtoWriteTargetFn(stmt: IR): number | null {
+  if (stmt[0] !== 'write' || !Array.isArray(stmt[1]) || !Array.isArray(stmt[2])) return null
+  if (stmt[2][0] !== 'str') return null
+  const target = stmt[1]
+  if (target[0] === 'named' && typeof target[1] === 'number' && stmt[2][1] === 'prototype') {
+    return target[1]
+  }
+  if (
+    target[0] === 'get' &&
+    Array.isArray(target[1]) &&
+    target[1][0] === 'named' &&
+    typeof target[1][1] === 'number' &&
+    Array.isArray(target[2]) &&
+    target[2][0] === 'str' &&
+    target[2][1] === 'prototype'
+  ) {
+    return target[1][1]
+  }
+  return null
 }
 
 function scanRefs(
@@ -157,24 +239,31 @@ function scanRefs(
   for (let i = 1; i < node.length; i++) scanRefs(node[i], liveFns, fnQueue, liveGlobals, gQueue)
 }
 
-function dropDeadPureInits(
+function dropIndexedStmts(
   topBlocks: IR[],
-  pureInits: Map<number, PureGlobalInit[]>,
+  pureInits: Map<number, IndexedInit[]>,
   liveGlobals: ReadonlySet<number>,
+  fnProtoInits: Map<number, IndexedInit[]>,
+  liveFns: ReadonlySet<number>,
 ): { blocks: IR[]; removedGlobals: number } {
   const droppedByBlock = new Map<number, Set<number>>()
+  const markDrop = (item: IndexedInit): void => {
+    let set = droppedByBlock.get(item.blockIdx)
+    if (!set) {
+      set = new Set()
+      droppedByBlock.set(item.blockIdx, set)
+    }
+    set.add(item.stmtIdx)
+  }
   let removedGlobals = 0
   for (const [gid, list] of pureInits) {
     if (liveGlobals.has(gid)) continue
     removedGlobals++
-    for (const item of list) {
-      let set = droppedByBlock.get(item.blockIdx)
-      if (!set) {
-        set = new Set()
-        droppedByBlock.set(item.blockIdx, set)
-      }
-      set.add(item.stmtIdx)
-    }
+    for (const item of list) markDrop(item)
+  }
+  for (const [fnId, list] of fnProtoInits) {
+    if (liveFns.has(fnId)) continue
+    for (const item of list) markDrop(item)
   }
   if (droppedByBlock.size === 0) return { blocks: topBlocks, removedGlobals: 0 }
   const nextBlocks: IR[] = []
@@ -224,13 +313,24 @@ function compactReachableFunctions(
   return { functions, fnMeta, removed: nextId - ids.size }
 }
 
+export function pruneUnreachableFunctions(
+  functions: readonly Compiled[],
+  fnMeta: readonly FnMeta[],
+  originalTotal: number,
+): { functions: Compiled[]; fnMeta: FnMeta[]; removed: number } {
+  if (functions.length <= 1) {
+    return { functions: [...functions], fnMeta: [...fnMeta], removed: originalTotal }
+  }
+  return compactReachableFunctions(functions[0], fnMeta[0], functions, fnMeta, originalTotal)
+}
+
 export function treeShake(
   entry: Compiled,
   entryMeta: FnMeta,
   all: readonly Compiled[],
   allMeta: readonly FnMeta[],
   nextId: number,
-  pureFnIds: ReadonlySet<number>,
+  initialPureFnIds: ReadonlySet<number>,
   hasTopAwait: boolean,
 ): TreeShakeResult {
   if (hasTopAwait) {
@@ -239,7 +339,9 @@ export function treeShake(
       removedGlobals: 0,
     }
   }
-  const pureInits = new Map<number, PureGlobalInit[]>()
+  const pureFnIds = inferPureFactoryFns(all, initialPureFnIds)
+  const pureInits = new Map<number, IndexedInit[]>()
+  const fnProtoInits = new Map<number, IndexedInit[]>()
   const rootStmts: IR[] = []
   const topBlocks = entry[2]
   for (let b = 0; b < topBlocks.length; b++) {
@@ -252,14 +354,23 @@ export function treeShake(
       const stmt = blk[s]
       if (
         Array.isArray(stmt) &&
-        stmt[0] === 'globalInit' &&
+        (stmt[0] === 'globalInit' || stmt[0] === 'globalSet') &&
         typeof stmt[1] === 'number' &&
         isPureExpr(stmt[2], pureFnIds)
       ) {
         const list = pureInits.get(stmt[1]) ?? []
         list.push({ blockIdx: b, stmtIdx: s, rhs: stmt[2] })
         pureInits.set(stmt[1], list)
-      } else if (Array.isArray(stmt)) rootStmts.push(stmt)
+      } else if (Array.isArray(stmt)) {
+        const protoFnId = getProtoWriteTargetFn(stmt)
+        if (protoFnId !== null && isPureExpr(stmt[3], pureFnIds)) {
+          const list = fnProtoInits.get(protoFnId) ?? []
+          list.push({ blockIdx: b, stmtIdx: s, rhs: stmt[3] })
+          fnProtoInits.set(protoFnId, list)
+        } else {
+          rootStmts.push(stmt)
+        }
+      }
     }
   }
   const liveFns = new Set<number>()
@@ -270,12 +381,16 @@ export function treeShake(
   while (fnQueue.length > 0 || gQueue.length > 0) {
     while (fnQueue.length > 0) {
       const id = fnQueue.pop()
-      const fn = id !== undefined ? all[id] : undefined
-      if (!fn) continue
-      for (const stmt of fn[2]) scanRefs(stmt, liveFns, fnQueue, liveGlobals, gQueue)
-      if (fn[3])
-        for (const st of fn[3])
-          for (const stmt of st[2]) scanRefs(stmt, liveFns, fnQueue, liveGlobals, gQueue)
+      if (id === undefined) continue
+      const fn = all[id]
+      if (fn) {
+        for (const stmt of fn[2]) scanRefs(stmt, liveFns, fnQueue, liveGlobals, gQueue)
+        if (fn[3])
+          for (const st of fn[3])
+            for (const stmt of st[2]) scanRefs(stmt, liveFns, fnQueue, liveGlobals, gQueue)
+      }
+      const pList = fnProtoInits.get(id)
+      if (pList) for (const item of pList) scanRefs(item.rhs, liveFns, fnQueue, liveGlobals, gQueue)
     }
     while (gQueue.length > 0) {
       const gid = gQueue.pop()
@@ -284,7 +399,7 @@ export function treeShake(
       for (const item of list) scanRefs(item.rhs, liveFns, fnQueue, liveGlobals, gQueue)
     }
   }
-  const pruned = dropDeadPureInits(topBlocks, pureInits, liveGlobals)
+  const pruned = dropIndexedStmts(topBlocks, pureInits, liveGlobals, fnProtoInits, liveFns)
   entry[2] = pruned.blocks
   return {
     ...compactReachableFunctions(entry, entryMeta, all, allMeta, nextId),

@@ -5,6 +5,7 @@ import type {
   VariableDeclaration,
 } from 'oxc-parser'
 import type { IR } from './ir.ts'
+import { rewriteNamespaceSelfRefs } from './lower-ns.ts'
 import {
   lowerFunctionExpr,
   lowerSiblingClosures,
@@ -360,6 +361,7 @@ export function planNestedFunctions(nodes: Stmt[]): NestedFnPlan | null {
     walkRefs(n, r, allAssigned)
     stmtRefs.push(r)
   }
+  if (fnDecls.length) rewriteNamespaceSelfRefs(nodes, fnDecls, allAssigned, stmtRefs, walkRefs)
   const { siblingGroups, siblingNames } = collectSiblingGroups(nodes, stmtRefs, allAssigned)
   const selfClosures = collectSelfClosures(nodes, allAssigned, siblingNames)
   const hoistedVars = new Set<string>()

@@ -19,7 +19,7 @@ import { bindings, link, type Stmt, type Unit } from './modules.ts'
 import { ScopeEnv } from './scope.ts'
 import { decomposeStructArrays } from './soa.ts'
 import { scalarReplaceAggregates } from './sra.ts'
-import { treeShake } from './tree-shake.ts'
+import { pruneUnreachableFunctions, treeShake } from './tree-shake.ts'
 import { analyzeNativeTypes } from './type-infer.ts'
 
 function emitClassHomeInits(env: ScopeEnv, code: IR[]) {
@@ -222,7 +222,7 @@ export function lower(
   for (const unit of graph.units) {
     if (unit.noSideEffectsFns) for (const id of unit.noSideEffectsFns) pureFnIds.add(id)
   }
-  const { functions, fnMeta, removed } = treeShake(
+  const initialShake = treeShake(
     entry,
     ['', entryFile, 1],
     state.all,
@@ -231,8 +231,13 @@ export function lower(
     pureFnIds,
     hasTopAwait,
   )
-  const optFlags = scanOptFlags(functions, state.noArc, state.hasAccessors)
-  inlineSmallFunctions(functions, optFlags)
+  const optFlags = scanOptFlags(initialShake.functions, state.noArc, state.hasAccessors)
+  inlineSmallFunctions(initialShake.functions, optFlags)
+  const { functions, fnMeta, removed } = pruneUnreachableFunctions(
+    initialShake.functions,
+    initialShake.fnMeta,
+    state.nextId,
+  )
   scalarReplaceAggregates(functions, optFlags)
   decomposeStructArrays(functions, optFlags)
   const usedGlobals = graph.lazyJson.length > 0 ? collectReferencedGlobals(functions) : null

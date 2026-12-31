@@ -505,6 +505,31 @@ const StringExtra = struct {
         }
         return if (has_pos) Builtins.method("indexOf", base.read(), &.{ if (own_n) needle_v else needle_v.read(), if (own_p) pos_v else pos_v.read() }) else Builtins.method("indexOf", base.read(), &.{if (own_n) needle_v else needle_v.read()});
     }
+    inline fn trimFast(base: V) V {
+        return if (base == .str) trimUtf8("trim", base) else Builtins.method("trim", base.read(), &.{});
+    }
+    inline fn caseFast(base: V, comptime lower: bool) V {
+        if (base == .str and String.isAscii(base.str)) return changeCase(base, lower);
+        return Builtins.method(if (lower) "toLowerCase" else "toUpperCase", base.read(), &.{});
+    }
+    inline fn strBoolFast(comptime name: []const u8, base: V, needle_v: V, comptime own_n: bool) V {
+        if (base == .str and needle_v == .str) {
+            const res = searchUtf8NoPos(name, base.str.bytes, needle_v);
+            if (own_n) needle_v.drop();
+            return res;
+        }
+        return Builtins.method(name, base.read(), &.{if (own_n) needle_v else needle_v.read()});
+    }
+    inline fn popFast(base: V) V {
+        if (base == .collection and base.collection.kind == .array and base.collection.props == null and !base.collection.is_frozen and !base.collection.is_sealed and base.collection.class_id == null) {
+            const c = base.collection;
+            if (c.items.len == 0) return .undef;
+            const last = c.items[c.items.len - 1];
+            c.items = c.items.ptr[0 .. c.items.len - 1];
+            return last;
+        }
+        return Builtins.method("pop", base.read(), &.{});
+    }
     fn fromCodePoint(args: []const V) V {
         defer Builtins.release(args);
         var out: std.ArrayList(u8) = .empty;
