@@ -2,7 +2,6 @@
 const CallableProps = struct {
     const eq = std.mem.eql;
     var named_props: std.AutoHashMapUnmanaged(usize, *Collection) = .empty;
-
     fn cleanup() void {
         var it = named_props.valueIterator();
         while (it.next()) |ptr| ptr.*.drop();
@@ -10,7 +9,6 @@ const CallableProps = struct {
         named_props = .empty;
         ShapeTable.cleanup();
     }
-
     fn getProps(c: Callable) ?*Collection {
         if (c.env) |env| return env.props;
         return if (c.named != 0) named_props.get(c.named) else null;
@@ -46,7 +44,6 @@ const CallableProps = struct {
         const prefix = "method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance";
         fail(std.fmt.bufPrint(&buf, "{s} (.{s} on {s})", .{ prefix, name, tag }) catch prefix);
     }
-
     fn nextProto(cur: *Collection) ?*Collection {
         if (!cur.has_proto) return null;
         const pslot = cur.lookup("\x00proto") orelse return null;
@@ -54,7 +51,6 @@ const CallableProps = struct {
         if (pslot.* == .callable) return getProps(pslot.callable);
         return null;
     }
-
     fn lookupProtoSlot(obj: *Collection, key: []const u8) ?*V {
         if (key.len > 0 and key[0] == 0) return null;
         var cur = nextProto(obj);
@@ -66,7 +62,6 @@ const CallableProps = struct {
         }
         return null;
     }
-
     fn lookupProtoSymbol(obj: *Collection, sym_id: u64) ?*V {
         var cur = nextProto(obj);
         var depth: usize = 0;
@@ -77,7 +72,6 @@ const CallableProps = struct {
         }
         return null;
     }
-
     fn lookupProtoProp(receiver: V, obj: *Collection, key: []const u8) ?V {
         if (key.len > 0 and key[0] == 0) return null;
         var cur = nextProto(obj);
@@ -94,7 +88,6 @@ const CallableProps = struct {
         }
         return null;
     }
-
     fn trySetProtoAccessor(receiver: V, obj: *Collection, key: []const u8, value: V) bool {
         if (key.len > 0 and key[0] == 0) return false;
         var cur = nextProto(obj);
@@ -115,7 +108,6 @@ const CallableProps = struct {
         }
         return false;
     }
-
     fn hasProtoProp(obj: *Collection, prop: []const u8) bool {
         if (prop.len > 0 and prop[0] == 0) return false;
         var cur = nextProto(obj);
@@ -127,13 +119,11 @@ const CallableProps = struct {
         }
         return false;
     }
-
     fn lookupCallableSlot(c: Callable, name: []const u8) ?*V {
         const p = getProps(c) orelse return null;
         if (p.lookup(name)) |sl| return sl;
         return lookupProtoSlot(p, name);
     }
-
     fn lookupExpandoProp(self: *Collection, key: []const u8) ?V {
         const p = self.props orelse return null;
         if (key.len > 0 and key[0] == 0) return null;
@@ -485,8 +475,14 @@ const CallableProps = struct {
 
     fn arraySliceThunk(frame: Frame) V {
         defer Builtins.release(frame.args);
-        if (frame.receiver == .collection and frame.receiver.collection.kind == .array) {
-            return Builtins.array("slice", frame.receiver, frame.receiver.collection, frame.args);
+        if (frame.receiver == .collection) {
+            const k = frame.receiver.collection.kind;
+            if (k == .array) return Builtins.array("slice", frame.receiver, frame.receiver.collection, frame.args);
+            if (comptime feat.binary) if (k == .typed_array or k == .bytes) {
+                const arr = Objects.arrayFrom(&.{frame.receiver.read()});
+                defer arr.drop();
+                return Builtins.array("slice", arr, arr.collection, frame.args);
+            };
         }
         return Flow.throwError("TypeError", "Array.prototype.slice called on non-array");
     }

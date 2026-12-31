@@ -1,38 +1,26 @@
 const PropIC = struct {
     const empty: u32 = std.math.maxInt(u32);
-    shape_id: u32 = empty,
-    slot_idx: u32 = 0,
-    alt_shapes: [3]u32 = @splat(empty),
-    alt_slots: [3]u32 = @splat(0),
+    shapes: [4]u32 = @splat(empty),
+    slots: [4]u32 = @splat(0),
     next: u8 = 0,
     inline fn lookup(self: *const PropIC, shape: u32) ?u32 {
-        if (self.shape_id == shape) return self.slot_idx;
-        if (self.alt_shapes[0] == shape) return self.alt_slots[0];
-        if (self.alt_shapes[1] == shape) return self.alt_slots[1];
-        if (self.alt_shapes[2] == shape) return self.alt_slots[2];
+        if (self.shapes[0] == shape) return self.slots[0];
+        if (self.shapes[1] == shape) return self.slots[1];
+        if (self.shapes[2] == shape) return self.slots[2];
+        if (self.shapes[3] == shape) return self.slots[3];
         return null;
     }
     fn record(self: *PropIC, shape: u32, slot: u32) void {
         if (shape == 0 or shape == empty) return;
-        if (self.shape_id == empty or self.shape_id == shape) {
-            self.shape_id = shape;
-            self.slot_idx = slot;
-            return;
-        }
-        inline for (0..3) |i| if (self.alt_shapes[i] == empty or self.alt_shapes[i] == shape) {
-            self.alt_shapes[i] = shape;
-            self.alt_slots[i] = slot;
+        inline for (0..4) |i| if (self.shapes[i] == empty or self.shapes[i] == shape) {
+            self.shapes[i] = shape;
+            self.slots[i] = slot;
             return;
         };
         const v: usize = self.next & 3;
         self.next +%= 1;
-        if (v == 0) {
-            self.shape_id = shape;
-            self.slot_idx = slot;
-        } else {
-            self.alt_shapes[v - 1] = shape;
-            self.alt_slots[v - 1] = slot;
-        }
+        self.shapes[v] = shape;
+        self.slots[v] = slot;
     }
 };
 const MethodIC = struct {
@@ -219,47 +207,55 @@ const ShapeTable = struct {
         } else if (base == .str and std.mem.eql(u8, key, "length")) {
             if (String.isAscii(base.str)) return Builtins.size(base.str.bytes.len);
         }
-        return @call(.never_inline, getStrMissIC, .{ base, key, ic });
-    }
-    fn getStrMissIC(base: V, key: []const u8, ic: *PropIC) V {
-        var probe: PropIC = .{};
-        const res = CollectionOps.getStrSlow(base, key, &probe);
-        if (probe.shape_id != PropIC.empty) ic.record(probe.shape_id, probe.slot_idx);
-        return res;
+        return @call(.never_inline, CollectionOps.getStrSlow, .{ base, key, ic });
     }
     inline fn setStrBorrowedIC(base: V, key: []const u8, value: V, ic: *PropIC) void {
         if (base == .collection) {
             const c = base.collection;
-            if (ic.lookup(c.shape_id)) |slot_idx| {
+            if (c.shape_id != dict_shape) if (ic.lookup(c.shape_id)) |slot_idx| {
                 if (value != .collection and value != .callable) {
                     c.items[slot_idx].replace(value);
                     return;
                 }
-                if (comptime use_arc) {
-                    if (value == .collection and c.refs == 1 and !c.has_weak and value.collection.id != c.id) {
-                        c.items[slot_idx].replace(value);
-                        return;
-                    }
-                }
-            }
+                if (comptime use_arc) if (value == .collection and c.refs == 1 and !c.has_weak and value.collection.id != c.id) {
+                    c.items[slot_idx].replace(value);
+                    return;
+                };
+            };
             if (comptime feat.regex) if (c.kind == .regexp and std.mem.eql(u8, key, "lastIndex") and value == .num) {
                 c.data.regex.?.last_index = value.num;
                 return;
             };
         }
-        @call(.never_inline, setStrMissIC, .{ base, key, value, ic });
+        @call(.never_inline, CollectionOps.setStrSlow, .{ base, key, value, ic });
     }
-    fn setStrMissIC(base: V, key: []const u8, value: V, ic: *PropIC) void {
-        var probe: PropIC = .{};
-        CollectionOps.setStrSlow(base, key, value, &probe);
-        if (probe.shape_id != PropIC.empty) ic.record(probe.shape_id, probe.slot_idx);
+    inline fn arrayIdx(idx_f: f64, len: usize) ?usize {
+        if (idx_f >= 0.0 and idx_f < @as(f64, @floatFromInt(len))) {
+            const idx: usize = @intFromFloat(idx_f);
+            if (@as(f64, @floatFromInt(idx)) == idx_f) return idx;
+        }
+        return null;
+    }
+    inline fn setArrayFast(c: *Collection, idx: usize, value: V) bool {
+        if (value != .collection and value != .callable) {
+            c.items[idx].replace(value);
+            return true;
+        }
+        if (comptime use_arc) if (value == .collection and c.refs == 1 and !c.has_weak and value.collection.id != c.id) {
+            c.items[idx].replace(value);
+            return true;
+        };
+        if (value == .collection and value.collection.kind == .object and c.items.len == 1) return false;
+        CollectionOps.checkCycleIdx(c, idx, value);
+        c.items[idx].replace(value);
+        return true;
     }
     inline fn getNumBorrowed(base: V, idx_f: f64) V {
         if (base == .collection) {
             const c = base.collection;
-            if (c.kind == .array and idx_f >= 0.0 and @trunc(idx_f) == idx_f) {
-                if (idx_f < @as(f64, @floatFromInt(c.items.len))) return c.items[@intFromFloat(idx_f)].read();
-                if (idx_f < 4294967295.0 and c.props == null) return .undef;
+            if (c.kind == .array) {
+                if (arrayIdx(idx_f, c.items.len)) |idx| return c.items[idx].read();
+                if (idx_f >= 0.0 and idx_f < 4294967295.0 and @trunc(idx_f) == idx_f and c.props == null) return .undef;
             }
         }
         return @call(.never_inline, getNumSlow, .{ base, idx_f });
@@ -267,26 +263,9 @@ const ShapeTable = struct {
     inline fn setNumBorrowed(base: V, idx_f: f64, value: V) void {
         if (base == .collection) {
             const c = base.collection;
-            if (c.kind == .array and !c.is_frozen and idx_f >= 0.0 and idx_f < @as(f64, @floatFromInt(c.items.len)) and @trunc(idx_f) == idx_f) {
-                const idx: usize = @intFromFloat(idx_f);
-                if (value != .collection and value != .callable) {
-                    c.items[idx].replace(value);
-                    return;
-                }
-                if (comptime use_arc) {
-                    if (value == .collection and c.refs == 1 and !c.has_weak and value.collection.id != c.id) {
-                        c.items[idx].replace(value);
-                        return;
-                    }
-                }
-                if (value == .collection and value.collection.kind == .object and c.items.len == 1) {
-                    @call(.never_inline, setNumSlow, .{ base, idx_f, value });
-                    return;
-                }
-                CollectionOps.checkCycleIdx(c, idx, value);
-                c.items[idx].replace(value);
-                return;
-            }
+            if (c.kind == .array and !c.is_frozen) if (arrayIdx(idx_f, c.items.len)) |idx| {
+                if (setArrayFast(c, idx, value)) return;
+            };
         }
         @call(.never_inline, setNumSlow, .{ base, idx_f, value });
     }
@@ -493,22 +472,14 @@ const ShapeTable = struct {
                 stored.drop();
                 fail("write requires an existing property or array index");
             }
-            if (!self.is_extensible) {
-                stored.drop();
-                _ = Flow.throwError("TypeError", "Cannot add property, object is not extensible");
-                return;
-            }
+            if (!self.is_extensible) return CollectionOps.dropTypeErr(stored, "Cannot add property, object is not extensible");
             const old_len = self.items.len;
             self.resizeItems(@as(usize, idx) + 1);
             if (idx > old_len) @memset(self.items[old_len..idx], .undef);
             self.items[idx] = stored;
             return;
         }
-        if (!self.is_extensible) {
-            stored.drop();
-            _ = Flow.throwError("TypeError", "Cannot add property, object is not extensible");
-            return;
-        }
+        if (!self.is_extensible) return CollectionOps.dropTypeErr(stored, "Cannot add property, object is not extensible");
         const props = CallableProps.ensureExpando(self);
         if (props.lookup(prop_name)) |dest| dest.replace(stored) else props.appendPair(str(prop_name), stored);
     }

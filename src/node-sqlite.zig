@@ -63,7 +63,8 @@ const NodeSqlite = struct {
     extern "c" fn sqlite3_column_decltype(stmt: *Sqlite3Stmt, col: c_int) ?[*:0]const u8;
 
     const DbState = struct { id: u64, handle: ?*Sqlite3 = null, path: []u8 = &.{}, read_only: bool = false, fk_enabled: bool = true, read_bigints: bool = false, allow_bare: bool = true, allow_unknown: bool = false, return_arrays: bool = false };
-    const StmtState = struct { id: u64, db_id: u64, handle: ?*Sqlite3Stmt = null, read_bigints: bool = false, allow_bare: bool = true, allow_unknown: bool = false, return_arrays: bool = false };
+    const RowCache = struct { col_count: usize, unique_count: usize, shape_id: u32, has_dups: bool, has_special: bool, key_vals: []V, slot_map: []u32 };
+    const StmtState = struct { id: u64, db_id: u64, handle: ?*Sqlite3Stmt = null, read_bigints: bool = false, allow_bare: bool = true, allow_unknown: bool = false, return_arrays: bool = false, row_cache: ?RowCache = null };
     const OpenStmtCtx = struct { st: *StmtState, stmt: *Sqlite3Stmt, db: *Sqlite3 };
     const DbSimpleOp = enum { is_open, open, close, dispose };
 
@@ -73,9 +74,10 @@ const NodeSqlite = struct {
 
     fn cleanup() void {
         if (comptime sqlite_has_extra) Extra.cleanupSessions();
-        for (stmts.items) |s| if (s.handle) |h| {
-            _ = sqlite3_finalize(h);
-        };
+        for (stmts.items) |*s| {
+            if (comptime sqlite_has_extra) Extra.freeRowCache(&s.row_cache);
+            if (s.handle) |h| _ = sqlite3_finalize(h);
+        }
         stmts.deinit(allocator);
         stmts = .empty;
         for (dbs.items) |d| {
@@ -176,9 +178,12 @@ const NodeSqlite = struct {
     }
     fn closeDbState(st: *DbState) void {
         if (comptime sqlite_has_extra) Extra.closeDbSessions(st.id);
-        for (stmts.items) |*s| if (s.db_id == st.id and s.handle != null) {
-            _ = sqlite3_finalize(s.handle);
-            s.handle = null;
+        for (stmts.items) |*s| if (s.db_id == st.id) {
+            if (comptime sqlite_has_extra) Extra.freeRowCache(&s.row_cache);
+            if (s.handle != null) {
+                _ = sqlite3_finalize(s.handle);
+                s.handle = null;
+            }
         };
         if (st.handle) |h| {
             _ = sqlite3_close_v2(h);
@@ -377,15 +382,6 @@ const NodeSqlite = struct {
             else => .nil,
         };
     }
-    fn setOrAppendPair(pairs: *std.ArrayList(V), cname: []const u8, val: V) void {
-        var j: usize = 0;
-        while (j < pairs.items.len) : (j += 2) if (eq(u8, pairs.items[j].str.bytes, cname)) {
-            pairs.items[j + 1].replace(val);
-            return;
-        };
-        pairs.append(allocator, RtHelpers.makeStr(cname)) catch @panic("out of memory");
-        pairs.append(allocator, val) catch @panic("out of memory");
-    }
     fn readRow(st: *StmtState, stmt: *Sqlite3Stmt) ?V {
         const count_c = sqlite3_column_count(stmt);
         const count: usize = if (count_c > 0) @intCast(count_c) else 0;
@@ -398,16 +394,7 @@ const NodeSqlite = struct {
             };
             return Collection.make(true, items);
         }
-        var pairs: std.ArrayList(V) = .empty;
-        defer pairs.deinit(allocator);
-        for (0..count) |i| {
-            const val = readColValue(stmt, @intCast(i), st.read_bigints) orelse {
-                Builtins.release(pairs.items);
-                return null;
-            };
-            setOrAppendPair(&pairs, if (sqlite3_column_name(stmt, @intCast(i))) |p| std.mem.span(p) else "", val);
-        }
-        return Collection.make(false, pairs.items);
+        if (comptime sqlite_has_extra) return Extra.readRowObj(st, stmt, count) else unreachable;
     }
     fn collectRows(ctx: OpenStmtCtx, args: []const V) ?V {
         if (!bindParams(ctx.st, ctx.db, ctx.stmt, args)) return null;

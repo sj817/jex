@@ -28,24 +28,35 @@ import {
 import { wrapBuiltinFn } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
 
+const wfn = (
+  env: ScopeEnv,
+  site: Node,
+  op: string,
+  arity: number,
+  throws: boolean,
+  needsArc: boolean,
+  arcMsg?: string,
+): IR => wrapBuiltinFn(env, site, { kind: 'builtin_fn', op, arity, throws, needsArc, arcMsg })
+
 function wrapGlobalCall(env: ScopeEnv, site: Node, name: string): IR {
-  const needsArc = name === 'queueMicrotask' || name === 'fetch' || timerCalls.has(name)
+  const isTimer = timerCalls.has(name)
   const arcMsg =
     name === 'queueMicrotask'
       ? 'Promise and async require ARC'
       : name === 'fetch'
         ? 'fetch requires ARC'
-        : timerCalls.has(name)
+        : isTimer
           ? 'timers require ARC'
           : undefined
-  return wrapBuiltinFn(env, site, {
-    kind: 'builtin_fn',
-    op: `global_${name}`,
-    arity: 1,
-    throws: throwingGlobalCalls.has(name) || timerCalls.has(name),
-    needsArc,
+  return wfn(
+    env,
+    site,
+    `global_${name}`,
+    1,
+    throwingGlobalCalls.has(name) || isTimer,
+    Boolean(arcMsg),
     arcMsg,
-  })
+  )
 }
 
 const builtinCtorValues = new Map<string, [string, number, boolean, boolean]>([
@@ -78,8 +89,8 @@ const builtinCtorValues = new Map<string, [string, number, boolean, boolean]>([
   ['Proxy', ['proxy_new', 2, true, true]],
   ['BigInt', ['global_BigInt', 1, true, false]],
   ['Symbol', ['global_Symbol', 1, false, false]],
-  ...typedArraySpecs.map(([name, tag]): [string, [string, number, boolean, boolean]] => [
-    name,
+  ...typedArraySpecs.map(([n, tag]): [string, [string, number, boolean, boolean]] => [
+    n,
     [`ta_${tag}_new`, 1, true, false],
   ]),
 ])
@@ -94,13 +105,7 @@ function wrapConsoleMethod(env: ScopeEnv, site: Node, prop: string): IR {
     }
     return ['named', id, 1]
   }
-  return wrapBuiltinFn(env, site, {
-    kind: 'builtin_fn',
-    op: `console_${prop}`,
-    arity: 1,
-    throws: false,
-    needsArc: false,
-  })
+  return wfn(env, site, `console_${prop}`, 1, false, false)
 }
 
 function materializeConsole(env: ScopeEnv, site: Node): IR {
@@ -116,16 +121,7 @@ function materializeSubtle(env: ScopeEnv, site: Node): IR {
   const subtlePairs: IR[] = []
   for (const name of subtleCalls) {
     env.state.objectMethods.add(name)
-    subtlePairs.push(
-      ['str', name],
-      wrapBuiltinFn(env, site, {
-        kind: 'builtin_fn',
-        op: `subtle_${name}`,
-        arity: 2,
-        throws: true,
-        needsArc: true,
-      }),
-    )
+    subtlePairs.push(['str', name], wfn(env, site, `subtle_${name}`, 2, true, true))
   }
   return ['object', ...subtlePairs]
 }
@@ -136,13 +132,7 @@ function materializeCrypto(env: ScopeEnv, site: Node): IR {
     env.state.objectMethods.add(name)
     pairs.push(
       ['str', name],
-      wrapBuiltinFn(env, site, {
-        kind: 'builtin_fn',
-        op: `crypto_${name}`,
-        arity: 1,
-        throws: name === 'getRandomValues',
-        needsArc: name === 'getRandomValues',
-      }),
+      wfn(env, site, `crypto_${name}`, 1, name === 'getRandomValues', name === 'getRandomValues'),
     )
   }
   if (!env.state.noArc) pairs.push(['str', 'subtle'], materializeSubtle(env, site))
@@ -163,13 +153,7 @@ const perfMethodSpecs: readonly [string, number, boolean][] = [
 function wrapPerfMethod(env: ScopeEnv, site: Node, name: string): IR {
   const spec = perfMethodSpecs.find(([m]) => m === name)
   env.state.objectMethods.add(name)
-  return wrapBuiltinFn(env, site, {
-    kind: 'builtin_fn',
-    op: `perf_${name}`,
-    arity: spec ? spec[1] : 1,
-    throws: spec ? spec[2] : false,
-    needsArc: false,
-  })
+  return wfn(env, site, `perf_${name}`, spec ? spec[1] : 1, spec ? spec[2] : false, false)
 }
 
 function materializePerformance(env: ScopeEnv, site: Node): IR {
@@ -559,7 +543,6 @@ export function lowerSiblingClosures(
   out.push(['set', envSlot, ['undefined']])
   return out
 }
-
 export function lowerFunctionExpr(
   env: ScopeEnv,
   n: ArrowFunctionExpression | OxcFunction,
@@ -590,6 +573,10 @@ export function lowerFunctionExpr(
       privates: env.privates,
       classSelfs: env.classSelfs,
       selfFn: fnName ? { name: fnName, id, arity } : undefined,
+      selfFns:
+        ownName && selfName && ownName !== selfName
+          ? new Map([[selfName, { name: selfName, id, arity }]])
+          : undefined,
       hasThis: hasThis || n.type !== 'ArrowFunctionExpression',
       hasArguments: n.type !== 'ArrowFunctionExpression',
       isAsync: n.async,

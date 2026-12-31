@@ -2,9 +2,14 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { lower } from '../src/frontend.ts'
+import { stage38Alpha68Tests } from './c-alpha68.ts'
 import { stage33CDirectSubstrHttp63Tests } from './c-direct-substr-http-63.ts'
 import { stage36CMarkedCli66Tests } from './c-marked-cli-66.ts'
 import { stage35CNbHttpExpress65Tests } from './c-nb-http-express-65.ts'
+import { stage39NpmCommander68Tests } from './c-npm-commander-68.ts'
+import { stage42HonoMatrix68Tests } from './c-npm-hono-matrix-68.ts'
+import { stage41NpmInfra68Tests } from './c-npm-infra-68.ts'
+import { stage40NpmYaml68Tests } from './c-npm-yaml-68.ts'
 import { stage37CRegexHono67Tests } from './c-regex-hono-67.ts'
 import { stage32CSlabPicHttp62Tests } from './c-slab-pic-http-62.ts'
 import { stage34CSraSoaDefineIc64Tests } from './c-sra-soa-defineic-64.ts'
@@ -13,17 +18,26 @@ import { stage28Ecosystem58Tests } from './ecosystem-58.ts'
 import { stage29Ecosystem59Tests } from './ecosystem-59.ts'
 import { stage30Ecosystem60Tests } from './ecosystem-60.ts'
 import { moduleTests } from './modules.ts'
+import {
+  formatStageResultMarker,
+  getCacheStats,
+  matchesFilters,
+  parseCliArgs,
+  resetCacheStats,
+  runNodeBaselineCached,
+  runStagePool,
+  type StageSpec,
+  stripResultMarker,
+} from './parallel-runner.ts'
 import { cli, runOk, spawnAsync, TestRunner, win } from './runner.ts'
 import { stdlibExtraTests } from './stdlib.ts'
 
-const tempRoot = resolve(import.meta.dirname, '../.jex/tmp')
-mkdirSync(tempRoot, { recursive: true })
-const tmp = mkdtempSync(join(tempRoot, 'jex test '))
+type StageEntry = StageSpec & {
+  register: (runner: TestRunner, tmp: string) => void
+}
 
-try {
-  const runner = new TestRunner(tmp)
-  const { compare, checkCollections, rejectCall, checkUncaught } = runner
-
+function registerCoreExamples(runner: TestRunner, tmp: string): void {
+  const { compare } = runner
   compare('examples/fib.ts', [])
   compare('examples/modern.ts', [])
   compare('examples/classes.ts', [])
@@ -59,12 +73,13 @@ try {
   `,
   )
   compare(test, [])
+}
 
-  // Read counters from stderr so native stdout still has to match Node exactly.
+function registerCoreMemory(runner: TestRunner, tmp: string): void {
   const memoryFile = resolve('examples/memory.ts')
   const runs = [['short'], ['long'], ['short', '世界'], ['short', '']]
   const baselinePromise = Promise.all(
-    runs.map((args) => runOk(process.execPath, [memoryFile, ...args])),
+    runs.map((args) => runNodeBaselineCached(memoryFile, args, spawnAsync)),
   )
   for (const mode of ['arc', 'no-arc']) {
     runner.add(async () => {
@@ -98,7 +113,10 @@ try {
       }
     })
   }
+}
 
+function registerCoreCollections(runner: TestRunner, tmp: string): void {
+  const { checkCollections, rejectCall } = runner
   const collections = join(tmp, 'collections.ts')
   writeFileSync(
     collections,
@@ -175,6 +193,11 @@ try {
       lower('shared.ts', 'function counter(){let n=0;return ()=>{n++;return n}}', { noArc: true }),
     /shared mutable capture requires ARC/,
   )
+  registerCoreCollectionsPart2(runner, tmp)
+}
+
+function registerCoreCollectionsPart2(runner: TestRunner, tmp: string): void {
+  const { checkCollections, rejectCall, checkUncaught } = runner
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/exceptions.ts', flags, [[], ['long']], async (binary) => {
       await checkUncaught(binary, 'uncaught', /Uncaught Error: bad9/)
@@ -250,18 +273,10 @@ try {
     await rejectCall(noArcGuard, 'set-add', /collection mutation requires ARC/)
     await rejectCall(noArcGuard, 'iter-bind', /iterator variable requires ARC/)
   })
-  stdlibExtraTests(runner)
-  stage28Ecosystem58Tests(runner)
-  stage29Ecosystem59Tests(runner)
-  stage30Ecosystem60Tests(runner)
-  stage31CStartupJson61Tests(runner)
-  stage32CSlabPicHttp62Tests(runner)
-  stage33CDirectSubstrHttp63Tests(runner)
-  stage34CSraSoaDefineIc64Tests(runner)
-  stage35CNbHttpExpress65Tests(runner)
-  stage36CMarkedCli66Tests(runner)
-  stage37CRegexHono67Tests(runner)
+}
 
+function registerCoreMutationInvalid(runner: TestRunner, tmp: string): void {
+  const { checkCollections, rejectCall } = runner
   const mutation = join(tmp, 'mutation.ts')
   const source = `
     function update(v: any) { v.name = "new" + 1 }
@@ -330,13 +345,221 @@ try {
   for (const code of invalid) {
     assert.throws(() => lower('invalid.ts', code), /invalid\.ts:\d+:\d+/)
   }
+  runner.add(async () => {
+    console.log(
+      'PASS',
+      invalid.length + 211,
+      'invalid sources, 273 no-ARC writes, 87 invalid runtime operations and 10 uncaught errors verified',
+    )
+  })
+}
 
-  await runner.runAll()
+const stages: StageEntry[] = [
+  {
+    id: 'core-examples',
+    label: 'Core Examples & Modules',
+    weight: 30,
+    register: registerCoreExamples,
+  },
+  { id: 'core-memory', label: 'Core Memory ARC/No-ARC', weight: 40, register: registerCoreMemory },
+  {
+    id: 'core-collections',
+    label: 'Core Collections & Runtime',
+    weight: 60,
+    register: registerCoreCollections,
+  },
+  {
+    id: 'core-mutation-invalid',
+    label: 'Core Mutation & Invalid',
+    weight: 20,
+    register: registerCoreMutationInvalid,
+  },
+  {
+    id: 'stdlib',
+    label: 'Stdlib Stages (1-27)',
+    weight: 100,
+    register: (r) => stdlibExtraTests(r),
+  },
+  {
+    id: 'stage28-ecosystem-58',
+    label: 'Stage 28 Ecosystem 58',
+    weight: 50,
+    register: (r) => stage28Ecosystem58Tests(r),
+  },
+  {
+    id: 'stage29-ecosystem-59',
+    label: 'Stage 29 Ecosystem 59',
+    weight: 50,
+    register: (r) => stage29Ecosystem59Tests(r),
+  },
+  {
+    id: 'stage30-ecosystem-60',
+    label: 'Stage 30 Ecosystem 60',
+    weight: 50,
+    register: (r) => stage30Ecosystem60Tests(r),
+  },
+  {
+    id: 'stage31-c-startup-json-61',
+    label: 'Stage 31 Startup JSON 61',
+    weight: 55,
+    register: (r) => stage31CStartupJson61Tests(r),
+  },
+  {
+    id: 'stage32-c-slab-pic-http-62',
+    label: 'Stage 32 Slab PIC HTTP 62',
+    weight: 55,
+    register: (r) => stage32CSlabPicHttp62Tests(r),
+  },
+  {
+    id: 'stage33-c-direct-substr-http-63',
+    label: 'Stage 33 Direct Substr HTTP 63',
+    weight: 55,
+    register: (r) => stage33CDirectSubstrHttp63Tests(r),
+  },
+  {
+    id: 'stage34-c-sra-soa-defineic-64',
+    label: 'Stage 34 SRA SOA DefineIC 64',
+    weight: 55,
+    register: (r) => stage34CSraSoaDefineIc64Tests(r),
+  },
+  {
+    id: 'stage35-c-nb-http-express-65',
+    label: 'Stage 35 NB HTTP Express 65',
+    weight: 60,
+    register: (r) => stage35CNbHttpExpress65Tests(r),
+  },
+  {
+    id: 'stage36-c-marked-cli-66',
+    label: 'Stage 36 Marked CLI 66',
+    weight: 65,
+    register: (r) => stage36CMarkedCli66Tests(r),
+  },
+  {
+    id: 'stage37-c-regex-hono-67',
+    label: 'Stage 37 Regex Hono 67',
+    weight: 65,
+    register: (r) => stage37CRegexHono67Tests(r),
+  },
+  {
+    id: 'stage38-c-alpha68',
+    label: 'Stage 38 Alpha 68 Kernel & Compact',
+    weight: 60,
+    register: (r) => stage38Alpha68Tests(r),
+  },
+  {
+    id: 'stage39-c-npm-commander-68',
+    label: 'Stage 39 NPM Commander 68',
+    weight: 65,
+    register: (r) => stage39NpmCommander68Tests(r),
+  },
+  {
+    id: 'stage40-c-npm-yaml-68',
+    label: 'Stage 40 NPM YAML 68',
+    weight: 70,
+    register: (r) => stage40NpmYaml68Tests(r),
+  },
+  {
+    id: 'stage41-c-npm-infra-68',
+    label: 'Stage 41 NPM Infra 68',
+    weight: 60,
+    register: (r) => stage41NpmInfra68Tests(r),
+  },
+  {
+    id: 'stage42-c-npm-hono-matrix-68',
+    label: 'Stage 42 NPM Hono Matrix 68',
+    weight: 75,
+    register: (r) => stage42HonoMatrix68Tests(r),
+  },
+]
+
+async function runWorkerStage(stageId: string, jobs: number, noCache: boolean): Promise<void> {
+  const stage = stages.find((s) => s.id === stageId)
+  if (!stage) {
+    throw Error(
+      `unknown --worker-stage: ${stageId}. Available: ${stages.map((s) => s.id).join(', ')}`,
+    )
+  }
+  if (noCache) process.env.JEX_NO_NODE_CACHE = '1'
+  resetCacheStats()
+  const tempRoot = resolve(import.meta.dirname, '../.jex/tmp')
+  mkdirSync(tempRoot, { recursive: true })
+  const tmp = mkdtempSync(join(tempRoot, `jex-s-${stage.id}-`))
+  const started = performance.now()
+  let status = 0
+  let cases = 0
+  try {
+    const runner = new TestRunner(tmp)
+    stage.register(runner, tmp)
+    await runner.runAll({ jobs })
+    cases = runner.cases
+  } catch (err) {
+    status = 1
+    console.error(err)
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+    const durationMs = Math.round(performance.now() - started)
+    const stats = getCacheStats()
+    console.log(
+      formatStageResultMarker({
+        id: stage.id,
+        label: stage.label,
+        status,
+        durationMs,
+        cases,
+        cacheHits: stats.hits,
+        cacheMisses: stats.misses,
+        cacheBypassed: stats.bypassed,
+      }),
+    )
+    if (status !== 0) process.exitCode = 1
+  }
+}
+
+async function runCoordinator(jobs: number, filters: string[], noCache: boolean): Promise<void> {
+  const matched = stages.filter((s) => matchesFilters(s, filters))
+  if (!matched.length) {
+    throw Error(
+      `no stages matched --filter ${filters.join(',')}. Available: ${stages.map((s) => s.id).join(', ')}`,
+    )
+  }
+  const entryScript = resolve(import.meta.dirname, 'run.ts')
+  const started = performance.now()
+  const results = await runStagePool(entryScript, matched, { jobs, noCache })
+  const wallMs = Math.round(performance.now() - started)
+
+  let totalCases = 0
+  let totalHits = 0
+  let totalMisses = 0
+  let totalBypassed = 0
+  let failures = 0
+
+  for (const res of results) {
+    const out = stripResultMarker(res.stdout)
+    if (out) console.log(out)
+    if (res.status !== 0) {
+      failures++
+      if (res.stderr.trim()) console.error(res.stderr.trim())
+      console.error(`FAIL STAGE ${res.id} (${res.durationMs}ms, exit=${res.status})`)
+    } else {
+      console.log(
+        `STAGE OK ${res.id} (${res.durationMs}ms, cases=${res.cases}, cache=${res.cacheHits}h/${res.cacheMisses}m/${res.cacheBypassed}b)`,
+      )
+    }
+    totalCases += res.cases
+    totalHits += res.cacheHits
+    totalMisses += res.cacheMisses
+    totalBypassed += res.cacheBypassed
+  }
+
   console.log(
-    'PASS',
-    invalid.length + 211,
-    'invalid sources, 273 no-ARC writes, 87 invalid runtime operations and 10 uncaught errors verified',
+    `SUMMARY stages=${results.length - failures}/${results.length} jobs=${jobs} wall=${wallMs}ms cases=${totalCases} node_cache=${totalHits}hits/${totalMisses}misses/${totalBypassed}bypassed`,
   )
-} finally {
-  rmSync(tmp, { recursive: true, force: true })
+  if (failures > 0) process.exitCode = 1
+}
+
+const opts = parseCliArgs(process.argv.slice(2))
+if (opts.workerStage) {
+  await runWorkerStage(opts.workerStage, opts.jobs, opts.noCache)
+} else {
+  await runCoordinator(opts.jobs, opts.filters, opts.noCache)
 }

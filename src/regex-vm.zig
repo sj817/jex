@@ -22,7 +22,7 @@ const RegexVm = struct {
     backward: bool = false,
 
     const max_steps: usize = 500_000;
-    const max_stack_caps: usize = 16;
+    const max_stack_caps: usize = 32;
     const max_stack_reps: usize = 8;
 
     const CapSave = struct {
@@ -342,11 +342,17 @@ const RegexVm = struct {
         const start_anchored = !re.flags.multiline and re.code.len > 0 and re.code[0] == .anchor_start;
         if (start_anchored and from > 0) return null;
         const only_once = anchored or start_anchored;
-        const lead_char: ?u16 = if (!re.flags.ignore_case and re.code.len > 0 and re.code[0] == .char) blk: {
-            const c = re.code[0].char;
+        const lead_pc: usize = if (start_anchored) 1 else 0;
+        const lead_char: ?u16 = if (!re.flags.ignore_case and re.code.len > lead_pc and re.code[lead_pc] == .char) blk: {
+            const c = re.code[lead_pc].char;
             break :blk if (!re.flags.isUnicode() or c < 0xD800 or c > 0xDFFF) c else null;
         } else null;
-        if (lead_char) |ch| if (only_once and (from >= input.len or input[from] != ch)) return null;
+        if (only_once and !re.flags.ignore_case) {
+            var p = lead_pc;
+            while (p < re.code.len and re.code[p] == .char) : (p += 1) {
+                if (from + (p - lead_pc) >= input.len or input[from + (p - lead_pc)] != re.code[p].char) return null;
+            }
+        }
         const cap_n = re.capture_count;
         const rep_n = re.rep_slots;
         var starts_buf: [max_stack_caps]?usize = undefined;

@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { join, resolve } from 'node:path'
+import { runNodeBaselineCached } from './parallel-runner.ts'
 
 export const win = process.platform === 'win32'
 export const cli = resolve(import.meta.dirname, '../jex.ts')
@@ -106,7 +107,7 @@ export class TestRunner implements RunnerHooks {
       }
       for (const args of inputs) {
         const [expected, actual] = await Promise.all([
-          runOk(process.execPath, [resolved, ...args]),
+          runNodeBaselineCached(resolved, args, spawnAsync),
           runOk(exe, args, {
             cwd: dir,
             env: win ? { SystemRoot: process.env.SystemRoot, PATH: '' } : { PATH: '' },
@@ -131,7 +132,7 @@ export class TestRunner implements RunnerHooks {
       for (const args of inputs) {
         const [p, expected] = await Promise.all([
           spawnAsync(exe, args, { timeout: 180000 }),
-          runOk(process.execPath, [file, ...args]),
+          runNodeBaselineCached(file, args, spawnAsync),
         ])
         assert.equal(p.status, 0, `${file} ${flags.join(' ')} ${args.join(' ')}\n${p.stderr}`)
         assert.equal(p.stdout, expected)
@@ -169,7 +170,7 @@ export class TestRunner implements RunnerHooks {
     assert.match(p.stderr, /JEX_COLLECTIONS created=(\d+) destroyed=\1 /)
   }
 
-  async runAll() {
+  async runAll(options?: { jobs?: number }) {
     if (!this.tasks.length) return
     // Warm the generator cache with the first task before fanning out workers.
     await this.tasks[0]()
@@ -177,9 +178,11 @@ export class TestRunner implements RunnerHooks {
     let firstError: unknown = null
     const envJobs = Number(process.env.JEX_TEST_JOBS)
     const limit =
-      Number.isInteger(envJobs) && envJobs > 0
-        ? envJobs
-        : Math.min(Math.max(2, availableParallelism() - 1), 12)
+      options?.jobs && Number.isInteger(options.jobs) && options.jobs > 0
+        ? options.jobs
+        : Number.isInteger(envJobs) && envJobs > 0
+          ? envJobs
+          : Math.min(Math.max(2, availableParallelism()), 10)
     const workers = Array.from({ length: Math.min(limit, this.tasks.length - 1) }, async () => {
       while (firstError === null && cursor < this.tasks.length) {
         const next = this.tasks[cursor++]

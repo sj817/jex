@@ -167,9 +167,10 @@ const HttpNbIo = struct {
         if (fds.len == 0) return 0;
         return if (comptime is_win) WinWs.api.WSAPoll(fds.ptr, @intCast(fds.len), timeout_ms) else @intCast(std.posix.poll(fds, timeout_ms) catch 0);
     }
-    fn hasConnToken(value: []const u8, token: []const u8) bool {
+    fn hasConnToken(value: []const u8, comptime token: []const u8) bool {
+        if (HttpSwar.eqlLower(value, token)) return true;
         var it = std.mem.splitScalar(u8, value, ',');
-        while (it.next()) |part| if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, part, " \t"), token)) return true;
+        while (it.next()) |part| if (HttpSwar.eqlLower(std.mem.trim(u8, part, " \t"), token)) return true;
         return false;
     }
     fn writeDec(buf: *[24]u8, val: usize) []const u8 {
@@ -355,10 +356,10 @@ const HttpNbIo = struct {
             if (self.closed) return false;
             var has_cl, var has_te, var has_te_chunked, var has_conn, var resp_close = .{ false, false, false, false, false };
             for (headers) |h| {
-                if (std.ascii.eqlIgnoreCase(h.name, "content-length")) has_cl = true else if (std.ascii.eqlIgnoreCase(h.name, "transfer-encoding")) {
+                if (HttpSwar.eqlLower(h.name, "content-length")) has_cl = true else if (HttpSwar.eqlLower(h.name, "transfer-encoding")) {
                     has_te = true;
                     has_te_chunked = has_te_chunked or hasConnToken(h.value, "chunked");
-                } else if (std.ascii.eqlIgnoreCase(h.name, "connection")) {
+                } else if (HttpSwar.eqlLower(h.name, "connection")) {
                     has_conn = true;
                     resp_close = resp_close or hasConnToken(h.value, "close");
                 }
@@ -369,16 +370,7 @@ const HttpNbIo = struct {
             var hlen: usize, var use_heap = .{ 0, false };
             var hheap: std.ArrayList(u8) = .empty;
             defer if (use_heap) hheap.deinit(allocator);
-            const fast_line: ?[]const u8 = if (status_msg.len > 0) null else switch (status_code) {
-                200 => "HTTP/1.1 200 OK\r\n",
-                201 => "HTTP/1.1 201 Created\r\n",
-                204 => "HTTP/1.1 204 No Content\r\n",
-                304 => "HTTP/1.1 304 Not Modified\r\n",
-                400 => "HTTP/1.1 400 Bad Request\r\n",
-                404 => "HTTP/1.1 404 Not Found\r\n",
-                500 => "HTTP/1.1 500 Internal Server Error\r\n",
-                else => null,
-            };
+            const fast_line: ?[]const u8 = if (status_msg.len > 0) null else HttpSwar.statusLine(status_code);
             if (fast_line) |l| appendBuf(&hheap, &hstack, &hlen, &use_heap, l) else {
                 var cbuf: [24]u8 = undefined;
                 inline for (.{ "HTTP/1.1 ", writeDec(&cbuf, status_code), " ", if (status_msg.len > 0) status_msg else NodeHttpServer.statusPhrase(status_code), "\r\n" }) |s| appendBuf(&hheap, &hstack, &hlen, &use_heap, s);
@@ -424,7 +416,7 @@ const HttpNbIo = struct {
         }
         fn parseAndAdvanceHead(self: *Conn) bool {
             const avail = self.read_buf.items[self.read_pos..self.read_len];
-            const end_idx = std.mem.indexOf(u8, avail, "\r\n\r\n") orelse {
+            const end_idx = HttpSwar.findHeaderEnd(avail) orelse {
                 if (avail.len > max_header_bytes) self.closeSocket();
                 return false;
             };
@@ -457,10 +449,10 @@ const HttpNbIo = struct {
                     const n_off: u32 = @intCast(cur + (@intFromPtr(nm.ptr) - @intFromPtr(line.ptr)));
                     const v_off: u32 = @intCast(cur + (@intFromPtr(vl.ptr) - @intFromPtr(line.ptr)));
                     self.hdr_spans.append(allocator, .{ .name_off = n_off, .name_len = @intCast(nm.len), .val_off = v_off, .val_len = @intCast(vl.len) }) catch @panic("out of memory");
-                    if (std.ascii.eqlIgnoreCase(nm, "connection")) {
+                    if (HttpSwar.eqlLower(nm, "connection")) {
                         saw_close = saw_close or hasConnToken(vl, "close");
                         saw_keep = saw_keep or hasConnToken(vl, "keep-alive");
-                    } else if (std.ascii.eqlIgnoreCase(nm, "content-length")) {
+                    } else if (HttpSwar.eqlLower(nm, "content-length")) {
                         content_length = std.fmt.parseInt(usize, vl, 10) catch {
                             self.closeSocket();
                             return false;
@@ -469,7 +461,7 @@ const HttpNbIo = struct {
                             self.closeSocket();
                             return false;
                         }
-                    } else if (std.ascii.eqlIgnoreCase(nm, "transfer-encoding")) is_chunked = is_chunked or hasConnToken(vl, "chunked") else if (std.ascii.eqlIgnoreCase(nm, "expect")) expect_100 = expect_100 or std.ascii.eqlIgnoreCase(vl, "100-continue");
+                    } else if (HttpSwar.eqlLower(nm, "transfer-encoding")) is_chunked = is_chunked or hasConnToken(vl, "chunked") else if (HttpSwar.eqlLower(nm, "expect")) expect_100 = expect_100 or HttpSwar.eqlLower(vl, "100-continue");
                 }
                 cur += if (cur + l_rel < raw_head.len) l_rel + 2 else l_rel;
             }

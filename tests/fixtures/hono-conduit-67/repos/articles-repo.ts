@@ -53,6 +53,15 @@ export class ArticlesRepo {
   private readonly findIdBySlugStmt: StatementSync
   private readonly addFavStmt: StatementSync
   private readonly delFavStmt: StatementSync
+  private readonly findBySlugStmt: StatementSync
+  private readonly listAllStmt: StatementSync
+  private readonly countAllStmt: StatementSync
+  private readonly listTagStmt: StatementSync
+  private readonly countTagStmt: StatementSync
+  private readonly listAuthorStmt: StatementSync
+  private readonly countAuthorStmt: StatementSync
+  private readonly listTagAuthorStmt: StatementSync
+  private readonly countTagAuthorStmt: StatementSync
 
   constructor(db: DatabaseSync) {
     this.db = db
@@ -72,6 +81,25 @@ export class ArticlesRepo {
       'INSERT OR IGNORE INTO favorites (user_id, article_id) VALUES (?, ?)',
     )
     this.delFavStmt = db.prepare('DELETE FROM favorites WHERE user_id = ? AND article_id = ?')
+    const baseSelect =
+      'SELECT a.id, a.slug, a.title, a.description, a.body, ' +
+      'u.username AS author_username, u.bio AS author_bio, u.image AS author_image, ' +
+      '(SELECT COUNT(*) FROM favorites f WHERE f.article_id = a.id) AS favorites_count, ' +
+      '(SELECT COUNT(*) FROM favorites f WHERE f.article_id = a.id AND f.user_id = ?) AS favorited ' +
+      'FROM articles a INNER JOIN users u ON u.id = a.author_id '
+    const tagCond =
+      'EXISTS (SELECT 1 FROM article_tags at INNER JOIN tags t ON t.id = at.tag_id WHERE at.article_id = a.id AND t.name = ?)'
+    const authCond = 'u.username = ?'
+    const baseCount = 'SELECT COUNT(*) AS cnt FROM articles a INNER JOIN users u ON u.id = a.author_id '
+    this.findBySlugStmt = db.prepare(baseSelect + 'WHERE a.slug = ?')
+    this.listAllStmt = db.prepare(baseSelect + 'ORDER BY a.id ASC LIMIT ? OFFSET ?')
+    this.countAllStmt = db.prepare(baseCount)
+    this.listTagStmt = db.prepare(baseSelect + 'WHERE ' + tagCond + ' ORDER BY a.id ASC LIMIT ? OFFSET ?')
+    this.countTagStmt = db.prepare(baseCount + 'WHERE ' + tagCond)
+    this.listAuthorStmt = db.prepare(baseSelect + 'WHERE ' + authCond + ' ORDER BY a.id ASC LIMIT ? OFFSET ?')
+    this.countAuthorStmt = db.prepare(baseCount + 'WHERE ' + authCond)
+    this.listTagAuthorStmt = db.prepare(baseSelect + 'WHERE ' + tagCond + ' AND ' + authCond + ' ORDER BY a.id ASC LIMIT ? OFFSET ?')
+    this.countTagAuthorStmt = db.prepare(baseCount + 'WHERE ' + tagCond + ' AND ' + authCond)
   }
 
   private uniqueSlug(title: string): string {
@@ -133,55 +161,34 @@ export class ArticlesRepo {
   }
 
   findBySlug(slug: string, viewerId: number | null): ArticleView | null {
-    const vid = viewerId ?? -1
-    const stmt = this.db.prepare(
-      [
-        'SELECT a.id, a.slug, a.title, a.description, a.body,',
-        '  u.username AS author_username, u.bio AS author_bio, u.image AS author_image,',
-        '  (SELECT COUNT(*) FROM favorites f WHERE f.article_id = a.id) AS favorites_count,',
-        '  (SELECT COUNT(*) FROM favorites f WHERE f.article_id = a.id AND f.user_id = ?) AS favorited',
-        'FROM articles a',
-        'INNER JOIN users u ON u.id = a.author_id',
-        'WHERE a.slug = ?',
-      ].join(' '),
-    )
-    const row = stmt.get(vid, slug) as unknown as RawArticleRow | undefined
+    const row = this.findBySlugStmt.get(viewerId ?? -1, slug) as unknown as RawArticleRow | undefined
     return row ? this.hydrate(row) : null
   }
 
   list(filter: ListArticlesFilter): { articles: ArticleView[]; articlesCount: number } {
     const vid = filter.viewerId ?? -1
-    const where: string[] = []
-    const params: (string | number)[] = []
-    if (filter.tag) {
-      where.push(
-        'EXISTS (SELECT 1 FROM article_tags at INNER JOIN tags t ON t.id = at.tag_id WHERE at.article_id = a.id AND t.name = ?)',
-      )
-      params.push(filter.tag.toLowerCase())
+    const tag = filter.tag ? filter.tag.toLowerCase() : ''
+    const author = filter.author ?? ''
+    let rows: RawArticleRow[]
+    let countRow: { cnt: number }
+    if (tag && author) {
+      rows = this.listTagAuthorStmt.all(vid, tag, author, filter.limit, filter.offset) as unknown as RawArticleRow[]
+      countRow = this.countTagAuthorStmt.get(tag, author) as unknown as { cnt: number }
+    } else if (tag) {
+      rows = this.listTagStmt.all(vid, tag, filter.limit, filter.offset) as unknown as RawArticleRow[]
+      countRow = this.countTagStmt.get(tag) as unknown as { cnt: number }
+    } else if (author) {
+      rows = this.listAuthorStmt.all(vid, author, filter.limit, filter.offset) as unknown as RawArticleRow[]
+      countRow = this.countAuthorStmt.get(author) as unknown as { cnt: number }
+    } else {
+      rows = this.listAllStmt.all(vid, filter.limit, filter.offset) as unknown as RawArticleRow[]
+      countRow = this.countAllStmt.get() as unknown as { cnt: number }
     }
-    if (filter.author) {
-      where.push('u.username = ?')
-      params.push(filter.author)
+    const articles: ArticleView[] = new Array(rows.length)
+    for (let i = 0; i < rows.length; i++) {
+      articles[i] = this.hydrate(rows[i])
     }
-    const whereSql = where.length > 0 ? 'WHERE ' + where.join(' AND ') : ''
-    const sql = [
-      'SELECT a.id, a.slug, a.title, a.description, a.body,',
-      '  u.username AS author_username, u.bio AS author_bio, u.image AS author_image,',
-      '  (SELECT COUNT(*) FROM favorites f WHERE f.article_id = a.id) AS favorites_count,',
-      '  (SELECT COUNT(*) FROM favorites f WHERE f.article_id = a.id AND f.user_id = ?) AS favorited',
-      'FROM articles a',
-      'INNER JOIN users u ON u.id = a.author_id',
-      whereSql,
-      'ORDER BY a.id ASC',
-      'LIMIT ? OFFSET ?',
-    ].join(' ')
-    const rows = this.db.prepare(sql).all(vid, ...params, filter.limit, filter.offset) as unknown as RawArticleRow[]
-    const countSql = 'SELECT COUNT(*) AS cnt FROM articles a INNER JOIN users u ON u.id = a.author_id ' + whereSql
-    const countRow = this.db.prepare(countSql).get(...params) as unknown as { cnt: number }
-    return {
-      articles: rows.map((row) => this.hydrate(row)),
-      articlesCount: Number(countRow.cnt),
-    }
+    return { articles, articlesCount: Number(countRow.cnt) }
   }
 
   favorite(slug: string, userId: number): ArticleView | null {

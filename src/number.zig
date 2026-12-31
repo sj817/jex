@@ -3,10 +3,58 @@ const NumberBuiltin = struct {
     const eq = std.mem.eql;
     const nan = std.math.nan(f64);
     const inf = std.math.inf(f64);
-    const spaces = [_]u16{ 9, 10, 11, 12, 13, 32, 160, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff };
+    const ws_mask: u64 = (@as(u64, 1) << 0x09) | (@as(u64, 1) << 0x0A) | (@as(u64, 1) << 0x0B) | (@as(u64, 1) << 0x0C) | (@as(u64, 1) << 0x0D) | (@as(u64, 1) << 0x20);
+    const dec2 = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
+    const spaces = [_]u16{ 160, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff };
     var rng_seeded: bool = false;
     var rng_state: [4]u64 = .{ 0, 0, 0, 0 };
 
+    fn copyAscii(src: []const u8) V {
+        if (src.len <= 1) return if (src.len == 0) str("") else str(ascii_chars[src[0]..][0..1]);
+        if (!use_arc) return String.copy(src);
+        const mem = String.allocInline(src.len);
+        @memcpy(mem.dst, src);
+        @as(*String.Header, @ptrFromInt(mem.owner & ~@as(usize, 1))).alloc_len = src.len | (@as(usize, 1) << String.len_shift);
+        return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
+    }
+    fn formatUint(v: u64, buf: *[24]u8, neg: bool) []const u8 {
+        var pos: usize = 24;
+        var n = v;
+        while (n >= 100) : (n /= 100) {
+            pos -= 2;
+            @memcpy(buf[pos..][0..2], dec2[@as(usize, @intCast(n % 100)) * 2 ..][0..2]);
+        }
+        if (n >= 10) {
+            pos -= 2;
+            @memcpy(buf[pos..][0..2], dec2[@as(usize, @intCast(n)) * 2 ..][0..2]);
+        } else {
+            pos -= 1;
+            buf[pos] = '0' + @as(u8, @intCast(n));
+        }
+        if (neg) {
+            pos -= 1;
+            buf[pos] = '-';
+        }
+        return buf[pos..24];
+    }
+    fn fastNumText(n: f64, buf: *[64]u8) []const u8 {
+        if (n == 0) return "0";
+        if (n >= -9007199254740991.0 and n <= 9007199254740991.0 and @trunc(n) == n) {
+            const neg = n < 0;
+            const mag: u64 = @intFromFloat(@abs(n));
+            if (mag < 100 and !neg) return if (mag < 10) ascii_chars['0' + @as(usize, @intCast(mag)) ..][0..1] else dec2[@as(usize, @intCast(mag)) * 2 ..][0..2];
+            return formatUint(mag, buf[0..24], neg);
+        }
+        return num(n).text(buf);
+    }
+    fn fastNumStr(n: f64) V {
+        if (n == 0) return str("0");
+        var buf: [64]u8 = undefined;
+        const s = fastNumText(n, &buf);
+        if (n >= 0 and n < 100 and @trunc(n) == n) return str(s);
+        if (std.math.isNan(n) or std.math.isInf(n)) return str(s);
+        return copyAscii(s);
+    }
     fn seedRng() void {
         var raw: [32]u8 = undefined;
         global_io.randomSecure(&raw) catch global_io.random(&raw);
@@ -37,41 +85,47 @@ const NumberBuiltin = struct {
         return num(@as(f64, @floatFromInt(result >> 11)) * (1.0 / 9007199254740992.0));
     }
 
-    fn isSpaceUnit(u: u16) bool {
+    inline fn isAsciiWs(b: u8) bool {
+        return b < 64 and ((ws_mask >> @intCast(b)) & 1) != 0;
+    }
+    pub inline fn isSpaceUnit(u: u16) bool {
+        if (u < 64) return isAsciiWs(@intCast(u));
         for (spaces) |sp| if (u == sp) return true;
         return false;
     }
-    fn trimUtf8(bytes: []const u8) []const u8 {
-        var start: usize = 0;
-        while (start < bytes.len) {
-            const len = std.unicode.utf8ByteSequenceLength(bytes[start]) catch break;
-            if (start + len > bytes.len) break;
-            const cp = std.unicode.utf8Decode(bytes[start..][0..len]) catch break;
-            if (cp > 0xFFFF or !isSpaceUnit(@intCast(cp))) break;
-            start += len;
-        }
-        var end = bytes.len;
-        while (end > start) {
-            var pos = end - 1;
-            while (pos > start and (bytes[pos] & 0xC0) == 0x80) pos -= 1;
-            const len = std.unicode.utf8ByteSequenceLength(bytes[pos]) catch break;
-            if (pos + len != end) break;
-            const cp = std.unicode.utf8Decode(bytes[pos..end]) catch break;
-            if (cp > 0xFFFF or !isSpaceUnit(@intCast(cp))) break;
-            end = pos;
-        }
-        return bytes[start..end];
+    fn wsLenAt(bytes: []const u8, pos: usize) usize {
+        const b = bytes[pos];
+        if (b < 0x80) return if (isAsciiWs(b)) 1 else 0;
+        const len = std.unicode.utf8ByteSequenceLength(b) catch return 0;
+        if (pos + len > bytes.len) return 0;
+        const cp = std.unicode.utf8Decode(bytes[pos..][0..len]) catch return 0;
+        if (cp <= 0xFFFF and isSpaceUnit(@intCast(cp))) return len;
+        return 0;
     }
     fn trimStartUtf8(bytes: []const u8) []const u8 {
-        var start: usize = 0;
-        while (start < bytes.len) {
-            const len = std.unicode.utf8ByteSequenceLength(bytes[start]) catch break;
-            if (start + len > bytes.len) break;
-            const cp = std.unicode.utf8Decode(bytes[start..][0..len]) catch break;
-            if (cp > 0xFFFF or !isSpaceUnit(@intCast(cp))) break;
-            start += len;
+        var i: usize = 0;
+        while (i < bytes.len) {
+            const step = wsLenAt(bytes, i);
+            if (step == 0) break;
+            i += step;
         }
-        return bytes[start..];
+        return bytes[i..];
+    }
+    fn trimUtf8(bytes: []const u8) []const u8 {
+        const t = trimStartUtf8(bytes);
+        var end = t.len;
+        while (end > 0) {
+            var pos = end - 1;
+            if (t[pos] < 0x80) {
+                if (!isAsciiWs(t[pos])) break;
+                end = pos;
+                continue;
+            }
+            while (pos > 0 and (t[pos] & 0xC0) == 0x80) pos -= 1;
+            if (wsLenAt(t[0..end], pos) != end - pos) break;
+            end = pos;
+        }
+        return t[0..end];
     }
     fn digitValue(c: u8) ?u8 {
         if (c >= '0' and c <= '9') return c - '0';
@@ -165,6 +219,7 @@ const NumberBuiltin = struct {
         if (args.len == 0) return str("");
         const v = args[0];
         if (v == .str) return v.read();
+        if (v == .num) return fastNumStr(v.num);
         if (comptime feat.bigint) if (v == .collection and v.collection.kind == .bigint) return String.adopt(v.collection.data.bigint.?.toDecimalAlloc());
         if (comptime feat.symbol) if (v == .collection and v.collection.kind == .symbol) return String.adopt(v.collection.data.symbol.?.toStringAlloc());
         if (comptime feat.regex) if (v == .collection and v.collection.kind == .regexp) return RegexBuiltin.formatRegex(v.collection.data.regex.?);
@@ -197,7 +252,7 @@ const NumberBuiltin = struct {
             }
         }
         var buf: [64]u8 = undefined;
-        return String.adopt(allocator.dupe(u8, Builtins.asText(v, &buf)) catch @panic("out of memory"));
+        return copyAscii(Builtins.asText(v, &buf));
     }
     fn numberCall(args: []const V) V {
         defer Builtins.release(args);
@@ -397,10 +452,7 @@ const NumberBuiltin = struct {
             return Flow.throwError("RangeError", "toFixed() digits argument must be between 0 and 100");
         if (std.math.isNan(n)) return str("NaN");
         if (std.math.isInf(n)) return str(if (n < 0) "-Infinity" else "Infinity");
-        if (@abs(n) >= 1e21) {
-            var buf: [64]u8 = undefined;
-            return String.adopt(allocator.dupe(u8, num(n).text(&buf)) catch @panic("out of memory"));
-        }
+        if (@abs(n) >= 1e21) return fastNumStr(n);
         return formatFixed(n, @intFromFloat(raw));
     }
     fn numberMethod(comptime name: []const u8, n: f64, args: []const V) V {
@@ -414,12 +466,7 @@ const NumberBuiltin = struct {
             if (!std.math.isFinite(raw) or raw < 2 or raw > 36)
                 return Flow.throwError("RangeError", "toString() radix must be between 2 and 36");
             const radix: u8 = @intFromFloat(raw);
-            if (radix == 10) {
-                if (n == 0) return str("0");
-                var buf: [64]u8 = undefined;
-                return String.adopt(allocator.dupe(u8, num(n).text(&buf)) catch @panic("out of memory"));
-            }
-            return formatRadix(n, radix);
+            return if (radix == 10) fastNumStr(n) else formatRadix(n, radix);
         }
         fail("unsupported number method");
     }
@@ -445,33 +492,14 @@ const NumberBuiltin = struct {
         }
         const x = Builtins.arg(args, 0).numeric();
         if (comptime eq(u8, name, "clz32")) return num(@floatFromInt(@clz(toUint32(x))));
-        if (comptime eq(u8, name, "imul")) {
-            const a: i32 = @bitCast(toUint32(x));
-            const b: i32 = @bitCast(toUint32(Builtins.arg(args, 1).numeric()));
-            return num(@floatFromInt(a *% b));
-        }
-        if (comptime eq(u8, name, "fround")) {
-            if (std.math.isNan(x) or std.math.isInf(x) or x == 0) return num(x);
-            return num(@floatCast(@as(f32, @floatCast(x))));
-        }
-        if (comptime eq(u8, name, "f16round")) {
-            if (std.math.isNan(x) or std.math.isInf(x) or x == 0) return num(x);
-            return num(@floatCast(@as(f16, @floatCast(x))));
-        }
-        if (comptime eq(u8, name, "cbrt")) return num(std.math.cbrt(x));
-        if (comptime eq(u8, name, "expm1")) return num(std.math.expm1(x));
-        if (comptime eq(u8, name, "log1p")) return num(std.math.log1p(x));
+        if (comptime eq(u8, name, "imul")) return num(@floatFromInt(@as(i32, @bitCast(toUint32(x))) *% @as(i32, @bitCast(toUint32(Builtins.arg(args, 1).numeric())))));
+        if (comptime eq(u8, name, "fround")) return num(if (std.math.isNan(x) or std.math.isInf(x) or x == 0) x else @floatCast(@as(f32, @floatCast(x))));
+        if (comptime eq(u8, name, "f16round")) return num(if (std.math.isNan(x) or std.math.isInf(x) or x == 0) x else @floatCast(@as(f16, @floatCast(x))));
         if (comptime eq(u8, name, "tan")) return num(@tan(x));
-        if (comptime eq(u8, name, "asin")) return num(std.math.asin(x));
-        if (comptime eq(u8, name, "acos")) return num(std.math.acos(x));
-        if (comptime eq(u8, name, "atan")) return num(std.math.atan(x));
         if (comptime eq(u8, name, "atan2")) return num(std.math.atan2(x, Builtins.arg(args, 1).numeric()));
-        if (comptime eq(u8, name, "sinh")) return num(std.math.sinh(x));
-        if (comptime eq(u8, name, "cosh")) return num(std.math.cosh(x));
-        if (comptime eq(u8, name, "tanh")) return num(std.math.tanh(x));
-        if (comptime eq(u8, name, "asinh")) return num(std.math.asinh(x));
-        if (comptime eq(u8, name, "acosh")) return num(std.math.acosh(x));
-        if (comptime eq(u8, name, "atanh")) return num(std.math.atanh(x));
+        inline for (.{ .{ "cbrt", std.math.cbrt }, .{ "expm1", std.math.expm1 }, .{ "log1p", std.math.log1p }, .{ "asin", std.math.asin }, .{ "acos", std.math.acos }, .{ "atan", std.math.atan }, .{ "sinh", std.math.sinh }, .{ "cosh", std.math.cosh }, .{ "tanh", std.math.tanh }, .{ "asinh", std.math.asinh }, .{ "acosh", std.math.acosh }, .{ "atanh", std.math.atanh } }) |p| {
+            if (comptime eq(u8, name, p[0])) return num(p[1](x));
+        }
         fail("unknown Math function");
     }
 };

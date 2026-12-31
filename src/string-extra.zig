@@ -1,17 +1,45 @@
 const StringExtra = struct {
     const eq = std.mem.eql;
+    inline fn swarCaseMask(w: u64, comptime lower: bool) u64 {
+        const lo: u64 = if (lower) 0x80 - 'A' else 0x80 - 'a';
+        const hi: u64 = if (lower) 0x7F - 'Z' else 0x7F - 'z';
+        return ((w +% (0x0101010101010101 * lo)) & ~(w +% (0x0101010101010101 * hi))) & 0x8080808080808080;
+    }
+    fn changeCaseSlow(bytes: []const u8, start: usize, comptime lower: bool) V {
+        const dst = if (use_arc) blk: {
+            const mem = String.allocInline(bytes.len);
+            @as(*String.Header, @ptrFromInt(mem.owner & ~@as(usize, 1))).alloc_len = bytes.len | (@as(usize, 1) << String.len_shift);
+            break :blk .{ .dst = mem.dst, .owner = mem.owner };
+        } else .{ .dst = allocator.alloc(u8, bytes.len) catch @panic("out of memory"), .owner = @as(usize, 0) };
+        if (start > 0) @memcpy(dst.dst[0..start], bytes[0..start]);
+        var i = start;
+        while (i + 8 <= bytes.len) : (i += 8) {
+            const w = std.mem.readInt(u64, bytes[i..][0..8], .little);
+            if ((w & 0x8080808080808080) != 0) fail("case conversion requires ASCII");
+            const m = swarCaseMask(w, lower);
+            std.mem.writeInt(u64, dst.dst[i..][0..8], if (lower) (w | (m >> 2)) else (w ^ (m >> 2)), .little);
+        }
+        while (i < bytes.len) : (i += 1) {
+            const b = bytes[i];
+            if (b >= 0x80) fail("case conversion requires ASCII");
+            dst.dst[i] = if (lower) (if (b >= 'A' and b <= 'Z') b + 32 else b) else (if (b >= 'a' and b <= 'z') b - 32 else b);
+        }
+        return if (use_arc) .{ .str = .{ .bytes = dst.dst, .owner = dst.owner } } else String.adopt(dst.dst);
+    }
     fn changeCase(base: V, comptime lower: bool) V {
         const bytes = base.str.bytes;
-        var changed = false;
-        for (bytes) |byte| {
-            if (!std.ascii.isAscii(byte)) fail("case conversion requires ASCII");
-            if (if (lower) (byte >= 'A' and byte <= 'Z') else (byte >= 'a' and byte <= 'z')) changed = true;
+        var i: usize = 0;
+        while (i + 8 <= bytes.len) : (i += 8) {
+            const w = std.mem.readInt(u64, bytes[i..][0..8], .little);
+            if ((w & 0x8080808080808080) != 0) fail("case conversion requires ASCII");
+            if (swarCaseMask(w, lower) != 0) return changeCaseSlow(bytes, i, lower);
         }
-        if (!changed) return base.read();
-        var stack: [256]u8 = undefined;
-        const dst = if (bytes.len <= 256) stack[0..bytes.len] else allocator.alloc(u8, bytes.len) catch @panic("out of memory");
-        for (bytes, 0..) |b, i| dst[i] = if (lower) std.ascii.toLower(b) else std.ascii.toUpper(b);
-        return if (bytes.len <= 256) String.copy(dst) else String.adopt(dst);
+        while (i < bytes.len) : (i += 1) {
+            const b = bytes[i];
+            if (b >= 0x80) fail("case conversion requires ASCII");
+            if (if (lower) (b >= 'A' and b <= 'Z') else (b >= 'a' and b <= 'z')) return changeCaseSlow(bytes, i, lower);
+        }
+        return base.read();
     }
     fn pad(s: []const u16, args: []const V, at_start: bool) V {
         const raw = Builtins.integer(Builtins.arg(args, 0));
@@ -81,8 +109,9 @@ const StringExtra = struct {
     inline fn sliceValue(comptime T: type, base: V, sub: []const T) V {
         return if (T == u8) String.sliceOf(base.str, sub) else Builtins.fromUnits(sub);
     }
+    const ws_mask: u64 = (@as(u64, 1) << 0x09) | (@as(u64, 1) << 0x0A) | (@as(u64, 1) << 0x0B) | (@as(u64, 1) << 0x0C) | (@as(u64, 1) << 0x0D) | (@as(u64, 1) << 0x20);
     inline fn isAsciiWs(b: u8) bool {
-        return b == ' ' or (b >= 0x09 and b <= 0x0d);
+        return b < 64 and ((ws_mask >> @intCast(b)) & 1) != 0;
     }
     fn utf8WsLenAt(bytes: []const u8, pos: usize) usize {
         const b0 = bytes[pos];
@@ -93,12 +122,7 @@ const StringExtra = struct {
         const b2 = bytes[pos + 2];
         return switch (b0) {
             0xE1 => if (b1 == 0x9A and b2 == 0x80) 3 else 0,
-            0xE2 => if (b1 == 0x80 and ((b2 >= 0x80 and b2 <= 0x8A) or b2 == 0xA8 or b2 == 0xA9 or b2 == 0xAF))
-                3
-            else if (b1 == 0x81 and b2 == 0x9F)
-                3
-            else
-                0,
+            0xE2 => if (b1 == 0x80 and ((b2 >= 0x80 and b2 <= 0x8A) or b2 == 0xA8 or b2 == 0xA9 or b2 == 0xAF)) 3 else if (b1 == 0x81 and b2 == 0x9F) 3 else 0,
             0xE3 => if (b1 == 0x80 and b2 == 0x80) 3 else 0,
             0xEF => if (b1 == 0xBB and b2 == 0xBF) 3 else 0,
             else => 0,
@@ -115,8 +139,17 @@ const StringExtra = struct {
         const bytes = base.str.bytes;
         var start: usize = 0;
         var end: usize = bytes.len;
-        if (comptime eq(u8, name, "trim") or eq(u8, name, "trimStart") or eq(u8, name, "trimLeft")) {
-            while (start < end) {
+        const do_start = comptime eq(u8, name, "trim") or eq(u8, name, "trimStart") or eq(u8, name, "trimLeft");
+        const do_end = comptime eq(u8, name, "trim") or eq(u8, name, "trimEnd") or eq(u8, name, "trimRight");
+        if (String.isAscii(base.str)) {
+            if (do_start) while (start < end and isAsciiWs(bytes[start])) {
+                start += 1;
+            };
+            if (do_end) while (end > start and isAsciiWs(bytes[end - 1])) {
+                end -= 1;
+            };
+        } else {
+            if (do_start) while (start < end) {
                 const b = bytes[start];
                 if (b < 0x80) {
                     if (!isAsciiWs(b)) break;
@@ -126,10 +159,8 @@ const StringExtra = struct {
                     if (step == 0) break;
                     start += step;
                 }
-            }
-        }
-        if (comptime eq(u8, name, "trim") or eq(u8, name, "trimEnd") or eq(u8, name, "trimRight")) {
-            while (end > start) {
+            };
+            if (do_end) while (end > start) {
                 const b = bytes[end - 1];
                 if (b < 0x80) {
                     if (!isAsciiWs(b)) break;
@@ -139,7 +170,7 @@ const StringExtra = struct {
                     if (step == 0 or end - start < step) break;
                     end -= step;
                 }
-            }
+            };
         }
         if (start == 0 and end == bytes.len) return base.read();
         return String.sliceOf(base.str, bytes[start..end]);

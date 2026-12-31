@@ -295,6 +295,56 @@ const RegexAscii = struct {
         }
         return null;
     }
+    inline fn checkByteInst(re: *const RegexObject, inst: RegInst, b: u8) ?bool {
+        return switch (inst) {
+            .char => |ch| if (ch >= 128) null else foldByte(b, re.flags.ignore_case) == foldByte(@intCast(ch), re.flags.ignore_case),
+            .class => |cls_idx| matchClass(re.classes[cls_idx], b),
+            .shorthand => |sh| matchShorthand(sh, b),
+            else => null,
+        };
+    }
+    fn matchAnchoredPrefix(re: *const RegexObject, input: []const u8, pos: usize, start_pc: usize) bool {
+        var pc = start_pc;
+        var off: usize = 0;
+        const ic = re.flags.ignore_case;
+        var skipped_rep = false;
+        while (pc < re.code.len) {
+            switch (re.code[pc]) {
+                .save_start, .save_end => pc += 1,
+                .char, .class, .shorthand => {
+                    if (pos + off >= input.len) {
+                        return switch (re.code[pc]) {
+                            .char => |ch| ch >= 128,
+                            else => false,
+                        };
+                    }
+                    const ok = checkByteInst(re, re.code[pc], input[pos + off]) orelse return true;
+                    if (!ok) return false;
+                    off += 1;
+                    pc += 1;
+                },
+                .rep_init => {
+                    if (skipped_rep or pc + 1 >= re.code.len or re.code[pc + 1] != .rep_step) return true;
+                    const r = re.code[pc + 1].rep_step;
+                    const max_n = r.max orelse return true;
+                    if (r.min != 0 or r.body >= re.code.len or re.code[r.body] != .char or re.code[r.body].char >= 128) return true;
+                    if (r.body + 1 >= re.code.len or re.code[r.body + 1] != .jmp or re.code[r.body + 1].jmp != pc + 1) return true;
+                    const rep_b = foldByte(@intCast(re.code[r.body].char), ic);
+                    var after_pc = r.after;
+                    while (after_pc < re.code.len and (re.code[after_pc] == .save_start or re.code[after_pc] == .save_end)) after_pc += 1;
+                    if (after_pc >= re.code.len) return true;
+                    const after_accepts_rep = checkByteInst(re, re.code[after_pc], rep_b) orelse return true;
+                    if (after_accepts_rep) return true;
+                    const limit = @min(input.len, pos + off + max_n);
+                    while (pos + off < limit and foldByte(input[pos + off], ic) == rep_b) off += 1;
+                    skipped_rep = true;
+                    pc = after_pc;
+                },
+                else => return true,
+            }
+        }
+        return true;
+    }
     fn execCore(re: *const RegexObject, input: []const u8, from: usize, anchored: bool, comptime with_groups: bool, ext_groups: ?[]?RegexVm.Span) ?(if (with_groups) RegexVm.Match else RegexVm.Span) {
         if (re.fast_alt_mask != 0) {
             const sp = matchFastAlt(re, input, from, anchored) orelse return null;
@@ -309,23 +359,22 @@ const RegexAscii = struct {
         if (start_anchored and from > 0) return null;
         const ml_anchored = re.flags.multiline and re.code.len > 0 and re.code[0] == .anchor_start;
         const only_once = anchored or start_anchored;
+        const lead_pc: usize = if (start_anchored or ml_anchored) 1 else 0;
+        if (only_once and !matchAnchoredPrefix(re, input, from, lead_pc)) return null;
         var has_lead = false;
         var lead_b: u8 = 0;
         var lead_ic_alpha = false;
         var has_cls_lead = false;
         var lead_mask: u128 = 0;
-        if (re.code.len > 0 and re.code[0] == .char and re.code[0].char < 128) {
-            has_lead = true;
-            lead_b = @intCast(re.code[0].char);
-            lead_ic_alpha = re.flags.ignore_case and ((lead_b >= 'a' and lead_b <= 'z') or (lead_b >= 'A' and lead_b <= 'Z'));
-        } else if (re.code.len > 0 and re.code[0] == .class) {
-            has_cls_lead = true;
-            lead_mask = re.classes[re.code[0].class].ascii_mask;
-        }
-        if (has_lead and only_once) {
-            if (from >= input.len or foldByte(input[from], re.flags.ignore_case) != foldByte(lead_b, re.flags.ignore_case)) return null;
-        } else if (has_cls_lead and only_once) {
-            if (from >= input.len or ((lead_mask >> @intCast(input[from])) & 1) == 0) return null;
+        if (!only_once and !ml_anchored and re.code.len > 0) {
+            if (re.code[0] == .char and re.code[0].char < 128) {
+                has_lead = true;
+                lead_b = @intCast(re.code[0].char);
+                lead_ic_alpha = re.flags.ignore_case and ((lead_b >= 'a' and lead_b <= 'z') or (lead_b >= 'A' and lead_b <= 'Z'));
+            } else if (re.code[0] == .class) {
+                has_cls_lead = true;
+                lead_mask = re.classes[re.code[0].class].ascii_mask;
+            }
         }
         const cap_n = re.capture_count;
         const rep_n = re.rep_slots;
@@ -349,6 +398,12 @@ const RegexAscii = struct {
         };
         var pos = from;
         while (pos <= input.len) {
+            if (ml_anchored and !matchAnchoredPrefix(re, input, pos, 1)) {
+                if (pos == input.len) break;
+                const nl = std.mem.indexOfAnyPos(u8, input, pos, "\r\n") orelse return null;
+                pos = nl + 1;
+                continue;
+            }
             if (has_lead and !only_once) pos = findLeadPos(input, pos, lead_b, lead_ic_alpha) orelse return null;
             if (has_cls_lead and !only_once) pos = findMaskPos(input, pos, lead_mask) orelse return null;
             if (cap_n > 0) {

@@ -14,28 +14,33 @@ function readBody(req: IncomingMessage): Promise<string> {
   })
 }
 
-function buildRequestHeaders(req: IncomingMessage): Headers {
-  const headers = new Headers()
-  const keys = Object.keys(req.headers)
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i]
-    const v = req.headers[k]
-    if (typeof v === 'string') headers.set(k, v)
-    else if (Array.isArray(v)) headers.set(k, v.join(', '))
-  }
-  return headers
+function buildRequestHeadersInit(req: IncomingMessage): Record<string, string> | undefined {
+  const src = req.headers
+  const auth = src.authorization
+  const inm = src['if-none-match']
+  const ct = src['content-type']
+  const origin = src.origin
+  if (!auth && !inm && !ct && !origin) return undefined
+  const out: Record<string, string> = {}
+  if (typeof auth === 'string') out.authorization = auth
+  if (typeof inm === 'string') out['if-none-match'] = inm
+  if (typeof ct === 'string') out['content-type'] = ct
+  if (typeof origin === 'string') out.origin = origin
+  return out
 }
 
 async function sendWebResponse(res: ServerResponse, webRes: Response): Promise<void> {
-  res.statusCode = webRes.status
+  const outHeaders: Record<string, string> = {}
   webRes.headers.forEach((value, key) => {
-    res.setHeader(key, value)
+    outHeaders[key] = value
   })
   if (webRes.status === 204 || webRes.status === 304) {
+    res.writeHead(webRes.status, outHeaders)
     res.end()
     return
   }
   const text = await webRes.text()
+  res.writeHead(webRes.status, outHeaders)
   res.end(text)
 }
 
@@ -73,14 +78,16 @@ function startHttpServer(port: number, withSeed: boolean): Promise<number> {
     }
     const method = req.method ?? 'GET'
     const url = 'http://127.0.0.1:' + port + rawUrl
-    const headers = buildRequestHeaders(req)
+    const headers = buildRequestHeadersInit(req)
     const hasBody = method !== 'GET' && method !== 'HEAD'
     const body = hasBody ? await readBody(req) : undefined
-    const request = new Request(url, {
-      method,
-      headers,
-      body: hasBody && body && body.length > 0 ? body : undefined,
-    })
+    const request = hasBody
+      ? new Request(url, {
+          method,
+          headers,
+          body: body && body.length > 0 ? body : undefined,
+        })
+      : new Request(url, headers ? { method, headers } : { method })
     const response = await instance.app.fetch(request)
     await sendWebResponse(res, response)
   })

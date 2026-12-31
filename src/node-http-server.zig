@@ -1,4 +1,88 @@
 // Native node:http server runtime: HttpHeaderPair, PendingExchange, ExchangePool, HttpServer, HttpServerRuntime, NodeHttpServer.
+// SWAR 64-bit case-folding header matcher, stride-4 head-end scanner, and pre-baked status line table.
+const HttpSwar = struct {
+    inline fn foldMask(comptime s: []const u8) u64 {
+        comptime var m: u64 = 0;
+        inline for (s, 0..) |c, i| {
+            if (c >= 'a' and c <= 'z') m |= (@as(u64, 0x20) << @intCast(i * 8));
+        }
+        return m;
+    }
+    inline fn eq8(p: []const u8, off: usize, comptime lit: *const [8]u8) bool {
+        const w = std.mem.readInt(u64, p[off..][0..8], .little);
+        return (w | comptime foldMask(lit)) == comptime std.mem.readInt(u64, lit, .little);
+    }
+    inline fn eq4(p: []const u8, off: usize, comptime lit: *const [4]u8) bool {
+        const w = std.mem.readInt(u32, p[off..][0..4], .little);
+        return (w | comptime @as(u32, @truncate(foldMask(lit)))) == comptime std.mem.readInt(u32, lit, .little);
+    }
+    inline fn eq2(p: []const u8, off: usize, comptime lit: *const [2]u8) bool {
+        const w = std.mem.readInt(u16, p[off..][0..2], .little);
+        return (w | comptime @as(u16, @truncate(foldMask(lit)))) == comptime std.mem.readInt(u16, lit, .little);
+    }
+    inline fn eqTail(p: []const u8, comptime lit: []const u8) bool {
+        if (comptime lit.len >= 8) {
+            return eq8(p, 0, lit[0..8]) and eqTail(p[8..], lit[8..]);
+        } else if (comptime lit.len >= 4) {
+            return eq4(p, 0, lit[0..4]) and eqTail(p[4..], lit[4..]);
+        } else if (comptime lit.len >= 2) {
+            return eq2(p, 0, lit[0..2]) and eqTail(p[2..], lit[2..]);
+        } else if (comptime lit.len == 1) {
+            const c = lit[0];
+            return if (c >= 'a' and c <= 'z') (p[0] | 0x20) == c else p[0] == c;
+        }
+        return true;
+    }
+    inline fn eqlLower(name: []const u8, comptime lower: []const u8) bool {
+        if (name.len != lower.len) return false;
+        return eqTail(name, lower);
+    }
+    inline fn matchStaticLower(name: []const u8) ?[]const u8 {
+        return switch (name.len) {
+            4 => if (eq4(name, 0, "host")) "host" else if (eq4(name, 0, "etag")) "etag" else if (eq4(name, 0, "date")) "date" else if (eq4(name, 0, "vary")) "vary" else null,
+            6 => if (eqTail(name, "accept")) "accept" else if (eqTail(name, "origin")) "origin" else if (eqTail(name, "cookie")) "cookie" else if (eqTail(name, "expect")) "expect" else null,
+            7 => if (eqTail(name, "referer")) "referer" else null,
+            8 => if (eq8(name, 0, "location")) "location" else null,
+            10 => if (eqTail(name, "connection")) "connection" else if (eqTail(name, "user-agent")) "user-agent" else if (eqTail(name, "keep-alive")) "keep-alive" else if (eqTail(name, "set-cookie")) "set-cookie" else null,
+            12 => if (eqTail(name, "content-type")) "content-type" else if (eqTail(name, "x-powered-by")) "x-powered-by" else null,
+            13 => if (eqTail(name, "authorization")) "authorization" else if (eqTail(name, "if-none-match")) "if-none-match" else if (eqTail(name, "cache-control")) "cache-control" else null,
+            14 => if (eqTail(name, "content-length")) "content-length" else if (eqTail(name, "sec-fetch-mode")) "sec-fetch-mode" else if (eqTail(name, "sec-fetch-site")) "sec-fetch-site" else if (eqTail(name, "sec-fetch-dest")) "sec-fetch-dest" else null,
+            15 => if (eqTail(name, "accept-encoding")) "accept-encoding" else if (eqTail(name, "accept-language")) "accept-language" else if (eqTail(name, "x-forwarded-for")) "x-forwarded-for" else null,
+            16 => if (eqTail(name, "content-encoding")) "content-encoding" else if (eqTail(name, "x-requested-with")) "x-requested-with" else null,
+            17 => if (eqTail(name, "transfer-encoding")) "transfer-encoding" else null,
+            else => null,
+        };
+    }
+    inline fn findHeaderEnd(buf: []const u8) ?usize {
+        if (buf.len < 4) return null;
+        const target: u32 = comptime std.mem.readInt(u32, "\r\n\r\n", .little);
+        var i: usize = 0;
+        while (i + 4 <= buf.len) {
+            if (std.mem.readInt(u32, buf[i..][0..4], .little) == target) return i;
+            const b = buf[i + 3];
+            i += if (b == '\r' or b == '\n') 1 else 4;
+        }
+        return null;
+    }
+    inline fn statusLine(code: u16) ?[]const u8 {
+        return switch (code) {
+            200 => "HTTP/1.1 200 OK\r\n",
+            201 => "HTTP/1.1 201 Created\r\n",
+            204 => "HTTP/1.1 204 No Content\r\n",
+            301 => "HTTP/1.1 301 Moved Permanently\r\n",
+            302 => "HTTP/1.1 302 Found\r\n",
+            304 => "HTTP/1.1 304 Not Modified\r\n",
+            400 => "HTTP/1.1 400 Bad Request\r\n",
+            401 => "HTTP/1.1 401 Unauthorized\r\n",
+            403 => "HTTP/1.1 403 Forbidden\r\n",
+            404 => "HTTP/1.1 404 Not Found\r\n",
+            422 => "HTTP/1.1 422 Unprocessable Content\r\n",
+            500 => "HTTP/1.1 500 Internal Server Error\r\n",
+            else => null,
+        };
+    }
+};
+
 const HttpHeaderPair = struct { name: []const u8, value: []const u8, name_owned: bool = true, value_owned: bool = true };
 
 const PendingExchange = struct {

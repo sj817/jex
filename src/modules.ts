@@ -25,6 +25,7 @@ import {
   formatModuleError,
   isPackageMainEntry,
 } from './pkg-diag.ts'
+import { collectNoSideEffectsRanges, hasNoSideEffectsAnnotation } from './tree-shake.ts'
 
 export type Stmt = Statement | Directive
 export type BuiltinFnBinding = {
@@ -56,6 +57,7 @@ export type Unit = {
   varGlobals: number[]
   importChain: string[]
   dynamicImports: Map<string, Exports>
+  noSideEffectsFns?: Set<number>
 }
 type LocalExport = { site: Site; local: string; external: string }
 type ReexportRef = { site: Site; target: Exports; imported: string; exported: string }
@@ -70,6 +72,8 @@ export type ModuleRecord = {
   localExports: LocalExport[]
   reexports: ReexportRef[]
   imports: PendingImport[]
+  pureCommentEnds?: number[]
+  pureCode?: string
 }
 export type LinkerState = {
   resolver: ResolverFactory
@@ -125,10 +129,25 @@ export function bindName(unit: Unit, name: string, b: Binding, site: Site, own =
   return b
 }
 
-function registerFn(state: LinkerState, unit: Unit, n: OxcFunction) {
+function registerFn(state: LinkerState, rec: ModuleRecord, n: OxcFunction, checkStart?: number) {
+  const { unit } = rec
   if (!n.body) unit.fail(n, 'expected function body')
   const b = { kind: 'fn' as const, id: ++state.functions, n }
   unit.functions.push(b)
+  const ends = rec.pureCommentEnds
+  if (ends && ends.length > 0 && rec.pureCode !== undefined) {
+    const isPure =
+      hasNoSideEffectsAnnotation(rec.pureCode, ends, n.start) ||
+      (checkStart !== undefined && hasNoSideEffectsAnnotation(rec.pureCode, ends, checkStart))
+    if (isPure) {
+      let set = unit.noSideEffectsFns
+      if (!set) {
+        set = new Set()
+        unit.noSideEffectsFns = set
+      }
+      set.add(b.id)
+    }
+  }
   return b
 }
 
@@ -295,7 +314,13 @@ function isAmbientDecl(n: Node): boolean {
   return false
 }
 
-function declareStmt(state: LinkerState, rec: ModuleRecord, n: Stmt, publish = false) {
+function declareStmt(
+  state: LinkerState,
+  rec: ModuleRecord,
+  n: Stmt,
+  publish = false,
+  outerStart?: number,
+) {
   const { unit, exports } = rec
   if (isAmbientDecl(n)) return
   if (n.type === 'ClassDeclaration') {
@@ -307,7 +332,7 @@ function declareStmt(state: LinkerState, rec: ModuleRecord, n: Stmt, publish = f
   }
   if (n.type === 'FunctionDeclaration') {
     if (!n.id || !n.body) return unit.fail(n, 'expected a named function')
-    const b = registerFn(state, unit, n)
+    const b = registerFn(state, rec, n, outerStart)
     bindName(unit, n.id.name, b, n)
     if (publish) exports.set(n.id.name, b)
     return
@@ -349,7 +374,7 @@ function registerDefaultExport(state: LinkerState, rec: ModuleRecord, n: ExportD
     if (!binding) rec.unit.fail(d, 'missing class binding')
     rec.exports.set('default', binding)
   } else if (d.type === 'FunctionDeclaration') {
-    const b = registerFn(state, rec.unit, d)
+    const b = registerFn(state, rec, d, n.start)
     if (d.id) bindName(rec.unit, d.id.name, b, d)
     rec.exports.set('default', b)
   } else {
@@ -368,7 +393,7 @@ function registerNamedExport(state: LinkerState, rec: ModuleRecord, n: ExportNam
   if (n.exportKind === 'type') return
   if (n.attributes.length) rec.unit.fail(n, 'export attributes')
   if (n.declaration && isAmbientDecl(n.declaration)) return
-  if (n.declaration) declareStmt(state, rec, n.declaration, true)
+  if (n.declaration) declareStmt(state, rec, n.declaration, true, n.start)
   if (!n.source) {
     for (const s of n.specifiers) {
       if (s.exportKind === 'type') continue
@@ -437,6 +462,11 @@ export function loadModule(
     }
   }
   const rec = createRecord(file, importChain, fail, lineOf, meta, cjsExports)
+  const pureEnds = collectNoSideEffectsRanges(curCode, ast.comments)
+  if (pureEnds.length > 0) {
+    rec.pureCommentEnds = pureEnds
+    rec.pureCode = curCode
+  }
   state.records.set(file, rec)
   state.path.push(file)
 

@@ -20,7 +20,7 @@ const CollectionOps = struct {
         if (self.lookup(name)) |slot| {
             if (ic) |cache| if (self.shape_id != 0) {
                 const idx = self.slotIndex(slot);
-                if (idx < std.math.maxInt(u32)) cache.* = .{ .shape_id = self.shape_id, .slot_idx = @intCast(idx) };
+                if (idx < std.math.maxInt(u32)) cache.record(self.shape_id, @intCast(idx));
             };
             if (slot.* == .callable) if (slot.callable.env) |env| if (env.owner_slots != 0)
                 return CallableProps.rehydrateOwner(slot.*, base);
@@ -135,6 +135,10 @@ const CollectionOps = struct {
         defer key.drop();
         if (comptime feat.proxy) if (ProxyOps.isProxy(base)) return ProxyOps.trapGet(base, key, base);
         if (base == .callable) return CallableProps.getProp(base, key);
+        if (key == .num and base == .collection and base.collection.kind == .array) {
+            if (ShapeTable.arrayIdx(key.num, base.collection.items.len)) |idx| return base.collection.items[idx].read();
+            if (key.num >= 0.0 and key.num < 4294967295.0 and @trunc(key.num) == key.num and base.collection.props == null) return .undef;
+        }
         if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) return ShapeTable.getSymbolProp(base, key.collection.data.symbol.?.id);
         var buf: [64]u8 = undefined;
         return getStrSlow(base, Collection.property(key, &buf), null);
@@ -396,17 +400,17 @@ const CollectionOps = struct {
         if (self.kind != .object or self.shape_id == 0 or self.is_frozen) return;
         if (std.mem.eql(u8, prop_name, "constructor") or idx >= std.math.maxInt(u32)) return;
         if (self.class_id) |cid| if (!Class.canCacheSet(cid)) return;
-        ic.* = .{ .shape_id = self.shape_id, .slot_idx = @intCast(idx) };
+        ic.record(self.shape_id, @intCast(idx));
+    }
+    fn dropTypeErr(v: V, msg: []const u8) void {
+        v.drop();
+        _ = Flow.throwError("TypeError", msg);
     }
     fn definePropKey(base: V, key: ?V, prop_name: []const u8, value: V, ic: ?*PropIC) void {
         const self = base.collection;
         if (trySetAccessor(base, self, prop_name, value)) return;
         const slot = self.lookup(prop_name);
-        if (self.is_frozen) {
-            value.drop();
-            _ = Flow.throwError("TypeError", "Cannot assign to read only property of object");
-            return;
-        }
+        if (self.is_frozen) return dropTypeErr(value, "Cannot assign to read only property of object");
         if (comptime feat.obj_extra) if (self.kind == .object and std.mem.eql(u8, prop_name, "constructor") and Es2025Extra.tryAssignWeakCtor(self, value)) {
             self.shape_id = 0;
             if (slot) |dest| dest.replace(.undef);
@@ -420,11 +424,7 @@ const CollectionOps = struct {
             return;
         }
         if (self.kind == .array) return ShapeTable.defineArrayProp(self, prop_name, stored);
-        if (!self.is_extensible) {
-            stored.drop();
-            _ = Flow.throwError("TypeError", "Cannot add property, object is not extensible");
-            return;
-        }
+        if (!self.is_extensible) return dropTypeErr(stored, "Cannot add property, object is not extensible");
         self.appendPair(if (key) |kv| Objects.keyString(kv) else str(prop_name), stored);
         if (ic) |cache| cacheSetSlot(self, prop_name, self.items.len - 1, cache);
     }
@@ -441,21 +441,16 @@ const CollectionOps = struct {
         if (base != .collection or (base.collection.kind != .array and base.collection.kind != .object))
             fail("expected an array or plain object");
         const self = base.collection;
+        if (key == .num and self.kind == .array and !self.is_frozen) {
+            if (ShapeTable.arrayIdx(key.num, self.items.len)) |idx| if (ShapeTable.setArrayFast(self, idx, value)) return;
+        }
         if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
             if (self.kind != .object) fail("write requires an existing property or array index");
             const sslot = self.lookupSymbol(key.collection.data.symbol.?.id);
-            if (self.is_frozen) {
-                value.drop();
-                _ = Flow.throwError("TypeError", "Cannot assign to read only property of object");
-                return;
-            }
+            if (self.is_frozen) return dropTypeErr(value, "Cannot assign to read only property of object");
             checkCycleNamed(self, "[symbol]", value);
             if (sslot) |dest| return dest.replace(value);
-            if (!self.is_extensible) {
-                value.drop();
-                _ = Flow.throwError("TypeError", "Cannot add property, object is not extensible");
-                return;
-            }
+            if (!self.is_extensible) return dropTypeErr(value, "Cannot add property, object is not extensible");
             self.appendPair(key.read(), value);
             return;
         };
@@ -468,16 +463,8 @@ const CollectionOps = struct {
         if (self.kind != .object) fail("Object.assign target must be a plain object or instance");
         const is_sym = if (comptime feat.symbol) key == .collection and key.collection.kind == .symbol else false;
         const existing = if (is_sym) self.lookupSymbol(key.collection.data.symbol.?.id) else self.lookup(key.str.bytes);
-        if (self.is_frozen) {
-            value.drop();
-            _ = Flow.throwError("TypeError", "Cannot assign to read only property of object");
-            return;
-        }
-        if (existing == null and !self.is_extensible) {
-            value.drop();
-            _ = Flow.throwError("TypeError", "Cannot add property, object is not extensible");
-            return;
-        }
+        if (self.is_frozen) return dropTypeErr(value, "Cannot assign to read only property of object");
+        if (existing == null and !self.is_extensible) return dropTypeErr(value, "Cannot add property, object is not extensible");
         checkCycleNamed(self, if (is_sym) "[symbol]" else key.str.bytes, value);
         if (existing) |dest| return dest.replace(value);
         self.appendPair(key.read(), value);

@@ -2,9 +2,7 @@ const std = @import("std");
 fn globalSlot(i: usize) *V {
     if (globals.len == 0) unreachable;
     if (globals[i]) |*value| return value;
-    if (comptime @hasDecl(@This(), "initLazyGlobal")) {
-        if (@This().initLazyGlobal(i)) |value| return value;
-    }
+    if (comptime @hasDecl(@This(), "initLazyGlobal")) if (@This().initLazyGlobal(i)) |value| return value;
     fail("module variable used before initialization");
 }
 fn dropGlobals() void {
@@ -39,26 +37,48 @@ const String = struct {
     }
     bytes: []const u8,
     owner: if (use_arc) usize else bool = if (use_arc) 0 else false,
-    fn allocInline(len: usize) struct { dst: []u8, owner: usize } {
-        const raw = allocator.alignedAlloc(u8, .fromByteUnits(@alignOf(Header)), @sizeOf(Header) + len) catch @panic("out of memory");
-        const hdr: *Header = @ptrCast(raw.ptr);
-        hdr.* = .{ .refs = 1, .alloc_len = len };
+    const slab_classes = 4;
+    const slab_max_mag: usize = 256;
+    const slab_caps = [slab_classes]usize{ 32, 64, 128, 256 };
+    var slab_heads: [slab_classes]?*anyopaque = @splat(null);
+    var slab_counts: [slab_classes]usize = @splat(0);
+    inline fn slabClass(len: usize) usize {
+        return if (len <= 32) 0 else (@bitSizeOf(usize) - 5) - @clz(len - 1);
+    }
+    inline fn trackAlloc(n: usize) void {
         if (report_memory) {
             allocated += 1;
-            live_bytes += len;
+            live_bytes += n;
             peak_bytes = @max(peak_bytes, live_bytes);
         }
-        return .{ .dst = raw[@sizeOf(Header)..], .owner = @intFromPtr(raw.ptr) | 1 };
+    }
+    inline fn trackFree(n: usize) void {
+        if (report_memory) {
+            freed += 1;
+            live_bytes -= n;
+        }
+    }
+    fn allocInline(len: usize) struct { dst: []u8, owner: usize } {
+        const base: [*]align(@alignOf(Header)) u8 = if (len <= slab_caps[slab_classes - 1]) blk: {
+            const cls = slabClass(len);
+            if (slab_heads[cls]) |h| {
+                slab_heads[cls] = @as(*?*anyopaque, @ptrCast(@alignCast(h))).*;
+                slab_counts[cls] -= 1;
+                break :blk @ptrCast(@alignCast(h));
+            }
+            break :blk (allocator.alignedAlloc(u8, .fromByteUnits(@alignOf(Header)), @sizeOf(Header) + slab_caps[cls]) catch @panic("out of memory")).ptr;
+        } else (allocator.alignedAlloc(u8, .fromByteUnits(@alignOf(Header)), @sizeOf(Header) + len) catch @panic("out of memory")).ptr;
+        @as(*Header, @ptrCast(base)).* = .{ .refs = 1, .alloc_len = len };
+        trackAlloc(len);
+        return .{ .dst = base[@sizeOf(Header)..][0..len], .owner = @intFromPtr(base) | 1 };
     }
     fn copy(src: []const u8) V {
         if (src.len == 0) return str("");
         if (src.len == 1 and src[0] < 128) return str(ascii_chars[src[0]..][0..1]);
-        if (use_arc) {
-            const mem = allocInline(src.len);
-            @memcpy(mem.dst, src);
-            return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
-        }
-        return adopt(allocator.dupe(u8, src) catch @panic("out of memory"));
+        if (!use_arc) return adopt(allocator.dupe(u8, src) catch @panic("out of memory"));
+        const mem = allocInline(src.len);
+        @memcpy(mem.dst, src);
+        return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
     }
     fn concat(left: []const u8, right: []const u8) V {
         const total = left.len + right.len;
@@ -67,13 +87,11 @@ const String = struct {
             const b = if (left.len == 1) left[0] else right[0];
             if (b < 128) return str(ascii_chars[b..][0..1]);
         }
-        if (use_arc) {
-            const mem = allocInline(total);
-            if (left.len > 0) @memcpy(mem.dst[0..left.len], left);
-            if (right.len > 0) @memcpy(mem.dst[left.len..], right);
-            return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
-        }
-        return adopt(std.mem.concat(allocator, u8, &.{ left, right }) catch @panic("out of memory"));
+        if (!use_arc) return adopt(std.mem.concat(allocator, u8, &.{ left, right }) catch @panic("out of memory"));
+        const mem = allocInline(total);
+        if (left.len > 0) @memcpy(mem.dst[0..left.len], left);
+        if (right.len > 0) @memcpy(mem.dst[left.len..], right);
+        return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
     }
     fn adopt(bytes: []u8) V {
         if (bytes.len == 0) {
@@ -86,54 +104,62 @@ const String = struct {
             ext.* = .{ .refs = 1, .base_ptr = bytes.ptr, .alloc_len = bytes.len };
             s.owner = @intFromPtr(ext);
         } else s.owner = true;
-        if (report_memory) {
-            allocated += 1;
-            live_bytes += bytes.len;
-            peak_bytes = @max(peak_bytes, live_bytes);
-        }
+        trackAlloc(bytes.len);
         return .{ .str = s };
     }
     inline fn sliceOf(base: String, sub: []const u8) V {
         if (sub.len == 0) return str("");
         if (sub.len == 1 and sub[0] < 128) return str(ascii_chars[sub[0]..][0..1]);
-        if (use_arc) {
-            if (base.owner == 0) return str(sub);
-            const addr = base.owner & ~@as(usize, 1);
-            const alloc_len = (if ((base.owner & 1) != 0) @as(*const Header, @ptrFromInt(addr)).alloc_len else @as(*const ExtHeader, @ptrFromInt(addr)).alloc_len) & len_mask;
-            if (alloc_len <= max_shared_alloc or sub.len >= (alloc_len + 3) / 4) {
-                @as(*usize, @ptrFromInt(addr)).* += 1;
-                return .{ .str = .{ .bytes = sub, .owner = base.owner } };
-            }
-            return @call(.never_inline, copy, .{sub});
+        if (!use_arc) return if (!base.owner) str(sub) else @call(.never_inline, copy, .{sub});
+        if (base.owner == 0) return str(sub);
+        const addr = base.owner & ~@as(usize, 1);
+        const alloc_len = (if ((base.owner & 1) != 0) @as(*const Header, @ptrFromInt(addr)).alloc_len else @as(*const ExtHeader, @ptrFromInt(addr)).alloc_len) & len_mask;
+        if (alloc_len <= max_shared_alloc or sub.len >= (alloc_len + 3) / 4) {
+            @as(*usize, @ptrFromInt(addr)).* += 1;
+            return .{ .str = .{ .bytes = sub, .owner = base.owner } };
         }
-        if (!base.owner) return str(sub);
         return @call(.never_inline, copy, .{sub});
     }
     fn dropZero(s: String) void {
-        if (use_arc) {
-            if ((s.owner & 1) != 0) {
-                const base: [*]align(@alignOf(Header)) u8 = @ptrFromInt(s.owner & ~@as(usize, 1));
-                const alloc_len = @as(*const Header, @ptrCast(base)).alloc_len & len_mask;
-                if (report_memory) {
-                    freed += 1;
-                    live_bytes -= alloc_len;
-                }
-                allocator.free(base[0 .. @sizeOf(Header) + alloc_len]);
-            } else {
-                const ext: *ExtHeader = @ptrFromInt(s.owner);
-                if (report_memory) {
-                    freed += 1;
-                    live_bytes -= ext.alloc_len & len_mask;
-                }
-                allocator.free(ext.base_ptr[0 .. ext.alloc_len & len_mask]);
-                allocator.destroy(ext);
-            }
-        } else {
-            if (report_memory) {
-                freed += 1;
-                live_bytes -= s.bytes.len;
-            }
+        if (!use_arc) {
+            trackFree(s.bytes.len);
             allocator.free(s.bytes);
+            return;
+        }
+        if ((s.owner & 1) != 0) {
+            const base: [*]align(@alignOf(Header)) u8 = @ptrFromInt(s.owner & ~@as(usize, 1));
+            const alloc_len = @as(*const Header, @ptrCast(base)).alloc_len & len_mask;
+            trackFree(alloc_len);
+            if (alloc_len <= slab_caps[slab_classes - 1]) {
+                const cls = slabClass(alloc_len);
+                if (slab_counts[cls] < slab_max_mag) {
+                    @as(*?*anyopaque, @ptrCast(base)).* = slab_heads[cls];
+                    slab_heads[cls] = base;
+                    slab_counts[cls] += 1;
+                    return;
+                }
+                allocator.free(base[0 .. @sizeOf(Header) + slab_caps[cls]]);
+                return;
+            }
+            allocator.free(base[0 .. @sizeOf(Header) + alloc_len]);
+        } else {
+            const ext: *ExtHeader = @ptrFromInt(s.owner);
+            const n = ext.alloc_len & len_mask;
+            trackFree(n);
+            allocator.free(ext.base_ptr[0..n]);
+            allocator.destroy(ext);
+        }
+    }
+    fn cleanup() void {
+        inline for (0..slab_classes) |cls| {
+            var cur = slab_heads[cls];
+            while (cur) |n| {
+                cur = @as(*?*anyopaque, @ptrCast(@alignCast(n))).*;
+                const base: [*]align(@alignOf(Header)) u8 = @ptrCast(@alignCast(n));
+                allocator.free(@as([]align(@alignOf(Header)) u8, base[0 .. @sizeOf(Header) + slab_caps[cls]]));
+            }
+            slab_heads[cls] = null;
+            slab_counts[cls] = 0;
         }
     }
 };
@@ -242,19 +268,16 @@ const V = union(enum) {
     fn drop(v: V) void {
         if (use_arc) {
             switch (v) {
-                .collection => |c| {
-                    c.refs -= 1;
-                    if (c.refs == 0) @call(.never_inline, Collection.dropZero, .{c});
-                },
+                .collection => |c| c.drop(),
                 .str => |s| if (s.owner != 0) {
                     const cnt: *usize = @ptrFromInt(s.owner & ~@as(usize, 1));
                     cnt.* -= 1;
-                    if (cnt.* == 0) @call(.never_inline, String.dropZero, .{s});
+                    if (cnt.* == 0) {
+                        @branchHint(.cold);
+                        @call(.never_inline, String.dropZero, .{s});
+                    }
                 },
-                .callable => |c| if (c.env) |env| {
-                    env.refs -= 1;
-                    if (env.refs == 0) @call(.never_inline, Collection.dropZero, .{env});
-                },
+                .callable => |c| if (c.env) |env| env.drop(),
                 else => {},
             }
             return;
@@ -491,7 +514,7 @@ fn runCleanup() void {
         .{ feat.regex, RegexCache },                              .{ feat.proxy, ProxyOps },                     .{ feat.weak, WeakRuntime },           .{ feat.symbol, SymbolRuntime },
         .{ feat.util_web, ConsoleExtra },                         .{ feat.util_web, NodeTtyStreams },            .{ feat.als_diag, AsyncHooksRuntime }, .{ feat.mod_builtin, NodeModuleHooks },
         .{ @hasDecl(ProcessBuiltin, "cleanup"), ProcessBuiltin }, .{ true, CallStack },                          .{ true, Objects },                    .{ true, CallableProps },
-        .{ true, CollectionPool },
+        .{ true, CollectionPool },                                .{ true, Collection },                         .{ true, String },
     }) |entry_c| if (comptime entry_c[0]) entry_c[1].cleanup();
 }
 pub fn main(init: std.process.Init.Minimal) !void {

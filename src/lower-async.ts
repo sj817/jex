@@ -482,8 +482,7 @@ function lowerAsyncSeqItems(
           d.id.type === 'Identifier' &&
           plan.selfClosures.has(d.id.name) &&
           d.init &&
-          (d.init.type === 'ArrowFunctionExpression' ||
-            (d.init.type === 'FunctionExpression' && !d.init.id))
+          (d.init.type === 'ArrowFunctionExpression' || d.init.type === 'FunctionExpression')
             ? lowerFunctionExpr(ctx.env, d.init, false, d.id.name)
             : d.init
               ? lowerAsyncExpr(ctx, d.init)

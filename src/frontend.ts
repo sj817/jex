@@ -5,7 +5,6 @@ import {
   type Compiled,
   type CompileOptions,
   type CompilerState,
-  type FnMeta,
   type IR,
   type LazyJsonEntry,
   runtimeParams,
@@ -20,6 +19,7 @@ import { bindings, link, type Stmt, type Unit } from './modules.ts'
 import { ScopeEnv } from './scope.ts'
 import { decomposeStructArrays } from './soa.ts'
 import { scalarReplaceAggregates } from './sra.ts'
+import { treeShake } from './tree-shake.ts'
 import { analyzeNativeTypes } from './type-infer.ts'
 
 function emitClassHomeInits(env: ScopeEnv, code: IR[]) {
@@ -139,41 +139,6 @@ function compileFunction(
   return [fixed, env.count, code]
 }
 
-function pruneFunctions(
-  entry: Compiled,
-  entryMeta: FnMeta,
-  all: Compiled[],
-  allMeta: FnMeta[],
-  nextId: number,
-) {
-  const functions = [entry]
-  const fnMeta: FnMeta[] = [entryMeta]
-  const ids = new Map<number, number>()
-  function rewrite(ir: IR) {
-    if (
-      ['call', 'named', 'closure', 'selfClosure', 'bindClosure'].includes(ir[0]) &&
-      typeof ir[1] === 'number'
-    ) {
-      const old = ir[1]
-      const id = ids.get(old) ?? functions.length
-      if (!ids.has(old)) {
-        ids.set(old, id)
-        functions.push(all[old])
-        fnMeta.push(allMeta[old] ?? ['', entryMeta[1], 1])
-      }
-      ir[1] = id
-    }
-    for (const item of ir) if (Array.isArray(item)) rewrite(item)
-  }
-  for (const fn of functions) {
-    for (const stmt of fn[2]) rewrite(stmt)
-    if (fn[3]) {
-      for (const st of fn[3]) for (const stmt of st[2]) rewrite(stmt)
-    }
-  }
-  return { functions, fnMeta, removed: nextId - ids.size }
-}
-
 function collectReferencedGlobals(functions: Compiled[]): Set<number> {
   const used = new Set<number>()
   function walk(ir: IR) {
@@ -253,12 +218,18 @@ export function lower(
     }
   }
   const entryFile = graph.units.at(-1)?.file ?? file
-  const { functions, fnMeta, removed } = pruneFunctions(
+  const pureFnIds = new Set<number>()
+  for (const unit of graph.units) {
+    if (unit.noSideEffectsFns) for (const id of unit.noSideEffectsFns) pureFnIds.add(id)
+  }
+  const { functions, fnMeta, removed } = treeShake(
     entry,
     ['', entryFile, 1],
     state.all,
     state.fnMeta,
     state.nextId,
+    pureFnIds,
+    hasTopAwait,
   )
   const optFlags = scanOptFlags(functions, state.noArc, state.hasAccessors)
   inlineSmallFunctions(functions, optFlags)

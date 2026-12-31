@@ -217,8 +217,14 @@ const LangOps = struct {
                 const p = CallableProps.getProps(base.callable) orelse return boolean(false);
                 return boolean(p.lookupSymbol(sid) != null or CallableProps.lookupProtoSymbol(p, sid) != null);
             }
-            if (base == .collection and base.collection.kind == .object) {
-                return boolean(base.collection.lookupSymbol(sid) != null or CallableProps.lookupProtoSymbol(base.collection, sid) != null);
+            if (base == .collection) {
+                const c = base.collection;
+                if (sid == SymbolRuntime.ITERATOR_ID and switch (c.kind) {
+                    .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers, .form_data, .mime_params => true,
+                    else => false,
+                }) return boolean(true);
+                if (c.kind == .object) return boolean(c.lookupSymbol(sid) != null or CallableProps.lookupProtoSymbol(c, sid) != null);
+                if (c.props) |pr| return boolean(pr.lookupSymbol(sid) != null);
             }
             return boolean(false);
         };

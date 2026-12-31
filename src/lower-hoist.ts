@@ -165,7 +165,12 @@ function collectSelfClosures(
     if (n.type !== 'VariableDeclaration') continue
     if (n.kind !== 'const' && n.kind !== 'let' && n.kind !== 'var') continue
     for (const d of n.declarations) {
-      if (d.id.type !== 'Identifier' || !isAnonFnExpr(d.init)) continue
+      if (
+        d.id.type !== 'Identifier' ||
+        !d.init ||
+        (d.init.type !== 'ArrowFunctionExpression' && d.init.type !== 'FunctionExpression')
+      )
+        continue
       const name = d.id.name
       if (siblingNames.has(name) || allAssigned.has(name)) continue
       if (n.kind === 'var' && varInits.get(name) !== 1) continue

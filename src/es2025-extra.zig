@@ -14,7 +14,6 @@ const Es2025Extra = struct {
         CallStack.attach(value.collection);
         return value;
     }
-
     fn makeSuppressedError(args: []const V) V {
         defer Builtins.release(args);
         const msg_v = Builtins.arg(args, 2);
@@ -51,7 +50,6 @@ const Es2025Extra = struct {
         }
         return true;
     }
-
     fn defineProperties(args: []const V) V {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
@@ -196,19 +194,16 @@ const Es2025Extra = struct {
         if (c.lookupSymbol(SymbolRuntime.DISPOSE_ID)) |slot| return if (slot.* == .callable) slot.callable else null;
         return null;
     }
-
     fn disposeTarget(val: V) ?*Collection {
         if (val != .collection) return null;
         return if (val.collection.kind == .object) val.collection else val.collection.props;
     }
-
     fn checkDisposable(val: V, is_async: bool) V {
         if (val == .nil or val == .undef) return val;
         if (disposeTarget(val)) |target| if (findDisposeMethod(target, is_async) != null) return val;
         val.drop();
         return Flow.throwError("TypeError", "Object is not disposable");
     }
-
     fn disposeSync(val: V) void {
         if (val == .nil or val == .undef) return;
         if (disposeTarget(val)) |target| if (findDisposeMethod(target, false)) |cb| cb.callWithReceiver(val, &.{}).drop();
@@ -233,7 +228,6 @@ const Es2025Extra = struct {
     fn combineSuppressed(disp_err: V, prior_err: V) V {
         return makeSuppressed(str("An error was suppressed during disposal."), disp_err, prior_err);
     }
-
     fn objectCall(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
@@ -255,20 +249,26 @@ const Es2025Extra = struct {
         return fn_v.read();
     }
 
+    const ta_arr_methods = "|map|forEach|every|some|filter|reduce|join|slice|indexOf|find|findIndex|includes|" ++ if (feat.array_extra) "reduceRight|lastIndexOf|flat|flatMap|" else "";
     fn protoMethod(comptime name: []const u8) V {
         const S = struct {
             fn run(frame: Frame) V {
-                return Builtins.method(name, frame.receiver.read(), frame.args);
+                const recv = frame.receiver.read();
+                if (comptime feat.binary and Builtins.inList(ta_arr_methods, name)) if (recv == .collection and (recv.collection.kind == .typed_array or recv.collection.kind == .bytes)) {
+                    defer Builtins.release(frame.args);
+                    const arr = Objects.arrayFrom(&.{recv});
+                    defer arr.drop();
+                    return Builtins.array(name, arr, arr.collection, frame.args);
+                };
+                return Builtins.method(name, recv, frame.args);
             }
         };
         return .{ .callable = .{ .code = S.run, .arity = 1, .named = 0, .env = null } };
     }
-
     fn objToString(frame: Frame) V {
         Builtins.release(frame.args);
         return ObjectProtoOps.toStringCall(&.{frame.receiver.read()});
     }
-
     fn objHasOwn(frame: Frame) V {
         const key = Builtins.arg(frame.args, 0).read();
         Builtins.release(frame.args);
@@ -279,7 +279,6 @@ const Es2025Extra = struct {
         Builtins.release(frame.args);
         return frame.receiver.read();
     }
-
     fn applyAccessorDesc(c: *Collection, owner: ?*Collection, key: V, desc_v: V) ?bool {
         const g_slot = desc_v.collection.lookup("get");
         const s_slot = desc_v.collection.lookup("set");
@@ -321,7 +320,6 @@ const Es2025Extra = struct {
     fn objCtor(frame: Frame) V {
         return objectCall(frame.args);
     }
-
     fn isObjectInstance(value: V) bool {
         if (value == .callable) return true;
         if (value != .collection) return false;
@@ -344,7 +342,6 @@ const Es2025Extra = struct {
         Builtins.release(frame.args);
         return ObjectExtra.getPrototypeOf(&.{frame.receiver.read()});
     }
-
     fn objProtoSet(frame: Frame) V {
         const proto = Builtins.arg(frame.args, 0).read();
         Builtins.release(frame.args);
@@ -352,7 +349,6 @@ const Es2025Extra = struct {
         res.drop();
         return .undef;
     }
-
     fn objIsPrototypeOf(frame: Frame) V {
         const v = Builtins.arg(frame.args, 0);
         defer Builtins.release(frame.args);
@@ -371,7 +367,6 @@ const Es2025Extra = struct {
         cur.drop();
         return boolean(false);
     }
-
     fn arrToString(frame: Frame) V {
         Builtins.release(frame.args);
         if (frame.receiver == .collection and frame.receiver.collection.kind == .array) {
@@ -465,7 +460,6 @@ const Es2025Extra = struct {
         weak_ctors.deinit(allocator);
         weak_ctors = .empty;
     }
-
     fn onProtoFreed(id: u64) void {
         var i: usize = weak_ctors.items.len;
         while (i > 0) {

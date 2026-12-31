@@ -89,6 +89,48 @@ const rt_helpers_stub =
     "fn bindClosure(code: *const fn (Frame) V, arity: usize, env_v: V, kind: Callable.FnKind) V { return .{ .callable = .{ .code = code, .arity = @intCast(@min(arity, 65535)), .named = 0, .env = env_v.collection, .fn_kind = kind } }; } " ++
     "fn hasPendingCalls() bool { return false; } fn drainPendingCalls() bool { return false; } fn cleanupPendingCalls() void {} };\n";
 
+fn isMinimalCore(f: Features, has_stack: bool, has_str_extra: bool, has_class: bool) bool {
+    if (has_stack or has_str_extra or has_class) return false;
+    inline for (@typeInfo(Features).@"struct".fields) |field| {
+        if (@field(f, field.name)) return false;
+    }
+    return true;
+}
+
+const builtins_min_stub =
+    "const Builtins = struct { " ++
+    "const eq = std.mem.eql; const nan = std.math.nan(f64); const inf = std.math.inf(f64); " ++
+    "fn arg(args: []const V, i: usize) V { return if (i < args.len) args[i] else .undef; } " ++
+    "fn release(args: []const V) void { for (args) |v| v.drop(); } " ++
+    "fn size(n: usize) V { return num(@floatFromInt(n)); } " ++
+    "fn asText(v: V, buf: *[64]u8) []const u8 { if (v == .num and v.num == 0) return \"0\"; return v.text(buf); } " ++
+    "fn integer(v: V) f64 { const n = v.numeric(); return if (std.math.isNan(n)) 0 else @trunc(n); } " ++
+    "fn position(v: V, len: usize, fallback: usize, relative: bool) usize { if (v == .undef) return fallback; const limit: f64 = @floatFromInt(len); var n = integer(v); if (relative and n < 0) n += limit; if (n <= 0) return 0; if (n >= limit) return len; return @intFromFloat(n); } " ++
+    "fn at(v: V, len: usize) ?usize { const n = integer(v); const limit: f64 = @floatFromInt(len); if (n < -limit or n >= limit) return null; return @intFromFloat(if (n < 0) n + limit else n); } " ++
+    "fn isAscii(bytes: []const u8) bool { var i: usize = 0; while (i + 8 <= bytes.len) : (i += 8) if ((std.mem.readInt(u64, bytes[i..][0..8], .little) & 0x8080808080808080) != 0) return false; while (i < bytes.len) : (i += 1) if (bytes[i] >= 0x80) return false; return true; } " ++
+    "fn units(bytes: []const u8) []u16 { return std.unicode.utf8ToUtf16LeAlloc(allocator, bytes) catch fail(\"invalid UTF-8\"); } " ++
+    "fn fromUnits(u: []const u16) V { if (u.len == 0) return str(\"\"); if (u.len == 1 and u[0] < 128) return str(ascii_chars[u[0]..][0..1]); return String.adopt(std.unicode.utf16LeToUtf8Alloc(allocator, u) catch fail(\"isolated UTF-16 surrogate\")); } " ++
+    "fn failMethod() noreturn { fail(\"method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance\"); } " ++
+    "fn array(comptime _: []const u8, base: V, _: *Collection, args: []const V) V { base.drop(); release(args); unreachable; } " ++
+    "fn stringProperty(s_val: String, key: []const u8) V { const bytes = s_val.bytes; if (eq(u8, key, \"length\")) return size(if (String.isAscii(s_val)) bytes.len else std.unicode.calcUtf16LeLen(bytes) catch fail(\"invalid UTF-8\")); if (key.len == 0 or (key.len > 1 and key[0] == '0')) return .undef; for (key) |c| if (c < '0' or c > '9') return .undef; const i = std.fmt.parseInt(usize, key, 10) catch return .undef; if (String.isAscii(s_val)) return if (i < bytes.len) str(ascii_chars[bytes[i]..][0..1]) else .undef; const u = units(bytes); defer allocator.free(u); return if (i < u.len) fromUnits(u[i..][0..1]) else .undef; } " ++
+    "fn method(comptime _: []const u8, base: V, args: []const V) V { base.drop(); release(args); unreachable; } };\n";
+
+const collections_min_stub =
+    "const IterMode = enum { keys, values, entries }; " ++
+    "const MapTable = struct { const Entry = struct { active: bool, key: V, value: V }; entries: std.ArrayList(Entry) = .empty, count: usize = 0, iterators: usize = 0, fn clone(_: *MapTable) *MapTable { unreachable; } fn compact(_: *MapTable) void {} fn deinit(self: *MapTable) void { self.entries.deinit(allocator); allocator.destroy(self); } }; " ++
+    "const IterState = struct { target: ?*Collection = null, mode: IterMode = .values, regex: ?*RegexObject = null, input_v: V = .undef, input_u16: []u16 = &.{}, str_v: V = .undef, cursor: usize = 0, done: bool = false, fn finish(self: *IterState) void { if (self.done) return; self.done = true; if (self.str_v != .undef) { self.str_v.drop(); self.str_v = .undef; } if (self.target) |t| { self.target = null; t.drop(); } } fn deinit(self: *IterState) void { self.finish(); allocator.destroy(self); } }; " ++
+    "const Collections = struct { fn getProperty(_: *Collection, _: []const u8) ?V { return null; } };\n";
+const objects_min_stub =
+    "const Objects = struct { " ++
+    "const eq = std.mem.eql; const IndexPair = struct { index: u32, pos: usize }; " ++
+    "var proto_sentinels: [12]?*Collection = .{null} ** 12; " ++
+    "fn protoSentinel(comptime idx: usize, args: []const V) V { defer Builtins.release(args); if (proto_sentinels[idx] == null) proto_sentinels[idx] = Collection.make(false, &.{}).collection; return (V{ .collection = proto_sentinels[idx].? }).read(); } " ++
+    "fn cleanup() void { for (&proto_sentinels) |*slot| if (slot.*) |c| { slot.* = null; c.drop(); }; } " ++
+    "fn arrayIndex(key: []const u8) ?u32 { if (key.len == 0 or key.len > 10) return null; if (key.len > 1 and key[0] == '0') return null; for (key) |c| if (c < '0' or c > '9') return null; const n = std.fmt.parseInt(u64, key, 10) catch return null; return if (n < 0xFFFFFFFF) @intCast(n) else null; } " ++
+    "fn keyString(v: V) V { if (v == .str) return v.read(); var buf: [64]u8 = undefined; return String.adopt(allocator.dupe(u8, Collection.property(v, &buf)) catch @panic(\"out of memory\")); } " ++
+    "fn lessIndex(_: void, a: IndexPair, b: IndexPair) bool { return a.index < b.index; } " ++
+    "fn ownVisibleKeys(c: *const Collection, skip_error_hidden: bool) []V { const items = c.items; var seen: std.ArrayList([]const u8) = .empty; defer seen.deinit(allocator); var nc: usize = 0; var i: usize = 0; while (i < items.len) : (i += 2) { if (items[i] != .str) continue; const kn = LangOps.ownKeyName(items[i].str.bytes) orelse continue; if (skip_error_hidden and LangOps.isErrorHiddenKey(c, kn)) continue; var dup = false; for (seen.items) |prev| if (eq(u8, prev, kn)) { dup = true; break; }; if (dup) continue; seen.append(allocator, kn) catch @panic(\"out of memory\"); if (arrayIndex(kn) != null) nc += 1; } const out_k = allocator.alloc(V, seen.items.len) catch @panic(\"out of memory\"); if (nc == 0) { for (seen.items, 0..) |kn, k| out_k[k] = RtHelpers.makeStr(kn); return out_k; } const idxs = allocator.alloc(IndexPair, nc) catch @panic(\"out of memory\"); defer allocator.free(idxs); var ni: usize = 0; var si: usize = nc; for (seen.items, 0..) |kn, p| { if (arrayIndex(kn)) |idx| { idxs[ni] = .{ .index = idx, .pos = p }; ni += 1; } else { out_k[si] = RtHelpers.makeStr(kn); si += 1; } } std.mem.sort(IndexPair, idxs, {}, lessIndex); for (idxs, 0..) |ip, k| out_k[k] = RtHelpers.makeStr(seen.items[ip.pos]); return out_k; } };\n";
+
 const class_stub =
     "const Class = struct { " ++
     "const Kind = enum { ctor, method, static_method, getter, setter, static_getter, static_setter, fields, statics }; " ++
@@ -135,7 +177,8 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool, has_str_ex
                 "fn initBuiltinError(_: []const u8, _: V, _: []const V) void { unreachable; } };\n",
         );
     }
-    try out.writeAll(@embedFile("builtins.zig"));
+    const minimal_core = isMinimalCore(f, has_stack, has_str_extra, has_class);
+    try out.writeAll(if (minimal_core) builtins_min_stub else @embedFile("builtins.zig"));
     try out.writeAll(@embedFile("number.zig"));
     if (has_str_extra) {
         try out.writeAll(@embedFile("string-extra.zig"));
@@ -147,8 +190,8 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool, has_str_ex
     } else {
         try out.writeAll("const ArrayExtra = struct { fn method(comptime _: []const u8, _: V, _: *Collection, _: []const V) ?V { return null; } }; ");
     }
-    try out.writeAll(@embedFile("collections.zig"));
-    try out.writeAll(@embedFile("objects.zig"));
+    try out.writeAll(if (minimal_core) collections_min_stub else @embedFile("collections.zig"));
+    try out.writeAll(if (minimal_core) objects_min_stub else @embedFile("objects.zig"));
     if (hasNodeDispatch(f)) {
         try out.writeAll(@embedFile("process.zig"));
     } else {

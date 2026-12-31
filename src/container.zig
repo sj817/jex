@@ -37,9 +37,29 @@ const Collection = struct {
     var created: usize = 0;
     var destroyed: usize = 0;
     var peak: usize = 0;
+    const max_shell_mag: usize = 512;
+    var shell_head: ?*Collection = null;
+    var shell_count: usize = 0;
 
+    fn cleanup() void {
+        while (shell_head) |p| {
+            shell_head = p.props;
+            allocator.destroy(p);
+        }
+        shell_count = 0;
+    }
     fn createWithCap(kind: Kind, len: usize, min_cap: usize, id: u64) *Collection {
-        const self = CollectionPool.allocCap(kind, len, min_cap, id);
+        const want_cap: usize = if (kind == .array or kind == .object) @max(len, min_cap) else 0;
+        const self = if (want_cap > 16) blk: {
+            const p = if (shell_head) |h| p_blk: {
+                shell_head = h.props;
+                shell_count -= 1;
+                break :p_blk h;
+            } else allocator.create(Collection) catch @panic("out of memory");
+            const items = allocator.alloc(V, want_cap) catch @panic("out of memory");
+            p.* = .{ .kind = kind, .id = id, .items = items[0..len], .cap = @intCast(want_cap), .inline_bucket = 0, .inline_attached = false, .data = CollectionPool.initPayload(kind) };
+            break :blk p;
+        } else CollectionPool.allocCap(kind, len, min_cap, id);
         if (report_memory) {
             created += 1;
             peak = @max(peak, created - destroyed);
@@ -379,7 +399,11 @@ const Collection = struct {
     fn drop(self: *Collection) void {
         if (use_arc) {
             self.refs -= 1;
-            if (self.refs != 0) return;
+            if (self.refs == 0) {
+                @branchHint(.cold);
+                @call(.never_inline, dropZero, .{self});
+            }
+            return;
         }
         @call(.never_inline, dropZero, .{self});
     }
@@ -390,7 +414,11 @@ const Collection = struct {
         }
         if (self.props) |p| p.drop();
         CollectionPool.dropPayload(self);
-        CollectionPool.release(self);
+        if (self.inline_bucket == 0 and shell_count < max_shell_mag) {
+            self.props = shell_head;
+            shell_head = self;
+            shell_count += 1;
+        } else CollectionPool.release(self);
         if (report_memory) destroyed += 1;
     }
     fn lookup(self: *Collection, key: []const u8) ?*V {

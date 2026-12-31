@@ -491,29 +491,44 @@ export class Command {
     return this
   }
   helpInformation(): string {
-    const argStr = this.registeredArguments
-      .map(
-        (a) =>
-          `${a.required ? '<' : '['}${a._name}${a.variadic ? '...' : ''}${a.required ? '>' : ']'}`,
-      )
-      .join(' ')
+    const fmtArgs = (list: Argument[]) =>
+      list
+        .map(
+          (a) =>
+            `${a.required ? '<' : '['}${a._name}${a.variadic ? '...' : ''}${a.required ? '>' : ']'}`,
+        )
+        .join(' ')
     const head = [
       `Usage: ${this._s.name || 'program'}`,
       this.options.length || this._s.helpFlags !== false ? '[options]' : '',
       this.commands.length ? '[command]' : '',
-      argStr,
+      fmtArgs(this.registeredArguments),
     ].filter(Boolean)
     const lines = [head.join(' '), ...(this._s.desc ? ['', this._s.desc] : [])]
-    const opts = this.options
+    const optRows: Array<[string, string]> = this.options
       .filter((o) => !o.hidden)
-      .map((o) => `  ${o.flags.padEnd(24)} ${o.description}`.trimEnd())
-    if (this._s.helpFlags !== false)
-      opts.push(`  ${this._s.helpFlags.padEnd(24)} ${this._s.helpDesc}`.trimEnd())
-    if (opts.length) lines.push('', 'Options:', ...opts)
-    const cmds = this.commands
+      .map((o) => [
+        o.flags,
+        o.defaultValue !== undefined
+          ? `${o.description} (default: ${JSON.stringify(o.defaultValue)})`
+          : o.description,
+      ])
+    if (this._s.helpFlags !== false) optRows.push([this._s.helpFlags, this._s.helpDesc])
+    const cmdRows: Array<[string, string]> = this.commands
       .filter((c) => !c._s.hidden)
-      .map((c) => `  ${c._s.name.padEnd(24)} ${c._s.desc}`.trimEnd())
-    if (cmds.length) lines.push('', 'Commands:', ...cmds)
+      .map((c) => [
+        [c._s.name, c.options.length ? '[options]' : '', fmtArgs(c.registeredArguments)]
+          .filter(Boolean)
+          .join(' '),
+        c._s.desc,
+      ])
+    if (cmdRows.length) cmdRows.push(['help [command]', 'display help for command'])
+    const pad =
+      Math.max(0, ...optRows.map((r) => r[0].length), ...cmdRows.map((r) => r[0].length)) + 2
+    if (optRows.length)
+      lines.push('', 'Options:', ...optRows.map((r) => `  ${r[0].padEnd(pad)}${r[1]}`.trimEnd()))
+    if (cmdRows.length)
+      lines.push('', 'Commands:', ...cmdRows.map((r) => `  ${r[0].padEnd(pad)}${r[1]}`.trimEnd()))
     return `${lines.join('\n')}\n`
   }
   parse(argv?: readonly string[], opts?: ParseOptions): this {

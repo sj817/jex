@@ -9,7 +9,7 @@ const HttpIncoming = struct {
     url_owned: bool = true,
     http_ver_owned: bool = true,
     slices_on_work_alloc: bool = false,
-    from_pool: bool = false,
+    pool_idx: u8 = 255,
     status_code: ?u16 = null,
     status_message: ?[]u8 = null,
     url_v: V = .undef,
@@ -30,7 +30,7 @@ const HttpIncoming = struct {
         return if (self.slices_on_work_alloc) work_alloc else allocator;
     }
     fn ensureHeaders(self: *HttpIncoming) V {
-        if (self.headers_obj == .undef) self.headers_obj = NodeHttpClient.buildHeadersObj(self.raw_headers.items);
+        if (self.headers_obj == .undef) self.headers_obj = HttpObjPool.buildReqHeadersObj(self.raw_headers.items);
         return self.headers_obj;
     }
     fn clearListeners(self: *HttpIncoming) void {
@@ -80,7 +80,7 @@ const HttpIncoming = struct {
         self.encoding = null;
     }
     fn deinit(self: *HttpIncoming) void {
-        if (self.from_pool) return HttpObjPool.releaseIncoming(self);
+        if (self.pool_idx < HttpObjPool.max_pool) return HttpObjPool.releaseIncoming(self);
         self.resetFields(false);
         allocator.destroy(self);
     }
@@ -111,7 +111,7 @@ const HttpServerRes = struct {
     writable_ended: bool = false,
     writable_finished: bool = false,
     destroyed: bool = false,
-    from_pool: bool = false,
+    pool_idx: u8 = 255,
     direct_conn: ?*HttpNbConn = null,
     exchange: ?*PendingExchange = null,
     finished_ex: ?*PendingExchange = null,
@@ -180,6 +180,27 @@ const HttpServerRes = struct {
         return true;
     }
     fn applyResHeaderObject(self: *HttpServerRes, hc: *Collection) bool {
+        var has_index = false;
+        var i: usize = 0;
+        while (i < hc.items.len) : (i += 2) {
+            if (hc.items[i] != .str) continue;
+            const k = hc.items[i].str.bytes;
+            if (k.len > 0 and k[0] == 0) continue;
+            if (k.len > 0 and k[0] >= '0' and k[0] <= '9' and Objects.arrayIndex(k) != null) {
+                has_index = true;
+                break;
+            }
+        }
+        if (!has_index) {
+            i = 0;
+            while (i + 1 < hc.items.len) : (i += 2) {
+                if (hc.items[i] != .str) continue;
+                const k = hc.items[i].str.bytes;
+                if (k.len > 0 and k[0] == 0) continue;
+                if (hc.items[i + 1] != .undef and !self.setResHeader(k, hc.items[i + 1])) return false;
+            }
+            return true;
+        }
         const order = Objects.ownIndices(hc.items);
         defer allocator.free(order);
         for (order) |pos| if (hc.items[pos + 1] != .undef and !self.setResHeader(hc.items[pos].str.bytes, hc.items[pos + 1])) return false;
@@ -310,7 +331,7 @@ const HttpServerRes = struct {
         self.destroyed = false;
     }
     fn deinit(self: *HttpServerRes) void {
-        if (self.from_pool) return HttpObjPool.releaseRes(self);
+        if (self.pool_idx < HttpObjPool.max_pool) return HttpObjPool.releaseRes(self);
         self.resetFields(false);
         allocator.destroy(self);
     }
@@ -322,44 +343,110 @@ const HttpObjPool = struct {
     const max_pool: usize = 128;
     const max_scratch_cap: usize = 4096;
     const max_hdr_cap: usize = 64;
-    var inc_pool: std.ArrayList(*HttpIncoming) = .empty;
-    var res_pool: std.ArrayList(*HttpServerRes) = .empty;
+
+    fn BitmapPool(comptime T: type) type {
+        return struct {
+            slots: [max_pool]?*T = @splat(null),
+            free_mask: [2]u64 = .{ ~@as(u64, 0), ~@as(u64, 0) },
+
+            inline fn popFreeIdx(self: *@This()) ?u8 {
+                if (self.free_mask[0] != 0) {
+                    const bit: u64 = @ctz(self.free_mask[0]);
+                    self.free_mask[0] &= self.free_mask[0] - 1;
+                    return @intCast(bit);
+                }
+                if (self.free_mask[1] != 0) {
+                    const bit: u64 = @ctz(self.free_mask[1]);
+                    self.free_mask[1] &= self.free_mask[1] - 1;
+                    return @intCast(64 + bit);
+                }
+                return null;
+            }
+            fn acquire(self: *@This()) *T {
+                if (self.popFreeIdx()) |idx| {
+                    if (self.slots[idx]) |obj| {
+                        self.slots[idx] = null;
+                        return obj;
+                    }
+                    const obj = allocator.create(T) catch @panic("out of memory");
+                    obj.* = .{ .pool_idx = idx };
+                    return obj;
+                }
+                const obj = allocator.create(T) catch @panic("out of memory");
+                obj.* = .{ .pool_idx = 255 };
+                return obj;
+            }
+            fn release(self: *@This(), obj: *T) void {
+                const idx = obj.pool_idx;
+                if (idx < max_pool) {
+                    obj.resetFields(true);
+                    self.slots[idx] = obj;
+                    self.free_mask[idx >> 6] |= (@as(u64, 1) << @intCast(idx & 63));
+                    return;
+                }
+                obj.resetFields(false);
+                allocator.destroy(obj);
+            }
+            fn cleanup(self: *@This()) void {
+                for (&self.slots) |*slot| {
+                    if (slot.*) |obj| {
+                        obj.resetFields(false);
+                        allocator.destroy(obj);
+                        slot.* = null;
+                    }
+                }
+                self.free_mask = .{ ~@as(u64, 0), ~@as(u64, 0) };
+            }
+        };
+    }
+
+    var inc_pool: BitmapPool(HttpIncoming) = .{};
+    var res_pool: BitmapPool(HttpServerRes) = .{};
 
     fn acquireIncoming() *HttpIncoming {
-        if (inc_pool.pop()) |inc| return inc;
-        const inc = allocator.create(HttpIncoming) catch @panic("out of memory");
-        inc.* = .{ .from_pool = true };
-        return inc;
+        return inc_pool.acquire();
     }
     fn acquireRes() *HttpServerRes {
-        if (res_pool.pop()) |res| return res;
-        const res = allocator.create(HttpServerRes) catch @panic("out of memory");
-        res.* = .{ .from_pool = true };
-        return res;
+        return res_pool.acquire();
     }
     fn releaseIncoming(inc: *HttpIncoming) void {
-        if (inc_pool.items.len < max_pool) {
-            inc.resetFields(true);
-            inc_pool.append(allocator, inc) catch {
-                inc.resetFields(false);
-                allocator.destroy(inc);
-            };
-            return;
-        }
-        inc.resetFields(false);
-        allocator.destroy(inc);
+        inc_pool.release(inc);
     }
     fn releaseRes(res: *HttpServerRes) void {
-        if (res_pool.items.len < max_pool) {
-            res.resetFields(true);
-            res_pool.append(allocator, res) catch {
-                res.resetFields(false);
-                allocator.destroy(res);
+        res_pool.release(res);
+    }
+    fn buildReqHeadersObj(pairs: []const HttpHeaderPair) V {
+        const obj = Collection.make(false, &.{});
+        if (pairs.len > 0) obj.collection.reserveItems(pairs.len * 2);
+        for (pairs) |p| {
+            var stack_low: [128]u8 = undefined;
+            var heap_low: ?[]u8 = null;
+            defer if (heap_low) |hl| allocator.free(hl);
+            const static_k = HttpSwar.matchStaticLower(p.name);
+            const low_k: []const u8 = static_k orelse blk: {
+                const dst = if (p.name.len <= stack_low.len) stack_low[0..p.name.len] else inner: {
+                    heap_low = allocator.alloc(u8, p.name.len) catch @panic("out of memory");
+                    break :inner heap_low.?;
+                };
+                for (p.name, 0..) |c, i| dst[i] = std.ascii.toLower(c);
+                break :blk dst;
             };
-            return;
+            const val_v = if (!p.value_owned) str(p.value) else NodeHttpClient.makeHeaderVal(p.value);
+            if (HttpSwar.eqlLower(low_k, "set-cookie")) {
+                if (obj.collection.lookup("set-cookie")) |slot| slot.collection.pushItem(val_v) else obj.collection.appendPair(str("set-cookie"), Collection.make(true, &.{val_v}));
+            } else if (obj.collection.lookup(low_k)) |slot| {
+                val_v.drop();
+                const sep: []const u8 = if (HttpSwar.eqlLower(low_k, "cookie")) "; " else ", ";
+                slot.replace(String.adopt(std.mem.concat(allocator, u8, &.{ slot.str.bytes, sep, p.value }) catch @panic("out of memory")));
+            } else {
+                const key_v = if (static_k) |sk| str(sk) else if (heap_low) |hl| blk2: {
+                    heap_low = null;
+                    break :blk2 String.adopt(hl);
+                } else String.copy(low_k);
+                obj.collection.appendPair(key_v, val_v);
+            }
         }
-        res.resetFields(false);
-        allocator.destroy(res);
+        return obj;
     }
     fn acquireServerPair(
         conn: *HttpNbConn,
@@ -403,17 +490,7 @@ const HttpObjPool = struct {
         return .{ .inc = inc, .res = res };
     }
     fn cleanup() void {
-        while (inc_pool.pop()) |inc| {
-            inc.resetFields(false);
-            allocator.destroy(inc);
-        }
-        inc_pool.deinit(allocator);
-        inc_pool = .empty;
-        while (res_pool.pop()) |res| {
-            res.resetFields(false);
-            allocator.destroy(res);
-        }
-        res_pool.deinit(allocator);
-        res_pool = .empty;
+        inc_pool.cleanup();
+        res_pool.cleanup();
     }
 };

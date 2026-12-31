@@ -41,13 +41,41 @@ const CryptoHasher = struct {
 
     finalized: bool = false,
     is_hmac: bool = false,
+    pooled_slot: i8 = -1,
     state: State,
 
+    var pool: [8]CryptoHasher = undefined;
+    var pool_mask: u8 = 0;
+
+    inline fn allocSlot() *CryptoHasher {
+        if (pool_mask != 0xff) {
+            const idx: u3 = @intCast(@ctz(~pool_mask));
+            pool_mask |= @as(u8, 1) << idx;
+            const h = &pool[idx];
+            h.pooled_slot = @intCast(idx);
+            return h;
+        }
+        const h = allocator.create(CryptoHasher) catch @panic("out of memory");
+        h.pooled_slot = -1;
+        return h;
+    }
+
     fn parseAlgo(raw: []const u8) ?Algo {
+        const eq = std.mem.eql;
+        switch (raw.len) {
+            3 => if (eq(u8, raw, "md5")) return .md5,
+            4 => if (eq(u8, raw, "sha1")) return .sha1,
+            6 => {
+                if (eq(u8, raw, "sha256")) return .sha256;
+                if (eq(u8, raw, "sha512")) return .sha512;
+                if (eq(u8, raw, "sha384")) return .sha384;
+                if (eq(u8, raw, "sha224")) return .sha224;
+            },
+            else => {},
+        }
         var lower_buf: [16]u8 = undefined;
         if (raw.len > lower_buf.len) return null;
         const low = std.ascii.lowerString(lower_buf[0..raw.len], raw);
-        const eq = std.mem.eql;
         if (eq(u8, low, "md5")) return .md5;
         if (eq(u8, low, "sha1") or eq(u8, low, "sha-1")) return .sha1;
         if (eq(u8, low, "sha224") or eq(u8, low, "sha-224")) return .sha224;
@@ -81,39 +109,61 @@ const CryptoHasher = struct {
     }
 
     fn initHash(algo: Algo) *CryptoHasher {
-        const h = allocator.create(CryptoHasher) catch @panic("out of memory");
-        h.* = initHashValue(algo);
+        const hash = std.crypto.hash;
+        const h = allocSlot();
+        h.finalized = false;
+        h.is_hmac = false;
+        switch (algo) {
+            .sha256 => h.state = .{ .hash_sha256 = hash.sha2.Sha256.init(.{}) },
+            .md5 => h.state = .{ .hash_md5 = hash.Md5.init(.{}) },
+            .sha1 => h.state = .{ .hash_sha1 = hash.Sha1.init(.{}) },
+            .sha224 => h.state = .{ .hash_sha224 = hash.sha2.Sha224.init(.{}) },
+            .sha384 => h.state = .{ .hash_sha384 = hash.sha2.Sha384.init(.{}) },
+            .sha512 => h.state = .{ .hash_sha512 = hash.sha2.Sha512.init(.{}) },
+            .sha3_256 => h.state = .{ .hash_sha3_256 = hash.sha3.Sha3_256.init(.{}) },
+            .sha3_384 => h.state = .{ .hash_sha3_384 = hash.sha3.Sha3_384.init(.{}) },
+            .sha3_512 => h.state = .{ .hash_sha3_512 = hash.sha3.Sha3_512.init(.{}) },
+            .blake2b512 => h.state = .{ .hash_blake2b512 = hash.blake2.Blake2b512.init(.{}) },
+            .blake2s256 => h.state = .{ .hash_blake2s256 = hash.blake2.Blake2s256.init(.{}) },
+        }
         return h;
     }
 
     fn initHmac(algo: Algo, key: []const u8) *CryptoHasher {
         const hmac = std.crypto.auth.hmac;
         const hash = std.crypto.hash;
-        const state: State = switch (algo) {
-            .md5 => .{ .hmac_md5 = hmac.HmacMd5.init(key) },
-            .sha1 => .{ .hmac_sha1 = hmac.HmacSha1.init(key) },
-            .sha224 => .{ .hmac_sha224 = hmac.sha2.HmacSha224.init(key) },
-            .sha256 => .{ .hmac_sha256 = hmac.sha2.HmacSha256.init(key) },
-            .sha384 => .{ .hmac_sha384 = hmac.sha2.HmacSha384.init(key) },
-            .sha512 => .{ .hmac_sha512 = hmac.sha2.HmacSha512.init(key) },
-            .sha3_256 => .{ .hmac_sha3_256 = hmac.Hmac(hash.sha3.Sha3_256).init(key) },
-            .sha3_384 => .{ .hmac_sha3_384 = hmac.Hmac(hash.sha3.Sha3_384).init(key) },
-            .sha3_512 => .{ .hmac_sha3_512 = hmac.Hmac(hash.sha3.Sha3_512).init(key) },
-            .blake2b512 => .{ .hmac_blake2b512 = hmac.Hmac(hash.blake2.Blake2b512).init(key) },
-            .blake2s256 => .{ .hmac_blake2s256 = hmac.Hmac(hash.blake2.Blake2s256).init(key) },
-        };
-        const h = allocator.create(CryptoHasher) catch @panic("out of memory");
-        h.* = .{ .is_hmac = true, .state = state };
+        const h = allocSlot();
+        h.finalized = false;
+        h.is_hmac = true;
+        switch (algo) {
+            .sha256 => h.state = .{ .hmac_sha256 = hmac.sha2.HmacSha256.init(key) },
+            .md5 => h.state = .{ .hmac_md5 = hmac.HmacMd5.init(key) },
+            .sha1 => h.state = .{ .hmac_sha1 = hmac.HmacSha1.init(key) },
+            .sha224 => h.state = .{ .hmac_sha224 = hmac.sha2.HmacSha224.init(key) },
+            .sha384 => h.state = .{ .hmac_sha384 = hmac.sha2.HmacSha384.init(key) },
+            .sha512 => h.state = .{ .hmac_sha512 = hmac.sha2.HmacSha512.init(key) },
+            .sha3_256 => h.state = .{ .hmac_sha3_256 = hmac.Hmac(hash.sha3.Sha3_256).init(key) },
+            .sha3_384 => h.state = .{ .hmac_sha3_384 = hmac.Hmac(hash.sha3.Sha3_384).init(key) },
+            .sha3_512 => h.state = .{ .hmac_sha3_512 = hmac.Hmac(hash.sha3.Sha3_512).init(key) },
+            .blake2b512 => h.state = .{ .hmac_blake2b512 = hmac.Hmac(hash.blake2.Blake2b512).init(key) },
+            .blake2s256 => h.state = .{ .hmac_blake2s256 = hmac.Hmac(hash.blake2.Blake2s256).init(key) },
+        }
         return h;
     }
 
     fn deinit(self: *CryptoHasher) void {
+        if (self.pooled_slot >= 0) {
+            pool_mask &= ~(@as(u8, 1) << @intCast(self.pooled_slot));
+            return;
+        }
         allocator.destroy(self);
     }
 
     fn clone(self: *const CryptoHasher) *CryptoHasher {
-        const copy = allocator.create(CryptoHasher) catch @panic("out of memory");
+        const copy = allocSlot();
+        const slot = copy.pooled_slot;
         copy.* = self.*;
+        copy.pooled_slot = slot;
         return copy;
     }
 
@@ -162,19 +212,84 @@ const NodeCrypto = struct {
         global_io.randomSecure(buf) catch global_io.random(buf);
     }
 
+    const hex_lut: [256][2]u8 = blk: {
+        const d = "0123456789abcdef";
+        var t: [256][2]u8 = undefined;
+        for (0..256) |i| t[i] = .{ d[i >> 4], d[i & 0x0f] };
+        break :blk t;
+    };
+    const AsciiBuf = if (use_arc) struct { dst: []u8, owner: usize } else []u8;
+    var uuid_rand_buf: [512]u8 = undefined;
+    var uuid_rand_pos: usize = 512;
+
+    inline fn allocAscii(len: usize) AsciiBuf {
+        if (comptime use_arc) {
+            const mem = String.allocInline(len);
+            const hdr: *String.Header = @ptrFromInt(mem.owner & ~@as(usize, 1));
+            hdr.alloc_len = len | (@as(usize, 1) << String.len_shift);
+            return .{ .dst = mem.dst, .owner = mem.owner };
+        }
+        return allocator.alloc(u8, len) catch @panic("out of memory");
+    }
+
+    inline fn finishAscii(mem: AsciiBuf) V {
+        return if (comptime use_arc) .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } } else String.adopt(mem);
+    }
+
+    inline fn writeHex(dst: []u8, src: []const u8) void {
+        for (src, 0..) |b, i| {
+            const pair = hex_lut[b];
+            dst[i * 2] = pair[0];
+            dst[i * 2 + 1] = pair[1];
+        }
+    }
+
     fn parseOutputEncoding(v: V, default_hex: bool) ?OutputEncoding {
         if (v == .undef) return if (default_hex) .{ .text = .hex } else .buffer;
         if (v != .str) return null;
-        if (std.ascii.eqlIgnoreCase(v.str.bytes, "buffer")) return .buffer;
+        const raw = v.str.bytes;
+        switch (raw.len) {
+            3 => if (eq(u8, raw, "hex")) return .{ .text = .hex },
+            6 => {
+                if (eq(u8, raw, "base64")) return .{ .text = .base64 };
+                if (eq(u8, raw, "buffer")) return .buffer;
+            },
+            9 => if (eq(u8, raw, "base64url")) return .{ .text = .base64url },
+            else => {},
+        }
+        if (std.ascii.eqlIgnoreCase(raw, "buffer")) return .buffer;
         const enc = BufferBuiltin.parseEncoding(v) orelse return null;
         return .{ .text = enc };
     }
 
     fn formatDigest(digest: []const u8, out_enc: OutputEncoding) V {
-        return switch (out_enc) {
-            .buffer => BufferBuiltin.makeFromRaw(allocator.dupe(u8, digest) catch @panic("out of memory"), true),
-            .text => |enc| BufferBuiltin.decodeBytes(digest, enc),
-        };
+        switch (out_enc) {
+            .buffer => return BufferBuiltin.makeFromRaw(allocator.dupe(u8, digest) catch @panic("out of memory"), true),
+            .text => |enc| switch (enc) {
+                .hex => {
+                    const mem = allocAscii(digest.len * 2);
+                    writeHex(if (comptime use_arc) mem.dst else mem, digest);
+                    return finishAscii(mem);
+                },
+                .base64 => {
+                    const mem = allocAscii(std.base64.standard.Encoder.calcSize(digest.len));
+                    _ = std.base64.standard.Encoder.encode(if (comptime use_arc) mem.dst else mem, digest);
+                    return finishAscii(mem);
+                },
+                .base64url => {
+                    const mem = allocAscii(std.base64.url_safe_no_pad.Encoder.calcSize(digest.len));
+                    _ = std.base64.url_safe_no_pad.Encoder.encode(if (comptime use_arc) mem.dst else mem, digest);
+                    return finishAscii(mem);
+                },
+                .ascii => {
+                    const mem = allocAscii(digest.len);
+                    const dst = if (comptime use_arc) mem.dst else mem;
+                    for (digest, 0..) |b, i| dst[i] = b & 0x7f;
+                    return finishAscii(mem);
+                },
+                else => return BufferBuiltin.decodeBytes(digest, enc),
+            },
+        }
     }
 
     fn extractBytes(v: V, msg: []const u8) ?[]const u8 {
@@ -245,8 +360,12 @@ const NodeCrypto = struct {
                 return base.read();
             }
             if (data_arg == .str) {
-                const enc_arg = Builtins.arg(args, 1);
-                if (enc_arg != .undef and enc_arg != .str)
+                if (args.len < 2 or args[1] == .undef) {
+                    h.updateBytes(data_arg.str.bytes);
+                    return base.read();
+                }
+                const enc_arg = args[1];
+                if (enc_arg != .str)
                     return throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"encoding\" argument must be of type string");
                 const enc = BufferBuiltin.parseEncoding(enc_arg) orelse
                     return throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
@@ -318,6 +437,11 @@ const NodeCrypto = struct {
         ) orelse return .undef;
         const out_enc = parseOutputEncoding(Builtins.arg(args, 2), true) orelse
             return throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'outputEncoding' is invalid");
+        if (algo == .sha256) {
+            var buf: [32]u8 = undefined;
+            std.crypto.hash.sha2.Sha256.hash(data_bytes, &buf, .{});
+            return formatDigest(&buf, out_enc);
+        }
         var hasher = CryptoHasher.initHashValue(algo);
         hasher.updateBytes(data_bytes);
         var buf: [64]u8 = undefined;
@@ -369,23 +493,26 @@ const NodeCrypto = struct {
 
     fn randomUUID(args: []const V) V {
         defer Builtins.release(args);
-        var bytes: [16]u8 = undefined;
-        fillRandom(&bytes);
+        if (uuid_rand_pos + 16 > uuid_rand_buf.len) {
+            fillRandom(&uuid_rand_buf);
+            uuid_rand_pos = 0;
+        }
+        var bytes: [16]u8 = uuid_rand_buf[uuid_rand_pos..][0..16].*;
+        uuid_rand_pos += 16;
         bytes[6] = (bytes[6] & 0x0f) | 0x40;
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
-        const hex = "0123456789abcdef";
-        const out = allocator.alloc(u8, 36) catch @panic("out of memory");
-        var pos: usize = 0;
-        for (bytes, 0..) |b, i| {
-            if (i == 4 or i == 6 or i == 8 or i == 10) {
-                out[pos] = '-';
-                pos += 1;
-            }
-            out[pos] = hex[b >> 4];
-            out[pos + 1] = hex[b & 0x0f];
-            pos += 2;
-        }
-        return String.adopt(out);
+        const mem = allocAscii(36);
+        const out = if (comptime use_arc) mem.dst else mem;
+        writeHex(out[0..8], bytes[0..4]);
+        out[8] = '-';
+        writeHex(out[9..13], bytes[4..6]);
+        out[13] = '-';
+        writeHex(out[14..18], bytes[6..8]);
+        out[18] = '-';
+        writeHex(out[19..23], bytes[8..10]);
+        out[23] = '-';
+        writeHex(out[24..36], bytes[10..16]);
+        return finishAscii(mem);
     }
 
     fn timingSafeEqual(args: []const V) V {

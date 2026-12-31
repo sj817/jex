@@ -87,6 +87,61 @@ const NodeSqliteExtra = struct {
             s.handle = null;
         };
     }
+    fn freeRowCache(rc_opt: *?NodeSqlite.RowCache) void {
+        const rc = rc_opt.* orelse return;
+        for (rc.key_vals) |kv| kv.drop();
+        allocator.free(rc.key_vals);
+        allocator.free(rc.slot_map);
+        rc_opt.* = null;
+    }
+    fn ensureRowCache(st: *NodeSqlite.StmtState, stmt: *NodeSqlite.Sqlite3Stmt, count: usize) *const NodeSqlite.RowCache {
+        if (st.row_cache) |*c| if (c.col_count == count) return c;
+        freeRowCache(&st.row_cache);
+        const slot_map = allocator.alloc(u32, count) catch @panic("out of memory");
+        var keys: std.ArrayList(V) = .empty;
+        var shape: u32 = ShapeTable.empty_obj_shape;
+        var has_dups = false;
+        var has_special = false;
+        for (0..count) |i| {
+            const cname = if (NodeSqlite.sqlite3_column_name(stmt, @intCast(i))) |p| std.mem.span(p) else "";
+            var found: ?usize = null;
+            for (keys.items, 0..) |kv, k| if (std.mem.eql(u8, kv.str.bytes, cname)) {
+                found = k;
+                break;
+            };
+            if (found) |k| {
+                has_dups = true;
+                slot_map[i] = @intCast(k * 2 + 1);
+            } else {
+                const kv = RtHelpers.makeStr(cname);
+                _ = String.isAscii(kv.str);
+                if (cname.len > 0 and cname[0] == 0) has_special = true;
+                if (shape != ShapeTable.dict_shape) shape = ShapeTable.transition(shape, cname);
+                slot_map[i] = @intCast(keys.items.len * 2 + 1);
+                keys.append(allocator, kv) catch @panic("out of memory");
+            }
+        }
+        const key_vals = keys.toOwnedSlice(allocator) catch @panic("out of memory");
+        st.row_cache = .{ .col_count = count, .unique_count = key_vals.len, .shape_id = if (has_special) ShapeTable.dict_shape else shape, .has_dups = has_dups, .has_special = has_special, .key_vals = key_vals, .slot_map = slot_map };
+        return &st.row_cache.?;
+    }
+    fn readRowObj(st: *NodeSqlite.StmtState, stmt: *NodeSqlite.Sqlite3Stmt, count: usize) ?V {
+        const cache = ensureRowCache(st, stmt, count);
+        Collection.next_id += 1;
+        const obj = Collection.create(.object, cache.unique_count * 2, Collection.next_id);
+        for (cache.key_vals, 0..) |kv, k| obj.items[k * 2] = kv.read();
+        for (cache.key_vals, 0..) |_, k| obj.items[k * 2 + 1] = .undef;
+        for (0..count) |i| {
+            const val = NodeSqlite.readColValue(stmt, @intCast(i), st.read_bigints) orelse {
+                V.drop(.{ .collection = obj });
+                return null;
+            };
+            if (cache.has_dups) obj.items[cache.slot_map[i]].replace(val) else obj.items[i * 2 + 1] = val;
+        }
+        if (cache.has_special) for (cache.key_vals) |kv| obj.noteSpecialKey(kv.str.bytes);
+        obj.shape_id = cache.shape_id;
+        return .{ .collection = obj };
+    }
     fn cleanupSessions() void {
         for (sessions.items) |s| if (s.handle) |h| sqlite3session_delete(h);
         sessions.deinit(allocator);
