@@ -4,6 +4,7 @@ const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
 const Collection = _zls.Collection;
+const JsonParseTmpl = _zls.JsonParseTmpl;
 const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
 const V = _zls.V;
@@ -12,51 +13,29 @@ const num = _zls.num;
 const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
+const JsonTmpl = JsonParseTmpl;
+
 pub const JsonParse = struct {
     const max_depth: usize = 512;
     const ParseErr = error{ SyntaxError, DepthExceeded };
-    const pow10_f64 = [_]f64{ 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15 };
+    const hashShort = JsonTmpl.hashShort;
+    const hex4 = JsonTmpl.hex4;
+    const GlobalInternSlot = struct { len: u8 = 0, bytes: [12]u8 = undefined, val: V = V.undef };
+    var g_intern: [64]GlobalInternSlot = [_]GlobalInternSlot{.{}} ** 64;
+    var esc_scratch: std.ArrayList(u8) = .empty;
 
-    fn parseNum(s: []const u8) V {
-        if (s.len == 0 or s.len > 20) return num(std.fmt.parseFloat(f64, s) catch unreachable);
-        var idx: usize = 0;
-        const neg = s[0] == '-';
-        if (neg) idx = 1;
-        if (idx >= s.len or s[idx] < '0' or s[idx] > '9') return num(std.fmt.parseFloat(f64, s) catch unreachable);
-        var acc: u64 = 0;
-        var digits: usize = 0;
-        var dot: ?usize = null;
-        while (idx < s.len) : (idx += 1) {
-            const b = s[idx];
-            if (b >= '0' and b <= '9') {
-                digits += 1;
-                if (digits > 15) return num(std.fmt.parseFloat(f64, s) catch unreachable);
-                acc = acc * 10 + (b - '0');
-            } else if (b == '.' and dot == null) {
-                dot = digits;
-            } else return num(std.fmt.parseFloat(f64, s) catch unreachable);
-        }
-
-        var f: f64 = @floatFromInt(acc);
-        if (dot) |d| f /= pow10_f64[digits - d];
-        return num(if (neg) -f else f);
+    pub fn cleanupIntern() void {
+        esc_scratch.deinit(allocator);
+        esc_scratch = .empty;
+        if (comptime !use_arc) return;
+        for (&g_intern) |*sl| if (!sl.val.isUndef()) {
+            sl.val.drop();
+            sl.* = .{};
+        };
     }
 
-    const InternSlot = struct { hash: u32 = 0, len: u8 = 0, val: V = V.undef };
-
-    fn hashShort(s: []const u8) u32 {
-        var h: u32 = 0x811c9dc5;
-        for (s) |b| h = (h ^ b) *% 0x01000193;
-        return if (h == 0) 1 else h;
-    }
-
-    fn hex4(s: []const u8) ParseErr!u16 {
-        var v: u16 = 0;
-        for (s[0..4]) |c| {
-            const d: u16 = if (c >= '0' and c <= '9') c - '0' else if (c >= 'a' and c <= 'f') c - 'a' + 10 else if (c >= 'A' and c <= 'F') c - 'A' + 10 else return error.SyntaxError;
-            v = (v << 4) | d;
-        }
-        return v;
+    inline fn parseNum(s: []const u8) V {
+        return num(JsonTmpl.parseNumF64(s));
     }
 
     fn FastParser(comptime static_in: bool) type {
@@ -67,7 +46,6 @@ pub const JsonParse = struct {
             pred_len: usize = 0,
             pred_shapes: [ShapeTable.max_dense_props]u32 = undefined,
             pred_keys: [ShapeTable.max_dense_props][]const u8 = undefined,
-            intern: [64]InternSlot = [_]InternSlot{.{}} ** 64,
 
             fn loadPred(self: *@This(), hint: u32) bool {
                 if (comptime static_in or !use_arc) return false;
@@ -75,12 +53,8 @@ pub const JsonParse = struct {
                 if (hint == self.pred_hint) return self.pred_len > 0;
                 self.pred_hint = hint;
                 const n = ShapeTable.fillPredChain(hint, &self.pred_shapes);
-                if (n == 0) {
-                    self.pred_len = 0;
-                    return false;
-                }
                 var kbuf: [ShapeTable.max_dense_props]V = undefined;
-                if (ShapeTable.fillKeys(hint, kbuf[0..n]) != n) {
+                if (n == 0 or ShapeTable.fillKeys(hint, kbuf[0..n]) != n) {
                     self.pred_len = 0;
                     return false;
                 }
@@ -89,71 +63,94 @@ pub const JsonParse = struct {
                 return true;
             }
 
-            fn deinit(self: *@This()) void {
-                if (comptime !static_in and use_arc) {
-                    for (&self.intern) |*sl| {
-                        if (sl.hash != 0) sl.val.drop();
-                    }
-                }
-            }
-
             inline fn skipWs(self: *@This()) void {
                 while (self.pos < self.src.len) {
                     const b = self.src[self.pos];
+                    if (b > ' ') return;
                     if (b != ' ' and b != '\t' and b != '\n' and b != '\r') return;
                     self.pos += 1;
                 }
             }
 
-            fn internStr(self: *@This(), bytes: []const u8) V {
+            inline fn isShortAscii(b: []const u8) bool {
+                var mask: u8 = 0;
+                for (b) |ch| mask |= ch;
+                return (mask & 0x80) == 0;
+            }
+
+            fn internStr(_: *@This(), bytes: []const u8) V {
                 if (comptime static_in) return str(bytes);
                 if (comptime !use_arc) return String.copy(bytes);
-                if (bytes.len >= 3 and bytes.len <= 16) {
-                    const h = hashShort(bytes);
-                    const sl = &self.intern[h & 63];
-                    if (sl.hash == h and sl.len == bytes.len and std.mem.eql(u8, sl.val.asStr().bytes, bytes)) {
-                        return sl.val.read();
+                if (bytes.len >= 3 and bytes.len <= 12) {
+                    const sl = &g_intern[hashShort(bytes) & 63];
+                    if (sl.len == bytes.len and std.mem.eql(u8, sl.bytes[0..bytes.len], bytes)) return sl.val.read();
+                    if (isShortAscii(bytes)) {
+                        const nv = String.copyAscii(bytes);
+                        if (!sl.val.isUndef()) sl.val.drop();
+                        sl.len = @intCast(bytes.len);
+                        @memcpy(sl.bytes[0..bytes.len], bytes);
+                        sl.val = nv.read();
+                        return nv;
                     }
-
-                    const nv = String.copy(bytes);
-                    if (sl.hash != 0) sl.val.drop();
-                    sl.* = .{ .hash = h, .len = @intCast(bytes.len), .val = nv.read() };
-                    return nv;
                 }
-
                 return String.copy(bytes);
             }
 
-            fn parseStrEsc(self: *@This(), start: usize, first_bs: usize) ParseErr![]u8 {
-                var out: std.ArrayList(u8) = .empty;
-                errdefer out.deinit(allocator);
-                out.appendSlice(allocator, self.src[start..first_bs]) catch @panic("out of memory");
+            fn parseStrEsc(self: *@This(), start: usize, first_bs: usize) ParseErr!V {
+                var sbuf: [256]u8, var sn: usize, var spill, var is_ascii = .{ undefined, 0, false, true };
+                const put = struct {
+                    inline fn slice(sb: *[256]u8, n: *usize, sp: *bool, bytes: []const u8) void {
+                        if (!sp.* and n.* + bytes.len <= sb.len) {
+                            @memcpy(sb[n.*..][0..bytes.len], bytes);
+                            n.* += bytes.len;
+                            return;
+                        }
+                        if (!sp.*) {
+                            esc_scratch.clearRetainingCapacity();
+                            esc_scratch.appendSlice(allocator, sb[0..n.*]) catch @panic("out of memory");
+                            sp.* = true;
+                        }
+                        esc_scratch.appendSlice(allocator, bytes) catch @panic("out of memory");
+                    }
+                    inline fn byte(sb: *[256]u8, n: *usize, sp: *bool, b: u8) void {
+                        if (!sp.* and n.* < sb.len) {
+                            sb[n.*] = b;
+                            n.* += 1;
+                        } else slice(sb, n, sp, &.{b});
+                    }
+                };
+                const pfx = self.src[start..first_bs];
+                for (pfx) |ch| if (ch >= 0x80) {
+                    is_ascii = false;
+                    break;
+                };
+                put.slice(&sbuf, &sn, &spill, pfx);
                 var i = first_bs;
                 while (i < self.src.len) {
                     const b = self.src[i];
                     if (b == '"') {
                         self.pos = i + 1;
-                        return out.toOwnedSlice(allocator) catch @panic("out of memory");
+                        const r = if (spill) esc_scratch.items else sbuf[0..sn];
+                        return if (is_ascii) String.copyAscii(r) else String.copy(r);
                     }
-
                     if (b < 0x20) return error.SyntaxError;
                     if (b != '\\') {
-                        out.append(allocator, b) catch @panic("out of memory");
+                        if (b >= 0x80) is_ascii = false;
+                        put.byte(&sbuf, &sn, &spill, b);
                         i += 1;
                         continue;
                     }
-
                     i += 1;
                     if (i >= self.src.len) return error.SyntaxError;
                     const esc = self.src[i];
                     i += 1;
                     switch (esc) {
-                        '"', '\\', '/' => out.append(allocator, esc) catch @panic("out of memory"),
-                        'b' => out.append(allocator, 0x08) catch @panic("out of memory"),
-                        'f' => out.append(allocator, 0x0C) catch @panic("out of memory"),
-                        'n' => out.append(allocator, '\n') catch @panic("out of memory"),
-                        'r' => out.append(allocator, '\r') catch @panic("out of memory"),
-                        't' => out.append(allocator, '\t') catch @panic("out of memory"),
+                        '"', '\\', '/' => put.byte(&sbuf, &sn, &spill, esc),
+                        'b' => put.byte(&sbuf, &sn, &spill, 0x08),
+                        'f' => put.byte(&sbuf, &sn, &spill, 0x0C),
+                        'n' => put.byte(&sbuf, &sn, &spill, '\n'),
+                        'r' => put.byte(&sbuf, &sn, &spill, '\r'),
+                        't' => put.byte(&sbuf, &sn, &spill, '\t'),
                         'u' => {
                             if (i + 4 > self.src.len) return error.SyntaxError;
                             var cp: u21 = try hex4(self.src[i..][0..4]);
@@ -166,28 +163,23 @@ pub const JsonParse = struct {
                                 cp = 0x10000 + ((@as(u21, cp - 0xD800) << 10) | @as(u21, lo - 0xDC00));
                                 i += 6;
                             }
-
+                            if (cp >= 0x80) is_ascii = false;
                             var ubuf: [4]u8 = undefined;
-                            const ulen = std.unicode.utf8Encode(cp, &ubuf) catch return error.SyntaxError;
-                            out.appendSlice(allocator, ubuf[0..ulen]) catch @panic("out of memory");
+                            put.slice(&sbuf, &sn, &spill, ubuf[0..(std.unicode.utf8Encode(cp, &ubuf) catch return error.SyntaxError)]);
                         },
                         else => return error.SyntaxError,
                     }
                 }
-
                 return error.SyntaxError;
             }
 
-            const RawStr = struct { bytes: []const u8, owned: bool };
-
+            const RawStr = struct { bytes: []const u8, val: ?V = null };
             fn readRawStr(self: *@This()) ParseErr!RawStr {
                 if (self.pos >= self.src.len or self.src[self.pos] != '"') return error.SyntaxError;
                 self.pos += 1;
                 const start = self.pos;
                 var i = start;
-                const v_q: @Vector(16, u8) = @splat('"');
-                const v_bs: @Vector(16, u8) = @splat('\\');
-                const v_sp: @Vector(16, u8) = @splat(0x20);
+                const v_q: @Vector(16, u8), const v_bs: @Vector(16, u8), const v_sp: @Vector(16, u8) = .{ @splat('"'), @splat('\\'), @splat(0x20) };
                 while (i + 16 <= self.src.len) : (i += 16) {
                     const chunk: @Vector(16, u8) = self.src[i..][0..16].*;
                     const hit: u16 = @bitCast((chunk == v_q) | (chunk == v_bs) | (chunk < v_sp));
@@ -195,58 +187,56 @@ pub const JsonParse = struct {
                         const j = i + @ctz(hit);
                         if (self.src[j] == '"') {
                             self.pos = j + 1;
-                            return .{ .bytes = self.src[start..j], .owned = false };
+                            return .{ .bytes = self.src[start..j] };
                         }
-
-                        if (self.src[j] == '\\') return .{ .bytes = try self.parseStrEsc(start, j), .owned = true };
+                        if (self.src[j] == '\\') {
+                            const v = try self.parseStrEsc(start, j);
+                            return .{ .bytes = v.asStr().bytes, .val = v };
+                        }
                         return error.SyntaxError;
                     }
                 }
-
                 while (i < self.src.len) : (i += 1) {
                     const b = self.src[i];
                     if (b == '"') {
                         self.pos = i + 1;
-                        return .{ .bytes = self.src[start..i], .owned = false };
+                        return .{ .bytes = self.src[start..i] };
                     }
-
-                    if (b == '\\') return .{ .bytes = try self.parseStrEsc(start, i), .owned = true };
+                    if (b == '\\') {
+                        const v = try self.parseStrEsc(start, i);
+                        return .{ .bytes = v.asStr().bytes, .val = v };
+                    }
                     if (b < 0x20) return error.SyntaxError;
                 }
-
                 return error.SyntaxError;
+            }
+
+            inline fn nextSep(self: *@This()) ParseErr!u8 {
+                if (self.pos < self.src.len) {
+                    const b0 = self.src[self.pos];
+                    if (b0 == ',' or b0 == '}') {
+                        self.pos += 1;
+                        return b0;
+                    }
+                }
+                self.skipWs();
+                if (self.pos >= self.src.len) return error.SyntaxError;
+                const b = self.src[self.pos];
+                self.pos += 1;
+                return b;
+            }
+
+            inline fn readLit(self: *@This(), comptime lit: []const u8, val: V) ParseErr!V {
+                if (!std.mem.startsWith(u8, self.src[self.pos..], lit)) return error.SyntaxError;
+                self.pos += lit.len;
+                return val;
             }
 
             fn readNum(self: *@This()) ParseErr!V {
                 const start = self.pos;
-                const s = self.src;
-                var i = start;
-                if (i < s.len and s[i] == '-') i += 1;
-                if (i >= s.len) return error.SyntaxError;
-                if (s[i] == '0') {
-                    i += 1;
-                } else if (s[i] >= '1' and s[i] <= '9') {
-                    i += 1;
-                    while (i < s.len and s[i] >= '0' and s[i] <= '9') i += 1;
-                } else return error.SyntaxError;
-
-                if (i < s.len and s[i] == '.') {
-                    i += 1;
-                    const f0 = i;
-                    while (i < s.len and s[i] >= '0' and s[i] <= '9') i += 1;
-                    if (i == f0) return error.SyntaxError;
-                }
-
-                if (i < s.len and (s[i] == 'e' or s[i] == 'E')) {
-                    i += 1;
-                    if (i < s.len and (s[i] == '+' or s[i] == '-')) i += 1;
-                    const e0 = i;
-                    while (i < s.len and s[i] >= '0' and s[i] <= '9') i += 1;
-                    if (i == e0) return error.SyntaxError;
-                }
-
-                self.pos = i;
-                return parseNum(s[start..i]);
+                const end = try JsonTmpl.scanNumEnd(self.src, start);
+                self.pos = end;
+                return parseNum(self.src[start..end]);
             }
 
             fn parseObject(self: *@This(), depth: usize, hint: u32) ParseErr!V {
@@ -257,8 +247,8 @@ pub const JsonParse = struct {
                 var owned_keys: [ShapeTable.max_dense_props]?V = .{null} ** ShapeTable.max_dense_props;
                 var count: usize = 0;
                 var shape: u32 = ShapeTable.empty_obj_shape;
-                var pred_ok = self.loadPred(hint);
-                const pred_len = if (pred_ok) self.pred_len else 0;
+                var tmpl_shapes: [JsonTmpl.max_keys]u32 = undefined;
+                var had_owned_key = false;
                 var col: ?*Collection = null;
                 errdefer if (col) |c| V.drop(V.makeCol(c)) else for (0..count) |k| {
                     if (owned_keys[k]) |ok| ok.drop();
@@ -274,7 +264,45 @@ pub const JsonParse = struct {
                     return V.makeCol(c);
                 }
 
-                while (true) {
+                var tmpl_done = false;
+                if (Collection.use_dense_vals) {
+                    if (JsonTmpl.findMatchIdx(self.src[self.pos..])) |ti| {
+                        JsonTmpl.pins[ti] +|= 1;
+                        defer JsonTmpl.pins[ti] -|= 1;
+                        const tmpl = &JsonTmpl.slots[ti];
+                        for (0..tmpl.key_count) |k| {
+                            if (k > 0 and (self.pos >= self.src.len or self.src[self.pos] != '"')) self.skipWs();
+                            const pfx = tmpl.prefix(k);
+                            if (k > 0 and !std.mem.startsWith(u8, self.src[self.pos..], pfx)) break;
+                            self.pos += pfx.len;
+                            vals[count] = try self.parseVal(depth + 1);
+                            keys_raw[count] = tmpl.keySlice(k);
+                            shape = tmpl.pred_shapes[k];
+                            tmpl_shapes[count] = shape;
+                            count += 1;
+                            const sep = try self.nextSep();
+                            if (sep == '}') {
+                                if (count == tmpl.key_count) {
+                                    Collection.next_id += 1;
+                                    const c = Collection.create(.object, count, Collection.next_id);
+                                    c.shape_id = tmpl.shape_id;
+                                    c.setDense(true);
+                                    @memcpy(c.items, vals[0..count]);
+                                    return V.makeCol(c);
+                                }
+                                tmpl_done = true;
+                                break;
+                            }
+                            if (sep != ',') return error.SyntaxError;
+                            if (self.pos >= self.src.len or self.src[self.pos] != '"') self.skipWs();
+                        }
+                    }
+                }
+
+                var pred_ok = if (count == 0 and !tmpl_done) self.loadPred(hint) else false;
+                const pred_len = if (pred_ok) self.pred_len else 0;
+
+                while (!tmpl_done) {
                     if (pred_ok and count < pred_len) {
                         const pk = self.pred_keys[count];
                         const p0 = self.pos;
@@ -284,11 +312,9 @@ pub const JsonParse = struct {
                             keys_raw[count] = pk;
                             vals[count] = val;
                             shape = self.pred_shapes[count];
+                            if (count < JsonTmpl.max_keys) tmpl_shapes[count] = shape;
                             count += 1;
-                            self.skipWs();
-                            if (self.pos >= self.src.len) return error.SyntaxError;
-                            const sep = self.src[self.pos];
-                            self.pos += 1;
+                            const sep = try self.nextSep();
                             if (sep == '}') break;
                             if (sep != ',') return error.SyntaxError;
                             self.skipWs();
@@ -297,18 +323,18 @@ pub const JsonParse = struct {
                     }
 
                     const ks = try self.readRawStr();
-                    errdefer if (ks.owned) allocator.free(@constCast(ks.bytes));
+                    errdefer if (ks.val) |kv| kv.drop();
                     self.skipWs();
                     if (self.pos >= self.src.len or self.src[self.pos] != ':') return error.SyntaxError;
                     self.pos += 1;
                     const val = try self.parseVal(depth + 1);
                     if (col) |c| {
                         if (c.lookup(ks.bytes)) |slot| {
-                            if (ks.owned) allocator.free(@constCast(ks.bytes));
+                            if (ks.val) |kv| kv.drop();
                             slot.replace(val);
-                        } else c.appendPair(if (ks.owned) String.adopt(@constCast(ks.bytes)) else self.internStr(ks.bytes), val);
+                        } else c.appendPair(ks.val orelse self.internStr(ks.bytes), val);
                         if (c.items.len >= 64) c.shape_id = ShapeTable.dict_shape;
-                    } else if (pred_ok and !ks.owned and count < pred_len and ShapeTable.matchPredBytes(self.pred_shapes[count], shape, ks.bytes)) {
+                    } else if (pred_ok and ks.val == null and count < pred_len and ShapeTable.matchPredBytes(self.pred_shapes[count], shape, ks.bytes)) {
                         keys_raw[count] = ks.bytes;
                         vals[count] = val;
                         shape = self.pred_shapes[count];
@@ -319,7 +345,7 @@ pub const JsonParse = struct {
                         for (0..count) |i| {
                             const prev = keys_raw[i];
                             if (prev.len == ks.bytes.len and (prev.ptr == ks.bytes.ptr or std.mem.eql(u8, prev, ks.bytes))) {
-                                if (ks.owned) allocator.free(@constCast(ks.bytes));
+                                if (ks.val) |kv| kv.drop();
                                 vals[i].replace(val);
                                 dup = true;
                                 break;
@@ -329,11 +355,12 @@ pub const JsonParse = struct {
                         if (!dup) {
                             if (count < ShapeTable.max_dense_props and (ks.bytes.len == 0 or ks.bytes[0] != 0)) {
                                 const ns = if (shape != ShapeTable.dict_shape) ShapeTable.transition(shape, ks.bytes) else shape;
-                                if (ks.owned) {
-                                    const ok = String.adopt(@constCast(ks.bytes));
+                                if (ks.val) |ok| {
                                     owned_keys[count] = ok;
                                     keys_raw[count] = ok.asStr().bytes;
+                                    had_owned_key = true;
                                 } else keys_raw[count] = ks.bytes;
+                                if (count < JsonTmpl.max_keys) tmpl_shapes[count] = ns;
                                 vals[count] = val;
                                 shape = ns;
                                 count += 1;
@@ -348,15 +375,12 @@ pub const JsonParse = struct {
 
                                 c.shape_id = shape;
                                 col = c;
-                                c.appendPair(if (ks.owned) String.adopt(@constCast(ks.bytes)) else self.internStr(ks.bytes), val);
+                                c.appendPair(ks.val orelse self.internStr(ks.bytes), val);
                             }
                         }
                     }
 
-                    self.skipWs();
-                    if (self.pos >= self.src.len) return error.SyntaxError;
-                    const sep = self.src[self.pos];
-                    self.pos += 1;
+                    const sep = try self.nextSep();
                     if (sep == '}') break;
                     if (sep != ',') return error.SyntaxError;
                     self.skipWs();
@@ -365,6 +389,9 @@ pub const JsonParse = struct {
                 if (col) |c| return V.makeCol(c);
                 Collection.next_id += 1;
                 if (Collection.use_dense_vals and shape != ShapeTable.dict_shape and count <= ShapeTable.max_dense_props) {
+                    if (!had_owned_key and count >= 1 and count <= JsonTmpl.max_keys) {
+                        JsonTmpl.record(shape, keys_raw[0..count], &tmpl_shapes);
+                    }
                     const c = Collection.create(.object, count, Collection.next_id);
                     if (count > 0) @memcpy(c.items, vals[0..count]);
                     for (0..count) |k| if (owned_keys[k]) |ok| ok.drop();
@@ -398,13 +425,17 @@ pub const JsonParse = struct {
                 }
 
                 var hint: u32 = 0;
+                var num_mode = self.pos < self.src.len and ((self.src[self.pos] >= '0' and self.src[self.pos] <= '9') or self.src[self.pos] == '-');
                 while (true) {
-                    const is_obj = self.pos < self.src.len and self.src[self.pos] == '{';
-                    const item = if (is_obj) try self.parseObject(depth + 1, hint) else try self.parseVal(depth + 1);
-                    if (is_obj) hint = item.asCol().shape_id;
-                    if (arr_col) |c| {
-                        c.pushItem(item);
-                    } else if (arr_len < arr_buf.len) {
+                    const ch = if (self.pos < self.src.len) self.src[self.pos] else 0;
+                    const item = if (num_mode and ((ch >= '0' and ch <= '9') or ch == '-')) try self.readNum() else blk: {
+                        num_mode = false;
+                        const is_obj = ch == '{';
+                        const v = if (is_obj) try self.parseObject(depth + 1, hint) else try self.parseVal(depth + 1);
+                        if (is_obj) hint = v.asCol().shape_id;
+                        break :blk v;
+                    };
+                    if (arr_col) |c| c.pushItem(item) else if (arr_len < arr_buf.len) {
                         arr_buf[arr_len] = item;
                         arr_len += 1;
                     } else {
@@ -417,10 +448,7 @@ pub const JsonParse = struct {
                         c.pushItem(item);
                     }
 
-                    self.skipWs();
-                    if (self.pos >= self.src.len) return error.SyntaxError;
-                    const sep = self.src[self.pos];
-                    self.pos += 1;
+                    const sep = try self.nextSep();
                     if (sep == ']') break;
                     if (sep != ',') return error.SyntaxError;
                     self.skipWs();
@@ -441,29 +469,11 @@ pub const JsonParse = struct {
                     '[' => return self.parseArray(depth),
                     '"' => {
                         const rs = try self.readRawStr();
-                        return if (rs.owned) String.adopt(@constCast(rs.bytes)) else self.internStr(rs.bytes);
+                        return rs.val orelse self.internStr(rs.bytes);
                     },
-                    't' => {
-                        if (self.pos + 4 <= self.src.len and std.mem.eql(u8, self.src[self.pos..][0..4], "true")) {
-                            self.pos += 4;
-                            return boolean(true);
-                        }
-                        return error.SyntaxError;
-                    },
-                    'f' => {
-                        if (self.pos + 5 <= self.src.len and std.mem.eql(u8, self.src[self.pos..][0..5], "false")) {
-                            self.pos += 5;
-                            return boolean(false);
-                        }
-                        return error.SyntaxError;
-                    },
-                    'n' => {
-                        if (self.pos + 4 <= self.src.len and std.mem.eql(u8, self.src[self.pos..][0..4], "null")) {
-                            self.pos += 4;
-                            return V.nil;
-                        }
-                        return error.SyntaxError;
-                    },
+                    't' => return self.readLit("true", boolean(true)),
+                    'f' => return self.readLit("false", boolean(false)),
+                    'n' => return self.readLit("null", V.nil),
                     '-', '0'...'9' => return self.readNum(),
                     else => return error.SyntaxError,
                 }
@@ -473,7 +483,6 @@ pub const JsonParse = struct {
 
     fn parseSlice(text: []const u8, comptime static_in: bool) ParseErr!V {
         var p: FastParser(static_in) = .{ .src = text };
-        defer p.deinit();
         const val = try p.parseVal(0);
         errdefer val.drop();
         p.skipWs();

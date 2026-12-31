@@ -82,7 +82,7 @@ pub const NumberConv = struct {
     }
 
     fn fastNumStr(n: f64) V {
-        if (n == 0) return String.immShort("0") orelse str("0");
+        if (String.fromFloatInt(n)) |sv| return sv;
         if (n >= 0 and n < 100 and @trunc(n) == n) {
             const u: usize = @intFromFloat(n);
             const s: []const u8 = if (u < 10) ascii_chars['0' + u ..][0..1] else dec2[u * 2 ..][0..2];

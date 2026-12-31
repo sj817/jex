@@ -80,24 +80,24 @@ pub const BuiltinsStr = struct {
                     while (n_groups < 15 and caps[(1 + n_groups) * 2] != -2) : (n_groups += 1) {}
                     const in_v = args[3];
                     const s = in_v.asStr();
-                    const arr = Collection.make(true, &.{});
-                    arr.asCol().allocItems(1 + n_groups);
+                    Collection.next_id += 1;
+                    const col = Collection.create(.array, 1 + n_groups, Collection.next_id);
                     const s0: usize = @intCast(caps[0]);
                     const e0: usize = @intCast(caps[1]);
-                    arr.asCol().items[0] = String.sliceOf(s, s.bytes[s0..e0]);
+                    col.items[0] = if (s0 == 0 and e0 == s.bytes.len) in_v.read() else String.sliceOf(s, s.bytes[s0..e0]);
                     var gi: usize = 0;
                     while (gi < n_groups) : (gi += 1) {
                         const cs = caps[(1 + gi) * 2];
                         const ce = caps[(1 + gi) * 2 + 1];
-                        arr.asCol().items[1 + gi] = if (cs >= 0 and ce >= cs) String.sliceOf(s, s.bytes[@intCast(cs)..@intCast(ce)]) else .undef;
+                        col.items[1 + gi] = if (cs >= 0 and ce >= cs) String.sliceOf(s, s.bytes[@intCast(cs)..@intCast(ce)]) else .undef;
                     }
 
-                    const ex = arr.asCol().ensureArrayExtras();
+                    const ex = col.ensureArrayExtras();
                     ex.match_index = s0;
                     ex.match_input = in_v.read();
                     ex.match_groups = null;
                     release(args);
-                    return arr;
+                    return V.makeCol(col);
                 }
             }
 

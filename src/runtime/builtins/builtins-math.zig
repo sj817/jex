@@ -15,6 +15,7 @@ const Collections = _zls.Collections;
 const DateBuiltin = _zls.DateBuiltin;
 const DisposableStackOps = _zls.DisposableStackOps;
 const ErrorExtra = _zls.ErrorExtra;
+const Es2025Disposable = _zls.Es2025Disposable;
 const Es2025Extra = _zls.Es2025Extra;
 const EventLoop = _zls.EventLoop;
 const Flow = _zls.Flow;
@@ -165,31 +166,31 @@ pub const BuiltinsMath = struct {
                 }
             }
 
-            if (comptime eq(u8, name, "dispose_check")) {
+            if (comptime feat.obj_core and eq(u8, name, "dispose_check")) {
                 const is_a = arg(args, 1).truthy();
                 const val = arg(args, 0).read();
                 release(args);
-                return Es2025Extra.checkDisposable(val, is_a);
+                return Es2025Disposable.checkDisposable(val, is_a);
             }
 
-            if (comptime eq(u8, name, "dispose_sync")) {
+            if (comptime feat.obj_core and eq(u8, name, "dispose_sync")) {
                 defer release(args);
 
-                Es2025Extra.disposeSync(arg(args, 0));
+                Es2025Disposable.disposeSync(arg(args, 0));
                 return .undef;
             }
 
-            if (comptime eq(u8, name, "dispose_async")) {
+            if (comptime feat.obj_core and eq(u8, name, "dispose_async")) {
                 defer release(args);
 
-                return Es2025Extra.disposeAsync(arg(args, 0));
+                return Es2025Disposable.disposeAsync(arg(args, 0));
             }
 
-            if (comptime eq(u8, name, "dispose_suppressed")) {
+            if (comptime feat.obj_core and eq(u8, name, "dispose_suppressed")) {
                 const e1 = arg(args, 0).read();
                 const e2 = arg(args, 1).read();
                 release(args);
-                return Es2025Extra.combineSuppressed(e1, e2);
+                return Es2025Disposable.combineSuppressed(e1, e2);
             }
 
             if (comptime eq(u8, name, "dstack_new")) {

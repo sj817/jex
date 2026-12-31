@@ -151,15 +151,24 @@ pub const IntlBuiltin = struct {
         const raw = Builtins.integer(Builtins.arg(frame.args, 0));
         if (!std.math.isFinite(raw) or raw < 0 or raw >= frame.env[1].asNum()) return .undef;
         const items = frame.env[0].asCol().items;
-        if (items.len == 0 or items[0].asCol().items[3].asNum() > raw) return .undef;
+        if (items.len == 0) return .undef;
+        const idx_slot: usize = if (items[0].asCol().isDense()) 1 else 3;
+        if (items[0].asCol().items[idx_slot].asNum() > raw) return .undef;
         var lo: usize = 0;
         var hi: usize = items.len;
         while (lo + 1 < hi) {
             const mid = lo + (hi - lo) / 2;
-            if (items[mid].asCol().items[3].asNum() <= raw) lo = mid else hi = mid;
+            if (items[mid].asCol().items[idx_slot].asNum() <= raw) lo = mid else hi = mid;
         }
 
-        const src = items[lo].asCol().items;
+        const c = items[lo].asCol();
+        const src = c.items;
+        if (c.isDense()) {
+            if (src.len == 4) {
+                return Collection.make(false, &.{ str("segment"), src[0].read(), str("index"), src[1], str("input"), src[2].read(), str("isWordLike"), src[3] });
+            }
+            return Collection.make(false, &.{ str("segment"), src[0].read(), str("index"), src[1], str("input"), src[2].read() });
+        }
         if (src.len == 8) {
             return Collection.make(false, &.{ str("segment"), src[1].read(), str("index"), src[3], str("input"), src[5].read(), str("isWordLike"), src[7] });
         }

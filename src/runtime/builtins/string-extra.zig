@@ -29,7 +29,9 @@ pub const StringExtra = struct {
     }
 
     inline fn sliceValue(comptime T: type, base: V, sub: []const T) V {
-        return if (T == u8) String.sliceOf(base.asStr(), sub) else Builtins.fromUnits(sub);
+        if (T != u8) return Builtins.fromUnits(sub);
+        const bs = base.asStr();
+        return if (String.isAsciiKnown(bs)) String.sliceAscii(bs, sub) else String.sliceOf(bs, sub);
     }
 
     const ws_mask: u64 = (@as(u64, 1) << 0x09) | (@as(u64, 1) << 0x0A) | (@as(u64, 1) << 0x0B) | (@as(u64, 1) << 0x0C) | (@as(u64, 1) << 0x0D) | (@as(u64, 1) << 0x20);
@@ -73,7 +75,7 @@ pub const StringExtra = struct {
         }
 
         out.appendSlice(allocator, bytes[cursor..]) catch @panic("out of memory");
-        return if (out.items.len <= 1) String.copy(out.items) else String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
+        return if (out.items.len <= 256) String.copy(out.items) else String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
     }
 
     fn unitMethod(comptime T: type, comptime name: []const u8, base: V, data: []const T, args: []const V) ?V {
@@ -104,7 +106,7 @@ pub const StringExtra = struct {
                 if (!std.math.isFinite(len_f)) break :blk rem;
                 break :blk @min(rem, @as(usize, @intFromFloat(@min(len_f, @as(f64, @floatFromInt(rem))))));
             };
-            return if (start == 0 and count == data.len) base.read() else String.sliceOf(base.asStr(), data[start..][0..count]);
+            return if (start == 0 and count == data.len) base.read() else sliceValue(u8, base, data[start..][0..count]);
         }
 
         if (comptime eq(u8, name, "at")) {
@@ -316,13 +318,32 @@ pub const StringExtra = struct {
 
             if (a == 0 and b == data.len) return base.read();
 
-            return String.sliceOf(base.asStr(), data[a..b]);
+            return String.sliceAscii(base.asStr(), data[a..b]);
         }
 
         return if (has_end) Builtins.method("slice", base.read(), &.{ if (own_s) start_v else start_v.read(), if (own_e) end_v else end_v.read() }) else Builtins.method("slice", base.read(), &.{if (own_s) start_v else start_v.read()});
     }
 
     inline fn indexOfFast(base: V, needle_v: V, pos_v: V, comptime has_pos: bool, comptime own_n: bool, comptime own_p: bool) V {
+        if (comptime !has_pos) {
+            if (needle_v.fastAsciiLen()) |nl| {
+                if (nl == 1 and base.fastAsciiLen() != null) {
+                    const target = needle_v.asStr().bytes[0];
+                    if (comptime own_n) needle_v.drop();
+                    return if (std.mem.indexOfScalar(u8, base.asStr().bytes, target)) |idx| num(@floatFromInt(idx)) else num(-1.0);
+                }
+            }
+        }
+
+        if ((!has_pos or pos_v.isUndef()) and base.isStr() and needle_v.isStr()) {
+            const nb = needle_v.asStr().bytes;
+            if (nb.len == 1 and nb[0] < 0x80 and String.isAscii(base.asStr())) {
+                const target = nb[0];
+                if (own_n) needle_v.drop();
+                return if (std.mem.indexOfScalar(u8, base.asStr().bytes, target)) |idx| num(@floatFromInt(idx)) else num(-1.0);
+            }
+        }
+
         if (base.isStr() and String.isAscii(base.asStr()) and needle_v.isStr() and String.isAscii(needle_v.asStr()) and (!has_pos or pos_v.isNum() or pos_v.isUndef())) {
             const data = base.asStr().bytes;
 
@@ -340,6 +361,25 @@ pub const StringExtra = struct {
         }
 
         return if (has_pos) Builtins.method("indexOf", base.read(), &.{ if (own_n) needle_v else needle_v.read(), if (own_p) pos_v else pos_v.read() }) else Builtins.method("indexOf", base.read(), &.{if (own_n) needle_v else needle_v.read()});
+    }
+
+    pub fn charAtFast(base: V, idx_v: V) V {
+        if (base.isStr()) {
+            const bs = base.asStr();
+            const n = if (idx_v.isNum()) (if (std.math.isNan(idx_v.asNum())) 0.0 else @trunc(idx_v.asNum())) else if (idx_v.isUndef()) 0.0 else Builtins.integer(idx_v);
+            if (String.isAscii(bs)) {
+                if (n < 0.0 or n >= @as(f64, @floatFromInt(bs.bytes.len))) return V.empty_str;
+                return V.mk(V.TAG_CHAR1_STR, bs.bytes[@intFromFloat(n)]);
+            }
+
+            const units = Builtins.units(bs.bytes);
+            defer allocator.free(units);
+
+            if (n < 0.0 or n >= @as(f64, @floatFromInt(units.len))) return V.empty_str;
+            return Builtins.fromUnits(units[@intFromFloat(n)..][0..1]);
+        }
+
+        return Builtins.method("charAt", base.read(), &.{idx_v.read()});
     }
 
     inline fn trimFast(base: V) V {
@@ -397,7 +437,7 @@ pub const StringExtra = struct {
             out.appendSlice(allocator, enc[0..len]) catch @panic("out of memory");
         }
 
-        return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
+        return if (out.items.len <= 256) String.copy(out.items) else String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
     }
 
     const changeCase = StringCasePad.changeCase;

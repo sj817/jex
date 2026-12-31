@@ -15,6 +15,7 @@ const NumberBuiltin = _zls.NumberBuiltin;
 const Objects = _zls.Objects;
 const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
+const StubCache = _zls.StubCache;
 const V = _zls.V;
 const boolean = _zls.boolean;
 const fail = _zls.fail;
@@ -24,6 +25,16 @@ var pending: ?V = null;
 // @jex-zls:end
 pub const JsonBuiltin = struct {
     const max_depth: usize = 512;
+
+    var ser_scratch: std.ArrayList(u8) = .empty;
+    var ser_scratch_in_use: bool = false;
+
+    pub fn cleanup() void {
+        ser_scratch.deinit(allocator);
+        ser_scratch = .empty;
+        ser_scratch_in_use = false;
+        JsonParse.cleanupIntern();
+    }
 
     const ParseErr = JsonParse.ParseErr;
 
@@ -111,6 +122,68 @@ pub const JsonBuiltin = struct {
         return reviver.callWithReceiver(holder, &.{ key.read(), val });
     }
 
+    pub fn parse1(input: V) V {
+        if (input.isUndef()) {
+            return Flow.throwError("SyntaxError", "Unexpected end of JSON input");
+        }
+
+        if (input.isCol() or input.isCall()) fail("JSON.parse expects a string");
+        var buf: [64]u8 = undefined;
+        return parseSlice(Builtins.asText(input, &buf), false) catch |err| return Flow.throwError(if (err == error.DepthExceeded) "RangeError" else "SyntaxError", if (err == error.DepthExceeded) "Maximum JSON depth exceeded" else "Invalid JSON");
+    }
+
+    pub fn stringify1(arg0: V) V {
+        const use_scratch = !ser_scratch_in_use;
+        if (use_scratch) {
+            ser_scratch_in_use = true;
+            ser_scratch.clearRetainingCapacity();
+        }
+
+        var ser: Serializer = .{
+            .out = if (use_scratch) ser_scratch else .empty,
+            .gap = "",
+            .replacer_fn = null,
+            .property_list = null,
+        };
+        defer {
+            if (use_scratch) {
+                ser_scratch = ser.out;
+                ser_scratch_in_use = false;
+            } else {
+                ser.deinit();
+            }
+        }
+
+        if (arg0.isCol()) {
+            const rc = arg0.asCol();
+            if (rc.kind == .object and !rc.is_class and !rc.is_error and !rc.has_accessor and !rc.has_proto and rc.class_id == null and rc.isDense() and rc.shape_id != ShapeTable.dict_shape and rc.items.len <= ShapeTable.max_dense_props) {
+                const root_entry = lookupShapeSer(rc.shape_id, rc.items.len);
+                if (root_entry.no_to_json) {
+                    if (root_entry.is_simple and root_entry.has_prefixes) {
+                        ser.stack_buf[0] = rc.id;
+                        ser.stack_len = 1;
+                        if (!ser.writeObjectCached(rc, root_entry)) return .undef;
+                        return if (ser.out_ascii) String.copyAscii(ser.out.items) else String.copy(ser.out.items);
+                    }
+                    if (!ser.writeObject(rc)) return .undef;
+                    return if (ser.out_ascii) String.copyAscii(ser.out.items) else String.copy(ser.out.items);
+                }
+            }
+        }
+
+        const prep = ser.needsPrepare(arg0);
+        const root = if (prep) (ser.prepareValue("", arg0) orelse return .undef) else arg0;
+        defer if (prep) root.drop();
+
+        if (Serializer.isOmitted(root)) return .undef;
+        if (root.isCol() and ser.out.capacity < 128) {
+            ser.out.ensureTotalCapacity(allocator, 128) catch @panic("out of memory");
+        }
+
+        if (!ser.writeValue(root)) return .undef;
+        return if (ser.out_ascii) String.copyAscii(ser.out.items) else String.copy(ser.out.items);
+    }
+
     fn parse(args: []const V) V {
         defer Builtins.release(args);
 
@@ -169,8 +242,26 @@ pub const JsonBuiltin = struct {
             }
         }
 
-        var ser: Serializer = .{ .gap = gap, .replacer_fn = replacer_fn, .property_list = if (has_allow) allow_list.items else null };
-        defer ser.deinit();
+        const use_scratch = !ser_scratch_in_use;
+        if (use_scratch) {
+            ser_scratch_in_use = true;
+            ser_scratch.clearRetainingCapacity();
+        }
+        var ser: Serializer = .{
+            .out = if (use_scratch) ser_scratch else .empty,
+            .gap = gap,
+            .replacer_fn = replacer_fn,
+            .property_list = if (has_allow) allow_list.items else null,
+            .out_ascii = gap_owned == null,
+        };
+        defer {
+            if (use_scratch) {
+                ser_scratch = ser.out;
+                ser_scratch_in_use = false;
+            } else {
+                ser.deinit();
+            }
+        }
 
         const arg0 = Builtins.arg(args, 0);
         const prep = ser.needsPrepare(arg0);
@@ -178,12 +269,12 @@ pub const JsonBuiltin = struct {
         defer if (prep) root.drop();
 
         if (Serializer.isOmitted(root)) return .undef;
-        if (root.isCol()) {
+        if (root.isCol() and ser.out.capacity < 128) {
             ser.out.ensureTotalCapacity(allocator, 128) catch @panic("out of memory");
         }
 
         if (!ser.writeValue(root)) return .undef;
-        return if (ser.out.items.len <= 1) String.copy(ser.out.items) else String.adopt(ser.out.toOwnedSlice(allocator) catch @panic("out of memory"));
+        return if (ser.out_ascii) String.copyAscii(ser.out.items) else String.copy(ser.out.items);
     }
 
     fn isRawJsonObj(v: V) bool {
@@ -247,7 +338,10 @@ pub const JsonBuiltin = struct {
         key_count: u8 = 0,
         is_simple: bool = false,
         has_prefixes: bool = false,
+        is_ascii: bool = true,
         valid: bool = false,
+        no_to_json: bool = false,
+        epoch: u32 = 0,
         offs: [ShapeTable.max_dense_props]u16 = .{0} ** ShapeTable.max_dense_props,
         lens: [ShapeTable.max_dense_props]u16 = .{0} ** ShapeTable.max_dense_props,
         buf: [max_ser_prefix_bytes]u8 = undefined,
@@ -260,21 +354,27 @@ pub const JsonBuiltin = struct {
     var shape_ser_cache: [256]ShapeSerEntry = [_]ShapeSerEntry{.{}} ** 256;
 
     fn lookupShapeSer(shape_id: u32, count: usize) *ShapeSerEntry {
+        const ep = StubCache.curEpoch();
         const ser_entry = &shape_ser_cache[shape_id & 255];
-        if (ser_entry.valid and ser_entry.shape_id == shape_id and ser_entry.key_count == count) return ser_entry;
+        if (ser_entry.valid and ser_entry.shape_id == shape_id and ser_entry.key_count == count and ser_entry.epoch == ep) return ser_entry;
         ser_entry.valid = true;
         ser_entry.shape_id = shape_id;
         ser_entry.key_count = @intCast(count);
         ser_entry.is_simple = false;
         ser_entry.has_prefixes = false;
+        ser_entry.is_ascii = true;
+        ser_entry.no_to_json = false;
+        ser_entry.epoch = ep;
 
         var kbuf: [ShapeTable.max_dense_props]V = undefined;
         if (ShapeTable.fillKeys(shape_id, kbuf[0..count]) != count) return ser_entry;
         var pos: usize = 0;
         var fit = true;
+        var has_tj = false;
 
         for (kbuf[0..count], 0..) |kv, k| {
             const kb = kv.asStr().bytes;
+            if (std.mem.eql(u8, kb, "toJSON")) has_tj = true;
             if (kb.len > 0 and (kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and Objects.arrayIndex(kb) != null))) return ser_entry;
             if (!fit or pos + kb.len + 4 > max_ser_prefix_bytes) {
                 fit = false;
@@ -291,6 +391,7 @@ pub const JsonBuiltin = struct {
                     break;
                 }
 
+                if (b >= 0x80) ser_entry.is_ascii = false;
                 ser_entry.buf[pos] = b;
                 pos += 1;
             }
@@ -305,7 +406,50 @@ pub const JsonBuiltin = struct {
 
         ser_entry.is_simple = true;
         ser_entry.has_prefixes = fit;
+        ser_entry.no_to_json = !has_tj;
         return ser_entry;
+    }
+
+    inline fn writeSmallU32Assume(out: *std.ArrayList(u8), u: u32) void {
+        const d2 = String.digits2;
+        if (u < 10) return out.appendAssumeCapacity(@intCast('0' + u));
+        if (u < 100) return out.appendSliceAssumeCapacity(d2[u * 2 ..][0..2]);
+        if (u < 1000) {
+            out.appendAssumeCapacity(@intCast('0' + u / 100));
+            return out.appendSliceAssumeCapacity(d2[(u % 100) * 2 ..][0..2]);
+        }
+        if (u < 10000) {
+            out.appendSliceAssumeCapacity(d2[(u / 100) * 2 ..][0..2]);
+            return out.appendSliceAssumeCapacity(d2[(u % 100) * 2 ..][0..2]);
+        }
+        const rem = u % 10000;
+        out.appendAssumeCapacity(@intCast('0' + u / 10000));
+        out.appendSliceAssumeCapacity(d2[(rem / 100) * 2 ..][0..2]);
+        out.appendSliceAssumeCapacity(d2[(rem % 100) * 2 ..][0..2]);
+    }
+
+    fn isSimplePlainObject(c: *const Collection) bool {
+        if (c.isDense()) {
+            var kbuf: [ShapeTable.max_dense_props]V = undefined;
+            if (ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]) != c.items.len) return false;
+            for (kbuf[0..c.items.len]) |kv| if (kv.asStr().bytes.len > 0 and (kv.asStr().bytes[0] == 0 or (kv.asStr().bytes[0] >= '0' and kv.asStr().bytes[0] <= '9' and Objects.arrayIndex(kv.asStr().bytes) != null))) return false;
+            return true;
+        }
+        var i: usize = 0;
+        while (i < c.items.len) : (i += 2) {
+            if (!c.items[i].isStr()) return false;
+            const kb = c.items[i].asStr().bytes;
+            if (kb.len > 0 and (kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and Objects.arrayIndex(kb) != null))) return false;
+        }
+        return true;
+    }
+
+    fn pushAncestor(stack_buf: *[max_depth]u64, stack_len: *usize, id: u64) bool {
+        for (stack_buf[0..stack_len.*]) |active_id| if (active_id == id) return !Flow.throwError("TypeError", "Converting circular structure to JSON").isUndef();
+        if (stack_len.* >= max_depth) return !Flow.throwError("RangeError", "Maximum JSON depth exceeded").isUndef();
+        stack_buf[stack_len.*] = id;
+        stack_len.* += 1;
+        return true;
     }
 
     const Serializer = JsonStringify.Serializer;
