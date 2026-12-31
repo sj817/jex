@@ -191,7 +191,7 @@ pub const NodeEventsExtra = struct {
         defer Builtins.release(args);
         const ee_col = NodeEvents.unwrapEmitterCol(Builtins.arg(args, 0)) orelse
             return errArg("The \"emitter\" argument must be an instance of EventEmitter");
-        return NodeEvents.emitterMethod("listenerCount", .{ .collection = ee_col }, args[1..]);
+        return NodeEvents.emitterMethod("listenerCount", V.makeCol(ee_col), args[1..]);
     }
     fn errorMonitor(args: []const V) V {
         defer Builtins.release(args);
@@ -507,7 +507,7 @@ pub const NodeEventsExtra = struct {
                 on_abort = Callable.make(onAbortThunk, 1, 0, &.{st.read()});
                 sc.data.abort_signal.?.addListener(sc, "abort", on_abort, true);
             }
-            const sig_v: V = if (sig_col) |sc| .{ .collection = sc } else .undef;
+            const sig_v: V = if (sig_col) |sc| V.makeCol(sc) else .undef;
             const next_fn = makeOnMethod(onNextThunk, 0, st, tv, ev_val, on_event, on_err, sig_v, on_abort);
             const ret_fn = makeOnMethod(onReturnThunk, 1, st, tv, ev_val, on_event, on_err, sig_v, on_abort);
             const throw_fn = makeOnMethod(onThrowThunk, 1, st, tv, ev_val, on_event, on_err, sig_v, on_abort);
@@ -543,10 +543,10 @@ pub const NodeEventsExtra = struct {
                 defer Builtins.release(frame.args);
                 const ee_col = ensureEmitterCol(frame.receiver) orelse
                     return Flow.throwError("TypeError", "EventEmitter method called on incompatible receiver");
-                return NodeEvents.emitterSubMethod(name, frame.receiver, .{ .collection = ee_col }, frame.args);
+                return NodeEvents.emitterSubMethod(name, frame.receiver, V.makeCol(ee_col), frame.args);
             }
         };
-        return .{ .callable = .{ .code = S.run, .arity = arity, .named = 0, .env = null } };
+        return V.makeCall(.{ .code = S.run, .arity = arity, .named = 0, .env = null });
     }
     fn ensureEmitterProto() *Collection {
         if (emitter_proto) |p| return p;
@@ -570,7 +570,7 @@ pub const NodeEventsExtra = struct {
     }
     fn emitterProto(args: []const V) V {
         defer Builtins.release(args);
-        return (V{ .collection = ensureEmitterProto() }).read();
+        return V.makeCol(ensureEmitterProto()).read();
     }
     fn lookupProtoMethod(name: []const u8) V {
         const col = ensureEmitterProto();

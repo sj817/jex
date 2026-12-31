@@ -54,8 +54,8 @@ pub const JsonBuiltin = struct {
             self.out.appendSlice(allocator, s) catch @panic("out of memory");
         }
         fn isOmitted(v: V) bool {
-            if (v == .undef or v == .callable) return true;
-            return v == .collection and (v.collection.is_class or v.collection.kind == .symbol or (if (comptime feat.proxy) v.collection.kind == .proxy and v.collection.data.proxy.?.is_callable else false));
+            if (v.isUndef() or v.isCall()) return true;
+            return v.isCol() and (v.asCol().is_class or v.asCol().kind == .symbol or (if (comptime feat.proxy) v.asCol().kind == .proxy and v.asCol().data.proxy.?.is_callable else false));
         }
         fn writeIndent(self: *Serializer) void {
             if (self.gap.len == 0) return;
@@ -83,7 +83,7 @@ pub const JsonBuiltin = struct {
             self.putByte('"');
         }
         fn writePrimitive(self: *Serializer, val: V) void {
-            switch (val) {
+            switch (val.view()) {
                 .nil => self.putSlice("null"),
                 .boolean => |b| self.putSlice(if (b) "true" else "false"),
                 .str => |s| self.writeString(s.bytes),
@@ -116,8 +116,8 @@ pub const JsonBuiltin = struct {
         }
         fn needsPrepare(self: *const Serializer, v: V) bool {
             if (self.replacer_fn != null) return true;
-            if (v != .collection) return false;
-            const c = v.collection;
+            if (!v.isCol()) return false;
+            const c = v.asCol();
             return switch (c.kind) {
                 .date, .url, .x509_cert => true,
                 .bytes => if (comptime feat.binary) c.data.bytes.?.is_buffer else false,
@@ -127,23 +127,23 @@ pub const JsonBuiltin = struct {
         }
         fn prepareValue(self: *Serializer, key: []const u8, raw: V) ?V {
             var current = raw.read();
-            if (current == .collection) switch (current.collection.kind) {
-                .date => if (comptime feat.date) current.replace(DateBuiltin.toJson(current.collection.data.time_ms)),
-                .url => if (comptime feat.url) current.replace(UrlBuiltin.toJson(current.collection.data.url.?)),
-                .bytes => if (comptime feat.binary) if (current.collection.data.bytes.?.is_buffer) current.replace(BufferBuiltin.toJson(current.collection.data.bytes.?)),
-                .x509_cert => if (comptime feat.crypto_asym) current.replace(String.adopt(NodeCryptoAsym.encodePem("CERTIFICATE", current.collection.data.x509_cert.?.der))),
+            if (current.isCol()) switch (current.asCol().kind) {
+                .date => if (comptime feat.date) current.replace(DateBuiltin.toJson(current.asCol().data.time_ms)),
+                .url => if (comptime feat.url) current.replace(UrlBuiltin.toJson(current.asCol().data.url.?)),
+                .bytes => if (comptime feat.binary) if (current.asCol().data.bytes.?.is_buffer) current.replace(BufferBuiltin.toJson(current.asCol().data.bytes.?)),
+                .x509_cert => if (comptime feat.crypto_asym) current.replace(String.adopt(NodeCryptoAsym.encodePem("CERTIFICATE", current.asCol().data.x509_cert.?.der))),
                 else => {},
             };
-            if (current == .collection and current.collection.kind == .object and !current.collection.is_class) {
-                if (current.collection.lookup("toJSON")) |slot| {
-                    if (slot.* == .callable) {
+            if (current.isCol() and current.asCol().kind == .object and !current.asCol().is_class) {
+                if (current.asCol().lookup("toJSON")) |slot| {
+                    if (slot.*.isCall()) {
                         const fn_v = CallableProps.rehydrateOwner(slot.*, current);
                         defer fn_v.drop();
-                        const next = fn_v.callable.callWithReceiver(current, &.{String.copy(key)});
+                        const next = fn_v.asCall().callWithReceiver(current, &.{String.copy(key)});
                         current.drop();
                         current = Flow.checked(next) orelse return null;
                     }
-                } else if (current.collection.class_id) |cid| if (findClassToJson(cid)) {
+                } else if (current.asCol().class_id) |cid| if (findClassToJson(cid)) {
                     current = Flow.checked(Class.call("toJSON", cid, current, &.{String.copy(key)})) orelse return null;
                 };
             }
@@ -157,8 +157,8 @@ pub const JsonBuiltin = struct {
             return current;
         }
         fn pushAncestor(self: *Serializer, id: u64) bool {
-            for (self.stack.items) |active_id| if (active_id == id) return Flow.throwError("TypeError", "Converting circular structure to JSON") != .undef;
-            if (self.stack.items.len >= max_depth) return Flow.throwError("RangeError", "Maximum JSON depth exceeded") != .undef;
+            for (self.stack.items) |active_id| if (active_id == id) return !Flow.throwError("TypeError", "Converting circular structure to JSON").isUndef();
+            if (self.stack.items.len >= max_depth) return !Flow.throwError("RangeError", "Maximum JSON depth exceeded").isUndef();
             self.stack.append(allocator, id) catch @panic("out of memory");
             return true;
         }
@@ -167,21 +167,21 @@ pub const JsonBuiltin = struct {
                 var kbuf: [ShapeTable.max_dense_props]V = undefined;
                 if (ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]) != c.items.len) return false;
                 for (kbuf[0..c.items.len]) |kv| {
-                    const kb = kv.str.bytes;
+                    const kb = kv.asStr().bytes;
                     if (kb.len > 0 and (kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and Objects.arrayIndex(kb) != null))) return false;
                 }
                 return true;
             }
             var i: usize = 0;
             while (i < c.items.len) : (i += 2) {
-                if (c.items[i] != .str) return false;
-                const kb = c.items[i].str.bytes;
+                if (!c.items[i].isStr()) return false;
+                const kb = c.items[i].asStr().bytes;
                 if (kb.len > 0 and (kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and Objects.arrayIndex(kb) != null))) return false;
             }
             return true;
         }
         fn writeUnprepared(self: *Serializer, val: V) bool {
-            if (val != .collection) {
+            if (!val.isCol()) {
                 self.writePrimitive(val);
                 return true;
             }
@@ -198,9 +198,9 @@ pub const JsonBuiltin = struct {
                 for (c.items, 0..) |raw, k| {
                     if (isOmitted(raw)) continue;
                     if (!self.needsPrepare(raw)) {
-                        self.writeKeyPrefix(kbuf[k].str.bytes, &wrote_any);
+                        self.writeKeyPrefix(kbuf[k].asStr().bytes, &wrote_any);
                         if (!self.writeUnprepared(raw)) return false;
-                    } else if (!self.writePreparedField(kbuf[k].str.bytes, raw, &wrote_any)) return false;
+                    } else if (!self.writePreparedField(kbuf[k].asStr().bytes, raw, &wrote_any)) return false;
                 }
                 self.putByte('}');
                 return true;
@@ -210,12 +210,12 @@ pub const JsonBuiltin = struct {
                 const raw = c.items[i + 1];
                 if (isOmitted(raw)) continue;
                 if (!self.needsPrepare(raw)) {
-                    self.writeKeyPrefix(c.items[i].str.bytes, &wrote_any);
+                    self.writeKeyPrefix(c.items[i].asStr().bytes, &wrote_any);
                     if (!self.writeUnprepared(raw)) return false;
                 } else {
                     const key_v = c.items[i].read();
                     defer key_v.drop();
-                    if (!self.writePreparedField(key_v.str.bytes, raw, &wrote_any)) return false;
+                    if (!self.writePreparedField(key_v.asStr().bytes, raw, &wrote_any)) return false;
                 }
             }
             self.putByte('}');
@@ -254,7 +254,7 @@ pub const JsonBuiltin = struct {
             return self.writeValue(prop);
         }
         fn writeObjectField(self: *Serializer, c: *Collection, key: []const u8, wrote_any: *bool) bool {
-            const raw_val = LangOps.readOwnProp(.{ .collection = c }, key) orelse return true;
+            const raw_val = LangOps.readOwnProp(V.makeCol(c), key) orelse return true;
             defer raw_val.drop();
             return pending == null and self.writePreparedField(key, raw_val, wrote_any);
         }
@@ -274,7 +274,7 @@ pub const JsonBuiltin = struct {
                     Builtins.release(keys);
                     allocator.free(keys);
                 }
-                for (keys) |key_v| if (!self.writeObjectField(c, key_v.str.bytes, &wrote_any)) return false;
+                for (keys) |key_v| if (!self.writeObjectField(c, key_v.asStr().bytes, &wrote_any)) return false;
             }
             self.indent_depth -= 1;
             if (wrote_any) self.writeIndent();
@@ -305,40 +305,40 @@ pub const JsonBuiltin = struct {
             return true;
         }
         fn writeProxy(self: *Serializer, val: V) bool {
-            if (!self.pushAncestor(val.collection.id)) return false;
+            if (!self.pushAncestor(val.asCol().id)) return false;
             defer _ = self.stack.pop();
             const is_arr = ProxyOps.isArray(val);
             if (pending != null) return false;
-            if (is_arr == .boolean and is_arr.boolean) {
+            if (is_arr.isBool() and is_arr.asBool()) {
                 const lv = ProxyOps.trapGet(val, str("length"), val);
                 defer lv.drop();
                 if (pending != null) return false;
-                const n: usize = if (lv == .num and std.math.isFinite(lv.num) and lv.num > 0) @intFromFloat(@trunc(lv.num)) else 0;
+                const n: usize = if (lv.isNum() and std.math.isFinite(lv.asNum()) and lv.asNum() > 0) @intFromFloat(@trunc(lv.asNum())) else 0;
                 const tmp = Collection.make(true, &.{});
                 defer tmp.drop();
                 for (0..n) |i| {
                     const elem = ProxyOps.trapGet(val, num(@floatFromInt(i)), val);
-                    tmp.collection.pushItem(elem);
+                    tmp.asCol().pushItem(elem);
                     if (pending != null) return false;
                 }
-                return self.writeArray(tmp.collection);
+                return self.writeArray(tmp.asCol());
             }
             const kv = Objects.objectEnum(.keys, &.{val.read()});
             defer kv.drop();
             if (pending != null) return false;
             const tmp = Collection.make(false, &.{});
             defer tmp.drop();
-            for (kv.collection.items) |k| {
+            for (kv.asCol().items) |k| {
                 const v = Flow.checked(ProxyOps.trapGet(val, k, val)) orelse return false;
-                tmp.collection.appendPair(k.read(), v);
+                tmp.asCol().appendPair(k.read(), v);
             }
-            return self.writeObject(tmp.collection);
+            return self.writeObject(tmp.asCol());
         }
         fn writeValue(self: *Serializer, val: V) bool {
-            switch (val) {
+            switch (val.view()) {
                 .nil, .boolean, .num, .str => self.writePrimitive(val),
                 .collection => |c| switch (c.kind) {
-                    .bigint => return if (Flow.throwError("TypeError", "Do not know how to serialize a BigInt") == .undef) false else false,
+                    .bigint => return if (Flow.throwError("TypeError", "Do not know how to serialize a BigInt").isUndef()) false else false,
                     .symbol => unreachable,
                     .map, .set, .weak_map, .weak_set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => self.putSlice("{}"),
                     .array => return self.writeArray(c),
@@ -357,13 +357,13 @@ pub const JsonBuiltin = struct {
         defer if (gap_owned) |g| allocator.free(g);
         var gap: []const u8 = "";
         const space = Builtins.arg(args, 2);
-        if (space == .num and !std.math.isNan(space.num) and space.num >= 1) {
-            gap = "          "[0..if (space.num >= 10) @as(usize, 10) else @intFromFloat(@trunc(space.num))];
-        } else if (space == .str and space.str.bytes.len > 0) {
-            if (Builtins.isAscii(space.str.bytes)) {
-                gap = space.str.bytes[0..@min(space.str.bytes.len, 10)];
+        if (space.isNum() and !std.math.isNan(space.asNum()) and space.asNum() >= 1) {
+            gap = "          "[0..if (space.asNum() >= 10) @as(usize, 10) else @intFromFloat(@trunc(space.asNum()))];
+        } else if (space.isStr() and space.asStr().bytes.len > 0) {
+            if (Builtins.isAscii(space.asStr().bytes)) {
+                gap = space.asStr().bytes[0..@min(space.asStr().bytes.len, 10)];
             } else {
-                const units = Builtins.units(space.str.bytes);
+                const units = Builtins.units(space.asStr().bytes);
                 defer allocator.free(units);
                 gap_owned = std.unicode.utf16LeToUtf8Alloc(allocator, units[0..@min(units.len, 10)]) catch fail("isolated UTF-16 surrogate");
                 gap = gap_owned.?;
@@ -376,11 +376,11 @@ pub const JsonBuiltin = struct {
             allow_list.deinit(allocator);
         }
         const rep = Builtins.arg(args, 1);
-        const has_allow = rep == .collection and rep.collection.kind == .array;
-        if (rep == .callable) replacer_fn = rep.callable else if (has_allow) {
-            items_loop: for (rep.collection.items) |item| {
+        const has_allow = rep.isCol() and rep.asCol().kind == .array;
+        if (rep.isCall()) replacer_fn = rep.asCall() else if (has_allow) {
+            items_loop: for (rep.asCol().items) |item| {
                 var num_buf: [64]u8 = undefined;
-                const key_slice = if (item == .str) item.str.bytes else if (item == .num) Builtins.asText(item, &num_buf) else continue;
+                const key_slice = if (item.isStr()) item.asStr().bytes else if (item.isNum()) Builtins.asText(item, &num_buf) else continue;
                 for (allow_list.items) |ex| if (std.mem.eql(u8, ex, key_slice)) continue :items_loop;
                 allow_list.append(allocator, allocator.dupe(u8, key_slice) catch @panic("out of memory")) catch @panic("out of memory");
             }
@@ -392,14 +392,14 @@ pub const JsonBuiltin = struct {
         const root = if (prep) (ser.prepareValue("", arg0) orelse return .undef) else arg0;
         defer if (prep) root.drop();
         if (Serializer.isOmitted(root)) return .undef;
-        if (root == .collection) ser.out.ensureTotalCapacity(allocator, 128) catch @panic("out of memory");
+        if (root.isCol()) ser.out.ensureTotalCapacity(allocator, 128) catch @panic("out of memory");
         if (!ser.writeValue(root)) return .undef;
         return if (ser.out.items.len <= 1) String.copy(ser.out.items) else String.adopt(ser.out.toOwnedSlice(allocator) catch @panic("out of memory"));
     }
     fn isRawJsonObj(v: V) bool {
-        if (v != .collection or v.collection.kind != .object or !v.collection.is_frozen or !v.collection.has_proto) return false;
-        const tag = v.collection.lookup("\x00tag") orelse return false;
-        return tag.* == .str and std.mem.eql(u8, tag.str.bytes, "RawJSON");
+        if (!v.isCol() or v.asCol().kind != .object or !v.asCol().is_frozen or !v.asCol().has_proto) return false;
+        const tag = v.asCol().lookup("\x00tag") orelse return false;
+        return tag.*.isStr() and std.mem.eql(u8, tag.asStr().bytes, "RawJSON");
     }
     fn isRawJSON(args: []const V) V {
         defer Builtins.release(args);
@@ -417,19 +417,19 @@ pub const JsonBuiltin = struct {
     fn rawJSON(args: []const V) V {
         defer Builtins.release(args);
         const a0 = Builtins.arg(args, 0);
-        if (comptime feat.symbol) if (a0 == .collection and a0.collection.kind == .symbol) return Flow.throwError("TypeError", "Cannot convert a Symbol value to a string");
-        const ok_col = a0 != .collection or ((comptime feat.bigint) and a0.collection.kind == .bigint) or ((comptime feat.binary) and a0.collection.kind == .bytes);
-        if (a0 == .callable or !ok_col) return Flow.throwError("SyntaxError", "Invalid raw JSON");
-        const s_v = if (a0 == .str) a0.read() else NumberBuiltin.stringCall(&.{a0.read()});
-        const bytes = s_v.str.bytes;
+        if (comptime feat.symbol) if (a0.isCol() and a0.asCol().kind == .symbol) return Flow.throwError("TypeError", "Cannot convert a Symbol value to a string");
+        const ok_col = !a0.isCol() or ((comptime feat.bigint) and a0.asCol().kind == .bigint) or ((comptime feat.binary) and a0.asCol().kind == .bytes);
+        if (a0.isCall() or !ok_col) return Flow.throwError("SyntaxError", "Invalid raw JSON");
+        const s_v = if (a0.isStr()) a0.read() else NumberBuiltin.stringCall(&.{a0.read()});
+        const bytes = s_v.asStr().bytes;
         if (bytes.len == 0 or std.mem.indexOfScalar(u8, " \t\r\n", bytes[0]) != null or std.mem.indexOfScalar(u8, " \t\r\n", bytes[bytes.len - 1]) != null or !isValidRawPrimitive(bytes)) {
             s_v.drop();
             return Flow.throwError("SyntaxError", "Invalid raw JSON");
         }
         const obj = Collection.make(false, &.{ str("\x00tag"), str("RawJSON"), str("\x00proto"), .nil, str("rawJSON"), s_v });
-        obj.collection.is_frozen = true;
-        obj.collection.is_sealed = true;
-        obj.collection.is_extensible = false;
+        obj.asCol().is_frozen = true;
+        obj.asCol().is_sealed = true;
+        obj.asCol().is_extensible = false;
         return obj;
     }
 };

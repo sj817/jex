@@ -67,7 +67,7 @@ pub const IteratorHelpers = struct {
     }
     fn hasNext(c: *Collection) bool {
         if (c.kind != .object) return false;
-        if (c.lookup("next")) |slot| return slot.* == .callable;
+        if (c.lookup("next")) |slot| return slot.isCall();
         if (LangOps.lookupAccessor(c, "\x00g:", "next") != null) return true;
         return findClassNext(c) != null;
     }
@@ -125,8 +125,8 @@ pub const IteratorHelpers = struct {
         if (c.kind == .iterator or isSyncGen(c) or isHelperObj(c)) return src.read();
         if (c.kind == .object) {
             if (comptime feat.symbol) if (c.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| {
-                if (slot.* != .undef and slot.* != .nil) {
-                    if (slot.* != .callable) {
+                if (!slot.isUndef() and !slot.isNil()) {
+                    if (!slot.isCall()) {
                         _ = Flow.throwError("TypeError", "Symbol.iterator is not callable");
                         return null;
                     }

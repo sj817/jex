@@ -312,7 +312,7 @@ pub const RegexBuiltin = struct {
         while (pos <= s.len) {
             const sp = RegexVm.testAt(re, s, pos, re.flags.sticky) orelse break;
             if (res == null) res = Collection.make(true, &.{});
-            res.?.collection.pushItem(sliceToV(base, s, ascii, sp.start, sp.end));
+            res.?.asCol().pushItem(sliceToV(base, s, ascii, sp.start, sp.end));
             pos = if (sp.end == sp.start) advanceIndex(s, sp.end, re.flags.isUnicode()) else sp.end;
         }
         return res orelse V.nil;

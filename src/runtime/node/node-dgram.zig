@@ -130,9 +130,9 @@ pub const DgramRuntime = struct {
             const item = pending_callbacks.orderedRemove(0);
             defer item.cb.drop();
             switch (item.argc) {
-                0 => item.cb.callable.call(&.{}).drop(),
-                1 => item.cb.callable.call(&.{item.arg0.?}).drop(),
-                else => item.cb.callable.call(&.{ item.arg0.?, item.arg1.? }).drop(),
+                0 => item.cb.asCall().call(&.{}).drop(),
+                1 => item.cb.asCall().call(&.{item.arg0.?}).drop(),
+                else => item.cb.asCall().call(&.{ item.arg0.?, item.arg1.? }).drop(),
             }
             if (pending == null) Microtasks.drainTick();
         }
@@ -178,7 +178,7 @@ pub const DgramRuntime = struct {
         var snap: std.ArrayList(*Collection) = .empty;
         defer snap.deinit(allocator);
         defer for (snap.items) |c| c.drop();
-        for (active_sockets.items) |c| snap.append(allocator, c.read().collection) catch @panic("out of memory");
+        for (active_sockets.items) |c| snap.append(allocator, c.read().asCol()) catch @panic("out of memory");
         for (snap.items) |c| if (pending == null and pollSocket(c)) {
             did = true;
         };
@@ -335,10 +335,10 @@ pub const NodeDgram = struct {
     const eq = std.mem.eql;
 
     fn parseType(arg: V) ?std.Io.net.IpAddress.Family {
-        const t_v: V = if (arg == .str) arg else if (arg == .collection and arg.collection.kind == .object) (if (arg.collection.lookup("type")) |s| s.* else .undef) else .undef;
-        if (t_v == .str) {
-            if (eq(u8, t_v.str.bytes, "udp4")) return .ip4;
-            if (eq(u8, t_v.str.bytes, "udp6")) return .ip6;
+        const t_v: V = if (arg.isStr()) arg else if (arg.isCol() and arg.asCol().kind == .object) (if (arg.asCol().lookup("type")) |s| s.* else .undef) else .undef;
+        if (t_v.isStr()) {
+            if (eq(u8, t_v.asStr().bytes, "udp4")) return .ip4;
+            if (eq(u8, t_v.asStr().bytes, "udp6")) return .ip6;
         }
         _ = RtHelpers.throwCodeError("TypeError", "ERR_SOCKET_BAD_TYPE", "Bad socket type specified. Valid types are: udp4, udp6");
         return null;
@@ -350,7 +350,7 @@ pub const NodeDgram = struct {
         const ds = allocator.create(DgramSocketObj) catch @panic("out of memory");
         ds.* = .{ .family = fam };
         DgramRuntime.all_sockets.append(allocator, ds) catch @panic("out of memory");
-        if (Builtins.arg(args, 1) == .callable) ds.listeners[1].add(args[1], false);
+        if (Builtins.arg(args, 1) == .asCall()) ds.listeners[1].add(args[1], false);
         return Collection.makeDgramSocket(ds);
     }
     fn getProperty(ds: *const DgramSocketObj, name: []const u8) V {
@@ -359,7 +359,7 @@ pub const NodeDgram = struct {
         return .undef;
     }
     fn bindSocket(base: V, port: u16, host_opt: ?[]const u8, cb: ?V) bool {
-        const ds = base.collection.data.dgram_socket.?;
+        const ds = base.asCol().data.dgram_socket.?;
         const host = host_opt orelse if (ds.family == .ip4) "0.0.0.0" else "::";
         const addr = resolveHostIp(host, port, ds.family) catch {
             _ = RtHelpers.throwCodeError("Error", "EADDRNOTAVAIL", "Invalid bind address");
@@ -383,29 +383,29 @@ pub const NodeDgram = struct {
         ds.emit_listening = true;
         ds.stopping.store(false, .release);
         ds.recv_thread = std.Thread.spawn(.{}, DgramSocketObj.recvWorker, .{ds}) catch @panic("thread spawn failed");
-        if (std.mem.indexOfScalar(*Collection, DgramRuntime.active_sockets.items, base.collection) == null) DgramRuntime.active_sockets.append(allocator, base.read().collection) catch @panic("out of memory");
+        if (std.mem.indexOfScalar(*Collection, DgramRuntime.active_sockets.items, base.asCol()) == null) DgramRuntime.active_sockets.append(allocator, base.read().asCol()) catch @panic("out of memory");
         if (cb) |f| ds.listeners[0].add(f, true);
         return true;
     }
     fn handleBind(base: V, args: []const V) V {
-        const ds = base.collection.data.dgram_socket.?;
+        const ds = base.asCol().data.dgram_socket.?;
         if (ds.bound) return RtHelpers.throwCodeError("Error", "ERR_SOCKET_ALREADY_BOUND", "Socket is already bound");
         var port: u16 = 0;
         var host: ?[]const u8 = null;
         var cb: ?V = null;
         const a0 = Builtins.arg(args, 0);
         const a1 = Builtins.arg(args, 1);
-        if (a0 == .callable) cb = a0 else if (a0 == .collection and a0.collection.kind == .object) {
-            if (a0.collection.lookup("port")) |ps| port = RtHelpers.parsePortOrThrow(ps.*) orelse return .undef;
-            if (a0.collection.lookup("address")) |as| if (as.* == .str and as.str.bytes.len > 0) {
-                host = as.str.bytes;
+        if (a0.isCall()) cb = a0 else if (a0.isCol() and a0.asCol().kind == .object) {
+            if (a0.asCol().lookup("port")) |ps| port = RtHelpers.parsePortOrThrow(ps.*) orelse return .undef;
+            if (a0.asCol().lookup("address")) |as| if (as.isStr() and as.asStr().bytes.len > 0) {
+                host = as.asStr().bytes;
             };
-            if (a1 == .callable) cb = a1;
+            if (a1.isCall()) cb = a1;
         } else {
-            if (a0 != .undef and a0 != .nil) port = RtHelpers.parsePortOrThrow(a0) orelse return .undef;
-            if (a1 == .callable) cb = a1 else {
-                if (a1 == .str and a1.str.bytes.len > 0) host = a1.str.bytes;
-                if (Builtins.arg(args, 2) == .callable) cb = args[2];
+            if (!a0.isUndef() and !a0.isNil()) port = RtHelpers.parsePortOrThrow(a0) orelse return .undef;
+            if (a1.isCall()) cb = a1 else {
+                if (a1.isStr() and a1.asStr().bytes.len > 0) host = a1.asStr().bytes;
+                if (Builtins.arg(args, 2) == .asCall()) cb = args[2];
             }
         }
         return if (bindSocket(base, port, host, cb) or pending == null) base.read() else .undef;
@@ -426,15 +426,15 @@ pub const NodeDgram = struct {
         return .undef;
     }
     fn handleSend(base: V, args: []const V) V {
-        const ds = base.collection.data.dgram_socket.?;
+        const ds = base.asCol().data.dgram_socket.?;
         if (ds.closed) return RtHelpers.throwCodeError("Error", "ERR_SOCKET_DGRAM_NOT_RUNNING", "Not running");
         const msg_v = Builtins.arg(args, 0);
-        const raw: []const u8 = if (msg_v == .str) msg_v.str.bytes else BinaryViews.extractBytes(msg_v) orelse return Flow.throwError("TypeError", "First argument must be a Buffer, TypedArray, DataView, or string");
+        const raw: []const u8 = if (msg_v.isStr()) msg_v.asStr().bytes else BinaryViews.extractBytes(msg_v) orelse return Flow.throwError("TypeError", "First argument must be a Buffer, TypedArray, DataView, or string");
         var slice = raw;
         var port_v: V = Builtins.arg(args, 1);
         var addr_arg: V = Builtins.arg(args, 2);
         var cb_arg: V = Builtins.arg(args, 3);
-        if (args.len >= 4 and args[2] == .num) {
+        if (args.len >= 4 and args[2].isNum()) {
             const off = BinaryViews.parseNonNegInt(args[1], raw.len, "Offset is out of range") orelse return .undef;
             const len = BinaryViews.parseNonNegInt(args[2], raw.len - off, "Length is out of range") orelse return .undef;
             slice = raw[off .. off + len];
@@ -446,9 +446,9 @@ pub const NodeDgram = struct {
         if (port == 0) return RtHelpers.throwCodeError("RangeError", "ERR_SOCKET_BAD_PORT", "Port should be > 0 and < 65536");
         var host: []const u8 = if (ds.family == .ip4) "127.0.0.1" else "::1";
         var cb: ?V = null;
-        if (addr_arg == .callable) cb = addr_arg else {
-            if (addr_arg == .str and addr_arg.str.bytes.len > 0) host = addr_arg.str.bytes;
-            if (cb_arg == .callable) cb = cb_arg;
+        if (addr_arg.isCall()) cb = addr_arg else {
+            if (addr_arg.isStr() and addr_arg.asStr().bytes.len > 0) host = addr_arg.asStr().bytes;
+            if (cb_arg.isCall()) cb = cb_arg;
         }
         if (!ds.bound and !bindSocket(base, 0, null, null)) return .undef;
         const dest = resolveHostIp(host, port, ds.family) catch return failSend(ds, cb, "ENOTFOUND", "Failed to resolve destination host");
@@ -470,15 +470,15 @@ pub const NodeDgram = struct {
         return .undef;
     }
     fn parseTtl(v: V, min_v: u8, max_v: u8) ?u8 {
-        if (v != .num) {
+        if (!v.isNum()) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"ttl\" argument must be of type number");
             return null;
         }
-        if (!std.math.isFinite(v.num) or v.num < @as(f64, @floatFromInt(min_v)) or v.num > @as(f64, @floatFromInt(max_v))) {
+        if (!std.math.isFinite(v.asNum()) or v.asNum() < @as(f64, @floatFromInt(min_v)) or v.asNum() > @as(f64, @floatFromInt(max_v))) {
             _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "TTL must be within valid range");
             return null;
         }
-        return @intFromFloat(@trunc(v.num));
+        return @intFromFloat(@trunc(v.asNum()));
     }
     fn parseIp4Opt(s: []const u8, syscall: []const u8) ?[4]u8 {
         if (s.len == 0) return .{ 0, 0, 0, 0 };
@@ -506,13 +506,13 @@ pub const NodeDgram = struct {
     }
     fn handleMulticastIface(ds: *DgramSocketObj, args: []const V) V {
         const iface_v = Builtins.arg(args, 0);
-        if (iface_v != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"multicastInterface\" argument must be of type string");
+        if (!iface_v.isStr()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"multicastInterface\" argument must be of type string");
         const handle = requireRunningHandle(ds) orelse return .undef;
         if (ds.family == .ip4) {
-            const iface = parseIp4Opt(iface_v.str.bytes, "setMulticastInterface") orelse return .undef;
+            const iface = parseIp4Opt(iface_v.asStr().bytes, "setMulticastInterface") orelse return .undef;
             if (DgramSockOpt.setRaw(handle, DgramSockOpt.ipproto_ip, DgramSockOpt.ip_mcast_if, &iface)) |code| return throwSockErr(code, "setMulticastInterface");
         } else {
-            const idx = parseIp6Scope(iface_v.str.bytes) orelse return throwSockErr("EINVAL", "setMulticastInterface");
+            const idx = parseIp6Scope(iface_v.asStr().bytes) orelse return throwSockErr("EINVAL", "setMulticastInterface");
             if (DgramSockOpt.setU32(handle, DgramSockOpt.ipproto_ipv6, DgramSockOpt.ipv6_mcast_if, idx)) |code| return throwSockErr(code, "setMulticastInterface");
         }
         return .undef;
@@ -520,22 +520,22 @@ pub const NodeDgram = struct {
     fn handleMembership(ds: *DgramSocketObj, args: []const V, comptime is_add: bool) V {
         const syscall = if (is_add) "addMembership" else "dropMembership";
         const addr_v = Builtins.arg(args, 0);
-        if (addr_v == .undef or addr_v == .nil) return RtHelpers.throwCodeError("TypeError", "ERR_MISSING_ARGS", "Multicast address must be specified");
-        if (addr_v != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"multicastAddress\" argument must be of type string");
+        if (addr_v.isUndef() or addr_v.isNil()) return RtHelpers.throwCodeError("TypeError", "ERR_MISSING_ARGS", "Multicast address must be specified");
+        if (!addr_v.isStr()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"multicastAddress\" argument must be of type string");
         const iface_v = Builtins.arg(args, 1);
-        if (iface_v != .undef and iface_v != .nil and iface_v != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"multicastInterface\" argument must be of type string");
+        if (!iface_v.isUndef() and !iface_v.isNil() and !iface_v.isStr()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"multicastInterface\" argument must be of type string");
         const handle = requireRunningHandle(ds) orelse return .undef;
         if (ds.family == .ip4) {
-            const mcast = std.Io.net.Ip4Address.parse(addr_v.str.bytes, 0) catch return throwSockErr("EINVAL", syscall);
+            const mcast = std.Io.net.Ip4Address.parse(addr_v.asStr().bytes, 0) catch return throwSockErr("EINVAL", syscall);
             if ((mcast.bytes[0] & 0xF0) != 0xE0) return throwSockErr("EINVAL", syscall);
-            const iface = if (iface_v == .str) (parseIp4Opt(iface_v.str.bytes, syscall) orelse return .undef) else [4]u8{ 0, 0, 0, 0 };
+            const iface = if (iface_v.isStr()) (parseIp4Opt(iface_v.asStr().bytes, syscall) orelse return .undef) else [4]u8{ 0, 0, 0, 0 };
             const mreq = DgramSockOpt.IpMreq{ .multiaddr = mcast.bytes, .iface = iface };
             const opt = if (is_add) DgramSockOpt.ip_add_m else DgramSockOpt.ip_drop_m;
             if (DgramSockOpt.setRaw(handle, DgramSockOpt.ipproto_ip, opt, std.mem.asBytes(&mreq))) |code| return throwSockErr(code, syscall);
         } else {
-            const mcast = std.Io.net.Ip6Address.parse(addr_v.str.bytes, 0) catch return throwSockErr("EINVAL", syscall);
+            const mcast = std.Io.net.Ip6Address.parse(addr_v.asStr().bytes, 0) catch return throwSockErr("EINVAL", syscall);
             if (mcast.bytes[0] != 0xFF) return throwSockErr("EINVAL", syscall);
-            const idx = if (iface_v == .str) (parseIp6Scope(iface_v.str.bytes) orelse return throwSockErr("EINVAL", syscall)) else @as(u32, 0);
+            const idx = if (iface_v.isStr()) (parseIp6Scope(iface_v.asStr().bytes) orelse return throwSockErr("EINVAL", syscall)) else @as(u32, 0);
             const mreq6 = DgramSockOpt.Ipv6Mreq{ .multiaddr = mcast.bytes, .iface = idx };
             const opt = if (is_add) DgramSockOpt.ipv6_add_m else DgramSockOpt.ipv6_drop_m;
             if (DgramSockOpt.setRaw(handle, DgramSockOpt.ipproto_ipv6, opt, std.mem.asBytes(&mreq6))) |code| return throwSockErr(code, syscall);
@@ -546,10 +546,10 @@ pub const NodeDgram = struct {
         const syscall = if (is_set) (if (is_recv) "setRecvBufferSize" else "setSendBufferSize") else (if (is_recv) "getRecvBufferSize" else "getSendBufferSize");
         if (comptime is_set) {
             const sz_v = Builtins.arg(args, 0);
-            if (sz_v != .num) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"size\" argument must be of type number");
-            if (!std.math.isFinite(sz_v.num) or sz_v.num < 1 or sz_v.num > 2147483647) return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "Buffer size is out of range");
+            if (!sz_v.isNum()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"size\" argument must be of type number");
+            if (!std.math.isFinite(sz_v.asNum()) or sz_v.asNum() < 1 or sz_v.asNum() > 2147483647) return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "Buffer size is out of range");
             const handle = requireRunningHandle(ds) orelse return .undef;
-            if (DgramSockOpt.setBufSize(ds, handle, is_recv, @intFromFloat(@trunc(sz_v.num)))) |code| return throwSockErr(code, syscall);
+            if (DgramSockOpt.setBufSize(ds, handle, is_recv, @intFromFloat(@trunc(sz_v.asNum())))) |code| return throwSockErr(code, syscall);
             return .undef;
         }
         const handle = requireRunningHandle(ds) orelse return .undef;
@@ -558,7 +558,7 @@ pub const NodeDgram = struct {
         return num(@floatFromInt(sz));
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const ds = base.collection.data.dgram_socket.?;
+        const ds = base.asCol().data.dgram_socket.?;
         if (comptime eq(u8, name, "bind")) return handleBind(base, args);
         if (comptime eq(u8, name, "address")) return if (!ds.bound or ds.closed) RtHelpers.throwCodeError("Error", "EBADF", "getsockname EBADF") else makeAddrObj(ds.bound_addr);
         if (comptime eq(u8, name, "send")) return handleSend(base, args);
@@ -592,8 +592,8 @@ pub const NodeDgram = struct {
                 ds.closed = true;
                 ds.bound = false;
                 ds.stopRecv();
-                const active = std.mem.indexOfScalar(*Collection, DgramRuntime.active_sockets.items, base.collection) != null;
-                if (Builtins.arg(args, 0) == .callable) if (active) ds.listeners[2].add(args[0], true) else DgramRuntime.schedule(args[0], null, null, 0);
+                const active = std.mem.indexOfScalar(*Collection, DgramRuntime.active_sockets.items, base.asCol()) != null;
+                if (Builtins.arg(args, 0) == .asCall()) if (active) ds.listeners[2].add(args[0], true) else DgramRuntime.schedule(args[0], null, null, 0);
                 if (!active) {
                     for (ds.listeners[2].items.items) |it| DgramRuntime.schedule(it.cb, null, null, 0);
                     ds.clearListeners();

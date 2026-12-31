@@ -23,7 +23,7 @@ pub const NodeEventsSelf = struct {
     fn wrapEnv(val: V, env: *Collection, copy: *Collection, mask: u64) V {
         if (env.props) |pr| copy.props = pr.read().asCol();
         copy.owner_slots = mask;
-        return .{ .callable = .{ .code = val.asCall().code, .arity = val.asCall().arity, .named = 0, .env = copy, .fn_kind = val.asCall().fn_kind } };
+        return V.makeCall(.{ .code = val.asCall().code, .arity = val.asCall().arity, .named = 0, .env = copy, .fn_kind = val.asCall().fn_kind });
     }
     fn isBox(v: V) bool {
         return v.isCol() and v.asCol().kind == .array and v.asCol().items.len == 1;

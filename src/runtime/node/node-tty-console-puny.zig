@@ -34,8 +34,8 @@ pub const NodeTty = struct {
     fn isatty(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        if (v != .num) return boolean(false);
-        const n = v.num;
+        if (!v.isNum()) return boolean(false);
+        const n = v.asNum();
         if (!std.math.isFinite(n) or @trunc(n) != n or n < 0 or n > 2147483647.0) return boolean(false);
         const fd: i32 = @intFromFloat(n);
         if (builtin.os.tag == .windows) {
@@ -94,9 +94,9 @@ pub const NodeConsole = struct {
         const a0 = Builtins.arg(args, 0);
         var out_v: V = .undef;
         var err_v: V = .undef;
-        if (a0 == .collection and a0.collection.kind == .object and !a0.collection.is_class) {
-            if (a0.collection.lookup("stdout")) |sl| out_v = sl.*;
-            if (a0.collection.lookup("stderr")) |sl| err_v = sl.*;
+        if (a0.isCol() and a0.asCol().kind == .object and !a0.asCol().is_class) {
+            if (a0.asCol().lookup("stdout")) |sl| out_v = sl.*;
+            if (a0.asCol().lookup("stderr")) |sl| err_v = sl.*;
         } else {
             out_v = a0;
             err_v = Builtins.arg(args, 1);
@@ -104,16 +104,16 @@ pub const NodeConsole = struct {
         if (!NodeReadline.isWritableOutput(out_v)) {
             return RtHelpers.throwCodeError("TypeError", "ERR_CONSOLE_WRITABLE_STREAM", "Console expects a writable stream instance");
         }
-        const err_col: *Collection = if (err_v == .undef)
-            out_v.collection
+        const err_col: *Collection = if (err_v.isUndef())
+            out_v.asCol()
         else if (NodeReadline.isWritableOutput(err_v))
-            err_v.collection
+            err_v.asCol()
         else
             return RtHelpers.throwCodeError("TypeError", "ERR_CONSOLE_WRITABLE_STREAM", "Console expects a writable stream instance");
         const c = allocator.create(ConsoleObj) catch @panic("out of memory");
         c.* = .{
-            .stdout_col = out_v.collection.read().collection,
-            .stderr_col = err_col.read().collection,
+            .stdout_col = out_v.asCol().read().asCol(),
+            .stderr_col = err_col.read().asCol(),
         };
         return Collection.makeConsoleObj(c);
     }
@@ -162,23 +162,23 @@ pub const NodeConsole = struct {
         writeLineTo(c, target_col, out.items);
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const c = base.collection.data.console_obj.?;
+        const c = base.asCol().data.console_obj.?;
         if (comptime eq(u8, name, "log") or eq(u8, name, "info") or eq(u8, name, "debug")) {
             const txt = formatBorrowed(args);
             defer txt.drop();
-            writeLineTo(c, c.stdout_col, txt.str.bytes);
+            writeLineTo(c, c.stdout_col, txt.asStr().bytes);
             return .undef;
         }
         if (comptime eq(u8, name, "warn") or eq(u8, name, "error")) {
             const txt = formatBorrowed(args);
             defer txt.drop();
-            writeLineTo(c, c.stderr_col, txt.str.bytes);
+            writeLineTo(c, c.stderr_col, txt.asStr().bytes);
             return .undef;
         }
         if (comptime eq(u8, name, "dir")) {
             const txt = NodeUtil.inspectToString(Builtins.arg(args, 0), true);
             defer txt.drop();
-            writeLineTo(c, c.stdout_col, txt.str.bytes);
+            writeLineTo(c, c.stdout_col, txt.asStr().bytes);
             return .undef;
         }
         if (comptime eq(u8, name, "assert")) {
@@ -189,9 +189,9 @@ pub const NodeConsole = struct {
             }
             const rest = formatBorrowed(args[1..]);
             defer rest.drop();
-            const line = String.concat("Assertion failed: ", rest.str.bytes);
+            const line = String.concat("Assertion failed: ", rest.asStr().bytes);
             defer line.drop();
-            writeLineTo(c, c.stderr_col, line.str.bytes);
+            writeLineTo(c, c.stderr_col, line.asStr().bytes);
             return .undef;
         }
         if (comptime eq(u8, name, "time")) {
@@ -218,7 +218,7 @@ pub const NodeConsole = struct {
                 const extra = formatBorrowed(args[1..]);
                 defer extra.drop();
                 out.append(allocator, ' ') catch @panic("out of memory");
-                out.appendSlice(allocator, extra.str.bytes) catch @panic("out of memory");
+                out.appendSlice(allocator, extra.asStr().bytes) catch @panic("out of memory");
             }
             writeLineTo(c, c.stdout_col, out.items);
             return .undef;
@@ -274,8 +274,8 @@ pub const NodePunycode = struct {
     }
     fn readText(args: []const V) TextArg {
         const v = Builtins.arg(args, 0);
-        if (v == .str) return .{ .slice = v.str.bytes, .owned = false };
-        if (v == .undef) return .{ .slice = "", .owned = false };
+        if (v.isStr()) return .{ .slice = v.asStr().bytes, .owned = false };
+        if (v.isUndef()) return .{ .slice = "", .owned = false };
         return .{ .slice = WebGlobals.toStringOwned(v), .owned = true };
     }
     fn throwRawErr(err: RawErr) V {
@@ -329,12 +329,12 @@ pub const NodePunycode = struct {
     fn ucs2Encode(args: []const V) V {
         defer Builtins.release(args);
         const arr = Builtins.arg(args, 0);
-        if (arr != .collection or arr.collection.kind != .array) {
+        if (!arr.isCol() or arr.asCol().kind != .array) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"array\" argument must be an instance of Array");
         }
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
-        for (arr.collection.items) |el| {
+        for (arr.asCol().items) |el| {
             const n = NumberBuiltin.toNumber(el);
             if (!std.math.isFinite(n) or @trunc(n) != n or n < 0 or n > 0x10FFFF) {
                 return Flow.throwError("RangeError", "Invalid code point");

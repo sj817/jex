@@ -37,25 +37,25 @@ pub const Iterator = struct {
     custom_next: ?Callable = null,
 
     fn canIterate(v: V) bool {
-        if (v == .str) return true;
-        if (v != .collection) return false;
-        if (comptime feat.symbol) if (v.collection.kind == .object) {
-            if (v.collection.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| return slot.* == .callable;
+        if (v.isStr()) return true;
+        if (!v.isCol()) return false;
+        if (comptime feat.symbol) if (v.asCol().kind == .object) {
+            if (v.asCol().lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| return slot.isCall();
             return false;
         };
-        return switch (v.collection.kind) {
+        return switch (v.asCol().kind) {
             .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers, .form_data, .mime_params => true,
-            .async_frame => if (comptime feat.async_rt) v.collection.data.async_frame.?.gen_mode == .sync_gen else false,
+            .async_frame => if (comptime feat.async_rt) v.asCol().data.async_frame.?.gen_mode == .sync_gen else false,
             .proxy => if (comptime feat.proxy) ProxyHooks.canIterateProxy(v) else false,
             .object, .weak_map, .weak_set, .bigint, .symbol, .date, .regexp, .promise, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream => false,
         };
     }
     fn wrapIterObj(iter_obj: V) Iterator {
-        if (iter_obj == .collection and (iter_obj.collection.kind == .iterator or ((comptime feat.async_rt) and iter_obj.collection.kind == .async_frame and iter_obj.collection.data.async_frame.?.gen_mode == .sync_gen)))
+        if (iter_obj.isCol() and (iter_obj.asCol().kind == .iterator or ((comptime feat.async_rt) and iter_obj.asCol().kind == .async_frame and iter_obj.asCol().data.async_frame.?.gen_mode == .sync_gen)))
             return .{ .source = iter_obj, .owned = true };
-        if (iter_obj == .collection and iter_obj.collection.kind == .object) {
-            if (iter_obj.collection.lookup("next")) |nslot| if (nslot.* == .callable)
-                return .{ .source = iter_obj, .owned = true, .custom_next = nslot.callable };
+        if (iter_obj.isCol() and iter_obj.asCol().kind == .object) {
+            if (iter_obj.asCol().lookup("next")) |nslot| if (nslot.isCall())
+                return .{ .source = iter_obj, .owned = true, .custom_next = nslot.asCall() };
         }
         iter_obj.drop();
         _ = Flow.throwError("TypeError", "Symbol.iterator did not return an iterator");
@@ -70,29 +70,29 @@ pub const Iterator = struct {
     fn initMode(source: V, owned: bool) Iterator {
         if (comptime feat.proxy) if (ProxyOps.isProxy(source)) return ProxyHooks.initProxy(source, owned);
         if (comptime feat.http_web) {
-            if (source == .collection and source.collection.kind == .headers) {
-                const arr = source.collection.data.headers.?.makePairsArray(.entries);
+            if (source.isCol() and source.asCol().kind == .headers) {
+                const arr = source.asCol().data.headers.?.makePairsArray(.entries);
                 if (owned) source.drop();
                 return .{ .source = arr, .owned = true };
             }
-            if (source == .collection and source.collection.kind == .form_data) {
-                const arr = source.collection.data.form_data.?.makePairsArray(.entries);
+            if (source.isCol() and source.asCol().kind == .form_data) {
+                const arr = source.asCol().data.form_data.?.makePairsArray(.entries);
                 if (owned) source.drop();
                 return .{ .source = arr, .owned = true };
             }
         }
         if (comptime feat.util_web) {
-            if (source == .collection and source.collection.kind == .mime_params) {
+            if (source.isCol() and source.asCol().kind == .mime_params) {
                 const it_col = MimeParamsObj.method("entries", source, &.{});
                 if (owned) source.drop();
                 return .{ .source = it_col, .owned = true };
             }
         }
         if (comptime feat.symbol) {
-            if (source == .collection and source.collection.kind == .object) {
-                if (source.collection.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| {
-                    if (slot.* == .callable) {
-                        const iter_obj = slot.callable.callWithReceiver(source, &.{});
+            if (source.isCol() and source.asCol().kind == .object) {
+                if (source.asCol().lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| {
+                    if (slot.isCall()) {
+                        const iter_obj = slot.asCall().callWithReceiver(source, &.{});
                         if (owned) source.drop();
                         if (pending != null) {
                             iter_obj.drop();
@@ -104,15 +104,15 @@ pub const Iterator = struct {
             }
         }
         var it = Iterator{ .source = source, .owned = owned };
-        if (source == .collection and (source.collection.kind == .map or source.collection.kind == .set)) {
-            source.collection.data.table.?.iterators += 1;
+        if (source.isCol() and (source.asCol().kind == .map or source.asCol().kind == .set)) {
+            source.asCol().data.table.?.iterators += 1;
             it.registered = true;
         }
         return it;
     }
     fn deinit(self: *Iterator) void {
         if (self.registered) {
-            self.source.collection.data.table.?.iterators -= 1;
+            self.source.asCol().data.table.?.iterators -= 1;
             self.registered = false;
         }
         if (self.owned) self.source.drop();
@@ -127,24 +127,24 @@ pub const Iterator = struct {
             }
             defer step_v.drop();
             if (comptime feat.proxy) if (ProxyOps.isProxy(step_v)) return ProxyHooks.nextStepProxy(step_v);
-            if (step_v != .collection or step_v.collection.kind != .object) {
+            if (!step_v.isCol() or step_v.asCol().kind != .object) {
                 _ = Flow.throwError("TypeError", "Iterator result is not an object");
                 return null;
             }
-            if (step_v.collection.lookup("done")) |d| if (d.truthy()) return null;
-            return if (step_v.collection.lookup("value")) |val| val.read() else .undef;
+            if (step_v.asCol().lookup("done")) |d| if (d.truthy()) return null;
+            return if (step_v.asCol().lookup("value")) |val| val.read() else .undef;
         }
         const v = self.source;
-        if (v == .undef) return null;
-        if (v == .str) {
-            const bytes = v.str.bytes;
+        if (v.isUndef()) return null;
+        if (v.isStr()) {
+            const bytes = v.asStr().bytes;
             if (self.index >= bytes.len) return null;
             const start = self.index;
             self.index += std.unicode.utf8ByteSequenceLength(bytes[start]) catch fail("invalid UTF-8");
-            return String.sliceOf(v.str, bytes[start..self.index]);
+            return String.sliceOf(v.asStr(), bytes[start..self.index]);
         }
-        if (v != .collection) fail("expected iterable value");
-        const c = v.collection;
+        if (!v.isCol()) fail("expected iterable value");
+        const c = v.asCol();
         switch (c.kind) {
             .array => {
                 if (self.index >= c.items.len) return null;
@@ -227,8 +227,8 @@ pub const Pack = struct {
         while (iter.next()) |item| self.add(item);
     }
     fn field(self: *Pack, raw_key: V, value: V) void {
-        const is_sym = if (comptime feat.symbol) raw_key == .collection and raw_key.collection.kind == .symbol else false;
-        const key = if (is_sym or raw_key == .str) raw_key else blk: {
+        const is_sym = if (comptime feat.symbol) raw_key.isCol() and raw_key.asCol().kind == .symbol else false;
+        const key = if (is_sym or raw_key.isStr()) raw_key else blk: {
             defer raw_key.drop();
             break :blk Objects.keyString(raw_key);
         };
@@ -236,9 +236,9 @@ pub const Pack = struct {
         while (i < self.values.items.len) : (i += 2) {
             const cur = self.values.items[i];
             const match = if (is_sym)
-                (cur == .collection and cur.collection.kind == .symbol and cur.collection.data.symbol.?.id == key.collection.data.symbol.?.id)
+                (cur.isCol() and cur.asCol().kind == .symbol and cur.asCol().data.symbol.?.id == key.asCol().data.symbol.?.id)
             else
-                (cur == .str and std.mem.eql(u8, key.str.bytes, cur.str.bytes));
+                (cur.isStr() and std.mem.eql(u8, key.asStr().bytes, cur.asStr().bytes));
             if (match) {
                 key.drop();
                 self.values.items[i + 1].replace(value);
@@ -250,18 +250,18 @@ pub const Pack = struct {
     }
     fn merge(self: *Pack, v: V, excluded: []const V) void {
         defer v.drop();
-        if (pending != null or v == .nil or v == .undef) return;
+        if (pending != null or v.isNil() or v.isUndef()) return;
         if (comptime feat.proxy) if (ProxyOps.isProxy(v)) return ProxyHooks.mergeProxy(self, v, excluded);
-        if (v != .collection or v.collection.kind != .object) fail("expected plain object spread");
-        const c = v.collection;
+        if (!v.isCol() or v.asCol().kind != .object) fail("expected plain object spread");
+        const c = v.asCol();
         const keys = Objects.ownVisibleKeys(c, c.is_error);
         defer {
             Builtins.release(keys);
             allocator.free(keys);
         }
         fields: for (keys) |kv| {
-            for (excluded) |key| if (key == .str and std.mem.eql(u8, key.str.bytes, kv.str.bytes)) continue :fields;
-            const val = LangOps.readOwnProp(v, kv.str.bytes) orelse .undef;
+            for (excluded) |key| if (key.isStr() and std.mem.eql(u8, key.asStr().bytes, kv.asStr().bytes)) continue :fields;
+            const val = LangOps.readOwnProp(v, kv.asStr().bytes) orelse .undef;
             if (pending != null) {
                 val.drop();
                 return;
@@ -272,7 +272,7 @@ pub const Pack = struct {
             if (!c.isDense()) {
                 var si: usize = 0;
                 while (si < c.items.len) : (si += 2) {
-                    if (c.items[si] == .collection and c.items[si].collection.kind == .symbol) {
+                    if (c.items[si].isCol() and c.items[si].asCol().kind == .symbol) {
                         self.field(c.items[si].read(), c.items[si + 1].read());
                     }
                 }
@@ -298,8 +298,8 @@ pub const Pack = struct {
     }
     fn pattern(v: V, array: bool) V {
         if (array) {
-            if (v == .collection and v.collection.kind == .array) return v;
-            if (comptime feat.proxy) if (ProxyOps.isProxy(v) and !v.collection.data.proxy.?.checkRevoked()) {
+            if (v.isCol() and v.asCol().kind == .array) return v;
+            if (comptime feat.proxy) if (ProxyOps.isProxy(v) and !v.asCol().data.proxy.?.checkRevoked()) {
                 v.drop();
                 return .undef;
             };
@@ -319,7 +319,7 @@ pub const Pack = struct {
             }
             fail("invalid destructuring source");
         }
-        if (v == .collection or v == .callable or v == .str) return v;
+        if (v.isCol() or v.isCall() or v.isStr()) return v;
         fail("invalid destructuring source");
     }
 };
@@ -336,9 +336,9 @@ pub const BuiltinArray = struct {
     // Capture the initial length, never a backing slice. A callback can
     // reallocate the array or remove the item currently being processed.
     fn iterate(comptime name: []const u8, a: *Collection, args: []const V) V {
-        if (arg(args, 0) != .callable) fail("array callback must be a function");
-        const fn_value = args[0].callable;
-        const original = V{ .collection = a };
+        if (!arg(args, 0).isCall()) fail("array callback must be a function");
+        const fn_value = args[0].asCall();
+        const original = V.makeCol(a);
         const len = a.items.len;
         var start: usize = 0;
         var acc: V = .undef;
@@ -426,7 +426,7 @@ pub const BuiltinArray = struct {
         return n;
     }
     fn joinPrimLen(v: V, tmp: *[64]u8) ?usize {
-        return switch (v) {
+        return switch (v.view()) {
             .nil, .undef => 0,
             .str => |st| st.bytes.len,
             .boolean => |b| if (b) 4 else 5,
@@ -439,7 +439,7 @@ pub const BuiltinArray = struct {
         };
     }
     fn joinWritePrim(dst: []u8, v: V, tmp: *[64]u8) usize {
-        return switch (v) {
+        return switch (v.view()) {
             .nil, .undef => 0,
             .str => |st| blk: {
                 if (st.bytes.len > 0) @memcpy(dst[0..st.bytes.len], st.bytes);
@@ -490,7 +490,7 @@ pub const BuiltinArray = struct {
         if (use_arc) {
             const mem = String.allocInline(total);
             _ = joinFill(mem.dst, items, sep, &tmp);
-            return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
+            return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
         }
         const out = allocator.alloc(u8, total) catch @panic("out of memory");
         _ = joinFill(out, items, sep, &tmp);
@@ -498,12 +498,12 @@ pub const BuiltinArray = struct {
     }
     fn joinFallback(items: []const V, sep: []const u8) V {
         var est = std.math.mul(usize, sep.len, items.len - 1) catch @panic("out of memory");
-        for (items) |v| est +|= if (v == .str) v.str.bytes.len else if (v == .nil or v == .undef) 0 else 8;
+        for (items) |v| est +|= if (v.isStr()) v.asStr().bytes.len else if (v.isNil() or v.isUndef()) 0 else 8;
         var buf: std.ArrayList(u8) = .empty;
         buf.ensureTotalCapacity(allocator, @min(est, 1024 * 1024)) catch @panic("out of memory");
         for (items, 0..) |v, i| {
             if (i > 0) buf.appendSlice(allocator, sep) catch @panic("out of memory");
-            if (v == .nil or v == .undef) continue;
+            if (v.isNil() or v.isUndef()) continue;
             var tmp: [64]u8 = undefined;
             buf.appendSlice(allocator, asText(v, &tmp)) catch @panic("out of memory");
         }
@@ -529,15 +529,15 @@ pub const BuiltinArray = struct {
             const start = position(first, items.len, 0, true);
             const end = position(arg(args, 1), items.len, items.len, true);
             const result = Collection.make(true, &.{});
-            result.collection.allocItems(end -| start);
-            for (result.collection.items, 0..) |*slot, i| slot.* = items[start + i].read();
+            result.asCol().allocItems(end -| start);
+            for (result.asCol().items, 0..) |*slot, i| slot.* = items[start + i].read();
             return result;
         }
         if (comptime eq(u8, name, "indexOf") or eq(u8, name, "includes")) {
             const includes = comptime eq(u8, name, "includes");
             const start = position(arg(args, 1), items.len, 0, true);
             for (items[start..], start..) |v, i| {
-                if (v.same(first) or (includes and v == .num and first == .num and std.math.isNan(v.num) and std.math.isNan(first.num)))
+                if (v.same(first) or (includes and v.isNum() and first.isNum() and std.math.isNan(v.asNum()) and std.math.isNan(first.asNum())))
                     return if (includes) boolean(true) else size(i);
             }
             return if (includes) boolean(false) else num(-1);
@@ -545,8 +545,8 @@ pub const BuiltinArray = struct {
         if (comptime eq(u8, name, "join")) {
             if (items.len == 0) return str("");
             var sep_buf: [64]u8 = undefined;
-            const sep = if (first == .undef) "," else asText(first, &sep_buf);
-            if (items.len == 1) return if (items[0] == .nil or items[0] == .undef) str("") else if (items[0] == .str) items[0].read() else String.copy(asText(items[0], &sep_buf));
+            const sep = if (first.isUndef()) "," else asText(first, &sep_buf);
+            if (items.len == 1) return if (items[0].isNil() or items[0].isUndef()) str("") else if (items[0].isStr()) items[0].read() else String.copy(asText(items[0], &sep_buf));
             if (joinFast(items, sep)) |res| return res;
             return joinFallback(items, sep);
         }

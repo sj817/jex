@@ -204,7 +204,7 @@ pub const WeakTable = struct {
         if (self.target_col) |c| return c.read();
         if (self.target_cb) |cb| {
             if (cb.env) |env| _ = env.read();
-            return .{ .callable = cb };
+            return V.makeCall(cb);
         }
         return .undef;
     }

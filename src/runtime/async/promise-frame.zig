@@ -66,7 +66,7 @@ pub const AsyncFrame = struct {
         af.env = if (frame.env.len <= inline_env_n) af.inline_env[0..frame.env.len] else ensureBuf(&af.env_buf, frame.env.len);
         for (frame.env, 0..) |v, i| af.env[i] = v.read();
         af.receiver = frame.receiver.read();
-        af.out = if (out) |o| o.read().collection else null;
+        af.out = if (out) |o| o.read().asCol() else null;
         inline for (.{ .{ "pc", 0 }, .{ "resume_val", V.undef }, .{ "yield_val", V.undef }, .{ "step_fn", step_fn }, .{ "resume_throw", false }, .{ "resume_return", false }, .{ "is_suspended", false }, .{ "did_yield", false }, .{ "gen_mode", GenMode.async_fn }, .{ "gen_state", GenState.executing } }) |kv| @field(af, kv[0]) = kv[1];
         return af;
     }
@@ -166,14 +166,14 @@ pub const AsyncFrame = struct {
     fn start(slot_count: usize, init_fn: *const fn (*Collection, Frame) void, step_fn: *const fn (*Collection) void, frame: Frame) V {
         if (!use_arc) fail("Promise and async require ARC");
         const out_v = PromiseBuiltin.makePromise();
-        const af_v = Collection.makePtr(.async_frame, "async_frame", alloc(slot_count, frame, out_v.collection, step_fn));
+        const af_v = Collection.makePtr(.async_frame, "async_frame", alloc(slot_count, frame, out_v.asCol(), step_fn));
         defer af_v.drop();
-        init_fn(af_v.collection, frame);
+        init_fn(af_v.asCol(), frame);
         if (process_exiting) {
-            af_v.collection.data.async_frame.?.clear();
+            af_v.asCol().data.async_frame.?.clear();
         } else if (pending != null) {
-            af_v.collection.data.async_frame.?.finishReject(Flow.caught());
-        } else step_fn(af_v.collection);
+            af_v.asCol().data.async_frame.?.finishReject(Flow.caught());
+        } else step_fn(af_v.asCol());
         return out_v;
     }
 };

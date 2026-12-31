@@ -46,7 +46,7 @@ pub const ShapeTable = struct {
     var edge_count: u32 = 0;
     fn cleanup() void {
         if (edges.len > 0) allocator.free(edges);
-        for (nodes) |n| if (n.key != .undef) n.key.drop();
+        for (nodes) |n| if (!n.key.isUndef()) n.key.drop();
         if (nodes.len > 0) allocator.free(nodes);
         edges = &.{};
         nodes = &.{};
@@ -128,8 +128,8 @@ pub const ShapeTable = struct {
         if (comptime !use_arc) return null;
         if (pred_child >= nodes.len) return null;
         const n = nodes[pred_child];
-        if (n.parent != parent or n.key == .undef) return null;
-        const kb = n.key.str.bytes;
+        if (n.parent != parent or n.key.isUndef()) return null;
+        const kb = n.key.asStr().bytes;
         return if (kb.len == raw_key.len and (kb.ptr == raw_key.ptr or std.mem.eql(u8, kb, raw_key))) n.key.read() else null;
     }
     fn transition(parent: u32, key: []const u8) u32 {
@@ -140,7 +140,7 @@ pub const ShapeTable = struct {
             var pos: usize = @as(usize, h) & mask;
             while (edges[pos].child != 0) : (pos = (pos + 1) & mask) {
                 const e = edges[pos];
-                if (e.hash == h and e.parent == parent and std.mem.eql(u8, nodes[e.child].key.str.bytes, key)) return e.child;
+                if (e.hash == h and e.parent == parent and std.mem.eql(u8, nodes[e.child].key.asStr().bytes, key)) return e.child;
             }
         }
         return if (next_shape >= max_shapes) dict_shape else insertTransition(parent, key, h);
@@ -150,7 +150,7 @@ pub const ShapeTable = struct {
         var i = out.len;
         while (cur > empty_obj_shape and cur < nodes.len) : (cur = nodes[cur].parent) {
             const n = nodes[cur];
-            if (n.key == .undef) break;
+            if (n.key.isUndef()) break;
             if (i == 0) return 0;
             i -= 1;
             out[i] = n.key;
@@ -162,9 +162,9 @@ pub const ShapeTable = struct {
         var i = len;
         while (cur > empty_obj_shape and cur < nodes.len) : (cur = nodes[cur].parent) {
             const n = nodes[cur];
-            if (n.key == .undef or i == 0) break;
+            if (n.key.isUndef() or i == 0) break;
             i -= 1;
-            const kb = n.key.str.bytes;
+            const kb = n.key.asStr().bytes;
             if (kb.len == key.len and (kb.ptr == key.ptr or std.mem.eql(u8, kb, key))) return i;
         }
         return null;
@@ -186,16 +186,16 @@ pub const ShapeTable = struct {
                 }
                 self.shape_id = cached;
                 self.setDense(true);
-                return .{ .collection = self };
+                return V.makeCol(self);
             }
             const self = Collection.create(.object, items.len, Collection.next_id);
             @memcpy(self.items, items);
             self.shape_id = cached;
-            return .{ .collection = self };
+            return V.makeCol(self);
         }
         const v = Collection.make(false, items);
         if (cached == 0) {
-            const c = v.collection;
+            const c = v.asCol();
             cache.* = if (c.shape_id != 0 and !c.has_accessor and !c.has_proto and items.len < PropIndex.threshold_items) c.shape_id else std.math.maxInt(u32);
         }
         return v;
@@ -209,14 +209,14 @@ pub const ShapeTable = struct {
         var shape: u32 = empty_obj_shape;
         var i: usize = 0;
         while (i < items.len) : (i += 2) {
-            if (items[i] == .str) {
-                const kb = items[i].str.bytes;
+            if (items[i].isStr()) {
+                const kb = items[i].asStr().bytes;
                 self.noteSpecialKey(kb);
                 if (shape != dict_shape) {
                     if (items.len < PropIndex.threshold_items) {
                         var j: usize = 0;
                         while (j < i) : (j += 2) {
-                            const prev = items[j].str.bytes;
+                            const prev = items[j].asStr().bytes;
                             if (prev.len == kb.len and (prev.ptr == kb.ptr or std.mem.eql(u8, prev, kb))) {
                                 shape = dict_shape;
                                 break;
@@ -246,12 +246,12 @@ pub const ShapeTable = struct {
         }
     }
     inline fn getStrBorrowedIC(base: V, key: []const u8, ic: *PropIC) V {
-        if (base == .collection) {
-            const c = base.collection;
+        if (base.isCol()) {
+            const c = base.asCol();
             if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense())) {
                 if (ic.lookupOrStub(c.shape_id, key)) |slot_idx| {
                     const slot = &c.items[slot_idx];
-                    if (slot.* == .callable) if (slot.callable.env) |env| if (env.owner_slots != 0)
+                    if (slot.isCall()) if (slot.asCall().env) |env| if (env.owner_slots != 0)
                         return @call(.never_inline, CallableProps.rehydrateOwner, .{ slot.*, base });
                     return slot.read();
                 }
@@ -259,15 +259,15 @@ pub const ShapeTable = struct {
                 return Builtins.size(c.items.len);
             } else if (c.kind == .object and (key.len == 0 or key[0] != 0)) {
                 if (c.data.prop_index) |pi| if (pi.lookup(c.items, key)) |slot| {
-                    if (slot.* == .callable) if (slot.callable.env) |env| if (env.owner_slots != 0)
+                    if (slot.isCall()) if (slot.asCall().env) |env| if (env.owner_slots != 0)
                         return @call(.never_inline, CallableProps.rehydrateOwner, .{ slot.*, base });
                     return slot.read();
                 };
             }
             if (comptime feat.regex) if (c.kind == .regexp and std.mem.eql(u8, key, "lastIndex")) return num(c.data.regex.?.last_index);
-        } else if (base == .str) {
+        } else if (base.isStr()) {
             if (std.mem.eql(u8, key, "length")) {
-                if (String.isAscii(base.str)) return Builtins.size(base.str.bytes.len);
+                if (String.isAscii(base.asStr())) return Builtins.size(base.asStr().bytes.len);
             } else if (comptime !feat.obj_extra) {
                 if (key.len == 0 or key[0] < '0' or key[0] > '9') return .undef;
             }
@@ -275,20 +275,20 @@ pub const ShapeTable = struct {
         return @call(.never_inline, CollectionOps.getStrSlow, .{ base, key, ic });
     }
     inline fn setStrBorrowedIC(base: V, key: []const u8, value: V, ic: *PropIC) void {
-        if (base == .collection) {
-            const c = base.collection;
+        if (base.isCol()) {
+            const c = base.asCol();
             if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense()) and !c.is_frozen) if (ic.lookupOrStub(c.shape_id, key)) |slot_idx| {
-                if (value != .collection and value != .callable) {
+                if (!value.isCol() and !value.isCall()) {
                     c.items[slot_idx].replace(value);
                     return;
                 }
-                if (comptime use_arc) if (value == .collection and c.refs == 1 and !c.has_weak and value.collection.id != c.id) {
+                if (comptime use_arc) if (value.isCol() and c.refs == 1 and !c.has_weak and value.asCol().id != c.id) {
                     c.items[slot_idx].replace(value);
                     return;
                 };
             };
-            if (comptime feat.regex) if (c.kind == .regexp and std.mem.eql(u8, key, "lastIndex") and value == .num) {
-                c.data.regex.?.last_index = value.num;
+            if (comptime feat.regex) if (c.kind == .regexp and std.mem.eql(u8, key, "lastIndex") and value.isNum()) {
+                c.data.regex.?.last_index = value.asNum();
                 return;
             };
         }
@@ -302,22 +302,22 @@ pub const ShapeTable = struct {
         return null;
     }
     inline fn setArrayFast(c: *Collection, idx: usize, value: V) bool {
-        if (value != .collection and value != .callable) {
+        if (!value.isCol() and !value.isCall()) {
             c.items[idx].replace(value);
             return true;
         }
-        if (comptime use_arc) if (value == .collection and c.refs == 1 and !c.has_weak and value.collection.id != c.id) {
+        if (comptime use_arc) if (value.isCol() and c.refs == 1 and !c.has_weak and value.asCol().id != c.id) {
             c.items[idx].replace(value);
             return true;
         };
-        if (value == .collection and value.collection.kind == .object and c.items.len == 1) return false;
+        if (value.isCol() and value.asCol().kind == .object and c.items.len == 1) return false;
         CollectionOps.checkCycleIdx(c, idx, value);
         c.items[idx].replace(value);
         return true;
     }
     inline fn getNumBorrowed(base: V, idx_f: f64) V {
-        if (base == .collection) {
-            const c = base.collection;
+        if (base.isCol()) {
+            const c = base.asCol();
             if (c.kind == .array) {
                 if (arrayIdx(idx_f, c.items.len)) |idx| return c.items[idx].read();
                 if (idx_f >= 0.0 and idx_f < 4294967295.0 and @trunc(idx_f) == idx_f and c.props == null) return .undef;
@@ -326,8 +326,8 @@ pub const ShapeTable = struct {
         return @call(.never_inline, getNumSlow, .{ base, idx_f });
     }
     inline fn setNumBorrowed(base: V, idx_f: f64, value: V) void {
-        if (base == .collection) {
-            const c = base.collection;
+        if (base.isCol()) {
+            const c = base.asCol();
             if (c.kind == .array and !c.is_frozen) if (arrayIdx(idx_f, c.items.len)) |idx| {
                 if (setArrayFast(c, idx, value)) return;
             };
@@ -335,19 +335,19 @@ pub const ShapeTable = struct {
         @call(.never_inline, setNumSlow, .{ base, idx_f, value });
     }
     fn getNumSlow(base: V, idx_f: f64) V {
-        if (base == .str) {
-            const bytes = base.str.bytes;
+        if (base.isStr()) {
+            const bytes = base.asStr().bytes;
             if (idx_f >= 0.0 and @trunc(idx_f) == idx_f and idx_f < @as(f64, @floatFromInt(bytes.len))) {
                 const idx: usize = @intFromFloat(idx_f);
-                if (String.isAscii(base.str)) return str(ascii_chars[bytes[idx]..][0..1]);
+                if (String.isAscii(base.asStr())) return str(ascii_chars[bytes[idx]..][0..1]);
                 const s = Builtins.units(bytes);
                 defer allocator.free(s);
                 return if (idx < s.len) Builtins.fromUnits(s[idx..][0..1]) else .undef;
             }
             return .undef;
         }
-        if (comptime feat.binary) if (base == .collection) {
-            const c = base.collection;
+        if (comptime feat.binary) if (base.isCol()) {
+            const c = base.asCol();
             if (c.kind == .bytes) {
                 const s = c.data.bytes.?.slice();
                 return if (arrayIdx(idx_f, s.len)) |idx| num(@floatFromInt(s[idx])) else .undef;
@@ -361,8 +361,8 @@ pub const ShapeTable = struct {
         return CollectionOps.getBorrowed(base, num(idx_f));
     }
     fn setNumSlow(base: V, idx_f: f64, value: V) void {
-        if (base == .collection) {
-            const c = base.collection;
+        if (base.isCol()) {
+            const c = base.asCol();
             if (c.kind == .array and !c.is_frozen and c.is_extensible and idx_f >= 0.0 and @trunc(idx_f) == idx_f and idx_f < 1_048_576.0) {
                 const idx: usize = @intFromFloat(idx_f);
                 if (idx >= c.items.len) {
@@ -435,8 +435,8 @@ pub const ShapeTable = struct {
         return null;
     }
     fn methodIC(comptime name: []const u8, base: V, args: []const V, ic: *MethodIC) V {
-        if (base == .collection) {
-            const c = base.collection;
+        if (base.isCol()) {
+            const c = base.asCol();
             if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense()) and (c.kind == .object or c.props != null or c.class_id != null)) {
                 if (resolveMethodIC(c, name, base, args, ic)) |res| return res;
                 if (@call(.never_inline, populateMethodIC, .{ c, name, ic })) |r| {
@@ -448,18 +448,18 @@ pub const ShapeTable = struct {
     }
     fn getSymbolProp(base: V, sid: u64) V {
         if (comptime !feat.symbol) unreachable;
-        if (base == .collection and base.collection.kind == .object) {
-            if (base.collection.lookupSymbol(sid)) |slot| return slot.read();
-            if (base.collection.class_id != null) {
-                if (Class.lookupSymbol(base.collection, sid, base)) |sv| return sv;
+        if (base.isCol() and base.asCol().kind == .object) {
+            if (base.asCol().lookupSymbol(sid)) |slot| return slot.read();
+            if (base.asCol().class_id != null) {
+                if (Class.lookupSymbol(base.asCol(), sid, base)) |sv| return sv;
             }
-            if (CallableProps.lookupProtoSymbol(base.collection, sid)) |slot| return slot.read();
-        } else if (base == .collection) if (base.collection.props) |p| {
+            if (CallableProps.lookupProtoSymbol(base.asCol(), sid)) |slot| return slot.read();
+        } else if (base.isCol()) if (base.asCol().props) |p| {
             if (p.lookupSymbol(sid)) |slot| return slot.read();
             if (CallableProps.lookupProtoSymbol(p, sid)) |slot| return slot.read();
         };
-        if (comptime feat.async_rt) if (base == .collection and base.collection.kind == .async_frame) {
-            const gm = base.collection.data.async_frame.?.gen_mode;
+        if (comptime feat.async_rt) if (base.isCol() and base.asCol().kind == .async_frame) {
+            const gm = base.asCol().data.async_frame.?.gen_mode;
             if ((gm == .sync_gen and sid == SymbolRuntime.ITERATOR_ID) or (gm == .async_gen and sid == SymbolRuntime.ASYNC_ITERATOR_ID)) {
                 return Callable.make(GeneratorOps.selfIterThunk, 0, 0, &.{base.read()});
             }
@@ -468,22 +468,22 @@ pub const ShapeTable = struct {
     }
     fn fallbackProperty(self: *Collection, name: []const u8) V {
         if (self.kind == .object and self.has_proto) {
-            if (self.lookup("\x00proto")) |ps| if (ps.* == .nil) return .undef;
+            if (self.lookup("\x00proto")) |ps| if (ps.isNil()) return .undef;
         }
         if (comptime feat.obj_extra) {
-            if (std.mem.eql(u8, name, "__proto__")) return ObjectExtra.getPrototypeOf(&.{(V{ .collection = self }).read()});
+            if (std.mem.eql(u8, name, "__proto__")) return ObjectExtra.getPrototypeOf(&.{V.makeCol(self).read()});
             if (self.kind == .array) {
                 const ap = Objects.protoSentinel(1, &.{});
                 defer ap.drop();
-                if (ap.collection.lookup(name)) |sl| return sl.read();
+                if (ap.asCol().lookup(name)) |sl| return sl.read();
             }
             if (std.mem.eql(u8, name, "toString") or std.mem.eql(u8, name, "hasOwnProperty") or std.mem.eql(u8, name, "valueOf") or std.mem.eql(u8, name, "propertyIsEnumerable") or std.mem.eql(u8, name, "constructor")) {
-                const own_p = ObjectExtra.getPrototypeOf(&.{(V{ .collection = self }).read()});
+                const own_p = ObjectExtra.getPrototypeOf(&.{V.makeCol(self).read()});
                 defer own_p.drop();
-                if (own_p == .collection) if (own_p.collection.lookup(name)) |sl| return sl.read();
+                if (own_p.isCol()) if (own_p.asCol().lookup(name)) |sl| return sl.read();
                 const proto = Objects.protoSentinel(0, &.{});
                 defer proto.drop();
-                if (proto.collection.lookup(name)) |sl| return sl.read();
+                if (proto.asCol().lookup(name)) |sl| return sl.read();
             }
         }
         const inherited = [_][]const u8{ "toString", "valueOf", "constructor", "__proto__", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "hasOwnProperty" };
@@ -539,7 +539,7 @@ pub const ShapeTable = struct {
     fn makePtrId(comptime kind: Collection.Kind, comptime field: []const u8, ptr: anytype, id: u64) V {
         const self = Collection.create(kind, 0, id);
         self.data = @unionInit(Collection.Payload, field, ptr);
-        return .{ .collection = self };
+        return V.makeCol(self);
     }
     fn cloneCoreNoArc(self: *Collection) ?V {
         return switch (self.kind) {

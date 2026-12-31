@@ -45,7 +45,7 @@ pub const StringExtra = struct {
             if (b >= 0x80) fail("case conversion requires ASCII");
             dst.dst[i] = if (lower) (if (b >= 'A' and b <= 'Z') b + 32 else b) else (if (b >= 'a' and b <= 'z') b - 32 else b);
         }
-        return if (use_arc) .{ .str = .{ .bytes = dst.dst, .owner = dst.owner } } else String.adopt(dst.dst);
+        return if (use_arc) V.makeStr(.{ .bytes = dst.dst, .owner = dst.owner }) else String.adopt(dst.dst);
     }
     fn changeCase(base: V, comptime lower: bool) V {
         const bytes = base.asStr().bytes;
@@ -249,7 +249,7 @@ pub const StringExtra = struct {
             Collection.next_id += 1;
             const col = Collection.create(.array, n, Collection.next_id);
             for (0..n) |i| col.items[i] = if (T == u8) str(ascii_chars[data[i]..][0..1]) else Builtins.fromUnits(data[i..][0..1]);
-            return .{ .collection = col };
+            return V.makeCol(col);
         }
         if (sep.len == 1) {
             const ch = sep[0];
@@ -265,7 +265,7 @@ pub const StringExtra = struct {
             if (n == 1) {
                 const end = if (limit == 1) (std.mem.indexOfScalar(T, data, ch) orelse data.len) else data.len;
                 col.items[0] = if (end == data.len) base.read() else sliceValue(T, base, data[0..end]);
-                return .{ .collection = col };
+                return V.makeCol(col);
             }
             var pos: usize = 0;
             for (0..n) |i| {
@@ -273,7 +273,7 @@ pub const StringExtra = struct {
                 col.items[i] = sliceValue(T, base, data[pos..end]);
                 pos = end + 1;
             }
-            return .{ .collection = col };
+            return V.makeCol(col);
         }
         var fields: std.ArrayList(V) = .empty;
         defer fields.deinit(allocator);

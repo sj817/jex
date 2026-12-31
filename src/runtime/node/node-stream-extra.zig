@@ -482,7 +482,7 @@ pub const NodeReadlineExtra = struct {
         var cursor = col.class_id;
         while (cursor) |slot| : (cursor = Class.table[slot].parent) {
             if (Class.find(slot, .method, "write")) |m| {
-                m.code(.{ .receiver = .{ .collection = col }, .args = &.{text_v.read()} }).drop();
+                m.code(.{ .receiver = V.makeCol(col), .args = &.{text_v.read()} }).drop();
                 return;
             }
         }

@@ -188,12 +188,12 @@ pub const BinaryViews = struct {
     const dv_kinds = [_]TypedArrayObj.ElemKind{ .int8, .uint8_clamped, .int16, .uint16, .int32, .uint32, .float16, .float32, .float64 };
 
     fn extractBytes(v: V) ?[]const u8 {
-        if (v != .collection) return null;
-        return switch (v.collection.kind) {
-            .bytes => v.collection.data.bytes.?.slice(),
-            .typed_array => v.collection.data.typed_array.?.byteSlice(),
-            .data_view => v.collection.data.data_view.?.slice(),
-            .array_buffer => v.collection.data.array_buffer.?.sliceBytes(),
+        if (!v.isCol()) return null;
+        return switch (v.asCol().kind) {
+            .bytes => v.asCol().data.bytes.?.slice(),
+            .typed_array => v.asCol().data.typed_array.?.byteSlice(),
+            .data_view => v.asCol().data.data_view.?.slice(),
+            .array_buffer => v.asCol().data.array_buffer.?.sliceBytes(),
             else => null,
         };
     }
@@ -207,7 +207,7 @@ pub const BinaryViews = struct {
         return @intFromFloat(n);
     }
     fn parseOptInt(v: V, max_val: usize, msg: []const u8) ?usize {
-        if (v == .undef) return 0;
+        if (v.isUndef()) return 0;
         return parseNonNegInt(v, max_val, msg);
     }
     fn arrayBufferNew(args: []const V) V {
@@ -216,7 +216,7 @@ pub const BinaryViews = struct {
     fn isView(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        return boolean(v == .collection and (v.collection.kind == .bytes or v.collection.kind == .typed_array or v.collection.kind == .data_view));
+        return boolean(v.isCol() and (v.asCol().kind == .bytes or v.asCol().kind == .typed_array or v.asCol().kind == .data_view));
     }
     fn abGetProperty(ab: *const ArrayBufferObj, name: []const u8) V {
         if (eq(u8, name, "byteLength")) return Builtins.size(if (ab.detached) 0 else ab.storage.data.len);
@@ -228,7 +228,7 @@ pub const BinaryViews = struct {
     }
     fn abMethod(comptime name: []const u8, base: V, args: []const V) V {
         if (comptime eq(u8, name, "slice")) {
-            const ab = base.collection.data.array_buffer.?;
+            const ab = base.asCol().data.array_buffer.?;
             if (ab.detached) return Flow.throwError("TypeError", "Cannot slice a detached ArrayBuffer");
             const bytes = ab.sliceBytes();
             const start = Builtins.position(Builtins.arg(args, 0), bytes.len, 0, true);
@@ -252,7 +252,7 @@ pub const BinaryViews = struct {
         if (byte_off % es != 0) return Flow.throwError("RangeError", "Start offset must be a multiple of element size");
         const rem = total - byte_off;
         const len_arg = Builtins.arg(args, 2);
-        const elem_len = if (len_arg == .undef) blk: {
+        const elem_len = if (len_arg.isUndef()) blk: {
             if (rem % es != 0) return Flow.throwError("RangeError", "Byte length must be a multiple of element size");
             break :blk rem / es;
         } else parseNonNegInt(len_arg, rem / es, "Invalid typed array length") orelse return .undef;
@@ -271,11 +271,11 @@ pub const BinaryViews = struct {
     fn collectIntoTyped(kind: TypedArrayObj.ElemKind, src: V, map_fn: ?Callable) V {
         var vals: std.ArrayList(f64) = .empty;
         defer vals.deinit(allocator);
-        if (src == .collection and src.collection.kind == .typed_array) {
-            const sta = src.collection.data.typed_array.?;
+        if (src.isCol() and src.asCol().kind == .typed_array) {
+            const sta = src.asCol().data.typed_array.?;
             for (0..sta.len) |i| if (!pushMapped(&vals, num(sta.getElem(i)), i, map_fn)) return .undef;
-        } else if (src == .collection and src.collection.kind == .bytes) {
-            for (src.collection.data.bytes.?.slice(), 0..) |b, i| if (!pushMapped(&vals, num(@floatFromInt(b)), i, map_fn)) return .undef;
+        } else if (src.isCol() and src.asCol().kind == .bytes) {
+            for (src.asCol().data.bytes.?.slice(), 0..) |b, i| if (!pushMapped(&vals, num(@floatFromInt(b)), i, map_fn)) return .undef;
         } else if (Iterator.canIterate(src)) {
             var iter = Iterator.initBorrowed(src);
             defer iter.deinit();
@@ -292,10 +292,10 @@ pub const BinaryViews = struct {
     fn typedNew(comptime kind: TypedArrayObj.ElemKind, args: []const V) V {
         defer Builtins.release(args);
         const first = Builtins.arg(args, 0);
-        if (first == .undef or first == .nil) return Collection.makeTypedArray(TypedArrayObj.createZero(kind, 0));
-        if (first == .collection) {
-            if (first.collection.kind == .array_buffer) return typedFromBuffer(kind, first.collection.data.array_buffer.?, args);
-            if (first.collection.kind == .typed_array or first.collection.kind == .bytes or Iterator.canIterate(first))
+        if (first.isUndef() or first.isNil()) return Collection.makeTypedArray(TypedArrayObj.createZero(kind, 0));
+        if (first.isCol()) {
+            if (first.asCol().kind == .array_buffer) return typedFromBuffer(kind, first.asCol().data.array_buffer.?, args);
+            if (first.asCol().kind == .typed_array or first.asCol().kind == .bytes or Iterator.canIterate(first))
                 return collectIntoTyped(kind, first, null);
         }
         const elem_len = parseNonNegInt(first, BufferBuiltin.max_bytes / TypedArrayObj.elemSize(kind), "Invalid typed array length") orelse return .undef;
@@ -304,9 +304,9 @@ pub const BinaryViews = struct {
     fn typedFrom(comptime kind: TypedArrayObj.ElemKind, args: []const V) V {
         defer Builtins.release(args);
         const src = Builtins.arg(args, 0);
-        if (src == .nil or src == .undef) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+        if (src.isNil() or src.isUndef()) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         const ma = Builtins.arg(args, 1);
-        const mf: ?Callable = if (ma == .undef) null else if (ma == .callable) ma.callable else return Flow.throwError("TypeError", "TypedArray.from mapFn must be a function");
+        const mf: ?Callable = if (ma.isUndef()) null else if (ma.isCall()) ma.asCall() else return Flow.throwError("TypeError", "TypedArray.from mapFn must be a function");
         return collectIntoTyped(kind, src, mf);
     }
     fn typedOf(comptime kind: TypedArrayObj.ElemKind, args: []const V) V {
@@ -354,10 +354,10 @@ pub const BinaryViews = struct {
         });
         const arr = Collection.make(true, pack.values.items);
         defer arr.drop();
-        return Collection.makeIterator(arr.collection, .values);
+        return Collection.makeIterator(arr.asCol(), .values);
     }
     fn taJoin(ta: *const TypedArrayObj, sep_arg: V) V {
-        const owned: ?[]u8 = if (sep_arg == .undef) null else RtHelpers.toWebString(sep_arg);
+        const owned: ?[]u8 = if (sep_arg.isUndef()) null else RtHelpers.toWebString(sep_arg);
         defer if (owned) |s| allocator.free(s);
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
@@ -371,8 +371,8 @@ pub const BinaryViews = struct {
     fn taSearch(comptime name: []const u8, ta: *const TypedArrayObj, args: []const V) V {
         const needle = Builtins.arg(args, 0);
         const is_inc = comptime eq(u8, name, "includes");
-        if (needle != .num or ta.len == 0) return if (is_inc) boolean(false) else num(-1);
-        const target = needle.num;
+        if (!needle.isNum() or ta.len == 0) return if (is_inc) boolean(false) else num(-1);
+        const target = needle.asNum();
         if (comptime eq(u8, name, "lastIndexOf")) {
             if (std.math.isNan(target)) return num(-1);
             const lim: f64 = @floatFromInt(ta.len);
@@ -398,8 +398,8 @@ pub const BinaryViews = struct {
         if (!use_arc) fail("TypedArray mutation requires ARC");
         const src = Builtins.arg(args, 0);
         const off = parseOptInt(Builtins.arg(args, 1), ta.len, "Offset is out of bounds") orelse return .undef;
-        if (src != .collection) return Flow.throwError("TypeError", "set source must be an array or TypedArray");
-        const c = src.collection;
+        if (!src.isCol()) return Flow.throwError("TypeError", "set source must be an array or TypedArray");
+        const c = src.asCol();
         const cap = ta.len - off;
         if (c.kind == .typed_array) {
             const sta = c.data.typed_array.?;
@@ -427,7 +427,7 @@ pub const BinaryViews = struct {
     }
     fn taReduce(base: V, ta: *const TypedArrayObj, args: []const V) V {
         const cb_v = Builtins.arg(args, 0);
-        if (cb_v != .callable) return Flow.throwError("TypeError", "TypedArray callback must be a function");
+        if (!cb_v.isCall()) return Flow.throwError("TypeError", "TypedArray callback must be a function");
         var start: usize = 0;
         var acc: V = .undef;
         if (args.len > 1) acc = args[1].read() else {
@@ -436,7 +436,7 @@ pub const BinaryViews = struct {
             start = 1;
         }
         for (start..ta.len) |i| {
-            acc.replace(cb_v.callable.callback(&.{ acc, num(ta.getElem(i)), Builtins.size(i), base }));
+            acc.replace(cb_v.asCall().callback(&.{ acc, num(ta.getElem(i)), Builtins.size(i), base }));
             if (pending != null) {
                 acc.drop();
                 return .undef;
@@ -446,12 +446,12 @@ pub const BinaryViews = struct {
     }
     fn taIterate(comptime name: []const u8, base: V, ta: *const TypedArrayObj, args: []const V) V {
         const cb_v = Builtins.arg(args, 0);
-        if (cb_v != .callable) return Flow.throwError("TypeError", "TypedArray callback must be a function");
+        if (!cb_v.isCall()) return Flow.throwError("TypeError", "TypedArray callback must be a function");
         var kept: std.ArrayList(f64) = .empty;
         defer kept.deinit(allocator);
         for (0..ta.len) |i| {
             const x = ta.getElem(i);
-            const res = cb_v.callable.callback(&.{ num(x), Builtins.size(i), base });
+            const res = cb_v.asCall().callback(&.{ num(x), Builtins.size(i), base });
             if (pending != null) {
                 res.drop();
                 return .undef;
@@ -508,7 +508,7 @@ pub const BinaryViews = struct {
     fn taSort(base: V, ta: *TypedArrayObj, args: []const V, in_place: bool) V {
         if (in_place and !use_arc) fail("TypedArray mutation requires ARC");
         const cmp_arg = Builtins.arg(args, 0);
-        const cmp: ?Callable = if (cmp_arg == .undef) null else if (cmp_arg == .callable) cmp_arg.callable else return Flow.throwError("TypeError", "The comparison function must be either a function or undefined");
+        const cmp: ?Callable = if (cmp_arg.isUndef()) null else if (cmp_arg.isCall()) cmp_arg.asCall() else return Flow.throwError("TypeError", "The comparison function must be either a function or undefined");
         const buf = allocator.alloc(f64, ta.len * 2) catch @panic("out of memory");
         defer allocator.free(buf);
         const vals = buf[0..ta.len];
@@ -535,7 +535,7 @@ pub const BinaryViews = struct {
         return if (in_place) base.read() else Collection.makeTypedArray(dst);
     }
     fn taMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const ta = base.collection.data.typed_array.?;
+        const ta = base.asCol().data.typed_array.?;
         if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) return BigIntTypedArray.method(name, base, ta, args);
         if (comptime eq(u8, name, "at")) return if (Builtins.at(Builtins.arg(args, 0), ta.len)) |idx| num(ta.getElem(idx)) else .undef;
         if (comptime eq(u8, name, "subarray") or eq(u8, name, "slice")) {
@@ -571,13 +571,13 @@ pub const BinaryViews = struct {
     fn dataViewNew(args: []const V) V {
         defer Builtins.release(args);
         const first = Builtins.arg(args, 0);
-        if (first != .collection or first.collection.kind != .array_buffer)
+        if (!first.isCol() or first.asCol().kind != .array_buffer)
             return Flow.throwError("TypeError", "First argument to DataView constructor must be an ArrayBuffer");
-        const ab = first.collection.data.array_buffer.?;
+        const ab = first.asCol().data.array_buffer.?;
         const total = ab.storage.data.len;
         const byte_off = parseOptInt(Builtins.arg(args, 1), total, "Start offset is outside the bounds of the buffer") orelse return .undef;
         const len_arg = Builtins.arg(args, 2);
-        const byte_len = if (len_arg == .undef) total - byte_off else parseNonNegInt(len_arg, total - byte_off, "Invalid DataView length") orelse return .undef;
+        const byte_len = if (len_arg.isUndef()) total - byte_off else parseNonNegInt(len_arg, total - byte_off, "Invalid DataView length") orelse return .undef;
         const vs = viewStorage(ab, byte_off, byte_len);
         return Collection.makeDataView(DataViewObj.initObj(vs.st, vs.off, byte_off, byte_len));
     }
@@ -596,7 +596,7 @@ pub const BinaryViews = struct {
         if (BufferExtra.dvBigIntMethod(name, base, args)) |res| return res;
         inline for (dv_suffixes, dv_kinds) |suf, kind| {
             if (comptime eq(u8, name, "get" ++ suf) or eq(u8, name, "set" ++ suf)) {
-                const s = base.collection.data.data_view.?.slice();
+                const s = base.asCol().data.data_view.?.slice();
                 const width = TypedArrayObj.elemSize(kind);
                 if (s.len < width) return Flow.throwError("RangeError", "Offset is outside the bounds of the DataView");
                 const off = parseOptInt(Builtins.arg(args, 0), s.len - width, "Offset is outside the bounds of the DataView") orelse return .undef;

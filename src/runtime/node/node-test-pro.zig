@@ -78,12 +78,12 @@ pub const NodeTestPro = struct {
         return &metas.items[metas.items.len - 1];
     }
     fn resolveTestId(receiver: V) ?u64 {
-        if (receiver == .collection and receiver.collection.kind == .object) if (receiver.collection.lookup("\x00tid")) |sl| if (sl.* == .num and sl.num > 0) return @intFromFloat(sl.num);
+        if (receiver.isCol() and receiver.asCol().kind == .object) if (receiver.asCol().lookup("\x00tid")) |sl| if (sl.isNum() and sl.asNum() > 0) return @intFromFloat(sl.asNum());
         return if (TestRuntime.currentNode()) |n| n.id else null;
     }
     fn setPlan(test_id: u64, count_v: V) V {
-        if (count_v != .num) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"count\" argument must be of type number");
-        const n = count_v.num;
+        if (!count_v.isNum()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"count\" argument must be of type number");
+        const n = count_v.asNum();
         if (!std.math.isFinite(n) or @trunc(n) != n) return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"count\" is out of range. It must be an integer");
         if (n < 0 or n > 4294967295.0) return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"count\" is out of range. It must be >= 0 && <= 4294967295");
         metaOf(test_id, true).?.plan_expected = @intFromFloat(n);
@@ -103,8 +103,8 @@ pub const NodeTestPro = struct {
     fn verifyPlan(test_id: u64) V {
         const msg = checkPlan(test_id) orelse return .undef;
         const err = Collection.make(false, &.{ str("name"), str("Error"), str("message"), String.adopt(msg), str("code"), str("ERR_TEST_FAILURE") });
-        err.collection.is_error = true;
-        CallStack.attach(err.collection);
+        err.asCol().is_error = true;
+        CallStack.attach(err.asCol());
         pending = err;
         return .undef;
     }
@@ -113,13 +113,13 @@ pub const NodeTestPro = struct {
     }
     fn parseConcurrency(opts: ?*Collection) ?usize {
         const sl = (opts orelse return null).lookup("concurrency") orelse return null;
-        if (sl.* == .undef or sl.* == .nil) return null;
-        if (sl.* == .boolean) return if (sl.boolean) @max(@as(usize, 2), @min(std.Thread.getCpuCount() catch 4, 4)) else 1;
-        if (sl.* != .num) {
+        if (sl.isUndef() or sl.isNil()) return null;
+        if (sl.isBool()) return if (sl.asBool()) @max(@as(usize, 2), @min(std.Thread.getCpuCount() catch 4, 4)) else 1;
+        if (!sl.isNum()) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.concurrency\" property must be one of type boolean or number");
             return null;
         }
-        const n = sl.num;
+        const n = sl.asNum();
         if (!std.math.isFinite(n) or @trunc(n) != n) {
             _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"options.concurrency\" is out of range. It must be an integer");
             return null;
@@ -132,12 +132,12 @@ pub const NodeTestPro = struct {
     }
     fn parseTimeout(opts: ?*Collection) ?f64 {
         const sl = (opts orelse return null).lookup("timeout") orelse return null;
-        if (sl.* == .undef or sl.* == .nil) return null;
-        if (sl.* != .num) {
+        if (sl.isUndef() or sl.isNil()) return null;
+        if (!sl.isNum()) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.timeout\" property must be of type number");
             return null;
         }
-        const n = sl.num;
+        const n = sl.asNum();
         if (n == std.math.inf(f64)) return null;
         if (!std.math.isFinite(n) or n < 0.0 or n > 2147483647.0) {
             _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"options.timeout\" is out of range. It must be >= 0 && <= 2147483647");
@@ -218,8 +218,8 @@ pub const NodeTestPro = struct {
         var pairs: [(specs.len + 3) * 2]V = undefined;
         const tid: f64 = if (tc.owner) |o| @floatFromInt(o.id) else if (TestRuntime.currentNode()) |n| @floatFromInt(n.id) else 0;
         pairs[0..4].* = .{ str("\x00snap_name"), RtHelpers.makeStr(tc.name), str("\x00tid"), num(tid) };
-        inline for (specs, 0..) |sp, i| pairs[4 + i * 2 ..][0..2].* = .{ str(sp[0]), .{ .callable = .{ .code = assertThunk(sp[1]), .arity = sp[2], .named = 0, .env = null } } };
-        pairs[4 + specs.len * 2 ..][0..2].* = .{ str("snapshot"), .{ .callable = .{ .code = snapshotThunk, .arity = 2, .named = 0, .env = null } } };
+        inline for (specs, 0..) |sp, i| pairs[4 + i * 2 ..][0..2].* = .{ str(sp[0]), V.makeCall(.{ .code = assertThunk(sp[1]), .arity = sp[2], .named = 0, .env = null }) };
+        pairs[4 + specs.len * 2 ..][0..2].* = .{ str("snapshot"), V.makeCall(.{ .code = snapshotThunk, .arity = 2, .named = 0, .env = null }) };
         return Collection.make(false, &pairs);
     }
     fn upsertSnap(key: []const u8, val: []const u8) void {
@@ -274,27 +274,27 @@ pub const NodeTestPro = struct {
     }
     fn serializeValue(val: V, opts: V) ?[]u8 {
         var sers: []const V = default_serializers.items;
-        if (opts != .undef and opts != .nil) {
-            if (opts != .collection or opts.collection.kind != .object) return snapArgErr("The \"options\" argument must be of type object");
-            if (opts.collection.lookup("serializers")) |sl| if (sl.* != .undef) {
-                if (sl.* != .collection or sl.collection.kind != .array) return snapArgErr("The \"options.serializers\" property must be an instance of Array");
-                for (sl.collection.items) |it| if (it != .callable) return snapArgErr("The \"options.serializers\" elements must be of type function");
-                sers = sl.collection.items;
+        if (!opts.isUndef() and !opts.isNil()) {
+            if (!opts.isCol() or opts.asCol().kind != .object) return snapArgErr("The \"options\" argument must be of type object");
+            if (opts.asCol().lookup("serializers")) |sl| if (!sl.isUndef()) {
+                if (!sl.isCol() or sl.asCol().kind != .array) return snapArgErr("The \"options.serializers\" property must be an instance of Array");
+                for (sl.asCol().items) |it| if (!it.isCall()) return snapArgErr("The \"options.serializers\" elements must be of type function");
+                sers = sl.asCol().items;
             };
         }
         var cur: V = if (sers.len > 0) val.read() else if (comptime feat.json) JsonBuiltin.stringify(&.{ val.read(), .nil, num(2) }) else .undef;
         defer cur.drop();
         if (sers.len > 0) {
             for (sers) |sfn| {
-                cur = sfn.callable.call(&.{cur});
+                cur = sfn.asCall().call(&.{cur});
                 if (pending != null) return null;
             }
-            if (cur != .str) cur.replace(NodeUtil.inspectToString(cur, false));
+            if (!cur.isStr()) cur.replace(NodeUtil.inspectToString(cur, false));
         } else {
             if (pending != null) Flow.caught().drop();
-            if (cur != .str) cur.replace(NodeUtil.inspectToString(val, true));
+            if (!cur.isStr()) cur.replace(NodeUtil.inspectToString(val, true));
         }
-        return std.mem.concat(allocator, u8, &.{ "\n", cur.str.bytes, "\n" }) catch @panic("out of memory");
+        return std.mem.concat(allocator, u8, &.{ "\n", cur.asStr().bytes, "\n" }) catch @panic("out of memory");
     }
     fn snapshotThunk(frame: Frame) V {
         defer Builtins.release(frame.args);
@@ -307,17 +307,17 @@ pub const NodeTestPro = struct {
             fallback_snap_count += 1;
             break :blk fallback_snap_count;
         };
-        const rname = if (frame.receiver == .collection and frame.receiver.collection.kind == .object) getStr(frame.receiver.collection, "\x00snap_name") else "";
+        const rname = if (frame.receiver.isCol() and frame.receiver.asCol().kind == .object) getStr(frame.receiver.asCol(), "\x00snap_name") else "";
         const tname: []const u8 = if (rname.len > 0) rname else if (TestRuntime.currentNode()) |n| n.name else "<anonymous>";
         const key = std.fmt.allocPrint(allocator, "{s} {d}", .{ tname, idx }) catch @panic("out of memory");
         defer allocator.free(key);
         const ser = serializeValue(Builtins.arg(frame.args, 0), Builtins.arg(frame.args, 1)) orelse return .undef;
         defer RtHelpers.freeBytes(allocator, ser);
-        const snap_path: ?[]u8 = if (resolve_snap_path == .callable) blk: {
-            const res = resolve_snap_path.callable.call(&.{if (argv.len > 0) RtHelpers.makeStr(argv[0]) else str("")});
+        const snap_path: ?[]u8 = if (resolve_snap_path.isCall()) blk: {
+            const res = resolve_snap_path.asCall().call(&.{if (argv.len > 0) RtHelpers.makeStr(argv[0]) else str("")});
             defer res.drop();
             if (pending != null) return .undef;
-            break :blk if (res == .str and res.str.bytes.len > 0) RtHelpers.dupeBytes(allocator, res.str.bytes) else null;
+            break :blk if (res.isStr() and res.asStr().bytes.len > 0) RtHelpers.dupeBytes(allocator, res.asStr().bytes) else null;
         } else null;
         defer if (snap_path) |p| RtHelpers.freeBytes(allocator, p);
         if (snap_path) |p| syncSnapFile(p, false);
@@ -344,62 +344,62 @@ pub const NodeTestPro = struct {
     fn setDefaultSnapshotSerializers(args: []const V) V {
         defer Builtins.release(args);
         const arr_v = Builtins.arg(args, 0);
-        if (arr_v != .collection or arr_v.collection.kind != .array) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"serializers\" argument must be an instance of Array");
-        for (arr_v.collection.items) |it| if (it != .callable) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"serializers\" elements must be of type function");
+        if (!arr_v.isCol() or arr_v.asCol().kind != .array) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"serializers\" argument must be an instance of Array");
+        for (arr_v.asCol().items) |it| if (!it.isCall()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"serializers\" elements must be of type function");
         RtHelpers.dropList(&default_serializers);
-        for (arr_v.collection.items) |it| default_serializers.append(allocator, it.read()) catch @panic("out of memory");
+        for (arr_v.asCol().items) |it| default_serializers.append(allocator, it.read()) catch @panic("out of memory");
         return .undef;
     }
     fn setResolveSnapshotPath(args: []const V) V {
         defer Builtins.release(args);
         const fn_v = Builtins.arg(args, 0);
-        if (fn_v != .callable) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+        if (!fn_v.isCall()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
         resolve_snap_path.replace(fn_v.read());
         RtHelpers.adoptStr(&loaded_snap_path, &.{});
         return .undef;
     }
     // node:test/reporters (tap, spec, dot).
     fn pushSlotStr(slot: *V, s: V) void {
-        if (slot.* == .undef) slot.* = Collection.make(true, &.{});
-        slot.collection.pushItem(s);
+        if (slot.isUndef()) slot.* = Collection.make(true, &.{});
+        slot.asCol().pushItem(s);
     }
     fn shiftSlotStr(slot: *V) ?V {
-        if (slot.* != .collection or slot.collection.items.len == 0) return null;
-        const arr = slot.collection;
+        if (!slot.isCol() or slot.asCol().items.len == 0) return null;
+        const arr = slot.asCol();
         const first = arr.items[0];
         std.mem.copyForwards(V, arr.items[0 .. arr.items.len - 1], arr.items[1..]);
         arr.resizeItems(arr.items.len - 1);
         return first;
     }
     fn getStr(obj: *Collection, key: []const u8) []const u8 {
-        return if (obj.lookup(key)) |sl| (if (sl.* == .str) sl.str.bytes else "") else "";
+        return if (obj.lookup(key)) |sl| (if (sl.isStr()) sl.asStr().bytes else "") else "";
     }
     fn getUsize(obj: *Collection, key: []const u8, fallback: usize) usize {
-        return if (obj.lookup(key)) |sl| (if (sl.* == .num and std.math.isFinite(sl.num) and sl.num >= 0) @intFromFloat(@trunc(sl.num)) else fallback) else fallback;
+        return if (obj.lookup(key)) |sl| (if (sl.isNum() and std.math.isFinite(sl.asNum()) and sl.asNum() >= 0) @intFromFloat(@trunc(sl.asNum())) else fallback) else fallback;
     }
     fn getDirective(data: *Collection, key: []const u8) ?[]const u8 {
         const sl = data.lookup(key) orelse return null;
-        return if (sl.* == .str) sl.str.bytes else if (sl.truthy()) "" else null;
+        return if (sl.isStr()) sl.asStr().bytes else if (sl.truthy()) "" else null;
     }
     fn getDetailsField(data: *Collection, key: []const u8) ?*V {
         const det = data.lookup("details") orelse return null;
-        return if (det.* == .collection and det.collection.kind == .object) det.collection.lookup(key) else null;
+        return if (det.isCol() and det.asCol().kind == .object) det.asCol().lookup(key) else null;
     }
     fn getDurationMs(data: *Collection) ?f64 {
         const dm = getDetailsField(data, "duration_ms") orelse return null;
-        return if (dm.* == .num and std.math.isFinite(dm.num)) dm.num else null;
+        return if (dm.isNum() and std.math.isFinite(dm.asNum())) dm.asNum() else null;
     }
     fn formatErrSummary(data: *Collection) ?[]u8 {
         const ev = getDetailsField(data, "error") orelse return null;
-        if (ev.* == .undef or ev.* == .nil) return null;
-        if (ev.* == .str) return RtHelpers.dupeBytes(allocator, ev.str.bytes);
-        if (ev.* == .collection and ev.collection.kind == .object) {
-            const msg = getStr(ev.collection, "message");
-            if (msg.len > 0) return if (getStr(ev.collection, "name").len > 0) std.fmt.allocPrint(allocator, "{s}: {s}", .{ getStr(ev.collection, "name"), msg }) catch @panic("out of memory") else RtHelpers.dupeBytes(allocator, msg);
+        if (ev.isUndef() or ev.isNil()) return null;
+        if (ev.isStr()) return RtHelpers.dupeBytes(allocator, ev.asStr().bytes);
+        if (ev.isCol() and ev.asCol().kind == .object) {
+            const msg = getStr(ev.asCol(), "message");
+            if (msg.len > 0) return if (getStr(ev.asCol(), "name").len > 0) std.fmt.allocPrint(allocator, "{s}: {s}", .{ getStr(ev.asCol(), "name"), msg }) catch @panic("out of memory") else RtHelpers.dupeBytes(allocator, msg);
         }
         const ins = NodeUtil.inspectToString(ev.*, false);
         defer ins.drop();
-        return RtHelpers.dupeBytes(allocator, ins.str.bytes);
+        return RtHelpers.dupeBytes(allocator, ins.asStr().bytes);
     }
     fn pushTapLine(out: *std.ArrayList(u8), nesting: usize, a: []const u8, b: []const u8, c: []const u8) void {
         for (0..@min(nesting, 32) * 4) |_| pushC(out, ' ');
@@ -436,7 +436,7 @@ pub const NodeTestPro = struct {
         if (passed) appendSkipTodo(&buf, data, false);
         pushC(&buf, '\n');
         pushSlotStr(out_slot, ownBuf(&buf));
-        if (data.lookup("details")) |det| if (det.* == .collection and det.collection.kind == .object) {
+        if (data.lookup("details")) |det| if (det.isCol() and det.asCol().kind == .object) {
             pushTapLine(&buf, nesting, "  ---\n", "", "");
             if (getDurationMs(data)) |dm| {
                 var nb: [64]u8 = undefined;
@@ -478,24 +478,24 @@ pub const NodeTestPro = struct {
         return buf.toOwnedSlice(allocator) catch @panic("out of memory");
     }
     fn formatReporterEvent(kind: RepKind, ev: V, out_slot: *V, fail_slot: *V) void {
-        if (ev != .collection or ev.collection.kind != .object) return;
-        const dsl = ev.collection.lookup("data") orelse return;
-        if (dsl.* != .collection or dsl.collection.kind != .object) return;
-        const ev_type = getStr(ev.collection, "type");
-        if (kind == .tap) return formatTapEvent(ev_type, dsl.collection, out_slot);
+        if (!ev.isCol() or ev.asCol().kind != .object) return;
+        const dsl = ev.asCol().lookup("data") orelse return;
+        if (!dsl.isCol() or dsl.asCol().kind != .object) return;
+        const ev_type = getStr(ev.asCol(), "type");
+        if (kind == .tap) return formatTapEvent(ev_type, dsl.asCol(), out_slot);
         if (kind == .spec) {
-            if (formatSpecLine(ev_type, dsl.collection)) |line| pushSlotStr(out_slot, String.adopt(line));
+            if (formatSpecLine(ev_type, dsl.asCol())) |line| pushSlotStr(out_slot, String.adopt(line));
         } else if (eq(u8, ev_type, "test:pass")) pushSlotStr(out_slot, str(".")) else if (eq(u8, ev_type, "test:fail")) pushSlotStr(out_slot, str("X"));
         if (eq(u8, ev_type, "test:fail")) {
             var fbuf: std.ArrayList(u8) = .empty;
             defer fbuf.deinit(allocator);
-            appendFailItem(&fbuf, dsl.collection);
+            appendFailItem(&fbuf, dsl.asCol());
             pushSlotStr(fail_slot, ownBuf(&fbuf));
         }
     }
     fn enqueueReporterEof(kind: RepKind, out_slot: *V, fail_slot: *V) void {
         if (kind == .dot) pushSlotStr(out_slot, str("\n"));
-        if (fail_slot.* != .collection or fail_slot.collection.items.len == 0) return;
+        if (!fail_slot.isCol() or fail_slot.asCol().items.len == 0) return;
         pushSlotStr(out_slot, str(if (kind == .dot) "\nFailed tests:\n\n" else "\n\xe2\x9c\x96 failing tests:\n\n"));
         while (shiftSlotStr(fail_slot)) |item| pushSlotStr(out_slot, item);
     }
@@ -507,19 +507,19 @@ pub const NodeTestPro = struct {
     }
     fn reporterStep(af_col: *Collection) void {
         const af = af_col.data.async_frame.?;
-        const kind: RepKind = @enumFromInt(@as(u8, @intFromFloat(af.slots[0].num)));
+        const kind: RepKind = @enumFromInt(@as(u8, @intFromFloat(af.slots[0].asNum())));
         while (true) switch (af.pc) {
             0 => {
                 if (kind == .tap) pushSlotStr(&af.slots[2], str("TAP version 13\n"));
                 const src = af.slots[1];
                 af.slots[1] = .undef;
-                if (src == .undef or src == .nil) {
+                if (src.isUndef() or src.isNil()) {
                     af.slots[4] = boolean(true);
                     enqueueReporterEof(kind, &af.slots[2], &af.slots[3]);
                 } else {
-                    const is_obj = src == .collection and src.collection.kind == .object;
-                    const has_sym = if (comptime feat.symbol) (is_obj and (src.collection.lookupSymbol(SymbolRuntime.ASYNC_ITERATOR_ID) != null or src.collection.lookupSymbol(SymbolRuntime.ITERATOR_ID) != null)) else false;
-                    const it = if (!has_sym and is_obj and (if (src.collection.lookup("next")) |ns| ns.* == .callable else false)) src else AsyncIterOps.init(src);
+                    const is_obj = src.isCol() and src.asCol().kind == .object;
+                    const has_sym = if (comptime feat.symbol) (is_obj and (src.asCol().lookupSymbol(SymbolRuntime.ASYNC_ITERATOR_ID) != null or src.asCol().lookupSymbol(SymbolRuntime.ITERATOR_ID) != null)) else false;
+                    const it = if (!has_sym and is_obj and (if (src.asCol().lookup("next")) |ns| ns.isCall() else false)) src else AsyncIterOps.init(src);
                     if (pending != null) {
                         it.drop();
                         return af.finishReject(Flow.caught());
@@ -533,7 +533,7 @@ pub const NodeTestPro = struct {
                 if (af.takeResumeReturn()) |ret_v| return af.finishResolve(ret_v);
                 af.takeResumeVal().drop();
                 if (shiftSlotStr(&af.slots[2])) |chunk| return GeneratorOps.onYield(af_col, chunk, 1);
-                if (af.slots[4] == .boolean) return af.finishResolve(.undef);
+                if (af.slots[4].isBool()) return af.finishResolve(.undef);
                 af.pc = 2;
                 return PromiseBuiltin.awaitValue(af_col, AsyncIterOps.callMethod(af.slots[1], 0, .undef));
             },
@@ -541,11 +541,11 @@ pub const NodeTestPro = struct {
                 if (af.takeResumeThrow()) |err_v| return af.finishReject(err_v);
                 const step_res = af.takeResumeVal();
                 defer step_res.drop();
-                if (if (step_res == .collection and step_res.collection.kind == .object) (if (step_res.collection.lookup("done")) |d| d.truthy() else false) else true) {
+                if (if (step_res.isCol() and step_res.asCol().kind == .object) (if (step_res.asCol().lookup("done")) |d| d.truthy() else false) else true) {
                     af.slots[1].replace(.undef);
                     af.slots[4] = boolean(true);
                     enqueueReporterEof(kind, &af.slots[2], &af.slots[3]);
-                } else formatReporterEvent(kind, if (step_res.collection.lookup("value")) |v| v.* else .undef, &af.slots[2], &af.slots[3]);
+                } else formatReporterEvent(kind, if (step_res.asCol().lookup("value")) |v| v.* else .undef, &af.slots[2], &af.slots[3]);
                 af.pc = 1;
             },
             else => return af.finishResolve(.undef),
@@ -562,11 +562,11 @@ pub const NodeTestPro = struct {
                 var out_v: ?V = null;
                 if (comptime !is_flush) {
                     const chunk = Builtins.arg(frame.args, 0);
-                    if (chunk == .collection and chunk.collection.kind == .object) if (chunk.collection.lookup("data")) |dsl| if (dsl.* == .collection and dsl.collection.kind == .object) {
-                        const ev_type = getStr(chunk.collection, "type");
-                        if (formatSpecLine(ev_type, dsl.collection)) |line| out_v = String.adopt(line);
-                        if (eq(u8, ev_type, "test:fail") and frame.receiver == .collection) {
-                            const cid = frame.receiver.collection.id;
+                    if (chunk.isCol() and chunk.asCol().kind == .object) if (chunk.asCol().lookup("data")) |dsl| if (dsl.isCol() and dsl.asCol().kind == .object) {
+                        const ev_type = getStr(chunk.asCol(), "type");
+                        if (formatSpecLine(ev_type, dsl.asCol())) |line| out_v = String.adopt(line);
+                        if (eq(u8, ev_type, "test:fail") and frame.receiver.isCol()) {
+                            const cid = frame.receiver.asCol().id;
                             const sb: *SpecStreamBuf = for (spec_streams.items) |*s| {
                                 if (s.col_id == cid) break s;
                             } else blk: {
@@ -575,16 +575,16 @@ pub const NodeTestPro = struct {
                                 pushS(&n.fails, "\n\xe2\x9c\x96 failing tests:\n\n");
                                 break :blk n;
                             };
-                            appendFailItem(&sb.fails, dsl.collection);
+                            appendFailItem(&sb.fails, dsl.asCol());
                         }
                     };
-                } else if (frame.receiver == .collection) for (spec_streams.items, 0..) |*sb, idx| if (sb.col_id == frame.receiver.collection.id) {
+                } else if (frame.receiver.isCol()) for (spec_streams.items, 0..) |*sb, idx| if (sb.col_id == frame.receiver.asCol().id) {
                     var rem = spec_streams.swapRemove(idx);
                     out_v = ownBuf(&rem.fails);
                     break;
                 };
                 const cb = Builtins.arg(frame.args, if (comptime is_flush) 0 else 2);
-                if (cb == .callable) (if (out_v) |ov| cb.callable.call(&.{ V.nil, ov }) else cb.callable.call(&.{})).drop() else if (out_v) |ov| ov.drop();
+                if (cb.isCall()) (if (out_v) |ov| cb.asCall().call(&.{ V.nil, ov }) else cb.asCall().call(&.{})).drop() else if (out_v) |ov| ov.drop();
                 return .undef;
             }
         }.call;
@@ -598,11 +598,11 @@ pub const NodeTestPro = struct {
     fn specReporter(args: []const V) V {
         if (!use_arc) fail("node:test/reporters requires ARC");
         const a0 = Builtins.arg(args, 0);
-        if (a0 != .undef and a0 != .nil and a0 != .str and (AsyncIterOps.isDirectAsyncIterable(a0) or Iterator.canIterate(a0) or (a0 == .collection and a0.collection.kind == .object and (if (a0.collection.lookup("next")) |ns| ns.* == .callable else false)))) return startReporter(.spec, args);
+        if (!a0.isUndef() and !a0.isNil() and !a0.isStr() and (AsyncIterOps.isDirectAsyncIterable(a0) or Iterator.canIterate(a0) or (a0.isCol() and a0.asCol().kind == .object and (if (a0.asCol().lookup("next")) |ns| ns.isCall() else false)))) return startReporter(.spec, args);
         if (comptime feat.streams) {
             defer Builtins.release(args);
             const s = allocator.create(NodeStreamObj) catch @panic("out of memory");
-            s.* = .{ .role = .transform, .writable_object_mode = true, .readable_object_mode = false, .transform_hook = .{ .callable = .{ .code = specStreamHook(false), .arity = 3, .named = 0, .env = null } }, .flush_hook = .{ .callable = .{ .code = specStreamHook(true), .arity = 1, .named = 0, .env = null } } };
+            s.* = .{ .role = .transform, .writable_object_mode = true, .readable_object_mode = false, .transform_hook = V.makeCall(.{ .code = specStreamHook(false), .arity = 3, .named = 0, .env = null }), .flush_hook = V.makeCall(.{ .code = specStreamHook(true), .arity = 1, .named = 0, .env = null }) };
             StreamRuntime.all_streams.append(allocator, s) catch @panic("out of memory");
             return Collection.makeNodeStream(s);
         }

@@ -288,7 +288,7 @@ pub const NodeSqlite = struct {
     }
 
     fn bindOne(stmt: *Sqlite3Stmt, db: *Sqlite3, idx: c_int, val: V) bool {
-        const rc: c_int = switch (val) {
+        const rc: c_int = switch (val.view()) {
             .nil, .undef => sqlite3_bind_null(stmt, idx),
             .num => |n| if (std.math.isFinite(n) and @trunc(n) == n and n >= -0x1p63 and n < 0x1p63) sqlite3_bind_int64(stmt, idx, @intFromFloat(n)) else sqlite3_bind_double(stmt, idx, n),
             .str => |s| blk: {
@@ -520,7 +520,7 @@ pub const NodeSqlite = struct {
     }
 
     fn meth(code: *const fn (Frame) V, arity: u16, id: u32) V {
-        return .{ .callable = .{ .code = code, .arity = arity, .named = id, .env = null } };
+        return V.makeCall(.{ .code = code, .arity = arity, .named = id, .env = null });
     }
     fn makeStmtObject(id: u64) V {
         return Collection.make(false, &.{

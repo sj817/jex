@@ -153,7 +153,7 @@ pub const EventLoop = struct {
         return num(@as(f64, @floatFromInt(monotonicNs() - start_ns)) / 1_000_000.0);
     }
     fn normalizeDelayNs(v: V) i96 {
-        if (v == .undef) return 1 * std.time.ns_per_ms;
+        if (v.isUndef()) return 1 * std.time.ns_per_ms;
         const raw = NumberBuiltin.toNumber(v);
         if (!std.math.isFinite(raw) or raw < 1.0 or raw > 2147483647.0) return 1 * std.time.ns_per_ms;
         return @as(i96, @as(i64, @intFromFloat(@trunc(raw)))) * std.time.ns_per_ms;
@@ -231,7 +231,7 @@ pub const EventLoop = struct {
         if (!use_arc) fail("timers require ARC");
         defer Builtins.release(args);
         const cb = Builtins.arg(args, 0);
-        if (cb != .callable) {
+        if (!cb.isCall()) {
             _ = Flow.throwError("TypeError", "Callback must be a function");
             return null;
         }
@@ -320,7 +320,7 @@ pub const EventLoop = struct {
         if (!use_arc) fail("timers require ARC");
         defer Builtins.release(args);
         const cb = Builtins.arg(args, 0);
-        if (cb != .callable) {
+        if (!cb.isCall()) {
             _ = Flow.throwError("TypeError", "Callback must be a function");
             return null;
         }
@@ -403,7 +403,7 @@ pub const EventLoop = struct {
                 const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(snap) else null;
                 defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
                 defer cb.drop();
-                cb.callable.call(call_args).drop();
+                cb.asCall().call(call_args).drop();
             }
             finishTimerFire(timer_id);
             if (process_exiting or pending != null) break;
@@ -431,7 +431,7 @@ pub const EventLoop = struct {
                 const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(snap) else null;
                 defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
                 defer cb.drop();
-                cb.callable.call(call_args).drop();
+                cb.asCall().call(call_args).drop();
             }
             if (process_exiting or pending != null) break;
             Microtasks.drainTick();

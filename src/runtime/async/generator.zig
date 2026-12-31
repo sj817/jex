@@ -37,10 +37,10 @@ pub const GeneratorOps = struct {
     ) V {
         if (!use_arc) fail(if (mode == .sync_gen) "generators require ARC" else "Promise and async require ARC");
         const af_v = Collection.makeAsyncFrame(slot_count, frame, null, step_fn);
-        const af = af_v.collection.data.async_frame.?;
+        const af = af_v.asCol().data.async_frame.?;
         af.gen_mode = mode;
         af.gen_state = .suspended_start;
-        init_fn(af_v.collection, frame);
+        init_fn(af_v.asCol(), frame);
         if (pending != null) {
             af.gen_state = .completed;
             af.clear();
@@ -182,7 +182,7 @@ pub const GeneratorOps = struct {
 
     fn pumpThunk(frame: Frame) V {
         defer Builtins.release(frame.args);
-        pumpAsyncQueue(frame.env[0].collection);
+        pumpAsyncQueue(frame.env[0].asCol());
         return .undef;
     }
 
@@ -241,13 +241,13 @@ pub const GeneratorOps = struct {
     fn asyncEnqueue(af_col: *Collection, kind: AsyncFrame.ReqKind, arg: V) V {
         const af = af_col.data.async_frame.?;
         const out_v = Collection.makePromise();
-        af.gen_queue.append(allocator, .{ .kind = kind, .arg = arg, .out = out_v.read().collection }) catch @panic("out of memory");
+        af.gen_queue.append(allocator, .{ .kind = kind, .arg = arg, .out = out_v.read().asCol() }) catch @panic("out of memory");
         if (af.gen_state != .executing and !af.is_suspended) pumpAsyncQueue(af_col);
         return out_v;
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const af = base.collection.data.async_frame.?;
+        const af = base.asCol().data.async_frame.?;
         if (af.gen_mode == .async_fn) fail("unsupported method on async frame");
         const kind: AsyncFrame.ReqKind = if (comptime eq(u8, name, "next"))
             .next
@@ -258,8 +258,8 @@ pub const GeneratorOps = struct {
         else
             fail("unsupported generator method");
         const arg = Builtins.arg(args, 0).read();
-        if (af.gen_mode == .sync_gen) return syncStep(base.collection, kind, arg);
-        return asyncEnqueue(base.collection, kind, arg);
+        if (af.gen_mode == .sync_gen) return syncStep(base.asCol(), kind, arg);
+        return asyncEnqueue(base.asCol(), kind, arg);
     }
 
     fn selfIterThunk(frame: Frame) V {
@@ -268,8 +268,8 @@ pub const GeneratorOps = struct {
     }
 
     fn iterNextStep(iter_v: V) ?V {
-        if (iter_v != .collection) return null;
-        const c = iter_v.collection;
+        if (!iter_v.isCol()) return null;
+        const c = iter_v.asCol();
         if (c.kind == .iterator) return c.data.iter.?.step();
         if (c.kind == .async_frame and c.data.async_frame.?.gen_mode == .sync_gen) {
             const step = syncStepRaw(c, .next, .undef);
@@ -280,26 +280,26 @@ pub const GeneratorOps = struct {
             return step.value;
         }
         if (c.kind == .object) {
-            if (c.lookup("next")) |ns| if (ns.* == .callable) {
-                const res = ns.callable.callWithReceiver(iter_v, &.{});
+            if (c.lookup("next")) |ns| if (ns.isCall()) {
+                const res = ns.asCall().callWithReceiver(iter_v, &.{});
                 if (pending != null) {
                     res.drop();
                     return null;
                 }
                 defer res.drop();
-                if (res != .collection or res.collection.kind != .object) {
+                if (!res.isCol() or res.asCol().kind != .object) {
                     _ = Flow.throwError("TypeError", "Iterator result is not an object");
                     return null;
                 }
-                if (res.collection.lookup("done")) |d| if (d.truthy()) return null;
-                return if (res.collection.lookup("value")) |v| v.read() else .undef;
+                if (res.asCol().lookup("done")) |d| if (d.truthy()) return null;
+                return if (res.asCol().lookup("value")) |v| v.read() else .undef;
             };
         }
         return null;
     }
 
     fn syncDelegateInit(src: V) V {
-        if (src == .collection and src.collection.kind == .async_frame and src.collection.data.async_frame.?.gen_mode == .sync_gen) {
+        if (src.isCol() and src.asCol().kind == .async_frame and src.asCol().data.async_frame.?.gen_mode == .sync_gen) {
             return src;
         }
         return Collection.makeForOf(src);
@@ -311,12 +311,12 @@ pub const GeneratorOps = struct {
             return .{ .value = .undef, .done = true };
         }
         defer res.drop();
-        if (res != .collection or res.collection.kind != .object) {
+        if (!res.isCol() or res.asCol().kind != .object) {
             _ = Flow.throwError("TypeError", "Iterator result is not an object");
             return .{ .value = .undef, .done = true };
         }
-        const is_done = if (res.collection.lookup("done")) |d| d.truthy() else false;
-        const val = if (res.collection.lookup("value")) |v| v.read() else .undef;
+        const is_done = if (res.asCol().lookup("done")) |d| d.truthy() else false;
+        const val = if (res.asCol().lookup("value")) |v| v.read() else .undef;
         return .{ .value = val, .done = is_done };
     }
 
@@ -324,15 +324,15 @@ pub const GeneratorOps = struct {
     // Bypasses { value, done } object allocation and key lookups
     // for native sync generators with untouched own next/return/throw.
     pub fn syncDelegateStepRaw(iter_v: V, mode: u8, input: V) IterStep {
-        if (iter_v != .collection) {
+        if (!iter_v.isCol()) {
             input.drop();
             return .{ .value = .undef, .done = true };
         }
-        const c = iter_v.collection;
+        const c = iter_v.asCol();
         const mname: []const u8 = if (mode == 2) "throw" else if (mode == 1) "return" else "next";
         if (c.kind == .async_frame and c.data.async_frame.?.gen_mode == .sync_gen) {
             if (c.props) |pr| if (pr.lookup(mname)) |sl| {
-                if (sl.* == .callable) return unpackIterResult(sl.callable.callWithReceiver(iter_v, &.{input}));
+                if (sl.isCall()) return unpackIterResult(sl.asCall().callWithReceiver(iter_v, &.{input}));
                 if (mode == 1) return .{ .value = input, .done = true };
                 if (mode == 2) {
                     pending = input;
@@ -360,7 +360,7 @@ pub const GeneratorOps = struct {
             return .{ .value = .undef, .done = true };
         }
         if (c.kind == .object) {
-            if (c.lookup(mname)) |sl| if (sl.* == .callable) return unpackIterResult(sl.callable.callWithReceiver(iter_v, &.{input}));
+            if (c.lookup(mname)) |sl| if (sl.isCall()) return unpackIterResult(sl.asCall().callWithReceiver(iter_v, &.{input}));
             if (mode == 1) return .{ .value = input, .done = true };
             if (mode == 2) {
                 pending = input;

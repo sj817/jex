@@ -51,24 +51,24 @@ pub const TimerHandles = struct {
     }
 
     fn statelessFn(comptime code: *const fn (Frame) V, comptime arity: u16) V {
-        return .{ .callable = .{ .code = code, .arity = arity, .named = 0, .env = null } };
+        return V.makeCall(.{ .code = code, .arity = arity, .named = 0, .env = null });
     }
 
     fn extractHandleId(raw: V, comptime hidden_key: []const u8) ?u64 {
-        if (raw == .num) {
-            if (!std.math.isFinite(raw.num) or raw.num < 1.0) return null;
-            return @intFromFloat(@trunc(raw.num));
+        if (raw.isNum()) {
+            if (!std.math.isFinite(raw.asNum()) or raw.asNum() < 1.0) return null;
+            return @intFromFloat(@trunc(raw.asNum()));
         }
-        if (raw == .collection and raw.collection.kind == .object) {
-            if (raw.collection.lookup(hidden_key)) |slot| {
-                if (slot.* == .num and std.math.isFinite(slot.num) and slot.num >= 1.0) {
-                    return @intFromFloat(@trunc(slot.num));
+        if (raw.isCol() and raw.asCol().kind == .object) {
+            if (raw.asCol().lookup(hidden_key)) |slot| {
+                if (slot.isNum() and std.math.isFinite(slot.asNum()) and slot.asNum() >= 1.0) {
+                    return @intFromFloat(@trunc(slot.asNum()));
                 }
             }
             return null;
         }
-        if (raw == .str) {
-            const n = NumberBuiltin.stringToNumber(raw.str.bytes);
+        if (raw.isStr()) {
+            const n = NumberBuiltin.stringToNumber(raw.asStr().bytes);
             if (!std.math.isFinite(n) or n < 1.0) return null;
             return @intFromFloat(@trunc(n));
         }
@@ -76,20 +76,20 @@ pub const TimerHandles = struct {
     }
 
     fn requireHandle(frame: Frame, comptime id_key: []const u8) ?HandleRef {
-        if (frame.receiver != .collection or frame.receiver.collection.kind != .object) {
+        if (!frame.receiver.isCol() or frame.receiver.asCol().kind != .object) {
             _ = Flow.throwError("TypeError", "Illegal invocation");
             return null;
         }
-        const col = frame.receiver.collection;
+        const col = frame.receiver.asCol();
         const id_slot = col.lookup(id_key) orelse {
             _ = Flow.throwError("TypeError", "Illegal invocation");
             return null;
         };
-        if (id_slot.* != .num or !std.math.isFinite(id_slot.num) or id_slot.num < 1.0) {
+        if (!id_slot.isNum() or !std.math.isFinite(id_slot.asNum()) or id_slot.asNum() < 1.0) {
             _ = Flow.throwError("TypeError", "Illegal invocation");
             return null;
         }
-        return .{ .col = col, .id = @intFromFloat(@trunc(id_slot.num)) };
+        return .{ .col = col, .id = @intFromFloat(@trunc(id_slot.asNum())) };
     }
 
     fn setRefSlot(col: *Collection, refed: bool) void {
@@ -97,7 +97,7 @@ pub const TimerHandles = struct {
     }
 
     fn getRefSlot(col: *Collection) bool {
-        if (col.lookup("\x00refed")) |slot| return slot.* == .boolean and slot.boolean;
+        if (col.lookup("\x00refed")) |slot| return slot.isBool() and slot.asBool();
         return false;
     }
 
@@ -235,73 +235,73 @@ pub const TimersPromises = struct {
             str("message"), str(msg),
             str("code"),    str("ERR_INVALID_ARG_TYPE"),
         });
-        err_v.collection.is_error = true;
+        err_v.asCol().is_error = true;
         return err_v;
     }
     fn parseOptions(opts: V) ParsedOpts {
-        if (opts == .undef or opts == .nil) return .{ .ok = .{ .signal = null, .refed = true } };
-        if (opts != .collection or opts.collection.kind != .object) {
+        if (opts.isUndef() or opts.isNil()) return .{ .ok = .{ .signal = null, .refed = true } };
+        if (!opts.isCol() or opts.asCol().kind != .object) {
             return .{ .invalid = "The \"options\" argument must be of type object" };
         }
         var refed = true;
-        if (opts.collection.lookup("ref")) |ref_slot| {
-            if (ref_slot.* != .undef) {
-                if (ref_slot.* != .boolean) {
+        if (opts.asCol().lookup("ref")) |ref_slot| {
+            if (!ref_slot.isUndef()) {
+                if (!ref_slot.isBool()) {
                     return .{ .invalid = "The \"options.ref\" property must be of type boolean" };
                 }
-                refed = ref_slot.boolean;
+                refed = ref_slot.asBool();
             }
         }
         var sig_col: ?*Collection = null;
-        if (opts.collection.lookup("signal")) |sig_slot| {
-            if (sig_slot.* != .undef and sig_slot.* != .nil) {
-                if (sig_slot.* != .collection or sig_slot.collection.kind != .abort_signal) {
+        if (opts.asCol().lookup("signal")) |sig_slot| {
+            if (!sig_slot.isUndef() and !sig_slot.isNil()) {
+                if (!sig_slot.isCol() or sig_slot.asCol().kind != .abort_signal) {
                     return .{ .invalid = "The \"options.signal\" property must be an instance of AbortSignal" };
                 }
-                const sig = sig_slot.collection.data.abort_signal.?;
+                const sig = sig_slot.asCol().data.abort_signal.?;
                 if (sig.aborted) return .{ .aborted = sig.reason.read() };
-                sig_col = sig_slot.collection;
+                sig_col = sig_slot.asCol();
             }
         }
         return .{ .ok = .{ .signal = sig_col, .refed = refed } };
     }
     fn onFireFn(frame: Frame) V {
         defer frame.releaseExtra(0);
-        const state = frame.env[2].collection;
-        if (state.items[0].boolean) return .undef;
+        const state = frame.env[2].asCol();
+        if (state.items[0].asBool()) return .undef;
         state.items[0] = boolean(true);
-        if (frame.env[3] == .collection) {
-            frame.env[3].collection.data.abort_signal.?.removeListener("abort", frame.env[4]);
+        if (frame.env[3].isCol()) {
+            frame.env[3].asCol().data.abort_signal.?.removeListener("abort", frame.env[4]);
         }
-        PromiseBuiltin.resolvePromise(frame.env[0].collection, frame.env[1].read());
+        PromiseBuiltin.resolvePromise(frame.env[0].asCol(), frame.env[1].read());
         return .undef;
     }
     fn onAbortFn(frame: Frame) V {
         defer frame.releaseExtra(1);
         const ev = Builtins.arg(frame.args, 0);
         defer ev.drop();
-        const state = frame.env[1].collection;
-        if (state.items[0].boolean) return .undef;
+        const state = frame.env[1].asCol();
+        if (state.items[0].asBool()) return .undef;
         state.items[0] = boolean(true);
-        const tid: u64 = @intFromFloat(state.items[1].num);
+        const tid: u64 = @intFromFloat(state.items[1].asNum());
         if (tid != 0) {
-            if (frame.env[2].boolean) EventLoop.clearImmediateById(tid) else EventLoop.clearTimerById(tid);
+            if (frame.env[2].asBool()) EventLoop.clearImmediateById(tid) else EventLoop.clearTimerById(tid);
         }
         var reason_v: ?V = null;
-        if (ev == .collection and ev.collection.kind == .web_event) {
-            const tgt = ev.collection.data.web_event.?.target;
-            if (tgt == .collection and tgt.collection.kind == .abort_signal) {
-                reason_v = tgt.collection.data.abort_signal.?.reason.read();
+        if (ev.isCol() and ev.asCol().kind == .web_event) {
+            const tgt = ev.asCol().data.web_event.?.target;
+            if (tgt.isCol() and tgt.asCol().kind == .abort_signal) {
+                reason_v = tgt.asCol().data.abort_signal.?.reason.read();
             }
         }
         const err_v = reason_v orelse RtHelpers.makeDomError("AbortError", "This operation was aborted", 20);
-        PromiseBuiltin.rejectPromise(frame.env[0].collection, err_v);
+        PromiseBuiltin.rejectPromise(frame.env[0].asCol(), err_v);
         return .undef;
     }
     fn schedulePromise(delay_v: V, value_v: V, opts_v: V, is_immediate: bool) V {
         const p = Collection.makePromise();
-        if (!is_immediate and (delay_v == .callable or (delay_v == .collection and delay_v.collection.kind != .date))) {
-            PromiseBuiltin.rejectPromise(p.collection, makeTypeCodeError("The \"delay\" argument must be of type number"));
+        if (!is_immediate and (delay_v.isCall() or (delay_v.isCol() and delay_v.asCol().kind != .date))) {
+            PromiseBuiltin.rejectPromise(p.asCol(), makeTypeCodeError("The \"delay\" argument must be of type number"));
             return p;
         }
         var sig_col: ?*Collection = null;
@@ -312,11 +312,11 @@ pub const TimersPromises = struct {
                 refed = o.refed;
             },
             .aborted => |reason| {
-                PromiseBuiltin.rejectPromise(p.collection, reason);
+                PromiseBuiltin.rejectPromise(p.asCol(), reason);
                 return p;
             },
             .invalid => |msg| {
-                PromiseBuiltin.rejectPromise(p.collection, makeTypeCodeError(msg));
+                PromiseBuiltin.rejectPromise(p.asCol(), makeTypeCodeError(msg));
                 return p;
             },
         }
@@ -340,7 +340,7 @@ pub const TimersPromises = struct {
             EventLoop.scheduleImmediateRaw(&.{on_fire}, refed) orelse 0
         else
             EventLoop.scheduleTimerRaw(&.{ on_fire, delay_v.read() }, false, refed, false) orelse 0;
-        state.collection.items[1] = num(@floatFromInt(tid));
+        state.asCol().items[1] = num(@floatFromInt(tid));
         return p;
     }
     fn setTimeoutPromise(args: []const V) V {
@@ -365,7 +365,7 @@ pub const TimersPromises = struct {
     }
 
     fn makeAbortErr(reason: V) V {
-        const err_v = if (reason != .undef)
+        const err_v = if (!reason.isUndef())
             Collection.make(false, &.{
                 str("name"),    str("AbortError"),
                 str("message"), str("The operation was aborted"),
@@ -378,7 +378,7 @@ pub const TimersPromises = struct {
                 str("message"), str("The operation was aborted"),
                 str("code"),    str("ABORT_ERR"),
             });
-        err_v.collection.is_error = true;
+        err_v.asCol().is_error = true;
         return err_v;
     }
 
@@ -405,18 +405,18 @@ pub const TimersPromises = struct {
 
     fn intervalOnTick(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const st = frame.env[0].collection;
-        if (st.items[2].boolean) return .undef;
-        const waiters = st.items[1].collection;
+        const st = frame.env[0].asCol();
+        if (st.items[2].asBool()) return .undef;
+        const waiters = st.items[1].asCol();
         if (waiters.items.len > 0) {
             const p_v = waiters.items[0];
             std.mem.copyForwards(V, waiters.items[0 .. waiters.items.len - 1], waiters.items[1..]);
             waiters.resizeItems(waiters.items.len - 1);
             defer p_v.drop();
-            PromiseBuiltin.resolvePromise(p_v.collection, GeneratorOps.makeIterResult(frame.env[1].read(), false));
+            PromiseBuiltin.resolvePromise(p_v.asCol(), GeneratorOps.makeIterResult(frame.env[1].read(), false));
             return .undef;
         }
-        st.items[0] = num(st.items[0].num + 1);
+        st.items[0] = num(st.items[0].asNum() + 1);
         return .undef;
     }
 
@@ -424,26 +424,26 @@ pub const TimersPromises = struct {
         defer frame.releaseExtra(1);
         const ev = Builtins.arg(frame.args, 0);
         defer ev.drop();
-        const st = frame.env[0].collection;
-        if (st.items[2].boolean) return .undef;
+        const st = frame.env[0].asCol();
+        if (st.items[2].asBool()) return .undef;
         st.items[2] = boolean(true);
         st.items[0] = num(0);
-        const tid: u64 = @intFromFloat(st.items[5].num);
+        const tid: u64 = @intFromFloat(st.items[5].asNum());
         if (tid != 0) EventLoop.clearTimerById(tid);
         var reason: V = .undef;
-        if (ev == .collection and ev.collection.kind == .web_event) {
-            const tgt = ev.collection.data.web_event.?.target;
-            if (tgt == .collection and tgt.collection.kind == .abort_signal) {
-                reason = tgt.collection.data.abort_signal.?.reason.read();
+        if (ev.isCol() and ev.asCol().kind == .web_event) {
+            const tgt = ev.asCol().data.web_event.?.target;
+            if (tgt.isCol() and tgt.asCol().kind == .abort_signal) {
+                reason = tgt.asCol().data.abort_signal.?.reason.read();
             }
         }
         const err = makeAbortErr(reason);
-        const waiters = st.items[1].collection;
+        const waiters = st.items[1].asCol();
         if (waiters.items.len > 0) {
             const old_waiters = waiters.takeItems();
             defer allocator.free(old_waiters);
             for (old_waiters) |w| {
-                PromiseBuiltin.rejectPromise(w.collection, err.read());
+                PromiseBuiltin.rejectPromise(w.asCol(), err.read());
                 w.drop();
             }
             err.drop();
@@ -456,45 +456,45 @@ pub const TimersPromises = struct {
 
     fn intervalNext(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const st = frame.env[0].collection;
-        if (st.items[4].boolean) {
+        const st = frame.env[0].asCol();
+        if (st.items[4].asBool()) {
             st.items[4] = boolean(false);
             const err = st.items[3];
             st.items[3] = .undef;
             return AsyncIterOps.rejectedPromise(err);
         }
-        if (st.items[0].num > 0) {
-            st.items[0] = num(st.items[0].num - 1);
+        if (st.items[0].asNum() > 0) {
+            st.items[0] = num(st.items[0].asNum() - 1);
             return AsyncIterOps.resolvedResult(frame.env[1].read(), false);
         }
-        if (st.items[2].boolean) return AsyncIterOps.resolvedResult(.undef, true);
+        if (st.items[2].asBool()) return AsyncIterOps.resolvedResult(.undef, true);
         const p = Collection.makePromise();
-        st.items[1].collection.pushItem(p.read());
+        st.items[1].asCol().pushItem(p.read());
         return p;
     }
 
     fn intervalReturn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const st = frame.env[0].collection;
-        if (!st.items[2].boolean) {
+        const st = frame.env[0].asCol();
+        if (!st.items[2].asBool()) {
             st.items[2] = boolean(true);
             st.items[0] = num(0);
-            const tid: u64 = @intFromFloat(st.items[5].num);
+            const tid: u64 = @intFromFloat(st.items[5].asNum());
             if (tid != 0) EventLoop.clearTimerById(tid);
-            if (frame.env[1] == .collection and frame.env[1].collection.kind == .abort_signal) {
-                frame.env[1].collection.data.abort_signal.?.removeListener("abort", frame.env[2]);
+            if (frame.env[1].isCol() and frame.env[1].asCol().kind == .abort_signal) {
+                frame.env[1].asCol().data.abort_signal.?.removeListener("abort", frame.env[2]);
             }
-            const waiters = st.items[1].collection;
+            const waiters = st.items[1].asCol();
             if (waiters.items.len > 0) {
                 const old_waiters = waiters.takeItems();
                 defer allocator.free(old_waiters);
                 for (old_waiters) |w| {
-                    PromiseBuiltin.resolvePromise(w.collection, GeneratorOps.makeIterResult(.undef, true));
+                    PromiseBuiltin.resolvePromise(w.asCol(), GeneratorOps.makeIterResult(.undef, true));
                     w.drop();
                 }
             }
         }
-        if (st.items[4].boolean) {
+        if (st.items[4].asBool()) {
             st.items[4] = boolean(false);
             st.items[3].replace(.undef);
         }
@@ -505,7 +505,7 @@ pub const TimersPromises = struct {
         if (!use_arc) fail("timers require ARC");
         defer Builtins.release(args);
         const delay_v = Builtins.arg(args, 0);
-        if (delay_v == .callable or (delay_v == .collection and delay_v.collection.kind != .date)) {
+        if (delay_v.isCall() or (delay_v.isCol() and delay_v.asCol().kind != .date)) {
             pending = makeTypeCodeError("The \"delay\" argument must be of type number");
             return .undef;
         }
@@ -539,9 +539,9 @@ pub const TimersPromises = struct {
             sc.data.abort_signal.?.addListener(sc, "abort", on_abort, true);
         }
         const on_tick = Callable.make(intervalOnTick, 0, 0, &.{ st.read(), value_v.read() });
-        const delay_arg = if (delay_v == .undef) num(1) else delay_v.read();
+        const delay_arg = if (delay_v.isUndef()) num(1) else delay_v.read();
         const tid = EventLoop.scheduleTimerRaw(&.{ on_tick, delay_arg }, true, refed, false) orelse 0;
-        st.collection.items[5] = num(@floatFromInt(tid));
+        st.asCol().items[5] = num(@floatFromInt(tid));
         const next_fn = Callable.make(intervalNext, 0, 0, &.{ st.read(), value_v.read() });
         const ret_fn = Callable.make(intervalReturn, 1, 0, &.{
             st.read(),

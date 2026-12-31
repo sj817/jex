@@ -54,7 +54,7 @@ pub const NodeUtil = struct {
         return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", msg);
     }
     fn loosePrimEq(a: V, b: V) bool {
-        if (std.meta.activeTag(a) == std.meta.activeTag(b)) return switch (a) {
+        if (std.meta.activeTag(a.view()) == std.meta.activeTag(b.view())) return switch (a.view()) {
             .nil, .undef => true,
             .num => |n| n == b.asNum(),
             .boolean => |x| x == b.asBool(),
@@ -269,7 +269,7 @@ pub const NodeUtil = struct {
     }
     fn formatValue(v: V, out: *std.ArrayList(u8), depth: usize, stack: *std.ArrayList(u64), quote_str: bool) void {
         var buf: [64]u8 = undefined;
-        switch (v) {
+        switch (v.view()) {
             .undef => push(out, "undefined"),
             .nil => push(out, "null"),
             .boolean => |b| push(out, if (b) "true" else "false"),

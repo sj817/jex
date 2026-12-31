@@ -23,7 +23,7 @@ pub const ProxyHooks = struct {
     const eq = std.mem.eql;
 
     fn canIterateProxy(v: V) bool {
-        const p = v.collection.data.proxy.?;
+        const p = v.asCol().data.proxy.?;
         if (p.revoked) return false;
         if (Iterator.canIterate(p.target)) return true;
         if (comptime feat.symbol) {
@@ -46,16 +46,16 @@ pub const ProxyHooks = struct {
             meth.drop();
             return .undef;
         }
-        if (meth == .undef or meth == .nil) return null;
+        if (meth.isUndef() or meth.isNil()) return null;
         defer meth.drop();
-        if (meth == .callable) return meth.callable.callWithReceiver(source, &.{});
+        if (meth.isCall()) return meth.asCall().callWithReceiver(source, &.{});
         if (ProxyOps.isProxy(meth)) return ProxyOps.trapApply(meth, source, &.{});
         _ = Flow.throwError("TypeError", "Symbol.iterator is not a function");
         return .undef;
     }
 
     fn initProxy(source: V, owned: bool) Iterator {
-        const p = source.collection.data.proxy.?;
+        const p = source.asCol().data.proxy.?;
         if (!p.checkRevoked()) {
             if (owned) source.drop();
             return .{ .source = .undef, .owned = false };
@@ -84,7 +84,7 @@ pub const ProxyHooks = struct {
     }
 
     fn makeForOfProxy(src: V) V {
-        const p = src.collection.data.proxy.?;
+        const p = src.asCol().data.proxy.?;
         if (!p.checkRevoked()) {
             src.drop();
             return .undef;
@@ -112,7 +112,7 @@ pub const ProxyHooks = struct {
             }
             const arr = Collection.make(true, pack.values.items);
             defer arr.drop();
-            return Collection.makeIterator(arr.collection, .values);
+            return Collection.makeIterator(arr.asCol(), .values);
         }
         if (!p.checkRevoked()) {
             src.drop();
@@ -139,7 +139,7 @@ pub const ProxyHooks = struct {
         const len_v = ProxyOps.trapGet(v, str("length"), v);
         defer len_v.drop();
         if (pending != null) return null;
-        const raw = if (len_v == .undef) 0.0 else Builtins.integer(len_v);
+        const raw = if (len_v.isUndef()) 0.0 else Builtins.integer(len_v);
         const len: usize = if (raw <= 0 or !std.math.isFinite(raw)) 0 else @intFromFloat(@min(raw, 4294967295.0));
         if (self.index >= len) return null;
         const idx = self.index;
@@ -156,14 +156,14 @@ pub const ProxyHooks = struct {
         var cur = proxy_v;
         var depth: u8 = 0;
         while (ProxyOps.isProxy(cur) and depth < 32) : (depth += 1) {
-            const p = cur.collection.data.proxy.?;
+            const p = cur.asCol().data.proxy.?;
             if (p.revoked) return false;
             cur = p.target;
         }
-        if (cur == .collection) {
-            if (cur.collection.kind == .array and eq(u8, key, "length")) return true;
-            if (cur.collection.kind == .regexp and eq(u8, key, "lastIndex")) return true;
-            if (cur.collection.kind == .object and cur.collection.is_error and LangOps.isErrorHiddenKey(cur.collection, key)) return true;
+        if (cur.isCol()) {
+            if (cur.asCol().kind == .array and eq(u8, key, "length")) return true;
+            if (cur.asCol().kind == .regexp and eq(u8, key, "lastIndex")) return true;
+            if (cur.asCol().kind == .object and cur.asCol().is_error and LangOps.isErrorHiddenKey(cur.asCol(), key)) return true;
         }
         return false;
     }
@@ -175,7 +175,7 @@ pub const ProxyHooks = struct {
             allocator.free(keys);
         }
         pfields: for (keys) |kv| {
-            if (kv == .str and isNonEnumTargetKey(v, kv.str.bytes)) continue;
+            if (kv.isStr() and isNonEnumTargetKey(v, kv.asStr().bytes)) continue;
             for (excluded) |ex| if (ProxyOps.keyEqual(ex, kv)) continue :pfields;
             const val = ProxyOps.trapGet(v, kv, v);
             if (pending != null) {
@@ -193,7 +193,7 @@ pub const ProxyHooks = struct {
             allocator.free(keys);
         }
         for (keys) |kv| {
-            if (kv != .str or isNonEnumTargetKey(obj, kv.str.bytes)) continue;
+            if (!kv.isStr() or isNonEnumTargetKey(obj, kv.asStr().bytes)) continue;
             if (comptime mode == .keys) {
                 out_items.append(allocator, kv.read()) catch @panic("out of memory");
             } else {
@@ -217,7 +217,7 @@ pub const ProxyHooks = struct {
             allocator.free(keys);
         }
         for (keys) |kv| {
-            if (kv == .str and isNonEnumTargetKey(src, kv.str.bytes)) continue;
+            if (kv.isStr() and isNonEnumTargetKey(src, kv.asStr().bytes)) continue;
             const val = ProxyOps.trapGet(src, kv, src);
             if (pending != null) {
                 val.drop();
@@ -235,8 +235,8 @@ pub const ProxyHooks = struct {
             cur.drop();
             return .undef;
         }
-        if (comptime feat.bigint) if (cur == .collection and cur.collection.kind == .bigint) {
-            const next_b = BigIntBuiltin.stepOne(cur.collection, inc);
+        if (comptime feat.bigint) if (cur.isCol() and cur.asCol().kind == .bigint) {
+            const next_b = BigIntBuiltin.stepOne(cur.asCol(), inc);
             if (!ProxyOps.trapSet(base, key, next_b, base) and pending == null) {
                 _ = Flow.throwError("TypeError", "'set' on proxy: trap returned falsish");
             }
@@ -277,7 +277,7 @@ pub const ProxyHooks = struct {
             return .undef;
         }
         defer prop.drop();
-        if (prop == .callable) return prop.callable.callWithReceiver(base, args);
+        if (prop.isCall()) return prop.asCall().callWithReceiver(base, args);
         if (ProxyOps.isProxy(prop)) return ProxyOps.trapApply(prop, base, args);
         Builtins.release(args);
         return Flow.throwError("TypeError", "Property is not a function");

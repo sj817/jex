@@ -109,12 +109,12 @@ pub const ProcessBuiltin = struct {
         const args = ensureArgv();
         const total = if (args.len == 0) 2 else args.len + 1;
         const arr = Collection.make(true, &.{});
-        arr.collection.allocItems(total);
+        arr.asCol().allocItems(total);
         const exe: V = if (args.len > 0) str(args[0]) else str("");
-        arr.collection.items[0] = exe;
-        arr.collection.items[1] = exe;
+        arr.asCol().items[0] = exe;
+        arr.asCol().items[1] = exe;
         if (args.len > 1) {
-            for (args[1..], 2..) |a, i| arr.collection.items[i] = str(a);
+            for (args[1..], 2..) |a, i| arr.asCol().items[i] = str(a);
         }
         return arr;
     }
@@ -140,7 +140,7 @@ pub const ProcessBuiltin = struct {
         const raw_k = Builtins.arg(args, 0);
         var buf: [64]u8 = undefined;
         const key = Collection.property(raw_k, &buf);
-        const is_static_k = raw_k == .str and (if (use_arc) raw_k.str.owner == 0 else !raw_k.str.owner);
+        const is_static_k = raw_k.isStr() and (if (use_arc) raw_k.asStr().owner == 0 else !raw_k.asStr().owner);
         if (is_static_k) {
             const idx = (@intFromPtr(key.ptr) ^ (key.len *% 0x9e3779b9)) & 15;
             const slot = env_l1[idx];
@@ -185,9 +185,9 @@ pub const ProcessBuiltin = struct {
     fn chdir(args: []const V) V {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
-        if (target != .str) return Flow.throwError("TypeError", "process.chdir path must be a string");
-        std.process.setCurrentPath(global_io, target.str.bytes) catch |err| {
-            if (comptime feat.fs_os) return NodeFs.throwFsError(err, "chdir", target.str.bytes);
+        if (!target.isStr()) return Flow.throwError("TypeError", "process.chdir path must be a string");
+        std.process.setCurrentPath(global_io, target.asStr().bytes) catch |err| {
+            if (comptime feat.fs_os) return NodeFs.throwFsError(err, "chdir", target.asStr().bytes);
             return Flow.throwError("Error", "chdir failed");
         };
         return .undef;
@@ -196,7 +196,7 @@ pub const ProcessBuiltin = struct {
     fn exit(args: []const V) V {
         defer Builtins.release(args);
         const code_arg = Builtins.arg(args, 0);
-        const code: u8 = if (code_arg == .undef) (ProcessExtra.exit_code orelse 0) else @truncate(NumberBuiltin.toUint32(NumberBuiltin.toNumber(code_arg)));
+        const code: u8 = if (code_arg.isUndef()) (ProcessExtra.exit_code orelse 0) else @truncate(NumberBuiltin.toUint32(NumberBuiltin.toNumber(code_arg)));
         ProcessExtra.exit_code = code;
         process_exit_code = code;
         if (!process_exit_emitted) {
@@ -221,8 +221,8 @@ pub const ProcessBuiltin = struct {
         var owned: ?[]u8 = null;
         defer if (owned) |o| allocator.free(o);
         const bytes: []const u8 = if (comptime feat.binary) blk: {
-            if (arg0 == .collection and arg0.collection.kind == .bytes) break :blk arg0.collection.data.bytes.?.slice();
-            if (arg1 == .str) {
+            if (arg0.isCol() and arg0.asCol().kind == .bytes) break :blk arg0.asCol().data.bytes.?.slice();
+            if (arg1.isStr()) {
                 const enc = BufferBuiltin.parseEncoding(arg1) orelse {
                     _ = RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
                     return .undef;
@@ -244,11 +244,11 @@ pub const ProcessBuiltin = struct {
             output.writeAll(bytes) catch @panic("stdout");
             output.flush() catch @panic("stdout");
         }
-        const cb = if (arg1 == .callable) arg1 else if (arg2 == .callable) arg2 else V.undef;
-        if (cb == .callable) {
+        const cb = if (arg1.isCall()) arg1 else if (arg2.isCall()) arg2 else V.undef;
+        if (cb.isCall()) {
             const fn_copy = cb.read();
             defer fn_copy.drop();
-            fn_copy.callable.call(&.{}).drop();
+            fn_copy.asCall().call(&.{}).drop();
         }
         return boolean(true);
     }
@@ -289,7 +289,7 @@ pub const ProcessBuiltin = struct {
         const call_args = allocator.alloc(V, extra_len) catch @panic("out of memory");
         defer allocator.free(call_args);
         for (frame.env[1..], 0..) |v, i| call_args[i] = v.read();
-        cb.callable.call(call_args).drop();
+        cb.asCall().call(call_args).drop();
         return .undef;
     }
 
@@ -298,7 +298,7 @@ pub const ProcessBuiltin = struct {
         if (comptime !feat.async_rt) unreachable;
         defer Builtins.release(args);
         const cb = Builtins.arg(args, 0);
-        if (cb != .callable)
+        if (!cb.isCall())
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
         if (args.len <= 1) {
             Microtasks.enqueueNextTick(cb.read());
@@ -325,15 +325,15 @@ pub const ProcessBuiltin = struct {
         var sec: i64 = @intCast(@divTrunc(elapsed, 1_000_000_000));
         var nsec: i64 = @intCast(@rem(elapsed, 1_000_000_000));
         const prev = Builtins.arg(args, 0);
-        if (prev != .undef) {
-            if (prev != .collection or prev.collection.kind != .array or prev.collection.items.len < 2 or
-                prev.collection.items[0] != .num or prev.collection.items[1] != .num or
-                !std.math.isFinite(prev.collection.items[0].num) or !std.math.isFinite(prev.collection.items[1].num))
+        if (!prev.isUndef()) {
+            if (!prev.isCol() or prev.asCol().kind != .array or prev.asCol().items.len < 2 or
+                !prev.asCol().items[0].isNum() or !prev.asCol().items[1].isNum() or
+                !std.math.isFinite(prev.asCol().items[0].asNum()) or !std.math.isFinite(prev.asCol().items[1].asNum()))
             {
                 return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"time\" argument must be an instance of Array");
             }
-            const psec: i64 = @intFromFloat(@trunc(prev.collection.items[0].num));
-            const pnsec: i64 = @intFromFloat(@trunc(prev.collection.items[1].num));
+            const psec: i64 = @intFromFloat(@trunc(prev.asCol().items[0].asNum()));
+            const pnsec: i64 = @intFromFloat(@trunc(prev.asCol().items[1].asNum()));
             sec -= psec;
             nsec -= pnsec;
             if (nsec < 0) {

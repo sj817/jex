@@ -104,15 +104,15 @@ pub const BroadcastChannelBuiltin = struct {
             .owner_col = undefined,
         };
         const col_v = Collection.makePtr(.broadcast_channel, "broadcast_channel", bc);
-        bc.owner_col = col_v.collection;
-        BroadcastRuntime.register(col_v.collection);
+        bc.owner_col = col_v.asCol();
+        BroadcastRuntime.register(col_v.asCol());
         return col_v;
     }
 
     fn getProperty(self: *const BroadcastChannelObj, name: []const u8) V {
         if (eq(u8, name, "name")) return RtHelpers.makeStr(self.name);
-        if (eq(u8, name, "onmessage")) return if (self.onmessage == .undef) V.nil else self.onmessage.read();
-        if (eq(u8, name, "onmessageerror")) return if (self.onmessageerror == .undef) V.nil else self.onmessageerror.read();
+        if (eq(u8, name, "onmessage")) return if (self.onmessage.isUndef()) V.nil else self.onmessage.read();
+        if (eq(u8, name, "onmessageerror")) return if (self.onmessageerror.isUndef()) V.nil else self.onmessageerror.read();
         const methods = [_][]const u8{
             "postMessage",
             "close",
@@ -132,13 +132,13 @@ pub const BroadcastChannelBuiltin = struct {
         const bc = col.data.broadcast_channel.?;
         const is_msg = eq(u8, name, "onmessage");
         if (!is_msg and !eq(u8, name, "onmessageerror")) return;
-        if (value == .callable) {
+        if (value.isCall()) {
             if (value.storage()) |node| {
                 Collection.epoch += 1;
                 if (node.reaches(col)) fail("cyclic reference");
             }
         }
-        const next: V = if (value == .callable) value.read() else .undef;
+        const next: V = if (value.isCall()) value.read() else .undef;
         const slot = if (is_msg) &bc.onmessage else &bc.onmessageerror;
         const old = slot.*;
         slot.* = next;
@@ -167,7 +167,7 @@ pub const BroadcastChannelBuiltin = struct {
     fn deliverThunk(frame: Frame) V {
         defer Builtins.release(frame.args);
         if (BroadcastRuntime.pending_count > 0) BroadcastRuntime.pending_count -= 1;
-        const dst_col = frame.env[0].collection;
+        const dst_col = frame.env[0].asCol();
         const dst = dst_col.data.broadcast_channel.?;
         if (dst.closed or pending != null) return .undef;
         const ev_v = Collection.make(false, &.{
@@ -179,17 +179,17 @@ pub const BroadcastChannelBuiltin = struct {
             str("ports"),       Collection.make(true, &.{}),
         });
         defer ev_v.drop();
-        if (dst.onmessage == .callable) {
+        if (dst.onmessage.isCall()) {
             const handler = dst.onmessage.read();
             defer handler.drop();
-            NodeEvents.callBorrowed(handler.callable, &.{ev_v}).drop();
+            NodeEvents.callBorrowed(handler.asCall(), &.{ev_v}).drop();
         }
         if (pending == null and !dst.closed) {
             var snap = snapshotListeners(dst, false);
             defer RtHelpers.dropList(&snap);
             for (snap.items) |cb| {
                 if (pending != null or dst.closed) break;
-                NodeEvents.callBorrowed(cb.callable, &.{ev_v}).drop();
+                NodeEvents.callBorrowed(cb.asCall(), &.{ev_v}).drop();
             }
         }
         return .undef;
@@ -208,7 +208,7 @@ pub const BroadcastChannelBuiltin = struct {
         }
         var used_first = false;
         for (BroadcastRuntime.channels.items) |dst_col| {
-            if (dst_col.id == base.collection.id) continue;
+            if (dst_col.id == base.asCol().id) continue;
             const dst = dst_col.data.broadcast_channel.?;
             if (dst.closed or !eq(u8, dst.name, bc.name)) continue;
             const payload = if (!used_first) blk: {
@@ -230,18 +230,18 @@ pub const BroadcastChannelBuiltin = struct {
     fn closeOp(base: V, bc: *BroadcastChannelObj) V {
         if (bc.closed) return .undef;
         bc.closed = true;
-        BroadcastRuntime.unregister(base.collection);
+        BroadcastRuntime.unregister(base.asCol());
         bc.clearHandlers();
         return .undef;
     }
 
     fn listenerOp(comptime is_add: bool, base: V, args: []const V) V {
-        const bc = base.collection.data.broadcast_channel.?;
+        const bc = base.asCol().data.broadcast_channel.?;
         if (args.len < 2) {
             return Flow.throwError("TypeError", "BroadcastChannel listener method requires at least 2 arguments");
         }
-        if (args[1] == .nil or args[1] == .undef) return .undef;
-        if (args[1] != .callable) {
+        if (args[1].isNil() or args[1].isUndef()) return .undef;
+        if (!args[1].isCall()) {
             return Flow.throwError("TypeError", "BroadcastChannel listener must be a function");
         }
         const ev_type = RtHelpers.toWebString(args[0]);
@@ -260,7 +260,7 @@ pub const BroadcastChannelBuiltin = struct {
             }
             if (args[1].storage()) |node| {
                 Collection.epoch += 1;
-                if (node.reaches(base.collection)) fail("cyclic reference");
+                if (node.reaches(base.asCol())) fail("cyclic reference");
             }
             bc.listeners.append(allocator, .{
                 .is_error = is_err,
@@ -279,16 +279,16 @@ pub const BroadcastChannelBuiltin = struct {
     }
 
     fn dispatchEventOp(base: V, bc: *BroadcastChannelObj, args: []const V) V {
-        if (args.len < 1 or args[0] != .collection or args[0].collection.kind != .web_event) {
+        if (args.len < 1 or !args[0].isCol() or args[0].asCol().kind != .web_event) {
             return Flow.throwError("TypeError", "BroadcastChannel.dispatchEvent requires an Event argument");
         }
-        const ev_col = args[0].collection;
+        const ev_col = args[0].asCol();
         const ev = ev_col.data.web_event.?;
         if (ev.dispatching) {
             return Flow.throwError("InvalidStateError", "The event is already being dispatched.");
         }
         ev.beginDispatch(base);
-        defer ev.endDispatch(ev_col, base.collection);
+        defer ev.endDispatch(ev_col, base.asCol());
         const is_err = if (eq(u8, ev.ev_type, "message"))
             false
         else if (eq(u8, ev.ev_type, "messageerror"))
@@ -296,23 +296,23 @@ pub const BroadcastChannelBuiltin = struct {
         else
             return boolean(!ev.default_prevented);
         const handler = if (is_err) bc.onmessageerror else bc.onmessage;
-        if (pending == null and !ev.stop_imm and handler == .callable) {
+        if (pending == null and !ev.stop_imm and handler.isCall()) {
             const h = handler.read();
             defer h.drop();
-            NodeEvents.callBorrowed(h.callable, &.{args[0]}).drop();
+            NodeEvents.callBorrowed(h.asCall(), &.{args[0]}).drop();
         }
         var snap = snapshotListeners(bc, is_err);
         defer RtHelpers.dropList(&snap);
         for (snap.items) |cb| {
             if (pending == null and !ev.stop_imm) {
-                NodeEvents.callBorrowed(cb.callable, &.{args[0]}).drop();
+                NodeEvents.callBorrowed(cb.asCall(), &.{args[0]}).drop();
             }
         }
         return boolean(!ev.default_prevented);
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const bc = base.collection.data.broadcast_channel.?;
+        const bc = base.asCol().data.broadcast_channel.?;
         if (comptime eq(u8, name, "postMessage")) return postMessageOp(base, bc, args);
         if (comptime eq(u8, name, "close")) return closeOp(base, bc);
         if (comptime eq(u8, name, "addEventListener")) return listenerOp(true, base, args);

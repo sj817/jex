@@ -97,7 +97,7 @@ pub const NodeTestMock = struct {
     }
 
     fn restoreOne(m: *TestMockObj) void {
-        const orig_copy: V = if (m.orig_fn == .callable) m.orig_fn.read() else .undef;
+        const orig_copy: V = if (m.orig_fn.isCall()) m.orig_fn.read() else .undef;
         m.impl_fn.replace(orig_copy);
         clearOnceQueue(m);
         if (!m.restored) {
@@ -164,13 +164,13 @@ pub const NodeTestMock = struct {
                 return m.once_queue.orderedRemove(idx).cb;
             }
         }
-        if (m.impl_fn == .callable) return m.impl_fn.read();
-        if (m.orig_fn == .callable) return m.orig_fn.read();
+        if (m.impl_fn.isCall()) return m.impl_fn.read();
+        if (m.orig_fn.isCall()) return m.orig_fn.read();
         return null;
     }
 
     fn invokeMock(frame: Frame) V {
-        const mock_col = frame.env[0].collection;
+        const mock_col = frame.env[0].asCol();
         const keep_col = mock_col.read();
         defer keep_col.drop();
         const m = mock_col.data.test_mock.?;
@@ -182,7 +182,7 @@ pub const NodeTestMock = struct {
             return .undef;
         };
         defer chosen.drop();
-        const res = chosen.callable.call(frame.args);
+        const res = chosen.asCall().call(frame.args);
         if (pending != null) {
             res.drop();
             const err_copy = pending.?.read();
@@ -205,13 +205,13 @@ pub const NodeTestMock = struct {
     fn createMockFn(orig: V, impl: V, target_obj: ?*Collection, target_prop: []const u8) V {
         const m = allocator.create(TestMockObj) catch @panic("out of memory");
         m.* = .{
-            .orig_fn = if (orig == .callable) orig.read() else .undef,
-            .impl_fn = if (impl == .callable) impl.read() else .undef,
-            .target_obj = if (target_obj) |c| c.read().collection else null,
+            .orig_fn = if (orig.isCall()) orig.read() else .undef,
+            .impl_fn = if (impl.isCall()) impl.read() else .undef,
+            .target_obj = if (target_obj) |c| c.read().asCol() else null,
             .target_prop = RtHelpers.dupeBytes(allocator, target_prop),
         };
         const mock_v = Collection.makePtr(.test_mock, "test_mock", m);
-        tracked.append(allocator, mock_v.read().collection) catch @panic("out of memory");
+        tracked.append(allocator, mock_v.read().asCol()) catch @panic("out of memory");
         return Callable.make(invokeMock, 64, 0, &.{mock_v});
     }
 
@@ -222,17 +222,17 @@ pub const NodeTestMock = struct {
         const a1 = Builtins.arg(args, 1);
         var orig: V = .undef;
         var impl: V = .undef;
-        if (a0 == .callable) {
+        if (a0.isCall()) {
             orig = a0;
-            if (a1 == .callable) {
+            if (a1.isCall()) {
                 impl = a1;
-            } else if (a1 == .undef or (a1 == .collection and a1.collection.kind == .object)) {
+            } else if (a1.isUndef() or (a1.isCol() and a1.asCol().kind == .object)) {
                 impl = a0;
             } else {
                 return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"implementation\" argument must be of type function");
             }
-        } else if (a0 == .undef or (a0 == .collection and a0.collection.kind == .object)) {
-            if (a1 == .callable) impl = a1;
+        } else if (a0.isUndef() or (a0.isCol() and a0.asCol().kind == .object)) {
+            if (a1.isCall()) impl = a1;
         } else {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"original\" argument must be of type function");
         }
@@ -243,34 +243,34 @@ pub const NodeTestMock = struct {
         if (!use_arc) fail("node:test mock requires ARC");
         defer Builtins.release(args);
         const obj_v = Builtins.arg(args, 0);
-        if (obj_v != .collection or obj_v.collection.kind != .object) {
+        if (!obj_v.isCol() or obj_v.asCol().kind != .object) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"object\" argument must be an object");
         }
         const prop_v = Builtins.arg(args, 1);
-        if (prop_v != .str) {
+        if (!prop_v.isStr()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"methodName\" argument must be of type string");
         }
-        const slot = obj_v.collection.lookup(prop_v.str.bytes) orelse {
+        const slot = obj_v.asCol().lookup(prop_v.asStr().bytes) orelse {
             return Flow.throwError("TypeError", "Cannot mock a non-existent method");
         };
-        if (slot.* != .callable) {
+        if (!slot.isCall()) {
             return Flow.throwError("TypeError", "The property to mock must be a function");
         }
         const orig = slot.read();
         defer orig.drop();
         const a2 = Builtins.arg(args, 2);
-        const impl = if (a2 == .callable) a2 else orig;
-        const mock_fn = createMockFn(.undef, .undef, null, prop_v.str.bytes);
+        const impl = if (a2.isCall()) a2 else orig;
+        const mock_fn = createMockFn(.undef, .undef, null, prop_v.asStr().bytes);
         CollectionOps.define(obj_v, prop_v.read(), mock_fn.read());
         if (pending != null) {
             tracked.pop().?.drop();
             mock_fn.drop();
             return .undef;
         }
-        const m = mock_fn.callable.env.?.items[0].collection.data.test_mock.?;
+        const m = mock_fn.asCall().env.?.items[0].asCol().data.test_mock.?;
         m.orig_fn = orig.read();
         m.impl_fn = impl.read();
-        m.target_obj = obj_v.collection.read().collection;
+        m.target_obj = obj_v.asCol().read().asCol();
         return mock_fn;
     }
 
@@ -313,10 +313,10 @@ pub const NodeTestMock = struct {
 
     fn makeTrackerObj() V {
         return Collection.make(false, &.{
-            str("fn"),         .{ .callable = .{ .code = fnThunk, .arity = 3, .named = 0, .env = null } },
-            str("method"),     .{ .callable = .{ .code = methodThunk, .arity = 4, .named = 0, .env = null } },
-            str("reset"),      .{ .callable = .{ .code = resetThunk, .arity = 0, .named = 0, .env = null } },
-            str("restoreAll"), .{ .callable = .{ .code = restoreAllThunk, .arity = 0, .named = 0, .env = null } },
+            str("fn"),         V.makeCall(.{ .code = fnThunk, .arity = 3, .named = 0, .env = null }),
+            str("method"),     V.makeCall(.{ .code = methodThunk, .arity = 4, .named = 0, .env = null }),
+            str("reset"),      V.makeCall(.{ .code = resetThunk, .arity = 0, .named = 0, .env = null }),
+            str("restoreAll"), V.makeCall(.{ .code = restoreAllThunk, .arity = 0, .named = 0, .env = null }),
         });
     }
 
@@ -343,15 +343,15 @@ pub const NodeTestMock = struct {
 
     fn mockImplOnceOp(m: *TestMockObj, args: []const V) V {
         const cb = Builtins.arg(args, 0);
-        if (cb != .callable) {
+        if (!cb.isCall()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"implementation\" argument must be of type function");
         }
         var on_call: ?usize = null;
-        if (args.len >= 2 and args[1] != .undef) {
-            if (args[1] != .num) {
+        if (args.len >= 2 and !args[1].isUndef()) {
+            if (!args[1].isNum()) {
                 return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"onCall\" argument must be of type number");
             }
-            const n = args[1].num;
+            const n = args[1].asNum();
             if (!std.math.isFinite(n) or n < 0 or @trunc(n) != n) {
                 return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"onCall\" is out of range");
             }
@@ -362,11 +362,11 @@ pub const NodeTestMock = struct {
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const m = base.collection.data.test_mock.?;
+        const m = base.asCol().data.test_mock.?;
         if (comptime eq(u8, name, "callCount")) return Builtins.size(m.calls.items.len);
         if (comptime eq(u8, name, "mockImplementation")) {
             const cb = Builtins.arg(args, 0);
-            if (cb != .callable) {
+            if (!cb.isCall()) {
                 return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"implementation\" argument must be of type function");
             }
             m.impl_fn.replace(cb.read());

@@ -67,7 +67,7 @@ pub const CollectionOps = struct {
                 const idx = self.slotIndex(slot);
                 if (idx < std.math.maxInt(u32)) cache.recordKey(self.shape_id, @intCast(idx), name);
             };
-            if (slot.* == .callable) if (slot.callable.env) |env| if (env.owner_slots != 0)
+            if (slot.isCall()) if (slot.asCall().env) |env| if (env.owner_slots != 0)
                 return CallableProps.rehydrateOwner(slot.*, base);
             return slot.read();
         }
@@ -83,7 +83,7 @@ pub const CollectionOps = struct {
         if (self.class_id != null) {
             var next = self.class_id;
             while (next) |id| : (next = Class.table[id].parent) {
-                if (self.is_class and id != self.class_id.?) if (globalSlot(id).collection.lookup(name)) |slot| return slot.read();
+                if (self.is_class and id != self.class_id.?) if (globalSlot(id).asCol().lookup(name)) |slot| return slot.read();
                 const gk: Class.Kind = if (self.is_class) .static_getter else .getter;
                 if (Class.find(id, gk, name)) |m| {
                     const guard = base.read();
@@ -93,7 +93,7 @@ pub const CollectionOps = struct {
                 const sk: Class.Kind = if (self.is_class) .static_setter else .setter;
                 if (Class.find(id, sk, name) != null) return .undef;
                 if (Class.find(id, if (self.is_class) .static_method else .method, name)) |m|
-                    return .{ .callable = .{ .code = m.code, .arity = 0, .named = 0, .env = null } };
+                    return V.makeCall(.{ .code = m.code, .arity = 0, .named = 0, .env = null });
                 if (!self.is_class and Class.table[id].builtin_error != null and std.mem.eql(u8, name, "name"))
                     return str(Class.table[id].builtin_error.?);
             }
@@ -110,7 +110,7 @@ pub const CollectionOps = struct {
                 if (getArrayProp(self, name)) |v| break :blk v;
                 if (name.len > 0 and name[0] == 0) break :blk .undef;
                 if (self.lookup(name)) |slot| {
-                    if (slot.* == .callable) if (slot.callable.env) |env| if (env.owner_slots != 0)
+                    if (slot.isCall()) if (slot.asCall().env) |env| if (env.owner_slots != 0)
                         break :blk CallableProps.rehydrateOwner(slot.*, base);
                     break :blk slot.read();
                 }
@@ -128,7 +128,7 @@ pub const CollectionOps = struct {
             .regexp => if (comptime feat.regex) blk: {
                 if (std.mem.eql(u8, name, "toString")) fail("prototype property");
                 const rv = RegexBuiltin.getProperty(self.data.regex.?, name);
-                if (rv == .undef and self.props != null) if (CallableProps.lookupExpandoProp(self, name)) |ev| break :blk ev;
+                if (rv.isUndef() and self.props != null) if (CallableProps.lookupExpandoProp(self, name)) |ev| break :blk ev;
                 break :blk rv;
             } else unreachable,
             .promise => blk: {
@@ -146,7 +146,7 @@ pub const CollectionOps = struct {
             .iterator, .date, .async_frame => ShapeTable.fallbackProperty(self, name),
             else => blk: {
                 if (NodeDispatch.getExtendedProperty(self, name)) |res| {
-                    if (res == .undef and self.props != null) if (CallableProps.lookupExpandoProp(self, name)) |ev| break :blk ev;
+                    if (res.isUndef() and self.props != null) if (CallableProps.lookupExpandoProp(self, name)) |ev| break :blk ev;
                     break :blk res;
                 }
                 break :blk ShapeTable.fallbackProperty(self, name);
@@ -154,26 +154,26 @@ pub const CollectionOps = struct {
         };
     }
     fn getStrSlow(base: V, name: []const u8, ic: ?*PropIC) V {
-        if (base == .collection) return getCollectionProp(base, base.collection, name, ic);
-        if (base == .callable) return CallableProps.getProp(base, str(name));
-        if (base == .str) {
-            const sv = Builtins.stringProperty(base.str, name);
-            if (sv != .undef or (comptime !feat.obj_extra)) return sv;
+        if (base.isCol()) return getCollectionProp(base, base.asCol(), name, ic);
+        if (base.isCall()) return CallableProps.getProp(base, str(name));
+        if (base.isStr()) {
+            const sv = Builtins.stringProperty(base.asStr(), name);
+            if (!sv.isUndef() or (comptime !feat.obj_extra)) return sv;
             const sp = Objects.protoSentinel(2, &.{});
             defer sp.drop();
-            return if (sp.collection.lookup(name)) |sl| sl.read() else .undef;
+            return if (sp.asCol().lookup(name)) |sl| sl.read() else .undef;
         }
-        if (base == .nil or base == .undef) return Flow.throwError("TypeError", if (base == .nil) "Cannot read properties of null" else "Cannot read properties of undefined");
-        if (base == .num or base == .boolean) {
+        if (base.isNil() or base.isUndef()) return Flow.throwError("TypeError", if (base.isNil()) "Cannot read properties of null" else "Cannot read properties of undefined");
+        if (base.isNum() or base.isBool()) {
             if (comptime feat.obj_extra) {
-                if (base == .num) {
+                if (base.isNum()) {
                     const np = Objects.protoSentinel(3, &.{});
                     defer np.drop();
-                    if (np.collection.lookup(name)) |sl| return sl.read();
+                    if (np.asCol().lookup(name)) |sl| return sl.read();
                 }
                 const op = Objects.protoSentinel(0, &.{});
                 defer op.drop();
-                if (op.collection.lookup(name)) |sl| return sl.read();
+                if (op.asCol().lookup(name)) |sl| return sl.read();
             }
             return .undef;
         }
@@ -182,12 +182,12 @@ pub const CollectionOps = struct {
     fn getBorrowed(base: V, key: V) V {
         defer key.drop();
         if (comptime feat.proxy) if (ProxyOps.isProxy(base)) return ProxyOps.trapGet(base, key, base);
-        if (base == .callable) return CallableProps.getProp(base, key);
-        if (key == .num and base == .collection and base.collection.kind == .array) {
-            if (ShapeTable.arrayIdx(key.num, base.collection.items.len)) |idx| return base.collection.items[idx].read();
-            if (key.num >= 0.0 and key.num < 4294967295.0 and @trunc(key.num) == key.num and base.collection.props == null) return .undef;
+        if (base.isCall()) return CallableProps.getProp(base, key);
+        if (key.isNum() and base.isCol() and base.asCol().kind == .array) {
+            if (ShapeTable.arrayIdx(key.asNum(), base.asCol().items.len)) |idx| return base.asCol().items[idx].read();
+            if (key.asNum() >= 0.0 and key.asNum() < 4294967295.0 and @trunc(key.asNum()) == key.asNum() and base.asCol().props == null) return .undef;
         }
-        if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) return ShapeTable.getSymbolProp(base, key.collection.data.symbol.?.id);
+        if (comptime feat.symbol) if (key.isCol() and key.asCol().kind == .symbol) return ShapeTable.getSymbolProp(base, key.asCol().data.symbol.?.id);
         var buf: [64]u8 = undefined;
         return getStrSlow(base, Collection.property(key, &buf), null);
     }
@@ -238,10 +238,10 @@ pub const CollectionOps = struct {
         return if (node.reaches(self)) node else null;
     }
     fn checkCycleNamed(self: *Collection, edge: []const u8, value: V) void {
-        if (findCycleNode(self, value)) |node| @call(.never_inline, failCycleImpl, .{ kindLabel(self), edge, self, node, value == .callable });
+        if (findCycleNode(self, value)) |node| @call(.never_inline, failCycleImpl, .{ kindLabel(self), edge, self, node, value.isCall() });
     }
     fn checkCycleIdx(self: *Collection, idx: usize, value: V) void {
-        if (findCycleNode(self, value)) |node| @call(.never_inline, failCycleIdx, .{ self, idx, node, value == .callable });
+        if (findCycleNode(self, value)) |node| @call(.never_inline, failCycleIdx, .{ self, idx, node, value.isCall() });
     }
     fn checkCycle(self: *Collection, value: V) void {
         checkCycleNamed(self, "", value);
@@ -304,21 +304,21 @@ pub const CollectionOps = struct {
         defer base.drop();
         defer key.drop();
         if (comptime feat.proxy) if (ProxyOps.isProxy(base)) return ProxyHooks.stepFieldProxy(base, key, inc, prefix);
-        if (comptime feat.regex) if (base == .collection and base.collection.kind == .regexp and std.mem.eql(u8, key.str.bytes, "lastIndex")) {
-            const old = base.collection.data.regex.?.last_index;
+        if (comptime feat.regex) if (base.isCol() and base.asCol().kind == .regexp and std.mem.eql(u8, key.asStr().bytes, "lastIndex")) {
+            const old = base.asCol().data.regex.?.last_index;
             const next = if (inc) old + 1 else old - 1;
-            base.collection.data.regex.?.last_index = next;
+            base.asCol().data.regex.?.last_index = next;
             return num(if (prefix) next else old);
         };
-        if (base == .callable) {
+        if (base.isCall()) {
             var kbuf: [64]u8 = undefined;
-            const p = CallableProps.getProps(base.callable) orelse fail("expected existing field");
+            const p = CallableProps.getProps(base.asCall()) orelse fail("expected existing field");
             const slot = p.lookup(Collection.property(key, &kbuf)) orelse fail("expected existing field");
             if (p.is_frozen) return Flow.throwError("TypeError", "Cannot assign to read only property of object");
             return V.step(slot, inc, prefix);
         }
-        if (base != .collection or (base.collection.kind != .object and base.collection.kind != .array)) fail("expected object");
-        const self = base.collection;
+        if (!base.isCol() or (base.asCol().kind != .object and base.asCol().kind != .array)) fail("expected object");
+        const self = base.asCol();
         var pbuf: [64]u8 = undefined;
         const prop = Collection.property(key, &pbuf);
         const has_acc = (self.kind == .object and (LangOps.lookupAccessor(self, "\x00g:", prop) != null or LangOps.lookupAccessor(self, "\x00s:", prop) != null)) or
@@ -370,12 +370,12 @@ pub const CollectionOps = struct {
         return false;
     }
     fn tryDefineSpecial(base: V, key: V, value: V) bool {
-        if (base == .callable) {
+        if (base.isCall()) {
             CallableProps.setProp(base, key, value);
             return true;
         }
-        if (base != .collection) return false;
-        const c = base.collection;
+        if (!base.isCol()) return false;
+        const c = base.asCol();
         if (c.kind == .array or c.kind == .object) return false;
         var buf: [64]u8 = undefined;
         _ = &buf;
@@ -464,7 +464,7 @@ pub const CollectionOps = struct {
         _ = Flow.throwError("TypeError", msg);
     }
     fn definePropKey(base: V, key: ?V, prop_name: []const u8, value: V, ic: ?*PropIC) void {
-        const self = base.collection;
+        const self = base.asCol();
         if (trySetAccessor(base, self, prop_name, value)) return;
         const slot = self.lookup(prop_name);
         if (self.is_frozen) return dropTypeErr(value, "Cannot assign to read only property of object");
@@ -486,7 +486,7 @@ pub const CollectionOps = struct {
         if (ic) |cache| cacheSetSlot(self, prop_name, self.items.len - 1, cache);
     }
     fn setStrSlow(base: V, prop_name: []const u8, value: V, ic: ?*PropIC) void {
-        if (base != .collection or (base.collection.kind != .object and base.collection.kind != .array)) {
+        if (!base.isCol() or (base.asCol().kind != .object and base.asCol().kind != .array)) {
             if (tryDefineSpecial(base, str(prop_name), value)) return;
             fail("expected an array or plain object");
         }
@@ -495,15 +495,15 @@ pub const CollectionOps = struct {
     fn define(base: V, key: V, value: V) void {
         defer key.drop();
         if (tryDefineSpecial(base, key, value)) return;
-        if (base != .collection or (base.collection.kind != .array and base.collection.kind != .object))
+        if (!base.isCol() or (base.asCol().kind != .array and base.asCol().kind != .object))
             fail("expected an array or plain object");
-        const self = base.collection;
-        if (key == .num and self.kind == .array and !self.is_frozen) {
-            if (ShapeTable.arrayIdx(key.num, self.items.len)) |idx| if (ShapeTable.setArrayFast(self, idx, value)) return;
+        const self = base.asCol();
+        if (key.isNum() and self.kind == .array and !self.is_frozen) {
+            if (ShapeTable.arrayIdx(key.asNum(), self.items.len)) |idx| if (ShapeTable.setArrayFast(self, idx, value)) return;
         }
-        if (comptime feat.symbol) if (key == .collection and key.collection.kind == .symbol) {
+        if (comptime feat.symbol) if (key.isCol() and key.asCol().kind == .symbol) {
             if (self.kind != .object) fail("write requires an existing property or array index");
-            const sslot = self.lookupSymbol(key.collection.data.symbol.?.id);
+            const sslot = self.lookupSymbol(key.asCol().data.symbol.?.id);
             if (self.is_frozen) return dropTypeErr(value, "Cannot assign to read only property of object");
             checkCycleNamed(self, "[symbol]", value);
             if (sslot) |dest| return dest.replace(value);
@@ -516,30 +516,30 @@ pub const CollectionOps = struct {
     }
     fn assignProp(self: *Collection, key: V, value: V) void {
         defer key.drop();
-        if (comptime feat.proxy) if (self.kind == .proxy) return ProxyHooks.defineProxy(.{ .collection = self }, key, value);
+        if (comptime feat.proxy) if (self.kind == .proxy) return ProxyHooks.defineProxy(V.makeCol(self), key, value);
         if (self.kind != .object) fail("Object.assign target must be a plain object or instance");
-        const is_sym = if (comptime feat.symbol) key == .collection and key.collection.kind == .symbol else false;
-        const existing = if (is_sym) self.lookupSymbol(key.collection.data.symbol.?.id) else self.lookup(key.str.bytes);
+        const is_sym = if (comptime feat.symbol) key.isCol() and key.asCol().kind == .symbol else false;
+        const existing = if (is_sym) self.lookupSymbol(key.asCol().data.symbol.?.id) else self.lookup(key.asStr().bytes);
         if (self.is_frozen) return dropTypeErr(value, "Cannot assign to read only property of object");
         if (existing == null and !self.is_extensible) return dropTypeErr(value, "Cannot add property, object is not extensible");
-        checkCycleNamed(self, if (is_sym) "[symbol]" else key.str.bytes, value);
+        checkCycleNamed(self, if (is_sym) "[symbol]" else key.asStr().bytes, value);
         if (existing) |dest| return dest.replace(value);
         self.appendPair(key.read(), value);
     }
     fn makeForOf(src: V) V {
-        if (src == .str) {
+        if (src.isStr()) {
             Collection.next_id += 1;
             const self = Collection.create(.iterator, 0, Collection.next_id);
             const state = allocator.create(IterState) catch @panic("out of memory");
             state.* = .{ .str_v = src };
             self.data = .{ .iter = state };
-            return .{ .collection = self };
+            return V.makeCol(self);
         }
-        if (src != .collection) {
+        if (!src.isCol()) {
             src.drop();
             fail("expected iterable value");
         }
-        const c = src.collection;
+        const c = src.asCol();
         switch (c.kind) {
             .iterator => return src,
             .async_frame => if (comptime feat.async_rt) if (c.data.async_frame.?.gen_mode == .sync_gen) return src,
@@ -556,14 +556,14 @@ pub const CollectionOps = struct {
                 if (comptime !feat.http_web) unreachable;
                 const arr = c.data.headers.?.makePairsArray(.entries);
                 defer arr.drop();
-                return Collection.makeIterator(arr.collection, .values);
+                return Collection.makeIterator(arr.asCol(), .values);
             },
             .form_data => {
                 defer src.drop();
                 if (comptime !feat.http_web) unreachable;
                 const arr = c.data.form_data.?.makePairsArray(.entries);
                 defer arr.drop();
-                return Collection.makeIterator(arr.collection, .values);
+                return Collection.makeIterator(arr.asCol(), .values);
             },
             .mime_params => {
                 defer src.drop();
@@ -574,8 +574,8 @@ pub const CollectionOps = struct {
                 const it_fn: ?V = if (c.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| slot.read() else if (c.class_id != null) Class.lookupSymbol(c, SymbolRuntime.ITERATOR_ID, src) else null;
                 if (it_fn) |fn_v| {
                     defer fn_v.drop();
-                    if (fn_v == .callable) {
-                        const iter_obj = fn_v.callable.callWithReceiver(src, &.{});
+                    if (fn_v.isCall()) {
+                        const iter_obj = fn_v.asCall().callWithReceiver(src, &.{});
                         src.drop();
                         if (pending != null) {
                             iter_obj.drop();

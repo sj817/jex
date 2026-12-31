@@ -221,7 +221,7 @@ pub const NodeStream = struct {
         };
     }
     fn callHook(cb: Callable, receiver_col: *Collection, owned_args: []const V) V {
-        return cb.code(.{ .receiver = .{ .collection = receiver_col }, .args = owned_args, .env = if (cb.env) |e| e.items else &.{} });
+        return cb.code(.{ .receiver = V.makeCol(receiver_col), .args = owned_args, .env = if (cb.env) |e| e.items else &.{} });
     }
     fn formatOutChunk(s: *const NodeStreamObj, chunk: V) V {
         if (s.encoding) |enc| if (chunk.isCol() and chunk.asCol().kind == .bytes) {

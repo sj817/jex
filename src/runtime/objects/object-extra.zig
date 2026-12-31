@@ -42,19 +42,19 @@ var pending: ?V = null;
 // @jex-zls:end
 pub const ErrorExtra = struct {
     fn extractCause(opt: V) ?V {
-        if (opt == .collection and opt.collection.kind == .object) if (opt.collection.lookup("cause")) |slot| return slot.read();
+        if (opt.isCol() and opt.asCol().kind == .object) if (opt.asCol().lookup("cause")) |slot| return slot.read();
         return null;
     }
     fn finishError(err_name: []const u8, msg_v: V, errs: ?V, opt: V) V {
         var pack: Pack = .{};
         defer pack.free();
-        const text = if (msg_v == .undef) str("") else if (msg_v == .str) msg_v.read() else plus(str(""), msg_v.read());
+        const text = if (msg_v.isUndef()) str("") else if (msg_v.isStr()) msg_v.read() else plus(str(""), msg_v.read());
         for ([_]V{ str("name"), str(err_name), str("message"), text }) |v| pack.add(v);
         if (errs) |arr| for ([_]V{ str("errors"), arr }) |v| pack.add(v);
         if (extractCause(opt)) |c| for ([_]V{ str("cause"), c }) |v| pack.add(v);
         const value = Collection.make(false, pack.values.items);
-        value.collection.is_error = true;
-        CallStack.attach(value.collection);
+        value.asCol().is_error = true;
+        CallStack.attach(value.asCol());
         return value;
     }
     fn makeSpecificError(comptime err_name: []const u8, args: []const V) V {
@@ -74,12 +74,12 @@ pub const ErrorExtra = struct {
     }
     fn isErrorNamed(comptime err_name: []const u8, value: V) V {
         defer value.drop();
-        if (value != .collection or !value.collection.is_error) return boolean(false);
-        var cursor = value.collection.class_id;
+        if (!value.isCol() or !value.asCol().is_error) return boolean(false);
+        var cursor = value.asCol().class_id;
         while (cursor) |id| : (cursor = Class.table[id].parent) {
             if (Class.table[id].builtin_error) |bn| if (std.mem.eql(u8, bn, err_name)) return boolean(true);
         }
-        if (value.collection.lookup("name")) |slot| if (slot.* == .str and std.mem.eql(u8, slot.str.bytes, err_name)) return boolean(true);
+        if (value.asCol().lookup("name")) |slot| if (slot.isStr() and std.mem.eql(u8, slot.asStr().bytes, err_name)) return boolean(true);
         return boolean(false);
     }
 };
@@ -91,7 +91,7 @@ pub const ObjectExtra = struct {
         return node.reaches(target);
     }
     fn writeProp(c: *Collection, k: V, value: V, frozen_msg: []const u8, ext_msg: []const u8) bool {
-        const existing = c.lookup(k.str.bytes);
+        const existing = c.lookup(k.asStr().bytes);
         if ((existing != null and c.is_frozen) or (existing == null and !c.is_extensible)) {
             value.drop();
             _ = Flow.throwError("TypeError", if (existing != null) frozen_msg else ext_msg);
@@ -113,8 +113,8 @@ pub const ObjectExtra = struct {
         _ = writeProp(c, k, value, "Cannot assign to read only property of object", "Cannot add property, object is not extensible");
     }
     fn tryApplyAccessor(c: *Collection, owner: ?*Collection, key: V, desc_v: V) ?bool {
-        const g = desc_v.collection.lookup("get");
-        const s = desc_v.collection.lookup("set");
+        const g = desc_v.asCol().lookup("get");
+        const s = desc_v.asCol().lookup("set");
         if (g == null and s == null) return null;
         if (owner) |o| if (o.kind == .array) {
             var items: [4]V = undefined;
@@ -137,13 +137,13 @@ pub const ObjectExtra = struct {
         return Es2025Extra.applyAccessorDesc(c, owner, key, desc_v);
     }
     fn applyDescriptor(c: *Collection, owner: ?*Collection, key: V, desc_v: V) bool {
-        if (desc_v != .collection or desc_v.collection.kind != .object) {
+        if (!desc_v.isCol() or desc_v.asCol().kind != .object) {
             _ = Flow.throwError("TypeError", "Property description must be an object");
             return false;
         }
         if (tryApplyAccessor(c, owner, key, desc_v)) |ok| return ok;
-        const val_slot = desc_v.collection.lookup("value");
-        if (c.lookup(key.str.bytes) != null and val_slot == null) {
+        const val_slot = desc_v.asCol().lookup("value");
+        if (c.lookup(key.asStr().bytes) != null and val_slot == null) {
             if (c.is_frozen) {
                 _ = Flow.throwError("TypeError", "Cannot redefine property");
                 return false;
@@ -158,13 +158,13 @@ pub const ObjectExtra = struct {
     fn defineProperty(args: []const V) V {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
-        if (obj != .collection and obj != .callable) return Flow.throwError("TypeError", "Object.defineProperty called on non-object");
+        if (!obj.isCol() and !obj.isCall()) return Flow.throwError("TypeError", "Object.defineProperty called on non-object");
         const desc = Builtins.arg(args, 2);
-        if (desc != .collection or desc.collection.kind != .object) return Flow.throwError("TypeError", "Property description must be an object");
+        if (!desc.isCol() or desc.asCol().kind != .object) return Flow.throwError("TypeError", "Property description must be an object");
         if (!use_arc) fail("Object.defineProperty requires ARC");
         const target = CallableProps.resolveMetaTarget(obj, true) orelse return Flow.throwError("TypeError", "Object.defineProperty target must be a plain object");
         const raw_key = Builtins.arg(args, 1);
-        if (comptime feat.symbol) if (raw_key == .collection and raw_key.collection.kind == .symbol)
+        if (comptime feat.symbol) if (raw_key.isCol() and raw_key.asCol().kind == .symbol)
             return if (Es2025Extra.applySymbolDescriptor(target.props, raw_key, desc)) obj.read() else .undef;
         const key = Objects.keyString(raw_key);
         defer key.drop();
@@ -190,38 +190,38 @@ pub const ObjectExtra = struct {
     fn create(args: []const V) V {
         defer Builtins.release(args);
         const proto = Builtins.arg(args, 0);
-        if (proto != .nil and proto != .collection and proto != .callable)
+        if (!proto.isNil() and !proto.isCol() and !proto.isCall())
             return Flow.throwError("TypeError", "Object prototype may only be an Object or null");
         const res = Collection.make(false, &.{});
-        if (proto == .collection and !proto.collection.is_class and proto.collection.class_id != null) res.collection.class_id = proto.collection.class_id;
-        if ((proto == .nil or proto == .collection or proto == .callable) and !isCyclic(proto, res.collection))
-            res.collection.appendPair(str("\x00proto"), proto.read());
+        if (proto.isCol() and !proto.asCol().is_class and proto.asCol().class_id != null) res.asCol().class_id = proto.asCol().class_id;
+        if ((proto.isNil() or proto.isCol() or proto.isCall()) and !isCyclic(proto, res.asCol()))
+            res.asCol().appendPair(str("\x00proto"), proto.read());
         const props = Builtins.arg(args, 1);
-        if (props == .undef) return res;
-        if (props != .collection) {
+        if (props.isUndef()) return res;
+        if (!props.isCol()) {
             res.drop();
             return Flow.throwError("TypeError", "Object.create propertiesObject must be an object");
         }
-        return if (applyPropsObject(res.collection, props.collection)) res else SetExtra.abortSet(res);
+        return if (applyPropsObject(res.asCol(), props.asCol())) res else SetExtra.abortSet(res);
     }
     fn getOwnPropertyNames(args: []const V) V {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
-        if (obj == .nil or obj == .undef) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+        if (obj.isNil() or obj.isUndef()) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         var pack: Pack = .{};
         defer pack.free();
-        if (obj == .str) {
-            const len = std.unicode.calcUtf16LeLen(obj.str.bytes) catch fail("invalid UTF-8");
+        if (obj.isStr()) {
+            const len = std.unicode.calcUtf16LeLen(obj.asStr().bytes) catch fail("invalid UTF-8");
             for (0..len) |i| pack.add(Objects.indexKey(i));
             pack.add(str("length"));
             return Collection.make(true, pack.values.items);
         }
-        if (obj == .callable) {
-            CallableProps.getCallableOwnNames(obj.callable, false, &pack);
+        if (obj.isCall()) {
+            CallableProps.getCallableOwnNames(obj.asCall(), false, &pack);
             return Collection.make(true, pack.values.items);
         }
-        if (obj != .collection) return Collection.make(true, &.{});
-        const c = obj.collection;
+        if (!obj.isCol()) return Collection.make(true, &.{});
+        const c = obj.asCol();
         switch (c.kind) {
             .object => {
                 const keys = Objects.ownVisibleKeys(c, false);
@@ -239,7 +239,7 @@ pub const ObjectExtra = struct {
             .proxy => if (comptime feat.proxy) {
                 const keys = ProxyOps.trapOwnKeys(obj) orelse return .undef;
                 defer allocator.free(keys);
-                for (keys) |kv| if (kv == .str) pack.add(kv) else kv.drop();
+                for (keys) |kv| if (kv.isStr()) pack.add(kv) else kv.drop();
             },
             else => {},
         }
@@ -251,22 +251,22 @@ pub const ObjectExtra = struct {
     fn getOwnPropertyDescriptor(args: []const V) V {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
-        if (obj == .nil or obj == .undef) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
-        if (comptime feat.proxy) if (ProxyOps.isProxy(obj)) return if (obj.collection.data.proxy.?.checkRevoked()) getOwnPropertyDescriptor(&.{ obj.collection.data.proxy.?.target.read(), Builtins.arg(args, 1).read() }) else .undef;
+        if (obj.isNil() or obj.isUndef()) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+        if (comptime feat.proxy) if (ProxyOps.isProxy(obj)) return if (obj.asCol().data.proxy.?.checkRevoked()) getOwnPropertyDescriptor(&.{ obj.asCol().data.proxy.?.target.read(), Builtins.arg(args, 1).read() }) else .undef;
         var buf: [64]u8 = undefined;
         const key = Collection.property(Builtins.arg(args, 1), &buf);
-        if (obj == .str) {
-            if (eq(u8, key, "length")) return makeDescriptor(Builtins.size(std.unicode.calcUtf16LeLen(obj.str.bytes) catch fail("invalid UTF-8")), false, false, false);
+        if (obj.isStr()) {
+            if (eq(u8, key, "length")) return makeDescriptor(Builtins.size(std.unicode.calcUtf16LeLen(obj.asStr().bytes) catch fail("invalid UTF-8")), false, false, false);
             if (Objects.arrayIndex(key)) |idx| {
-                const s = Builtins.units(obj.str.bytes);
+                const s = Builtins.units(obj.asStr().bytes);
                 defer allocator.free(s);
                 if (idx < s.len) return makeDescriptor(Builtins.fromUnits(s[idx..][0..1]), false, true, false);
             }
             return .undef;
         }
-        if (obj == .callable) return CallableProps.getCallableDesc(obj.callable, key);
-        if (obj != .collection) return .undef;
-        const c = obj.collection;
+        if (obj.isCall()) return CallableProps.getCallableDesc(obj.asCall(), key);
+        if (!obj.isCol()) return .undef;
+        const c = obj.asCol();
         const wr = !c.is_frozen;
         const cfg = !c.is_sealed and !c.is_frozen;
         return switch (c.kind) {
@@ -297,7 +297,7 @@ pub const ObjectExtra = struct {
     fn setIntegrity(args: []const V, comptime frz: bool, comptime sl: bool) V {
         defer Builtins.release(args);
         const out = Builtins.arg(args, 0).read();
-        const target_c: ?*Collection = if (out == .collection) out.collection else if (out == .callable) CallableProps.ensureProps(out.callable) else null;
+        const target_c: ?*Collection = if (out.isCol()) out.asCol() else if (out.isCall()) CallableProps.ensureProps(out.asCall()) else null;
         if (target_c) |c| {
             if (frz) {
                 c.is_frozen = true;
@@ -320,9 +320,9 @@ pub const ObjectExtra = struct {
     fn checkIntegrity(args: []const V, comptime kind: enum { frozen, sealed, extensible }) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        const p: ?*Collection = if (v == .collection) v.collection else if (v == .callable) CallableProps.getProps(v.callable) else null;
+        const p: ?*Collection = if (v.isCol()) v.asCol() else if (v.isCall()) CallableProps.getProps(v.asCall()) else null;
         if (p) |c| return boolean(if (kind == .frozen) c.is_frozen else if (kind == .sealed) c.is_sealed else c.is_extensible);
-        return boolean(if (v == .callable) kind == .extensible else kind != .extensible);
+        return boolean(if (v.isCall()) kind == .extensible else kind != .extensible);
     }
     fn isFrozen(args: []const V) V {
         return checkIntegrity(args, .frozen);
@@ -338,28 +338,28 @@ pub const ObjectExtra = struct {
         const src = Builtins.arg(args, 0);
         if (!Iterator.canIterate(src)) return Flow.throwError("TypeError", if (as_map) "Map.groupBy items is not iterable" else "Object.groupBy items is not iterable");
         const cb = Builtins.arg(args, 1);
-        if (cb != .callable) return Flow.throwError("TypeError", if (as_map) "Map.groupBy callback must be a function" else "Object.groupBy callback must be a function");
+        if (!cb.isCall()) return Flow.throwError("TypeError", if (as_map) "Map.groupBy callback must be a function" else "Object.groupBy callback must be a function");
         const res = if (as_map) Collection.makeTable(.map) else Collection.make(false, &.{});
         var iter = Iterator.initBorrowed(src);
         defer iter.deinit();
         var idx: usize = 0;
         while (iter.next()) |item| : (idx += 1) {
             defer item.drop();
-            const raw_key = cb.callable.callback(&.{ item, Builtins.size(idx) });
+            const raw_key = cb.asCall().callback(&.{ item, Builtins.size(idx) });
             defer raw_key.drop();
             if (pending != null) return SetExtra.abortSet(res);
             if (as_map) {
-                const table = res.collection.data.table.?;
+                const table = res.asCol().data.table.?;
                 const nk = MapTable.normalizeKey(raw_key);
-                if (table.index.get(nk)) |pos| table.entries.items[pos].value.collection.pushItem(item.read()) else {
+                if (table.index.get(nk)) |pos| table.entries.items[pos].value.asCol().pushItem(item.read()) else {
                     const arr = Collection.make(true, &.{item.read()});
                     defer arr.drop();
-                    table.set(res.collection, nk, arr, false);
+                    table.set(res.asCol(), nk, arr, false);
                 }
             } else {
                 const key = Objects.keyString(raw_key);
                 defer key.drop();
-                if (res.collection.lookup(key.str.bytes)) |slot| slot.collection.pushItem(item.read()) else res.collection.appendPair(key.read(), Collection.make(true, &.{item.read()}));
+                if (res.asCol().lookup(key.asStr().bytes)) |slot| slot.asCol().pushItem(item.read()) else res.asCol().appendPair(key.read(), Collection.make(true, &.{item.read()}));
             }
         }
         return res;
@@ -370,22 +370,22 @@ pub const ObjectExtra = struct {
     fn getPrototypeOf(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        if (v == .nil or v == .undef) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+        if (v.isNil() or v.isUndef()) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         if (comptime feat.proxy) if (ProxyOps.isProxy(v)) return ProxyOps.trapGetPrototypeOf(v);
         if (CallableProps.resolveMetaTarget(v, false)) |t| {
             if (t.props.lookup("\x00proto")) |sl| return sl.read();
         }
-        if (v == .collection and v.collection.kind == .object) {
-            if (Objects.proto_sentinels[0]) |op| if (v.collection.id == op.id) return .nil;
-            if (comptime @hasDecl(Class, "protoOf")) if (Class.protoOf(v.collection)) |pv| return pv;
+        if (v.isCol() and v.asCol().kind == .object) {
+            if (Objects.proto_sentinels[0]) |op| if (v.asCol().id == op.id) return .nil;
+            if (comptime @hasDecl(Class, "protoOf")) if (Class.protoOf(v.asCol())) |pv| return pv;
         }
         if (comptime feat.obj_extra) {
-            if (v == .callable) return Objects.protoSentinel(4, &.{});
-            if (v == .str) return Objects.protoSentinel(2, &.{});
-            if (v == .num) return Objects.protoSentinel(3, &.{});
-            if (v == .collection) {
+            if (v.isCall()) return Objects.protoSentinel(4, &.{});
+            if (v.isStr()) return Objects.protoSentinel(2, &.{});
+            if (v.isNum()) return Objects.protoSentinel(3, &.{});
+            if (v.isCol()) {
                 inline for (.{ .{ .array, 1 }, .{ .regexp, 6 }, .{ .date, 7 }, .{ .map, 8 }, .{ .set, 9 }, .{ .weak_map, 10 }, .{ .weak_set, 11 } }) |m| {
-                    if (v.collection.kind == m[0]) return Objects.protoSentinel(m[1], &.{});
+                    if (v.asCol().kind == m[0]) return Objects.protoSentinel(m[1], &.{});
                 }
             }
         }
@@ -396,8 +396,8 @@ pub const ObjectExtra = struct {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
         const proto = Builtins.arg(args, 1);
-        if (obj == .nil or obj == .undef) return Flow.throwError("TypeError", "Object.setPrototypeOf called on null or undefined");
-        if (proto != .nil and !ReflectOps.isObjectOrFn(proto)) return Flow.throwError("TypeError", "Object prototype may only be an Object or null");
+        if (obj.isNil() or obj.isUndef()) return Flow.throwError("TypeError", "Object.setPrototypeOf called on null or undefined");
+        if (!proto.isNil() and !ReflectOps.isObjectOrFn(proto)) return Flow.throwError("TypeError", "Object prototype may only be an Object or null");
         if (comptime feat.proxy) if (ProxyOps.isProxy(obj)) {
             if (ProxyOps.trapSetPrototypeOf(obj, proto)) return obj.read();
             return if (pending != null) .undef else Flow.throwError("TypeError", "'setPrototypeOf' on proxy: trap returned falsish");
@@ -425,12 +425,12 @@ pub const SetExtra = struct {
             return null;
         }
         fn parse(other: V) ?SetLike {
-            if (other != .collection) return typeErr("Argument must be a Set or Set-like object");
-            const c = other.collection;
+            if (!other.isCol()) return typeErr("Argument must be a Set or Set-like object");
+            const c = other.asCol();
             if (c.kind == .set or c.kind == .map) return .{ .table = c.data.table.?, .size = @floatFromInt(c.data.table.?.count) };
             if (c.kind != .object) return typeErr("Argument must be a Set or Set-like object");
             const size_slot = c.lookup("size") orelse return typeErr("Set-like size is missing");
-            if (size_slot.* == .callable or (size_slot.* == .collection and size_slot.collection.kind != .date)) return typeErr("Set-like size must be a number");
+            if (size_slot.isCall() or (size_slot.isCol() and size_slot.asCol().kind != .date)) return typeErr("Set-like size must be a number");
             const raw = NumberBuiltin.toNumber(size_slot.*);
             if (std.math.isNan(raw)) return typeErr("Set-like size must not be NaN");
             const sz = if (std.math.isInf(raw)) raw else @trunc(raw);
@@ -440,8 +440,8 @@ pub const SetExtra = struct {
             }
             const hs = c.lookup("has") orelse return typeErr("Set-like has is not callable");
             const ks = c.lookup("keys") orelse return typeErr("Set-like keys is not callable");
-            if (hs.* != .callable or ks.* != .callable) return typeErr("Set-like method is not callable");
-            return .{ .size = sz, .has_fn = hs.callable, .keys_fn = ks.callable };
+            if (!hs.isCall() or !ks.isCall()) return typeErr("Set-like method is not callable");
+            return .{ .size = sz, .has_fn = hs.asCall(), .keys_fn = ks.asCall() };
         }
         fn has(self: SetLike, val: V) ?bool {
             if (self.table) |t| return t.has(val);
@@ -468,8 +468,8 @@ pub const SetExtra = struct {
                 iv.drop();
                 return null;
             }
-            if (iv == .collection and iv.collection.kind == .iterator) return .{ .iter_v = iv };
-            if (iv == .collection and iv.collection.kind == .object) if (iv.collection.lookup("next")) |slot| if (slot.* == .callable) return .{ .iter_v = iv, .next_fn = slot.callable };
+            if (iv.isCol() and iv.asCol().kind == .iterator) return .{ .iter_v = iv };
+            if (iv.isCol() and iv.asCol().kind == .object) if (iv.asCol().lookup("next")) |slot| if (slot.isCall()) return .{ .iter_v = iv, .next_fn = slot.asCall() };
             iv.drop();
             _ = Flow.throwError("TypeError", "Set-like keys() did not return an iterator");
             return null;
@@ -495,14 +495,14 @@ pub const SetExtra = struct {
                 const step = nf.call(&.{});
                 defer step.drop();
                 if (pending != null) return null;
-                if (step != .collection or step.collection.kind != .object) {
+                if (!step.isCol() or step.asCol().kind != .object) {
                     _ = Flow.throwError("TypeError", "Iterator result is not an object");
                     return null;
                 }
-                if (step.collection.lookup("done")) |d| if (d.truthy()) return null;
-                return if (step.collection.lookup("value")) |v| v.read() else .undef;
+                if (step.asCol().lookup("done")) |d| if (d.truthy()) return null;
+                return if (step.asCol().lookup("value")) |v| v.read() else .undef;
             }
-            return self.iter_v.collection.data.iter.?.step();
+            return self.iter_v.asCol().data.iter.?.step();
         }
     };
     fn mapGroupBy(args: []const V) V {
@@ -514,7 +514,7 @@ pub const SetExtra = struct {
     }
     fn cloneSet(src: *MapTable) V {
         const res = Collection.makeTable(.set);
-        for (src.entries.items) |row| if (row.active) res.collection.data.table.?.set(res.collection, row.key, .undef, true);
+        for (src.entries.items) |row| if (row.active) res.asCol().data.table.?.set(res.asCol(), row.key, .undef, true);
         return res;
     }
     fn scanSrcWithOther(src: *MapTable, rec: SetLike, comptime mode: enum { inter, diff, subset, disjoint }) V {
@@ -532,7 +532,7 @@ pub const SetExtra = struct {
             defer k.drop();
             const found = rec.has(k) orelse return if (builds_set) abortSet(res) else .undef;
             if (builds_set) {
-                if (found == expect) res.collection.data.table.?.set(res.collection, k, .undef, true);
+                if (found == expect) res.asCol().data.table.?.set(res.asCol(), k, .undef, true);
             } else if (found != expect) return boolean(false);
         }
         return if (builds_set) res else boolean(true);
@@ -554,10 +554,10 @@ pub const SetExtra = struct {
         const res = if (comptime op == .inter) Collection.makeTable(.set) else cloneSet(src);
         while (it.next()) |item| {
             defer item.drop();
-            const rt = res.collection.data.table.?;
-            if (comptime op == .uni) rt.set(res.collection, item, .undef, true) else if (comptime op == .inter) {
-                if (src.has(item)) rt.set(res.collection, item, .undef, true);
-            } else if (comptime op == .diff) _ = rt.delete(item) else if (src.has(item)) _ = rt.delete(item) else rt.set(res.collection, item, .undef, true);
+            const rt = res.asCol().data.table.?;
+            if (comptime op == .uni) rt.set(res.asCol(), item, .undef, true) else if (comptime op == .inter) {
+                if (src.has(item)) rt.set(res.asCol(), item, .undef, true);
+            } else if (comptime op == .diff) _ = rt.delete(item) else if (src.has(item)) _ = rt.delete(item) else rt.set(res.asCol(), item, .undef, true);
         }
         return if (pending != null) abortSet(res) else res;
     }
@@ -565,7 +565,7 @@ pub const SetExtra = struct {
         const is_op = comptime eq(u8, name, "union") or eq(u8, name, "intersection") or eq(u8, name, "difference") or eq(u8, name, "symmetricDifference") or eq(u8, name, "isSubsetOf") or eq(u8, name, "isSupersetOf") or eq(u8, name, "isDisjointFrom");
         if (comptime !is_op) return null;
         const rec = SetLike.parse(Builtins.arg(args, 0)) orelse return .undef;
-        const src = base.collection.data.table.?;
+        const src = base.asCol().data.table.?;
         const this_size: f64 = @floatFromInt(src.count);
         if (comptime eq(u8, name, "union")) return setCombine(src, rec, .uni);
         if (comptime eq(u8, name, "intersection")) return setCombine(src, rec, .inter);
@@ -585,7 +585,7 @@ pub const GlobalStatics = struct {
                 return f(frame.args);
             }
         };
-        return .{ .callable = .{ .code = S.run, .arity = arity, .named = BASE_ID + id, .env = null } };
+        return V.makeCall(.{ .code = S.run, .arity = arity, .named = BASE_ID + id, .env = null });
     }
     fn wrapTag(comptime f: anytype, comptime tag: anytype, comptime id: u32) V {
         const S = struct {
@@ -593,7 +593,7 @@ pub const GlobalStatics = struct {
                 return if (@TypeOf(tag) == IterMode) f(tag, frame.args) else f(frame.args, tag);
             }
         };
-        return .{ .callable = .{ .code = S.run, .arity = 1, .named = BASE_ID + id, .env = null } };
+        return V.makeCall(.{ .code = S.run, .arity = 1, .named = BASE_ID + id, .env = null });
     }
     fn attachObject(p: *Collection) void {
         inline for (.{ .{ "keys", .keys, 100 }, .{ "values", .values, 101 }, .{ "entries", .entries, 102 } }) |e| CallableProps.appendRaw(p, str(e[0]), wrapTag(Objects.objectEnum, @as(IterMode, e[1]), e[2]));

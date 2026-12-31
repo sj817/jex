@@ -56,7 +56,7 @@ pub const ArrayExtra = struct {
         const cb = Builtins.arg(args, 0);
         if (!cb.isCall()) fail("array callback must be a function");
         const fn_value = cb.asCall();
-        const original = V{ .collection = a };
+        const original = V.makeCol(a);
         const len = a.items.len;
         var pack: Pack = .{};
         defer pack.free();
@@ -84,7 +84,7 @@ pub const ArrayExtra = struct {
         const cb = Builtins.arg(args, 0);
         if (!cb.isCall()) fail("array callback must be a function");
         const fn_value = cb.asCall();
-        const original = V{ .collection = a };
+        const original = V.makeCol(a);
         const len = a.items.len;
         var k: usize = len;
         var acc: V = .undef;

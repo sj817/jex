@@ -253,7 +253,7 @@ pub const NodeCrypto = struct {
     }
 
     inline fn finishAscii(mem: AsciiBuf) V {
-        return if (comptime use_arc) .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } } else String.adopt(mem);
+        return if (comptime use_arc) V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner }) else String.adopt(mem);
     }
 
     inline fn writeHex(dst: []u8, src: []const u8) void {

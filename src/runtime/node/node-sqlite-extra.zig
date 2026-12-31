@@ -159,14 +159,14 @@ pub const NodeSqliteExtra = struct {
         for (cache.key_vals, 0..) |_, k| obj.items[k * 2 + 1] = .undef;
         for (0..count) |i| {
             const val = NodeSqlite.readColValue(stmt, @intCast(i), st.read_bigints) orelse {
-                V.drop(.{ .collection = obj });
+                V.drop(V.makeCol(obj));
                 return null;
             };
             if (cache.has_dups) obj.items[cache.slot_map[i]].replace(val) else obj.items[i * 2 + 1] = val;
         }
         if (cache.has_special) for (cache.key_vals) |kv| obj.noteSpecialKey(kv.asStr().bytes);
         obj.shape_id = cache.shape_id;
-        return .{ .collection = obj };
+        return V.makeCol(obj);
     }
     fn cleanupSessions() void {
         for (sessions.items) |s| if (s.handle) |h| sqlite3session_delete(h);
@@ -204,7 +204,7 @@ pub const NodeSqliteExtra = struct {
         return true;
     }
     fn setSqliteResult(sctx: *Sqlite3Ctx, val: V) void {
-        switch (val) {
+        switch (val.view()) {
             .nil, .undef => sqlite3_result_null(sctx),
             .num => |n| if (std.math.isFinite(n) and @trunc(n) == n and n >= -0x1p63 and n < 0x1p63) sqlite3_result_int64(sctx, @intFromFloat(n)) else sqlite3_result_double(sctx, n),
             .str => |s| if (s.bytes.len > NodeSqlite.max_c_int) sqlite3_result_error(sctx, "String value is too large", -1) else sqlite3_result_text(sctx, if (s.bytes.len == 0) "".ptr else s.bytes.ptr, @intCast(s.bytes.len), NodeSqlite.SQLITE_TRANSIENT),

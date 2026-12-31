@@ -33,7 +33,7 @@ const KeyContext = struct {
         return z ^ (z >> 31);
     }
     fn hashKey(key: V) u64 {
-        return switch (key) {
+        return switch (key.view()) {
             .undef => 0x9e3779b97f4a7c15,
             .nil => 0xbf58476d1ce4e5b9,
             .boolean => |b| if (b) 0x94d049bb133111eb else 0x517cc1b727220a95,
@@ -520,7 +520,7 @@ pub const Collections = struct {
         if (!cb.isCall()) fail("collection callback must be a function");
         if (args.len > 1 and !args[1].isUndef()) fail("forEach thisArg is not supported");
         const fn_value = cb.asCall();
-        const original = V{ .collection = owner };
+        const original = V.makeCol(owner);
         const table = owner.data.table.?;
         table.iterators += 1;
         defer {

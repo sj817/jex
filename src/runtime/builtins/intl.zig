@@ -83,7 +83,7 @@ pub const IntlBuiltin = struct {
     fn textOrThrow(v: V, buf: *[64]u8) Err![]const u8 {
         if (comptime feat.symbol) if (v.isCol() and v.asCol().kind == .symbol)
             return throwErr("TypeError", "Cannot convert a Symbol value to a string");
-        return switch (v) {
+        return switch (v.view()) {
             .str => |s| s.bytes,
             .undef, .nil, .boolean, .num => Builtins.asText(v, buf),
             .collection => "[object Object]",

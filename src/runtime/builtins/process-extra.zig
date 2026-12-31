@@ -54,11 +54,11 @@ pub const ProcessExtra = struct {
     fn setExitCode(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        if (v == .undef or v == .nil) {
+        if (v.isUndef() or v.isNil()) {
             exit_code = null;
             return .undef;
         }
-        if (v != .num and v != .str and v != .boolean) {
+        if (!v.isNum() and !v.isStr() and !v.isBool()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"code\" argument must be of type number");
         }
         const c: u8 = @truncate(NumberBuiltin.toUint32(NumberBuiltin.toNumber(v)));
@@ -130,15 +130,15 @@ pub const ProcessExtra = struct {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"previousValue\" property must be of type number");
             return null;
         };
-        if (slot.* != .num) {
+        if (!slot.*.isNum()) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"previousValue\" property must be of type number");
             return null;
         }
-        if (!std.math.isFinite(slot.num) or slot.num < 0.0) {
+        if (!std.math.isFinite(slot.asNum()) or slot.asNum() < 0.0) {
             _ = RtHelpers.throwCodeError("RangeError", "ERR_INVALID_ARG_VALUE", "The \"previousValue\" property is invalid");
             return null;
         }
-        return slot.num;
+        return slot.asNum();
     }
 
     fn cpuUsage(args: []const V) V {
@@ -147,12 +147,12 @@ pub const ProcessExtra = struct {
         var user_f: f64 = @floatFromInt(cur.user_us);
         var sys_f: f64 = @floatFromInt(cur.sys_us);
         const prev = Builtins.arg(args, 0);
-        if (prev != .undef) {
-            if (prev != .collection or prev.collection.kind != .object) {
+        if (!prev.isUndef()) {
+            if (!prev.isCol() or prev.asCol().kind != .object) {
                 return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"previousValue\" argument must be of type object");
             }
-            const pu = readPrevField(prev.collection, "user") orelse return .undef;
-            const ps = readPrevField(prev.collection, "system") orelse return .undef;
+            const pu = readPrevField(prev.asCol(), "user") orelse return .undef;
+            const ps = readPrevField(prev.asCol(), "system") orelse return .undef;
             user_f -= pu;
             sys_f -= ps;
         }

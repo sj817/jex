@@ -42,13 +42,13 @@ pub const ProcessEvents = struct {
     fn on(args: []const V, once: bool, prepend: bool) V {
         if (!use_arc) fail("process events require ARC");
         defer Builtins.release(args);
-        if (args.len < 2 or args[0] != .str) {
+        if (args.len < 2 or !args[0].isStr()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"event\" argument must be of type string");
         }
-        if (args[1] != .callable) {
+        if (!args[1].isCall()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
         }
-        const ev_name = args[0].str.bytes;
+        const ev_name = args[0].asStr().bytes;
         const item = Listener{
             .event = allocator.dupe(u8, ev_name) catch @panic("out of memory"),
             .cb = args[1].read(),
@@ -67,13 +67,13 @@ pub const ProcessEvents = struct {
 
     fn off(args: []const V) V {
         defer Builtins.release(args);
-        if (args.len < 2 or args[0] != .str) {
+        if (args.len < 2 or !args[0].isStr()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"event\" argument must be of type string");
         }
-        if (args[1] != .callable) {
+        if (!args[1].isCall()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
         }
-        const ev_name = args[0].str.bytes;
+        const ev_name = args[0].asStr().bytes;
         var i = list.items.len;
         while (i > 0) {
             i -= 1;
@@ -88,15 +88,15 @@ pub const ProcessEvents = struct {
 
     fn removeAllListeners(args: []const V) V {
         defer Builtins.release(args);
-        if (args.len == 0 or args[0] == .undef) {
+        if (args.len == 0 or args[0].isUndef()) {
             var saved = list;
             list = .empty;
             for (saved.items) |item| freeItem(item);
             saved.deinit(allocator);
             return .undef;
         }
-        if (args[0] != .str) return .undef;
-        const target = args[0].str.bytes;
+        if (!args[0].isStr()) return .undef;
+        const target = args[0].asStr().bytes;
         var i: usize = 0;
         while (i < list.items.len) {
             if (eq(u8, list.items[i].event, target)) {
@@ -130,7 +130,7 @@ pub const ProcessEvents = struct {
         for (snap.items) |cb| {
             if (pending == null) {
                 ran = true;
-                NodeEvents.callBorrowed(cb.callable, ev_args).drop();
+                NodeEvents.callBorrowed(cb.asCall(), ev_args).drop();
             }
             cb.drop();
         }
@@ -139,18 +139,18 @@ pub const ProcessEvents = struct {
 
     fn emit(args: []const V) V {
         defer Builtins.release(args);
-        if (args.len < 1 or args[0] != .str) {
+        if (args.len < 1 or !args[0].isStr()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"event\" argument must be of type string");
         }
-        const had = emitSlice(args[0].str.bytes, args[1..]);
+        const had = emitSlice(args[0].asStr().bytes, args[1..]);
         return boolean(had);
     }
 
     fn listenerCount(args: []const V) V {
         defer Builtins.release(args);
-        if (args.len < 1 or args[0] != .str) return num(0);
-        const target = args[0].str.bytes;
-        const filter_cb: ?V = if (args.len > 1 and args[1] == .callable) args[1] else null;
+        if (args.len < 1 or !args[0].isStr()) return num(0);
+        const target = args[0].asStr().bytes;
+        const filter_cb: ?V = if (args.len > 1 and args[1].isCall()) args[1] else null;
         var count: usize = 0;
         for (list.items) |item| {
             if (eq(u8, item.event, target) and (filter_cb == null or V.same(item.cb, filter_cb.?))) {
@@ -162,8 +162,8 @@ pub const ProcessEvents = struct {
 
     fn listeners(args: []const V) V {
         defer Builtins.release(args);
-        if (args.len < 1 or args[0] != .str) return Collection.make(true, &.{});
-        const target = args[0].str.bytes;
+        if (args.len < 1 or !args[0].isStr()) return Collection.make(true, &.{});
+        const target = args[0].asStr().bytes;
         var out: std.ArrayList(V) = .empty;
         defer out.deinit(allocator);
         for (list.items) |item| {
@@ -181,7 +181,7 @@ pub const ProcessEvents = struct {
         for (list.items) |item| {
             var seen = false;
             for (out.items) |existing| {
-                if (eq(u8, existing.str.bytes, item.event)) {
+                if (eq(u8, existing.asStr().bytes, item.event)) {
                     seen = true;
                     break;
                 }

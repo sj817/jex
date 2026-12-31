@@ -163,7 +163,7 @@ fn emitClassMembers(e: anytype, members: []const Json) WriteError!void {
     for (members) |m| {
         try e.out.print(".{{.kind=.{s},.name=", .{at(m, 1).string});
         try e.emit(at(m, 2));
-        try e.out.print(".str.bytes,.code=jex_fn_{d}}},", .{at(at(m, 3), 1).integer});
+        try e.out.print(".asStr().bytes,.code=jex_fn_{d}}},", .{at(at(m, 3), 1).integer});
     }
     try e.put("})");
 }
@@ -284,7 +284,7 @@ pub fn emitClassAndCollection(e: anytype, op: S, args: []const Json) WriteError!
         if (is(args[0].string, "base")) try e.put("frame.receiver") else try e.emit(args[2]);
         try e.put(",.key=");
         try e.emit(args[3]);
-        try e.put(".str.bytes}");
+        try e.put(".asStr().bytes}");
     } else if (is(op, "instance") or is(op, "stepField")) {
         try e.put(if (is(op, "instance")) "Class.instance(" else "Collection.stepField(");
         try e.emit(args[0]);
@@ -472,7 +472,7 @@ pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
         try e.out.print("lazy{d}: {{ const lhs{d}: V = ", .{ id, id });
         try e.emit(args[1]);
         try e.put("; if (");
-        if (is(kind, "??")) try e.out.print("lhs{d}!=.nil and lhs{d}!=.undef", .{ id, id }) else if (is(kind, "default")) try e.out.print("lhs{d}!=.undef", .{id}) else try e.out.print("{s}lhs{d}.truthy()", .{ if (is(kind, "&&")) "!" else "", id });
+        if (is(kind, "??")) try e.out.print("!lhs{d}.isNil() and !lhs{d}.isUndef()", .{ id, id }) else if (is(kind, "default")) try e.out.print("!lhs{d}.isUndef()", .{id}) else try e.out.print("{s}lhs{d}.truthy()", .{ if (is(kind, "&&")) "!" else "", id });
         try e.out.print(") break :lazy{d} lhs{d}; lhs{d}.drop(); break :lazy{d} ", .{ id, id, id, id });
         try e.emit(args[2]);
         try e.put("; }");
@@ -485,9 +485,9 @@ pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
             try e.emit(args[1]);
             try e.put("); if(");
             try e.emitAsyncSlotPtr(slot);
-            try e.put("==.nil or ");
+            try e.put(".isNil() or ");
             try e.emitAsyncSlotPtr(slot);
-            try e.out.print("==.undef) break :guard{d} V.undef; const gres{d}:V=", .{ id, id });
+            try e.out.print(".isUndef()) break :guard{d} V.undef; const gres{d}:V=", .{ id, id });
             try e.emit(args[2]);
             try e.put("; V.replace(&");
             try e.emitAsyncSlotPtr(slot);
@@ -495,7 +495,7 @@ pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
         } else {
             try e.out.print("guard{d}: {{ vars[{d}]=", .{ id, slot });
             try e.emit(args[1]);
-            try e.out.print("; defer vars[{d}].drop(); if(vars[{d}]==.nil or vars[{d}]==.undef) break :guard{d} V.undef; break :guard{d} ", .{ slot, slot, slot, id, id });
+            try e.out.print("; defer vars[{d}].drop(); if(vars[{d}].isNil() or vars[{d}].isUndef()) break :guard{d} V.undef; break :guard{d} ", .{ slot, slot, slot, id, id });
             try e.emit(args[2]);
             try e.put("; }");
         }

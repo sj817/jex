@@ -36,19 +36,19 @@ pub const NodeStreamConsumers = struct {
         arr.pushItem(item);
     }
     fn pushChunkBytes(chunks_col: *Collection, chunk: V) bool {
-        const raw: []const u8 = if (chunk == .str) chunk.str.bytes else BinaryViews.extractBytes(chunk) orelse return false;
+        const raw: []const u8 = if (chunk.isStr()) chunk.asStr().bytes else BinaryViews.extractBytes(chunk) orelse return false;
         if (raw.len == 0) return true;
         appendArr(chunks_col, BufferBuiltin.makeFromRaw(allocator.dupe(u8, raw) catch @panic("out of memory"), true));
         return true;
     }
     fn joinChunks(chunks_col: *Collection) []u8 {
         var total: usize = 0;
-        for (chunks_col.items) |it| total += it.collection.data.bytes.?.len;
+        for (chunks_col.items) |it| total += it.asCol().data.bytes.?.len;
         if (total == 0) return &.{};
         const out = allocator.alloc(u8, total) catch @panic("out of memory");
         var pos: usize = 0;
         for (chunks_col.items) |it| {
-            const sl = it.collection.data.bytes.?.slice();
+            const sl = it.asCol().data.bytes.?.slice();
             @memcpy(out[pos..][0..sl.len], sl);
             pos += sl.len;
         }
@@ -83,7 +83,7 @@ pub const NodeStreamConsumers = struct {
     fn NodeCallbacks(comptime kind: ConsumerKind) type {
         return struct {
             fn settle(st: *Collection, err_opt: ?V) void {
-                if (st.items[0].boolean) {
+                if (st.items[0].asBool()) {
                     if (err_opt) |e| e.drop();
                     return;
                 }
@@ -94,29 +94,29 @@ pub const NodeStreamConsumers = struct {
                 st.items[2] = .undef;
                 defer p_v.drop();
                 defer chunks_v.drop();
-                if (err_opt) |e| return PromiseBuiltin.rejectPromise(p_v.collection, e);
-                const joined = joinChunks(chunks_v.collection);
+                if (err_opt) |e| return PromiseBuiltin.rejectPromise(p_v.asCol(), e);
+                const joined = joinChunks(chunks_v.asCol());
                 defer if (joined.len > 0) allocator.free(joined);
-                finalizeBytes(p_v.collection, joined, kind);
+                finalizeBytes(p_v.asCol(), joined, kind);
             }
             fn onData(frame: Frame) V {
                 defer frame.releaseExtra(1);
                 const chunk = Builtins.arg(frame.args, 0);
                 defer chunk.drop();
-                const st = frame.env[0].collection;
-                if (!st.items[0].boolean and !pushChunkBytes(st.items[2].collection, chunk)) {
+                const st = frame.env[0].asCol();
+                if (!st.items[0].asBool() and !pushChunkBytes(st.items[2].asCol(), chunk)) {
                     settle(st, NodeStream.makeCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Stream chunk must be a string or binary view"));
                 }
                 return .undef;
             }
             fn onEnd(frame: Frame) V {
                 defer Builtins.release(frame.args);
-                settle(frame.env[0].collection, null);
+                settle(frame.env[0].asCol(), null);
                 return .undef;
             }
             fn onErr(frame: Frame) V {
                 defer frame.releaseExtra(1);
-                settle(frame.env[0].collection, Builtins.arg(frame.args, 0));
+                settle(frame.env[0].asCol(), Builtins.arg(frame.args, 0));
                 return .undef;
             }
         };
@@ -125,7 +125,7 @@ pub const NodeStreamConsumers = struct {
     fn consumeNode(stream_col: *Collection, p: *Collection, comptime kind: ConsumerKind) void {
         const s = stream_col.data.node_stream.?;
         if (!s.isReadable()) return rejectInvalidType(p, "The \"stream\" argument must be a readable stream");
-        if (s.errored != .undef) return PromiseBuiltin.rejectPromise(p, s.errored.read());
+        if (!s.errored.isUndef()) return PromiseBuiltin.rejectPromise(p, s.errored.read());
         if (s.readable_ended or s.destroyed) return finalizeBytes(p, &.{}, kind);
         const Cbs = NodeCallbacks(kind);
         const st = Collection.make(true, &.{ boolean(false), p.read(), Collection.make(true, &.{}) });
@@ -152,11 +152,11 @@ pub const NodeStreamConsumers = struct {
     fn WebCallbacks(comptime kind: ConsumerKind) type {
         return struct {
             fn finish(st: *Collection, err_opt: ?V) void {
-                if (st.items[1] == .undef) {
+                if (st.items[1].isUndef()) {
                     if (err_opt) |e| e.drop();
                     return;
                 }
-                if (st.items[0] == .collection) _ = WebStreamOps.releaseLock(st.items[0].collection.data.web_stream.?);
+                if (st.items[0].isCol()) _ = WebStreamOps.releaseLock(st.items[0].asCol().data.web_stream.?);
                 const p_v = st.items[1];
                 const chunks_v = st.items[2];
                 st.items[0].replace(.undef);
@@ -164,27 +164,27 @@ pub const NodeStreamConsumers = struct {
                 st.items[2] = .undef;
                 defer p_v.drop();
                 defer chunks_v.drop();
-                if (err_opt) |e| return PromiseBuiltin.rejectPromise(p_v.collection, e);
-                const joined = joinChunks(chunks_v.collection);
+                if (err_opt) |e| return PromiseBuiltin.rejectPromise(p_v.asCol(), e);
+                const joined = joinChunks(chunks_v.asCol());
                 defer if (joined.len > 0) allocator.free(joined);
-                finalizeBytes(p_v.collection, joined, kind);
+                finalizeBytes(p_v.asCol(), joined, kind);
             }
             fn step(st: *Collection) void {
-                const read_p = WebStreamOps.readerRead(st.items[0].collection);
+                const read_p = WebStreamOps.readerRead(st.items[0].asCol());
                 defer read_p.drop();
-                WebStreams.attach2(read_p.collection, onReadOk, onReadErr, &.{.{ .collection = st }});
+                WebStreams.attach2(read_p.asCol(), onReadOk, onReadErr, &.{V.makeCol(st)});
             }
             fn onReadOk(frame: Frame) V {
                 defer frame.releaseExtra(1);
                 const res = Builtins.arg(frame.args, 0);
                 defer res.drop();
-                const st = frame.env[0].collection;
-                if (st.items[1] == .undef) return .undef;
-                if (res.collection.lookup("done").?.*.truthy()) {
+                const st = frame.env[0].asCol();
+                if (st.items[1].isUndef()) return .undef;
+                if (res.asCol().lookup("done").?.*.truthy()) {
                     finish(st, null);
                     return .undef;
                 }
-                if (!pushChunkBytes(st.items[2].collection, res.collection.lookup("value").?.*)) {
+                if (!pushChunkBytes(st.items[2].asCol(), res.asCol().lookup("value").?.*)) {
                     finish(st, NodeStream.makeCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Stream chunk must be a string or binary view"));
                     return .undef;
                 }
@@ -193,7 +193,7 @@ pub const NodeStreamConsumers = struct {
             }
             fn onReadErr(frame: Frame) V {
                 defer frame.releaseExtra(1);
-                finish(frame.env[0].collection, Builtins.arg(frame.args, 0));
+                finish(frame.env[0].asCol(), Builtins.arg(frame.args, 0));
                 return .undef;
             }
         };
@@ -208,18 +208,18 @@ pub const NodeStreamConsumers = struct {
         }
         const st = Collection.make(true, &.{ reader_v, p.read(), Collection.make(true, &.{}) });
         defer st.drop();
-        WebCallbacks(kind).step(st.collection);
+        WebCallbacks(kind).step(st.asCol());
     }
     fn consume(args: []const V, comptime kind: ConsumerKind) V {
         if (!use_arc) fail("node:stream/consumers requires ARC");
         defer Builtins.release(args);
         const p = Collection.makePromise();
         const target = Builtins.arg(args, 0);
-        if (target == .collection and target.collection.kind == .node_stream) {
-            consumeNode(target.collection, p.collection, kind);
-        } else if (target == .collection and target.collection.kind == .web_stream) {
-            consumeWeb(target.collection, p.collection, kind);
-        } else rejectInvalidType(p.collection, "The \"stream\" argument must be a Readable or ReadableStream");
+        if (target.isCol() and target.asCol().kind == .node_stream) {
+            consumeNode(target.asCol(), p.asCol(), kind);
+        } else if (target.isCol() and target.asCol().kind == .web_stream) {
+            consumeWeb(target.asCol(), p.asCol(), kind);
+        } else rejectInvalidType(p.asCol(), "The \"stream\" argument must be a Readable or ReadableStream");
         return p;
     }
 };
@@ -259,8 +259,8 @@ pub const DiagChannelRuntime = struct {
     fn getOrCreate(name: []const u8) *Collection {
         if (find(name)) |existing| return existing;
         const v = Collection.makeDiagChannel(DiagChannelObj.create(name));
-        channels.append(allocator, v.collection) catch @panic("out of memory");
-        return v.collection;
+        channels.append(allocator, v.asCol()) catch @panic("out of memory");
+        return v.asCol();
     }
     fn cleanup() void {
         var saved = channels;
@@ -277,14 +277,14 @@ pub const NodeDiagChannel = struct {
     const eq = std.mem.eql;
 
     fn requireName(v: V) ?[]const u8 {
-        if (v != .str) {
+        if (!v.isStr()) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"channel\" argument must be of type string");
             return null;
         }
-        return v.str.bytes;
+        return v.asStr().bytes;
     }
     fn requireSub(v: V) bool {
-        if (v == .callable) return true;
+        if (v.isCall()) return true;
         _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"subscription\" argument must be of type function");
         return false;
     }
@@ -315,8 +315,8 @@ pub const NodeDiagChannel = struct {
         if (!use_arc) fail("node:diagnostics_channel requires ARC");
         defer Builtins.release(args);
         const name_v = Builtins.arg(args, 0);
-        if (name_v != .str) return boolean(false);
-        const col = DiagChannelRuntime.find(name_v.str.bytes) orelse return boolean(false);
+        if (!name_v.isStr()) return boolean(false);
+        const col = DiagChannelRuntime.find(name_v.asStr().bytes) orelse return boolean(false);
         return boolean(col.data.diag_channel.?.subscribers.items.len > 0);
     }
     fn subscribe(args: []const V) V {
@@ -343,14 +343,14 @@ pub const NodeDiagChannel = struct {
         return .undef;
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        if (comptime eq(u8, name, "subscribe")) return addSubscriber(base.collection, Builtins.arg(args, 0));
+        if (comptime eq(u8, name, "subscribe")) return addSubscriber(base.asCol(), Builtins.arg(args, 0));
         if (comptime eq(u8, name, "unsubscribe")) {
             const on_msg = Builtins.arg(args, 0);
             if (!requireSub(on_msg)) return .undef;
-            return removeSubscriber(base.collection, on_msg);
+            return removeSubscriber(base.asCol(), on_msg);
         }
         if (comptime eq(u8, name, "publish")) {
-            const ch = base.collection.data.diag_channel.?;
+            const ch = base.asCol().data.diag_channel.?;
             if (ch.subscribers.items.len == 0) return .undef;
             var snap: std.ArrayList(V) = .empty;
             defer RtHelpers.dropList(&snap);
@@ -360,7 +360,7 @@ pub const NodeDiagChannel = struct {
             defer name_v.drop();
             for (snap.items) |cb| {
                 if (pending != null) break;
-                NodeEvents.callBorrowed(cb.callable, &.{ msg, name_v }).drop();
+                NodeEvents.callBorrowed(cb.asCall(), &.{ msg, name_v }).drop();
             }
             return .undef;
         }
@@ -471,15 +471,15 @@ pub const NodeAsyncHooks = struct {
         var default_val: V = .undef;
         var als_name: []u8 = &.{};
         const opts_v = Builtins.arg(args, 0);
-        if (opts_v != .undef) {
-            if (opts_v != .collection or opts_v.collection.kind != .object) {
+        if (!opts_v.isUndef()) {
+            if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
                 return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
             }
-            if (opts_v.collection.lookup("defaultValue")) |dv| {
+            if (opts_v.asCol().lookup("defaultValue")) |dv| {
                 has_default = true;
                 default_val = dv.read();
             }
-            if (opts_v.collection.lookup("name")) |nv| if (nv.* != .undef) {
+            if (opts_v.asCol().lookup("name")) |nv| if (!nv.isUndef()) {
                 als_name = RtHelpers.toWebString(nv.*);
             };
         }
@@ -495,7 +495,7 @@ pub const NodeAsyncHooks = struct {
         return .undef;
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const als = base.collection.data.async_local.?;
+        const als = base.asCol().data.async_local.?;
         if (comptime eq(u8, name, "getStore")) {
             if (als.disabled) return if (als.has_default) als.default_val.read() else .undef;
             if (AsyncLocalRuntime.current) |cur| {
@@ -516,7 +516,7 @@ pub const NodeAsyncHooks = struct {
         if (comptime eq(u8, name, "run") or eq(u8, name, "exit")) {
             const is_run = comptime eq(u8, name, "run");
             const cb = Builtins.arg(args, if (is_run) 1 else 0);
-            if (cb != .callable) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+            if (!cb.isCall()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
             if (is_run) als.disabled = false;
             const entry_val: ?V = if (is_run) Builtins.arg(args, 0) else if (als.has_default) .undef else null;
             const next = AsyncCtxSnapshot.withEntry(AsyncLocalRuntime.current, als.id, entry_val);
@@ -526,7 +526,7 @@ pub const NodeAsyncHooks = struct {
                 AsyncLocalRuntime.dropSnap(next);
             }
             const start: usize = if (is_run) 2 else 1;
-            return NodeEvents.callBorrowed(cb.callable, if (args.len > start) args[start..] else &.{});
+            return NodeEvents.callBorrowed(cb.asCall(), if (args.len > start) args[start..] else &.{});
         }
         fail("unsupported AsyncLocalStorage method");
     }
@@ -546,33 +546,33 @@ pub const NodeAsyncHooks = struct {
         if (n == 0) return null;
         const entries = allocator.alloc(AsyncCtxSnapshot.Entry, n) catch @panic("out of memory");
         for (0..n) |i| {
-            entries[i] = .{ .id = @intFromFloat(pairs.items[i * 2].num), .val = pairs.items[i * 2 + 1].read() };
+            entries[i] = .{ .id = @intFromFloat(pairs.items[i * 2].asNum()), .val = pairs.items[i * 2 + 1].read() };
         }
         return AsyncCtxSnapshot.allocSnap(entries);
     }
     fn alsSnapshotRunner(frame: Frame) V {
         const fn_v = Builtins.arg(frame.args, 0);
-        if (fn_v != .callable) {
+        if (!fn_v.isCall()) {
             Builtins.release(frame.args);
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
         }
         defer fn_v.drop();
-        const snap = buildSnapFromPairs(frame.env[0].collection);
+        const snap = buildSnapFromPairs(frame.env[0].asCol());
         const prev = AsyncLocalRuntime.enter(snap);
         defer {
             AsyncLocalRuntime.restore(prev);
             AsyncLocalRuntime.dropSnap(snap);
         }
-        return fn_v.callable.call(if (frame.args.len > 1) frame.args[1..] else &.{});
+        return fn_v.asCall().call(if (frame.args.len > 1) frame.args[1..] else &.{});
     }
     fn alsBoundRunner(frame: Frame) V {
-        const snap = buildSnapFromPairs(frame.env[1].collection);
+        const snap = buildSnapFromPairs(frame.env[1].asCol());
         const prev = AsyncLocalRuntime.enter(snap);
         defer {
             AsyncLocalRuntime.restore(prev);
             AsyncLocalRuntime.dropSnap(snap);
         }
-        return frame.env[0].callable.callWithReceiver(frame.receiver, frame.args);
+        return frame.env[0].asCall().callWithReceiver(frame.receiver, frame.args);
     }
     fn snapshot(args: []const V) V {
         if (!use_arc) fail("node:async_hooks requires ARC");
@@ -583,7 +583,7 @@ pub const NodeAsyncHooks = struct {
         if (!use_arc) fail("node:async_hooks requires ARC");
         defer Builtins.release(args);
         const fn_v = Builtins.arg(args, 0);
-        if (fn_v != .callable) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+        if (!fn_v.isCall()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
         return Callable.make(alsBoundRunner, 64, 0, &.{ fn_v.read(), capturePairsArray() });
     }
 };

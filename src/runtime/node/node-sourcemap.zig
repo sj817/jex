@@ -50,8 +50,8 @@ pub const NodeSourceMap = struct {
 
     fn smLookupRaw(payload: *Collection, target_line: i64, target_col: i64) ?SmMatch {
         const ms = if (target_line >= 0 and target_col >= 0) (payload.lookup("mappings") orelse return null) else return null;
-        if (ms.* != .str) return null;
-        const m = ms.str.bytes;
+        if (!ms.isStr()) return null;
+        const m = ms.asStr().bytes;
         var v = [6]i64{ 0, 0, 0, 0, 0, 0 };
         var pos: usize = 0;
         var best: ?SmMatch = null;
@@ -82,22 +82,22 @@ pub const NodeSourceMap = struct {
     fn smArrayElem(payload: *Collection, key: []const u8, idx: i64) V {
         if (idx < 0) return .undef;
         const sl = payload.lookup(key) orelse return .undef;
-        return if (sl.* == .collection and sl.collection.kind == .array and @as(usize, @intCast(idx)) < sl.collection.items.len) sl.collection.items[@intCast(idx)].read() else .undef;
+        return if (sl.isCol() and sl.asCol().kind == .array and @as(usize, @intCast(idx)) < sl.asCol().items.len) sl.asCol().items[@intCast(idx)].read() else .undef;
     }
 
     fn smFindImpl(frame: Frame, comptime one_based: bool) V {
         defer Builtins.release(frame.args);
-        const ps = if (frame.receiver == .collection and frame.receiver.collection.kind == .object) (frame.receiver.collection.lookup("payload") orelse return Collection.make(false, &.{})) else return Collection.make(false, &.{});
-        if (ps.* != .collection or ps.collection.kind != .object) return Collection.make(false, &.{});
+        const ps = if (frame.receiver.isCol() and frame.receiver.asCol().kind == .object) (frame.receiver.asCol().lookup("payload") orelse return Collection.make(false, &.{})) else return Collection.make(false, &.{});
+        if (!ps.isCol() or ps.asCol().kind != .object) return Collection.make(false, &.{});
         const lf = Builtins.arg(frame.args, 0).numeric();
         const cf = Builtins.arg(frame.args, 1).numeric();
         if (!std.math.isFinite(lf) or !std.math.isFinite(cf) or @abs(lf) > 1e15 or @abs(cf) > 1e15) return Collection.make(false, &.{});
         const off: i64 = if (one_based) 1 else 0;
         const ql: i64 = @as(i64, @intFromFloat(@trunc(lf))) - off;
-        const hit = smLookupRaw(ps.collection, ql, @as(i64, @intFromFloat(@trunc(cf))) - off) orelse return Collection.make(false, &.{});
-        if (one_based) return if (!hit.has_src) Collection.make(false, &.{}) else Collection.make(false, &.{ str("name"), if (hit.has_name) smArrayElem(ps.collection, "names", hit.name_idx) else .undef, str("fileName"), smArrayElem(ps.collection, "sources", hit.src_idx), str("lineNumber"), num(@floatFromInt(hit.orig_line + 1)), str("columnNumber"), num(@floatFromInt(hit.orig_col + 1)) });
+        const hit = smLookupRaw(ps.asCol(), ql, @as(i64, @intFromFloat(@trunc(cf))) - off) orelse return Collection.make(false, &.{});
+        if (one_based) return if (!hit.has_src) Collection.make(false, &.{}) else Collection.make(false, &.{ str("name"), if (hit.has_name) smArrayElem(ps.asCol(), "names", hit.name_idx) else .undef, str("fileName"), smArrayElem(ps.asCol(), "sources", hit.src_idx), str("lineNumber"), num(@floatFromInt(hit.orig_line + 1)), str("columnNumber"), num(@floatFromInt(hit.orig_col + 1)) });
         if (!hit.has_src) return Collection.make(false, &.{ str("generatedLine"), num(@floatFromInt(ql)), str("generatedColumn"), num(@floatFromInt(hit.gen_col)) });
-        return Collection.make(false, &.{ str("generatedLine"), num(@floatFromInt(ql)), str("generatedColumn"), num(@floatFromInt(hit.gen_col)), str("originalSource"), smArrayElem(ps.collection, "sources", hit.src_idx), str("originalLine"), num(@floatFromInt(hit.orig_line)), str("originalColumn"), num(@floatFromInt(hit.orig_col)), str("name"), if (hit.has_name) smArrayElem(ps.collection, "names", hit.name_idx) else .undef });
+        return Collection.make(false, &.{ str("generatedLine"), num(@floatFromInt(ql)), str("generatedColumn"), num(@floatFromInt(hit.gen_col)), str("originalSource"), smArrayElem(ps.asCol(), "sources", hit.src_idx), str("originalLine"), num(@floatFromInt(hit.orig_line)), str("originalColumn"), num(@floatFromInt(hit.orig_col)), str("name"), if (hit.has_name) smArrayElem(ps.asCol(), "names", hit.name_idx) else .undef });
     }
 
     fn smF0(fr: Frame) V {
@@ -111,9 +111,9 @@ pub const NodeSourceMap = struct {
     fn newSourceMap(args: []const V) V {
         defer Builtins.release(args);
         const payload = Builtins.arg(args, 0);
-        if (payload != .collection or payload.collection.kind != .object) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"payload\" argument must be of type object");
+        if (!payload.isCol() or payload.asCol().kind != .object) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"payload\" argument must be of type object");
         const opt = Builtins.arg(args, 1);
-        const ll_v: V = if (opt == .collection and opt.collection.kind == .object) (if (opt.collection.lookup("lineLengths")) |ls| ls.read() else .undef) else .undef;
-        return Collection.make(false, &.{ str("\x00tag"), str("SourceMap"), str("payload"), payload.read(), str("lineLengths"), ll_v, str("findEntry"), .{ .callable = .{ .code = smF0, .arity = 2, .named = 0, .env = null } }, str("findOrigin"), .{ .callable = .{ .code = smF1, .arity = 2, .named = 0, .env = null } } });
+        const ll_v: V = if (opt.isCol() and opt.asCol().kind == .object) (if (opt.asCol().lookup("lineLengths")) |ls| ls.read() else .undef) else .undef;
+        return Collection.make(false, &.{ str("\x00tag"), str("SourceMap"), str("payload"), payload.read(), str("lineLengths"), ll_v, str("findEntry"), V.makeCall(.{ .code = smF0, .arity = 2, .named = 0, .env = null }), str("findOrigin"), V.makeCall(.{ .code = smF1, .arity = 2, .named = 0, .env = null }) });
     }
 };

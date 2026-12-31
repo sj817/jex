@@ -87,7 +87,7 @@ pub const NodeHttp2 = struct {
         return next_id;
     }
     fn meth(code: *const fn (Frame) V, arity: u16) V {
-        return .{ .callable = .{ .code = code, .arity = arity, .named = 0, .env = null } };
+        return V.makeCall(.{ .code = code, .arity = arity, .named = 0, .env = null });
     }
     fn findById(comptime T: type, list: []const *T, id: u64) ?*T {
         for (list) |it| if (it.id == id) return it;

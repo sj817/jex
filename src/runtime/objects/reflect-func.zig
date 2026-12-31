@@ -288,7 +288,7 @@ pub const ReflectOps = struct {
         const c = resolved.props;
         const key_v = Builtins.arg(args, 1);
         const val_slot = desc.asCol().lookup("value");
-        if (comptime feat.symbol) if (key_v.isCol() and key_v.asCol().kind == .symbol) return definePlain(.{ .collection = c }, key_v, c.lookupSymbol(key_v.asCol().data.symbol.?.id) != null, val_slot);
+        if (comptime feat.symbol) if (key_v.isCol() and key_v.asCol().kind == .symbol) return definePlain(V.makeCol(c), key_v, c.lookupSymbol(key_v.asCol().data.symbol.?.id) != null, val_slot);
         const key = Objects.keyString(key_v);
         defer key.drop();
         const ok = ObjectExtra.applyDescriptor(c, resolved.owner, key, desc);
@@ -470,7 +470,7 @@ pub const ObjectProtoOps = struct {
     fn toStringCall(args: []const V) V {
         defer Builtins.release(args);
         const arg0 = Builtins.arg(args, 0);
-        return switch (arg0) {
+        return switch (arg0.view()) {
             .undef => str("[object Undefined]"),
             .nil => str("[object Null]"),
             .boolean => str("[object Boolean]"),
@@ -571,7 +571,7 @@ pub const GlobalThisOps = struct {
                 return if (comptime is_math) Builtins.math(name, frame.args) else ErrorExtra.makeSpecificError(name, frame.args);
             }
         };
-        return .{ .callable = .{ .code = S.run, .arity = 1, .named = BASE_ID + id, .env = null } };
+        return V.makeCall(.{ .code = S.run, .arity = 1, .named = BASE_ID + id, .env = null });
     }
     fn regexCtor(frame: Frame) V {
         return RegexBuiltin.create(frame.args, true);
@@ -588,10 +588,10 @@ pub const GlobalThisOps = struct {
     }
     fn populate(col: *Collection) void {
         const put = CallableProps.appendRaw;
-        const gfn: V = .{ .callable = .{ .code = getGlobal, .arity = 0, .named = 0, .env = null } };
+        const gfn: V = V.makeCall(.{ .code = getGlobal, .arity = 0, .named = 0, .env = null });
         inline for (.{ .{ "\x00g:globalThis", gfn }, .{ "\x00g:global", gfn }, .{ "Infinity", num(std.math.inf(f64)) }, .{ "NaN", num(std.math.nan(f64)) }, .{ "undefined", .undef } }) |e| put(col, str(e[0]), e[1]);
         inline for (.{ .{ "isFinite", NumberBuiltin.globalIsFinite, 1, 20 }, .{ "isNaN", NumberBuiltin.globalIsNaN, 1, 21 }, .{ "parseInt", NumberBuiltin.parseInt, 2, 22 }, .{ "parseFloat", NumberBuiltin.parseFloat, 1, 23 }, .{ "escape", LegacyGlobals.escape, 1, 24 }, .{ "unescape", LegacyGlobals.unescape, 1, 25 } }) |f| put(col, str(f[0]), wrapFn(f[1], f[2], f[3]));
-        GlobalStatics.attachObject(addCtor(col, "Object", .{ .callable = .{ .code = Es2025Extra.objCtor, .arity = 1, .named = GlobalStatics.OBJ_ID, .env = null } }, 0));
+        GlobalStatics.attachObject(addCtor(col, "Object", V.makeCall(.{ .code = Es2025Extra.objCtor, .arity = 1, .named = GlobalStatics.OBJ_ID, .env = null }), 0));
         inline for (.{ .{ "Array", Objects.arrayNew, 1, 2, 1, .arr }, .{ "String", NumberBuiltin.stringCall, 1, 3, 2, .str_t }, .{ "Number", NumberBuiltin.numberCall, 1, 4, 3, .num_t } }) |c| GlobalStatics.attachCommon(addCtor(col, c[0], wrapFn(c[1], c[2], c[3]), c[4]), c[5]);
         _ = addCtor(col, "Boolean", wrapFn(NumberBuiltin.booleanCall, 1, 5), 0);
         put(addCtor(col, "Map", wrapFn(Collections.mapNew, 0, 6), 8), str("groupBy"), wrapFn(SetExtra.mapGroupBy, 2, 185));
@@ -602,7 +602,7 @@ pub const GlobalThisOps = struct {
         }
         if (comptime feat.symbol) GlobalStatics.attachCommon(addCtor(col, "Symbol", wrapFn(SymbolRuntime.call, 0, 8), 0), .sym);
         if (comptime feat.date) GlobalStatics.attachCommon(addCtor(col, "Date", wrapFn(DateBuiltin.dateNew, 7, 9), 7), .date);
-        if (comptime feat.regex) put(addCtor(col, "RegExp", .{ .callable = .{ .code = regexCtor, .arity = 2, .named = BASE_ID + 10, .env = null } }, 6), str("escape"), wrapFn(RegexEscape.escape, 1, 186));
+        if (comptime feat.regex) put(addCtor(col, "RegExp", V.makeCall(.{ .code = regexCtor, .arity = 2, .named = BASE_ID + 10, .env = null }), 6), str("escape"), wrapFn(RegexEscape.escape, 1, 186));
         if ((comptime feat.weak) and use_arc) {
             _ = addCtor(col, "WeakMap", wrapFn(WeakCollections.weakMapNew, 0, 11), 10);
             _ = addCtor(col, "WeakSet", wrapFn(WeakCollections.weakSetNew, 0, 12), 11);

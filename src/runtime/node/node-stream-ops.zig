@@ -577,7 +577,7 @@ pub const StreamPipeline = struct {
         const check_r = NodeStream.optBool(opt_v, "readable", s.isReadable());
         const check_w = NodeStream.optBool(opt_v, "writable", s.isWritable());
         const check_err = NodeStream.optBool(opt_v, "error", true);
-        const noop: V = if (is_promise) .undef else .{ .callable = .{ .code = finCleanupFn, .arity = 0, .named = 0, .env = null } };
+        const noop: V = if (is_promise) .undef else V.makeCall(.{ .code = finCleanupFn, .arity = 0, .named = 0, .env = null });
         if (check_err and !s.errored.isUndef()) return settleImmediate(is_promise, cb_opt, s.errored.read(), noop);
         const wait_close = s.emit_close and (!s.isReadable() or !s.isWritable() or (check_r and check_w));
         if ((!check_r or s.readable_ended) and (!check_w or s.writable_finished) and (!wait_close or s.closed)) return settleImmediate(is_promise, cb_opt, null, noop);

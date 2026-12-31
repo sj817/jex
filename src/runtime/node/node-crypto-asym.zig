@@ -427,8 +427,8 @@ pub const NodeCryptoAsym = struct {
                 return if (k.key_type != .secret) NodeCryptoEc.nodeAsymKeyDetails(k) else .undef;
             }
             if (eq(u8, name, "symmetricKeySize")) return if (k.key_type == .secret) Builtins.size(k.raw.len) else .undef;
-            if (eq(u8, name, "export")) return .{ .callable = .{ .code = keyExportFn, .arity = 0, .named = 0, .env = null } };
-            if (eq(u8, name, "equals")) return .{ .callable = .{ .code = keyEqualsFn, .arity = 1, .named = 0, .env = null } };
+            if (eq(u8, name, "export")) return V.makeCall(.{ .code = keyExportFn, .arity = 0, .named = 0, .env = null });
+            if (eq(u8, name, "equals")) return V.makeCall(.{ .code = keyEqualsFn, .arity = 1, .named = 0, .env = null });
             return .undef;
         }
         if (eq(u8, name, "extractable")) return boolean(k.extractable);

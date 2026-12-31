@@ -140,8 +140,8 @@ pub const NodeNapi = struct {
     }
     fn readNumVal(comptime T: type, env: ?NapiEnv, value: ?NapiValue, result: ?*T) NapiStatus {
         const v = reqVal(env, value, result != null) orelse return .invalid_arg;
-        if (v != .num) return .number_expected;
-        const n = v.num;
+        if (!v.isNum()) return .number_expected;
+        const n = v.asNum();
         result.?.* = switch (T) {
             i32 => toInt32(n),
             u32 => NumberBuiltin.toUint32(n),
@@ -157,8 +157,8 @@ pub const NodeNapi = struct {
         return n;
     }
     fn isObjLike(v: V) bool {
-        if (v == .callable) return true;
-        return v == .collection and v.collection.kind != .bigint and v.collection.kind != .symbol;
+        if (v.isCall()) return true;
+        return v.isCol() and v.asCol().kind != .bigint and v.asCol().kind != .symbol;
     }
     fn packPtr(p: usize) [2]V {
         const lo: u32 = @truncate(p);
@@ -166,8 +166,8 @@ pub const NodeNapi = struct {
         return .{ num(@floatFromInt(lo)), num(@floatFromInt(hi)) };
     }
     fn unpackPtr(lo_v: V, hi_v: V) usize {
-        const lo: usize = @as(u32, @intFromFloat(lo_v.num));
-        const hi: usize = @as(u32, @intFromFloat(hi_v.num));
+        const lo: usize = @as(u32, @intFromFloat(lo_v.asNum()));
+        const hi: usize = @as(u32, @intFromFloat(hi_v.asNum()));
         return if (comptime @bitSizeOf(usize) > 32) (hi << 32) | lo else lo;
     }
     fn nativeTrampoline(frame: Frame) V {
@@ -188,11 +188,11 @@ pub const NodeNapi = struct {
         return Callable.make(nativeTrampoline, 64, 0, &.{ cbp[0], cbp[1], datap[0], datap[1] });
     }
     fn hasNamedProp(obj: V, key: []const u8) bool {
-        if (obj == .callable) {
-            if (CallableProps.getProps(obj.callable)) |p| return p.lookup(key) != null or CallableProps.lookupProtoSlot(p, key) != null;
+        if (obj.isCall()) {
+            if (CallableProps.getProps(obj.asCall())) |p| return p.lookup(key) != null or CallableProps.lookupProtoSlot(p, key) != null;
             return eq(u8, key, "length") or eq(u8, key, "name") or eq(u8, key, "prototype");
         }
-        const c = obj.collection;
+        const c = obj.asCol();
         if (c.kind == .array) return eq(u8, key, "length") or c.lookup(key) != null or (if (c.props) |p| p.lookup(key) != null else false);
         if (c.kind == .object) {
             if (c.lookup(key) != null or CallableProps.lookupProtoSlot(c, key) != null) return true;
@@ -238,8 +238,8 @@ pub const NodeNapi = struct {
             Collection.make(false, &.{ str("name"), str(err_name), str("message"), RtHelpers.makeStr(msg), str("code"), RtHelpers.makeStr(code.?) })
         else
             Collection.make(false, &.{ str("name"), str(err_name), str("message"), RtHelpers.makeStr(msg) });
-        err.collection.is_error = true;
-        CallStack.attach(err.collection);
+        err.asCol().is_error = true;
+        CallStack.attach(err.asCol());
         return err;
     }
     fn throwNamedC(err_name: []const u8, env: ?NapiEnv, code: ?[*:0]const u8, msg: ?[*:0]const u8) NapiStatus {
@@ -250,8 +250,8 @@ pub const NodeNapi = struct {
     }
     fn throwDlopenFailed(msg: []u8) V {
         const err = Collection.make(false, &.{ str("name"), str("Error"), str("message"), String.adopt(msg), str("code"), str("ERR_DLOPEN_FAILED") });
-        err.collection.is_error = true;
-        CallStack.attach(err.collection);
+        err.asCol().is_error = true;
+        CallStack.attach(err.asCol());
         pending = err;
         return .undef;
     }
@@ -283,13 +283,13 @@ pub const NodeNapi = struct {
         if (!use_arc) fail("process.dlopen requires ARC");
         const mod_v = Builtins.arg(args, 0);
         const file_v = Builtins.arg(args, 1);
-        if (mod_v != .collection or mod_v.collection.kind != .object) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"module\" argument must be of type object");
-        if (file_v != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"filename\" argument must be of type string");
+        if (!mod_v.isCol() or mod_v.asCol().kind != .object) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"module\" argument must be of type object");
+        if (!file_v.isStr()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"filename\" argument must be of type string");
         var flags: c_int = if (comptime builtin.os.tag == .windows) 0 else PosixDl.RTLD_LAZY;
         const flags_v = Builtins.arg(args, 2);
-        if (flags_v == .num and std.math.isFinite(flags_v.num)) flags = @intCast(toInt32(flags_v.num));
+        if (flags_v.isNum() and std.math.isFinite(flags_v.asNum())) flags = @intCast(toInt32(flags_v.asNum()));
         pending_registered_mod = null;
-        const lib = openNativeLib(file_v.str.bytes, flags) orelse return .undef;
+        const lib = openNativeLib(file_v.asStr().bytes, flags) orelse return .undef;
         var init_fn: ?NapiRegisterFn = null;
         if (pending_registered_mod) |pmod| {
             pending_registered_mod = null;
@@ -297,10 +297,10 @@ pub const NodeNapi = struct {
         }
         const register = init_fn orelse lookupRegisterSymbol(lib) orelse {
             closeLib(lib);
-            return throwDlopenFailed(std.fmt.allocPrint(allocator, "Module did not self-register: '{s}'", .{file_v.str.bytes}) catch @panic("out of memory"));
+            return throwDlopenFailed(std.fmt.allocPrint(allocator, "Module did not self-register: '{s}'", .{file_v.asStr().bytes}) catch @panic("out of memory"));
         };
         loaded_libs.append(allocator, lib) catch @panic("out of memory");
-        const exports_v: V = if (mod_v.collection.lookup("exports")) |slot| slot.read() else blk: {
+        const exports_v: V = if (mod_v.asCol().lookup("exports")) |slot| slot.read() else blk: {
             const fresh = Collection.make(false, &.{});
             CollectionOps.define(mod_v, str("exports"), fresh.read());
             break :blk fresh;
@@ -347,14 +347,14 @@ const NapiExports = struct {
     }
     pub export fn napi_typeof(env: Env, value: Val, result: ?*N.NapiValueType) callconv(.c) St {
         const v = N.reqVal(env, value, result != null) orelse return .invalid_arg;
-        result.?.* = switch (v) {
+        result.?.* = switch (v.view()) {
             .undef => .undefined,
             .nil => .null,
-            .boolean => .boolean,
-            .num => .number,
-            .str => .string,
-            .callable => .function,
-            .collection => |c| blk: {
+            .asBool() => .asBool(),
+            .asNum() => .number,
+            .asStr() => .string,
+            .asCall() => .function,
+            .asCol() => |c| blk: {
                 if (comptime feat.bigint) if (c.kind == .bigint) break :blk .bigint;
                 if (comptime feat.symbol) if (c.kind == .symbol) break :blk .symbol;
                 if (comptime feat.proxy) if (c.kind == .proxy) break :blk if (c.data.proxy.?.is_callable) .function else .object;
@@ -374,7 +374,7 @@ const NapiExports = struct {
     }
     pub export fn napi_get_value_bool(env: Env, value: Val, result: ?*bool) callconv(.c) St {
         const v = N.reqVal(env, value, result != null) orelse return .invalid_arg;
-        return if (v == .boolean) N.setOut(bool, env, result, v.boolean) else .boolean_expected;
+        return if (v.isBool()) N.setOut(bool, env, result, v.asBool()) else .boolean_expected;
     }
     pub export fn napi_create_int32(env: Env, value: i32, result: ?*Val) callconv(.c) St {
         return N.outVal(env, result, num(@floatFromInt(value)));
@@ -409,8 +409,8 @@ const NapiExports = struct {
     }
     pub export fn napi_get_value_string_utf8(env: Env, value: Val, buf: ?[*]u8, bufsize: usize, result: ?*usize) callconv(.c) St {
         const v = N.reqVal(env, value, true) orelse return .invalid_arg;
-        if (v != .str) return .string_expected;
-        const bytes = v.str.bytes;
+        if (!v.isStr()) return .string_expected;
+        const bytes = v.asStr().bytes;
         const dst = buf orelse return N.writeOpt(usize, result, bytes.len);
         if (bufsize == 0) return N.writeOpt(usize, result, 0);
         var n = @min(bytes.len, bufsize - 1);
@@ -430,7 +430,7 @@ const NapiExports = struct {
     }
     pub export fn napi_get_global(env: Env, result: ?*Val) callconv(.c) St {
         if (env == null or result == null) return .invalid_arg;
-        if (N.global_obj == .undef) N.global_obj = Collection.make(false, &.{});
+        if (N.global_obj.isUndef()) N.global_obj = Collection.make(false, &.{});
         return N.outVal(env, result, N.global_obj.read());
     }
     pub export fn napi_create_object(env: Env, result: ?*Val) callconv(.c) St {
@@ -479,15 +479,15 @@ const NapiExports = struct {
         if (env == null or result == null) return .invalid_arg;
         const arr = Collection.make(true, &.{});
         if (length > 0) {
-            arr.collection.allocItems(length);
-            @memset(arr.collection.items, .undef);
+            arr.asCol().allocItems(length);
+            @memset(arr.asCol().items, .undef);
         }
         return N.outVal(env, result, arr);
     }
     pub export fn napi_get_array_length(env: Env, value: Val, result: ?*u32) callconv(.c) St {
         const v = N.reqVal(env, value, result != null) orelse return .invalid_arg;
-        if (v != .collection or v.collection.kind != .array) return .array_expected;
-        return N.setOut(u32, env, result, @intCast(v.collection.items.len));
+        if (!v.isCol() or v.asCol().kind != .array) return .array_expected;
+        return N.setOut(u32, env, result, @intCast(v.asCol().items.len));
     }
     pub export fn napi_set_element(env: Env, object: Val, index: u32, value: Val) callconv(.c) St {
         return N.setPropOrElem(env, object, null, index, false, value);
@@ -497,7 +497,7 @@ const NapiExports = struct {
     }
     pub export fn napi_is_array(env: Env, value: Val, result: ?*bool) callconv(.c) St {
         const v = N.reqVal(env, value, result != null) orelse return .invalid_arg;
-        return N.setOut(bool, env, result, v == .collection and v.collection.kind == .array);
+        return N.setOut(bool, env, result, v.isCol() and v.asCol().kind == .array);
     }
     pub export fn napi_create_buffer(env: Env, length: usize, data: ?*?[*]u8, result: ?*Val) callconv(.c) St {
         return N.makeBuf(env, length, null, false, data, result);
@@ -508,14 +508,14 @@ const NapiExports = struct {
     pub export fn napi_get_buffer_info(env: Env, value: Val, data: ?*?[*]u8, length: ?*usize) callconv(.c) St {
         const v = N.reqVal(env, value, true) orelse return .invalid_arg;
         if (comptime !feat.binary) return .object_expected;
-        if (v != .collection or v.collection.kind != .bytes) return .object_expected;
-        const s = v.collection.data.bytes.?.slice();
+        if (!v.isCol() or v.asCol().kind != .bytes) return .object_expected;
+        const s = v.asCol().data.bytes.?.slice();
         if (data) |dp| dp.* = s.ptr;
         return N.writeOpt(usize, length, s.len);
     }
     pub export fn napi_is_buffer(env: Env, value: Val, result: ?*bool) callconv(.c) St {
         const v = N.reqVal(env, value, result != null) orelse return .invalid_arg;
-        return N.setOut(bool, env, result, if (comptime feat.binary) v == .collection and v.collection.kind == .bytes and v.collection.data.bytes.?.is_buffer else false);
+        return N.setOut(bool, env, result, if (comptime feat.binary) v.isCol() and v.asCol().kind == .bytes and v.asCol().data.bytes.?.is_buffer else false);
     }
     pub export fn napi_create_function(env: Env, utf8name: ?[*]const u8, length: usize, cb: ?N.NapiCallback, data: ?*anyopaque, result: ?*Val) callconv(.c) St {
         _ = .{ utf8name, length };
@@ -540,7 +540,7 @@ const NapiExports = struct {
     }
     pub export fn napi_call_function(env: Env, recv: Val, func: Val, argc: usize, args_in: ?[*]const Val, result: ?*Val) callconv(.c) St {
         const fn_v = N.reqVal(env, func, argc == 0 or args_in != null) orelse return .invalid_arg;
-        if (fn_v != .callable) return .function_expected;
+        if (!fn_v.isCall()) return .function_expected;
         const recv_v: V = if (recv) |r| (N.getVal(r) orelse return .invalid_arg) else .undef;
         const call_args = allocator.alloc(V, argc) catch @panic("out of memory");
         defer allocator.free(call_args);
@@ -551,7 +551,7 @@ const NapiExports = struct {
             };
             call_args[i] = av.read();
         }
-        const res = fn_v.callable.callWithReceiver(recv_v, call_args);
+        const res = fn_v.asCall().callWithReceiver(recv_v, call_args);
         if (pending != null) {
             res.drop();
             return .pending_exception;
@@ -561,13 +561,13 @@ const NapiExports = struct {
     }
     pub export fn napi_create_error(env: Env, code: Val, msg: Val, result: ?*Val) callconv(.c) St {
         const msg_v = N.reqVal(env, msg, result != null) orelse return .invalid_arg;
-        if (msg_v != .str) return .string_expected;
+        if (!msg_v.isStr()) return .string_expected;
         const code_s: ?[]const u8 = if (code) |cv| blk: {
             const cval = N.getVal(cv) orelse return .invalid_arg;
-            if (cval != .str) return .string_expected;
-            break :blk cval.str.bytes;
+            if (!cval.isStr()) return .string_expected;
+            break :blk cval.asStr().bytes;
         } else null;
-        return N.outVal(env, result, N.makeNamedErrObj("Error", code_s, msg_v.str.bytes));
+        return N.outVal(env, result, N.makeNamedErrObj("Error", code_s, msg_v.asStr().bytes));
     }
     pub export fn napi_throw(env: Env, err_val: Val) callconv(.c) St {
         const v = N.reqVal(env, err_val, true) orelse return .invalid_arg;

@@ -300,7 +300,7 @@ pub fn emitNumStepLocal(e: anytype, slot: usize, inc: bool, prefix: bool) WriteE
 fn emitNumMath(e: anytype, args: []const Json, pure: bool) WriteError!void {
     const name = args[0].string;
     const margs = args[1..];
-    if (is(name, "random")) return e.put("NumberBuiltin.mathRandom().num");
+    if (is(name, "random")) return e.put("NumberBuiltin.mathRandom().asNum()");
     if (is(name, "hypot")) {
         if (margs.len == 0) return e.put("@as(f64, 0.0)");
         if (margs.len == 1) {
@@ -341,7 +341,7 @@ fn tryEmitNumBuiltin(e: anytype, args: []const Json, pure: bool) WriteError!bool
     const name = args[0].string;
     const bargs = args[1..];
     if (is(name, "date_now") or is(name, "perf_now")) {
-        try e.out.print("Builtins.call(\"{s}\", &.{{}}).num", .{name});
+        try e.out.print("Builtins.call(\"{s}\", &.{{}}).asNum()", .{name});
         return true;
     }
     if (bargs.len == 0) {

@@ -114,8 +114,8 @@ pub const Class = struct {
         table[slot].inst_cap_hint = @intCast(@min(cap, 16));
     }
     fn idOf(value: V) usize {
-        if (value != .collection or !value.collection.is_class) fail("expected class constructor");
-        return value.collection.class_id.?;
+        if (!value.isCol() or !value.asCol().is_class) fail("expected class constructor");
+        return value.asCol().class_id.?;
     }
     fn register(slot: usize, next_parent: ?usize, err_name: ?[]const u8, methods: []const Method, reuse: bool) V {
         const prev = table[slot];
@@ -143,9 +143,9 @@ pub const Class = struct {
         };
         resetFindCache();
         const value = Collection.make(false, &.{});
-        value.collection.is_class = true;
-        value.collection.class_id = slot;
-        value.collection.shape_id = cls_s;
+        value.asCol().is_class = true;
+        value.asCol().class_id = slot;
+        value.asCol().shape_id = cls_s;
         return value;
     }
     fn create(slot: usize, parent: V, derived: bool, methods: []const Method) V {
@@ -223,7 +223,7 @@ pub const Class = struct {
         var cursor: ?usize = start;
         while (cursor) |id| : (cursor = table[id].parent) {
             if (comptime globals.len > 0) if (id < globals.len) if (globals[id]) |gv| {
-                if (gv == .collection and gv.collection.props != null) return true;
+                if (gv.isCol() and gv.asCol().props != null) return true;
             };
         }
         return false;
@@ -236,7 +236,7 @@ pub const Class = struct {
         while (cursor) |id| : (cursor = table[id].parent) {
             if (any_computed_accessor and table[id].has_accessors) return false;
             if (comptime globals.len > 0) if (id < globals.len) if (globals[id]) |gv| {
-                if (gv == .collection and gv.collection.props != null) return false;
+                if (gv.isCol() and gv.asCol().props != null) return false;
             };
         }
         return true;
@@ -249,10 +249,10 @@ pub const Class = struct {
         fields(slot, globalSlot(slot).*, .statics);
     }
     fn isCtorOverride(v: V) bool {
-        if (v == .callable) return true;
-        if (v != .collection) return false;
-        if ((comptime feat.bigint) and v.collection.kind == .bigint) return false;
-        if ((comptime feat.symbol) and v.collection.kind == .symbol) return false;
+        if (v.isCall()) return true;
+        if (!v.isCol()) return false;
+        if ((comptime feat.bigint) and v.asCol().kind == .bigint) return false;
+        if ((comptime feat.symbol) and v.asCol().kind == .symbol) return false;
         return true;
     }
     fn isArrayBase(start: usize) bool {
@@ -261,10 +261,10 @@ pub const Class = struct {
     }
     fn initBuiltinArray(receiver: V, args: []const V) void {
         defer Builtins.release(args);
-        const a = receiver.collection;
+        const a = receiver.asCol();
         if (args.len == 0) return;
-        if (args.len == 1 and args[0] == .num) {
-            const n = args[0].num;
+        if (args.len == 1 and args[0].isNum()) {
+            const n = args[0].asNum();
             if (!std.math.isFinite(n) or n < 0 or n > 4294967295.0 or @trunc(n) != n) {
                 _ = Flow.throwError("RangeError", "Invalid array length");
                 return;
@@ -289,15 +289,15 @@ pub const Class = struct {
             }
             if (find(id, .setter, name) != null) return .undef;
             if (find(id, .method, name)) |m|
-                return .{ .callable = .{ .code = m.code, .arity = 0, .named = 0, .env = null } };
+                return V.makeCall(.{ .code = m.code, .arity = 0, .named = 0, .env = null });
         }
         if (std.mem.eql(u8, name, "constructor")) return globalSlot(self.class_id.?).read();
         return lookupDynProp(self, name, base);
     }
     fn tryCallArrayMethod(name: []const u8, base: V, args: []const V) ?V {
-        var cursor = base.collection.class_id;
+        var cursor = base.asCol().class_id;
         while (cursor) |slot| : (cursor = table[slot].parent) {
-            if (!table[slot].method_const) if (globalSlot(slot).collection.props) |p| {
+            if (!table[slot].method_const) if (globalSlot(slot).asCol().props) |p| {
                 if (p.lookup(name)) |sl| return CallableProps.invokeSlot(sl, base, args);
             };
             if (find(slot, .method, name)) |m| {
@@ -338,10 +338,10 @@ pub const Class = struct {
         fail("unknown class method");
     }
     fn callParentMethod(slot: usize, receiver: V, name: []const u8, args: []const V) V {
-        const kind: Kind = if (receiver.collection.is_class) .static_method else .method;
+        const kind: Kind = if (receiver.asCol().is_class) .static_method else .method;
         var cursor = table[slot].parent;
         while (cursor) |id| : (cursor = table[id].parent) {
-            if (!receiver.collection.is_class and !table[id].method_const) if (globalSlot(id).collection.props) |p| {
+            if (!receiver.asCol().is_class and !table[id].method_const) if (globalSlot(id).asCol().props) |p| {
                 if (p.lookup(name)) |sl| return CallableProps.invokeSlot(sl, receiver, args);
             };
             if (find(id, kind, name)) |m| {
@@ -349,10 +349,10 @@ pub const Class = struct {
                 return m.code(.{ .receiver = receiver, .args = args });
             }
         }
-        if (!receiver.collection.is_class and receiver.collection.kind == .array and isArrayBase(slot)) {
+        if (!receiver.asCol().is_class and receiver.asCol().kind == .array and isArrayBase(slot)) {
             defer receiver.drop();
             defer Builtins.release(args);
-            return callArraySuperMethod(name, receiver, receiver.collection, args);
+            return callArraySuperMethod(name, receiver, receiver.asCol(), args);
         }
         receiver.drop();
         Builtins.release(args);
@@ -395,12 +395,12 @@ pub const Class = struct {
     }
     fn defineComputed(args: []const V) V {
         defer Builtins.release(args);
-        const slot: usize = @intFromFloat(Builtins.arg(args, 0).num);
+        const slot: usize = @intFromFloat(Builtins.arg(args, 0).asNum());
         const is_static = Builtins.arg(args, 1).truthy();
-        const kind = Builtins.arg(args, 2).str.bytes;
+        const kind = Builtins.arg(args, 2).asStr().bytes;
         const key_v = Builtins.arg(args, 3);
         const fn_v = Builtins.arg(args, 4);
-        const cls = globalSlot(slot).collection;
+        const cls = globalSlot(slot).asCol();
         if (!std.mem.eql(u8, kind, "method")) {
             table[slot].has_accessors = true;
             any_computed_accessor = true;
@@ -408,8 +408,8 @@ pub const Class = struct {
             bumpProtoEpoch();
         } else if (!is_static) invalidateProto(slot);
         const dst = if (is_static) cls else CallableProps.ensureExpando(cls);
-        if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
-            const sid = key_v.collection.data.symbol.?.id;
+        if (comptime feat.symbol) if (key_v.isCol() and key_v.asCol().kind == .symbol) {
+            const sid = key_v.asCol().data.symbol.?.id;
             if (std.mem.eql(u8, kind, "method")) {
                 if (dst.lookupSymbol(sid)) |sl| sl.replace(fn_v.read()) else CallableProps.appendRaw(dst, key_v.read(), fn_v.read());
                 return .undef;
@@ -425,11 +425,11 @@ pub const Class = struct {
         const k = Objects.keyString(key_v);
         defer k.drop();
         if (std.mem.eql(u8, kind, "method")) {
-            if (dst.lookup(k.str.bytes)) |sl| sl.replace(fn_v.read()) else CallableProps.appendRaw(dst, k.read(), fn_v.read());
+            if (dst.lookup(k.asStr().bytes)) |sl| sl.replace(fn_v.read()) else CallableProps.appendRaw(dst, k.read(), fn_v.read());
             return .undef;
         }
         const prefix = if (std.mem.eql(u8, kind, "get")) "\x00g:" else "\x00s:";
-        const mk = std.mem.concat(allocator, u8, &.{ prefix, k.str.bytes }) catch @panic("out of memory");
+        const mk = std.mem.concat(allocator, u8, &.{ prefix, k.asStr().bytes }) catch @panic("out of memory");
         if (dst.lookup(mk)) |sl| {
             allocator.free(mk);
             sl.replace(fn_v.read());
@@ -443,16 +443,16 @@ pub const Class = struct {
         var pbuf: [40]u8 = undefined;
         const sk = std.fmt.bufPrint(&pbuf, "\x00ss:{d}", .{sid}) catch unreachable;
         while (cursor) |id| : (cursor = table[id].parent) {
-            const cls = globalSlot(id).collection;
+            const cls = globalSlot(id).asCol();
             const src = if (self.is_class) cls else (cls.props orelse continue);
             if (src.lookupSymbol(sid)) |sl| return sl.read();
             if (src.lookup(gk)) |g| {
-                if (g.* != .callable) return .undef;
+                if (!g.isCall()) return .undef;
                 const guard = base.read();
                 defer guard.drop();
                 const gf = g.read();
                 defer gf.drop();
-                return gf.callable.callWithReceiver(base, &.{});
+                return gf.asCall().callWithReceiver(base, &.{});
             }
             if (src.lookup(sk) != null) return .undef;
         }
@@ -462,7 +462,7 @@ pub const Class = struct {
         if (cls.class_id) |cid| invalidateProto(cid);
         const p = CallableProps.ensureExpando(cls);
         p.class_id = cls.class_id;
-        return (V{ .collection = p }).read();
+        return V.makeCol(p).read();
     }
     fn protoOf(c: *Collection) ?V {
         const cid = c.class_id orelse return null;
@@ -473,35 +473,35 @@ pub const Class = struct {
             return if (pid < globals.len and globals[pid] != null) globals[pid].?.read() else null;
         }
         const cls_v = globals[cid] orelse return null;
-        if (cls_v.collection.props != null and cls_v.collection.props.?.id == c.id) {
+        if (cls_v.asCol().props != null and cls_v.asCol().props.?.id == c.id) {
             const pid = table[cid].parent orelse return null;
-            return if (pid < globals.len and globals[pid] != null) ensurePrototype(globals[pid].?.collection) else null;
+            return if (pid < globals.len and globals[pid] != null) ensurePrototype(globals[pid].?.asCol()) else null;
         }
-        return ensurePrototype(cls_v.collection);
+        return ensurePrototype(cls_v.asCol());
     }
     fn lookupDynProp(self: *Collection, name: []const u8, base: V) ?V {
         if (self.is_class) return null;
         var cursor = self.class_id;
         while (cursor) |id| : (cursor = table[id].parent) {
-            const p = globalSlot(id).collection.props orelse continue;
+            const p = globalSlot(id).asCol().props orelse continue;
             if (p.lookup(name)) |sl| return sl.read();
             if (LangOps.lookupAccessor(p, "\x00g:", name)) |g| {
-                if (g.* != .callable) return .undef;
+                if (!g.isCall()) return .undef;
                 const guard = base.read();
                 defer guard.drop();
                 const gf = g.read();
                 defer gf.drop();
-                return gf.callable.callWithReceiver(base, &.{});
+                return gf.asCall().callWithReceiver(base, &.{});
             }
             if (LangOps.lookupAccessor(p, "\x00s:", name) != null) return .undef;
         }
         return null;
     }
     fn tryCall(comptime name: []const u8, start: usize, receiver: V, args: []const V) ?V {
-        const kind: Kind = if (receiver.collection.is_class) .static_method else .method;
+        const kind: Kind = if (receiver.asCol().is_class) .static_method else .method;
         var cursor: ?usize = start;
         while (cursor) |slot| : (cursor = table[slot].parent) {
-            if (!receiver.collection.is_class and !table[slot].method_const) if (globalSlot(slot).collection.props) |p| {
+            if (!receiver.asCol().is_class and !table[slot].method_const) if (globalSlot(slot).asCol().props) |p| {
                 if (p.lookup(name)) |sl| return CallableProps.invokeSlot(sl, receiver, args);
             };
             if (find(slot, kind, name)) |m| {
@@ -509,8 +509,8 @@ pub const Class = struct {
                 return m.code(.{ .receiver = receiver, .args = args });
             }
         }
-        if (comptime feat.events) if (!receiver.collection.is_class) {
-            if (receiver.collection.lookup("\x00ee")) |ee_sl| {
+        if (comptime feat.events) if (!receiver.asCol().is_class) {
+            if (receiver.asCol().lookup("\x00ee")) |ee_sl| {
                 defer receiver.drop();
                 defer Builtins.release(args);
                 return NodeEvents.emitterSubMethod(name, receiver, ee_sl.*, args);
@@ -526,7 +526,7 @@ pub const Class = struct {
     }
     fn callDyn(start: usize, receiver: V, name: []const u8, args: []const V) V {
         defer receiver.drop();
-        const kind: Kind = if (receiver.collection.is_class) .static_method else .method;
+        const kind: Kind = if (receiver.asCol().is_class) .static_method else .method;
         var cursor: ?usize = start;
         while (cursor) |slot| : (cursor = table[slot].parent) {
             if (find(slot, kind, name)) |m| return m.code(.{ .receiver = receiver, .args = args });
@@ -538,7 +538,7 @@ pub const Class = struct {
             .construct => {
                 defer target.base.drop();
                 if (comptime feat.proxy) if (ProxyOps.isProxy(target.base)) return ProxyOps.trapConstruct(target.base, args, target.base);
-                if (target.base == .callable) return CallableProps.construct(target.base.callable, args);
+                if (target.base.isCall()) return CallableProps.construct(target.base.asCall(), args);
                 const slot = idOf(target.base);
                 const cls = &table[slot];
                 const is_arr = if (cls.valid_epoch == proto_epoch) cls.is_array else isArrayBase(slot);
@@ -548,9 +548,9 @@ pub const Class = struct {
                     Collection.next_id += 1;
                     const c = Collection.createWithCap(.object, 0, cap, Collection.next_id);
                     c.shape_id = cls.inst_shape;
-                    break :blk .{ .collection = c };
+                    break :blk V.makeCol(c);
                 };
-                receiver.collection.class_id = slot;
+                receiver.asCol().class_id = slot;
                 if (run(slot, receiver, args)) |override| {
                     receiver.drop();
                     return override;
@@ -560,7 +560,7 @@ pub const Class = struct {
                     return .undef;
                 }
                 if (!is_arr) {
-                    const n = receiver.collection.items.len;
+                    const n = receiver.asCol().items.len;
                     const hint = cls.inst_cap_hint;
                     if (hint == 0xFF or (n <= 16 and n > hint)) cls.inst_cap_hint = @intCast(@min(n, 16));
                 }
@@ -582,10 +582,10 @@ pub const Class = struct {
     fn instance(value: V, constructor: V) V {
         defer value.drop();
         defer constructor.drop();
-        if (constructor == .callable) return boolean(CallableProps.isInstanceOf(value, constructor.callable));
+        if (constructor.isCall()) return boolean(CallableProps.isInstanceOf(value, constructor.asCall()));
         const expected = idOf(constructor);
-        if (value != .collection or value.collection.is_class) return boolean(false);
-        var cursor = value.collection.class_id;
+        if (!value.isCol() or value.asCol().is_class) return boolean(false);
+        var cursor = value.asCol().class_id;
         while (cursor) |slot| : (cursor = table[slot].parent) {
             if (slot == expected) return boolean(true);
         }

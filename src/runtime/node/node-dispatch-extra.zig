@@ -426,57 +426,57 @@ pub const NodeDispatchExtra = struct {
             .array_buffer => if (comptime feat.binary) blk: {
                 const copy = Collection.create(.array_buffer, 0, self.id);
                 copy.data = .{ .array_buffer = self.data.array_buffer.?.clone() };
-                break :blk .{ .collection = copy };
+                break :blk V.makeCol(copy);
             } else unreachable,
             .typed_array => if (comptime feat.binary) blk: {
                 const copy = Collection.create(.typed_array, 0, self.id);
                 copy.data = .{ .typed_array = self.data.typed_array.?.clone() };
-                break :blk .{ .collection = copy };
+                break :blk V.makeCol(copy);
             } else unreachable,
             .data_view => if (comptime feat.binary) blk: {
                 const copy = Collection.create(.data_view, 0, self.id);
                 copy.data = .{ .data_view = self.data.data_view.?.clone() };
-                break :blk .{ .collection = copy };
+                break :blk V.makeCol(copy);
             } else unreachable,
             .blob => if (comptime feat.binary) blk: {
                 const copy = Collection.create(.blob, 0, self.id);
                 copy.data = .{ .blob = self.data.blob.?.clone() };
-                break :blk .{ .collection = copy };
+                break :blk V.makeCol(copy);
             } else unreachable,
             .form_data => if (comptime feat.http_web) blk: {
                 const copy = Collection.create(.form_data, 0, self.id);
                 copy.data = .{ .form_data = self.data.form_data.?.clone() };
-                break :blk .{ .collection = copy };
+                break :blk V.makeCol(copy);
             } else unreachable,
             .crypto_key => if (comptime feat.crypto_asym) blk: {
                 const copy = Collection.create(.crypto_key, 0, self.id);
                 copy.data = .{ .crypto_key = self.data.crypto_key.?.clone() };
-                break :blk .{ .collection = copy };
+                break :blk V.makeCol(copy);
             } else unreachable,
             .x509_cert => if (comptime feat.crypto_asym) blk: {
                 const copy = Collection.create(.x509_cert, 0, self.id);
                 copy.data = .{ .x509_cert = self.data.x509_cert.?.clone() };
-                break :blk .{ .collection = copy };
+                break :blk V.makeCol(copy);
             } else unreachable,
             .mime_type => if (comptime feat.util_web) blk: {
                 const copy = Collection.create(.mime_type, 0, self.id);
                 copy.data = .{ .mime_type = self.data.mime_type.?.clone() };
-                break :blk .{ .collection = copy };
+                break :blk V.makeCol(copy);
             } else unreachable,
             .mime_params => if (comptime feat.util_web) blk: {
                 const copy = Collection.create(.mime_params, 0, self.id);
                 copy.data = .{ .mime_params = self.data.mime_params.?.clone() };
-                break :blk .{ .collection = copy };
+                break :blk V.makeCol(copy);
             } else unreachable,
             .net_blocklist => if (comptime feat.net) blk: {
                 const copy = Collection.create(.net_blocklist, 0, self.id);
                 copy.data = .{ .net_blocklist = self.data.net_blocklist.?.clone() };
-                break :blk .{ .collection = copy };
+                break :blk V.makeCol(copy);
             } else unreachable,
             .net_sockaddr => if (comptime feat.net) blk: {
                 const copy = Collection.create(.net_sockaddr, 0, self.id);
                 copy.data = .{ .net_sockaddr = self.data.net_sockaddr.?.clone() };
-                break :blk .{ .collection = copy };
+                break :blk V.makeCol(copy);
             } else unreachable,
             .weak_map, .weak_set => fail("WeakMap and WeakSet require ARC"),
             .fs_dir => fail("fs.Dir requires ARC"),
@@ -660,7 +660,7 @@ pub const NodeDispatchExtra = struct {
         return false;
     }
     fn extendedMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const k = base.collection.kind;
+        const k = base.asCol().kind;
         inline for (extra_methods) |sp| {
             if (comptime sp[1] and matchMethod(sp[4], name)) {
                 if (k == sp[0]) return @field(sp[2], sp[3])(name, base, args);

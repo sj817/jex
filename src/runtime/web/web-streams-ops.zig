@@ -295,7 +295,7 @@ pub const WebStreamOps = struct {
             if (res.isCol() and res.asCol().kind == .promise) {
                 ws.w_in_flight = true;
                 ws.w_in_flight_size = req.size;
-                WebStreams.attach2(res.asCol(), writeStepOk, writeStepErr, &.{ .{ .collection = ws_col }, .{ .collection = req.promise }, boolean(req.is_close) });
+                WebStreams.attach2(res.asCol(), writeStepOk, writeStepErr, &.{ V.makeCol(ws_col), V.makeCol(req.promise), boolean(req.is_close) });
                 res.drop();
                 req.promise.drop();
                 return;
@@ -444,7 +444,7 @@ pub const WebStreamOps = struct {
         if (st.items[if (abort_writer) @as(usize, 4) else 5].asBool()) return pipeFinish(st, reason);
         const p = if (abort_writer) abortDispatch(st.items[1].asCol(), reason) else cancelDispatch(st.items[0].asCol(), reason);
         defer p.drop();
-        WebStreams.attach2(p.asCol(), pipeAfterErr, pipeAfterErr, &.{ .{ .collection = st }, reason });
+        WebStreams.attach2(p.asCol(), pipeAfterErr, pipeAfterErr, &.{ V.makeCol(st), reason });
         reason.drop();
     }
     fn pipeOnWriteOk(frame: Frame) V {
@@ -470,12 +470,12 @@ pub const WebStreamOps = struct {
             }
             const cp = closeDispatch(st.items[1].asCol());
             defer cp.drop();
-            WebStreams.attach2(cp.asCol(), pipeAfterErr, pipeCloseErr, &.{.{ .collection = st }});
+            WebStreams.attach2(cp.asCol(), pipeAfterErr, pipeCloseErr, &.{V.makeCol(st)});
             return .undef;
         }
         const wp = writerWrite(st.items[1].asCol(), res.asCol().lookup("value").?.*);
         defer wp.drop();
-        WebStreams.attach2(wp.asCol(), pipeOnWriteOk, pipeOnErr, &.{ .{ .collection = st }, boolean(false) });
+        WebStreams.attach2(wp.asCol(), pipeOnWriteOk, pipeOnErr, &.{ V.makeCol(st), boolean(false) });
         return .undef;
     }
     fn pipeStep(st: *Collection) void {
@@ -485,7 +485,7 @@ pub const WebStreamOps = struct {
         if (dst.w_state == .closed or dst.w_closing) return pipeFailWith(st, Flow.makeNamedError("TypeError", str("Cannot pipe to a closed WritableStream")), false);
         const rp = readerRead(st.items[0].asCol());
         defer rp.drop();
-        WebStreams.attach2(rp.asCol(), pipeOnReadOk, pipeOnErr, &.{ .{ .collection = st }, boolean(true) });
+        WebStreams.attach2(rp.asCol(), pipeOnReadOk, pipeOnErr, &.{ V.makeCol(st), boolean(true) });
     }
     fn pipeToInternal(src_col: *Collection, dst_col: *Collection, opts: V) V {
         const reader_v = acquireLock(src_col, false);
@@ -527,7 +527,7 @@ pub const WebStreamOps = struct {
         }
         const pipe_p = pipeToInternal(src_col, w_v.asCol(), Builtins.arg(args, 1));
         defer pipe_p.drop();
-        PromiseBuiltin.attachReaction(pipe_p.asCol(), .{ .on_rejected = .{ .callable = .{ .code = WebStreams.resolveUndefFn, .arity = 1, .named = 0, .env = null } } });
+        PromiseBuiltin.attachReaction(pipe_p.asCol(), .{ .on_rejected = V.makeCall(.{ .code = WebStreams.resolveUndefFn, .arity = 1, .named = 0, .env = null }) });
         return r_v;
     }
     fn cloneChunk(v: V) V {
@@ -573,8 +573,8 @@ pub const WebStreamOps = struct {
         if (t.reading) return;
         const rc = t.reader_col orelse return;
         t.reading = true;
-        const b0: V = if (t.branch_col[0]) |c| .{ .collection = c } else .undef;
-        const b1: V = if (t.branch_col[1]) |c| .{ .collection = c } else .undef;
+        const b0: V = if (t.branch_col[0]) |c| V.makeCol(c) else .undef;
+        const b1: V = if (t.branch_col[1]) |c| V.makeCol(c) else .undef;
         const rp = readerRead(rc);
         defer rp.drop();
         WebStreams.attach2(rp.asCol(), teeOnReadOk, teeOnReadErr, &.{ b0, b1 });

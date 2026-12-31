@@ -75,7 +75,7 @@ pub const Builtins = struct {
         return num(@floatFromInt(n));
     }
     fn asText(v: V, buf: *[64]u8) []const u8 {
-        if (v == .num and v.num == 0) return "0";
+        if (v.isNum() and v.asNum() == 0) return "0";
         return v.text(buf);
     }
     fn math(comptime name: []const u8, args: []const V) V {
@@ -121,7 +121,7 @@ pub const Builtins = struct {
         return if (std.math.isNan(n)) 0 else @trunc(n);
     }
     fn position(v: V, len: usize, fallback: usize, relative: bool) usize {
-        if (v == .undef) return fallback;
+        if (v.isUndef()) return fallback;
         const limit: f64 = @floatFromInt(len);
         var n = integer(v);
         if (relative and n < 0) n += limit;
@@ -139,7 +139,7 @@ pub const Builtins = struct {
         defer release(args);
         const v = arg(args, 0);
         if (comptime feat.proxy) if (ProxyOps.isProxy(v)) return ProxyOps.isArray(v);
-        return boolean(v == .collection and v.collection.kind == .array);
+        return boolean(v.isCol() and v.asCol().kind == .array);
     }
     fn callCoreExtra(comptime name: []const u8, args: []const V) ?V {
         if (comptime feat.obj_extra) {
@@ -270,8 +270,8 @@ pub const Builtins = struct {
         }
         if (comptime eq(u8, name, "regex_aot_replace")) {
             if (args.len >= 6 and args[0].isNum() and args[0].asNum() >= 0 and args[3].isStr()) {
-                const req_g = args[5] == .boolean and args[5].boolean;
-                if (!req_g or (args[2] == .str and std.mem.indexOfScalar(u8, args[2].str.bytes, 'g') != null)) {
+                const req_g = args[5].isBool() and args[5].asBool();
+                if (!req_g or (args[2].isStr() and std.mem.indexOfScalar(u8, args[2].asStr().bytes, 'g') != null)) {
                     var caps: [32]isize = undefined;
                     const rid: usize = @intFromFloat(args[0].asNum());
                     if (jex_re_aot_dispatch(rid, args[3].asStr().bytes, 0, false, &caps) == .missed) {
@@ -288,7 +288,7 @@ pub const Builtins = struct {
                 var caps: [32]isize = undefined;
                 const rid: usize = @intFromFloat(args[0].asNum());
                 if (jex_re_aot_dispatch(rid, args[3].asStr().bytes, 0, false, &caps) == .missed) {
-                    const raw_lim = if (args.len < 5 or args[4] == .undef) 4294967295.0 else integer(args[4]);
+                    const raw_lim = if (args.len < 5 or args[4].isUndef()) 4294967295.0 else integer(args[4]);
                     const lim: usize = if (std.math.isFinite(raw_lim)) @intFromFloat(@mod(raw_lim, 4294967296.0)) else 0;
                     if (lim == 0) {
                         release(args);
@@ -464,7 +464,7 @@ pub const Builtins = struct {
         };
     }
     fn dispatchClassMethod(name: []const u8, base: V, args: []const V) V {
-        const c = base.collection;
+        const c = base.asCol();
         const kind: Class.Kind = if (c.is_class) .static_method else .method;
         var cursor = c.class_id;
         while (cursor) |slot| : (cursor = Class.table[slot].parent) {
@@ -472,7 +472,7 @@ pub const Builtins = struct {
                 defer base.drop();
                 return m.code(.{ .receiver = base, .args = args });
             }
-            if (!c.is_class) if (globalSlot(slot).collection.props) |p| if (p.lookup(name)) |sl| return CallableProps.invokeSlot(sl, base, args);
+            if (!c.is_class) if (globalSlot(slot).asCol().props) |p| if (p.lookup(name)) |sl| return CallableProps.invokeSlot(sl, base, args);
         }
         if (comptime feat.events) if (!c.is_class) if (c.lookup("\x00ee")) |ee_sl| {
             defer base.drop();
@@ -493,26 +493,26 @@ pub const Builtins = struct {
                 release(args);
                 return .undef;
             }
-            if (prop == .callable) return prop.callable.callWithReceiver(base, args);
+            if (prop.isCall()) return prop.asCall().callWithReceiver(base, args);
             if (ProxyOps.isProxy(prop)) return ProxyOps.trapApply(prop, base, args);
             release(args);
             return Flow.throwError("TypeError", "Property is not a function");
         };
-        if (base == .collection) {
-            const c = base.collection;
+        if (base.isCol()) {
+            const c = base.asCol();
             if (c.kind == .object) {
                 if (c.lookup(name)) |slot| return CallableProps.invokeSlot(slot, base, args);
                 if (c.has_accessor) if (LangOps.lookupAccessor(c, "\x00g:", name)) |g| {
                     const gf = g.read();
                     defer gf.drop();
-                    return CallableProps.invokeVal(if (gf == .callable) gf.callable.callWithReceiver(base, &.{}) else V.undef, base, args);
+                    return CallableProps.invokeVal(if (gf.isCall()) gf.asCall().callWithReceiver(base, &.{}) else V.undef, base, args);
                 };
                 if (c.class_id != null) return dispatchClassMethod(name, base, args);
                 if (c.has_proto) if (CallableProps.lookupProtoProp(base, c, name)) |fv| return CallableProps.invokeVal(fv, base, args);
             }
             if (c.props) |p| if (CallableProps.lookupMethodVal(base, p, name)) |fv| return CallableProps.invokeVal(fv, base, args);
             if (comptime @hasDecl(Class, "tryCallArrayMethod")) if (c.kind == .array and c.class_id != null) if (Class.tryCallArrayMethod(name, base, args)) |res| return res;
-        } else if (base == .callable) {
+        } else if (base.isCall()) {
             if (CallableProps.lookupCallableMethodVal(base, name)) |fv| return CallableProps.invokeVal(fv, base, args);
         }
         return null;
@@ -522,9 +522,9 @@ pub const Builtins = struct {
         CallableProps.failMethod(name, base);
     }
     fn dispatchCollectionMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const k = base.collection.kind;
+        const k = base.asCol().kind;
         const is_ih = comptime feat.obj_extra and inList(iter_helpers, name);
-        if (comptime hasArrayMethod(name)) if (k == .array) return array(name, base, base.collection, args);
+        if (comptime hasArrayMethod(name)) if (k == .array) return array(name, base, base.asCol(), args);
         if (comptime hasBytesMethod(name)) if (k == .bytes) return BufferOps.method(name, base, args);
         if (comptime hasDateMethod(name)) if (k == .date) {
             if (comptime feat.intl and eq(u8, name, "toLocaleString")) return IntlBuiltin.dateToLocaleString(base, args, .full);
@@ -539,12 +539,12 @@ pub const Builtins = struct {
             CallableProps.failMethod(name, base);
         };
         if (comptime feat.async_rt and (is_ih or inList("|next|return|throw|", name))) if (k == .async_frame) {
-            if (comptime is_ih) if (base.collection.data.async_frame.?.gen_mode == .sync_gen) if (IteratorHelpers.method(name, base, args)) |res| return res;
+            if (comptime is_ih) if (base.asCol().data.async_frame.?.gen_mode == .sync_gen) if (IteratorHelpers.method(name, base, args)) |res| return res;
             if (comptime inList("|next|return|throw|", name)) return GeneratorOps.method(name, base, args);
             CallableProps.failMethod(name, base);
         };
         if (comptime feat.obj_extra and (is_ih or eq(u8, name, "toString"))) if (k == .object) {
-            if (comptime is_ih) if (IteratorHelpers.isHelperObj(base.collection)) if (IteratorHelpers.method(name, base, args)) |res| return res;
+            if (comptime is_ih) if (IteratorHelpers.isHelperObj(base.asCol())) if (IteratorHelpers.method(name, base, args)) |res| return res;
             if (comptime eq(u8, name, "toString")) return ObjectProtoOps.toStringCall(&.{base.read()});
             CallableProps.failMethod(name, base);
         };
@@ -561,16 +561,16 @@ pub const Builtins = struct {
         const has_col = comptime hasCollectionMethod(name);
         if (comptime !has_has_own and !has_str and !has_num and !has_bool and !has_fn and !has_col)
             return @call(.never_inline, dispatchUserMethod, .{ name, base, args });
-        const may_have_dyn = base == .callable or (base == .collection and (((comptime feat.proxy) and base.collection.kind == .proxy) or base.collection.kind == .object or base.collection.props != null or base.collection.class_id != null));
+        const may_have_dyn = base.isCall() or (base.isCol() and (((comptime feat.proxy) and base.asCol().kind == .proxy) or base.asCol().kind == .object or base.asCol().props != null or base.asCol().class_id != null));
         if (may_have_dyn) if (@call(.never_inline, dispatchDynamicMethod, .{ name, base, args })) |res| return res;
         defer base.drop();
         defer release(args);
         if (comptime has_has_own) return Objects.objectHasOwn(&.{ base.read(), arg(args, 0).read() });
-        if (comptime has_str) if (base == .str) return if (comptime feat.intl and eq(u8, name, "normalize")) IntlBuiltin.stringNormalize(base, args) else if (comptime feat.intl and eq(u8, name, "localeCompare")) IntlBuiltin.stringLocaleCompare(base, args) else string(name, base, args);
-        if (comptime has_num) if (base == .num) return if (comptime feat.intl and eq(u8, name, "toLocaleString")) IntlBuiltin.numberToLocaleString(base, args) else NumberBuiltin.numberMethod(name, base.num, args);
-        if (comptime has_bool) if (base == .boolean) return str(if (base.boolean) "true" else "false");
-        if (comptime has_fn) if (base == .callable) return FuncProtoOps.method(name, base, args);
-        if (comptime has_col) if (base == .collection) return dispatchCollectionMethod(name, base, args);
+        if (comptime has_str) if (base.isStr()) return if (comptime feat.intl and eq(u8, name, "normalize")) IntlBuiltin.stringNormalize(base, args) else if (comptime feat.intl and eq(u8, name, "localeCompare")) IntlBuiltin.stringLocaleCompare(base, args) else string(name, base, args);
+        if (comptime has_num) if (base.isNum()) return if (comptime feat.intl and eq(u8, name, "toLocaleString")) IntlBuiltin.numberToLocaleString(base, args) else NumberBuiltin.numberMethod(name, base.asNum(), args);
+        if (comptime has_bool) if (base.isBool()) return str(if (base.asBool()) "true" else "false");
+        if (comptime has_fn) if (base.isCall()) return FuncProtoOps.method(name, base, args);
+        if (comptime has_col) if (base.isCol()) return dispatchCollectionMethod(name, base, args);
         @call(.never_inline, CallableProps.failMethod, .{ name, base });
     }
     const iterate = BuiltinArray.iterate;
@@ -590,18 +590,18 @@ pub const Builtins = struct {
         return String.adopt(std.unicode.utf16LeToUtf8Alloc(allocator, s) catch fail("isolated UTF-16 surrogate"));
     }
     inline fn charCodeAtFast(base: V, idx: V, comptime own_idx: bool) V {
-        if (base == .str and idx == .num and String.isAscii(base.str)) {
-            const n = if (std.math.isNan(idx.num)) 0.0 else @trunc(idx.num);
-            if (n < 0.0 or n >= @as(f64, @floatFromInt(base.str.bytes.len))) return num(nan);
-            return size(base.str.bytes[@intFromFloat(n)]);
+        if (base.isStr() and idx.isNum() and String.isAscii(base.asStr())) {
+            const n = if (std.math.isNan(idx.asNum())) 0.0 else @trunc(idx.asNum());
+            if (n < 0.0 or n >= @as(f64, @floatFromInt(base.asStr().bytes.len))) return num(nan);
+            return size(base.asStr().bytes[@intFromFloat(n)]);
         }
         return method("charCodeAt", base.read(), &.{if (own_idx) idx else idx.read()});
     }
     inline fn pushFast(base: V, val: V) V {
-        if (base == .collection and base.collection.kind == .array and val != .collection and !base.collection.is_frozen and base.collection.is_extensible) {
-            base.collection.resizeItems(base.collection.items.len + 1);
-            base.collection.items[base.collection.items.len - 1] = val;
-            return size(base.collection.items.len);
+        if (base.isCol() and base.asCol().kind == .array and !val.isCol() and !base.asCol().is_frozen and base.asCol().is_extensible) {
+            base.asCol().resizeItems(base.asCol().items.len + 1);
+            base.asCol().items[base.asCol().items.len - 1] = val;
+            return size(base.asCol().items.len);
         }
         return method("push", base.read(), &.{val});
     }
@@ -624,7 +624,7 @@ pub const Builtins = struct {
         fail("unsupported string method: " ++ name);
     }
     fn string(comptime name: []const u8, base: V, args: []const V) V {
-        const bytes = base.str.bytes;
+        const bytes = base.asStr().bytes;
         if (comptime eq(u8, name, "toString") or eq(u8, name, "valueOf") or eq(u8, name, "toWellFormed")) return base.read();
         if (comptime eq(u8, name, "isWellFormed")) return boolean(true);
         if (comptime eq(u8, name, "repeat")) return StringExtra.repeat(base, args);
@@ -632,12 +632,12 @@ pub const Builtins = struct {
         if (comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toUpperCase") or eq(u8, name, "toLocaleLowerCase") or eq(u8, name, "toLocaleUpperCase")) return StringExtra.changeCase(base, comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toLocaleLowerCase"));
         if (comptime eq(u8, name, "trim") or eq(u8, name, "trimStart") or eq(u8, name, "trimLeft") or eq(u8, name, "trimEnd") or eq(u8, name, "trimRight")) return StringExtra.trimUtf8(name, base);
         if (comptime eq(u8, name, "startsWith") or eq(u8, name, "endsWith") or eq(u8, name, "includes")) {
-            if (args.len <= 1 or args[1] == .undef) return StringExtra.searchUtf8NoPos(name, bytes, arg(args, 0));
+            if (args.len <= 1 or args[1].isUndef()) return StringExtra.searchUtf8NoPos(name, bytes, arg(args, 0));
         }
         if (comptime eq(u8, name, "split")) {
             if (StringExtra.splitUtf8(base, arg(args, 0), arg(args, 1))) |res| return res;
         }
-        if (String.isAscii(base.str)) if (StringExtra.unitMethod(u8, name, base, bytes, args)) |res| return res;
+        if (String.isAscii(base.asStr())) if (StringExtra.unitMethod(u8, name, base, bytes, args)) |res| return res;
         return @call(.never_inline, stringUtf16, .{ name, base, bytes, args });
     }
 };

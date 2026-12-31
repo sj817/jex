@@ -317,7 +317,7 @@ pub const WebStreams = struct {
             return resolvedUndef();
         }
         defer res.drop();
-        const on_f: V = .{ .callable = .{ .code = resolveUndefFn, .arity = 1, .named = 0, .env = null } };
+        const on_f: V = V.makeCall(.{ .code = resolveUndefFn, .arity = 1, .named = 0, .env = null });
         return PromiseBuiltin.thenMethod(res, &.{on_f});
     }
     fn makeController(kind: WebStreamObj.Kind, owner_col: *Collection) V {
@@ -561,7 +561,7 @@ pub const WebStreams = struct {
                 return;
             }
             if (res.isCol() and res.asCol().kind == .promise) {
-                attach2(res.asCol(), pullDoneOk, pullDoneErr, &.{.{ .collection = rs_col }});
+                attach2(res.asCol(), pullDoneOk, pullDoneErr, &.{V.makeCol(rs_col)});
                 res.drop();
                 return;
             }

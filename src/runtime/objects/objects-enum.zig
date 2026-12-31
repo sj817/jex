@@ -45,15 +45,15 @@ pub const ObjectsEnum = struct {
             var kbuf: [ShapeTable.max_dense_props]V = undefined;
             if (ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]) != c.items.len) return false;
             for (kbuf[0..c.items.len]) |kv| {
-                const kb = kv.str.bytes;
+                const kb = kv.asStr().bytes;
                 if (kb.len == 0 or kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and arrayIndex(kb) != null)) return false;
             }
             return true;
         }
         var i: usize = 0;
         while (i < c.items.len) : (i += 2) {
-            if (c.items[i] != .str) return false;
-            const kb = c.items[i].str.bytes;
+            if (!c.items[i].isStr()) return false;
+            const kb = c.items[i].asStr().bytes;
             if (kb.len == 0 or kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and arrayIndex(kb) != null)) return false;
         }
         return true;
@@ -63,7 +63,7 @@ pub const ObjectsEnum = struct {
         allocator.free(keys);
     }
     fn assignChecked(dst: *Collection, dst_owner: ?*Collection, key: V, val: V) bool {
-        if (dst_owner) |o| if (o.id != dst.id) CollectionOps.checkCycleNamed(o, if (key == .str) key.str.bytes else "[symbol]", val);
+        if (dst_owner) |o| if (o.id != dst.id) CollectionOps.checkCycleNamed(o, if (key.isStr()) key.asStr().bytes else "[symbol]", val);
         dst.assignProp(key, val);
         return pending == null;
     }
@@ -76,11 +76,11 @@ pub const ObjectsEnum = struct {
                 var kbuf: [ShapeTable.max_dense_props]V = undefined;
                 _ = ShapeTable.fillKeys(c.shape_id, kbuf[0..items.len]);
                 const out = allocator.alloc(V, items.len) catch @panic("out of memory");
-                for (out, 0..) |*slot, k| slot.* = RtHelpers.makeStr(kbuf[k].str.bytes);
+                for (out, 0..) |*slot, k| slot.* = RtHelpers.makeStr(kbuf[k].asStr().bytes);
                 return out;
             }
             const out = allocator.alloc(V, items.len >> 1) catch @panic("out of memory");
-            for (out, 0..) |*slot, k| slot.* = RtHelpers.makeStr(items[k << 1].str.bytes);
+            for (out, 0..) |*slot, k| slot.* = RtHelpers.makeStr(items[k << 1].asStr().bytes);
             return out;
         }
         var seen: std.ArrayList([]const u8) = .empty;
@@ -90,7 +90,7 @@ pub const ObjectsEnum = struct {
         if (c.isDense()) {
             const kn = ShapeTable.fillKeys(c.shape_id, dkbuf[0..items.len]);
             for (dkbuf[0..kn]) |kv| {
-                const kname = LangOps.ownKeyName(kv.str.bytes) orelse continue;
+                const kname = LangOps.ownKeyName(kv.asStr().bytes) orelse continue;
                 if (skip_error_hidden and LangOps.isErrorHiddenKey(c, kname)) continue;
                 seen.append(allocator, kname) catch @panic("out of memory");
                 if (arrayIndex(kname) != null) numeric_count += 1;
@@ -98,8 +98,8 @@ pub const ObjectsEnum = struct {
         }
         var i: usize = if (c.isDense()) items.len else 0;
         while (i < items.len) : (i += 2) {
-            if (items[i] != .str) continue;
-            const kname = LangOps.ownKeyName(items[i].str.bytes) orelse continue;
+            if (!items[i].isStr()) continue;
+            const kname = LangOps.ownKeyName(items[i].asStr().bytes) orelse continue;
             if (skip_error_hidden and LangOps.isErrorHiddenKey(c, kname)) continue;
             var dup = false;
             for (seen.items) |prev| if (eq(u8, prev, kname)) {
@@ -137,18 +137,18 @@ pub const ObjectsEnum = struct {
         var numeric_count: usize = 0;
         var i: usize = 0;
         while (i < items.len) : (i += 2) {
-            if (items[i] != .str) continue;
-            if (items[i].str.bytes.len > 0 and items[i].str.bytes[0] == 0) continue;
+            if (!items[i].isStr()) continue;
+            if (items[i].asStr().bytes.len > 0 and items[i].asStr().bytes[0] == 0) continue;
             str_count += 1;
-            if (arrayIndex(items[i].str.bytes) != null) numeric_count += 1;
+            if (arrayIndex(items[i].asStr().bytes) != null) numeric_count += 1;
         }
         const order = allocator.alloc(usize, str_count) catch @panic("out of memory");
         if (numeric_count == 0) {
             var k: usize = 0;
             i = 0;
             while (i < items.len) : (i += 2) {
-                if (items[i] != .str) continue;
-                if (items[i].str.bytes.len > 0 and items[i].str.bytes[0] == 0) continue;
+                if (!items[i].isStr()) continue;
+                if (items[i].asStr().bytes.len > 0 and items[i].asStr().bytes[0] == 0) continue;
                 order[k] = i;
                 k += 1;
             }
@@ -160,9 +160,9 @@ pub const ObjectsEnum = struct {
         var si: usize = numeric_count;
         i = 0;
         while (i < items.len) : (i += 2) {
-            if (items[i] != .str) continue;
-            if (items[i].str.bytes.len > 0 and items[i].str.bytes[0] == 0) continue;
-            if (arrayIndex(items[i].str.bytes)) |idx| {
+            if (!items[i].isStr()) continue;
+            if (items[i].asStr().bytes.len > 0 and items[i].asStr().bytes[0] == 0) continue;
+            if (arrayIndex(items[i].asStr().bytes)) |idx| {
                 indices[ni] = .{ .index = idx, .pos = i };
                 ni += 1;
             } else {
@@ -180,7 +180,7 @@ pub const ObjectsEnum = struct {
         return String.adopt(allocator.dupe(u8, text) catch @panic("out of memory"));
     }
     fn keyString(v: V) V {
-        if (v == .str) return v.read();
+        if (v.isStr()) return v.read();
         var buf: [64]u8 = undefined;
         const text = Collection.property(v, &buf);
         return String.adopt(allocator.dupe(u8, text) catch @panic("out of memory"));
@@ -198,11 +198,11 @@ pub const ObjectsEnum = struct {
         const keys = ownVisibleKeys(p, false);
         defer freeKeys(keys);
         for (keys) |kv| {
-            if (eq(u8, kv.str.bytes, "prototype")) continue;
+            if (eq(u8, kv.asStr().bytes, "prototype")) continue;
             if (comptime mode == .keys) {
                 out_items.append(allocator, kv.read()) catch @panic("out of memory");
             } else {
-                const val = LangOps.readOwnProp(.{ .collection = p }, kv.str.bytes) orelse .undef;
+                const val = LangOps.readOwnProp(V.makeCol(p), kv.asStr().bytes) orelse .undef;
                 if (pending != null) {
                     val.drop();
                     Builtins.release(out_items.items);
@@ -217,21 +217,21 @@ pub const ObjectsEnum = struct {
     fn objectEnum(comptime mode: IterMode, args: []const V) V {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
-        if (obj == .nil or obj == .undef)
+        if (obj.isNil() or obj.isUndef())
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         var out_items: std.ArrayList(V) = .empty;
         defer out_items.deinit(allocator);
-        if (obj == .str) {
-            const s = Builtins.units(obj.str.bytes);
+        if (obj.isStr()) {
+            const s = Builtins.units(obj.asStr().bytes);
             defer allocator.free(s);
             for (0..s.len) |i| pushEnum(mode, &out_items, if (mode == .values) .undef else indexKey(i), if (mode == .keys) .undef else Builtins.fromUnits(s[i..][0..1]));
             return Collection.make(true, out_items.items);
         }
-        if (obj == .callable) {
-            return if (enumCallable(mode, obj.callable, &out_items)) Collection.make(true, out_items.items) else .undef;
+        if (obj.isCall()) {
+            return if (enumCallable(mode, obj.asCall(), &out_items)) Collection.make(true, out_items.items) else .undef;
         }
-        if (obj != .collection) return Collection.make(true, &.{});
-        const c = obj.collection;
+        if (!obj.isCol()) return Collection.make(true, &.{});
+        const c = obj.asCol();
         switch (c.kind) {
             .array => {
                 for (c.items, 0..) |val, i| pushEnum(mode, &out_items, if (mode == .values) .undef else indexKey(i), if (mode == .keys) .undef else val.read());
@@ -255,16 +255,16 @@ pub const ObjectsEnum = struct {
                     const count = if (c.isDense()) c.items.len else c.items.len >> 1;
                     if (count == 0) return Collection.make(true, &.{});
                     const arr = Collection.make(true, &.{});
-                    arr.collection.allocItems(count);
+                    arr.asCol().allocItems(count);
                     if (c.isDense()) {
                         var kbuf: [ShapeTable.max_dense_props]V = undefined;
                         if (mode != .values) _ = ShapeTable.fillKeys(c.shape_id, kbuf[0..count]);
-                        for (arr.collection.items, 0..) |*slot, k| slot.* = switch (mode) {
+                        for (arr.asCol().items, 0..) |*slot, k| slot.* = switch (mode) {
                             .keys => kbuf[k].read(),
                             .values => c.items[k].read(),
                             .entries => Collection.make(true, &.{ kbuf[k].read(), c.items[k].read() }),
                         };
-                    } else for (arr.collection.items, 0..) |*slot, k| {
+                    } else for (arr.asCol().items, 0..) |*slot, k| {
                         const i = k << 1;
                         slot.* = switch (mode) {
                             .keys => c.items[i].read(),
@@ -280,7 +280,7 @@ pub const ObjectsEnum = struct {
                     if (comptime mode == .keys) {
                         out_items.append(allocator, kv.read()) catch @panic("out of memory");
                     } else {
-                        const val = LangOps.readOwnProp(obj, kv.str.bytes) orelse .undef;
+                        const val = LangOps.readOwnProp(obj, kv.asStr().bytes) orelse .undef;
                         if (pending != null) {
                             val.drop();
                             Builtins.release(out_items.items);
@@ -319,7 +319,7 @@ pub const ObjectsEnum = struct {
         defer iter.deinit();
         while (iter.next()) |pair| {
             defer pair.drop();
-            if (pair != .collection or (pair.collection.kind != .array and pair.collection.kind != .object and !((comptime feat.proxy) and pair.collection.kind == .proxy))) {
+            if (!pair.isCol() or (pair.asCol().kind != .array and pair.asCol().kind != .object and !((comptime feat.proxy) and pair.asCol().kind == .proxy))) {
                 Builtins.release(pack.values.items);
                 return Flow.throwError("TypeError", "Iterator value is not an entry object");
             }
@@ -346,25 +346,25 @@ pub const ObjectsEnum = struct {
     fn objectAssign(args: []const V) V {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
-        if (target == .nil or target == .undef)
+        if (target.isNil() or target.isUndef())
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
-        const dst: *Collection = if (target == .callable)
-            CallableProps.ensureProps(target.callable)
-        else if (target == .collection and (target.collection.kind == .object or ((comptime feat.proxy) and target.collection.kind == .proxy)))
-            target.collection
+        const dst: *Collection = if (target.isCall())
+            CallableProps.ensureProps(target.asCall())
+        else if (target.isCol() and (target.asCol().kind == .object or ((comptime feat.proxy) and target.asCol().kind == .proxy)))
+            target.asCol()
         else
             fail("Object.assign target must be a plain object or instance");
-        const dst_owner: ?*Collection = if (target == .callable) target.callable.env else target.collection;
+        const dst_owner: ?*Collection = if (target.isCall()) target.asCall().env else target.asCol();
         for (args[1..]) |src| {
-            if (src == .nil or src == .undef) continue;
-            if (src == .callable) {
-                const sc = CallableProps.getProps(src.callable) orelse continue;
+            if (src.isNil() or src.isUndef()) continue;
+            if (src.isCall()) {
+                const sc = CallableProps.getProps(src.asCall()) orelse continue;
                 if (sc.id == dst.id) continue;
                 const keys = ownVisibleKeys(sc, false);
                 defer freeKeys(keys);
                 for (keys) |kv| {
-                    if (eq(u8, kv.str.bytes, "prototype")) continue;
-                    const val = LangOps.readOwnProp(.{ .collection = sc }, kv.str.bytes) orelse .undef;
+                    if (eq(u8, kv.asStr().bytes, "prototype")) continue;
+                    const val = LangOps.readOwnProp(V.makeCol(sc), kv.asStr().bytes) orelse .undef;
                     if (pending != null) {
                         val.drop();
                         return .undef;
@@ -373,8 +373,8 @@ pub const ObjectsEnum = struct {
                 }
                 continue;
             }
-            if (src == .str) {
-                const s = Builtins.units(src.str.bytes);
+            if (src.isStr()) {
+                const s = Builtins.units(src.asStr().bytes);
                 defer allocator.free(s);
                 for (0..s.len) |i| {
                     dst.assignProp(indexKey(i), Builtins.fromUnits(s[i..][0..1]));
@@ -382,8 +382,8 @@ pub const ObjectsEnum = struct {
                 }
                 continue;
             }
-            if (src != .collection) continue;
-            const sc = src.collection;
+            if (!src.isCol()) continue;
+            const sc = src.asCol();
             switch (sc.kind) {
                 .array => {
                     for (sc.items, 0..) |item, i| {
@@ -415,7 +415,7 @@ pub const ObjectsEnum = struct {
                     const keys = ownVisibleKeys(sc, sc.is_error);
                     defer freeKeys(keys);
                     for (keys) |kv| {
-                        const val = LangOps.readOwnProp(src, kv.str.bytes) orelse .undef;
+                        const val = LangOps.readOwnProp(src, kv.asStr().bytes) orelse .undef;
                         if (pending != null) {
                             val.drop();
                             return .undef;
@@ -426,7 +426,7 @@ pub const ObjectsEnum = struct {
                         if (!sc.isDense()) {
                             var si: usize = 0;
                             while (si < sc.items.len) : (si += 2) {
-                                if (sc.items[si] == .collection and sc.items[si].collection.kind == .symbol) {
+                                if (sc.items[si].isCol() and sc.items[si].asCol().kind == .symbol) {
                                     dst.assignProp(sc.items[si].read(), sc.items[si + 1].read());
                                     if (pending != null) return .undef;
                                 }

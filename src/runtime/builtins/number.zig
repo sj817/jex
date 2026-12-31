@@ -38,7 +38,7 @@ pub const NumberBuiltin = struct {
         const mem = String.allocInline(src.len);
         @memcpy(mem.dst, src);
         @as(*String.Header, @ptrFromInt(mem.owner & ~@as(usize, 1))).alloc_len = src.len | (@as(usize, 1) << String.len_shift);
-        return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
+        return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
     }
     fn formatUint(v: u64, buf: *[24]u8, neg: bool) []const u8 {
         var pos: usize = 24;
@@ -204,26 +204,26 @@ pub const NumberBuiltin = struct {
         return std.fmt.parseFloat(f64, s) catch nan;
     }
     fn objectToNumber(v: V) f64 {
-        const c = v.collection;
+        const c = v.asCol();
         if (c.kind == .object) {
             if (comptime feat.symbol) {
-                if (c.lookupSymbol(SymbolRuntime.TO_PRIMITIVE_ID)) |tp| if (tp.* == .callable) {
-                    const pv = tp.callable.callWithReceiver(v, &.{str("number")});
+                if (c.lookupSymbol(SymbolRuntime.TO_PRIMITIVE_ID)) |tp| if (tp.*.isCall()) {
+                    const pv = tp.asCall().callWithReceiver(v, &.{str("number")});
                     defer pv.drop();
                     if (pending != null) return nan;
-                    if (pv != .collection and pv != .callable) return toNumber(pv);
+                    if (!pv.isCol() and !pv.isCall()) return toNumber(pv);
                     _ = Flow.throwError("TypeError", "Cannot convert object to primitive value");
                     return nan;
                 };
             }
             if (comptime feat.async_rt) {
-                if (c.lookup("\x00timer_id")) |id_sl| if (id_sl.* == .num) return id_sl.num;
+                if (c.lookup("\x00timer_id")) |id_sl| if (id_sl.*.isNum()) return id_sl.asNum();
             }
         }
         fail("collection coercion");
     }
     fn toNumber(v: V) f64 {
-        return switch (v) {
+        return switch (v.view()) {
             .str => |s| stringToNumber(s.bytes),
             else => v.numeric(),
         };
@@ -241,34 +241,34 @@ pub const NumberBuiltin = struct {
         defer Builtins.release(args);
         if (args.len == 0) return str("");
         const v = args[0];
-        if (v == .str) return v.read();
-        if (v == .num) return fastNumStr(v.num);
-        if (comptime feat.bigint) if (v == .collection and v.collection.kind == .bigint) return String.adopt(v.collection.data.bigint.?.toDecimalAlloc());
-        if (comptime feat.symbol) if (v == .collection and v.collection.kind == .symbol) return String.adopt(v.collection.data.symbol.?.toStringAlloc());
-        if (comptime feat.regex) if (v == .collection and v.collection.kind == .regexp) return RegexBuiltin.formatRegex(v.collection.data.regex.?);
+        if (v.isStr()) return v.read();
+        if (v.isNum()) return fastNumStr(v.asNum());
+        if (comptime feat.bigint) if (v.isCol() and v.asCol().kind == .bigint) return String.adopt(v.asCol().data.bigint.?.toDecimalAlloc());
+        if (comptime feat.symbol) if (v.isCol() and v.asCol().kind == .symbol) return String.adopt(v.asCol().data.symbol.?.toStringAlloc());
+        if (comptime feat.regex) if (v.isCol() and v.asCol().kind == .regexp) return RegexBuiltin.formatRegex(v.asCol().data.regex.?);
         if (comptime feat.url) {
-            if (v == .collection and v.collection.kind == .url) return String.adopt(v.collection.data.url.?.formatHref());
-            if (v == .collection and v.collection.kind == .search_params) return String.adopt(v.collection.data.search_params.?.serialize());
+            if (v.isCol() and v.asCol().kind == .url) return String.adopt(v.asCol().data.url.?.formatHref());
+            if (v.isCol() and v.asCol().kind == .search_params) return String.adopt(v.asCol().data.search_params.?.serialize());
         }
-        if (comptime feat.binary) if (v == .collection and v.collection.kind == .bytes) {
-            const view = v.collection.data.bytes.?;
+        if (comptime feat.binary) if (v.isCol() and v.asCol().kind == .bytes) {
+            const view = v.asCol().data.bytes.?;
             return if (view.is_buffer) BufferBuiltin.decodeBytes(view.slice(), .utf8) else BufferOps.joinBytes(view.slice(), .undef);
         };
-        if (v == .collection and v.collection.kind == .object) {
+        if (v.isCol() and v.asCol().kind == .object) {
             if (comptime feat.symbol) {
-                if (v.collection.lookupSymbol(SymbolRuntime.TO_PRIMITIVE_ID)) |tp| if (tp.* == .callable) {
-                    const pv = tp.callable.callWithReceiver(v, &.{str("string")});
+                if (v.asCol().lookupSymbol(SymbolRuntime.TO_PRIMITIVE_ID)) |tp| if (tp.*.isCall()) {
+                    const pv = tp.asCall().callWithReceiver(v, &.{str("string")});
                     if (pending != null) {
                         pv.drop();
                         return .undef;
                     }
-                    if (pv != .collection and pv != .callable) return stringCall(&.{pv});
+                    if (!pv.isCol() and !pv.isCall()) return stringCall(&.{pv});
                     pv.drop();
                     return Flow.throwError("TypeError", "Cannot convert object to primitive value");
                 };
             }
             if (comptime feat.async_rt) {
-                if (v.collection.lookup("\x00timer_id")) |id_sl| if (id_sl.* == .num) {
+                if (v.asCol().lookup("\x00timer_id")) |id_sl| if (id_sl.*.isNum()) {
                     var tbuf: [64]u8 = undefined;
                     return String.adopt(allocator.dupe(u8, Builtins.asText(id_sl.*, &tbuf)) catch @panic("out of memory"));
                 };
@@ -293,22 +293,22 @@ pub const NumberBuiltin = struct {
     fn numberIsNaN(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        return boolean(v == .num and std.math.isNan(v.num));
+        return boolean(v.isNum() and std.math.isNan(v.asNum()));
     }
     fn numberIsFinite(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        return boolean(v == .num and std.math.isFinite(v.num));
+        return boolean(v.isNum() and std.math.isFinite(v.asNum()));
     }
     fn numberIsInteger(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        return boolean(v == .num and std.math.isFinite(v.num) and @trunc(v.num) == v.num);
+        return boolean(v.isNum() and std.math.isFinite(v.asNum()) and @trunc(v.asNum()) == v.asNum());
     }
     fn numberIsSafeInteger(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        return boolean(v == .num and std.math.isFinite(v.num) and @trunc(v.num) == v.num and @abs(v.num) <= 9007199254740991.0);
+        return boolean(v.isNum() and std.math.isFinite(v.asNum()) and @trunc(v.asNum()) == v.asNum() and @abs(v.asNum()) <= 9007199254740991.0);
     }
     fn parseInt(args: []const V) V {
         defer Builtins.release(args);
@@ -319,7 +319,7 @@ pub const NumberBuiltin = struct {
             neg = s[0] == '-';
             s = s[1..];
         }
-        const raw_radix: i32 = if (args.len < 2 or args[1] == .undef) 0 else @bitCast(toUint32(toNumber(args[1])));
+        const raw_radix: i32 = if (args.len < 2 or args[1].isUndef()) 0 else @bitCast(toUint32(toNumber(args[1])));
         var radix: u8 = 10;
         if (raw_radix == 0) {
             if (s.len >= 2 and s[0] == '0' and (s[1] == 'x' or s[1] == 'X')) {
@@ -470,7 +470,7 @@ pub const NumberBuiltin = struct {
         return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
     }
     fn toFixed(n: f64, args: []const V) V {
-        const raw = if (args.len == 0 or args[0] == .undef) 0.0 else Builtins.integer(args[0]);
+        const raw = if (args.len == 0 or args[0].isUndef()) 0.0 else Builtins.integer(args[0]);
         if (!std.math.isFinite(raw) or raw < 0 or raw > 100)
             return Flow.throwError("RangeError", "toFixed() digits argument must be between 0 and 100");
         if (std.math.isNan(n)) return str("NaN");
@@ -485,7 +485,7 @@ pub const NumberBuiltin = struct {
             if (comptime eq(u8, name, "toPrecision")) return NumberFmt.toPrecision(n, args);
         }
         if (comptime eq(u8, name, "toString")) {
-            const raw = if (args.len == 0 or args[0] == .undef) 10.0 else Builtins.integer(args[0]);
+            const raw = if (args.len == 0 or args[0].isUndef()) 10.0 else Builtins.integer(args[0]);
             if (!std.math.isFinite(raw) or raw < 2 or raw > 36)
                 return Flow.throwError("RangeError", "toString() radix must be between 2 and 36");
             const radix: u8 = @intFromFloat(raw);

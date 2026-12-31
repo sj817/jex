@@ -169,11 +169,11 @@ pub const CollectionPool = struct {
         if (self.kind == .array) if (self.data.array_extra) |ex| {
             copy.data.array_extra = ex.clone();
         };
-        if (self.props) |p| copy.props = p.read().collection;
+        if (self.props) |p| copy.props = p.read().asCol();
         copy.owner_slots = self.owner_slots;
         for (self.items, 0..) |v, i| copy.items[i] = v.read();
         if (self.kind == .object and !self.isDense() and copy.items.len >= PropIndex.threshold_items) copy.data.prop_index = PropIndex.createFor(copy.items);
-        return .{ .collection = copy };
+        return V.makeCol(copy);
     }
 
     fn dropPayload(self: *Collection) void {

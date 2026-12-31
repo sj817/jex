@@ -369,7 +369,7 @@ pub const NodeChildProcess = struct {
     }
     fn optField(opts: *Collection, k: []const u8) ?V {
         const s = opts.lookup(k) orelse return null;
-        return if (s.* == .undef or s.* == .nil) null else s.*;
+        return if (s.isUndef() or s.isNil()) null else s.*;
     }
     fn parseOptions(spec: *ExecSpec, opts_v: V, force_shell: bool, use_shell: *bool, shell_path: *?[]const u8) bool {
         use_shell.* = force_shell;

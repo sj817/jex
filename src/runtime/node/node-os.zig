@@ -245,9 +245,9 @@ pub const NodeOs = struct {
     }
 
     fn wantsBuffer(opt: V) bool {
-        if (opt != .collection or opt.collection.kind != .object) return false;
-        const slot = opt.collection.lookup("encoding") orelse return false;
-        return slot.* == .str and std.mem.eql(u8, slot.str.bytes, "buffer");
+        if (!opt.isCol() or opt.asCol().kind != .object) return false;
+        const slot = opt.asCol().lookup("encoding") orelse return false;
+        return slot.isStr() and std.mem.eql(u8, slot.asStr().bytes, "buffer");
     }
 
     fn strOrBuf(bytes: []u8, as_buf: bool) V {

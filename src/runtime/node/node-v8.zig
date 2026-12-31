@@ -204,7 +204,7 @@ pub const NodeV8 = struct {
     }
     fn writeVal(out: *std.ArrayList(u8), v: V, depth: usize) bool {
         if (depth > max_depth) return serError("Maximum serialization depth exceeded");
-        switch (v) {
+        switch (v.view()) {
             .undef => writeByte(out, 0x00),
             .nil => writeByte(out, 0x01),
             .boolean => |b| writeByte(out, if (b) 0x03 else 0x02),

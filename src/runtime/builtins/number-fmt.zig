@@ -139,7 +139,7 @@ pub const NumberFmt = struct {
     }
 
     fn toExponential(n: f64, args: []const V) V {
-        const has_digits = args.len > 0 and args[0] != .undef;
+        const has_digits = args.len > 0 and !args[0].isUndef();
         const raw_f = if (has_digits) toIntOrInf(args[0]) else 0.0;
         if (std.math.isNan(n)) return str("NaN");
         if (std.math.isInf(n)) return str(if (n < 0) "-Infinity" else "Infinity");
@@ -168,7 +168,7 @@ pub const NumberFmt = struct {
     }
 
     fn toPrecision(n: f64, args: []const V) V {
-        if (args.len == 0 or args[0] == .undef) {
+        if (args.len == 0 or args[0].isUndef()) {
             if (n == 0) return str("0");
             var buf: [64]u8 = undefined;
             return String.adopt(allocator.dupe(u8, num(n).text(&buf)) catch @panic("out of memory"));
@@ -219,7 +219,7 @@ pub const NumberFmt = struct {
     fn substr(s: []const u16, args: []const V) V {
         const limit: f64 = @floatFromInt(s.len);
         const start_arg = Builtins.arg(args, 0);
-        const raw_s = if (start_arg == .undef) 0.0 else NumberBuiltin.toNumber(start_arg);
+        const raw_s = if (start_arg.isUndef()) 0.0 else NumberBuiltin.toNumber(start_arg);
         var start_f: f64 = if (std.math.isNan(raw_s)) 0.0 else @trunc(raw_s);
         if (start_f < 0) {
             start_f += limit;
@@ -230,7 +230,7 @@ pub const NumberFmt = struct {
         const rem = s.len - start;
         const len_arg = Builtins.arg(args, 1);
         const count: usize = blk: {
-            if (len_arg == .undef) break :blk rem;
+            if (len_arg.isUndef()) break :blk rem;
             const raw_l = NumberBuiltin.toNumber(len_arg);
             const len_f = if (std.math.isNan(raw_l)) 0.0 else @trunc(raw_l);
             if (len_f <= 0) break :blk 0;
@@ -242,60 +242,60 @@ pub const NumberFmt = struct {
     }
 
     fn appendRawValue(out: *std.ArrayList(u8), v: V) bool {
-        if (v == .str) {
-            out.appendSlice(allocator, v.str.bytes) catch @panic("out of memory");
+        if (v.isStr()) {
+            out.appendSlice(allocator, v.asStr().bytes) catch @panic("out of memory");
             return true;
         }
-        if (comptime feat.symbol) if (v == .collection and v.collection.kind == .symbol) {
+        if (comptime feat.symbol) if (v.isCol() and v.asCol().kind == .symbol) {
             _ = Flow.throwError("TypeError", "Cannot convert a Symbol value to a string");
             return false;
         };
         const s = NumberBuiltin.stringCall(&.{v.read()});
         defer s.drop();
         if (pending != null) return false;
-        out.appendSlice(allocator, s.str.bytes) catch @panic("out of memory");
+        out.appendSlice(allocator, s.asStr().bytes) catch @panic("out of memory");
         return true;
     }
 
     fn stringRaw(args: []const V) V {
         defer Builtins.release(args);
         const tmpl = Builtins.arg(args, 0);
-        if (tmpl == .nil or tmpl == .undef)
+        if (tmpl.isNil() or tmpl.isUndef())
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
-        const raw_val: V = if (tmpl == .collection and (tmpl.collection.kind == .object or tmpl.collection.kind == .array))
+        const raw_val: V = if (tmpl.isCol() and (tmpl.asCol().kind == .object or tmpl.asCol().kind == .array))
             Collection.getBorrowed(tmpl, str("raw"))
         else
             .undef;
         defer raw_val.drop();
         if (pending != null) return .undef;
-        if (raw_val == .nil or raw_val == .undef)
+        if (raw_val.isNil() or raw_val.isUndef())
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
-        if (raw_val == .collection and raw_val.collection.kind == .array) {
-            const items = raw_val.collection.items;
+        if (raw_val.isCol() and raw_val.asCol().kind == .array) {
+            const items = raw_val.asCol().items;
             for (items, 0..) |seg, k| {
                 if (!appendRawValue(&out, seg)) return .undef;
                 if (k + 1 < items.len and k + 1 < args.len) {
                     if (!appendRawValue(&out, args[k + 1])) return .undef;
                 }
             }
-        } else if (raw_val == .str) {
-            const units = Builtins.units(raw_val.str.bytes);
+        } else if (raw_val.isStr()) {
+            const units = Builtins.units(raw_val.asStr().bytes);
             defer allocator.free(units);
             for (0..units.len) |k| {
                 const seg = Builtins.fromUnits(units[k..][0..1]);
                 defer seg.drop();
-                out.appendSlice(allocator, seg.str.bytes) catch @panic("out of memory");
+                out.appendSlice(allocator, seg.asStr().bytes) catch @panic("out of memory");
                 if (k + 1 < units.len and k + 1 < args.len) {
                     if (!appendRawValue(&out, args[k + 1])) return .undef;
                 }
             }
-        } else if (raw_val == .collection and raw_val.collection.kind == .object) {
+        } else if (raw_val.isCol() and raw_val.asCol().kind == .object) {
             const len_v = Collection.getBorrowed(raw_val, str("length"));
             defer len_v.drop();
             if (pending != null) return .undef;
-            const raw_len = if (len_v == .undef) 0.0 else NumberBuiltin.toNumber(len_v);
+            const raw_len = if (len_v.isUndef()) 0.0 else NumberBuiltin.toNumber(len_v);
             const int_len = if (std.math.isNan(raw_len)) 0.0 else @trunc(raw_len);
             const count: usize = if (int_len <= 0) 0 else if (!std.math.isFinite(int_len)) 4294967295 else @intFromFloat(@min(int_len, 4294967295.0));
             for (0..count) |k| {

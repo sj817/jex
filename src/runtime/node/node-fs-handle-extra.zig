@@ -90,7 +90,7 @@ pub const FsHandleExtra = struct {
         const adisp = SymbolRuntime.makeWellKnown(SymbolRuntime.ASYNC_DISPOSE_ID, "Symbol.asyncDispose");
         col.props = Collection.make(false, &.{
             adisp,
-            .{ .callable = .{ .code = handleAsyncDisposeFn, .arity = 0, .named = 0, .env = null } },
+            V.makeCall(.{ .code = handleAsyncDisposeFn, .arity = 0, .named = 0, .env = null }),
         }).asCol();
     }
 
@@ -160,7 +160,7 @@ pub const FsHandleExtra = struct {
                 return Collection.make(false, &.{
                     str("next"),   next_fn,
                     str("return"), ret_fn,
-                    sym,           .{ .callable = .{ .code = selfIterFn, .arity = 0, .named = 0, .env = null } },
+                    sym,           V.makeCall(.{ .code = selfIterFn, .arity = 0, .named = 0, .env = null }),
                 });
             }
             return Collection.make(false, &.{ str("next"), next_fn, str("return"), ret_fn });
@@ -173,9 +173,9 @@ pub const FsHandleExtra = struct {
         const adisp = SymbolRuntime.makeWellKnown(SymbolRuntime.ASYNC_DISPOSE_ID, "Symbol.asyncDispose");
         const aiter = SymbolRuntime.makeWellKnown(SymbolRuntime.ASYNC_ITERATOR_ID, "Symbol.asyncIterator");
         col.props = Collection.make(false, &.{
-            disp,  .{ .callable = .{ .code = dirDisposeFn, .arity = 0, .named = 0, .env = null } },
-            adisp, .{ .callable = .{ .code = dirAsyncDisposeFn, .arity = 0, .named = 0, .env = null } },
-            aiter, .{ .callable = .{ .code = dirAsyncIterFn, .arity = 0, .named = 0, .env = null } },
+            disp,  V.makeCall(.{ .code = dirDisposeFn, .arity = 0, .named = 0, .env = null }),
+            adisp, V.makeCall(.{ .code = dirAsyncDisposeFn, .arity = 0, .named = 0, .env = null }),
+            aiter, V.makeCall(.{ .code = dirAsyncIterFn, .arity = 0, .named = 0, .env = null }),
         }).asCol();
     }
 

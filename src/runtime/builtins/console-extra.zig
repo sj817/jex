@@ -115,7 +115,7 @@ pub const ConsoleExtra = struct {
         if (args.len > 0) {
             const txt = NodeUtil.format(args);
             defer txt.drop();
-            writeIndented(false, group_depth, txt.str.bytes);
+            writeIndented(false, group_depth, txt.asStr().bytes);
         }
         group_depth += 1;
         return .undef;
@@ -143,13 +143,13 @@ pub const ConsoleExtra = struct {
     fn globalTrace(args: []const V) V {
         const txt = NodeUtil.format(args);
         defer txt.drop();
-        if (txt.str.bytes.len == 0) {
+        if (txt.asStr().bytes.len == 0) {
             writeIndented(true, group_depth, "Trace");
             return .undef;
         }
-        const line = String.concat("Trace: ", txt.str.bytes);
+        const line = String.concat("Trace: ", txt.asStr().bytes);
         defer line.drop();
-        writeIndented(true, group_depth, line.str.bytes);
+        writeIndented(true, group_depth, line.asStr().bytes);
         return .undef;
     }
 
@@ -186,7 +186,7 @@ pub const ConsoleExtra = struct {
         if (args.len > 0) {
             const txt = NodeConsole.formatBorrowed(args);
             defer txt.drop();
-            NodeConsole.writeLineTo(c, c.stdout_col, txt.str.bytes);
+            NodeConsole.writeLineTo(c, c.stdout_col, txt.asStr().bytes);
         }
         c.group_depth += 1;
         return .undef;
@@ -263,7 +263,7 @@ pub const ConsoleExtra = struct {
     fn inspectCellAlloc(v: V) []u8 {
         const s = NodeUtil.inspectToString(v, true);
         defer s.drop();
-        return RtHelpers.dupeBytes(allocator, s.str.bytes);
+        return RtHelpers.dupeBytes(allocator, s.asStr().bytes);
     }
 
     fn ensureCol(tbl: *TableData, name: []const u8) usize {
@@ -280,12 +280,12 @@ pub const ConsoleExtra = struct {
     }
 
     fn extractColsFilter(cols_arg: V, out: *std.ArrayList([]u8)) bool {
-        if (cols_arg == .undef) return true;
-        if (cols_arg != .collection or cols_arg.collection.kind != .array) {
+        if (cols_arg.isUndef()) return true;
+        if (!cols_arg.isCol() or cols_arg.asCol().kind != .array) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"properties\" argument must be an instance of Array");
             return false;
         }
-        for (cols_arg.collection.items) |item| {
+        for (cols_arg.asCol().items) |item| {
             const s = WebGlobals.toStringOwned(item);
             var dup = false;
             for (out.items) |prev| if (eq(u8, prev, s)) {
@@ -298,7 +298,7 @@ pub const ConsoleExtra = struct {
     }
 
     fn fillRowObject(tbl: *TableData, row_idx: usize, item: V, filter: ?[]const []u8) bool {
-        const c = item.collection;
+        const c = item.asCol();
         if (filter) |cols| {
             for (cols) |col_name| {
                 const ci = ensureCol(tbl, col_name);
@@ -317,7 +317,7 @@ pub const ConsoleExtra = struct {
             for (c.items, 0..) |el, ai| {
                 const kv = Objects.indexKey(ai);
                 defer kv.drop();
-                setCell(tbl, row_idx, ensureCol(tbl, kv.str.bytes), inspectCellAlloc(el));
+                setCell(tbl, row_idx, ensureCol(tbl, kv.asStr().bytes), inspectCellAlloc(el));
             }
             return true;
         }
@@ -327,10 +327,10 @@ pub const ConsoleExtra = struct {
             allocator.free(keys);
         }
         for (keys) |kv| {
-            const pv = LangOps.readOwnProp(item, kv.str.bytes) orelse .undef;
+            const pv = LangOps.readOwnProp(item, kv.asStr().bytes) orelse .undef;
             defer pv.drop();
             if (pending != null) return false;
-            setCell(tbl, row_idx, ensureCol(tbl, kv.str.bytes), inspectCellAlloc(pv));
+            setCell(tbl, row_idx, ensureCol(tbl, kv.asStr().bytes), inspectCellAlloc(pv));
         }
         return true;
     }
@@ -348,7 +348,7 @@ pub const ConsoleExtra = struct {
             var row: std.ArrayList([]u8) = .empty;
             row.append(allocator, RtHelpers.dupeBytes(allocator, rk)) catch @panic("out of memory");
             tbl.rows.append(allocator, row) catch @panic("out of memory");
-            const is_obj = item == .collection and (item.collection.kind == .object or item.collection.kind == .array) and !item.collection.is_class;
+            const is_obj = item.isCol() and (item.asCol().kind == .object or item.asCol().kind == .array) and !item.asCol().is_class;
             if (filter == null and !is_obj) {
                 has_primitives = true;
                 prim_cells.items[ri] = inspectCellAlloc(item);
@@ -378,10 +378,10 @@ pub const ConsoleExtra = struct {
             filter_cols.deinit(allocator);
         }
         if (!extractColsFilter(cols_arg, &filter_cols)) return null;
-        if (data != .collection or (data.collection.kind != .array and data.collection.kind != .object) or data.collection.is_class) {
+        if (!data.isCol() or (data.asCol().kind != .array and data.asCol().kind != .object) or data.asCol().is_class) {
             const s = NodeUtil.format(&.{data.read()});
             defer s.drop();
-            return allocator.dupe(u8, s.str.bytes) catch @panic("out of memory");
+            return allocator.dupe(u8, s.asStr().bytes) catch @panic("out of memory");
         }
         var row_keys: std.ArrayList([]u8) = .empty;
         defer {
@@ -393,12 +393,12 @@ pub const ConsoleExtra = struct {
             Builtins.release(row_vals.items);
             row_vals.deinit(allocator);
         }
-        const c = data.collection;
+        const c = data.asCol();
         if (c.kind == .array) {
             for (c.items, 0..) |item, i| {
                 const kv = Objects.indexKey(i);
                 defer kv.drop();
-                row_keys.append(allocator, RtHelpers.dupeBytes(allocator, kv.str.bytes)) catch @panic("out of memory");
+                row_keys.append(allocator, RtHelpers.dupeBytes(allocator, kv.asStr().bytes)) catch @panic("out of memory");
                 row_vals.append(allocator, item.read()) catch @panic("out of memory");
             }
         } else {
@@ -408,18 +408,18 @@ pub const ConsoleExtra = struct {
                 allocator.free(keys);
             }
             for (keys) |kv| {
-                const val = LangOps.readOwnProp(data, kv.str.bytes) orelse .undef;
+                const val = LangOps.readOwnProp(data, kv.asStr().bytes) orelse .undef;
                 if (pending != null) {
                     val.drop();
                     return null;
                 }
-                row_keys.append(allocator, RtHelpers.dupeBytes(allocator, kv.str.bytes)) catch @panic("out of memory");
+                row_keys.append(allocator, RtHelpers.dupeBytes(allocator, kv.asStr().bytes)) catch @panic("out of memory");
                 row_vals.append(allocator, val) catch @panic("out of memory");
             }
         }
         var tbl: TableData = .{};
         defer tbl.deinit();
-        const filter_slice: ?[]const []u8 = if (cols_arg == .undef) null else filter_cols.items;
+        const filter_slice: ?[]const []u8 = if (cols_arg.isUndef()) null else filter_cols.items;
         if (!populateRows(&tbl, row_keys.items, row_vals.items, filter_slice)) return null;
         return renderTableAlloc(&tbl);
     }

@@ -169,7 +169,7 @@ pub const NodeFsCb = struct {
     }
 
     fn boolMethod(v: bool) V {
-        return .{ .callable = .{ .code = if (v) retTrue else retFalse, .arity = 0, .named = 0, .env = null } };
+        return V.makeCall(.{ .code = if (v) retTrue else retFalse, .arity = 0, .named = 0, .env = null });
     }
 
     fn makeStatDate(ms: f64) V {
@@ -177,10 +177,10 @@ pub const NodeFsCb = struct {
         return Collection.make(false, &.{
             str("\x00tag"),     str("Date"),
             str("\x00ms"),      num(ms),
-            str("getTime"),     .{ .callable = .{ .code = statDateNumThunk, .arity = 0, .named = 0, .env = null } },
-            str("valueOf"),     .{ .callable = .{ .code = statDateNumThunk, .arity = 0, .named = 0, .env = null } },
-            str("toUTCString"), .{ .callable = .{ .code = statDateUtcThunk, .arity = 0, .named = 0, .env = null } },
-            str("toISOString"), .{ .callable = .{ .code = statDateIsoThunk, .arity = 0, .named = 0, .env = null } },
+            str("getTime"),     V.makeCall(.{ .code = statDateNumThunk, .arity = 0, .named = 0, .env = null }),
+            str("valueOf"),     V.makeCall(.{ .code = statDateNumThunk, .arity = 0, .named = 0, .env = null }),
+            str("toUTCString"), V.makeCall(.{ .code = statDateUtcThunk, .arity = 0, .named = 0, .env = null }),
+            str("toISOString"), V.makeCall(.{ .code = statDateIsoThunk, .arity = 0, .named = 0, .env = null }),
         });
     }
 
@@ -374,13 +374,13 @@ pub const NodeFsCb = struct {
             const hdr: *String.Header = @ptrFromInt(mem.owner & ~@as(usize, 1));
             if (Builtins.isAscii(mem.dst)) {
                 hdr.alloc_len = raw.len | (@as(usize, 1) << String.len_shift);
-                return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
+                return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
             }
             if (std.unicode.utf8ValidateSlice(mem.dst)) {
                 hdr.alloc_len = raw.len | (@as(usize, 2) << String.len_shift);
-                return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
+                return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
             }
-            (V{ .str = .{ .bytes = mem.dst, .owner = mem.owner } }).drop();
+            V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner }).drop();
         }
         return BufferBuiltin.decodeBytes(raw, .utf8);
     }

@@ -312,8 +312,8 @@ pub const NodeReadline = struct {
         const inp = rl.input_col;
         switch (inp.kind) {
             .node_stream => {
-                NodeStream.listenerOp("on", .{ .collection = inp }, &.{ str("data"), rl.on_data_cb }).drop();
-                NodeStream.listenerOp("on", .{ .collection = inp }, &.{ str("end"), rl.on_end_cb }).drop();
+                NodeStream.listenerOp("on", V.makeCol(inp), &.{ str("data"), rl.on_data_cb }).drop();
+                NodeStream.listenerOp("on", V.makeCol(inp), &.{ str("end"), rl.on_end_cb }).drop();
                 if (inp.data.node_stream.?.readable_ended) StreamRuntime.scheduleCb(rl.on_end_cb, null);
             },
             .child_stream => if (comptime feat.child_proc) {
@@ -348,8 +348,8 @@ pub const NodeReadline = struct {
         defer text_v.drop();
         switch (out_col.kind) {
             .node_stream => _ = NodeStreamOps.writeChunk(out_col, text_v, .undef, null),
-            .net_socket => if (comptime feat.net) NodeNet.socketMethod("write", .{ .collection = out_col }, &.{text_v}).drop(),
-            .child_stream => if (comptime feat.child_proc) NodeChildProcess.streamMethod("write", .{ .collection = out_col }, &.{text_v}).drop(),
+            .net_socket => if (comptime feat.net) NodeNet.socketMethod("write", V.makeCol(out_col), &.{text_v}).drop(),
+            .child_stream => if (comptime feat.child_proc) NodeChildProcess.streamMethod("write", V.makeCol(out_col), &.{text_v}).drop(),
             else => {},
         }
     }

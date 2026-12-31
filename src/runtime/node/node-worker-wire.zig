@@ -79,7 +79,7 @@ pub const NodeWorkerWire = struct {
         return null;
     }
     fn isUncloneableObj(c: *Collection) bool {
-        if (comptime feat.mc) if (NodeNetWt39.isMarkedAsUncloneable(.{ .collection = c })) return true;
+        if (comptime feat.mc) if (NodeNetWt39.isMarkedAsUncloneable(V.makeCol(c))) return true;
         if (c.kind != .object) return false;
         if (c.is_class or c.lookup("\x00ee") != null) return true;
         if (c.lookup("\x00tag")) |t| if (t.*.isStr()) return true;
@@ -293,7 +293,7 @@ pub const NodeWorkerWire = struct {
     }
     fn writeVal(ctx: *EncCtx, v: V, depth: usize) bool {
         if (depth > max_depth) return failBool("Maximum serialization depth exceeded");
-        switch (v) {
+        switch (v.view()) {
             .undef => putU8(&ctx.body, @intFromEnum(Tag.undef)),
             .nil => putU8(&ctx.body, @intFromEnum(Tag.nil)),
             .boolean => |b| putU8(&ctx.body, @intFromEnum(if (b) Tag.bool_true else Tag.bool_false)),

@@ -55,7 +55,7 @@ pub const ProcessStdin = struct {
         return null;
     }
     fn setEncodingImpl(arg0: V) bool {
-        if (arg0 == .nil or arg0 == .undef) {
+        if (arg0.isNil() or arg0.isUndef()) {
             enc = null;
             return true;
         }
@@ -67,7 +67,7 @@ pub const ProcessStdin = struct {
             enc = @intFromEnum(parsed);
             return true;
         }
-        if (arg0 == .str and (std.ascii.eqlIgnoreCase(arg0.str.bytes, "utf8") or std.ascii.eqlIgnoreCase(arg0.str.bytes, "utf-8"))) {
+        if (arg0.isStr() and (std.ascii.eqlIgnoreCase(arg0.asStr().bytes, "utf8") or std.ascii.eqlIgnoreCase(arg0.asStr().bytes, "utf-8"))) {
             enc = 0;
             return true;
         }
@@ -91,7 +91,7 @@ pub const ProcessStdin = struct {
             if (item.once) listeners[idx].orderedRemove(i).cb.drop() else i += 1;
         }
         for (snap.items) |cb| {
-            if (pending == null) (if (payload) |p| cb.callable.call(&.{p.read()}) else cb.callable.call(&.{})).drop();
+            if (pending == null) (if (payload) |p| cb.asCall().call(&.{p.read()}) else cb.asCall().call(&.{})).drop();
             cb.drop();
         }
     }
@@ -101,7 +101,7 @@ pub const ProcessStdin = struct {
             str("code"),    str("EIO"),
             str("message"), RtHelpers.makeStr(msg),
         });
-        err_obj.collection.is_error = true;
+        err_obj.asCol().is_error = true;
         return err_obj;
     }
     fn pumpThunk(frame: Frame) V {
@@ -149,14 +149,14 @@ pub const ProcessStdin = struct {
     }
     fn addListenerImpl(ev_v: V, cb_v: V, once: bool) void {
         if (!use_arc) fail("process.stdin stream requires ARC");
-        if (ev_v != .str or cb_v != .callable) return;
-        const idx = eventIndex(ev_v.str.bytes) orelse return;
+        if (!ev_v.isStr() or !cb_v.isCall()) return;
+        const idx = eventIndex(ev_v.asStr().bytes) orelse return;
         listeners[idx].append(allocator, .{ .cb = cb_v.read(), .once = once }) catch @panic("out of memory");
         if (idx == 0) resumeFlow();
     }
     fn removeListenerImpl(ev_v: V, cb_v: V) void {
-        if (ev_v != .str or cb_v != .callable) return;
-        const idx = eventIndex(ev_v.str.bytes) orelse return;
+        if (!ev_v.isStr() or !cb_v.isCall()) return;
+        const idx = eventIndex(ev_v.asStr().bytes) orelse return;
         var i = listeners[idx].items.len;
         while (i > 0) {
             i -= 1;
@@ -168,18 +168,18 @@ pub const ProcessStdin = struct {
         }
     }
     fn removeAllImpl(ev_v: V) void {
-        if (ev_v == .undef or ev_v == .nil) {
+        if (ev_v.isUndef() or ev_v.isNil()) {
             clearAllListeners();
             return;
         }
-        if (ev_v != .str) return;
-        if (eventIndex(ev_v.str.bytes)) |idx| clearList(idx);
+        if (!ev_v.isStr()) return;
+        if (eventIndex(ev_v.asStr().bytes)) |idx| clearList(idx);
     }
     fn destroyImpl(err_v: V) void {
         if (destroyed) return;
         destroyed = true;
         ended = true;
-        if (err_v != .undef and err_v != .nil) emitEvent(3, err_v);
+        if (!err_v.isUndef() and !err_v.isNil()) emitEvent(3, err_v);
         emitEvent(2, null);
         clearAllListeners();
     }
@@ -201,7 +201,7 @@ pub const ProcessStdin = struct {
             fn run(frame: Frame) V {
                 defer Builtins.release(frame.args);
                 dispatchOp(kind, frame.args);
-                if (kind == 7 and frame.receiver == .collection) {
+                if (kind == 7 and frame.receiver.isCol()) {
                     CollectionOps.define(frame.receiver, str("readable"), boolean(false));
                     CollectionOps.define(frame.receiver, str("destroyed"), boolean(true));
                 }
@@ -218,10 +218,10 @@ pub const ProcessStdin = struct {
         return boolean(false);
     }
     fn attachStdioEvents(col: *Collection) void {
-        const self_v: V = .{ .collection = col };
-        const chain_fn: V = .{ .callable = .{ .code = noopChainThunk, .arity = 2, .named = 0, .env = null } };
-        const chain_1: V = .{ .callable = .{ .code = noopChainThunk, .arity = 1, .named = 0, .env = null } };
-        const emit_fn: V = .{ .callable = .{ .code = noopEmitThunk, .arity = 2, .named = 0, .env = null } };
+        const self_v: V = V.makeCol(col);
+        const chain_fn: V = V.makeCall(.{ .code = noopChainThunk, .arity = 2, .named = 0, .env = null });
+        const chain_1: V = V.makeCall(.{ .code = noopChainThunk, .arity = 1, .named = 0, .env = null });
+        const emit_fn: V = V.makeCall(.{ .code = noopEmitThunk, .arity = 2, .named = 0, .env = null });
         inline for (.{ "on", "addListener", "once", "off", "removeListener" }) |k| CollectionOps.define(self_v, str(k), chain_fn);
         CollectionOps.define(self_v, str("removeAllListeners"), chain_1);
         CollectionOps.define(self_v, str("emit"), emit_fn);

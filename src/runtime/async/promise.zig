@@ -170,7 +170,7 @@ pub const Microtasks = struct {
         next_ticks.push(.{ .job = .{ .callback = cb }, .als_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.capture() else null });
     }
     fn trackUnhandled(p: *Collection) void {
-        if (!p.data.promise.?.handled) unhandled.append(allocator, p.read().collection) catch @panic("out of memory");
+        if (!p.data.promise.?.handled) unhandled.append(allocator, p.read().asCol()) catch @panic("out of memory");
     }
     fn markHandled(p: *Collection) void {
         const ps = p.data.promise.?;
@@ -199,7 +199,7 @@ pub const Microtasks = struct {
         if (if (is_reject) r.on_fulfilled else r.on_rejected) |f| f.drop();
         const out = if (handler) |fn_v| blk: {
             defer fn_v.drop();
-            const res = fn_v.callable.call(&.{value});
+            const res = fn_v.asCall().call(&.{value});
             if (process_exiting) {
                 res.drop();
                 return if (child) |c| c.drop();
@@ -219,7 +219,7 @@ pub const Microtasks = struct {
         defer entry_q.drop();
         const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(entry_q.als_ctx) else null;
         defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
-        entry_q.job.callback.callable.call(&.{}).drop();
+        entry_q.job.callback.asCall().call(&.{}).drop();
     }
     fn drainNextTicks() void {
         while (!process_exiting and pending == null) runCallback(next_ticks.pop() orelse break);
@@ -238,7 +238,7 @@ pub const Microtasks = struct {
                 .adopt => |ad| {
                     defer ad.source.drop();
                     defer ad.target.drop();
-                    PromiseBuiltin.attachReaction(ad.source, .{ .child = ad.target.read().collection });
+                    PromiseBuiltin.attachReaction(ad.source, .{ .child = ad.target.read().asCol() });
                 },
             }
         }
@@ -279,7 +279,7 @@ const ResolverPool = struct {
         next_gen = if (next_gen == no_slot) 1 else next_gen + 1;
         const i = if (free_head != no_slot) free_head else @as(u32, @intCast(slots.items.len));
         if (free_head != no_slot) free_head = slots.items[i].next else slots.append(allocator, .{}) catch @panic("out of memory");
-        slots.items[i] = .{ .p = p.read().collection, .gen = gen };
+        slots.items[i] = .{ .p = p.read().asCol(), .gen = gen };
         p.data.promise.?.resolver_slot = i;
         return .{ num(@floatFromInt(i)), num(@floatFromInt(gen)) };
     }
@@ -311,7 +311,7 @@ pub const PromiseBuiltin = struct {
     fn settleFn(frame: Frame, comptime is_reject: bool) V {
         defer frame.releaseExtra(1);
         const val = Builtins.arg(frame.args, 0);
-        const p = ResolverPool.take(@intFromFloat(frame.env[0].num), @intFromFloat(frame.env[1].num)) orelse {
+        const p = ResolverPool.take(@intFromFloat(frame.env[0].asNum()), @intFromFloat(frame.env[1].asNum())) orelse {
             val.drop();
             return .undef;
         };
@@ -351,13 +351,13 @@ pub const PromiseBuiltin = struct {
     fn resolvePromise(p: *Collection, val: V) void {
         const ps = p.data.promise.?;
         if (ps.status != .pending) return val.drop();
-        if (val == .collection and val.collection.kind == .promise) {
+        if (val.isCol() and val.asCol().kind == .promise) {
             Collection.epoch += 1;
-            if (val.collection.id == p.id or p.reaches(val.collection)) {
+            if (val.asCol().id == p.id or p.reaches(val.asCol())) {
                 val.drop();
                 return rejectPromise(p, Flow.makeNamedError("TypeError", str("Chaining cycle detected for promise")));
             }
-            Microtasks.enqueue(.{ .adopt = .{ .source = val.collection, .target = p.read().collection } });
+            Microtasks.enqueue(.{ .adopt = .{ .source = val.asCol(), .target = p.read().asCol() } });
             return ResolverPool.release(ps);
         }
         commit(p, val, false);
@@ -389,36 +389,36 @@ pub const PromiseBuiltin = struct {
         Microtasks.enqueue(.{ .reaction = .{ .reaction = r, .value = ps.value.read(), .is_reject = ps.status == .rejected } });
     }
     fn resolveValue(val: V) V {
-        if (val == .collection and val.collection.kind == .promise) return val;
+        if (val.isCol() and val.asCol().kind == .promise) return val;
         const p = makePromise();
-        resolvePromise(p.collection, val);
+        resolvePromise(p.asCol(), val);
         return p;
     }
     fn awaitValue(af_col: *Collection, val: V) void {
-        if (val != .collection or val.collection.kind != .promise) {
-            var r: Reaction = .{ .async_frame = af_col.read().collection };
+        if (!val.isCol() or val.asCol().kind != .promise) {
+            var r: Reaction = .{ .async_frame = af_col.read().asCol() };
             if (comptime feat.als_diag) r.als_ctx = AsyncLocalRuntime.capture();
             return Microtasks.enqueue(.{ .reaction = .{ .reaction = r, .value = val, .is_reject = false } });
         }
         defer val.drop();
-        attachReaction(val.collection, .{ .async_frame = af_col.read().collection });
+        attachReaction(val.asCol(), .{ .async_frame = af_col.read().asCol() });
     }
     fn newPromise(args: []const V) V {
         if (!use_arc) fail("Promise and async require ARC");
         defer Builtins.release(args);
         const exec = Builtins.arg(args, 0);
-        if (exec != .callable) return Flow.throwError("TypeError", "Promise resolver is not a function");
+        if (!exec.isCall()) return Flow.throwError("TypeError", "Promise resolver is not a function");
         const p = makePromise();
-        const pair = makeResolvers(p.collection);
-        exec.callable.call(&.{ pair.resolve, pair.reject }).drop();
-        if (pending != null) rejectPromise(p.collection, Flow.caught());
+        const pair = makeResolvers(p.asCol());
+        exec.asCall().call(&.{ pair.resolve, pair.reject }).drop();
+        if (pending != null) rejectPromise(p.asCol(), Flow.caught());
         return p;
     }
     fn thenMethod(base: V, args: []const V) V {
         const on_f = Builtins.arg(args, 0);
         const on_r = Builtins.arg(args, 1);
         const child = makePromise();
-        attachReaction(base.collection, .{ .on_fulfilled = if (on_f == .callable) on_f.read() else null, .on_rejected = if (on_r == .callable) on_r.read() else null, .child = child.read().collection });
+        attachReaction(base.asCol(), .{ .on_fulfilled = if (on_f.isCall()) on_f.read() else null, .on_rejected = if (on_r.isCall()) on_r.read() else null, .child = child.read().asCol() });
         return child;
     }
     fn valueThunk(frame: Frame) V {
@@ -433,7 +433,7 @@ pub const PromiseBuiltin = struct {
     fn finallyHandler(frame: Frame, comptime thunk_fn: *const fn (Frame) V) V {
         defer frame.releaseExtra(1);
         const val = Builtins.arg(frame.args, 0);
-        const res = frame.env[0].callable.call(&.{});
+        const res = frame.env[0].asCall().call(&.{});
         if (pending != null) {
             res.drop();
             val.drop();
@@ -453,7 +453,7 @@ pub const PromiseBuiltin = struct {
     }
     fn finallyMethod(base: V, args: []const V) V {
         const cb = Builtins.arg(args, 0);
-        if (cb != .callable) return thenMethod(base, &.{ cb, cb });
+        if (!cb.isCall()) return thenMethod(base, &.{ cb, cb });
         const on_f = Callable.make(finallyFulfill, 1, 0, &.{cb.read()});
         defer on_f.drop();
         const on_r = Callable.make(finallyReject, 1, 0, &.{cb.read()});
@@ -470,7 +470,7 @@ pub const PromiseBuiltin = struct {
         if (!use_arc) fail("Promise and async require ARC");
         defer Builtins.release(args);
         const cb = Builtins.arg(args, 0);
-        if (cb != .callable) return Flow.throwError("TypeError", "queueMicrotask callback must be a function");
+        if (!cb.isCall()) return Flow.throwError("TypeError", "queueMicrotask callback must be a function");
         Microtasks.enqueue(.{ .callback = cb.read() });
         return .undef;
     }

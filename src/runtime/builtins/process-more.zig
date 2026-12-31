@@ -166,27 +166,27 @@ pub const ProcessMore = struct {
 
     fn lookupStr(obj: *Collection, key: []const u8) ?[]const u8 {
         const slot = obj.lookup(key) orelse return null;
-        return if (slot.* == .str) slot.str.bytes else null;
+        return if (slot.*.isStr()) slot.asStr().bytes else null;
     }
 
     fn parseWarningOptStr(obj: *Collection, key: []const u8, dst: *?[]const u8) bool {
         const slot = obj.lookup(key) orelse return true;
-        if (slot.* == .undef) return true;
-        if (slot.* != .str) {
+        if (slot.*.isUndef()) return true;
+        if (!slot.*.isStr()) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Warning option property must be of type string");
             return false;
         }
-        dst.* = slot.str.bytes;
+        dst.* = slot.asStr().bytes;
         return true;
     }
 
     fn parseWarningArgs(args: []const V) ?WarningSpec {
         const w = Builtins.arg(args, 0);
         var spec: WarningSpec = undefined;
-        if (w == .str) {
-            spec = .{ .name = "Warning", .msg = w.str.bytes };
-        } else if (w == .collection and w.collection.is_error) {
-            const obj = w.collection;
+        if (w.isStr()) {
+            spec = .{ .name = "Warning", .msg = w.asStr().bytes };
+        } else if (w.isCol() and w.asCol().is_error) {
+            const obj = w.asCol();
             spec = .{
                 .name = lookupStr(obj, "name") orelse LangOps.builtinErrorName(obj) orelse "Error",
                 .msg = lookupStr(obj, "message") orelse "",
@@ -198,22 +198,22 @@ pub const ProcessMore = struct {
             return null;
         }
         const a1 = Builtins.arg(args, 1);
-        if (a1 == .str) {
-            spec.name = a1.str.bytes;
+        if (a1.isStr()) {
+            spec.name = a1.asStr().bytes;
             const a2 = Builtins.arg(args, 2);
-            if (a2 == .str) {
-                spec.code = a2.str.bytes;
-            } else if (a2 != .undef and a2 != .nil and a2 != .callable) {
+            if (a2.isStr()) {
+                spec.code = a2.asStr().bytes;
+            } else if (!a2.isUndef() and !a2.isNil() and !a2.isCall()) {
                 _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"code\" argument must be of type string");
                 return null;
             }
-        } else if (a1 == .collection and a1.collection.kind == .object) {
+        } else if (a1.isCol() and a1.asCol().kind == .object) {
             var opt_type: ?[]const u8 = null;
-            if (!parseWarningOptStr(a1.collection, "type", &opt_type)) return null;
+            if (!parseWarningOptStr(a1.asCol(), "type", &opt_type)) return null;
             if (opt_type) |t| spec.name = t;
-            if (!parseWarningOptStr(a1.collection, "code", &spec.code)) return null;
-            if (!parseWarningOptStr(a1.collection, "detail", &spec.detail)) return null;
-        } else if (a1 != .undef and a1 != .nil and a1 != .callable) {
+            if (!parseWarningOptStr(a1.asCol(), "code", &spec.code)) return null;
+            if (!parseWarningOptStr(a1.asCol(), "detail", &spec.detail)) return null;
+        } else if (!a1.isUndef() and !a1.isNil() and !a1.isCall()) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type string or an object");
             return null;
         }
@@ -236,12 +236,12 @@ pub const ProcessMore = struct {
             pack.add(RtHelpers.makeStr(d));
         }
         const err_v = Collection.make(false, pack.values.items);
-        err_v.collection.is_error = true;
+        err_v.asCol().is_error = true;
         return err_v;
     }
 
     fn printWarningStderr(spec: WarningSpec) void {
-        const pid: u64 = @intFromFloat(ProcessBuiltin.getPid().num);
+        const pid: u64 = @intFromFloat(ProcessBuiltin.getPid().asNum());
         var sbuf: [1024]u8 = undefined;
         var err_w = std.Io.File.Writer.init(.stderr(), global_io, &sbuf);
         if (spec.code) |c| {
@@ -259,15 +259,15 @@ pub const ProcessMore = struct {
         defer Builtins.release(frame.args);
         if (comptime !feat.events) unreachable;
         const w = frame.env[0];
-        if (ProcessEvents.listenerCount(&.{str("warning")}).num > 0) {
+        if (ProcessEvents.listenerCount(&.{str("warning")}).asNum() > 0) {
             _ = ProcessEvents.emit(&.{ str("warning"), w.read() });
             return .undef;
         }
-        const obj = w.collection;
-        const name_s = if (obj.lookup("name")) |sl| if (sl.* == .str) sl.str.bytes else "Warning" else "Warning";
-        const msg_s = if (obj.lookup("message")) |sl| if (sl.* == .str) sl.str.bytes else "" else "";
-        const code_s: ?[]const u8 = if (obj.lookup("code")) |sl| if (sl.* == .str) sl.str.bytes else null else null;
-        const det_s: ?[]const u8 = if (obj.lookup("detail")) |sl| if (sl.* == .str) sl.str.bytes else null else null;
+        const obj = w.asCol();
+        const name_s = if (obj.lookup("name")) |sl| if (sl.*.isStr()) sl.asStr().bytes else "Warning" else "Warning";
+        const msg_s = if (obj.lookup("message")) |sl| if (sl.*.isStr()) sl.asStr().bytes else "" else "";
+        const code_s: ?[]const u8 = if (obj.lookup("code")) |sl| if (sl.*.isStr()) sl.asStr().bytes else null else null;
+        const det_s: ?[]const u8 = if (obj.lookup("detail")) |sl| if (sl.*.isStr()) sl.asStr().bytes else null else null;
         printWarningStderr(.{ .name = name_s, .msg = msg_s, .code = code_s, .detail = det_s });
         return .undef;
     }
@@ -298,7 +298,7 @@ pub const ProcessMore = struct {
     fn envDelete(args: []const V) V {
         defer Builtins.release(args);
         const key_v = Builtins.arg(args, 0);
-        if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) return boolean(true);
+        if (comptime feat.symbol) if (key_v.isCol() and key_v.asCol().kind == .symbol) return boolean(true);
         var kbuf: [64]u8 = undefined;
         const key = Collection.property(key_v, &kbuf);
         const EnvMap = std.process.Environ.Map;
@@ -315,7 +315,7 @@ pub const ProcessMore = struct {
     fn envHas(args: []const V) V {
         defer Builtins.release(args);
         const key_v = Builtins.arg(args, 0);
-        if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) return boolean(false);
+        if (comptime feat.symbol) if (key_v.isCol() and key_v.asCol().kind == .symbol) return boolean(false);
         var kbuf: [64]u8 = undefined;
         const key = Collection.property(key_v, &kbuf);
         return boolean(ProcessBuiltin.envMap().get(key) != null);

@@ -88,7 +88,7 @@ fn emitGenStmt(e: anytype, op: S, args: []const Json) WriteError!bool {
         const it, const ms, const vs, const rv = .{ args[0].integer, args[1].integer, args[2].integer, args[3].integer };
         try e.put("{ const dm:u8=@intFromFloat(");
         try e.emitAsyncSlotPtr(ms);
-        try e.put(".num); const din:V=");
+        try e.put(".asNum()); const din:V=");
         try e.emitAsyncSlotPtr(vs);
         try e.put("; ");
         try e.emitAsyncSlotPtr(vs);
@@ -122,7 +122,7 @@ fn emitGenStmt(e: anytype, op: S, args: []const Json) WriteError!bool {
         try e.out.print(",am,aarg); af.pc={d}; PromiseBuiltin.awaitValue(af_col,next_p); {s} }}\n", .{ resolvePc(e, args[3].integer), ret_stmt });
     } else if (is(op, "asyncForAwaitStep")) {
         try e.out.print("if(af.takeResumeThrow())|err_v|{{pending=err_v;break :exit{d};}}\n", .{e.zone});
-        try e.out.print("{{ const stv:V=af.takeResumeVal(); defer stv.drop(); if(stv!=.collection or stv.collection.kind!=.object){{pending=Flow.makeNamedError(\"TypeError\",str(\"Iterator result is not an object\"));break :exit{d};}} const is_d:bool=if(stv.collection.lookup(\"done\"))|d| d.truthy() else false; const val_v:V=if(stv.collection.lookup(\"value\"))|v| v.read() else .undef; V.replace(&", .{e.zone});
+        try e.out.print("{{ const stv:V=af.takeResumeVal(); defer stv.drop(); if(!stv.isCol() or stv.asCol().kind!=.object){{pending=Flow.makeNamedError(\"TypeError\",str(\"Iterator result is not an object\"));break :exit{d};}} const is_d:bool=if(stv.asCol().lookup(\"done\"))|d| d.truthy() else false; const val_v:V=if(stv.asCol().lookup(\"value\"))|v| v.read() else .undef; V.replace(&", .{e.zone});
         try e.emitAsyncSlotPtr(args[0].integer);
         try e.out.print(",val_v); af.pc=if(is_d) {d} else {d}; break :exit{d}; }}\n", .{ resolvePc(e, args[2].integer), resolvePc(e, args[1].integer), e.zone });
     } else return false;
@@ -184,7 +184,7 @@ pub fn emitAsyncStmt(e: anytype, op: S, args: []const Json) WriteError!bool {
         const ks = args[0].integer;
         try e.put("{ const fk:i64=@intFromFloat(");
         try e.emitAsyncSlotPtr(ks);
-        try e.put(".num); V.replace(&");
+        try e.put(".asNum()); V.replace(&");
         try e.emitAsyncSlotPtr(ks);
         try e.out.print(",V.undef); af.pc=switch(fk){{ 0=>{d}, 1=>{d}, 2=>{d}", .{ resolvePc(e, args[1].integer), resolvePc(e, args[2].integer), resolvePc(e, args[3].integer) });
         var idx: usize = 4;

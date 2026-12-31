@@ -58,11 +58,11 @@ pub const JsonParse = struct {
         const pred_len: usize = if (!static_in and use_arc and hint != 0) ShapeTable.fillPredChain(hint, &pred) else 0;
         var pred_ok = pred_len > 0;
         var col: ?*Collection = null;
-        errdefer if (col) |c| V.drop(.{ .collection = c }) else for (stack[0..slen]) |v| v.drop();
+        errdefer if (col) |c| V.drop(V.makeCol(c)) else for (stack[0..slen]) |v| v.drop();
         while (true) {
             const kt = try nextTok(sc);
             if (kt == .object_end) {
-                if (col) |c| return .{ .collection = c };
+                if (col) |c| return V.makeCol(c);
                 Collection.next_id += 1;
                 if (Collection.use_dense_vals and shape != ShapeTable.dict_shape and slen <= 16) {
                     const n = slen >> 1;
@@ -73,12 +73,12 @@ pub const JsonParse = struct {
                     }
                     c.shape_id = shape;
                     c.setDense(true);
-                    return .{ .collection = c };
+                    return V.makeCol(c);
                 }
                 const c = Collection.create(.object, slen, Collection.next_id);
                 if (slen > 0) @memcpy(c.items, stack[0..slen]);
                 c.shape_id = shape;
-                return .{ .collection = c };
+                return V.makeCol(c);
             }
             const kb: []const u8 = switch (kt) {
                 .string, .allocated_string => |s| s,
@@ -107,7 +107,7 @@ pub const JsonParse = struct {
             } else pred_ok = false;
             var i: usize = 0;
             while (i < slen) : (i += 2) {
-                const prev = stack[i].str.bytes;
+                const prev = stack[i].asStr().bytes;
                 if (prev.len == kb.len and (prev.ptr == kb.ptr or std.mem.eql(u8, prev, kb))) {
                     freeTok(kt);
                     stack[i + 1].replace(val);
@@ -148,8 +148,8 @@ pub const JsonParse = struct {
                     const next = try nextTok(sc);
                     if (next == .array_end) return arr;
                     const item = if (next == .object_begin) try parseObject(sc, depth + 1, static_in, hint) else try parseVal(sc, next, depth + 1, static_in);
-                    if (next == .object_begin) hint = item.collection.shape_id;
-                    arr.collection.pushItem(item);
+                    if (next == .object_begin) hint = item.asCol().shape_id;
+                    arr.asCol().pushItem(item);
                 }
             },
             .object_begin => return parseObject(sc, depth, static_in, 0),
@@ -176,17 +176,17 @@ pub const JsonParse = struct {
         if (c.isDense()) c.ensurePairs();
         var i: usize = 0;
         while (i < c.items.len) : (i += 2) {
-            if (c.items[i] == .str and std.mem.eql(u8, c.items[i].str.bytes, key_bytes)) return c.removePairAt(i);
+            if (c.items[i].isStr() and std.mem.eql(u8, c.items[i].asStr().bytes, key_bytes)) return c.removePairAt(i);
         }
     }
     fn setObjectKey(c: *Collection, key_v: V, val_v: V) void {
         if (c.is_frozen) return val_v.drop();
         if (use_arc) CollectionOps.checkCycle(c, val_v);
-        if (c.lookup(key_v.str.bytes)) |slot| return slot.replace(val_v);
+        if (c.lookup(key_v.asStr().bytes)) |slot| return slot.replace(val_v);
         if (c.is_extensible) c.appendPair(key_v.read(), val_v) else val_v.drop();
     }
     fn setArrayElem(c: *Collection, idx: usize, val_v: V) void {
-        if (c.is_frozen or (idx >= c.items.len and (val_v == .undef or !c.is_extensible))) return val_v.drop();
+        if (c.is_frozen or (idx >= c.items.len and (val_v.isUndef() or !c.is_extensible))) return val_v.drop();
         if (use_arc) CollectionOps.checkCycle(c, val_v);
         if (idx < c.items.len) return c.items[idx].replace(val_v);
         const old_len = c.items.len;
@@ -197,8 +197,8 @@ pub const JsonParse = struct {
     fn reviveWalk(reviver: Callable, holder: V, key: V, depth: usize) V {
         if (depth > max_depth + 2) return Flow.throwError("RangeError", "Maximum JSON depth exceeded");
         const val = Flow.checked(Collection.getBorrowed(holder, key.read())) orelse return .undef;
-        if (val == .collection and val.collection.kind == .array) {
-            const c = val.collection;
+        if (val.isCol() and val.asCol().kind == .array) {
+            const c = val.asCol();
             const len = c.items.len;
             for (0..len) |i| {
                 const idx_key = Objects.indexKey(i);
@@ -207,12 +207,12 @@ pub const JsonParse = struct {
                     val.drop();
                     return .undef;
                 };
-                if (new_el == .undef) {
+                if (new_el.isUndef()) {
                     if (i < c.items.len and !c.is_frozen and !c.is_sealed) c.items[i].replace(.undef);
                 } else setArrayElem(c, i, new_el);
             }
-        } else if (val == .collection and val.collection.kind == .object and !val.collection.is_class) {
-            const c = val.collection;
+        } else if (val.isCol() and val.asCol().kind == .object and !val.asCol().is_class) {
+            const c = val.asCol();
             const keys = Objects.ownVisibleKeys(c, c.is_error);
             defer {
                 Builtins.release(keys);
@@ -223,7 +223,7 @@ pub const JsonParse = struct {
                     val.drop();
                     return .undef;
                 };
-                if (new_v == .undef) removeObjectKey(c, k.str.bytes) else setObjectKey(c, k, new_v);
+                if (new_v.isUndef()) removeObjectKey(c, k.asStr().bytes) else setObjectKey(c, k, new_v);
             }
         }
         return reviver.callWithReceiver(holder, &.{ key.read(), val });
@@ -231,13 +231,13 @@ pub const JsonParse = struct {
     fn parse(args: []const V) V {
         defer Builtins.release(args);
         const input = Builtins.arg(args, 0);
-        if (input == .undef) return Flow.throwError("SyntaxError", "Unexpected end of JSON input");
-        if (input == .collection or input == .callable) fail("JSON.parse expects a string");
+        if (input.isUndef()) return Flow.throwError("SyntaxError", "Unexpected end of JSON input");
+        if (input.isCol() or input.isCall()) fail("JSON.parse expects a string");
         var buf: [64]u8 = undefined;
         const parsed_val = parseSlice(Builtins.asText(input, &buf), false) catch |err| return Flow.throwError(if (err == error.DepthExceeded) "RangeError" else "SyntaxError", if (err == error.DepthExceeded) "Maximum JSON depth exceeded" else "Invalid JSON");
-        if (args.len < 2 or args[1] != .callable) return parsed_val;
+        if (args.len < 2 or !args[1].isCall()) return parsed_val;
         const root = Collection.make(false, &.{ str(""), parsed_val });
         defer root.drop();
-        return Flow.checked(reviveWalk(args[1].callable, root, str(""), 0)) orelse .undef;
+        return Flow.checked(reviveWalk(args[1].asCall(), root, str(""), 0)) orelse .undef;
     }
 };

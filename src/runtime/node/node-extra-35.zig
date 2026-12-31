@@ -33,8 +33,8 @@ pub const HttpValidation = struct {
     fn validateHeaderName(args: []const V) V {
         defer Builtins.release(args);
         const name_v = Builtins.arg(args, 0);
-        if (name_v != .str or name_v.str.bytes.len == 0) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_HTTP_TOKEN", "Header name must be a valid HTTP token");
-        for (name_v.str.bytes) |b| if (!isTokenChar(b)) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_HTTP_TOKEN", "Header name must be a valid HTTP token");
+        if (!name_v.isStr() or name_v.asStr().bytes.len == 0) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_HTTP_TOKEN", "Header name must be a valid HTTP token");
+        for (name_v.asStr().bytes) |b| if (!isTokenChar(b)) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_HTTP_TOKEN", "Header name must be a valid HTTP token");
         return .undef;
     }
     fn hasInvalidHeaderChars(s: []const u8) bool {
@@ -53,13 +53,13 @@ pub const HttpValidation = struct {
         return false;
     }
     fn checkHeaderVal(v: V) bool {
-        if (v == .str) return !hasInvalidHeaderChars(v.str.bytes);
-        if (v == .collection and v.collection.kind == .array) {
-            for (v.collection.items) |it| if (!checkHeaderVal(it)) return false;
+        if (v.isStr()) return !hasInvalidHeaderChars(v.asStr().bytes);
+        if (v.isCol() and v.asCol().kind == .array) {
+            for (v.asCol().items) |it| if (!checkHeaderVal(it)) return false;
             return true;
         }
         if (comptime feat.url) {
-            if (v == .collection and (v.collection.kind == .url or v.collection.kind == .search_params)) {
+            if (v.isCol() and (v.asCol().kind == .url or v.asCol().kind == .search_params)) {
                 const text = RtHelpers.toWebString(v);
                 defer allocator.free(text);
                 return !hasInvalidHeaderChars(text);
@@ -70,7 +70,7 @@ pub const HttpValidation = struct {
     fn validateHeaderValue(args: []const V) V {
         defer Builtins.release(args);
         const val_v = Builtins.arg(args, 1);
-        if (val_v == .undef) return RtHelpers.throwCodeError("TypeError", "ERR_HTTP_INVALID_HEADER_VALUE", "Invalid value \"undefined\" for header");
+        if (val_v.isUndef()) return RtHelpers.throwCodeError("TypeError", "ERR_HTTP_INVALID_HEADER_VALUE", "Invalid value \"undefined\" for header");
         if (!checkHeaderVal(val_v)) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_CHAR", "Invalid character in header content");
         return .undef;
     }
@@ -84,7 +84,7 @@ pub const UtilAborted = struct {
     fn onAbortedResolve(frame: Frame) V {
         if (comptime !feat.async_rt) unreachable else {
             defer frame.releaseExtra(1);
-            PromiseBuiltin.resolvePromise(frame.env[0].collection, Builtins.arg(frame.args, 0));
+            PromiseBuiltin.resolvePromise(frame.env[0].asCol(), Builtins.arg(frame.args, 0));
             return .undef;
         }
     }
@@ -97,20 +97,20 @@ pub const UtilAborted = struct {
             defer Builtins.release(args);
             const p = Collection.makePromise();
             const sig_v = Builtins.arg(args, 0);
-            if (sig_v != .collection or sig_v.collection.kind != .abort_signal) {
+            if (!sig_v.isCol() or sig_v.asCol().kind != .abort_signal) {
                 const err = Collection.make(false, &.{ str("name"), str("TypeError"), str("message"), str("The \"signal\" argument must be an instance of AbortSignal"), str("code"), str("ERR_INVALID_ARG_TYPE") });
-                err.collection.is_error = true;
-                PromiseBuiltin.rejectPromise(p.collection, err);
+                err.asCol().is_error = true;
+                PromiseBuiltin.rejectPromise(p.asCol(), err);
                 return p;
             }
-            const sig = sig_v.collection.data.abort_signal.?;
+            const sig = sig_v.asCol().data.abort_signal.?;
             if (sig.aborted) {
-                PromiseBuiltin.resolvePromise(p.collection, .undef);
+                PromiseBuiltin.resolvePromise(p.asCol(), .undef);
                 return p;
             }
             const on_abort = Callable.make(onAbortedResolve, 1, 0, &.{p.read()});
             defer on_abort.drop();
-            sig.addListener(sig_v.collection, "abort", on_abort, true);
+            sig.addListener(sig_v.asCol(), "abort", on_abort, true);
             return p;
         }
     }
@@ -121,7 +121,7 @@ pub const UtilAborted = struct {
         } else {
             defer Builtins.release(args);
             const sig_v = Builtins.arg(args, 0);
-            if (sig_v != .collection or sig_v.collection.kind != .abort_signal) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"signal\" argument must be an instance of AbortSignal");
+            if (!sig_v.isCol() or sig_v.asCol().kind != .abort_signal) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"signal\" argument must be an instance of AbortSignal");
             return sig_v.read();
         }
     }
@@ -148,16 +148,16 @@ pub const TracingChannelOps = struct {
         return cb.callWithReceiver(this_arg, buf);
     }
     fn getChannel(tc_col: *Collection, key: []const u8) ?*Collection {
-        if (tc_col.lookup(key)) |sl| if (sl.* == .collection and sl.collection.kind == .diag_channel) return sl.collection;
+        if (tc_col.lookup(key)) |sl| if (sl.isCol() and sl.asCol().kind == .diag_channel) return sl.asCol();
         return null;
     }
     fn publishCh(tc_col: *Collection, key: []const u8, ctx_v: V) void {
         if (comptime !feat.als_diag) return;
         const ch = getChannel(tc_col, key) orelse return;
-        NodeDiagChannel.method("publish", .{ .collection = ch }, &.{ctx_v}).drop();
+        NodeDiagChannel.method("publish", V.makeCol(ch), &.{ctx_v}).drop();
     }
     fn setCtxProp(ctx_v: V, key: []const u8, val: V) void {
-        if (ctx_v == .collection and ctx_v.collection.kind == .object) Collection.define(ctx_v, str(key), val) else val.drop();
+        if (ctx_v.isCol() and ctx_v.asCol().kind == .object) Collection.define(ctx_v, str(key), val) else val.drop();
     }
     fn hasAnySub(tc_col: *Collection) bool {
         if (comptime !feat.als_diag) return false;
@@ -166,20 +166,20 @@ pub const TracingChannelOps = struct {
     }
     fn hasSubscribersFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        if (frame.receiver != .collection or frame.receiver.collection.kind != .object) return Flow.throwError("TypeError", "Illegal invocation");
-        return boolean(hasAnySub(frame.receiver.collection));
+        if (!frame.receiver.isCol() or frame.receiver.asCol().kind != .object) return Flow.throwError("TypeError", "Illegal invocation");
+        return boolean(hasAnySub(frame.receiver.asCol()));
     }
     fn subUnsubCommon(frame: Frame, comptime is_sub: bool) V {
         if (comptime !feat.als_diag) unreachable else {
             defer Builtins.release(frame.args);
-            if (frame.receiver != .collection or frame.receiver.collection.kind != .object) return Flow.throwError("TypeError", "Illegal invocation");
+            if (!frame.receiver.isCol() or frame.receiver.asCol().kind != .object) return Flow.throwError("TypeError", "Illegal invocation");
             const subs = Builtins.arg(frame.args, 0);
-            if (subs != .collection or subs.collection.kind != .object) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"subscribers\" argument must be of type object");
-            const tc_col = frame.receiver.collection;
+            if (!subs.isCol() or subs.asCol().kind != .object) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"subscribers\" argument must be of type object");
+            const tc_col = frame.receiver.asCol();
             var all_ok = true;
             for (ch_keys) |k| {
-                const sl = subs.collection.lookup(k) orelse continue;
-                if (sl.* == .undef) continue;
+                const sl = subs.asCol().lookup(k) orelse continue;
+                if (sl.isUndef()) continue;
                 const ch = getChannel(tc_col, k) orelse continue;
                 if (is_sub) {
                     NodeDiagChannel.addSubscriber(ch, sl.*).drop();
@@ -210,8 +210,8 @@ pub const TracingChannelOps = struct {
             defer frame.releaseExtra(1);
             const val = Builtins.arg(frame.args, 0);
             setCtxProp(frame.env[1], "result", val.read());
-            if (pending == null) publishCh(frame.env[0].collection, "asyncStart", frame.env[1]);
-            if (pending == null) publishCh(frame.env[0].collection, "asyncEnd", frame.env[1]);
+            if (pending == null) publishCh(frame.env[0].asCol(), "asyncStart", frame.env[1]);
+            if (pending == null) publishCh(frame.env[0].asCol(), "asyncEnd", frame.env[1]);
             if (pending != null) {
                 val.drop();
                 return .undef;
@@ -224,9 +224,9 @@ pub const TracingChannelOps = struct {
             defer frame.releaseExtra(1);
             const err = Builtins.arg(frame.args, 0);
             setCtxProp(frame.env[1], "error", err.read());
-            if (pending == null) publishCh(frame.env[0].collection, "asyncStart", frame.env[1]);
-            if (pending == null) publishCh(frame.env[0].collection, "error", frame.env[1]);
-            if (pending == null) publishCh(frame.env[0].collection, "asyncEnd", frame.env[1]);
+            if (pending == null) publishCh(frame.env[0].asCol(), "asyncStart", frame.env[1]);
+            if (pending == null) publishCh(frame.env[0].asCol(), "error", frame.env[1]);
+            if (pending == null) publishCh(frame.env[0].asCol(), "asyncEnd", frame.env[1]);
             if (pending == null) pending = err else err.drop();
             return .undef;
         }
@@ -237,18 +237,18 @@ pub const TracingChannelOps = struct {
             fail("TracingChannel requires diagnostics_channel and async runtime");
         } else {
             defer Builtins.release(frame.args);
-            if (frame.receiver != .collection or frame.receiver.collection.kind != .object) return Flow.throwError("TypeError", "Illegal invocation");
+            if (!frame.receiver.isCol() or frame.receiver.asCol().kind != .object) return Flow.throwError("TypeError", "Illegal invocation");
             const fn_v = Builtins.arg(frame.args, 0);
-            if (fn_v != .callable) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
-            const tc_col = frame.receiver.collection;
+            if (!fn_v.isCall()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+            const tc_col = frame.receiver.asCol();
             const rest = if (frame.args.len > 3) frame.args[3..] else &.{};
-            if (!hasAnySub(tc_col)) return callWithThis(fn_v.callable, Builtins.arg(frame.args, 2), rest);
+            if (!hasAnySub(tc_col)) return callWithThis(fn_v.asCall(), Builtins.arg(frame.args, 2), rest);
             const ctx_arg = Builtins.arg(frame.args, 1);
-            const ctx_v = if (ctx_arg == .undef) Collection.make(false, &.{}) else ctx_arg.read();
+            const ctx_v = if (ctx_arg.isUndef()) Collection.make(false, &.{}) else ctx_arg.read();
             defer ctx_v.drop();
             publishCh(tc_col, "start", ctx_v);
             if (pending != null) return .undef;
-            const res = callWithThis(fn_v.callable, Builtins.arg(frame.args, 2), rest);
+            const res = callWithThis(fn_v.asCall(), Builtins.arg(frame.args, 2), rest);
             if (pending != null) {
                 res.drop();
                 return finishSyncErr(tc_col, ctx_v, Flow.caught());
@@ -285,15 +285,15 @@ pub const TracingChannelOps = struct {
             defer Builtins.release(args);
             const arg0 = Builtins.arg(args, 0);
             var chs: [5]V = @splat(.undef);
-            if (arg0 == .str) {
+            if (arg0.isStr()) {
                 for (ch_keys, 0..) |k, i| {
-                    const nm = std.mem.concat(allocator, u8, &.{ "tracing:", arg0.str.bytes, ":", k }) catch @panic("out of memory");
+                    const nm = std.mem.concat(allocator, u8, &.{ "tracing:", arg0.asStr().bytes, ":", k }) catch @panic("out of memory");
                     chs[i] = NodeDiagChannel.channel(&.{String.adopt(nm)});
                 }
-            } else if (arg0 == .collection and arg0.collection.kind == .object) {
+            } else if (arg0.isCol() and arg0.asCol().kind == .object) {
                 for (ch_keys, 0..) |k, i| {
-                    const sl = arg0.collection.lookup(k) orelse continue;
-                    if (sl.* == .collection and sl.collection.kind == .diag_channel) chs[i] = sl.read();
+                    const sl = arg0.asCol().lookup(k) orelse continue;
+                    if (sl.isCol() and sl.asCol().kind == .diag_channel) chs[i] = sl.read();
                 }
             } else return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"nameOrChannels\" argument must be of type string or an object");
             return Collection.make(false, &.{
@@ -335,37 +335,37 @@ pub const PerfObserverOps = struct {
         arr.pushItem(item);
     }
     fn hasType(types_arr: *const Collection, et: []const u8) bool {
-        for (types_arr.items) |v| if (v == .str and eq(u8, v.str.bytes, et)) return true;
+        for (types_arr.items) |v| if (v.isStr() and eq(u8, v.asStr().bytes, et)) return true;
         return false;
     }
     fn filterEntries(src: *const Collection, name_f: ?[]const u8, type_f: ?[]const u8) V {
         var out: Pack = .{};
         defer out.free();
         for (src.items) |v| {
-            const nm = v.collection.lookup("name").?.str.bytes;
-            const et = v.collection.lookup("entryType").?.str.bytes;
+            const nm = v.asCol().lookup("name").?.asStr().bytes;
+            const et = v.asCol().lookup("entryType").?.asStr().bytes;
             if ((name_f == null or eq(u8, nm, name_f.?)) and (type_f == null or eq(u8, et, type_f.?))) out.add(v.read());
         }
         return Collection.make(true, out.values.items);
     }
     fn listGetEntries(frame: Frame) V {
         defer Builtins.release(frame.args);
-        return filterEntries(frame.env[0].collection, null, null);
+        return filterEntries(frame.env[0].asCol(), null, null);
     }
     fn listGetByName(frame: Frame) V {
         defer Builtins.release(frame.args);
         const name_s = RtHelpers.toWebString(Builtins.arg(frame.args, 0));
         defer allocator.free(name_s);
         const tv = Builtins.arg(frame.args, 1);
-        const type_s: ?[]u8 = if (tv == .undef) null else RtHelpers.toWebString(tv);
+        const type_s: ?[]u8 = if (tv.isUndef()) null else RtHelpers.toWebString(tv);
         defer if (type_s) |ts| allocator.free(ts);
-        return filterEntries(frame.env[0].collection, name_s, type_s);
+        return filterEntries(frame.env[0].asCol(), name_s, type_s);
     }
     fn listGetByType(frame: Frame) V {
         defer Builtins.release(frame.args);
         const type_s = RtHelpers.toWebString(Builtins.arg(frame.args, 0));
         defer allocator.free(type_s);
-        return filterEntries(frame.env[0].collection, null, type_s);
+        return filterEntries(frame.env[0].asCol(), null, type_s);
     }
     fn makeEntryList(taken: V) V {
         return Collection.make(false, &.{
@@ -377,22 +377,22 @@ pub const PerfObserverOps = struct {
     fn flushFn(frame: Frame) V {
         if (comptime !feat.async_rt) unreachable else {
             defer Builtins.release(frame.args);
-            const id: u64 = @intFromFloat(frame.env[0].num);
+            const id: u64 = @intFromFloat(frame.env[0].asNum());
             const st = findState(id) orelse return .undef;
             st.items[3] = boolean(false);
-            if (!st.items[4].boolean or st.items[2].collection.items.len == 0) return .undef;
+            if (!st.items[4].asBool() or st.items[2].asCol().items.len == 0) return .undef;
             const taken = st.items[2];
             st.items[2] = Collection.make(true, &.{});
             defer taken.drop();
             const cb = st.items[0].read();
             defer cb.drop();
-            cb.callable.call(&.{ makeEntryList(taken), makeObserverObj(id) }).drop();
+            cb.asCall().call(&.{ makeEntryList(taken), makeObserverObj(id) }).drop();
             return .undef;
         }
     }
     fn scheduleFlush(id: u64, st: *Collection) void {
         if (comptime !feat.async_rt) return else {
-            if (st.items[3].boolean) return;
+            if (st.items[3].asBool()) return;
             st.items[3] = boolean(true);
             Microtasks.enqueue(.{ .callback = Callable.make(flushFn, 0, 0, &.{num(@floatFromInt(id))}) });
         }
@@ -400,11 +400,11 @@ pub const PerfObserverOps = struct {
     fn notify(entry_v: V) void {
         if (comptime !feat.async_rt) return else {
             if (!use_arc or observers.items.len == 0) return;
-            const et = entry_v.collection.lookup("entryType").?.str.bytes;
+            const et = entry_v.asCol().lookup("entryType").?.asStr().bytes;
             for (observers.items) |slot| {
                 const st = slot.st;
-                if (!st.items[4].boolean or !hasType(st.items[1].collection, et)) continue;
-                appendV(st.items[2].collection, entry_v.read());
+                if (!st.items[4].asBool() or !hasType(st.items[1].asCol(), et)) continue;
+                appendV(st.items[2].asCol(), entry_v.read());
                 scheduleFlush(slot.id, st);
             }
         }
@@ -412,17 +412,17 @@ pub const PerfObserverOps = struct {
     fn observeFn(frame: Frame) V {
         if (comptime !feat.async_rt) unreachable else {
             defer Builtins.release(frame.args);
-            const id: u64 = @intFromFloat(frame.env[0].num);
+            const id: u64 = @intFromFloat(frame.env[0].asNum());
             const st = findState(id) orelse return .undef;
             const opts = Builtins.arg(frame.args, 0);
-            if (opts != .collection or opts.collection.kind != .object) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
-            const ets_sl = opts.collection.lookup("entryTypes");
-            const typ_sl = opts.collection.lookup("type");
-            const has_ets = ets_sl != null and ets_sl.?.* != .undef;
-            const has_typ = typ_sl != null and typ_sl.?.* != .undef;
+            if (!opts.isCol() or opts.asCol().kind != .object) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            const ets_sl = opts.asCol().lookup("entryTypes");
+            const typ_sl = opts.asCol().lookup("type");
+            const has_ets = ets_sl != null and !ets_sl.?.isUndef();
+            const has_typ = typ_sl != null and !typ_sl.?.isUndef();
             if (has_ets == has_typ) return Flow.throwError("TypeError", "PerformanceObserver.observe requires either entryTypes or type");
             if (has_ets) {
-                if (!Iterator.canIterate(ets_sl.?.*) or ets_sl.?.* == .str) return Flow.throwError("TypeError", "entryTypes must be an iterable");
+                if (!Iterator.canIterate(ets_sl.?.*) or ets_sl.?.isStr()) return Flow.throwError("TypeError", "entryTypes must be an iterable");
                 var pack: Pack = .{};
                 defer pack.free();
                 var it = Iterator.initBorrowed(ets_sl.?.*);
@@ -437,13 +437,13 @@ pub const PerfObserverOps = struct {
             } else {
                 const ts = RtHelpers.toWebString(typ_sl.?.*);
                 defer allocator.free(ts);
-                if ((eq(u8, ts, "mark") or eq(u8, ts, "measure") or eq(u8, ts, "function")) and !hasType(st.items[1].collection, ts)) appendV(st.items[1].collection, RtHelpers.makeStr(ts));
-                if (opts.collection.lookup("buffered")) |bs| {
+                if ((eq(u8, ts, "mark") or eq(u8, ts, "measure") or eq(u8, ts, "function")) and !hasType(st.items[1].asCol(), ts)) appendV(st.items[1].asCol(), RtHelpers.makeStr(ts));
+                if (opts.asCol().lookup("buffered")) |bs| {
                     if (bs.truthy()) {
                         const existing = PerfEntries.getEntriesSorted(null, ts);
                         defer existing.drop();
-                        for (existing.collection.items) |ev| appendV(st.items[2].collection, ev.read());
-                        if (st.items[2].collection.items.len > 0) scheduleFlush(id, st);
+                        for (existing.asCol().items) |ev| appendV(st.items[2].asCol(), ev.read());
+                        if (st.items[2].asCol().items.len > 0) scheduleFlush(id, st);
                     }
                 }
             }
@@ -453,7 +453,7 @@ pub const PerfObserverOps = struct {
     }
     fn disconnectFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const st = findState(@intFromFloat(frame.env[0].num)) orelse return .undef;
+        const st = findState(@intFromFloat(frame.env[0].asNum())) orelse return .undef;
         st.items[4] = boolean(false);
         st.items[3] = boolean(false);
         st.items[1].replace(Collection.make(true, &.{}));
@@ -462,7 +462,7 @@ pub const PerfObserverOps = struct {
     }
     fn takeRecordsFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const st = findState(@intFromFloat(frame.env[0].num)) orelse return Collection.make(true, &.{});
+        const st = findState(@intFromFloat(frame.env[0].asNum())) orelse return Collection.make(true, &.{});
         const taken = st.items[2];
         st.items[2] = Collection.make(true, &.{});
         return taken;
@@ -484,11 +484,11 @@ pub const PerfObserverOps = struct {
             if (!use_arc) fail("PerformanceObserver requires ARC");
             defer Builtins.release(args);
             const cb = Builtins.arg(args, 0);
-            if (cb != .callable) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+            if (!cb.isCall()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
             const id = next_id;
             next_id += 1;
             const st = Collection.make(true, &.{ cb.read(), Collection.make(true, &.{}), Collection.make(true, &.{}), boolean(false), boolean(false) });
-            observers.append(allocator, .{ .id = id, .st = st.collection }) catch @panic("out of memory");
+            observers.append(allocator, .{ .id = id, .st = st.asCol() }) catch @panic("out of memory");
             return makeObserverObj(id);
         }
     }

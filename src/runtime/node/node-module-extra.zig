@@ -68,7 +68,7 @@ pub const NodeModuleExtra = struct {
         return s.len >= 5 and std.ascii.eqlIgnoreCase(s[0..5], "file:");
     }
     fn urlHrefAlloc(v: V) ?[]u8 {
-        return if ((comptime feat.url) and v == .collection and v.collection.kind == .url) v.collection.data.url.?.formatHref() else null;
+        return if ((comptime feat.url) and v.isCol() and v.asCol().kind == .url) v.asCol().data.url.?.formatHref() else null;
     }
     fn statKind(p: []const u8) ?std.Io.File.Kind {
         return (std.Io.Dir.cwd().statFile(global_io, p, .{}) catch return null).kind;
@@ -107,13 +107,13 @@ pub const NodeModuleExtra = struct {
         }
         const res = UrlBuiltin.fileURLToPath(&.{RtHelpers.makeStr(raw)});
         defer res.drop();
-        return if (pending != null or res != .str) null else allocator.dupe(u8, res.str.bytes) catch @panic("out of memory");
+        return if (pending != null or !res.isStr()) null else allocator.dupe(u8, res.asStr().bytes) catch @panic("out of memory");
     }
     fn pathToFileUrlAlloc(abs_path: []const u8, as_dir: bool) []u8 {
         const arg = if (as_dir and (abs_path.len == 0 or !isSep(abs_path[abs_path.len - 1]))) String.concat(abs_path, "/") else RtHelpers.makeStr(abs_path);
         const uv = UrlBuiltin.pathToFileURL(&.{arg});
         defer uv.drop();
-        return if (uv == .collection and uv.collection.kind == .url) uv.collection.data.url.?.formatHref() else allocator.dupe(u8, abs_path) catch @panic("out of memory");
+        return if (uv.isCol() and uv.asCol().kind == .url) uv.asCol().data.url.?.formatHref() else allocator.dupe(u8, abs_path) catch @panic("out of memory");
     }
     fn dirOfNormalized(abs: []u8, trailing: bool) []u8 {
         if (trailing or statKind(abs) == .directory) return abs;
@@ -157,16 +157,16 @@ pub const NodeModuleExtra = struct {
         }
     }
     fn resolveBaseDir(base_v: V) ?[]u8 {
-        if (base_v == .undef) return currentCwd();
+        if (base_v.isUndef()) return currentCwd();
         if (urlHrefAlloc(base_v)) |href| {
             defer allocator.free(href);
             return dirOfFileUrl(href);
         }
-        if (base_v != .str) {
+        if (!base_v.isStr()) {
             _ = throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"base\" argument must be of type string or an instance of URL");
             return null;
         }
-        const raw = base_v.str.bytes;
+        const raw = base_v.asStr().bytes;
         if (isFileUrlStr(raw)) return dirOfFileUrl(raw);
         if (hasUrlScheme(raw)) {
             _ = throwErr("TypeError", "ERR_INVALID_URL_SCHEME", "The URL must be of scheme file");
@@ -180,16 +180,16 @@ pub const NodeModuleExtra = struct {
         const base_v = Builtins.arg(args, 1);
         const spec_url = urlHrefAlloc(spec_v);
         defer if (spec_url) |u| allocator.free(u);
-        const fu: ?[]const u8 = if (spec_url) |u| u else if (spec_v == .str and isFileUrlStr(spec_v.str.bytes)) spec_v.str.bytes else null;
+        const fu: ?[]const u8 = if (spec_url) |u| u else if (spec_v.isStr() and isFileUrlStr(spec_v.asStr().bytes)) spec_v.asStr().bytes else null;
         if (fu) |furl| {
-            const is_u = base_v == .collection and base_v.collection.kind == .url;
-            if (base_v != .undef and base_v != .str and !is_u) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"base\" argument must be of type string or an instance of URL");
+            const is_u = base_v.isCol() and base_v.asCol().kind == .url;
+            if (!base_v.isUndef() and !base_v.isStr() and !is_u) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"base\" argument must be of type string or an instance of URL");
             const sd = dirOfFileUrl(furl) orelse return .undef;
             defer allocator.free(sd);
             return walkUp(sd, null);
         }
-        if (spec_v != .str) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"specifier\" argument must be of type string or an instance of URL");
-        const spec = spec_v.str.bytes;
+        if (!spec_v.isStr()) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"specifier\" argument must be of type string or an instance of URL");
+        const spec = spec_v.asStr().bytes;
         if (spec.len == 0) return .undef;
         if (hasUrlScheme(spec)) return throwErr("TypeError", "ERR_INVALID_URL_SCHEME", "The URL must be of scheme file");
         const base_dir = resolveBaseDir(base_v) orelse return .undef;
@@ -200,7 +200,7 @@ pub const NodeModuleExtra = struct {
             return walkUp(if (refersToDir(spec) or statKind(target) == .directory) target else dirnameSlice(target), null);
         }
         const found = walkUp(base_dir, extractPkgRoot(spec) orelse return throwErr("Error", "ERR_MODULE_NOT_FOUND", "Cannot find package"));
-        return if (found == .undef) throwErr("Error", "ERR_MODULE_NOT_FOUND", "Cannot find package") else found;
+        return if (found.isUndef()) throwErr("Error", "ERR_MODULE_NOT_FOUND", "Cannot find package") else found;
     }
 
     fn makeModuleObj(id_v: V, path_v: V, filename_v: V, parent_v: V, paths_v: V) V {
@@ -209,15 +209,15 @@ pub const NodeModuleExtra = struct {
     fn newModule(args: []const V) V {
         defer Builtins.release(args);
         const id_arg = Builtins.arg(args, 0);
-        if (id_arg != .undef and id_arg != .str) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"id\" argument must be of type string");
-        const dir = dirnameSlice(if (id_arg == .str) id_arg.str.bytes else "");
+        if (!id_arg.isUndef() and !id_arg.isStr()) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"id\" argument must be of type string");
+        const dir = dirnameSlice(if (id_arg.isStr()) id_arg.asStr().bytes else "");
         const p_arg = Builtins.arg(args, 1);
-        return makeModuleObj(if (id_arg == .str) id_arg.read() else str(""), if (eq(u8, dir, ".")) str(".") else RtHelpers.makeStr(dir), .nil, if (p_arg == .undef or p_arg == .nil) .nil else p_arg.read(), Collection.make(true, &.{}));
+        return makeModuleObj(if (id_arg.isStr()) id_arg.read() else str(""), if (eq(u8, dir, ".")) str(".") else RtHelpers.makeStr(dir), .nil, if (p_arg.isUndef() or p_arg.isNil()) .nil else p_arg.read(), Collection.make(true, &.{}));
     }
     fn wrapper(args: []const V) V {
         defer Builtins.release(args);
         if (!use_arc) return Collection.make(true, &.{ str(wrapper_head), str(wrapper_tail) });
-        if (wrapper_arr == .undef) wrapper_arr = Collection.make(true, &.{ str(wrapper_head), str(wrapper_tail) });
+        if (wrapper_arr.isUndef()) wrapper_arr = Collection.make(true, &.{ str(wrapper_head), str(wrapper_tail) });
         return wrapper_arr.read();
     }
     fn wrap(args: []const V) V {
@@ -225,9 +225,9 @@ pub const NodeModuleExtra = struct {
         var b0: [64]u8 = undefined;
         var b1: [64]u8 = undefined;
         var bs: [64]u8 = undefined;
-        const ok = use_arc and wrapper_arr == .collection and wrapper_arr.collection.kind == .array;
-        const s0 = if (ok) Builtins.asText(if (wrapper_arr.collection.items.len > 0) wrapper_arr.collection.items[0] else .undef, &b0) else wrapper_head;
-        const s1 = if (ok) Builtins.asText(if (wrapper_arr.collection.items.len > 1) wrapper_arr.collection.items[1] else .undef, &b1) else wrapper_tail;
+        const ok = use_arc and wrapper_arr.isCol() and wrapper_arr.asCol().kind == .array;
+        const s0 = if (ok) Builtins.asText(if (wrapper_arr.asCol().items.len > 0) wrapper_arr.asCol().items[0] else .undef, &b0) else wrapper_head;
+        const s1 = if (ok) Builtins.asText(if (wrapper_arr.asCol().items.len > 1) wrapper_arr.asCol().items[1] else .undef, &b1) else wrapper_tail;
         return String.adopt(std.mem.concat(allocator, u8, &.{ s0, Builtins.asText(Builtins.arg(args, 0), &bs), s1 }) catch @panic("out of memory"));
     }
     fn nodeModulePathsVec(from: []const u8) std.ArrayList([]u8) {
@@ -254,7 +254,7 @@ pub const NodeModuleExtra = struct {
     fn nodeModulePaths(args: []const V) V {
         defer Builtins.release(args);
         const from_v = Builtins.arg(args, 0);
-        return if (from_v != .str) throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"from\" argument must be of type string") else nodeModulePathsFrom(from_v.str.bytes);
+        return if (!from_v.isStr()) throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"from\" argument must be of type string") else nodeModulePathsFrom(from_v.asStr().bytes);
     }
     fn constants(args: []const V) V {
         defer Builtins.release(args);
@@ -264,15 +264,15 @@ pub const NodeModuleExtra = struct {
         defer Builtins.release(args);
         const a0 = Builtins.arg(args, 0);
         var req_dir: ?[]const u8 = null;
-        if (a0 == .str) {
-            if (a0.str.bytes.len > 0) req_dir = a0.str.bytes;
-        } else if (a0 == .collection and a0.collection.kind == .object) {
-            if (a0.collection.lookup("directory")) |ds| if (ds.* != .undef) {
-                if (ds.* != .str) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.directory\" property must be of type string");
-                if (ds.str.bytes.len > 0) req_dir = ds.str.bytes;
+        if (a0.isStr()) {
+            if (a0.asStr().bytes.len > 0) req_dir = a0.asStr().bytes;
+        } else if (a0.isCol() and a0.asCol().kind == .object) {
+            if (a0.asCol().lookup("directory")) |ds| if (!ds.isUndef()) {
+                if (!ds.isStr()) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.directory\" property must be of type string");
+                if (ds.asStr().bytes.len > 0) req_dir = ds.asStr().bytes;
             };
-            if (a0.collection.lookup("portable")) |ps| if (ps.* != .undef and ps.* != .boolean) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.portable\" property must be of type boolean");
-        } else if (a0 != .undef) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"cacheDir\" argument must be of type string or an instance of Object");
+            if (a0.asCol().lookup("portable")) |ps| if (!ps.isUndef() and !ps.isBool()) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.portable\" property must be of type boolean");
+        } else if (!a0.isUndef()) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"cacheDir\" argument must be of type string or an instance of Object");
         if (compile_cache_enabled) return Collection.make(false, &.{ str("status"), num(2), str("directory"), RtHelpers.makeStr(compile_cache_dir orelse "") });
         const target = if (req_dir) |rd| normalizeAbsPath(rd) else joinParts(&.{ if (native_win) (ProcessBuiltin.envMap().get("TEMP") orelse ProcessBuiltin.envMap().get("TMP") orelse "C:\\Windows\\Temp") else (ProcessBuiltin.envMap().get("TMPDIR") orelse ProcessBuiltin.envMap().get("TMP") orelse ProcessBuiltin.envMap().get("TEMP") orelse "/tmp"), "jex-compile-cache" });
         std.Io.Dir.cwd().createDirPath(global_io, target) catch {
@@ -507,18 +507,18 @@ pub const NodeModuleExtra = struct {
     fn stripTypeScriptTypes(args: []const V) V {
         defer Builtins.release(args);
         const code_v = Builtins.arg(args, 0);
-        if (code_v != .str) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"code\" argument must be of type string");
+        if (!code_v.isStr()) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"code\" argument must be of type string");
         var source_url: ?[]const u8 = null;
         const opt = Builtins.arg(args, 1);
-        if (opt != .undef) {
-            if (opt != .collection or opt.collection.kind != .object) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
-            if (opt.collection.lookup("mode")) |ms| if (ms.* != .undef and (ms.* != .str or (!eq(u8, ms.str.bytes, "strip") and !eq(u8, ms.str.bytes, "transform")))) return throwErr("TypeError", "ERR_INVALID_ARG_VALUE", "The \"options.mode\" property must be 'strip' or 'transform'");
-            if (opt.collection.lookup("sourceUrl")) |us| if (us.* != .undef) {
-                if (us.* != .str) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.sourceUrl\" property must be of type string");
-                source_url = us.str.bytes;
+        if (!opt.isUndef()) {
+            if (!opt.isCol() or opt.asCol().kind != .object) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+            if (opt.asCol().lookup("mode")) |ms| if (!ms.isUndef() and (!ms.isStr() or (!eq(u8, ms.asStr().bytes, "strip") and !eq(u8, ms.asStr().bytes, "transform")))) return throwErr("TypeError", "ERR_INVALID_ARG_VALUE", "The \"options.mode\" property must be 'strip' or 'transform'");
+            if (opt.asCol().lookup("sourceUrl")) |us| if (!us.isUndef()) {
+                if (!us.isStr()) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.sourceUrl\" property must be of type string");
+                source_url = us.asStr().bytes;
             };
         }
-        const s = code_v.str.bytes;
+        const s = code_v.asStr().bytes;
         const out = allocator.dupe(u8, s) catch @panic("out of memory");
         var i: usize = 0;
         var at_stmt = true;

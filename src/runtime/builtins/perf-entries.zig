@@ -61,12 +61,12 @@ pub const PerfEntries = struct {
         };
     }
     fn resolveMarkOrNumber(v: V) ?f64 {
-        if (v == .num) {
-            if (!std.math.isFinite(v.num) or v.num < 0.0) {
+        if (v.isNum()) {
+            if (!std.math.isFinite(v.asNum()) or v.asNum() < 0.0) {
                 _ = Flow.throwError("TypeError", "Timestamp must be a non-negative finite number");
                 return null;
             }
-            return v.num;
+            return v.asNum();
         }
         return resolveMarkName(v);
     }
@@ -76,17 +76,17 @@ pub const PerfEntries = struct {
         var start_time = nowMs();
         var detail_v: V = .nil;
         const opts_v = Builtins.arg(args, 1);
-        if (opts_v != .undef and opts_v != .nil) {
-            if (opts_v != .collection or opts_v.collection.kind != .object) {
+        if (!opts_v.isUndef() and !opts_v.isNil()) {
+            if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
                 return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
             }
-            if (opts_v.collection.lookup("startTime")) |st_slot| if (st_slot.* != .undef) {
-                if (st_slot.* == .collection or st_slot.* == .callable) return Flow.throwError("TypeError", "Invalid startTime");
+            if (opts_v.asCol().lookup("startTime")) |st_slot| if (!st_slot.*.isUndef()) {
+                if (st_slot.*.isCol() or st_slot.*.isCall()) return Flow.throwError("TypeError", "Invalid startTime");
                 const n = NumberBuiltin.toNumber(st_slot.*);
                 if (!std.math.isFinite(n) or n < 0.0) return Flow.throwError("TypeError", "The startTime must be a non-negative finite number");
                 start_time = n;
             };
-            if (opts_v.collection.lookup("detail")) |d_slot| if (d_slot.* != .undef) {
+            if (opts_v.asCol().lookup("detail")) |d_slot| if (!d_slot.*.isUndef()) {
                 detail_v = d_slot.read();
             };
         }
@@ -100,9 +100,9 @@ pub const PerfEntries = struct {
         const s_slot = obj.lookup("start");
         const e_slot = obj.lookup("end");
         const d_slot = obj.lookup("duration");
-        const has_s = s_slot != null and s_slot.?.* != .undef;
-        const has_e = e_slot != null and e_slot.?.* != .undef;
-        const has_d = d_slot != null and d_slot.?.* != .undef;
+        const has_s = s_slot != null and !s_slot.?.*.isUndef();
+        const has_e = e_slot != null and !e_slot.?.*.isUndef();
+        const has_d = d_slot != null and !d_slot.?.*.isUndef();
         if ((has_s and has_e and has_d) or (has_d and !has_s and !has_e)) {
             _ = Flow.throwError("TypeError", "Invalid combination of start, end, and duration options");
             return null;
@@ -112,7 +112,7 @@ pub const PerfEntries = struct {
         var d_val: f64 = 0.0;
         if (has_d) {
             const dv = d_slot.?.*;
-            if (dv == .collection or dv == .callable) {
+            if (dv.isCol() or dv.isCall()) {
                 _ = Flow.throwError("TypeError", "Invalid duration");
                 return null;
             }
@@ -125,7 +125,7 @@ pub const PerfEntries = struct {
         const final_start: f64 = if (has_s) s_val else if (has_e and has_d) e_val - d_val else 0.0;
         const final_dur: f64 = if (has_d) d_val else if (has_s and has_e) e_val - s_val else if (has_s) nowMs() - s_val else if (has_e) e_val else nowMs();
         var detail_v: V = .nil;
-        if (obj.lookup("detail")) |det_slot| if (det_slot.* != .undef) {
+        if (obj.lookup("detail")) |det_slot| if (!det_slot.*.isUndef()) {
             detail_v = det_slot.read();
         };
         return .{ .start = final_start, .duration = final_dur, .detail = detail_v };
@@ -135,12 +135,12 @@ pub const PerfEntries = struct {
         if (args.len < 1) return RtHelpers.throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"name\" argument must be specified");
         const a1 = Builtins.arg(args, 1);
         const a2 = Builtins.arg(args, 2);
-        const spec: MeasureSpec = if (a1 == .collection and a1.collection.kind == .object) blk: {
-            if (a2 != .undef) return Flow.throwError("TypeError", "Cannot provide both measure options and endMark");
-            break :blk parseMeasureOptions(a1.collection) orelse return .undef;
+        const spec: MeasureSpec = if (a1.isCol() and a1.asCol().kind == .object) blk: {
+            if (!a2.isUndef()) return Flow.throwError("TypeError", "Cannot provide both measure options and endMark");
+            break :blk parseMeasureOptions(a1.asCol()) orelse return .undef;
         } else blk: {
-            const start_t: f64 = if (a1 == .undef or a1 == .nil) 0.0 else resolveMarkName(a1) orelse return .undef;
-            const end_t: f64 = if (a2 == .undef or a2 == .nil) nowMs() else resolveMarkName(a2) orelse return .undef;
+            const start_t: f64 = if (a1.isUndef() or a1.isNil()) 0.0 else resolveMarkName(a1) orelse return .undef;
+            const end_t: f64 = if (a2.isUndef() or a2.isNil()) nowMs() else resolveMarkName(a2) orelse return .undef;
             break :blk .{ .start = start_t, .duration = end_t - start_t, .detail = .nil };
         };
         const rec = Entry{ .name = RtHelpers.toWebString(args[0]), .is_measure = true, .start_time = spec.start, .duration = spec.duration, .detail = spec.detail };
@@ -179,7 +179,7 @@ pub const PerfEntries = struct {
         const name_s = RtHelpers.toWebString(Builtins.arg(args, 0));
         defer allocator.free(name_s);
         const type_v = Builtins.arg(args, 1);
-        if (type_v == .undef) return getEntriesSorted(name_s, null);
+        if (type_v.isUndef()) return getEntriesSorted(name_s, null);
         const type_s = RtHelpers.toWebString(type_v);
         defer allocator.free(type_s);
         return getEntriesSorted(name_s, type_s);
@@ -193,7 +193,7 @@ pub const PerfEntries = struct {
     fn clearByKind(args: []const V, is_measure: bool) V {
         defer Builtins.release(args);
         const name_v = Builtins.arg(args, 0);
-        const filter: ?[]u8 = if (name_v == .undef) null else RtHelpers.toWebString(name_v);
+        const filter: ?[]u8 = if (name_v.isUndef()) null else RtHelpers.toWebString(name_v);
         defer if (filter) |f| allocator.free(f);
         var i: usize = 0;
         while (i < entries.items.len) {

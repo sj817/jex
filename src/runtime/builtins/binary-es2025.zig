@@ -39,15 +39,15 @@ pub const ArrayBufferTransfer = struct {
     fn create(args: []const V) V {
         defer Builtins.release(args);
         const first = Builtins.arg(args, 0);
-        const len: usize = if (first == .undef) 0 else parseIndex(first, BufferBuiltin.max_bytes, "Invalid ArrayBuffer length") orelse return .undef;
+        const len: usize = if (first.isUndef()) 0 else parseIndex(first, BufferBuiltin.max_bytes, "Invalid ArrayBuffer length") orelse return .undef;
         var resizable = false;
         var max_len: usize = 0;
         const opts = Builtins.arg(args, 1);
-        if (opts == .collection and opts.collection.kind == .object) {
+        if (opts.isCol() and opts.asCol().kind == .object) {
             const max_v = CollectionOps.getBorrowed(opts, str("maxByteLength"));
             defer max_v.drop();
             if (pending != null) return .undef;
-            if (max_v != .undef) {
+            if (!max_v.isUndef()) {
                 const parsed = parseIndex(max_v, BufferBuiltin.max_bytes, "Invalid ArrayBuffer maxByteLength") orelse return .undef;
                 if (parsed < len) return Flow.throwError("RangeError", "maxByteLength must be greater than or equal to byteLength");
                 resizable = true;
@@ -62,7 +62,7 @@ pub const ArrayBufferTransfer = struct {
 
     fn resize(base: V, args: []const V) V {
         if (!use_arc) fail("ArrayBuffer.resize requires ARC");
-        const ab = base.collection.data.array_buffer.?;
+        const ab = base.asCol().data.array_buffer.?;
         if (!ab.resizable) return Flow.throwError("TypeError", "ArrayBuffer is not resizable");
         if (ab.detached) return Flow.throwError("TypeError", "Cannot resize a detached ArrayBuffer");
         const new_len = parseIndex(Builtins.arg(args, 0), ab.max_byte_len, "Invalid ArrayBuffer resize length") orelse return .undef;
@@ -77,12 +77,12 @@ pub const ArrayBufferTransfer = struct {
 
     fn transfer(base: V, args: []const V, fixed: bool) V {
         if (!use_arc) fail("ArrayBuffer.transfer requires ARC");
-        const ab = base.collection.data.array_buffer.?;
+        const ab = base.asCol().data.array_buffer.?;
         if (ab.detached) return Flow.throwError("TypeError", "Cannot transfer a detached ArrayBuffer");
         const old_bytes = ab.storage.data;
         const keep_resizable = !fixed and ab.resizable;
         const limit = if (keep_resizable) ab.max_byte_len else BufferBuiltin.max_bytes;
-        const new_len: usize = if (args.len == 0 or args[0] == .undef)
+        const new_len: usize = if (args.len == 0 or args[0].isUndef())
             old_bytes.len
         else
             parseIndex(args[0], limit, "Invalid ArrayBuffer length") orelse return .undef;
@@ -123,9 +123,9 @@ pub const ObjectUrlRegistry = struct {
     fn createObjectURL(args: []const V) V {
         defer Builtins.release(args);
         const first = Builtins.arg(args, 0);
-        if (first != .collection or first.collection.kind != .blob)
+        if (!first.isCol() or first.asCol().kind != .blob)
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"obj\" argument must be an instance of Blob");
-        const b = first.collection.data.blob.?;
+        const b = first.asCol().data.blob.?;
         var rand: [16]u8 = undefined;
         global_io.randomSecure(&rand) catch global_io.random(&rand);
         rand[6] = (rand[6] & 0x0f) | 0x40;
@@ -155,8 +155,8 @@ pub const ObjectUrlRegistry = struct {
     fn revokeObjectURL(args: []const V) V {
         defer Builtins.release(args);
         const first = Builtins.arg(args, 0);
-        if (first == .str) {
-            if (findIndex(first.str.bytes)) |idx| freeEntry(entries.swapRemove(idx));
+        if (first.isStr()) {
+            if (findIndex(first.asStr().bytes)) |idx| freeEntry(entries.swapRemove(idx));
         }
         return .undef;
     }
@@ -164,8 +164,8 @@ pub const ObjectUrlRegistry = struct {
     fn resolveObjectURL(args: []const V) V {
         defer Builtins.release(args);
         const first = Builtins.arg(args, 0);
-        if (first != .str) return .undef;
-        const idx = findIndex(first.str.bytes) orelse return .undef;
+        if (!first.isStr()) return .undef;
+        const idx = findIndex(first.asStr().bytes) orelse return .undef;
         const e = entries.items[idx];
         const b = allocator.create(BlobObj) catch @panic("out of memory");
         b.* = .{
@@ -215,12 +215,12 @@ pub const BufferEs2025 = struct {
     }
 
     fn parseCopyArg(v: V, fallback: usize, msg: []const u8) ?usize {
-        if (v == .undef) return fallback;
-        if (v != .num) {
+        if (v.isUndef()) return fallback;
+        if (!v.isNum()) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", msg);
             return null;
         }
-        const x = v.num;
+        const x = v.asNum();
         if (!std.math.isFinite(x) or @trunc(x) != x or x < 0.0 or x > 9_007_199_254_740_991.0) {
             _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", msg);
             return null;
@@ -233,11 +233,11 @@ pub const BufferEs2025 = struct {
     fn copyBytesFrom(args: []const V) V {
         defer Builtins.release(args);
         const first = Builtins.arg(args, 0);
-        if (first != .collection or (first.collection.kind != .bytes and first.collection.kind != .typed_array))
+        if (!first.isCol() or (first.asCol().kind != .bytes and first.asCol().kind != .typed_array))
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"view\" argument must be an instance of TypedArray");
-        const len: usize = if (first.collection.kind == .bytes) first.collection.data.bytes.?.len else first.collection.data.typed_array.?.len;
-        const es: usize = if (first.collection.kind == .bytes) 1 else TypedArrayObj.elemSize(first.collection.data.typed_array.?.elem_kind);
-        const raw: []const u8 = if (first.collection.kind == .bytes) first.collection.data.bytes.?.slice() else first.collection.data.typed_array.?.byteSlice();
+        const len: usize = if (first.asCol().kind == .bytes) first.asCol().data.bytes.?.len else first.asCol().data.typed_array.?.len;
+        const es: usize = if (first.asCol().kind == .bytes) 1 else TypedArrayObj.elemSize(first.asCol().data.typed_array.?.elem_kind);
+        const raw: []const u8 = if (first.asCol().kind == .bytes) first.asCol().data.bytes.?.slice() else first.asCol().data.typed_array.?.byteSlice();
         const offset = parseCopyArg(Builtins.arg(args, 1), 0, "Invalid offset") orelse return .undef;
         const rem = len -| offset;
         const req_len = parseCopyArg(Builtins.arg(args, 2), rem, "Invalid length") orelse return .undef;
@@ -251,9 +251,9 @@ pub const BufferEs2025 = struct {
     }
 
     fn parseTranscodeEnc(v: V) ?TranscodeEnc {
-        if (v != .str) return null;
+        if (!v.isStr()) return null;
         var buf: [16]u8 = undefined;
-        const s = v.str.bytes;
+        const s = v.asStr().bytes;
         if (s.len == 0 or s.len > buf.len) return null;
         for (s, 0..) |c, i| buf[i] = std.ascii.toLower(c);
         const low = buf[0..s.len];
@@ -335,10 +335,10 @@ pub const BufferEs2025 = struct {
         const source = BinaryViews.extractBytes(Builtins.arg(args, 0)) orelse
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"source\" argument must be an instance of Buffer or Uint8Array");
         const from_v = Builtins.arg(args, 1);
-        if (from_v != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fromEnc\" argument must be of type string");
+        if (!from_v.isStr()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fromEnc\" argument must be of type string");
         const from_enc = parseTranscodeEnc(from_v) orelse return RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
         const to_v = Builtins.arg(args, 2);
-        if (to_v != .str) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"toEnc\" argument must be of type string");
+        if (!to_v.isStr()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"toEnc\" argument must be of type string");
         const to_enc = parseTranscodeEnc(to_v) orelse return RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);

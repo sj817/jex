@@ -248,7 +248,7 @@ pub const AsyncIterOps = struct {
             return p;
         }
         if (iter_v.isCol() and iter_v.asCol().kind == .object) {
-            if (iter_v.asCol().lookup("return")) |rs| if (rs.* == .callable) {
+            if (iter_v.asCol().lookup("return")) |rs| if (rs.isCall()) {
                 const res = rs.asCall().callWithReceiver(iter_v, &.{});
                 arg.drop();
                 if (pending != null) {
@@ -266,7 +266,7 @@ pub const AsyncIterOps = struct {
             const c = src.asCol();
             if (c.kind == .async_frame and c.data.async_frame.?.gen_mode == .async_gen) return src;
             if (comptime feat.symbol) if (c.kind == .object) {
-                if (c.lookupSymbol(SymbolRuntime.ASYNC_ITERATOR_ID)) |slot| if (slot.* == .callable) {
+                if (c.lookupSymbol(SymbolRuntime.ASYNC_ITERATOR_ID)) |slot| if (slot.isCall()) {
                     const it = slot.asCall().callWithReceiver(src, &.{});
                     src.drop();
                     if (pending != null) {
@@ -319,7 +319,7 @@ pub const AsyncIterOps = struct {
         }
         if (iter_v.isCol() and iter_v.asCol().kind == .object) {
             const mname: []const u8 = if (mode == 2) "throw" else if (mode == 1) "return" else "next";
-            if (iter_v.asCol().lookup(mname)) |sl| if (sl.* == .callable) {
+            if (iter_v.asCol().lookup(mname)) |sl| if (sl.isCall()) {
                 const res = sl.asCall().callWithReceiver(iter_v, &.{arg});
                 if (pending != null) {
                     res.drop();
@@ -468,7 +468,7 @@ pub const AsyncIterOps = struct {
         if (c.kind == .async_frame and c.data.async_frame.?.gen_mode == .async_gen) return true;
         if (comptime feat.symbol) if (c.kind == .object) {
             if (c.lookupSymbol(SymbolRuntime.ASYNC_ITERATOR_ID)) |slot| {
-                if (slot.* == .callable) return true;
+                if (slot.isCall()) return true;
             }
         };
         if (comptime feat.streams) {
@@ -512,7 +512,7 @@ pub const AsyncIterOps = struct {
             return rejectedPromise(Flow.makeNamedError("TypeError", str("Cannot convert undefined or null to object")));
         if (comptime feat.symbol) if (items.isCol() and items.asCol().kind == .object) {
             if (items.asCol().lookupSymbol(SymbolRuntime.ASYNC_ITERATOR_ID)) |slot| {
-                if (slot.* != .undef and slot.* != .nil and slot.* != .callable)
+                if (!slot.isUndef() and !slot.isNil() and !slot.isCall())
                     return rejectedPromise(Flow.makeNamedError("TypeError", str("Symbol.asyncIterator is not a function")));
             }
         };
@@ -522,7 +522,7 @@ pub const AsyncIterOps = struct {
             }
             if (items.isCol() and items.asCol().kind == .object) {
                 if (comptime feat.symbol) if (items.asCol().lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| {
-                    if (slot.* != .undef and slot.* != .nil and slot.* != .callable)
+                    if (!slot.isUndef() and !slot.isNil() and !slot.isCall())
                         return rejectedPromise(Flow.makeNamedError("TypeError", str("Symbol.iterator is not a function")));
                 };
                 const arr = arrayLikeToArray(items) orelse return rejectedPromise(Flow.caught());

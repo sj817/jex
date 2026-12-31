@@ -100,14 +100,14 @@ pub const PerfHist = struct {
     }
 
     fn readEluPair(v: V, comptime arg_name: []const u8) ?struct { valid: bool, idle: f64, active: f64 } {
-        if (v != .collection or v.collection.kind != .object) {
+        if (!v.isCol() or v.asCol().kind != .object) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"" ++ arg_name ++ "\" argument must be of type object");
             return null;
         }
-        const idle_sl = v.collection.lookup("idle") orelse return .{ .valid = false, .idle = 0, .active = 0 };
-        const act_sl = v.collection.lookup("active") orelse return .{ .valid = false, .idle = 0, .active = 0 };
-        if (idle_sl.* != .num or act_sl.* != .num) return .{ .valid = false, .idle = 0, .active = 0 };
-        return .{ .valid = true, .idle = idle_sl.num, .active = act_sl.num };
+        const idle_sl = v.asCol().lookup("idle") orelse return .{ .valid = false, .idle = 0, .active = 0 };
+        const act_sl = v.asCol().lookup("active") orelse return .{ .valid = false, .idle = 0, .active = 0 };
+        if (!idle_sl.*.isNum() or !act_sl.*.isNum()) return .{ .valid = false, .idle = 0, .active = 0 };
+        return .{ .valid = true, .idle = idle_sl.asNum(), .active = act_sl.asNum() };
     }
 
     fn makeEluObj(idle: f64, active: f64) V {
@@ -128,10 +128,10 @@ pub const PerfHist = struct {
         const cur_idle: f64 = 0.0;
         const u1_v = Builtins.arg(args, 0);
         const u2_v = Builtins.arg(args, 1);
-        if (u1_v == .undef) return makeEluObj(cur_idle, cur_active);
+        if (u1_v.isUndef()) return makeEluObj(cur_idle, cur_active);
         const elu1 = readEluPair(u1_v, "utilization1") orelse return .undef;
         if (!elu1.valid) return makeEluObj(0.0, 0.0);
-        if (u2_v == .undef) return makeEluObj(cur_idle - elu1.idle, cur_active - elu1.active);
+        if (u2_v.isUndef()) return makeEluObj(cur_idle - elu1.idle, cur_active - elu1.active);
         const elu2 = readEluPair(u2_v, "utilization2") orelse return .undef;
         if (!elu2.valid) return makeEluObj(0.0, 0.0);
         return makeEluObj(elu1.idle - elu2.idle, elu1.active - elu2.active);
@@ -140,11 +140,11 @@ pub const PerfHist = struct {
     fn timerifyWrapper(frame: Frame) V {
         const start_ns = std.Io.Clock.awake.now(global_io).nanoseconds;
         const start_ms: f64 = if (comptime feat.async_rt) PerfEntries.nowMs() else 0.0;
-        const res = frame.env[0].callable.callWithReceiver(frame.receiver, frame.args);
+        const res = frame.env[0].asCall().callWithReceiver(frame.receiver, frame.args);
         const end_ns = std.Io.Clock.awake.now(global_io).nanoseconds;
         const dur_ns: i96 = if (end_ns > start_ns) end_ns - start_ns else 0;
-        if (frame.env[1] == .num) {
-            if (findHist(@intFromFloat(frame.env[1].num))) |h| {
+        if (frame.env[1].isNum()) {
+            if (findHist(@intFromFloat(frame.env[1].asNum()))) |h| {
                 const sample: i64 = @intCast(@min(@max(dur_ns, 1), std.math.maxInt(i64)));
                 h.recordVal(sample);
             }
@@ -167,40 +167,40 @@ pub const PerfHist = struct {
     fn timerify(args: []const V) V {
         defer Builtins.release(args);
         const fn_v = Builtins.arg(args, 0);
-        if (fn_v != .callable) {
+        if (!fn_v.isCall()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
         }
         var hist_id_v: V = .undef;
         const opts_v = Builtins.arg(args, 1);
-        if (opts_v != .undef and opts_v != .nil) {
-            if (opts_v != .collection or opts_v.collection.kind != .object) {
+        if (!opts_v.isUndef() and !opts_v.isNil()) {
+            if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
                 return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
             }
-            if (opts_v.collection.lookup("histogram")) |hs| if (hs.* != .undef) {
-                if (hs.* == .collection and hs.collection.kind == .object) {
-                    if (hs.collection.lookup("\x00hist_id")) |id_sl| if (id_sl.* == .num) {
+            if (opts_v.asCol().lookup("histogram")) |hs| if (!hs.*.isUndef()) {
+                if (hs.*.isCol() and hs.asCol().kind == .object) {
+                    if (hs.asCol().lookup("\x00hist_id")) |id_sl| if (id_sl.*.isNum()) {
                         hist_id_v = id_sl.*;
                     };
                 }
-                if (hist_id_v == .undef) {
+                if (hist_id_v.isUndef()) {
                     return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.histogram\" property must be an instance of RecordableHistogram");
                 }
             };
         }
-        return Callable.make(timerifyWrapper, fn_v.callable.arity, 0, &.{ fn_v.read(), hist_id_v });
+        return Callable.make(timerifyWrapper, fn_v.asCall().arity, 0, &.{ fn_v.read(), hist_id_v });
     }
 
     fn parsePositiveInt(v: V, comptime name: []const u8) ?i64 {
-        if (v == .num) {
-            if (!std.math.isFinite(v.num) or @trunc(v.num) != v.num or v.num < 1.0 or v.num > max_safe_int_f64) {
+        if (v.isNum()) {
+            if (!std.math.isFinite(v.asNum()) or @trunc(v.asNum()) != v.asNum() or v.asNum() < 1.0 or v.asNum() > max_safe_int_f64) {
                 _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"" ++ name ++ "\" is out of range");
                 return null;
             }
-            return @intFromFloat(v.num);
+            return @intFromFloat(v.asNum());
         }
         if (comptime feat.bigint) {
-            if (v == .collection and v.collection.kind == .bigint) {
-                const exact = v.collection.data.bigint.?.toI64Exact() orelse {
+            if (v.isCol() and v.asCol().kind == .bigint) {
+                const exact = v.asCol().data.bigint.?.toI64Exact() orelse {
                     _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"" ++ name ++ "\" is out of range");
                     return null;
                 };
@@ -217,7 +217,7 @@ pub const PerfHist = struct {
 
     fn histRecordFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const h = findHist(@intFromFloat(frame.env[0].num)) orelse return .undef;
+        const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return .undef;
         const val = parsePositiveInt(Builtins.arg(frame.args, 0), "val") orelse return .undef;
         h.recordVal(val);
         return .undef;
@@ -225,7 +225,7 @@ pub const PerfHist = struct {
 
     fn histRecordDeltaFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const h = findHist(@intFromFloat(frame.env[0].num)) orelse return .undef;
+        const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return .undef;
         const now_ns = std.Io.Clock.awake.now(global_io).nanoseconds;
         if (h.prev_ns > 0) {
             const delta_ns: i96 = if (now_ns > h.prev_ns) now_ns - h.prev_ns else 1;
@@ -238,35 +238,35 @@ pub const PerfHist = struct {
 
     fn histAddFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const h = findHist(@intFromFloat(frame.env[0].num)) orelse return .undef;
+        const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return .undef;
         const other_v = Builtins.arg(frame.args, 0);
-        if (other_v != .collection or other_v.collection.kind != .object) {
+        if (!other_v.isCol() or other_v.asCol().kind != .object) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"other\" argument must be an instance of Histogram");
         }
-        const id_sl = other_v.collection.lookup("\x00hist_id") orelse {
+        const id_sl = other_v.asCol().lookup("\x00hist_id") orelse {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"other\" argument must be an instance of Histogram");
         };
-        if (id_sl.* != .num) {
+        if (!id_sl.*.isNum()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"other\" argument must be an instance of Histogram");
         }
-        const other_id: u64 = @intFromFloat(id_sl.num);
+        const other_id: u64 = @intFromFloat(id_sl.asNum());
         const other = findHist(other_id) orelse return .undef;
         const src_len = other.samples.items.len;
         if (src_len > 0) {
             h.samples.ensureUnusedCapacity(allocator, src_len) catch @panic("out of memory");
             const src_ptr = findHist(other_id).?;
-            const dst_ptr = findHist(@intFromFloat(frame.env[0].num)).?;
+            const dst_ptr = findHist(@intFromFloat(frame.env[0].asNum())).?;
             for (0..src_len) |i| dst_ptr.samples.appendAssumeCapacity(src_ptr.samples.items[i]);
             dst_ptr.sorted = false;
         }
-        const dst_final = findHist(@intFromFloat(frame.env[0].num)).?;
+        const dst_final = findHist(@intFromFloat(frame.env[0].asNum())).?;
         dst_final.exceeds += findHist(other_id).?.exceeds;
         return .undef;
     }
 
     fn histResetFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const h = findHist(@intFromFloat(frame.env[0].num)) orelse return .undef;
+        const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return .undef;
         h.samples.clearRetainingCapacity();
         h.sorted = true;
         h.exceeds = 0;
@@ -276,35 +276,35 @@ pub const PerfHist = struct {
 
     fn histPercentileFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const h = findHist(@intFromFloat(frame.env[0].num)) orelse return num(0);
+        const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return num(0);
         const p_v = Builtins.arg(frame.args, 0);
-        if (p_v != .num) {
+        if (!p_v.isNum()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"percentile\" argument must be of type number");
         }
-        if (!std.math.isFinite(p_v.num) or p_v.num <= 0.0 or p_v.num > 100.0) {
+        if (!std.math.isFinite(p_v.asNum()) or p_v.asNum() <= 0.0 or p_v.asNum() > 100.0) {
             return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"percentile\" is out of range. It must be > 0 and <= 100");
         }
-        return num(h.percentileVal(p_v.num));
+        return num(h.percentileVal(p_v.asNum()));
     }
 
     fn histPercentilesFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const h = findHist(@intFromFloat(frame.env[0].num)) orelse return Collection.makeTable(.map);
+        const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return Collection.makeTable(.map);
         const map_v = Collection.makeTable(.map);
         if (h.samples.items.len == 0) return map_v;
         h.ensureSorted();
-        const tbl = map_v.collection.data.table.?;
-        tbl.set(map_v.collection, num(0.0), num(@floatFromInt(h.samples.items[0])), false);
+        const tbl = map_v.asCol().data.table.?;
+        tbl.set(map_v.asCol(), num(0.0), num(@floatFromInt(h.samples.items[0])), false);
         const milestones = [_]f64{ 50.0, 75.0, 87.5, 90.0, 95.0, 99.0, 99.9, 100.0 };
         for (milestones) |p| {
-            tbl.set(map_v.collection, num(p), num(h.percentileVal(p)), false);
+            tbl.set(map_v.asCol(), num(p), num(h.percentileVal(p)), false);
         }
         return map_v;
     }
 
     fn histMinFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const h = findHist(@intFromFloat(frame.env[0].num)) orelse return num(@floatFromInt(std.math.maxInt(i64)));
+        const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return num(@floatFromInt(std.math.maxInt(i64)));
         if (h.samples.items.len == 0) return num(@floatFromInt(std.math.maxInt(i64)));
         h.ensureSorted();
         return num(@floatFromInt(h.samples.items[0]));
@@ -312,7 +312,7 @@ pub const PerfHist = struct {
 
     fn histMaxFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const h = findHist(@intFromFloat(frame.env[0].num)) orelse return num(0);
+        const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return num(0);
         if (h.samples.items.len == 0) return num(0);
         h.ensureSorted();
         return num(@floatFromInt(h.samples.items[h.samples.items.len - 1]));
@@ -320,31 +320,31 @@ pub const PerfHist = struct {
 
     fn histMeanFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const h = findHist(@intFromFloat(frame.env[0].num)) orelse return num(std.math.nan(f64));
+        const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return num(std.math.nan(f64));
         return num(h.calcMean());
     }
 
     fn histStddevFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const h = findHist(@intFromFloat(frame.env[0].num)) orelse return num(std.math.nan(f64));
+        const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return num(std.math.nan(f64));
         return num(h.calcStddev());
     }
 
     fn histCountFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const h = findHist(@intFromFloat(frame.env[0].num)) orelse return num(0);
+        const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return num(0);
         return num(@floatFromInt(h.samples.items.len));
     }
 
     fn histExceedsFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const h = findHist(@intFromFloat(frame.env[0].num)) orelse return num(0);
+        const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return num(0);
         return num(@floatFromInt(h.exceeds));
     }
 
     fn eldTickFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const h = findHist(@intFromFloat(frame.env[0].num)) orelse return .undef;
+        const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return .undef;
         if (!h.enabled) return .undef;
         const now_ns = std.Io.Clock.awake.now(global_io).nanoseconds;
         const delay_ns: i96 = if (now_ns > h.expected_ns) now_ns - h.expected_ns else 0;
@@ -356,7 +356,7 @@ pub const PerfHist = struct {
 
     fn eldEnableFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const id: u64 = @intFromFloat(frame.env[0].num);
+        const id: u64 = @intFromFloat(frame.env[0].asNum());
         const h = findHist(id) orelse return boolean(false);
         if (h.enabled) return boolean(false);
         h.enabled = true;
@@ -366,7 +366,7 @@ pub const PerfHist = struct {
                 h.expected_ns = now_ns + @as(i96, @intFromFloat(h.resolution_ms)) * std.time.ns_per_ms;
                 const cb = Callable.make(eldTickFn, 0, 0, &.{num(@floatFromInt(id))});
                 const tid = EventLoop.scheduleTimer(&.{ cb, num(h.resolution_ms) }, true);
-                h.timer_id = @intFromFloat(tid.num);
+                h.timer_id = @intFromFloat(tid.asNum());
             }
         }
         return boolean(true);
@@ -374,7 +374,7 @@ pub const PerfHist = struct {
 
     fn eldDisableFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const h = findHist(@intFromFloat(frame.env[0].num)) orelse return boolean(false);
+        const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return boolean(false);
         if (!h.enabled) return boolean(false);
         h.enabled = false;
         if (comptime feat.async_rt) {
@@ -417,24 +417,24 @@ pub const PerfHist = struct {
         var highest: i64 = max_safe_int_i64;
         var figures: u8 = 3;
         const opts_v = Builtins.arg(args, 0);
-        if (opts_v != .undef and opts_v != .nil) {
-            if (opts_v != .collection or opts_v.collection.kind != .object) {
+        if (!opts_v.isUndef() and !opts_v.isNil()) {
+            if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
                 return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
             }
-            if (opts_v.collection.lookup("lowest")) |sl| if (sl.* != .undef) {
+            if (opts_v.asCol().lookup("lowest")) |sl| if (!sl.*.isUndef()) {
                 lowest = parsePositiveInt(sl.*, "options.lowest") orelse return .undef;
             };
-            if (opts_v.collection.lookup("highest")) |sl| if (sl.* != .undef) {
+            if (opts_v.asCol().lookup("highest")) |sl| if (!sl.*.isUndef()) {
                 highest = parsePositiveInt(sl.*, "options.highest") orelse return .undef;
             };
-            if (opts_v.collection.lookup("figures")) |sl| if (sl.* != .undef) {
-                if (sl.* != .num) {
+            if (opts_v.asCol().lookup("figures")) |sl| if (!sl.*.isUndef()) {
+                if (!sl.*.isNum()) {
                     return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.figures\" property must be of type number");
                 }
-                if (!std.math.isFinite(sl.num) or @trunc(sl.num) != sl.num or sl.num < 1.0 or sl.num > 5.0) {
+                if (!std.math.isFinite(sl.asNum()) or @trunc(sl.asNum()) != sl.asNum() or sl.asNum() < 1.0 or sl.asNum() > 5.0) {
                     return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"options.figures\" is out of range");
                 }
-                figures = @intFromFloat(sl.num);
+                figures = @intFromFloat(sl.asNum());
             };
             if (@as(i128, highest) < @as(i128, lowest) * 2) {
                 return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"options.highest\" is out of range");
@@ -450,18 +450,18 @@ pub const PerfHist = struct {
         defer Builtins.release(args);
         var res_ms: f64 = 10.0;
         const opts_v = Builtins.arg(args, 0);
-        if (opts_v != .undef and opts_v != .nil) {
-            if (opts_v != .collection or opts_v.collection.kind != .object) {
+        if (!opts_v.isUndef() and !opts_v.isNil()) {
+            if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
                 return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
             }
-            if (opts_v.collection.lookup("resolution")) |sl| if (sl.* != .undef) {
-                if (sl.* != .num) {
+            if (opts_v.asCol().lookup("resolution")) |sl| if (!sl.*.isUndef()) {
+                if (!sl.*.isNum()) {
                     return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.resolution\" property must be of type number");
                 }
-                if (!std.math.isFinite(sl.num) or @trunc(sl.num) != sl.num or sl.num < 1.0 or sl.num > 2_147_483_647.0) {
+                if (!std.math.isFinite(sl.asNum()) or @trunc(sl.asNum()) != sl.asNum() or sl.asNum() < 1.0 or sl.asNum() > 2_147_483_647.0) {
                     return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"options.resolution\" is out of range");
                 }
-                res_ms = sl.num;
+                res_ms = sl.asNum();
             };
         }
         const id = next_id;

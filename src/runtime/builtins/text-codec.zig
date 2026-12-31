@@ -186,7 +186,7 @@ pub const TextCodecBuiltin = struct {
         defer Builtins.release(args);
         var label: TextCodec.Label = .utf8;
         const first = Builtins.arg(args, 0);
-        if (first != .undef) {
+        if (!first.isUndef()) {
             const raw = RtHelpers.toWebString(first);
             defer allocator.free(raw);
             label = parseLabel(raw) orelse return RtHelpers.throwCodeError(
@@ -198,16 +198,16 @@ pub const TextCodecBuiltin = struct {
         var fatal = false;
         var ignore_bom = false;
         const opt = Builtins.arg(args, 1);
-        if (opt != .undef and opt != .nil) {
-            if (opt != .collection or opt.collection.kind != .object) {
+        if (!opt.isUndef() and !opt.isNil()) {
+            if (!opt.isCol() or opt.asCol().kind != .object) {
                 return RtHelpers.throwCodeError(
                     "TypeError",
                     "ERR_INVALID_ARG_TYPE",
                     "The \"options\" argument must be of type object",
                 );
             }
-            if (opt.collection.lookup("fatal")) |slot| fatal = slot.truthy();
-            if (opt.collection.lookup("ignoreBOM")) |slot| ignore_bom = slot.truthy();
+            if (opt.asCol().lookup("fatal")) |slot| fatal = slot.truthy();
+            if (opt.asCol().lookup("ignoreBOM")) |slot| ignore_bom = slot.truthy();
         }
         const tc = allocator.create(TextCodec) catch @panic("out of memory");
         tc.* = .{ .mode = .decoder, .label = label, .fatal = fatal, .ignore_bom = ignore_bom };
@@ -233,17 +233,17 @@ pub const TextCodecBuiltin = struct {
         if (!use_arc) fail("TextEncoder.encodeInto requires ARC");
         const src_v = Builtins.arg(args, 0);
         const dst_v = Builtins.arg(args, 1);
-        if (dst_v != .collection or dst_v.collection.kind != .bytes) {
+        if (!dst_v.isCol() or dst_v.asCol().kind != .bytes) {
             return RtHelpers.throwCodeError(
                 "TypeError",
                 "ERR_INVALID_ARG_TYPE",
                 "The \"dest\" argument must be an instance of Uint8Array",
             );
         }
-        const owned: ?[]u8 = if (src_v == .undef) null else RtHelpers.toWebString(src_v);
+        const owned: ?[]u8 = if (src_v.isUndef()) null else RtHelpers.toWebString(src_v);
         defer if (owned) |s| allocator.free(s);
         const src: []const u8 = owned orelse "";
-        const dst = dst_v.collection.data.bytes.?.slice();
+        const dst = dst_v.asCol().data.bytes.?.slice();
         var pos: usize = 0;
         var read: usize = 0;
         var written: usize = 0;
@@ -264,15 +264,15 @@ pub const TextCodecBuiltin = struct {
     fn decode(tc: *TextCodec, args: []const V) V {
         const opt = Builtins.arg(args, 1);
         var stream = false;
-        if (opt != .undef and opt != .nil) {
-            if (opt != .collection or opt.collection.kind != .object) {
+        if (!opt.isUndef() and !opt.isNil()) {
+            if (!opt.isCol() or opt.asCol().kind != .object) {
                 return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
             }
-            if (opt.collection.lookup("stream")) |slot| stream = slot.truthy();
+            if (opt.asCol().lookup("stream")) |slot| stream = slot.truthy();
         }
         if (stream and !use_arc) fail("TextDecoder stream mode requires ARC");
         const src = Builtins.arg(args, 0);
-        const in_bytes: []const u8 = if (src == .undef) &.{} else (BinaryViews.extractBytes(src) orelse return RtHelpers.throwCodeError(
+        const in_bytes: []const u8 = if (src.isUndef()) &.{} else (BinaryViews.extractBytes(src) orelse return RtHelpers.throwCodeError(
             "TypeError",
             "ERR_INVALID_ARG_TYPE",
             "The \"input\" argument must be an instance of ArrayBuffer or ArrayBufferView",
@@ -326,11 +326,11 @@ pub const TextCodecBuiltin = struct {
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const tc = base.collection.data.text_codec.?;
+        const tc = base.asCol().data.text_codec.?;
         if (tc.mode == .encoder) {
             if (comptime eq(u8, name, "encode")) {
                 const src = Builtins.arg(args, 0);
-                if (src == .undef) {
+                if (src.isUndef()) {
                     return BufferBuiltin.makeFromRaw(allocator.alloc(u8, 0) catch @panic("out of memory"), false);
                 }
                 return BufferBuiltin.makeFromRaw(RtHelpers.toWebString(src), false);

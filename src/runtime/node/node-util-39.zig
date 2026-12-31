@@ -66,7 +66,7 @@ pub const NodeUtil39 = struct {
                 Collection.epoch += 1;
                 forms_cycle = node.reaches(cp) or (if (ctor.asCall().env) |ev| node.reaches(ev) else false);
             }
-            if (!forms_cycle) Collection.define(.{ .collection = cp }, str("super_"), super_ctor.read());
+            if (!forms_cycle) Collection.define(V.makeCol(cp), str("super_"), super_ctor.read());
             const c_proto = CallableProps.ensurePrototype(ctor.asCall());
             defer c_proto.drop();
             const s_proto = if (super_ctor.isCall()) CallableProps.getProp(super_ctor, str("prototype")) else Collection.getBorrowed(super_ctor, str("prototype"));

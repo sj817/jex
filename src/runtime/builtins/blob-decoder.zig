@@ -99,8 +99,8 @@ pub const BlobBuiltin = struct {
             out.appendSlice(allocator, bytes) catch @panic("out of memory");
             return;
         }
-        if (part == .collection and part.collection.kind == .blob) {
-            out.appendSlice(allocator, part.collection.data.blob.?.data) catch @panic("out of memory");
+        if (part.isCol() and part.asCol().kind == .blob) {
+            out.appendSlice(allocator, part.asCol().data.blob.?.data) catch @panic("out of memory");
             return;
         }
         const text = RtHelpers.toWebString(part);
@@ -120,21 +120,21 @@ pub const BlobBuiltin = struct {
 
     fn parseOptions(opts_arg: V, is_file: bool) ?ParsedOpts {
         var res = ParsedOpts{};
-        if (opts_arg == .undef or opts_arg == .nil) return res;
-        if (opts_arg != .collection or opts_arg.collection.kind != .object) {
+        if (opts_arg.isUndef() or opts_arg.isNil()) return res;
+        if (!opts_arg.isCol() or opts_arg.asCol().kind != .object) {
             _ = Flow.throwError("TypeError", "Blob options must be an object");
             return null;
         }
-        const obj = opts_arg.collection;
+        const obj = opts_arg.asCol();
         if (obj.lookup("type")) |slot| {
-            if (slot.* != .undef) {
+            if (!slot.*.isUndef()) {
                 const raw = RtHelpers.toWebString(slot.*);
                 defer allocator.free(raw);
                 res.mime = normalizeType(raw);
             }
         }
         if (obj.lookup("endings")) |slot| {
-            if (slot.* != .undef) {
+            if (!slot.*.isUndef()) {
                 const raw = RtHelpers.toWebString(slot.*);
                 defer allocator.free(raw);
                 if (eq(u8, raw, "native")) {
@@ -148,7 +148,7 @@ pub const BlobBuiltin = struct {
         }
         if (is_file) {
             if (obj.lookup("lastModified")) |slot| {
-                if (slot.* != .undef) {
+                if (!slot.*.isUndef()) {
                     const lm = NumberBuiltin.toNumber(slot.*);
                     res.last_modified = if (!std.math.isFinite(lm)) 0.0 else @trunc(lm) + 0.0;
                 }
@@ -163,7 +163,7 @@ pub const BlobBuiltin = struct {
             return Flow.throwError("TypeError", "File constructor requires at least 2 arguments");
         const parts_arg = Builtins.arg(args, 0);
         const opts_arg = Builtins.arg(args, if (is_file) 2 else 1);
-        if (parts_arg != .undef and (!Iterator.canIterate(parts_arg) or parts_arg == .str))
+        if (!parts_arg.isUndef() and (!Iterator.canIterate(parts_arg) or parts_arg.isStr()))
             return Flow.throwError("TypeError", "Blob parts must be an iterable");
         const opts = parseOptions(opts_arg, is_file) orelse return .undef;
         var ok = false;
@@ -172,7 +172,7 @@ pub const BlobBuiltin = struct {
         defer if (!ok and file_name.len > 0) allocator.free(file_name);
         var buf: std.ArrayList(u8) = .empty;
         defer buf.deinit(allocator);
-        if (parts_arg != .undef) {
+        if (!parts_arg.isUndef()) {
             var iter = Iterator.initBorrowed(parts_arg);
             defer iter.deinit();
             while (iter.next()) |item| {
@@ -180,7 +180,7 @@ pub const BlobBuiltin = struct {
                 appendPart(&buf, item, opts.native_endings);
             }
         }
-        const lm: f64 = if (!is_file) 0.0 else opts.last_modified orelse if (comptime feat.date) DateBuiltin.dateNow(&.{}).num else 0.0;
+        const lm: f64 = if (!is_file) 0.0 else opts.last_modified orelse if (comptime feat.date) DateBuiltin.dateNow(&.{}).asNum() else 0.0;
         const data: []u8 = if (buf.items.len == 0) &.{} else buf.toOwnedSlice(allocator) catch @panic("out of memory");
         const b = allocator.create(BlobObj) catch @panic("out of memory");
         b.* = .{
@@ -211,14 +211,14 @@ pub const BlobBuiltin = struct {
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const b = base.collection.data.blob.?;
+        const b = base.asCol().data.blob.?;
         if (comptime eq(u8, name, "slice")) {
             const start = Builtins.position(Builtins.arg(args, 0), b.data.len, 0, true);
             const end = Builtins.position(Builtins.arg(args, 1), b.data.len, b.data.len, true);
             const lo = @min(start, end);
             const ct_arg = Builtins.arg(args, 2);
             var mime: []u8 = &.{};
-            if (ct_arg != .undef) {
+            if (!ct_arg.isUndef()) {
                 const raw = RtHelpers.toWebString(ct_arg);
                 defer allocator.free(raw);
                 mime = normalizeType(raw);
@@ -242,14 +242,14 @@ pub const BlobBuiltin = struct {
                 else
                     b.data;
                 const decoded = TextCodecBuiltin.decodeUtf8(body, false).?;
-                PromiseBuiltin.resolvePromise(p.collection, if (decoded.len == 0) str("") else String.adopt(decoded));
+                PromiseBuiltin.resolvePromise(p.asCol(), if (decoded.len == 0) str("") else String.adopt(decoded));
                 return p;
             }
             if (comptime eq(u8, name, "bytes")) {
                 if (!use_arc) fail("Promise and async require ARC");
                 const p = Collection.makePromise();
                 const copy = allocator.dupe(u8, b.data) catch @panic("out of memory");
-                PromiseBuiltin.resolvePromise(p.collection, BufferBuiltin.makeFromRaw(copy, false));
+                PromiseBuiltin.resolvePromise(p.asCol(), BufferBuiltin.makeFromRaw(copy, false));
                 return p;
             }
             if (comptime eq(u8, name, "arrayBuffer")) {
@@ -258,7 +258,7 @@ pub const BlobBuiltin = struct {
                 const copy = allocator.dupe(u8, b.data) catch @panic("out of memory");
                 const ab = allocator.create(ArrayBufferObj) catch @panic("out of memory");
                 ab.* = .{ .storage = ByteStorage.adopt(copy) };
-                PromiseBuiltin.resolvePromise(p.collection, Collection.makeArrayBuffer(ab));
+                PromiseBuiltin.resolvePromise(p.asCol(), Collection.makeArrayBuffer(ab));
                 return p;
             }
         }
@@ -379,21 +379,21 @@ pub const StringDecoderBuiltin = struct {
     }
 
     fn extractView(v: V) ?[]const u8 {
-        if (v != .collection) return null;
-        return switch (v.collection.kind) {
-            .bytes => v.collection.data.bytes.?.slice(),
-            .typed_array => v.collection.data.typed_array.?.byteSlice(),
-            .data_view => v.collection.data.data_view.?.slice(),
+        if (!v.isCol()) return null;
+        return switch (v.asCol().kind) {
+            .bytes => v.asCol().data.bytes.?.slice(),
+            .typed_array => v.asCol().data.typed_array.?.byteSlice(),
+            .data_view => v.asCol().data.data_view.?.slice(),
             else => null,
         };
     }
 
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const sd = base.collection.data.string_decoder.?;
+        const sd = base.asCol().data.string_decoder.?;
         if (comptime eq(u8, name, "write")) {
             if (!use_arc) fail("StringDecoder mutation requires ARC");
             const first = Builtins.arg(args, 0);
-            if (first == .str) return first.read();
+            if (first.isStr()) return first.read();
             const bytes = extractView(first) orelse return RtHelpers.throwCodeError(
                 "TypeError",
                 "ERR_INVALID_ARG_TYPE",
@@ -404,12 +404,12 @@ pub const StringDecoderBuiltin = struct {
         if (comptime eq(u8, name, "end")) {
             if (!use_arc) fail("StringDecoder mutation requires ARC");
             const first = Builtins.arg(args, 0);
-            if (first == .undef) return decodeChunk(sd, &.{}, true);
-            if (first == .str) {
+            if (first.isUndef()) return decodeChunk(sd, &.{}, true);
+            if (first.isStr()) {
                 if (sd.pending_len == 0) return first.read();
                 const tail = decodeChunk(sd, &.{}, true);
                 defer tail.drop();
-                return String.concat(tail.str.bytes, first.str.bytes);
+                return String.concat(tail.asStr().bytes, first.asStr().bytes);
             }
             const bytes = extractView(first) orelse return RtHelpers.throwCodeError(
                 "TypeError",
@@ -424,20 +424,20 @@ pub const StringDecoderBuiltin = struct {
     fn ctorThunk(frame: Frame) V {
         const sd_v = create(frame.args);
         if (pending != null) return .undef;
-        if (use_arc and frame.receiver == .collection and frame.receiver.collection.kind == .object) {
+        if (use_arc and frame.receiver.isCol() and frame.receiver.asCol().kind == .object) {
             Collection.define(frame.receiver, str("\x00sd"), sd_v.read());
-            Collection.define(frame.receiver, str("encoding"), str(encodingName(sd_v.collection.data.string_decoder.?.enc)));
+            Collection.define(frame.receiver, str("encoding"), str(encodingName(sd_v.asCol().data.string_decoder.?.enc)));
         }
         return sd_v;
     }
 
     fn invokeProto(comptime name: []const u8, frame: Frame) V {
         defer Builtins.release(frame.args);
-        if (frame.receiver == .collection) {
-            const c = frame.receiver.collection;
+        if (frame.receiver.isCol()) {
+            const c = frame.receiver.asCol();
             if (c.kind == .string_decoder) return method(name, frame.receiver, frame.args);
             if (c.kind == .object) {
-                if (c.lookup("\x00sd")) |sl| if (sl.* == .collection and sl.collection.kind == .string_decoder)
+                if (c.lookup("\x00sd")) |sl| if (sl.*.isCol() and sl.asCol().kind == .string_decoder)
                     return method(name, sl.*, frame.args);
                 const sd = allocator.create(StringDecoderObj) catch @panic("out of memory");
                 sd.* = .{ .enc = .utf8 };
@@ -464,7 +464,7 @@ pub const StringDecoderBuiltin = struct {
             str("write"), Callable.make(writeThunk, 1, 0, &.{}),
             str("end"),   Callable.make(endThunk, 1, 0, &.{}),
         });
-        const p = CallableProps.ensureProps(ctor.callable);
+        const p = CallableProps.ensureProps(ctor.asCall());
         p.appendPair(str("prototype"), proto);
         return ctor;
     }

@@ -88,7 +88,7 @@ pub const ResponseBuiltin = struct {
             const src = init_v.asCol().data.http_response.?;
             r.status = src.status;
             UrlObject.replace(&r.status_text, UrlObject.dupe(src.status_text));
-            return r.headers_col.data.headers.?.initFromValue(.{ .collection = src.headers_col });
+            return r.headers_col.data.headers.?.initFromValue(V.makeCol(src.headers_col));
         }
         if (!init_v.isCol() or init_v.asCol().kind != .object) return HttpBody.failType("ResponseInit must be an object");
         const obj = init_v.asCol();

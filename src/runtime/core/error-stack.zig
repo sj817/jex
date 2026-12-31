@@ -94,8 +94,8 @@ pub const CallStack = struct {
         return formatAt(null, err_name, err_msg);
     }
     fn metaOf(recv: V) Meta {
-        if (recv == .collection and recv.collection.kind == .object) {
-            if (recv.collection.lookup("\x00cs")) |sl| if (sl.* == .num) return metaAt(@intFromFloat(sl.num));
+        if (recv.isCol() and recv.asCol().kind == .object) {
+            if (recv.asCol().lookup("\x00cs")) |sl| if (sl.isNum()) return metaAt(@intFromFloat(sl.asNum()));
         }
         return .{ .name = "", .file = "<native>", .line = 1 };
     }
@@ -124,7 +124,7 @@ pub const CallStack = struct {
                 };
             }
         };
-        return .{ .callable = .{ .code = S.run, .arity = 0, .named = 0, .env = null } };
+        return V.makeCall(.{ .code = S.run, .arity = 0, .named = 0, .env = null });
     }
     fn makeCallSite(id: usize) V {
         const file_fn = csFn(1);
@@ -152,7 +152,7 @@ pub const CallStack = struct {
         });
     }
     fn buildStackValue(err_obj: V, skip_fn_id: ?usize, err_name: []const u8, err_msg: []const u8) V {
-        if (prepare_stack_trace == .callable and !in_prepare_stack_trace) {
+        if (prepare_stack_trace.isCall() and !in_prepare_stack_trace) {
             in_prepare_stack_trace = true;
             defer in_prepare_stack_trace = false;
             const avail = resolveAvail(skip_fn_id);
@@ -164,7 +164,7 @@ pub const CallStack = struct {
             const sites = Collection.make(true, pack.values.items);
             const hook = prepare_stack_trace.read();
             defer hook.drop();
-            return hook.callable.call(&.{ err_obj.read(), sites });
+            return hook.asCall().call(&.{ err_obj.read(), sites });
         }
         return formatAt(skip_fn_id, err_name, err_msg);
     }
@@ -183,26 +183,26 @@ pub const CallStack = struct {
         const n_v = if (col.lookup("name")) |s| s.* else .undef;
         const m_v = if (col.lookup("message")) |s| s.* else .undef;
         return .{
-            .name = if (n_v == .str) n_v.str.bytes else (LangOps.builtinErrorName(col) orelse "Error"),
-            .msg = if (m_v == .str) m_v.str.bytes else "",
+            .name = if (n_v.isStr()) n_v.asStr().bytes else (LangOps.builtinErrorName(col) orelse "Error"),
+            .msg = if (m_v.isStr()) m_v.asStr().bytes else "",
         };
     }
     fn attach(col: *Collection) void {
         if (col.lookup("stack") != null) return;
         const hdr = readErrHeader(col);
-        const stack_v = buildStackValue(.{ .collection = col }, null, hdr.name, hdr.msg);
+        const stack_v = buildStackValue(V.makeCol(col), null, hdr.name, hdr.msg);
         if (pending != null) return stack_v.drop();
         setOwnField(col, "stack", stack_v);
     }
     fn captureStackTrace(args: []const V) V {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
-        if (target != .collection or target.collection.kind != .object)
+        if (!target.isCol() or target.asCol().kind != .object)
             return Flow.throwError("TypeError", "Error.captureStackTrace target must be an object");
-        const col = target.collection;
+        const col = target.asCol();
         if (col.is_frozen) return Flow.throwError("TypeError", "Cannot assign to read only property 'stack'");
         const ctor_v = Builtins.arg(args, 1);
-        const skip_id: ?usize = if (ctor_v == .callable and ctor_v.callable.named != 0) ctor_v.callable.named else null;
+        const skip_id: ?usize = if (ctor_v.isCall() and ctor_v.asCall().named != 0) ctor_v.asCall().named else null;
         const hdr = readErrHeader(col);
         const stack_v = buildStackValue(target, skip_id, hdr.name, hdr.msg);
         if (pending != null) {
@@ -219,7 +219,7 @@ pub const CallStack = struct {
     fn setLimit(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        limit = if (v == .num) v.num else NumberBuiltin.toNumber(v);
+        limit = if (v.isNum()) v.asNum() else NumberBuiltin.toNumber(v);
         return num(limit);
     }
     fn getPrepareStackTrace(args: []const V) V {
@@ -235,7 +235,7 @@ pub const CallStack = struct {
         defer Builtins.release(args);
         var max_count: usize = 10;
         const a0 = Builtins.arg(args, 0);
-        if (a0 == .num and std.math.isFinite(a0.num) and a0.num >= 0.0) max_count = @intFromFloat(@min(a0.num, 200.0));
+        if (a0.isNum() and std.math.isFinite(a0.asNum()) and a0.asNum() >= 0.0) max_count = @intFromFloat(@min(a0.asNum(), 200.0));
         const avail = @min(depth, frames.len);
         const count = @min(avail, max_count);
         var pack: Pack = .{};

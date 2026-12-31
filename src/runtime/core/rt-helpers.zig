@@ -37,7 +37,7 @@ pub const RtHelpers = struct {
             if (pending_callbacks.items.len == 0 or pending != null) break;
             const item = pending_callbacks.orderedRemove(0);
             defer item.cb.drop();
-            if (item.arg) |a| item.cb.callable.call(&.{a}).drop() else item.cb.callable.call(&.{}).drop();
+            if (item.arg) |a| item.cb.asCall().call(&.{a}).drop() else item.cb.asCall().call(&.{}).drop();
             if (comptime feat.async_rt) if (pending == null) Microtasks.drainTick();
         }
         return count > 0;
@@ -93,7 +93,7 @@ pub const RtHelpers = struct {
             if (pending != null) return;
             var owned: [2]V = undefined;
             for (borrowed, 0..) |v, i| owned[i] = v.read();
-            cb.callable.call(owned[0..borrowed.len]).drop();
+            cb.asCall().call(owned[0..borrowed.len]).drop();
             if (comptime feat.async_rt) if (pending == null) Microtasks.drainTick();
         }
     }
@@ -120,11 +120,11 @@ pub const RtHelpers = struct {
         return Callable.makeKind(code, arity, 0, vals, kind);
     }
     fn selfClosure(code: *const fn (Frame) V, arity: usize, self_env: ?*Collection, env_slice: []const V, kind: Callable.FnKind) V {
-        if (self_env) |e| return .{ .callable = .{ .code = code, .arity = @intCast(@min(arity, 65535)), .named = 0, .env = e.read().collection, .fn_kind = kind } };
+        if (self_env) |e| return V.makeCall(.{ .code = code, .arity = @intCast(@min(arity, 65535)), .named = 0, .env = e.read().asCol(), .fn_kind = kind });
         return cloneClosure(code, arity, env_slice, kind);
     }
     fn bindClosure(code: *const fn (Frame) V, arity: usize, env_v: V, kind: Callable.FnKind) V {
-        return .{ .callable = .{ .code = code, .arity = @intCast(@min(arity, 65535)), .named = 0, .env = env_v.collection, .fn_kind = kind } };
+        return V.makeCall(.{ .code = code, .arity = @intCast(@min(arity, 65535)), .named = 0, .env = env_v.asCol(), .fn_kind = kind });
     }
 
     fn throwCodeError(name: []const u8, code: []const u8, msg: []const u8) V {
@@ -133,7 +133,7 @@ pub const RtHelpers = struct {
             str("message"), str(msg),
             str("code"),    str(code),
         });
-        value.collection.is_error = true;
+        value.asCol().is_error = true;
         pending = value;
         return .undef;
     }
@@ -143,21 +143,21 @@ pub const RtHelpers = struct {
             str("message"), str(msg),
             str("code"),    num(code),
         });
-        value.collection.is_error = true;
-        value.collection.is_dom_exception = true;
+        value.asCol().is_error = true;
+        value.asCol().is_dom_exception = true;
         return value;
     }
     fn toWebStringAlloc(alloc: std.mem.Allocator, v: V) []u8 {
-        if (v == .str) return dupeBytes(alloc, v.str.bytes);
-        if (v == .collection) {
+        if (v.isStr()) return dupeBytes(alloc, v.asStr().bytes);
+        if (v.isCol()) {
             if (comptime feat.url) {
-                if (v.collection.kind == .url) {
-                    const s = v.collection.data.url.?.formatHref();
+                if (v.asCol().kind == .url) {
+                    const s = v.asCol().data.url.?.formatHref();
                     defer allocator.free(s);
                     return dupeBytes(alloc, s);
                 }
-                if (v.collection.kind == .search_params) {
-                    const s = v.collection.data.search_params.?.serialize();
+                if (v.asCol().kind == .search_params) {
+                    const s = v.asCol().data.search_params.?.serialize();
                     defer allocator.free(s);
                     return dupeBytes(alloc, s);
                 }
@@ -168,11 +168,11 @@ pub const RtHelpers = struct {
         return dupeBytes(alloc, Builtins.asText(v, &buf));
     }
     fn toWebString(v: V) []u8 {
-        if (v == .str) return dupeBytes(allocator, v.str.bytes);
-        if (v == .collection) {
+        if (v.isStr()) return dupeBytes(allocator, v.asStr().bytes);
+        if (v.isCol()) {
             if (comptime feat.url) {
-                if (v.collection.kind == .url) return v.collection.data.url.?.formatHref();
-                if (v.collection.kind == .search_params) return v.collection.data.search_params.?.serialize();
+                if (v.asCol().kind == .url) return v.asCol().data.url.?.formatHref();
+                if (v.asCol().kind == .search_params) return v.asCol().data.search_params.?.serialize();
             }
             fail("expected string-convertible value");
         }
@@ -181,7 +181,7 @@ pub const RtHelpers = struct {
     }
 
     fn parsePortOrThrow(v: V) ?u16 {
-        if (v == .undef or v == .nil) return 0;
+        if (v.isUndef() or v.isNil()) return 0;
         const n = NumberBuiltin.toNumber(v);
         if (!std.math.isFinite(n) or n < 0 or n > 65535) {
             _ = throwCodeError("RangeError", "ERR_SOCKET_BAD_PORT", "Invalid port");
@@ -194,42 +194,42 @@ pub const RtHelpers = struct {
         var host: []const u8 = "127.0.0.1";
         var cb: ?V = null;
         const a0 = Builtins.arg(args, 0);
-        if (a0 == .callable) {
+        if (a0.isCall()) {
             cb = a0;
-        } else if (a0 == .collection and a0.collection.kind == .object) {
-            if (a0.collection.lookup("port")) |ps| port = parsePortOrThrow(ps.*) orelse return null;
-            if (a0.collection.lookup("host")) |hs| if (hs.* == .str and hs.str.bytes.len > 0) {
-                host = hs.str.bytes;
+        } else if (a0.isCol() and a0.asCol().kind == .object) {
+            if (a0.asCol().lookup("port")) |ps| port = parsePortOrThrow(ps.*) orelse return null;
+            if (a0.asCol().lookup("host")) |hs| if (hs.isStr() and hs.asStr().bytes.len > 0) {
+                host = hs.asStr().bytes;
             };
-            if (Builtins.arg(args, 1) == .callable) cb = args[1];
+            if (Builtins.arg(args, 1).isCall()) cb = args[1];
         } else if (args.len > 0) {
             port = parsePortOrThrow(a0) orelse return null;
-            for (args[1..]) |av| if (av == .callable and cb == null) {
+            for (args[1..]) |av| if (av.isCall() and cb == null) {
                 cb = av;
-            } else if (av == .str and av.str.bytes.len > 0 and eq(u8, host, "127.0.0.1")) {
-                host = av.str.bytes;
+            } else if (av.isStr() and av.asStr().bytes.len > 0 and eq(u8, host, "127.0.0.1")) {
+                host = av.asStr().bytes;
             };
         }
         return .{ .port = port, .host = host, .cb = cb };
     }
     fn parseWriteArgs(args: []const V, is_end: bool) struct { chunk: V, enc: V, cb: ?V } {
         const a0 = Builtins.arg(args, 0);
-        if (is_end and a0 == .callable) return .{ .chunk = .undef, .enc = .undef, .cb = a0 };
+        if (is_end and a0.isCall()) return .{ .chunk = .undef, .enc = .undef, .cb = a0 };
         const a1 = Builtins.arg(args, 1);
-        if (a1 == .callable) return .{ .chunk = a0, .enc = .undef, .cb = a1 };
+        if (a1.isCall()) return .{ .chunk = a0, .enc = .undef, .cb = a1 };
         const a2 = Builtins.arg(args, 2);
-        return .{ .chunk = a0, .enc = a1, .cb = if (a2 == .callable) a2 else null };
+        return .{ .chunk = a0, .enc = a1, .cb = if (a2.isCall()) a2 else null };
     }
     fn appendChunkAlloc(alloc: std.mem.Allocator, body: *std.ArrayList(u8), chunk: V, enc_arg: V) bool {
-        if (chunk == .undef or chunk == .nil) return true;
+        if (chunk.isUndef() or chunk.isNil()) return true;
         if (comptime feat.binary) {
-            if (chunk == .collection and chunk.collection.kind == .bytes) {
-                body.appendSlice(alloc, chunk.collection.data.bytes.?.slice()) catch @panic("out of memory");
+            if (chunk.isCol() and chunk.asCol().kind == .bytes) {
+                body.appendSlice(alloc, chunk.asCol().data.bytes.?.slice()) catch @panic("out of memory");
                 return true;
             }
-            if (chunk == .str) {
-                if (enc_arg == .undef) {
-                    body.appendSlice(alloc, chunk.str.bytes) catch @panic("out of memory");
+            if (chunk.isStr()) {
+                if (enc_arg.isUndef()) {
+                    body.appendSlice(alloc, chunk.asStr().bytes) catch @panic("out of memory");
                     return true;
                 }
                 const enc = BufferBuiltin.parseEncoding(enc_arg) orelse {
@@ -237,10 +237,10 @@ pub const RtHelpers = struct {
                     return false;
                 };
                 if (enc == .utf8) {
-                    body.appendSlice(alloc, chunk.str.bytes) catch @panic("out of memory");
+                    body.appendSlice(alloc, chunk.asStr().bytes) catch @panic("out of memory");
                     return true;
                 }
-                const bytes = BufferBuiltin.encodeString(chunk.str.bytes, enc);
+                const bytes = BufferBuiltin.encodeString(chunk.asStr().bytes, enc);
                 defer allocator.free(bytes);
                 body.appendSlice(alloc, bytes) catch @panic("out of memory");
                 return true;
@@ -308,12 +308,12 @@ pub const NetEventList = struct {
         if (borrowed.len <= 8) {
             var owned: [8]V = undefined;
             for (borrowed, 0..) |v, j| owned[j] = v.read();
-            cb.callable.callWithReceiver(receiver, owned[0..borrowed.len]).drop();
+            cb.asCall().callWithReceiver(receiver, owned[0..borrowed.len]).drop();
         } else {
             const owned = allocator.alloc(V, borrowed.len) catch @panic("out of memory");
             defer allocator.free(owned);
             for (borrowed, 0..) |v, j| owned[j] = v.read();
-            cb.callable.callWithReceiver(receiver, owned).drop();
+            cb.asCall().callWithReceiver(receiver, owned).drop();
         }
         if (comptime feat.async_rt) if (pending == null) Microtasks.drainTick();
     }
@@ -348,8 +348,8 @@ pub const NetEventList = struct {
         const len = self.items.items.len;
         const arr = Collection.make(true, &.{});
         if (len > 0) {
-            arr.collection.allocItems(len);
-            for (self.items.items, 0..) |it, i| arr.collection.items[i] = it.cb.read();
+            arr.asCol().allocItems(len);
+            for (self.items.items, 0..) |it, i| arr.asCol().items[i] = it.cb.read();
         }
         return arr;
     }
@@ -373,8 +373,8 @@ pub const NetEventList = struct {
     fn applyMethod(comptime op: []const u8, base: V, args: []const V, names: []const []const u8, lists: []NetEventList) V {
         const ev = Builtins.arg(args, 0);
         const cb = Builtins.arg(args, 1);
-        if (ev != .str or cb != .callable) return Flow.throwError("TypeError", "Event listener requires event name and callback");
-        for (names, 0..) |nm, i| if (std.mem.eql(u8, ev.str.bytes, nm)) {
+        if (!ev.isStr() or !cb.isCall()) return Flow.throwError("TypeError", "Event listener requires event name and callback");
+        for (names, 0..) |nm, i| if (std.mem.eql(u8, ev.asStr().bytes, nm)) {
             if (comptime std.mem.eql(u8, op, "on")) lists[i].add(cb, false) else if (comptime std.mem.eql(u8, op, "once")) lists[i].add(cb, true) else lists[i].remove(cb);
         };
         return base.read();

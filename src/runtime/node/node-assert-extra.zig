@@ -44,11 +44,11 @@ pub const NodeAssertExtra = struct {
         var i: usize = 0;
         while (i < cb.items.len) : (i += 2) {
             const key_v = cb.items[i];
-            const slot = if (key_v == .str)
-                ca.lookup(key_v.str.bytes)
+            const slot = if (key_v.isStr())
+                ca.lookup(key_v.asStr().bytes)
             else if (comptime feat.symbol)
-                (if (key_v == .collection and key_v.collection.kind == .symbol)
-                    ca.lookupSymbol(key_v.collection.data.symbol.?.id)
+                (if (key_v.isCol() and key_v.asCol().kind == .symbol)
+                    ca.lookupSymbol(key_v.asCol().data.symbol.?.id)
                 else
                     null)
             else
@@ -90,9 +90,9 @@ pub const NodeAssertExtra = struct {
     fn partialMatch(actual: V, expected: V, depth: usize) bool {
         if (V.sameValue(actual, expected)) return true;
         if (depth >= max_depth) return false;
-        if (actual != .collection or expected != .collection) return false;
-        const ca = actual.collection;
-        const cb = expected.collection;
+        if (!actual.isCol() or !expected.isCol()) return false;
+        const ca = actual.asCol();
+        const cb = expected.asCol();
         if (ca.kind != cb.kind) return false;
         return switch (ca.kind) {
             .array => partialMatchArray(ca, cb, depth),
@@ -120,10 +120,10 @@ pub const NodeAssertExtra = struct {
     }
 
     fn toAssertionStr(v: V) V {
-        if (v == .str) return v.read();
-        if (v == .callable) return String.adopt(WebGlobals.toStringOwned(v));
-        if (v == .collection) {
-            const k = v.collection.kind;
+        if (v.isStr()) return v.read();
+        if (v.isCall()) return String.adopt(WebGlobals.toStringOwned(v));
+        if (v.isCol()) {
+            const k = v.asCol().kind;
             const ok_num_str = k == .url or k == .search_params or k == .regexp or k == .bytes or
                 (if (comptime feat.bigint) k == .bigint else false) or
                 (if (comptime feat.symbol) k == .symbol else false);
@@ -135,28 +135,28 @@ pub const NodeAssertExtra = struct {
     fn createAssertionError(args: []const V) V {
         defer Builtins.release(args);
         const opts = Builtins.arg(args, 0);
-        if (opts != .undef and opts != .nil and (opts != .collection or opts.collection.kind != .object)) {
+        if (!opts.isUndef() and !opts.isNil() and (!opts.isCol() or opts.asCol().kind != .object)) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
         }
         var msg_v: V = .undef;
         var actual_v: V = .undef;
         var expected_v: V = .undef;
         var op_v: V = .undef;
-        if (opts == .collection) {
-            const col = opts.collection;
+        if (opts.isCol()) {
+            const col = opts.asCol();
             if (col.lookup("message")) |s| msg_v = s.*;
             if (col.lookup("actual")) |s| actual_v = s.*;
             if (col.lookup("expected")) |s| expected_v = s.*;
             if (col.lookup("operator")) |s| op_v = s.*;
         }
-        const op_str: V = if (op_v == .undef) str("==") else toAssertionStr(op_v);
-        const generated = msg_v == .undef;
+        const op_str: V = if (op_v.isUndef()) str("==") else toAssertionStr(op_v);
+        const generated = msg_v.isUndef();
         const final_msg: V = if (generated) blk: {
             const act_s = NodeUtil.inspectToString(actual_v, true);
             defer act_s.drop();
             const exp_s = NodeUtil.inspectToString(expected_v, true);
             defer exp_s.drop();
-            break :blk String.adopt(std.mem.concat(allocator, u8, &.{ act_s.str.bytes, " ", op_str.str.bytes, " ", exp_s.str.bytes }) catch @panic("out of memory"));
+            break :blk String.adopt(std.mem.concat(allocator, u8, &.{ act_s.asStr().bytes, " ", op_str.asStr().bytes, " ", exp_s.asStr().bytes }) catch @panic("out of memory"));
         } else toAssertionStr(msg_v);
         const err = Collection.make(false, &.{
             str("name"),             str("AssertionError"),
@@ -167,8 +167,8 @@ pub const NodeAssertExtra = struct {
             str("operator"),         op_str,
             str("generatedMessage"), boolean(generated),
         });
-        err.collection.is_error = true;
-        CallStack.attach(err.collection);
+        err.asCol().is_error = true;
+        CallStack.attach(err.asCol());
         return err;
     }
 };

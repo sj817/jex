@@ -53,17 +53,17 @@ pub const NodePath = struct {
     }
     fn throwArgType(msg: []const u8) V {
         const v = Collection.make(false, &.{ str("name"), str("TypeError"), str("message"), str(msg), str("code"), str("ERR_INVALID_ARG_TYPE") });
-        v.collection.is_error = true;
+        v.asCol().is_error = true;
         pending = v;
         return .undef;
     }
     fn requireStr(args: []const V, i: usize) ?[]const u8 {
         const v = Builtins.arg(args, i);
-        if (v != .str) {
+        if (!v.isStr()) {
             _ = throwArgType("The \"path\" argument must be of type string");
             return null;
         }
-        return v.str.bytes;
+        return v.asStr().bytes;
     }
     const sbo_cap: usize = 512;
     fn finishStr(s: []const u8) V {
@@ -74,7 +74,7 @@ pub const NodePath = struct {
             @memcpy(mem.dst, s);
             const flag: usize = if (Builtins.isAscii(s)) 1 else 2;
             @as(*String.Header, @ptrFromInt(mem.owner & ~@as(usize, 1))).alloc_len = s.len | (flag << String.len_shift);
-            return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
+            return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
         }
         return String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
     }
@@ -170,8 +170,8 @@ pub const NodePath = struct {
         var rpos: usize = 0;
         var fits = true;
         for (args) |arg| {
-            if (arg != .str) return throwArgType("The \"path\" argument must be of type string");
-            const b_s = arg.str.bytes;
+            if (!arg.isStr()) return throwArgType("The \"path\" argument must be of type string");
+            const b_s = arg.asStr().bytes;
             if (b_s.len == 0) continue;
             if (fits and rpos + @intFromBool(rpos > 0) + b_s.len <= sbo_cap) {
                 if (rpos > 0) {
@@ -185,9 +185,9 @@ pub const NodePath = struct {
         if (fits) return if (rpos == 0) str(".") else if (normalizeIntoBuf(raw[0..rpos], win, &norm)) |n| finishStr(norm[0..n]) else String.adopt(normalizeSlice(raw[0..rpos], win));
         var jn: std.ArrayList(u8) = .empty;
         defer jn.deinit(allocator);
-        for (args) |arg| if (arg.str.bytes.len > 0) {
+        for (args) |arg| if (arg.asStr().bytes.len > 0) {
             if (jn.items.len > 0) jn.append(allocator, sc) catch @panic("out of memory");
-            jn.appendSlice(allocator, arg.str.bytes) catch @panic("out of memory");
+            jn.appendSlice(allocator, arg.asStr().bytes) catch @panic("out of memory");
         };
         return if (jn.items.len == 0) str(".") else String.adopt(normalizeSlice(jn.items, win));
     }
@@ -275,8 +275,8 @@ pub const NodePath = struct {
         defer if (hp) |x| allocator.free(x);
         const parts = hp orelse sp[0..args.len];
         for (args, 0..) |arg, i| {
-            if (arg != .str) return throwArgType("The \"path\" argument must be of type string");
-            parts[i] = arg.str.bytes;
+            if (!arg.isStr()) return throwArgType("The \"path\" argument must be of type string");
+            parts[i] = arg.asStr().bytes;
         }
         var keep_buf: [32][]const u8 = undefined;
         var raw: [sbo_cap]u8 = undefined;
@@ -314,9 +314,9 @@ pub const NodePath = struct {
         defer Builtins.release(args);
         var base = parseParts(requireStr(args, 0) orelse return .undef, win).base;
         const suf_v = Builtins.arg(args, 1);
-        if (suf_v != .undef) {
-            if (suf_v != .str) return throwArgType("The \"suffix\" argument must be of type string");
-            const suf = suf_v.str.bytes;
+        if (!suf_v.isUndef()) {
+            if (!suf_v.isStr()) return throwArgType("The \"suffix\" argument must be of type string");
+            const suf = suf_v.asStr().bytes;
             if (suf.len > 0 and suf.len <= base.len and std.mem.endsWith(u8, base, suf)) base = base[0 .. base.len - suf.len];
         }
         return finishStr(base);
@@ -331,13 +331,13 @@ pub const NodePath = struct {
         return Collection.make(false, &.{ str("root"), finishStr(info.root), str("dir"), finishStr(info.dir), str("base"), finishStr(info.base), str("ext"), finishStr(info.ext), str("name"), finishStr(info.name) });
     }
     fn fieldStr(obj: V, key: []const u8) []const u8 {
-        const slot = obj.collection.lookup(key) orelse return "";
-        return if (slot.* == .str) slot.str.bytes else "";
+        const slot = obj.asCol().lookup(key) orelse return "";
+        return if (slot.isStr()) slot.asStr().bytes else "";
     }
     fn format(args: []const V, comptime win: bool) V {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
-        if (obj != .collection or obj.collection.kind != .object) return throwArgType("The \"pathObject\" argument must be of type object");
+        if (!obj.isCol() or obj.asCol().kind != .object) return throwArgType("The \"pathObject\" argument must be of type object");
         const dir = fieldStr(obj, "dir");
         const root = fieldStr(obj, "root");
         const base = fieldStr(obj, "base");
@@ -404,8 +404,8 @@ pub const NodePath = struct {
     fn toNamespacedPath(args: []const V, comptime win: bool) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        if (v != .str) return v.read();
-        const p = v.str.bytes;
+        if (!v.isStr()) return v.read();
+        const p = v.asStr().bytes;
         if (!win or p.len == 0) return v.read();
         const resolved = resolveSlice(&.{p}, true);
         if (resolved.len >= 4 and resolved[0] == '\\' and resolved[1] == '\\' and (resolved[2] == '?' or resolved[2] == '.') and resolved[3] == '\\')
@@ -593,11 +593,11 @@ pub const NodePath = struct {
         defer Builtins.release(args);
         const raw_p = requireStr(args, 0) orelse return .undef;
         const pat_v = Builtins.arg(args, 1);
-        if (pat_v != .str) return throwArgType("The \"pattern\" argument must be of type string");
-        if (!win) return boolean(globMatchBraces(raw_p, pat_v.str.bytes, false, 0));
+        if (!pat_v.isStr()) return throwArgType("The \"pattern\" argument must be of type string");
+        if (!win) return boolean(globMatchBraces(raw_p, pat_v.asStr().bytes, false, 0));
         const np = normalizeSlashes(raw_p);
         defer allocator.free(np);
-        const ng = normalizeSlashes(pat_v.str.bytes);
+        const ng = normalizeSlashes(pat_v.asStr().bytes);
         defer allocator.free(ng);
         return boolean(globMatchBraces(np, ng, true, 0));
     }

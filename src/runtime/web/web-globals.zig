@@ -61,7 +61,7 @@ pub const NodeQuerystring = struct {
         return String.adopt(SearchParams.decodePercent(raw, false));
     }
     fn stringifyPrimitive(v: V, buf: *[64]u8) []const u8 {
-        return switch (v) {
+        return switch (v.view()) {
             .str => |s| s.bytes,
             .boolean => |b| if (b) "true" else "false",
             .num => |n| if (std.math.isFinite(n)) Builtins.asText(v, buf) else "",

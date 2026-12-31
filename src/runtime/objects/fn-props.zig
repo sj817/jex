@@ -174,7 +174,7 @@ pub const CallableProps = struct {
     fn lookupExpandoProp(self: *Collection, key: []const u8) ?V {
         const p = self.props orelse return null;
         if (key.len > 0 and key[0] == 0) return null;
-        const base = V{ .collection = self };
+        const base = V.makeCol(self);
         if (p.lookup(key)) |sl| return rehydrateOwner(sl.*, base);
         if (LangOps.lookupAccessor(p, "\x00g:", key)) |g| return callGetterVal(base, g);
         if (LangOps.lookupAccessor(p, "\x00s:", key) != null) return .undef;
@@ -250,7 +250,7 @@ pub const CallableProps = struct {
         if (env.props) |p| copy.asCol().props = p.read().asCol();
         copy.asCol().owner_slots = env.owner_slots | mask;
         value.drop();
-        return .{ .callable = .{ .code = value.asCall().code, .arity = value.asCall().arity, .named = 0, .env = copy.asCol(), .fn_kind = value.asCall().fn_kind } };
+        return V.makeCall(.{ .code = value.asCall().code, .arity = value.asCall().arity, .named = 0, .env = copy.asCol(), .fn_kind = value.asCall().fn_kind });
     }
     fn detachOwnerClosure(self: *Collection, value: V) ?V {
         if (!use_arc) return null;
@@ -268,7 +268,7 @@ pub const CallableProps = struct {
                 copy.asCol().items[i] = if ((env.owner_slots & d_bit) != 0) owner.read() else if ((env.owner_slots & b_bit) != 0) Collection.make(true, &.{owner.read()}) else it.read();
             }
             if (env.props) |p| copy.asCol().props = p.read().asCol();
-            return .{ .callable = .{ .code = val.asCall().code, .arity = val.asCall().arity, .named = 0, .env = copy.asCol(), .fn_kind = val.asCall().fn_kind } };
+            return V.makeCall(.{ .code = val.asCall().code, .arity = val.asCall().arity, .named = 0, .env = copy.asCol(), .fn_kind = val.asCall().fn_kind });
         };
         return val.read();
     }
@@ -346,7 +346,7 @@ pub const CallableProps = struct {
                     if (node.reaches(o)) @call(.never_inline, CollectionOps.failCycleFrom, .{ if (receiver.isCall()) "Function" else CollectionOps.kindLabel(o), "[symbol]", o, node });
                 }
             }
-            CollectionOps.define(.{ .collection = p }, key.read(), val);
+            CollectionOps.define(V.makeCol(p), key.read(), val);
             return;
         };
         var buf: [64]u8 = undefined;
@@ -371,7 +371,7 @@ pub const CallableProps = struct {
                 if (node.reaches(o)) @call(.never_inline, CollectionOps.failCycleFrom, .{ if (receiver.isCall()) "Function" else CollectionOps.kindLabel(o), name, o, node });
             }
         }
-        CollectionOps.define(.{ .collection = p }, key.read(), val);
+        CollectionOps.define(V.makeCol(p), key.read(), val);
     }
     fn setProp(base: V, key: V, value: V) void {
         const c = base.asCall();
@@ -385,7 +385,7 @@ pub const CallableProps = struct {
     }
     fn defineExpando(self: *Collection, key: V, value: V) void {
         const p = ensureExpando(self);
-        defineOnProps(.{ .collection = self }, p, self, key, value);
+        defineOnProps(V.makeCol(self), p, self, key, value);
     }
     fn construct(c: Callable, args: []const V) V {
         const receiver = Collection.make(false, &.{});
@@ -592,14 +592,14 @@ pub const CallableProps = struct {
             const cfg = !p.is_sealed and !p.is_frozen;
             if (p.lookup(key)) |sl| {
                 const is_enum = !eq(u8, key, "prototype");
-                return Collection.make(false, &.{ str("value"), rehydrateOwner(sl.*, .{ .callable = c }), str("writable"), boolean(wr), str("enumerable"), boolean(is_enum), str("configurable"), boolean(cfg) });
+                return Collection.make(false, &.{ str("value"), rehydrateOwner(sl.*, V.makeCall(c)), str("writable"), boolean(wr), str("enumerable"), boolean(is_enum), str("configurable"), boolean(cfg) });
             }
             const g = LangOps.lookupAccessor(p, "\x00g:", key);
             const s = LangOps.lookupAccessor(p, "\x00s:", key);
             if (g != null or s != null) {
                 return Collection.make(false, &.{
-                    str("get"),          if (g) |gv| rehydrateOwner(gv.*, .{ .callable = c }) else .undef,
-                    str("set"),          if (s) |sv| rehydrateOwner(sv.*, .{ .callable = c }) else .undef,
+                    str("get"),          if (g) |gv| rehydrateOwner(gv.*, V.makeCall(c)) else .undef,
+                    str("set"),          if (s) |sv| rehydrateOwner(sv.*, V.makeCall(c)) else .undef,
                     str("enumerable"),   boolean(true),
                     str("configurable"), boolean(cfg),
                 });

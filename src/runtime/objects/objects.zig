@@ -37,43 +37,43 @@ pub const Objects = struct {
     fn objectHasOwn(args: []const V) V {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
-        if (obj == .nil or obj == .undef)
+        if (obj.isNil() or obj.isUndef())
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         const key_v = Builtins.arg(args, 1);
         if (comptime feat.proxy) if (ProxyOps.isProxy(obj)) {
-            const p = obj.collection.data.proxy.?;
+            const p = obj.asCol().data.proxy.?;
             if (!p.checkRevoked()) return .undef;
             return objectHasOwn(&.{ p.target.read(), key_v.read() });
         };
-        if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
-            if (obj == .callable) {
-                const p = CallableProps.getProps(obj.callable) orelse return boolean(false);
-                return boolean(p.lookupSymbol(key_v.collection.data.symbol.?.id) != null);
+        if (comptime feat.symbol) if (key_v.isCol() and key_v.asCol().kind == .symbol) {
+            if (obj.isCall()) {
+                const p = CallableProps.getProps(obj.asCall()) orelse return boolean(false);
+                return boolean(p.lookupSymbol(key_v.asCol().data.symbol.?.id) != null);
             }
-            return boolean(obj == .collection and obj.collection.kind == .object and obj.collection.lookupSymbol(key_v.collection.data.symbol.?.id) != null);
+            return boolean(obj.isCol() and obj.asCol().kind == .object and obj.asCol().lookupSymbol(key_v.asCol().data.symbol.?.id) != null);
         };
         var buf: [64]u8 = undefined;
         const key = Collection.property(key_v, &buf);
-        if (obj == .callable) {
+        if (obj.isCall()) {
             if (eq(u8, key, "length") or eq(u8, key, "name")) return boolean(true);
-            const p = CallableProps.getProps(obj.callable) orelse return boolean(false);
+            const p = CallableProps.getProps(obj.asCall()) orelse return boolean(false);
             return boolean(LangOps.hasOwnPublic(p, key));
         }
-        if (obj == .str) {
+        if (obj.isStr()) {
             if (eq(u8, key, "length")) return boolean(true);
             if (arrayIndex(key)) |idx| {
-                const len = std.unicode.calcUtf16LeLen(obj.str.bytes) catch fail("invalid UTF-8");
+                const len = std.unicode.calcUtf16LeLen(obj.asStr().bytes) catch fail("invalid UTF-8");
                 return boolean(idx < len);
             }
             return boolean(false);
         }
-        if (obj != .collection) return boolean(false);
-        return switch (obj.collection.kind) {
-            .array => boolean(eq(u8, key, "length") or obj.collection.lookup(key) != null or ((if (obj.collection.arrayExtras()) |ex| ex.match_index != null else false) and (eq(u8, key, "index") or eq(u8, key, "input") or eq(u8, key, "groups")))),
-            .object => boolean(LangOps.hasOwnPublic(obj.collection, key)),
+        if (!obj.isCol()) return boolean(false);
+        return switch (obj.asCol().kind) {
+            .array => boolean(eq(u8, key, "length") or obj.asCol().lookup(key) != null or ((if (obj.asCol().arrayExtras()) |ex| ex.match_index != null else false) and (eq(u8, key, "index") or eq(u8, key, "input") or eq(u8, key, "groups")))),
+            .object => boolean(LangOps.hasOwnPublic(obj.asCol(), key)),
             .regexp => boolean(eq(u8, key, "lastIndex")),
-            .bytes => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.data.bytes.?.len else false) else boolean(false),
-            .typed_array => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.collection.data.typed_array.?.len else false) else boolean(false),
+            .bytes => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.asCol().data.bytes.?.len else false) else boolean(false),
+            .typed_array => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.asCol().data.typed_array.?.len else false) else boolean(false),
             .map, .set, .weak_map, .weak_set, .bigint, .symbol, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .proxy, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => boolean(false),
         };
     }
@@ -106,14 +106,14 @@ pub const Objects = struct {
     fn arrayFrom(args: []const V) V {
         defer Builtins.release(args);
         const src = Builtins.arg(args, 0);
-        if (src == .nil or src == .undef)
+        if (src.isNil() or src.isUndef())
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         const map_arg = Builtins.arg(args, 1);
-        const map_fn: ?Callable = if (map_arg == .undef) null else if (map_arg == .callable)
-            map_arg.callable
+        const map_fn: ?Callable = if (map_arg.isUndef()) null else if (map_arg.isCall())
+            map_arg.asCall()
         else
             return Flow.throwError("TypeError", "Array.from mapFn must be a function");
-        if (args.len > 2 and args[2] != .undef) fail("Array.from thisArg is not supported");
+        if (args.len > 2 and !args[2].isUndef()) fail("Array.from thisArg is not supported");
         var out_items: std.ArrayList(V) = .empty;
         defer out_items.deinit(allocator);
         if (Iterator.canIterate(src)) {
@@ -129,11 +129,11 @@ pub const Objects = struct {
             }
         } else if (pending != null) {
             return .undef;
-        } else if (src == .collection and (src.collection.kind == .object or ((comptime feat.proxy) and src.collection.kind == .proxy))) {
+        } else if (src.isCol() and (src.asCol().kind == .object or ((comptime feat.proxy) and src.asCol().kind == .proxy))) {
             const len_v = Collection.getBorrowed(src, str("length"));
             defer len_v.drop();
             if (pending != null) return .undef;
-            const raw = if (len_v == .undef) 0.0 else Builtins.integer(len_v);
+            const raw = if (len_v.isUndef()) 0.0 else Builtins.integer(len_v);
             const len: usize = if (raw <= 0 or !std.math.isFinite(raw)) 0 else @intFromFloat(@min(raw, 4294967295.0));
             for (0..len) |i| {
                 const item = Collection.getBorrowed(src, Builtins.size(i));
@@ -152,10 +152,10 @@ pub const Objects = struct {
         defer Builtins.release(args);
         if (proto_sentinels[idx] == null) {
             const v = Collection.make(false, &.{});
-            if (comptime feat.obj_extra) Es2025Extra.populateProto(idx, v.collection);
-            proto_sentinels[idx] = v.collection;
+            if (comptime feat.obj_extra) Es2025Extra.populateProto(idx, v.asCol());
+            proto_sentinels[idx] = v.asCol();
         }
-        return (V{ .collection = proto_sentinels[idx].? }).read();
+        return V.makeCol(proto_sentinels[idx].?).read();
     }
     fn protoBuiltin(comptime name: []const u8, args: []const V) ?V {
         const names = .{
@@ -182,27 +182,27 @@ pub const Objects = struct {
         const cooked = Builtins.arg(args, 0);
         const raw = Builtins.arg(args, 1);
         if (args.len > 2) Builtins.release(args[2..]);
-        raw.collection.is_frozen = true;
-        raw.collection.is_sealed = true;
-        raw.collection.is_extensible = false;
-        cooked.collection.ensureArrayExtras().template_raw = raw;
-        cooked.collection.is_frozen = true;
-        cooked.collection.is_sealed = true;
-        cooked.collection.is_extensible = false;
+        raw.asCol().is_frozen = true;
+        raw.asCol().is_sealed = true;
+        raw.asCol().is_extensible = false;
+        cooked.asCol().ensureArrayExtras().template_raw = raw;
+        cooked.asCol().is_frozen = true;
+        cooked.asCol().is_sealed = true;
+        cooked.asCol().is_extensible = false;
         return cooked;
     }
     fn arrayNew(args: []const V) V {
         defer Builtins.release(args);
         if (args.len == 0) return Collection.make(true, &.{});
-        if (args.len == 1 and args[0] == .num) {
-            const n = args[0].num;
+        if (args.len == 1 and args[0].isNum()) {
+            const n = args[0].asNum();
             if (!std.math.isFinite(n) or n < 0 or n > 4294967295.0 or @trunc(n) != n)
                 return Flow.throwError("RangeError", "Invalid array length");
             const len: usize = @intFromFloat(n);
             const arr = Collection.make(true, &.{});
             if (len > 0) {
-                arr.collection.allocItems(len);
-                @memset(arr.collection.items, .undef);
+                arr.asCol().allocItems(len);
+                @memset(arr.asCol().items, .undef);
             }
             return arr;
         }

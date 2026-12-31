@@ -51,7 +51,7 @@ pub const MessagePortObj = struct {
         return self;
     }
     fn hasMessageListener(self: *const MessagePortObj) bool {
-        return self.onmessage == .callable or self.listeners[0].items.items.len > 0 or self.ee_listeners[0].items.items.len > 0;
+        return self.onmessage.isCall() or self.listeners[0].items.items.len > 0 or self.ee_listeners[0].items.items.len > 0;
     }
     fn clearListeners(self: *MessagePortObj) void {
         const on_msg = self.onmessage;
@@ -124,7 +124,7 @@ pub const MessageChannelRuntime = struct {
     fn markPending(col: ?*Collection) void {
         const c = col orelse return;
         if (std.mem.indexOfScalar(*Collection, pending_ports.items, c) == null) {
-            pending_ports.append(allocator, c.read().collection) catch @panic("out of memory");
+            pending_ports.append(allocator, c.read().asCol()) catch @panic("out of memory");
         }
     }
     fn unmarkPending(col: *Collection) void {
@@ -139,17 +139,17 @@ pub const MessageChannelRuntime = struct {
             did = true;
             const qmsg = mp.queue.orderedRemove(0);
             defer qmsg.drop();
-            const ports_v = if (qmsg.ports == .undef) Collection.make(true, &.{}) else qmsg.ports.read();
+            const ports_v = if (qmsg.ports.isUndef()) Collection.make(true, &.{}) else qmsg.ports.read();
             const ev_v = Collection.make(false, &.{
                 str("type"),  str("message"),
                 str("data"),  qmsg.data.read(),
                 str("ports"), ports_v,
             });
             defer ev_v.drop();
-            if (mp.onmessage == .callable) {
+            if (mp.onmessage.isCall()) {
                 const h = mp.onmessage.read();
                 defer h.drop();
-                NodeEvents.callBorrowed(h.callable, &.{ev_v}).drop();
+                NodeEvents.callBorrowed(h.asCall(), &.{ev_v}).drop();
                 if (pending == null) Microtasks.drainTick();
             }
             if (pending == null and !mp.closed) mp.listeners[0].emit(&.{ev_v});
@@ -200,10 +200,10 @@ pub const MessageChannelBuiltin = struct {
         p2.peer = p1;
         const col1 = Collection.makeMessagePort(p1);
         const col2 = Collection.makeMessagePort(p2);
-        p1.self_col = col1.collection;
-        p2.self_col = col2.collection;
+        p1.self_col = col1.asCol();
+        p2.self_col = col2.asCol();
         const mc = allocator.create(MessageChannelObj) catch @panic("out of memory");
-        mc.* = .{ .port1 = col1.collection, .port2 = col2.collection };
+        mc.* = .{ .port1 = col1.asCol(), .port2 = col2.asCol() };
         return Collection.makeMessageChannel(mc);
     }
     fn channelGetProperty(mc: *const MessageChannelObj, name: []const u8) V {
@@ -221,18 +221,18 @@ pub const MessageChannelBuiltin = struct {
     fn portSetProperty(col: *Collection, name: []const u8, val: V) void {
         const mp = col.data.message_port.?;
         if (eq(u8, name, "onmessage")) {
-            const next = if (val == .callable) val.read() else .nil;
+            const next = if (val.isCall()) val.read() else .nil;
             const old = mp.onmessage;
             mp.onmessage = next;
             old.drop();
-            if (next == .callable) {
+            if (next.isCall()) {
                 mp.started = true;
                 if (!mp.closed and mp.queue.items.len > 0) MessageChannelRuntime.markPending(col);
             }
             return;
         }
         if (eq(u8, name, "onmessageerror")) {
-            const next = if (val == .callable) val.read() else .nil;
+            const next = if (val.isCall()) val.read() else .nil;
             const old = mp.onmessageerror;
             mp.onmessageerror = next;
             old.drop();
@@ -246,7 +246,7 @@ pub const MessageChannelBuiltin = struct {
         if (attached.len > 0) {
             const arr = allocator.alloc(V, attached.len) catch @panic("out of memory");
             defer allocator.free(arr);
-            for (attached, 0..) |p, i| arr[i] = .{ .collection = p };
+            for (attached, 0..) |p, i| arr[i] = V.makeCol(p);
             ports_v = Collection.make(true, arr);
         }
         mp.queue.append(allocator, .{ .data = msg_v, .ports = ports_v }) catch @panic("out of memory");
@@ -292,8 +292,8 @@ pub const MessageChannelBuiltin = struct {
     }
     fn listenerOp(comptime is_add: bool, mp: *MessagePortObj, args: []const V) V {
         if (args.len < 2) return Flow.throwError("TypeError", "MessagePort listener method requires at least 2 arguments");
-        if (args[1] == .nil or args[1] == .undef) return .undef;
-        if (args[1] != .callable) return Flow.throwError("TypeError", "MessagePort listener must be a function");
+        if (args[1].isNil() or args[1].isUndef()) return .undef;
+        if (!args[1].isCall()) return Flow.throwError("TypeError", "MessagePort listener must be a function");
         const ev_type = RtHelpers.toWebString(args[0]);
         defer allocator.free(ev_type);
         const idx = evIndex(ev_type) orelse return .undef;
@@ -308,19 +308,19 @@ pub const MessageChannelBuiltin = struct {
         return .undef;
     }
     fn dispatchEventOp(base: V, mp: *MessagePortObj, args: []const V) V {
-        if (args.len < 1 or args[0] != .collection or args[0].collection.kind != .web_event)
+        if (args.len < 1 or !args[0].isCol() or args[0].asCol().kind != .web_event)
             return Flow.throwError("TypeError", "MessagePort.dispatchEvent requires an Event argument");
-        const ev_col = args[0].collection;
+        const ev_col = args[0].asCol();
         const ev = ev_col.data.web_event.?;
         if (ev.dispatching) return Flow.throwError("InvalidStateError", "The event is already being dispatched.");
         ev.beginDispatch(base);
-        defer ev.endDispatch(ev_col, base.collection);
+        defer ev.endDispatch(ev_col, base.asCol());
         const idx = evIndex(ev.ev_type) orelse return boolean(!ev.default_prevented);
         const handler = if (idx == 0) mp.onmessage else if (idx == 1) mp.onmessageerror else .nil;
-        if (pending == null and !ev.stop_imm and handler == .callable) {
+        if (pending == null and !ev.stop_imm and handler.isCall()) {
             const h = handler.read();
             defer h.drop();
-            NodeEvents.callBorrowed(h.callable, &.{args[0]}).drop();
+            NodeEvents.callBorrowed(h.asCall(), &.{args[0]}).drop();
         }
         var snap: std.ArrayList(V) = .empty;
         defer {
@@ -335,11 +335,11 @@ pub const MessageChannelBuiltin = struct {
                 i += 1;
             }
         }
-        for (snap.items) |cb| if (pending == null and !ev.stop_imm) NodeEvents.callBorrowed(cb.callable, &.{args[0]}).drop();
+        for (snap.items) |cb| if (pending == null and !ev.stop_imm) NodeEvents.callBorrowed(cb.asCall(), &.{args[0]}).drop();
         return boolean(!ev.default_prevented);
     }
     fn removeAllOp(base: V, mp: *MessagePortObj, args: []const V) V {
-        if (args.len == 0 or args[0] == .undef) {
+        if (args.len == 0 or args[0].isUndef()) {
             var saved = mp.ee_listeners;
             mp.ee_listeners = @splat(.{});
             NetEventList.clearAll(&saved);
@@ -351,14 +351,14 @@ pub const MessageChannelBuiltin = struct {
         return base.read();
     }
     fn portMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const mp = base.collection.data.message_port.?;
+        const mp = base.asCol().data.message_port.?;
         if (comptime eq(u8, name, "postMessage")) return postMessageOp(mp, args);
         if (comptime eq(u8, name, "start")) {
             mp.started = true;
-            if (!mp.closed and mp.queue.items.len > 0) MessageChannelRuntime.markPending(base.collection);
+            if (!mp.closed and mp.queue.items.len > 0) MessageChannelRuntime.markPending(base.asCol());
             return .undef;
         }
-        if (comptime eq(u8, name, "close")) return closeOp(base.collection, mp);
+        if (comptime eq(u8, name, "close")) return closeOp(base.asCol(), mp);
         if (comptime eq(u8, name, "ref") or eq(u8, name, "unref")) {
             mp.refed = comptime eq(u8, name, "ref");
             return base.read();
@@ -369,15 +369,15 @@ pub const MessageChannelBuiltin = struct {
         if (comptime eq(u8, name, "removeAllListeners")) return removeAllOp(base, mp, args);
         if (comptime eq(u8, name, "listenerCount")) {
             const ev = Builtins.arg(args, 0);
-            if (ev == .str) if (evIndex(ev.str.bytes)) |idx| return Builtins.size(mp.ee_listeners[idx].items.items.len);
+            if (ev.isStr()) if (evIndex(ev.asStr().bytes)) |idx| return Builtins.size(mp.ee_listeners[idx].items.items.len);
             return num(0);
         }
         if (comptime eq(u8, name, "on") or eq(u8, name, "addListener") or eq(u8, name, "once") or eq(u8, name, "off") or eq(u8, name, "removeListener")) {
             const op_name = comptime if (eq(u8, name, "addListener")) "on" else name;
             const out = NetEventList.applyMethod(op_name, base, args, &MessagePortObj.ev_names, &mp.ee_listeners);
-            if (pending == null and (comptime eq(u8, op_name, "on") or eq(u8, op_name, "once")) and args.len >= 1 and args[0] == .str and eq(u8, args[0].str.bytes, "message")) {
+            if (pending == null and (comptime eq(u8, op_name, "on") or eq(u8, op_name, "once")) and args.len >= 1 and args[0].isStr() and eq(u8, args[0].asStr().bytes, "message")) {
                 mp.started = true;
-                if (!mp.closed and mp.queue.items.len > 0) MessageChannelRuntime.markPending(base.collection);
+                if (!mp.closed and mp.queue.items.len > 0) MessageChannelRuntime.markPending(base.asCol());
             }
             return out;
         }
@@ -532,9 +532,9 @@ pub const WorkerPortBridge = struct {
     fn createBridgePort(list: *std.ArrayList(*PortBridge), pipe: *WorkerBuiltin.WorkerPipe, pid: u32) *Collection {
         const mp = MessagePortObj.create();
         const col_v = Collection.makeMessagePort(mp);
-        mp.self_col = col_v.collection;
-        mp.ipc_bridge = @ptrCast(addBridge(list, pipe, pid, col_v.collection));
-        return col_v.collection;
+        mp.self_col = col_v.asCol();
+        mp.ipc_bridge = @ptrCast(addBridge(list, pipe, pid, col_v.asCol()));
+        return col_v.asCol();
     }
     fn deliverMsgFrame(list: *std.ArrayList(*PortBridge), pipe: *WorkerBuiltin.WorkerPipe, port_id: u32, payload: []const u8, st_opt: ?*WorkerBuiltin.WorkerState) void {
         if (port_id > 0) {

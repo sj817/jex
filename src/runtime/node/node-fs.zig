@@ -101,7 +101,7 @@ pub const NodeFs = struct {
         return boolean(false);
     }
     fn boolMethod(v: bool) V {
-        return .{ .callable = .{ .code = if (v) retTrue else retFalse, .arity = 0, .named = 0, .env = null } };
+        return V.makeCall(.{ .code = if (v) retTrue else retFalse, .arity = 0, .named = 0, .env = null });
     }
     fn boolThunk(frame: Frame) V {
         defer frame.releaseExtra(0);
@@ -156,22 +156,22 @@ pub const NodeFs = struct {
                 const size: usize = @intCast(st.size);
                 const mem = String.allocInline(size);
                 const n = file.readPositionalAll(global_io, mem.dst, 0) catch |err| {
-                    (V{ .str = .{ .bytes = mem.dst, .owner = mem.owner } }).drop();
+                    V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner }).drop();
                     return throwFsError(err, "read", path);
                 };
                 if (n == size) {
                     const hdr: *String.Header = @ptrFromInt(mem.owner & ~@as(usize, 1));
                     if (Builtins.isAscii(mem.dst)) {
                         hdr.alloc_len = size | (@as(usize, 1) << String.len_shift);
-                        return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
+                        return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
                     }
                     if (std.unicode.utf8ValidateSlice(mem.dst)) {
                         hdr.alloc_len = size | (@as(usize, 2) << String.len_shift);
-                        return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
+                        return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
                     }
                 }
                 const out = BufferBuiltin.decodeBytes(mem.dst[0..n], .utf8);
-                (V{ .str = .{ .bytes = mem.dst, .owner = mem.owner } }).drop();
+                V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner }).drop();
                 return out;
             }
         }
@@ -316,10 +316,10 @@ pub const NodeFs = struct {
         return Collection.make(false, &.{
             str("\x00tag"),     str("Date"),
             str("\x00ms"),      num(ms),
-            str("getTime"),     .{ .callable = .{ .code = statDateNumThunk, .arity = 0, .named = 0, .env = null } },
-            str("valueOf"),     .{ .callable = .{ .code = statDateNumThunk, .arity = 0, .named = 0, .env = null } },
-            str("toUTCString"), .{ .callable = .{ .code = statDateUtcThunk, .arity = 0, .named = 0, .env = null } },
-            str("toISOString"), .{ .callable = .{ .code = statDateIsoThunk, .arity = 0, .named = 0, .env = null } },
+            str("getTime"),     V.makeCall(.{ .code = statDateNumThunk, .arity = 0, .named = 0, .env = null }),
+            str("valueOf"),     V.makeCall(.{ .code = statDateNumThunk, .arity = 0, .named = 0, .env = null }),
+            str("toUTCString"), V.makeCall(.{ .code = statDateUtcThunk, .arity = 0, .named = 0, .env = null }),
+            str("toISOString"), V.makeCall(.{ .code = statDateIsoThunk, .arity = 0, .named = 0, .env = null }),
         });
     }
     fn computeMode(st: std.Io.File.Stat) u64 {

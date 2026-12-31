@@ -109,11 +109,11 @@ pub const AsyncHooksRuntime = struct {
         return if (len == 0) 0 else ctx_stack.items[len - 1].trigger_async_id;
     }
     fn getRootResource() V {
-        if (root_resource == null) root_resource = Collection.make(false, &.{}).collection;
+        if (root_resource == null) root_resource = Collection.make(false, &.{}).asCol();
         return root_resource.?.read();
     }
     fn pushContext(async_id: i64, trigger_async_id: i64, res_col: ?*Collection) void {
-        const owned_res = if (res_col) |r| r.read().collection else null;
+        const owned_res = if (res_col) |r| r.read().asCol() else null;
         ctx_stack.append(allocator, .{ .async_id = async_id, .trigger_async_id = trigger_async_id, .resource = owned_res }) catch @panic("out of memory");
     }
     fn popContext() void {
@@ -175,7 +175,7 @@ pub const AsyncHooksRuntime = struct {
         defer in_hook = prev_in;
         for (snap) |cb| {
             if (pending != null) break;
-            callBorrowedWithThis(cb.callable, .undef, borrowed_args).drop();
+            callBorrowedWithThis(cb.asCall(), .undef, borrowed_args).drop();
         }
     }
     fn emitInit(async_id: i64, type_str: []const u8, trigger_id: i64, resource: V) void {
@@ -217,9 +217,9 @@ pub const AsyncHooksRuntime = struct {
     }
 
     fn requireTaggedObj(frame: Frame, expected_tag: []const u8) ?*Collection {
-        if (frame.receiver == .collection and frame.receiver.collection.kind == .object) {
-            const c = frame.receiver.collection;
-            if (c.lookup("\x00tag")) |t| if (t.* == .str and eq(u8, t.str.bytes, expected_tag)) return c;
+        if (frame.receiver.isCol() and frame.receiver.asCol().kind == .object) {
+            const c = frame.receiver.asCol();
+            if (c.lookup("\x00tag")) |t| if (t.isStr() and eq(u8, t.asStr().bytes, expected_tag)) return c;
         }
         _ = Flow.throwError("TypeError", "Illegal invocation");
         return null;
@@ -240,12 +240,12 @@ pub const AsyncHooksRuntime = struct {
         defer Builtins.release(frame.args);
         const c = requireTaggedObj(frame, "AsyncHook") orelse return .undef;
         const id_sl = c.lookup("\x00ah_hook_id") orelse return frame.receiver.read();
-        if (id_sl.* != .num) return frame.receiver.read();
-        const id: u64 = @intFromFloat(id_sl.num);
+        if (!id_sl.isNum()) return frame.receiver.read();
+        const id: u64 = @intFromFloat(id_sl.asNum());
         if (findHookIdx(id) == null) {
             var rec = HookRecord{ .id = id, .enabled = true };
             inline for (cb_specs) |spec| {
-                if (c.lookup(spec[2])) |sl| if (sl.* == .callable) {
+                if (c.lookup(spec[2])) |sl| if (sl.isCall()) {
                     @field(rec, spec[1]) = sl.read();
                 };
             }
@@ -258,8 +258,8 @@ pub const AsyncHooksRuntime = struct {
         defer Builtins.release(frame.args);
         const c = requireTaggedObj(frame, "AsyncHook") orelse return .undef;
         const id_sl = c.lookup("\x00ah_hook_id") orelse return frame.receiver.read();
-        if (id_sl.* != .num) return frame.receiver.read();
-        const id: u64 = @intFromFloat(id_sl.num);
+        if (!id_sl.isNum()) return frame.receiver.read();
+        const id: u64 = @intFromFloat(id_sl.asNum());
         if (findHookIdx(id)) |idx| {
             var old = hooks.orderedRemove(idx);
             old.deinit();
@@ -270,9 +270,9 @@ pub const AsyncHooksRuntime = struct {
     fn getHookProto() *Collection {
         if (hook_proto) |hp| return hp;
         const hp = Collection.make(false, &.{
-            str("enable"),  .{ .callable = .{ .code = hookEnableFn, .arity = 0, .named = 0, .env = null } },
-            str("disable"), .{ .callable = .{ .code = hookDisableFn, .arity = 0, .named = 0, .env = null } },
-        }).collection;
+            str("enable"),  V.makeCall(.{ .code = hookEnableFn, .arity = 0, .named = 0, .env = null }),
+            str("disable"), V.makeCall(.{ .code = hookDisableFn, .arity = 0, .named = 0, .env = null }),
+        }).asCol();
         hook_proto = hp;
         return hp;
     }
@@ -280,7 +280,7 @@ pub const AsyncHooksRuntime = struct {
         if (!use_arc) fail("node:async_hooks requires ARC");
         defer Builtins.release(args);
         const cbs = Builtins.arg(args, 0);
-        if (cbs != .collection or cbs.collection.kind != .object) {
+        if (!cbs.isCol() or cbs.asCol().kind != .object) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callbacks\" argument must be of type object");
         }
         const id = next_hook_id;
@@ -296,8 +296,8 @@ pub const AsyncHooksRuntime = struct {
                 Builtins.release(pack.values.items);
                 return .undef;
             }
-            if (val != .undef) {
-                if (val != .callable) {
+            if (!val.isUndef()) {
+                if (!val.isCall()) {
                     val.drop();
                     Builtins.release(pack.values.items);
                     return RtHelpers.throwCodeError("TypeError", "ERR_ASYNC_CALLBACK", "hook." ++ spec[0] ++ " must be a function");
@@ -337,7 +337,7 @@ pub const AsyncResourceOps = struct {
     const max_safe_int_f64: f64 = 9_007_199_254_740_991.0;
 
     fn stateless(code: *const fn (Frame) V, arity: u16) V {
-        return .{ .callable = .{ .code = code, .arity = arity, .named = 0, .env = null } };
+        return V.makeCall(.{ .code = code, .arity = arity, .named = 0, .env = null });
     }
     fn getResProto() *Collection {
         if (AsyncHooksRuntime.res_proto) |rp| return rp;
@@ -347,40 +347,40 @@ pub const AsyncResourceOps = struct {
             str("emitDestroy"),     stateless(resEmitDestroyFn, 0),
             str("asyncId"),         stateless(resAsyncIdFn, 0),
             str("triggerAsyncId"),  stateless(resTriggerAsyncIdFn, 0),
-        }).collection;
+        }).asCol();
         AsyncHooksRuntime.res_proto = rp;
         return rp;
     }
     fn validateType(v: V) ?[]const u8 {
-        if (v != .str) {
+        if (!v.isStr()) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"type\" argument must be of type string");
             return null;
         }
-        if (v.str.bytes.len == 0) {
+        if (v.asStr().bytes.len == 0) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_ASYNC_TYPE", "Invalid name for async \"type\": empty string");
             return null;
         }
-        return v.str.bytes;
+        return v.asStr().bytes;
     }
     fn parseTriggerId(v: V) ?i64 {
-        if (v != .num or !std.math.isFinite(v.num) or @trunc(v.num) != v.num or v.num < -1.0 or v.num > max_safe_int_f64) {
+        if (!v.isNum() or !std.math.isFinite(v.asNum()) or @trunc(v.asNum()) != v.asNum() or v.asNum() < -1.0 or v.asNum() > max_safe_int_f64) {
             _ = RtHelpers.throwCodeError("RangeError", "ERR_INVALID_ASYNC_ID", "Invalid triggerAsyncId value");
             return null;
         }
-        return @intFromFloat(v.num);
+        return @intFromFloat(v.asNum());
     }
     fn parseTriggerArg(arg: V) ?i64 {
-        if (arg == .undef) return AsyncHooksRuntime.currentExecutionAsyncId();
-        if (arg == .num) return parseTriggerId(arg);
-        if (arg == .nil) {
+        if (arg.isUndef()) return AsyncHooksRuntime.currentExecutionAsyncId();
+        if (arg.isNum()) return parseTriggerId(arg);
+        if (arg.isNil()) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"triggerAsyncId\" argument must be a number or options object");
             return null;
         }
-        if (arg == .collection and arg.collection.kind == .object) {
+        if (arg.isCol() and arg.asCol().kind == .object) {
             const trig_v = CollectionOps.getBorrowed(arg, str("triggerAsyncId"));
             defer trig_v.drop();
             if (pending != null) return null;
-            if (trig_v == .undef) return AsyncHooksRuntime.currentExecutionAsyncId();
+            if (trig_v.isUndef()) return AsyncHooksRuntime.currentExecutionAsyncId();
             return parseTriggerId(trig_v);
         }
         return AsyncHooksRuntime.currentExecutionAsyncId();
@@ -406,8 +406,8 @@ pub const AsyncResourceOps = struct {
     fn runInScopeBorrowed(res_col: *Collection, fn_cb: Callable, this_arg: V, borrowed_args: []const V) V {
         const id_sl = res_col.lookup("\x00ah_id") orelse return Flow.throwError("TypeError", "Illegal invocation");
         const trig_sl = res_col.lookup("\x00ah_trig") orelse return Flow.throwError("TypeError", "Illegal invocation");
-        const async_id: i64 = @intFromFloat(id_sl.num);
-        const trigger_id: i64 = @intFromFloat(trig_sl.num);
+        const async_id: i64 = @intFromFloat(id_sl.asNum());
+        const trigger_id: i64 = @intFromFloat(trig_sl.asNum());
         const snap = AsyncHooksRuntime.retainResourceSnap(async_id);
         defer AsyncLocalRuntime.dropSnap(snap);
         AsyncHooksRuntime.pushContext(async_id, trigger_id, res_col);
@@ -435,38 +435,38 @@ pub const AsyncResourceOps = struct {
     fn boundRunner(frame: Frame) V {
         defer Builtins.release(frame.args);
         const saved_this = frame.env[2];
-        const effective_this = if (saved_this != .undef) saved_this else frame.receiver;
-        return runInScopeBorrowed(frame.env[0].collection, frame.env[1].callable, effective_this, frame.args);
+        const effective_this = if (!saved_this.isUndef()) saved_this else frame.receiver;
+        return runInScopeBorrowed(frame.env[0].asCol(), frame.env[1].asCall(), effective_this, frame.args);
     }
     fn bindResource(res_v: V, fn_v: V, this_arg: V) V {
-        const bound = Callable.make(boundRunner, fn_v.callable.arity, 0, &.{
+        const bound = Callable.make(boundRunner, fn_v.asCall().arity, 0, &.{
             res_v.read(),
             fn_v.read(),
             this_arg.read(),
         });
-        CallableProps.appendRaw(CallableProps.ensureProps(bound.callable), str("asyncResource"), res_v.read());
+        CallableProps.appendRaw(CallableProps.ensureProps(bound.asCall()), str("asyncResource"), res_v.read());
         return bound;
     }
     fn resRunInAsyncScopeFn(frame: Frame) V {
         defer Builtins.release(frame.args);
         const res_col = AsyncHooksRuntime.requireTaggedObj(frame, "AsyncResource") orelse return .undef;
         const fn_v = Builtins.arg(frame.args, 0);
-        if (fn_v != .callable) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+        if (!fn_v.isCall()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
         const rest = if (frame.args.len > 2) frame.args[2..] else &.{};
-        return runInScopeBorrowed(res_col, fn_v.callable, Builtins.arg(frame.args, 1), rest);
+        return runInScopeBorrowed(res_col, fn_v.asCall(), Builtins.arg(frame.args, 1), rest);
     }
     fn resBindFn(frame: Frame) V {
         defer Builtins.release(frame.args);
         _ = AsyncHooksRuntime.requireTaggedObj(frame, "AsyncResource") orelse return .undef;
         const fn_v = Builtins.arg(frame.args, 0);
-        if (fn_v != .callable) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+        if (!fn_v.isCall()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
         return bindResource(frame.receiver, fn_v, Builtins.arg(frame.args, 1));
     }
     fn resEmitDestroyFn(frame: Frame) V {
         defer Builtins.release(frame.args);
         const res_col = AsyncHooksRuntime.requireTaggedObj(frame, "AsyncResource") orelse return .undef;
         const id_sl = res_col.lookup("\x00ah_id") orelse return frame.receiver.read();
-        const async_id: i64 = @intFromFloat(id_sl.num);
+        const async_id: i64 = @intFromFloat(id_sl.asNum());
         if (AsyncHooksRuntime.markDestroyed(async_id)) {
             AsyncHooksRuntime.emitDestroy(async_id);
             if (pending != null) return .undef;
@@ -497,9 +497,9 @@ pub const AsyncResourceOps = struct {
         if (!use_arc) fail("node:async_hooks requires ARC");
         defer Builtins.release(args);
         const fn_v = Builtins.arg(args, 0);
-        if (fn_v != .callable) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+        if (!fn_v.isCall()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
         const type_v = Builtins.arg(args, 1);
-        const type_str: []const u8 = if (type_v == .undef) "bound-anonymous-fn" else (validateType(type_v) orelse return .undef);
+        const type_str: []const u8 = if (type_v.isUndef()) "bound-anonymous-fn" else (validateType(type_v) orelse return .undef);
         const res_v = createResource(type_str, AsyncHooksRuntime.currentExecutionAsyncId());
         if (pending != null) {
             res_v.drop();
@@ -516,10 +516,10 @@ pub const AsyncResourceOps = struct {
         const async_id = AsyncHooksRuntime.allocAsyncId();
         const snap = AsyncLocalRuntime.capture();
         AsyncHooksRuntime.registerResource(async_id, trigger_id, snap);
-        CallableProps.appendRaw(receiver.collection, str("\x00tag"), str("AsyncResource"));
-        CallableProps.appendRaw(receiver.collection, str("\x00ah_id"), num(@floatFromInt(async_id)));
-        CallableProps.appendRaw(receiver.collection, str("\x00ah_trig"), num(@floatFromInt(trigger_id)));
-        CallableProps.appendRaw(receiver.collection, str("\x00proto"), getResProto().read());
+        CallableProps.appendRaw(receiver.asCol(), str("\x00tag"), str("AsyncResource"));
+        CallableProps.appendRaw(receiver.asCol(), str("\x00ah_id"), num(@floatFromInt(async_id)));
+        CallableProps.appendRaw(receiver.asCol(), str("\x00ah_trig"), num(@floatFromInt(trigger_id)));
+        CallableProps.appendRaw(receiver.asCol(), str("\x00proto"), getResProto().read());
         AsyncHooksRuntime.emitInit(async_id, type_str, trigger_id, receiver);
         if (pending != null) AsyncHooksRuntime.unregisterResource(async_id);
     }

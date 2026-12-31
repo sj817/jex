@@ -435,13 +435,13 @@ pub const NodeFs37 = struct {
             const hdr: *String.Header = @ptrFromInt(mem.owner & ~@as(usize, 1));
             if (Builtins.isAscii(mem.dst)) {
                 hdr.alloc_len = raw.len | (@as(usize, 1) << String.len_shift);
-                return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
+                return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
             }
             if (std.unicode.utf8ValidateSlice(mem.dst)) {
                 hdr.alloc_len = raw.len | (@as(usize, 2) << String.len_shift);
-                return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
+                return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
             }
-            (V{ .str = .{ .bytes = mem.dst, .owner = mem.owner } }).drop();
+            V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner }).drop();
         }
         return BufferBuiltin.decodeBytes(raw, .utf8);
     }

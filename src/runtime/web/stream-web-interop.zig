@@ -32,24 +32,24 @@ var pending: ?V = null;
 // @jex-zls:end
 pub const StreamWebInterop = struct {
     fn isAsyncIterable(v: V) bool {
-        if (v != .collection) return false;
-        const c = v.collection;
+        if (!v.isCol()) return false;
+        const c = v.asCol();
         if (comptime feat.async_rt) if (c.kind == .async_frame and c.data.async_frame.?.gen_mode == .async_gen) return true;
-        if (comptime feat.symbol) if (c.kind == .object) if (c.lookupSymbol(SymbolRuntime.ASYNC_ITERATOR_ID)) |sl| return sl.* == .callable;
+        if (comptime feat.symbol) if (c.kind == .object) if (c.lookupSymbol(SymbolRuntime.ASYNC_ITERATOR_ID)) |sl| return sl.isCall();
         return c.kind == .web_stream and c.data.web_stream.?.kind == .readable;
     }
     fn stopAsyncPump(st: *Collection, call_return: bool) void {
-        if (st.items[2].boolean) return;
+        if (st.items[2].asBool()) return;
         st.items[2] = boolean(true);
         const iter_v = st.items[0];
         st.items[0] = .undef;
         st.items[1].replace(.undef);
         defer iter_v.drop();
-        if (call_return and iter_v != .undef) {
+        if (call_return and !iter_v.isUndef()) {
             const rp = AsyncIterOps.callMethod(iter_v, 1, .undef);
             defer rp.drop();
-            if (rp == .collection and rp.collection.kind == .promise) {
-                PromiseBuiltin.attachReaction(rp.collection, .{ .on_rejected = Callable.make(WebStreams.resolveUndefFn, 1, 0, &.{}) });
+            if (rp.isCol() and rp.asCol().kind == .promise) {
+                PromiseBuiltin.attachReaction(rp.asCol(), .{ .on_rejected = Callable.make(WebStreams.resolveUndefFn, 1, 0, &.{}) });
             }
         }
     }
@@ -57,20 +57,20 @@ pub const StreamWebInterop = struct {
         defer frame.releaseExtra(1);
         const res = Builtins.arg(frame.args, 0);
         defer res.drop();
-        const st = frame.env[0].collection;
-        if (st.items[2].boolean) return .undef;
-        const r_col = st.items[1].collection;
+        const st = frame.env[0].asCol();
+        if (st.items[2].asBool()) return .undef;
+        const r_col = st.items[1].asCol();
         const ns = r_col.data.node_stream.?;
         if (ns.destroyed) {
             stopAsyncPump(st, true);
             return .undef;
         }
-        const is_obj = res == .collection and res.collection.kind == .object;
-        const is_done = if (is_obj) (if (res.collection.lookup("done")) |d| d.truthy() else false) else true;
-        const val: V = if (!is_done) (if (res.collection.lookup("value")) |sl| sl.* else .undef) else .nil;
-        if (is_done or val == .nil) {
+        const is_obj = res.isCol() and res.asCol().kind == .object;
+        const is_done = if (is_obj) (if (res.asCol().lookup("done")) |d| d.truthy() else false) else true;
+        const val: V = if (!is_done) (if (res.asCol().lookup("value")) |sl| sl.* else .undef) else .nil;
+        if (is_done or val.isNil()) {
             _ = NodeStream.pushInternal(r_col, .nil, .undef);
-            stopAsyncPump(st, st.items[3].boolean);
+            stopAsyncPump(st, st.items[3].asBool());
             return .undef;
         }
         _ = NodeStream.pushInternal(r_col, val, .undef);
@@ -81,24 +81,24 @@ pub const StreamWebInterop = struct {
             stopAsyncPump(st, true);
             return .undef;
         }
-        if (ns.push_eof or ns.destroyed) stopAsyncPump(st, st.items[3].boolean) else fromAsyncStep(st);
+        if (ns.push_eof or ns.destroyed) stopAsyncPump(st, st.items[3].asBool()) else fromAsyncStep(st);
         return .undef;
     }
     fn fromAsyncOnErr(frame: Frame) V {
         defer frame.releaseExtra(1);
         const err = Builtins.arg(frame.args, 0);
         defer err.drop();
-        const st = frame.env[0].collection;
-        if (st.items[2].boolean) return .undef;
-        NodeStream.destroyInternal(st.items[1].collection, err);
-        stopAsyncPump(st, st.items[3].boolean);
+        const st = frame.env[0].asCol();
+        if (st.items[2].asBool()) return .undef;
+        NodeStream.destroyInternal(st.items[1].asCol(), err);
+        stopAsyncPump(st, st.items[3].asBool());
         return .undef;
     }
     fn fromAsyncStep(st: *Collection) void {
-        if (st.items[2].boolean) return;
+        if (st.items[2].asBool()) return;
         const p = AsyncIterOps.callMethod(st.items[0], 0, .undef);
         defer p.drop();
-        WebStreams.attach2(p.collection, fromAsyncOnNext, fromAsyncOnErr, &.{.{ .collection = st }});
+        WebStreams.attach2(p.asCol(), fromAsyncOnNext, fromAsyncOnErr, &.{V.makeCol(st)});
     }
     fn fromAsyncWithRole(role: NodeStreamObj.Role, src: V, opt: V, default_om: bool) V {
         if (!use_arc) fail("node:stream requires ARC");
@@ -126,7 +126,7 @@ pub const StreamWebInterop = struct {
         const r_v = Collection.makeNodeStream(s);
         const st = Collection.make(true, &.{ iter, r_v.read(), boolean(false), boolean(is_web) });
         defer st.drop();
-        fromAsyncStep(st.collection);
+        fromAsyncStep(st.asCol());
         return r_v;
     }
     fn readableFromAsyncOpts(src: V, opt: V, default_om: bool) V {
@@ -137,44 +137,44 @@ pub const StreamWebInterop = struct {
     }
     fn rToWebOnData(frame: Frame) V {
         defer Builtins.release(frame.args);
-        if (frame.env[0].collection.items[0].boolean) return .undef;
-        const owner = frame.env[1].collection.data.web_stream.?.owner orelse return .undef;
+        if (frame.env[0].asCol().items[0].asBool()) return .undef;
+        const owner = frame.env[1].asCol().data.web_stream.?.owner orelse return .undef;
         const rs = owner.data.web_stream.?;
         if (rs.r_state == .readable and !rs.r_close_requested) WebStreams.enqueueChunk(rs, Builtins.arg(frame.args, 0).read());
         return .undef;
     }
     fn rToWebOnEnd(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const done_box = frame.env[0].collection;
-        if (done_box.items[0].boolean) return .undef;
+        const done_box = frame.env[0].asCol();
+        if (done_box.items[0].asBool()) return .undef;
         done_box.items[0] = boolean(true);
-        const owner = frame.env[1].collection.data.web_stream.?.owner orelse return .undef;
+        const owner = frame.env[1].asCol().data.web_stream.?.owner orelse return .undef;
         WebStreams.requestCloseReadable(owner.data.web_stream.?);
         return .undef;
     }
     fn rToWebOnErr(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const done_box = frame.env[0].collection;
-        if (done_box.items[0].boolean) return .undef;
+        const done_box = frame.env[0].asCol();
+        if (done_box.items[0].asBool()) return .undef;
         done_box.items[0] = boolean(true);
-        const owner = frame.env[1].collection.data.web_stream.?.owner orelse return .undef;
+        const owner = frame.env[1].asCol().data.web_stream.?.owner orelse return .undef;
         WebStreams.errorReadable(owner.data.web_stream.?, Builtins.arg(frame.args, 0));
         return .undef;
     }
     fn rToWebStart(frame: Frame) V {
         defer Builtins.release(frame.args);
         const ctrl = Builtins.arg(frame.args, 0);
-        const ns_col = frame.env[0].collection;
+        const ns_col = frame.env[0].asCol();
         const done_box = frame.env[1];
         const ns = ns_col.data.node_stream.?;
-        const rs = ctrl.collection.data.web_stream.?.owner.?.data.web_stream.?;
-        if (ns.errored != .undef) {
-            done_box.collection.items[0] = boolean(true);
+        const rs = ctrl.asCol().data.web_stream.?.owner.?.data.web_stream.?;
+        if (!ns.errored.isUndef()) {
+            done_box.asCol().items[0] = boolean(true);
             WebStreams.errorReadable(rs, ns.errored);
             return .undef;
         }
         if (ns.readable_ended or ns.destroyed) {
-            done_box.collection.items[0] = boolean(true);
+            done_box.asCol().items[0] = boolean(true);
             WebStreams.requestCloseReadable(rs);
             return .undef;
         }
@@ -189,15 +189,15 @@ pub const StreamWebInterop = struct {
     }
     fn rToWebCancel(frame: Frame) V {
         defer Builtins.release(frame.args);
-        frame.env[1].collection.items[0] = boolean(true);
-        NodeStream.destroyInternal(frame.env[0].collection, Builtins.arg(frame.args, 0));
+        frame.env[1].asCol().items[0] = boolean(true);
+        NodeStream.destroyInternal(frame.env[0].asCol(), Builtins.arg(frame.args, 0));
         return .undef;
     }
     fn readableToWeb(args: []const V) V {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
         const src = Builtins.arg(args, 0);
-        if (src != .collection or src.collection.kind != .node_stream or !src.collection.data.node_stream.?.isReadable()) {
+        if (!src.isCol() or src.asCol().kind != .node_stream or !src.asCol().data.node_stream.?.isReadable()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"streamReadable\" argument must be an instance of Readable");
         }
         const done_box = Collection.make(true, &.{boolean(false)});
@@ -212,23 +212,23 @@ pub const StreamWebInterop = struct {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
         const src = Builtins.arg(args, 0);
-        if (src != .collection or src.collection.kind != .web_stream or src.collection.data.web_stream.?.kind != .readable) {
+        if (!src.isCol() or src.asCol().kind != .web_stream or src.asCol().data.web_stream.?.kind != .readable) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"readableStream\" argument must be an instance of ReadableStream");
         }
         return readableFromAsyncOpts(src, Builtins.arg(args, 1), false);
     }
     fn wToWebErrListener(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const owner = frame.env[0].collection.data.web_stream.?.owner orelse return .undef;
+        const owner = frame.env[0].asCol().data.web_stream.?.owner orelse return .undef;
         WebStreamOps.errorWritable(owner.data.web_stream.?, Builtins.arg(frame.args, 0));
         return .undef;
     }
     fn wToWebStart(frame: Frame) V {
         defer Builtins.release(frame.args);
         const ctrl = Builtins.arg(frame.args, 0);
-        const ns = frame.env[0].collection.data.node_stream.?;
-        if (ns.errored != .undef) {
-            if (ctrl.collection.data.web_stream.?.owner) |o| WebStreamOps.errorWritable(o.data.web_stream.?, ns.errored);
+        const ns = frame.env[0].asCol().data.node_stream.?;
+        if (!ns.errored.isUndef()) {
+            if (ctrl.asCol().data.web_stream.?.owner) |o| WebStreamOps.errorWritable(o.data.web_stream.?, ns.errored);
             return .undef;
         }
         addListener(ns, "error", wToWebErrListener, 1, true, &.{ctrl.read()});
@@ -237,14 +237,14 @@ pub const StreamWebInterop = struct {
     fn wToWebSettle(frame: Frame) V {
         defer Builtins.release(frame.args);
         if (frame.env.len > 1) {
-            const settled = frame.env[1].collection;
-            if (settled.items[0].boolean) return .undef;
+            const settled = frame.env[1].asCol();
+            if (settled.items[0].asBool()) return .undef;
             settled.items[0] = boolean(true);
         }
         const err = Builtins.arg(frame.args, 0);
-        if (err != .undef and err != .nil) {
-            PromiseBuiltin.rejectPromise(frame.env[0].collection, err.read());
-        } else PromiseBuiltin.resolvePromise(frame.env[0].collection, .undef);
+        if (!err.isUndef() and !err.isNil()) {
+            PromiseBuiltin.rejectPromise(frame.env[0].asCol(), err.read());
+        } else PromiseBuiltin.resolvePromise(frame.env[0].asCol(), .undef);
         return .undef;
     }
     fn wToWebWrite(frame: Frame) V {
@@ -252,13 +252,13 @@ pub const StreamWebInterop = struct {
         const p = Collection.makePromise();
         const cb = Callable.make(wToWebSettle, 1, 0, &.{p.read()});
         defer cb.drop();
-        _ = NodeStreamOps.writeChunk(frame.env[0].collection, Builtins.arg(frame.args, 0), .undef, cb);
-        if (pending != null) PromiseBuiltin.rejectPromise(p.collection, Flow.caught());
+        _ = NodeStreamOps.writeChunk(frame.env[0].asCol(), Builtins.arg(frame.args, 0), .undef, cb);
+        if (pending != null) PromiseBuiltin.rejectPromise(p.asCol(), Flow.caught());
         return p;
     }
     fn wToWebClose(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const ns_col = frame.env[0].collection;
+        const ns_col = frame.env[0].asCol();
         const ns = ns_col.data.node_stream.?;
         const p = Collection.makePromise();
         const settled = Collection.make(true, &.{boolean(false)});
@@ -268,22 +268,22 @@ pub const StreamWebInterop = struct {
         addListener(ns, "error", wToWebSettle, 1, true, &.{ p.read(), settled.read() });
         addListener(ns, "close", wToWebSettle, 0, true, &.{ p.read(), settled.read() });
         NodeStreamOps.endOp(ns_col, &.{on_fin}).drop();
-        if (pending != null and !settled.collection.items[0].boolean) {
-            settled.collection.items[0] = boolean(true);
-            PromiseBuiltin.rejectPromise(p.collection, Flow.caught());
+        if (pending != null and !settled.asCol().items[0].asBool()) {
+            settled.asCol().items[0] = boolean(true);
+            PromiseBuiltin.rejectPromise(p.asCol(), Flow.caught());
         }
         return p;
     }
     fn wToWebAbort(frame: Frame) V {
         defer Builtins.release(frame.args);
-        NodeStream.destroyInternal(frame.env[0].collection, Builtins.arg(frame.args, 0));
+        NodeStream.destroyInternal(frame.env[0].asCol(), Builtins.arg(frame.args, 0));
         return .undef;
     }
     fn writableToWeb(args: []const V) V {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
         const dst = Builtins.arg(args, 0);
-        if (dst != .collection or dst.collection.kind != .node_stream or !dst.collection.data.node_stream.?.isWritable()) {
+        if (!dst.isCol() or dst.asCol().kind != .node_stream or !dst.asCol().data.node_stream.?.isWritable()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"streamWritable\" argument must be an instance of Writable");
         }
         const sink = Collection.make(false, &.{
@@ -296,35 +296,35 @@ pub const StreamWebInterop = struct {
     }
     fn wFromWebOk(frame: Frame) V {
         defer Builtins.release(frame.args);
-        if (frame.env.len > 1) _ = WebStreamOps.releaseLock(frame.env[1].collection.data.web_stream.?);
-        frame.env[0].callable.call(&.{}).drop();
+        if (frame.env.len > 1) _ = WebStreamOps.releaseLock(frame.env[1].asCol().data.web_stream.?);
+        frame.env[0].asCall().call(&.{}).drop();
         return .undef;
     }
     fn wFromWebErr(frame: Frame) V {
         defer frame.releaseExtra(1);
         const err = Builtins.arg(frame.args, 0);
-        if (frame.env.len > 1) _ = WebStreamOps.releaseLock(frame.env[1].collection.data.web_stream.?);
-        frame.env[0].callable.call(&.{err}).drop();
+        if (frame.env.len > 1) _ = WebStreamOps.releaseLock(frame.env[1].asCol().data.web_stream.?);
+        frame.env[0].asCall().call(&.{err}).drop();
         return .undef;
     }
     fn wFromWebWrite(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const p = WebStreamOps.writerWrite(frame.env[0].collection, Builtins.arg(frame.args, 0));
+        const p = WebStreamOps.writerWrite(frame.env[0].asCol(), Builtins.arg(frame.args, 0));
         defer p.drop();
-        WebStreams.attach2(p.collection, wFromWebOk, wFromWebErr, &.{Builtins.arg(frame.args, 2)});
+        WebStreams.attach2(p.asCol(), wFromWebOk, wFromWebErr, &.{Builtins.arg(frame.args, 2)});
         return .undef;
     }
     fn wFromWebFinal(frame: Frame) V {
         defer Builtins.release(frame.args);
         const writer_v = frame.env[0];
-        const p = WebStreamOps.closeDispatch(writer_v.collection);
+        const p = WebStreamOps.closeDispatch(writer_v.asCol());
         defer p.drop();
-        WebStreams.attach2(p.collection, wFromWebOk, wFromWebErr, &.{ Builtins.arg(frame.args, 0), writer_v });
+        WebStreams.attach2(p.asCol(), wFromWebOk, wFromWebErr, &.{ Builtins.arg(frame.args, 0), writer_v });
         return .undef;
     }
     fn wFromWebClose(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const w = frame.env[0].collection.data.web_stream.?;
+        const w = frame.env[0].asCol().data.web_stream.?;
         if (w.owner != null) _ = WebStreamOps.releaseLock(w);
         return .undef;
     }
@@ -334,13 +334,13 @@ pub const StreamWebInterop = struct {
         ns.addListener(ev, f, once);
     }
     fn isWebKind(v: V, kind: WebStreamObj.Kind) bool {
-        return v == .collection and v.collection.kind == .web_stream and v.collection.data.web_stream.?.kind == kind;
+        return v.isCol() and v.asCol().kind == .web_stream and v.asCol().data.web_stream.?.kind == kind;
     }
     fn isNodeRole(v: V, want_read: bool) bool {
-        return v == .collection and v.collection.kind == .node_stream and (if (want_read) v.collection.data.node_stream.?.isReadable() else v.collection.data.node_stream.?.isWritable());
+        return v.isCol() and v.asCol().kind == .node_stream and (if (want_read) v.asCol().data.node_stream.?.isReadable() else v.asCol().data.node_stream.?.isWritable());
     }
     fn openWebWritable(role: NodeStreamObj.Role, w_v: V, r_v: ?V, opt: V) V {
-        const writer_v = WebStreamOps.acquireLock(w_v.collection, true);
+        const writer_v = WebStreamOps.acquireLock(w_v.asCol(), true);
         if (pending != null) {
             writer_v.drop();
             return .undef;
@@ -352,7 +352,7 @@ pub const StreamWebInterop = struct {
         const iter_opt: ?V = if (ok) (if (r_v) |rv| AsyncIterOps.init(rv.read()) else null) else null;
         if (!ok or pending != null) {
             if (iter_opt) |it| it.drop();
-            _ = WebStreamOps.releaseLock(writer_v.collection.data.web_stream.?);
+            _ = WebStreamOps.releaseLock(writer_v.asCol().data.web_stream.?);
             s.clearCallbacks();
             allocator.destroy(s);
             return .undef;
@@ -370,7 +370,7 @@ pub const StreamWebInterop = struct {
         if (iter_opt) |iter| {
             const st = Collection.make(true, &.{ iter, out_v.read(), boolean(false), boolean(true) });
             defer st.drop();
-            fromAsyncStep(st.collection);
+            fromAsyncStep(st.asCol());
         }
         return out_v;
     }
@@ -388,19 +388,19 @@ pub const StreamWebInterop = struct {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
         const non_res: V = if (comptime p == .readable or p == .writable or p == .destroyed) .nil else boolean(false);
-        if (v != .collection) return non_res;
-        if (v.collection.kind == .node_stream) {
-            const ns = v.collection.data.node_stream.?;
+        if (!v.isCol()) return non_res;
+        if (v.asCol().kind == .node_stream) {
+            const ns = v.asCol().data.node_stream.?;
             return switch (p) {
-                .errored => boolean(ns.errored != .undef),
+                .errored => boolean(!ns.errored.isUndef()),
                 .destroyed => boolean(ns.destroyed),
-                .readable => if (!ns.isReadable()) .nil else boolean(!ns.destroyed and !ns.end_emitted and ns.errored == .undef),
-                .writable => if (!ns.isWritable()) .nil else boolean(!ns.destroyed and !ns.writable_ended and !ns.writable_finished and ns.errored == .undef),
+                .readable => if (!ns.isReadable()) .nil else boolean(!ns.destroyed and !ns.end_emitted and ns.errored.isUndef()),
+                .writable => if (!ns.isWritable()) .nil else boolean(!ns.destroyed and !ns.writable_ended and !ns.writable_finished and ns.errored.isUndef()),
                 .disturbed => boolean(ns.flowing or ns.end_emitted or ns.destroyed or ns.closed),
             };
         }
-        if (v.collection.kind == .web_stream) {
-            const ws = v.collection.data.web_stream.?;
+        if (v.asCol().kind == .web_stream) {
+            const ws = v.asCol().data.web_stream.?;
             return switch (p) {
                 .errored => boolean(switch (ws.kind) {
                     .readable => ws.r_state == .errored,
@@ -435,7 +435,7 @@ pub const StreamWebInterop = struct {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
         const src = Builtins.arg(args, 0);
-        if (src != .collection or src.collection.kind != .node_stream or !src.collection.data.node_stream.?.matchesRole(.duplex)) {
+        if (!src.isCol() or src.asCol().kind != .node_stream or !src.asCol().data.node_stream.?.matchesRole(.duplex)) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"streamDuplex\" argument must be an instance of Duplex");
         }
         const r = readableToWeb(&.{src.read()});
@@ -456,7 +456,7 @@ pub const StreamWebInterop = struct {
         defer Builtins.release(args);
         const pair = Builtins.arg(args, 0);
         const is_xform = isWebKind(pair, .transform) or isWebKind(pair, .compression) or isWebKind(pair, .decompression);
-        if (pair != .collection or (pair.collection.kind != .object and !is_xform)) {
+        if (!pair.isCol() or (pair.asCol().kind != .object and !is_xform)) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"pair\" argument must be an object with readable and writable properties");
         }
         const r_v = Collection.getBorrowed(pair, str("readable"));
@@ -471,51 +471,51 @@ pub const StreamWebInterop = struct {
     }
     fn bridgeNodePair(r_v: V, w_v: V) V {
         const outer = NodeStream.create(.duplex, &.{});
-        const os = outer.collection.data.node_stream.?;
-        if (r_v != .undef) {
-            os.readable_object_mode = r_v.collection.data.node_stream.?.readable_object_mode;
-            os.encoding = r_v.collection.data.node_stream.?.encoding;
+        const os = outer.asCol().data.node_stream.?;
+        if (!r_v.isUndef()) {
+            os.readable_object_mode = r_v.asCol().data.node_stream.?.readable_object_mode;
+            os.encoding = r_v.asCol().data.node_stream.?.encoding;
         } else {
             os.readable_ended = true;
             os.end_emitted = true;
             os.push_eof = true;
         }
-        if (w_v != .undef) os.writable_object_mode = w_v.collection.data.node_stream.?.writable_object_mode else {
+        if (!w_v.isUndef()) os.writable_object_mode = w_v.asCol().data.node_stream.?.writable_object_mode else {
             os.writable_ended = true;
             os.writable_finished = true;
             os.finish_emitted = true;
         }
         os.object_mode = os.readable_object_mode and os.writable_object_mode;
-        for ([_]V{ r_v, w_v }) |sv| if (sv != .undef) {
-            const ns = sv.collection.data.node_stream.?;
-            if (ns.errored != .undef or ns.destroyed) {
+        for ([_]V{ r_v, w_v }) |sv| if (!sv.isUndef()) {
+            const ns = sv.asCol().data.node_stream.?;
+            if (!ns.errored.isUndef() or ns.destroyed) {
                 const err = StreamPipeline.prematureOrErr(ns);
                 defer err.drop();
-                if (r_v != .undef) NodeStream.destroyInternal(r_v.collection, .undef);
-                if (w_v != .undef) NodeStream.destroyInternal(w_v.collection, .undef);
-                NodeStream.destroyInternal(outer.collection, err);
+                if (!r_v.isUndef()) NodeStream.destroyInternal(r_v.asCol(), .undef);
+                if (!w_v.isUndef()) NodeStream.destroyInternal(w_v.asCol(), .undef);
+                NodeStream.destroyInternal(outer.asCol(), err);
                 return outer;
             }
         };
-        const same = r_v != .undef and w_v != .undef and r_v.collection.id == w_v.collection.id;
-        const inner = if (r_v != .undef and w_v != .undef and !same) Collection.make(true, &.{ r_v.read(), w_v.read() }) else if (r_v != .undef) Collection.make(true, &.{r_v.read()}) else Collection.make(true, &.{w_v.read()});
+        const same = !r_v.isUndef() and !w_v.isUndef() and r_v.asCol().id == w_v.asCol().id;
+        const inner = if (!r_v.isUndef() and !w_v.isUndef() and !same) Collection.make(true, &.{ r_v.read(), w_v.read() }) else if (!r_v.isUndef()) Collection.make(true, &.{r_v.read()}) else Collection.make(true, &.{w_v.read()});
         const st = Collection.make(true, &.{ boolean(false), w_v.read(), w_v.read(), outer.read(), inner });
         defer st.drop();
         addListener(os, "close", NodeStreamExtra.composeOuterCloseFn, 0, true, &.{st.read()});
-        if (w_v != .undef) {
+        if (!w_v.isUndef()) {
             os.write_hook = Callable.make(NodeStreamExtra.composeWriteHook, 3, 0, &.{st.read()});
             os.final_hook = Callable.make(NodeStreamExtra.composeFinalHook, 1, 0, &.{st.read()});
-            if (!same) addListener(w_v.collection.data.node_stream.?, "error", NodeStreamExtra.composeErrFn, 1, true, &.{st.read()});
+            if (!same) addListener(w_v.asCol().data.node_stream.?, "error", NodeStreamExtra.composeErrFn, 1, true, &.{st.read()});
         }
-        if (r_v != .undef) {
-            const rs = r_v.collection.data.node_stream.?;
+        if (!r_v.isUndef()) {
+            const rs = r_v.asCol().data.node_stream.?;
             addListener(rs, "data", NodeStreamExtra.composeDataFn, 1, false, &.{st.read()});
             addListener(rs, "end", NodeStreamExtra.composeEndFn, 0, true, &.{st.read()});
             addListener(rs, "error", NodeStreamExtra.composeErrFn, 1, true, &.{st.read()});
             rs.flowing = true;
             rs.paused = false;
-            NodeStream.scheduleDrain(r_v.collection);
-            if (rs.readable_ended) _ = NodeStream.pushInternal(outer.collection, .nil, .undef);
+            NodeStream.scheduleDrain(r_v.asCol());
+            if (rs.readable_ended) _ = NodeStream.pushInternal(outer.asCol(), .nil, .undef);
         }
         return outer;
     }
@@ -526,8 +526,8 @@ pub const StreamWebInterop = struct {
         const w_v = Collection.getBorrowed(src, str("writable"));
         defer w_v.drop();
         if (pending != null) return .undef;
-        const has_r = r_v != .undef and r_v != .nil;
-        const has_w = w_v != .undef and w_v != .nil;
+        const has_r = !r_v.isUndef() and !r_v.isNil();
+        const has_w = !w_v.isUndef() and !w_v.isNil();
         if (!has_r and !has_w) return null;
         if (has_r and !isWebKind(r_v, .readable) and !isNodeRole(r_v, true)) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"readable\" property must be a readable stream");
         if (has_w and !isWebKind(w_v, .writable) and !isNodeRole(w_v, false)) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"writable\" property must be a writable stream");
@@ -548,21 +548,21 @@ pub const StreamWebInterop = struct {
         if (!use_arc) fail("node:stream requires ARC");
         defer Builtins.release(args);
         const src = Builtins.arg(args, 0);
-        if (src == .collection and src.collection.kind == .node_stream) {
-            const ns = src.collection.data.node_stream.?;
+        if (src.isCol() and src.asCol().kind == .node_stream) {
+            const ns = src.asCol().data.node_stream.?;
             if (ns.matchesRole(.duplex)) return src.read();
             return if (ns.isReadable()) bridgeNodePair(src, .undef) else bridgeNodePair(.undef, src);
         }
-        if (src == .collection and src.collection.kind == .web_stream) {
-            const ws = src.collection.data.web_stream.?;
+        if (src.isCol() and src.asCol().kind == .web_stream) {
+            const ws = src.asCol().data.web_stream.?;
             if (ws.kind == .readable) return fromAsyncWithRole(.duplex, src, .undef, false);
             if (ws.kind == .writable) return openWebWritable(.duplex, src, null, .undef);
-            if (ws.kind == .transform or ws.kind == .compression or ws.kind == .decompression) return openWebWritable(.duplex, .{ .collection = ws.t_writable.? }, .{ .collection = ws.t_readable.? }, .undef);
+            if (ws.kind == .transform or ws.kind == .compression or ws.kind == .decompression) return openWebWritable(.duplex, V.makeCol(ws.t_writable.?), V.makeCol(ws.t_readable.?), .undef);
         }
-        if (src == .collection and src.collection.kind == .object) if (duplexFromPairObj(src)) |res| return res;
-        if (src == .str or (src == .collection and (src.collection.kind == .bytes or src.collection.kind == .typed_array))) {
+        if (src.isCol() and src.asCol().kind == .object) if (duplexFromPairObj(src)) |res| return res;
+        if (src.isStr() or (src.isCol() and (src.asCol().kind == .bytes or src.asCol().kind == .typed_array))) {
             const s = makeReadOnlyDuplex();
-            if (src != .str or src.str.bytes.len > 0) s.read_queue.append(allocator, src.read()) catch @panic("out of memory");
+            if (!src.isStr() or src.asStr().bytes.len > 0) s.read_queue.append(allocator, src.read()) catch @panic("out of memory");
             StreamRuntime.all_streams.append(allocator, s) catch @panic("out of memory");
             return Collection.makeNodeStream(s);
         }
@@ -572,7 +572,7 @@ pub const StreamWebInterop = struct {
             var iter = Iterator.initBorrowed(src);
             defer iter.deinit();
             while (iter.next()) |item| {
-                if (item == .nil) {
+                if (item.isNil()) {
                     item.drop();
                     break;
                 }

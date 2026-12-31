@@ -486,17 +486,17 @@ pub const DomExceptionBuiltin = struct {
         defer Builtins.release(args);
         const msg_arg = Builtins.arg(args, 0);
         const name_arg = Builtins.arg(args, 1);
-        const message = if (msg_arg == .undef) str("") else String.adopt(RtHelpers.toWebString(msg_arg));
-        const name = if (name_arg == .undef) str("Error") else String.adopt(RtHelpers.toWebString(name_arg));
-        const code = codeForName(name.str.bytes);
+        const message = if (msg_arg.isUndef()) str("") else String.adopt(RtHelpers.toWebString(msg_arg));
+        const name = if (name_arg.isUndef()) str("Error") else String.adopt(RtHelpers.toWebString(name_arg));
+        const code = codeForName(name.asStr().bytes);
         const val = Collection.make(false, &.{
             str("name"),    name,
             str("message"), message,
             str("code"),    num(code),
         });
-        val.collection.is_error = true;
-        val.collection.is_dom_exception = true;
-        CallStack.attach(val.collection);
+        val.asCol().is_error = true;
+        val.asCol().is_dom_exception = true;
+        CallStack.attach(val.asCol());
         return val;
     }
 };

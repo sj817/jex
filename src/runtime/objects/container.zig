@@ -251,8 +251,8 @@ pub const Collection = struct {
     }
     fn appendPair(self: *Collection, key: V, value: V) void {
         if (self.kind == .object and self.isDense()) {
-            if (key == .str and self.items.len < ShapeTable.max_dense_props and !ShapeTable.isUnsafeSpecialKey(key.str.bytes)) {
-                const ns = ShapeTable.transition(self.shape_id, key.str.bytes);
+            if (key.isStr() and self.items.len < ShapeTable.max_dense_props and !ShapeTable.isUnsafeSpecialKey(key.asStr().bytes)) {
+                const ns = ShapeTable.transition(self.shape_id, key.asStr().bytes);
                 if (ns != ShapeTable.dict_shape) {
                     key.drop();
                     self.pushItem(value);
@@ -262,8 +262,8 @@ pub const Collection = struct {
             }
             self.ensurePairs();
         } else if (use_dense_vals and self.kind == .object and self.items.len == 0 and self.shape_id != 0 and !self.has_accessor and !self.has_proto) {
-            if (key == .str and !ShapeTable.isUnsafeSpecialKey(key.str.bytes)) {
-                const ns = ShapeTable.transition(self.shape_id, key.str.bytes);
+            if (key.isStr() and !ShapeTable.isUnsafeSpecialKey(key.asStr().bytes)) {
+                const ns = ShapeTable.transition(self.shape_id, key.asStr().bytes);
                 if (ns != ShapeTable.dict_shape) {
                     key.drop();
                     self.setDense(true);
@@ -278,8 +278,8 @@ pub const Collection = struct {
         self.items[len] = key;
         self.items[len + 1] = value;
         if (self.kind == .object) {
-            if (key == .str) {
-                const kb = key.str.bytes;
+            if (key.isStr()) {
+                const kb = key.asStr().bytes;
                 self.noteSpecialKey(kb);
                 if (self.shape_id != 0) self.shape_id = ShapeTable.transition(self.shape_id, kb);
                 if (self.data.prop_index) |pi| {
@@ -315,7 +315,7 @@ pub const Collection = struct {
         const self = create(if (array) .array else .object, items.len, next_id);
         if (items.len > 0) @memcpy(self.items, items);
         if (!array) ShapeTable.initObject(self);
-        return .{ .collection = self };
+        return V.makeCol(self);
     }
     fn makeTable(kind: Kind) V {
         next_id += 1;
@@ -323,23 +323,23 @@ pub const Collection = struct {
         const table = allocator.create(MapTable) catch @panic("out of memory");
         table.* = .{};
         self.data = .{ .table = table };
-        return .{ .collection = self };
+        return V.makeCol(self);
     }
     fn makeIterator(target: *Collection, mode: IterMode) V {
         next_id += 1;
         const self = create(.iterator, 0, next_id);
-        const owned = target.read().collection;
+        const owned = target.read().asCol();
         if (owned.kind == .map or owned.kind == .set) owned.data.table.?.iterators += 1;
         const state = allocator.create(IterState) catch @panic("out of memory");
         state.* = .{ .target = owned, .mode = mode };
         self.data = .{ .iter = state };
-        return .{ .collection = self };
+        return V.makeCol(self);
     }
     fn makeDate(ms: f64) V {
         next_id += 1;
         const self = create(.date, 0, next_id);
         self.data = .{ .time_ms = ms };
-        return .{ .collection = self };
+        return V.makeCol(self);
     }
     fn makeRegex(re: *RegexObject) V {
         return makePtr(.regexp, "regex", re);
@@ -348,9 +348,9 @@ pub const Collection = struct {
         next_id += 1;
         const self = create(.iterator, 0, next_id);
         const state = allocator.create(IterState) catch @panic("out of memory");
-        state.* = .{ .regex = re, .input_v = input_v.read(), .input_u16 = Builtins.units(input_v.str.bytes), .cursor = start_pos };
+        state.* = .{ .regex = re, .input_v = input_v.read(), .input_u16 = Builtins.units(input_v.asStr().bytes), .cursor = start_pos };
         self.data = .{ .iter = state };
-        return .{ .collection = self };
+        return V.makeCol(self);
     }
     fn makePromise() V {
         next_id += 1;
@@ -358,7 +358,7 @@ pub const Collection = struct {
         const state = allocator.create(PromiseState) catch @panic("out of memory");
         state.* = .{};
         self.data = .{ .promise = state };
-        return .{ .collection = self };
+        return V.makeCol(self);
     }
     fn makeAsyncFrame(slot_count: usize, frame: Frame, out: ?*Collection, step_fn: *const fn (*Collection) void) V {
         return makePtr(.async_frame, "async_frame", AsyncFrame.alloc(slot_count, frame, out, step_fn));
@@ -367,7 +367,7 @@ pub const Collection = struct {
         next_id += 1;
         const self = create(kind, 0, next_id);
         self.data = @unionInit(Payload, field, ptr);
-        return .{ .collection = self };
+        return V.makeCol(self);
     }
     fn makeBytes(view: *ByteView) V {
         return makePtr(.bytes, "bytes", view);
@@ -504,7 +504,7 @@ pub const Collection = struct {
     fn read(self: *Collection) V {
         if (use_arc) {
             self.refs += 1;
-            return .{ .collection = self };
+            return V.makeCol(self);
         }
         return CollectionPool.cloneNoArc(self);
     }
@@ -539,8 +539,8 @@ pub const Collection = struct {
             if (self.data.prop_index) |pi| return pi.lookup(self.items, key);
             var i: usize = 0;
             while (i < self.items.len) : (i += 2) {
-                if (self.items[i] == .str) {
-                    const kb = self.items[i].str.bytes;
+                if (self.items[i].isStr()) {
+                    const kb = self.items[i].asStr().bytes;
                     if (kb.len == key.len and (kb.ptr == key.ptr or std.mem.eql(u8, kb, key))) return &self.items[i + 1];
                 }
             }
@@ -566,13 +566,13 @@ pub const Collection = struct {
         if (self.kind != .object or self.isDense()) return null;
         var i: usize = 0;
         while (i < self.items.len) : (i += 2) {
-            if (self.items[i] == .collection and self.items[i].collection.kind == .symbol and self.items[i].collection.data.symbol.?.id == sym_id) return &self.items[i + 1];
+            if (self.items[i].isCol() and self.items[i].asCol().kind == .symbol and self.items[i].asCol().data.symbol.?.id == sym_id) return &self.items[i + 1];
         }
         return null;
     }
     fn property(key: V, buf: *[64]u8) []const u8 {
-        if (key == .str) return key.str.bytes;
-        if (key == .num and key.num == 0) return "0";
+        if (key.isStr()) return key.asStr().bytes;
+        if (key.isNum() and key.asNum() == 0) return "0";
         return key.text(buf);
     }
     fn get(base: V, key: V) V {

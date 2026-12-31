@@ -499,27 +499,27 @@ pub const NodeDispatch = struct {
             .headers => if (comptime feat.http_web) blk: {
                 const copy = Collection.create(.headers, 0, self.id);
                 copy.data = .{ .headers = self.data.headers.?.clone() };
-                break :blk .{ .collection = copy };
+                break :blk V.makeCol(copy);
             } else unreachable,
             .http_request => if (comptime feat.http_web) blk: {
                 const copy = Collection.create(.http_request, 0, self.id);
                 copy.data = .{ .http_request = self.data.http_request.?.clone() };
-                break :blk .{ .collection = copy };
+                break :blk V.makeCol(copy);
             } else unreachable,
             .http_response => if (comptime feat.http_web) blk: {
                 const copy = Collection.create(.http_response, 0, self.id);
                 copy.data = .{ .http_response = self.data.http_response.?.clone() };
-                break :blk .{ .collection = copy };
+                break :blk V.makeCol(copy);
             } else unreachable,
             .web_event => if (comptime feat.events) blk: {
                 const copy = Collection.create(.web_event, 0, self.id);
                 copy.data = .{ .web_event = self.data.web_event.?.clone() };
-                break :blk .{ .collection = copy };
+                break :blk V.makeCol(copy);
             } else unreachable,
             .abort_signal => if (comptime feat.events) blk: {
                 const copy = Collection.create(.abort_signal, 0, self.id);
                 copy.data = .{ .abort_signal = self.data.abort_signal.?.clone() };
-                break :blk .{ .collection = copy };
+                break :blk V.makeCol(copy);
             } else unreachable,
             .http_server, .http_incoming, .http_server_res, .http_client_req => fail("node:http requires ARC"),
             .event_emitter, .event_target, .abort_controller => fail("events and AbortController require ARC"),
@@ -600,7 +600,7 @@ pub const NodeDispatch = struct {
     }
 
     fn extendedMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const k = base.collection.kind;
+        const k = base.asCol().kind;
         inline for (node_methods) |sp| {
             if (comptime sp[1] and Builtins.inList(sp[4], name)) {
                 if (k == sp[0]) return @field(sp[2], sp[3])(name, base, args);

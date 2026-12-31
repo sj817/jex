@@ -191,14 +191,14 @@ pub const ProcessExtra39 = struct {
     fn setUncaughtExceptionCaptureCallback(args: []const V) V {
         defer Builtins.release(args);
         const fn_v = Builtins.arg(args, 0);
-        if (fn_v == .nil or fn_v == .undef) {
+        if (fn_v.isNil() or fn_v.isUndef()) {
             uncaught_capture_cb.replace(.undef);
             return .undef;
         }
-        if (fn_v != .callable) {
+        if (!fn_v.isCall()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function or null");
         }
-        if (uncaught_capture_cb == .callable) {
+        if (uncaught_capture_cb.isCall()) {
             return RtHelpers.throwCodeError("Error", "ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET", "process.setUncaughtExceptionCaptureCallback() was called while a capture callback was already active");
         }
         uncaught_capture_cb.replace(fn_v.read());
@@ -207,14 +207,14 @@ pub const ProcessExtra39 = struct {
 
     fn hasUncaughtExceptionCaptureCallback(args: []const V) V {
         defer Builtins.release(args);
-        return boolean(uncaught_capture_cb == .callable);
+        return boolean(uncaught_capture_cb.isCall());
     }
 
     fn tryHandleUncaught(err: V) bool {
-        if (uncaught_capture_cb != .callable) return false;
+        if (!uncaught_capture_cb.isCall()) return false;
         const cb = uncaught_capture_cb.read();
         defer cb.drop();
-        cb.callable.call(&.{err.read()}).drop();
+        cb.asCall().call(&.{err.read()}).drop();
         return pending == null;
     }
 
@@ -233,7 +233,7 @@ pub const ProcessExtra39 = struct {
             str("code"),    str(code),
             str("path"),    RtHelpers.makeStr(path),
         });
-        value.collection.is_error = true;
+        value.asCol().is_error = true;
         pending = value;
         return .undef;
     }
@@ -315,11 +315,11 @@ pub const ProcessExtra39 = struct {
         defer Builtins.release(args);
         const a0 = Builtins.arg(args, 0);
         var path: []const u8 = ".env";
-        if (a0 != .undef and a0 != .nil) {
-            if (a0 == .str) {
-                path = a0.str.bytes;
-            } else if ((comptime feat.binary) and a0 == .collection and a0.collection.kind == .bytes) {
-                path = a0.collection.data.bytes.?.slice();
+        if (!a0.isUndef() and !a0.isNil()) {
+            if (a0.isStr()) {
+                path = a0.asStr().bytes;
+            } else if ((comptime feat.binary) and a0.isCol() and a0.asCol().kind == .bytes) {
+                path = a0.asCol().data.bytes.?.slice();
             } else {
                 return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"path\" argument must be of type string or an instance of Buffer or URL");
             }
@@ -344,16 +344,16 @@ pub const ProcessExtra39 = struct {
     }
 
     fn parseKillSignal(sig_v: V) ?i32 {
-        if (sig_v == .undef) return 15;
-        if (sig_v == .num) {
-            if (!std.math.isFinite(sig_v.num) or @trunc(sig_v.num) != sig_v.num or sig_v.num < 0.0 or sig_v.num > 64.0) {
+        if (sig_v.isUndef()) return 15;
+        if (sig_v.isNum()) {
+            if (!std.math.isFinite(sig_v.asNum()) or @trunc(sig_v.asNum()) != sig_v.asNum() or sig_v.asNum() < 0.0 or sig_v.asNum() > 64.0) {
                 _ = RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_SIGNAL", "Unknown signal");
                 return null;
             }
-            return @intFromFloat(sig_v.num);
+            return @intFromFloat(sig_v.asNum());
         }
-        if (sig_v == .str) {
-            for (sig_table) |row| if (eq(u8, sig_v.str.bytes, row.name)) return row.num;
+        if (sig_v.isStr()) {
+            for (sig_table) |row| if (eq(u8, sig_v.asStr().bytes, row.name)) return row.num;
             _ = RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_SIGNAL", "Unknown signal");
             return null;
         }
@@ -390,13 +390,13 @@ pub const ProcessExtra39 = struct {
     fn kill(args: []const V) V {
         defer Builtins.release(args);
         const pid_v = Builtins.arg(args, 0);
-        if (pid_v != .num) {
+        if (!pid_v.isNum()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"pid\" argument must be of type number");
         }
-        if (!std.math.isFinite(pid_v.num) or @trunc(pid_v.num) != pid_v.num or pid_v.num < -2_147_483_648.0 or pid_v.num > 2_147_483_647.0) {
+        if (!std.math.isFinite(pid_v.asNum()) or @trunc(pid_v.asNum()) != pid_v.asNum() or pid_v.asNum() < -2_147_483_648.0 or pid_v.asNum() > 2_147_483_647.0) {
             return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"pid\" is out of range");
         }
-        const pid: i32 = @intFromFloat(pid_v.num);
+        const pid: i32 = @intFromFloat(pid_v.asNum());
         const sig = parseKillSignal(Builtins.arg(args, 1)) orelse return .undef;
         if (comptime builtin.os.tag == .windows) {
             return killWin(pid, sig);
@@ -417,15 +417,15 @@ pub const ProcessExtra39 = struct {
     }
 
     fn parseUmaskArg(v: V) ?u32 {
-        if (v == .num) {
-            if (!std.math.isFinite(v.num) or @trunc(v.num) != v.num or v.num < 0.0 or v.num > 4_294_967_295.0) {
+        if (v.isNum()) {
+            if (!std.math.isFinite(v.asNum()) or @trunc(v.asNum()) != v.asNum() or v.asNum() < 0.0 or v.asNum() > 4_294_967_295.0) {
                 _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"mask\" is out of range");
                 return null;
             }
-            return @as(u32, @intFromFloat(v.num)) & 0o777;
+            return @as(u32, @intFromFloat(v.asNum())) & 0o777;
         }
-        if (v == .str) {
-            const trimmed = NumberBuiltin.trimUtf8(v.str.bytes);
+        if (v.isStr()) {
+            const trimmed = NumberBuiltin.trimUtf8(v.asStr().bytes);
             if (trimmed.len > 0) {
                 const digits = if (trimmed.len > 2 and trimmed[0] == '0' and (trimmed[1] == 'o' or trimmed[1] == 'O')) trimmed[2..] else trimmed;
                 if (std.fmt.parseInt(u32, digits, 8)) |m| return m & 0o777 else |_| {}
@@ -440,7 +440,7 @@ pub const ProcessExtra39 = struct {
     fn umask(args: []const V) V {
         defer Builtins.release(args);
         const mask_v = Builtins.arg(args, 0);
-        if (mask_v == .undef) {
+        if (mask_v.isUndef()) {
             if (comptime builtin.os.tag != .windows and @hasDecl(std.c, "umask")) {
                 const prev = std.c.umask(@intCast(current_umask));
                 _ = std.c.umask(prev);
@@ -486,9 +486,9 @@ pub const ProcessExtra39 = struct {
     fn allowedNodeEnvironmentFlags(args: []const V) V {
         defer Builtins.release(args);
         const set_v = Collection.makeTable(.set);
-        const tbl = set_v.collection.data.table.?;
+        const tbl = set_v.asCol().data.table.?;
         for (allowed_env_flags) |flag| {
-            tbl.set(set_v.collection, str(flag), .undef, true);
+            tbl.set(set_v.asCol(), str(flag), .undef, true);
         }
         return set_v;
     }
@@ -496,19 +496,19 @@ pub const ProcessExtra39 = struct {
     fn stdColumns(fd: i32, args: []const V) V {
         defer Builtins.release(args);
         const tty = ProcessExtra.stdIsTty(fd);
-        return if (tty == .boolean and tty.boolean) num(80) else .undef;
+        return if (tty.isBool() and tty.asBool()) num(80) else .undef;
     }
 
     fn stdRows(fd: i32, args: []const V) V {
         defer Builtins.release(args);
         const tty = ProcessExtra.stdIsTty(fd);
-        return if (tty == .boolean and tty.boolean) num(24) else .undef;
+        return if (tty.isBool() and tty.asBool()) num(24) else .undef;
     }
 
     fn stdHasColors(fd: i32, args: []const V) V {
         defer Builtins.release(args);
         const tty = ProcessExtra.stdIsTty(fd);
-        return boolean(tty == .boolean and tty.boolean);
+        return boolean(tty.isBool() and tty.asBool());
     }
 
     fn procThunk(comptime kind: u8) *const fn (Frame) V {
@@ -538,18 +538,18 @@ pub const ProcessExtra39 = struct {
             str("isTTY"),     out_tty,
             str("columns"),   stdColumns(1, &.{}),
             str("rows"),      stdRows(1, &.{}),
-            str("hasColors"), if (out_tty == .boolean and out_tty.boolean) Callable.make(procThunk(7), 0, 0x5052_0007, &.{}) else .undef,
+            str("hasColors"), if (out_tty.isBool() and out_tty.asBool()) Callable.make(procThunk(7), 0, 0x5052_0007, &.{}) else .undef,
             str("write"),     Callable.make(procThunk(5), 3, 0x5052_0005, &.{}),
         });
         const stderr_obj = Collection.make(false, &.{
             str("isTTY"),     err_tty,
             str("columns"),   stdColumns(2, &.{}),
             str("rows"),      stdRows(2, &.{}),
-            str("hasColors"), if (err_tty == .boolean and err_tty.boolean) Callable.make(procThunk(8), 0, 0x5052_0008, &.{}) else .undef,
+            str("hasColors"), if (err_tty.isBool() and err_tty.asBool()) Callable.make(procThunk(8), 0, 0x5052_0008, &.{}) else .undef,
             str("write"),     Callable.make(procThunk(6), 3, 0x5052_0006, &.{}),
         });
-        ProcessStdin.attachStdioEvents(stdout_obj.collection);
-        ProcessStdin.attachStdioEvents(stderr_obj.collection);
+        ProcessStdin.attachStdioEvents(stdout_obj.asCol());
+        ProcessStdin.attachStdioEvents(stderr_obj.asCol());
         const stdin_obj = if (comptime use_arc) ProcessStdin.makeObject() else Collection.make(false, &.{ str("isTTY"), ProcessExtra.stdIsTty(0) });
         const proc_obj = Collection.make(false, &.{
             str("argv"),        ProcessBuiltin.getArgv(),

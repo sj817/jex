@@ -290,16 +290,16 @@ pub const NodeOsExtra = struct {
     }
 
     fn parsePid(v: V) ?i32 {
-        if (v == .undef) return 0;
-        if (v != .num) {
+        if (v.isUndef()) return 0;
+        if (!v.isNum()) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"pid\" argument must be of type number");
             return null;
         }
-        if (!std.math.isFinite(v.num) or @trunc(v.num) != v.num or v.num < -2_147_483_648.0 or v.num > 2_147_483_647.0) {
+        if (!std.math.isFinite(v.asNum()) or @trunc(v.asNum()) != v.asNum() or v.asNum() < -2_147_483_648.0 or v.asNum() > 2_147_483_647.0) {
             _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"pid\" is out of range");
             return null;
         }
-        return @intFromFloat(v.num);
+        return @intFromFloat(v.asNum());
     }
 
     fn throwWinPrioErr(code: u32, op: []const u8) V {
@@ -310,7 +310,7 @@ pub const NodeOsExtra = struct {
             str("message"), String.adopt(msg),
             str("code"),    str(err_code),
         });
-        value.collection.is_error = true;
+        value.asCol().is_error = true;
         pending = value;
         return .undef;
     }
@@ -353,16 +353,16 @@ pub const NodeOsExtra = struct {
         defer Builtins.release(args);
         const a0 = Builtins.arg(args, 0);
         const a1 = Builtins.arg(args, 1);
-        const pid_v: V = if (a1 == .undef) num(0) else a0;
-        const prio_v: V = if (a1 == .undef) a0 else a1;
+        const pid_v: V = if (a1.isUndef()) num(0) else a0;
+        const prio_v: V = if (a1.isUndef()) a0 else a1;
         const pid = parsePid(pid_v) orelse return .undef;
-        if (prio_v != .num) {
+        if (!prio_v.isNum()) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"priority\" argument must be of type number");
         }
-        if (!std.math.isFinite(prio_v.num) or @trunc(prio_v.num) != prio_v.num or prio_v.num < -20.0 or prio_v.num > 19.0) {
+        if (!std.math.isFinite(prio_v.asNum()) or @trunc(prio_v.asNum()) != prio_v.asNum() or prio_v.asNum() < -20.0 or prio_v.asNum() > 19.0) {
             return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"priority\" is out of range. It must be >= -20 and <= 19");
         }
-        const prio: i32 = @intFromFloat(prio_v.num);
+        const prio: i32 = @intFromFloat(prio_v.asNum());
         if (builtin.os.tag == .windows) {
             if (pid < 0) return throwWinPrioErr(87, "uv_os_setpriority");
             const cls: u32 = if (prio >= 15)

@@ -40,21 +40,21 @@ pub const Es2025Extra = struct {
     fn isError(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        return boolean(v == .collection and v.collection.is_error);
+        return boolean(v.isCol() and v.asCol().is_error);
     }
 
     const makeDesc = ObjectExtra.makeDescriptor;
 
     fn makeSuppressed(text: V, err_v: V, sup_v: V) V {
         const value = Collection.make(false, &.{ str("name"), str("SuppressedError"), str("message"), text, str("error"), err_v, str("suppressed"), sup_v });
-        value.collection.is_error = true;
-        CallStack.attach(value.collection);
+        value.asCol().is_error = true;
+        CallStack.attach(value.asCol());
         return value;
     }
     fn makeSuppressedError(args: []const V) V {
         defer Builtins.release(args);
         const msg_v = Builtins.arg(args, 2);
-        const text = if (msg_v == .undef) str("") else if (msg_v == .str) msg_v.read() else plus(str(""), msg_v.read());
+        const text = if (msg_v.isUndef()) str("") else if (msg_v.isStr()) msg_v.read() else plus(str(""), msg_v.read());
         if (pending != null) {
             text.drop();
             return .undef;
@@ -63,12 +63,12 @@ pub const Es2025Extra = struct {
     }
 
     fn applySymbolDescriptor(dst: *Collection, sk: V, desc_v: V) bool {
-        if (desc_v != .collection or desc_v.collection.kind != .object) {
+        if (!desc_v.isCol() or desc_v.asCol().kind != .object) {
             _ = Flow.throwError("TypeError", "Property description must be an object");
             return false;
         }
-        const val_slot = desc_v.collection.lookup("value");
-        if (dst.lookupSymbol(sk.collection.data.symbol.?.id) != null and val_slot == null) {
+        const val_slot = desc_v.asCol().lookup("value");
+        if (dst.lookupSymbol(sk.asCol().data.symbol.?.id) != null and val_slot == null) {
             if (!dst.is_frozen) return true;
             _ = Flow.throwError("TypeError", "Cannot redefine property");
             return false;
@@ -82,7 +82,7 @@ pub const Es2025Extra = struct {
         if (props.isDense()) return true;
         var si: usize = 0;
         while (si < props.items.len) : (si += 2) {
-            if (props.items[si] == .collection and props.items[si].collection.kind == .symbol) {
+            if (props.items[si].isCol() and props.items[si].asCol().kind == .symbol) {
                 if (!applySymbolDescriptor(dst, props.items[si], props.items[si + 1])) return false;
             }
         }
@@ -91,15 +91,15 @@ pub const Es2025Extra = struct {
     fn defineProperties(args: []const V) V {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
-        if (target != .collection and target != .callable) return Flow.throwError("TypeError", "Object.defineProperties called on non-object");
+        if (!target.isCol() and !target.isCall()) return Flow.throwError("TypeError", "Object.defineProperties called on non-object");
         const props = Builtins.arg(args, 1);
-        if (props == .nil or props == .undef) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+        if (props.isNil() or props.isUndef()) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         if (!use_arc) fail("Object.defineProperties requires ARC");
         const resolved = CallableProps.resolveMetaTarget(target, true) orelse return Flow.throwError("TypeError", "Object.defineProperties target must be a plain object");
         if (comptime !feat.obj_extra) unreachable;
-        if (props == .str) return if (props.str.bytes.len > 0) Flow.throwError("TypeError", "Property description must be an object") else target.read();
-        if (props != .collection) return target.read();
-        const pc = props.collection;
+        if (props.isStr()) return if (props.asStr().bytes.len > 0) Flow.throwError("TypeError", "Property description must be an object") else target.read();
+        if (!props.isCol()) return target.read();
+        const pc = props.asCol();
         switch (pc.kind) {
             .object => {
                 const keys = Objects.ownVisibleKeys(pc, pc.is_error);
@@ -108,7 +108,7 @@ pub const Es2025Extra = struct {
                     allocator.free(keys);
                 }
                 for (keys) |kv| {
-                    const desc_v = LangOps.readOwnProp(props, kv.str.bytes) orelse .undef;
+                    const desc_v = LangOps.readOwnProp(props, kv.asStr().bytes) orelse .undef;
                     defer desc_v.drop();
                     if (pending != null or !ObjectExtra.applyDescriptor(resolved.props, resolved.owner, kv, desc_v) or pending != null) return .undef;
                 }
@@ -133,7 +133,7 @@ pub const Es2025Extra = struct {
             allocator.free(keys);
         }
         for (keys) |kv| {
-            const k = kv.str.bytes;
+            const k = kv.asStr().bytes;
             if (c.lookup(k)) |slot| {
                 pack.add(kv.read());
                 pack.add(makeDesc(slot.read(), wr, !LangOps.isErrorHiddenKey(c, k), cfg));
@@ -155,7 +155,7 @@ pub const Es2025Extra = struct {
             if (!c.isDense()) {
                 var si: usize = 0;
                 while (si < c.items.len) : (si += 2) {
-                    if (c.items[si] == .collection and c.items[si].collection.kind == .symbol) {
+                    if (c.items[si].isCol() and c.items[si].asCol().kind == .symbol) {
                         pack.add(c.items[si].read());
                         pack.add(makeDesc(c.items[si + 1].read(), wr, true, cfg));
                     }
@@ -167,11 +167,11 @@ pub const Es2025Extra = struct {
     fn getOwnPropertyDescriptors(args: []const V) V {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
-        if (obj == .nil or obj == .undef) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+        if (obj.isNil() or obj.isUndef()) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
         var pack: Pack = .{};
         defer pack.free();
-        if (obj == .str) {
-            const s = Builtins.units(obj.str.bytes);
+        if (obj.isStr()) {
+            const s = Builtins.units(obj.asStr().bytes);
             defer allocator.free(s);
             for (0..s.len) |i| {
                 pack.add(Objects.indexKey(i));
@@ -181,8 +181,8 @@ pub const Es2025Extra = struct {
             pack.add(makeDesc(Builtins.size(s.len), false, false, false));
             return Collection.make(false, pack.values.items);
         }
-        if (obj != .collection) return Collection.make(false, &.{});
-        const c = obj.collection;
+        if (!obj.isCol()) return Collection.make(false, &.{});
+        const c = obj.asCol();
         const wr = !c.is_frozen;
         const cfg = !c.is_sealed and !c.is_frozen;
         switch (c.kind) {
@@ -229,35 +229,35 @@ pub const Es2025Extra = struct {
     fn findDisposeMethod(c: *Collection, is_async: bool) ?Callable {
         if (comptime !feat.symbol) return null;
         if (is_async) if (c.lookupSymbol(SymbolRuntime.ASYNC_DISPOSE_ID)) |slot| {
-            if (slot.* != .undef and slot.* != .nil) return if (slot.* == .callable) slot.callable else null;
+            if (!slot.*.isUndef() and !slot.*.isNil()) return if (slot.*.isCall()) slot.asCall() else null;
         };
-        if (c.lookupSymbol(SymbolRuntime.DISPOSE_ID)) |slot| return if (slot.* == .callable) slot.callable else null;
+        if (c.lookupSymbol(SymbolRuntime.DISPOSE_ID)) |slot| return if (slot.*.isCall()) slot.asCall() else null;
         return null;
     }
     fn disposeTarget(val: V) ?*Collection {
-        if (val != .collection) return null;
-        return if (val.collection.kind == .object) val.collection else val.collection.props;
+        if (!val.isCol()) return null;
+        return if (val.asCol().kind == .object) val.asCol() else val.asCol().props;
     }
     fn checkDisposable(val: V, is_async: bool) V {
-        if (val == .nil or val == .undef) return val;
+        if (val.isNil() or val.isUndef()) return val;
         if (disposeTarget(val)) |target| if (findDisposeMethod(target, is_async) != null) return val;
         val.drop();
         return Flow.throwError("TypeError", "Object is not disposable");
     }
     fn disposeSync(val: V) void {
-        if (val == .nil or val == .undef) return;
+        if (val.isNil() or val.isUndef()) return;
         if (disposeTarget(val)) |target| if (findDisposeMethod(target, false)) |cb| cb.callWithReceiver(val, &.{}).drop();
     }
 
     fn disposeAsync(val: V) V {
         if (comptime !feat.async_rt) unreachable;
-        if (val == .nil or val == .undef) return PromiseBuiltin.resolveValue(.undef);
+        if (val.isNil() or val.isUndef()) return PromiseBuiltin.resolveValue(.undef);
         if (disposeTarget(val)) |target| if (findDisposeMethod(target, true)) |cb| {
             const r = cb.callWithReceiver(val, &.{});
             if (pending != null) {
                 r.drop();
                 const p = Collection.makePromise();
-                PromiseBuiltin.rejectPromise(p.collection, Flow.caught());
+                PromiseBuiltin.rejectPromise(p.asCol(), Flow.caught());
                 return p;
             }
             return PromiseBuiltin.resolveValue(r);
@@ -271,7 +271,7 @@ pub const Es2025Extra = struct {
     fn objectCall(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        if (v == .collection or v == .callable) return v.read();
+        if (v.isCol() or v.isCall()) return v.read();
         return Collection.make(false, &.{});
     }
 
@@ -279,11 +279,11 @@ pub const Es2025Extra = struct {
         defer Builtins.release(args);
         const fn_v = Builtins.arg(args, 0);
         const proto = Builtins.arg(args, 1);
-        if (fn_v == .callable) {
-            const p = CallableProps.ensureProps(fn_v.callable);
+        if (fn_v.isCall()) {
+            const p = CallableProps.ensureProps(fn_v.asCall());
             if (p.lookup("prototype") == null) {
                 CallableProps.appendRaw(p, str("prototype"), proto.read());
-                attachBoundCtor(fn_v.callable, proto, p);
+                attachBoundCtor(fn_v.asCall(), proto, p);
             }
         }
         return fn_v.read();
@@ -294,16 +294,16 @@ pub const Es2025Extra = struct {
         const S = struct {
             fn run(frame: Frame) V {
                 const recv = frame.receiver.read();
-                if (comptime feat.binary and Builtins.inList(ta_arr_methods, name)) if (recv == .collection and (recv.collection.kind == .typed_array or recv.collection.kind == .bytes)) {
+                if (comptime feat.binary and Builtins.inList(ta_arr_methods, name)) if (recv.isCol() and (recv.asCol().kind == .typed_array or recv.asCol().kind == .bytes)) {
                     defer Builtins.release(frame.args);
                     const arr = Objects.arrayFrom(&.{recv});
                     defer arr.drop();
-                    return Builtins.array(name, arr, arr.collection, frame.args);
+                    return Builtins.array(name, arr, arr.asCol(), frame.args);
                 };
                 return Builtins.method(name, recv, frame.args);
             }
         };
-        return .{ .callable = .{ .code = S.run, .arity = 1, .named = 0, .env = null } };
+        return V.makeCall(.{ .code = S.run, .arity = 1, .named = 0, .env = null });
     }
     fn objToString(frame: Frame) V {
         Builtins.release(frame.args);
@@ -320,21 +320,21 @@ pub const Es2025Extra = struct {
         return frame.receiver.read();
     }
     fn applyAccessorDesc(c: *Collection, owner: ?*Collection, key: V, desc_v: V) ?bool {
-        const g_slot = desc_v.collection.lookup("get");
-        const s_slot = desc_v.collection.lookup("set");
+        const g_slot = desc_v.asCol().lookup("get");
+        const s_slot = desc_v.asCol().lookup("set");
         if (g_slot == null and s_slot == null) return null;
         if (c.is_frozen) {
             _ = Flow.throwError("TypeError", "Cannot redefine property");
             return false;
         }
-        const kname = key.str.bytes;
+        const kname = key.asStr().bytes;
         if (!LangOps.hasOwnPublic(c, kname) and !c.is_extensible) {
             _ = Flow.throwError("TypeError", "Cannot define property, object is not extensible");
             return false;
         }
         inline for (.{ .{ g_slot, "Getter must be a function" }, .{ s_slot, "Setter must be a function" } }) |pair| {
-            if (pair[0]) |sl| if (sl.* != .undef) {
-                if (sl.* != .callable) {
+            if (pair[0]) |sl| if (!sl.*.isUndef()) {
+                if (!sl.*.isCall()) {
                     _ = Flow.throwError("TypeError", pair[1]);
                     return false;
                 }
@@ -361,18 +361,18 @@ pub const Es2025Extra = struct {
         return objectCall(frame.args);
     }
     fn isObjectInstance(value: V) bool {
-        if (value == .callable) return true;
-        if (value != .collection) return false;
-        const k = value.collection.kind;
+        if (value.isCall()) return true;
+        if (!value.isCol()) return false;
+        const k = value.asCol().kind;
         if (((comptime feat.bigint) and k == .bigint) or ((comptime feat.symbol) and k == .symbol)) return false;
         if (k != .object) return true;
-        if (Objects.proto_sentinels[0]) |op| if (value.collection.id == op.id) return false;
-        var cur: ?*Collection = value.collection;
+        if (Objects.proto_sentinels[0]) |op| if (value.asCol().id == op.id) return false;
+        var cur: ?*Collection = value.asCol();
         var depth: usize = 0;
         while (cur) |col| : (depth += 1) {
             if (depth >= 32) return false;
             const sl = col.lookup("\x00proto") orelse return true;
-            if (sl.* == .nil) return false;
+            if (sl.*.isNil()) return false;
             cur = CallableProps.nextProto(col);
         }
         return true;
@@ -392,13 +392,13 @@ pub const Es2025Extra = struct {
     fn objIsPrototypeOf(frame: Frame) V {
         const v = Builtins.arg(frame.args, 0);
         defer Builtins.release(frame.args);
-        if (frame.receiver == .nil or frame.receiver == .undef) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
-        if ((v != .collection and v != .callable) or frame.receiver != .collection) return boolean(false);
-        const target_id = frame.receiver.collection.id;
+        if (frame.receiver.isNil() or frame.receiver.isUndef()) return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+        if ((!v.isCol() and !v.isCall()) or !frame.receiver.isCol()) return boolean(false);
+        const target_id = frame.receiver.asCol().id;
         var cur = ObjectExtra.getPrototypeOf(&.{v.read()});
         var depth: usize = 0;
-        while (cur == .collection and depth < 32) : (depth += 1) {
-            if (cur.collection.id == target_id) {
+        while (cur.isCol() and depth < 32) : (depth += 1) {
+            if (cur.asCol().id == target_id) {
                 cur.drop();
                 return boolean(true);
             }
@@ -409,8 +409,8 @@ pub const Es2025Extra = struct {
     }
     fn arrToString(frame: Frame) V {
         Builtins.release(frame.args);
-        if (frame.receiver == .collection and frame.receiver.collection.kind == .array) {
-            return Builtins.array("join", frame.receiver, frame.receiver.collection, &.{});
+        if (frame.receiver.isCol() and frame.receiver.asCol().kind == .array) {
+            return Builtins.array("join", frame.receiver, frame.receiver.asCol(), &.{});
         }
         return ObjectProtoOps.toStringCall(&.{frame.receiver.read()});
     }
@@ -419,8 +419,8 @@ pub const Es2025Extra = struct {
         const S = struct {
             fn run(frame: Frame) V {
                 Builtins.release(frame.args);
-                if (frame.receiver == .collection and frame.receiver.collection.kind == kind) {
-                    return num(@floatFromInt(frame.receiver.collection.data.table.?.count));
+                if (frame.receiver.isCol() and frame.receiver.asCol().kind == kind) {
+                    return num(@floatFromInt(frame.receiver.asCol().data.table.?.count));
                 }
                 return Flow.throwError("TypeError", err_msg);
             }
@@ -440,10 +440,10 @@ pub const Es2025Extra = struct {
                 .{ "constructor", objCtor, 1, GlobalStatics.OBJ_ID },
                 .{ "\x00g:__proto__", objProtoGet, 0, 0 },
                 .{ "\x00s:__proto__", objProtoSet, 1, 0 },
-            }) |e| CallableProps.appendRaw(col, str(e[0]), .{ .callable = .{ .code = e[1], .arity = e[2], .named = e[3], .env = null } });
+            }) |e| CallableProps.appendRaw(col, str(e[0]), V.makeCall(.{ .code = e[1], .arity = e[2], .named = e[3], .env = null }));
         } else if (comptime idx == 1) {
             inline for (.{ "slice", "flat", "flatMap", "concat", "push", "pop", "shift", "unshift", "splice", "join", "indexOf", "lastIndexOf", "includes", "forEach", "map", "filter", "some", "every", "reduce", "reduceRight", "find", "findIndex", "reverse", "sort", "fill", "at", "keys", "values", "entries" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
-            CallableProps.appendRaw(col, str("toString"), .{ .callable = .{ .code = arrToString, .arity = 0, .named = 0, .env = null } });
+            CallableProps.appendRaw(col, str("toString"), V.makeCall(.{ .code = arrToString, .arity = 0, .named = 0, .env = null }));
             CallableProps.appendRaw(col, str("constructor"), GlobalStatics.wrapFn(Objects.arrayNew, 1, 2));
         } else if (comptime idx == 2) {
             inline for (.{ "slice", "split", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "indexOf", "lastIndexOf", "replace", "replaceAll", "charAt", "charCodeAt", "codePointAt", "substr", "substring", "startsWith", "endsWith", "includes", "padStart", "padEnd", "repeat", "concat", "at", "toString", "valueOf" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
@@ -459,7 +459,7 @@ pub const Es2025Extra = struct {
         } else if (comptime idx == 6) {
             if (comptime feat.regex) {
                 inline for (.{ "exec", "test", "toString" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
-                CallableProps.appendRaw(col, str("constructor"), .{ .callable = .{ .code = GlobalThisOps.regexCtor, .arity = 2, .named = GlobalStatics.BASE_ID + 10, .env = null } });
+                CallableProps.appendRaw(col, str("constructor"), V.makeCall(.{ .code = GlobalThisOps.regexCtor, .arity = 2, .named = GlobalStatics.BASE_ID + 10, .env = null }));
             }
         } else if (comptime idx == 7) {
             if (comptime feat.date) {
@@ -468,11 +468,11 @@ pub const Es2025Extra = struct {
             }
         } else if (comptime idx == 8) {
             inline for (.{ "get", "set", "has", "delete", "clear", "forEach", "keys", "values", "entries" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
-            CallableProps.appendRaw(col, str("\x00g:size"), .{ .callable = .{ .code = tableSizeGetter(.map, "Method get Map.prototype.size called on incompatible receiver"), .arity = 0, .named = 0, .env = null } });
+            CallableProps.appendRaw(col, str("\x00g:size"), V.makeCall(.{ .code = tableSizeGetter(.map, "Method get Map.prototype.size called on incompatible receiver"), .arity = 0, .named = 0, .env = null }));
             CallableProps.appendRaw(col, str("constructor"), GlobalStatics.wrapFn(Collections.mapNew, 0, 6));
         } else if (comptime idx == 9) {
             inline for (.{ "add", "has", "delete", "clear", "forEach", "keys", "values", "entries" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
-            CallableProps.appendRaw(col, str("\x00g:size"), .{ .callable = .{ .code = tableSizeGetter(.set, "Method get Set.prototype.size called on incompatible receiver"), .arity = 0, .named = 0, .env = null } });
+            CallableProps.appendRaw(col, str("\x00g:size"), V.makeCall(.{ .code = tableSizeGetter(.set, "Method get Set.prototype.size called on incompatible receiver"), .arity = 0, .named = 0, .env = null }));
             CallableProps.appendRaw(col, str("constructor"), GlobalStatics.wrapFn(Collections.setNew, 0, 7));
         } else if (comptime idx == 10) {
             if (comptime feat.weak) {
@@ -523,17 +523,17 @@ pub const Es2025Extra = struct {
     fn lookupWeakCtor(proto_id: u64) ?V {
         for (weak_ctors.items) |e| {
             if (e.proto_id == proto_id) {
-                return .{ .callable = .{ .code = e.code, .arity = e.arity, .named = 0, .env = e.env.read().collection, .fn_kind = e.fn_kind } };
+                return V.makeCall(.{ .code = e.code, .arity = e.arity, .named = 0, .env = e.env.read().asCol(), .fn_kind = e.fn_kind });
             }
         }
         return null;
     }
     fn detachProtoCtor(owner_env: *Collection, value: V) bool {
-        if (!use_arc or value != .collection or value.collection.kind != .object) return false;
-        const proto = value.collection;
+        if (!use_arc or !value.isCol() or value.asCol().kind != .object) return false;
+        const proto = value.asCol();
         const ctor_slot = proto.lookup("constructor") orelse return false;
-        if (ctor_slot.* != .callable) return false;
-        const c = ctor_slot.callable;
+        if (!ctor_slot.*.isCall()) return false;
+        const c = ctor_slot.asCall();
         const c_env = c.env orelse return false;
         if (c_env.id != owner_env.id) return false;
         const saved = ctor_slot.*;
@@ -549,18 +549,18 @@ pub const Es2025Extra = struct {
         return true;
     }
     fn tryAssignWeakCtor(proto: *Collection, value: V) bool {
-        if (!use_arc or value != .callable) return false;
-        const c = value.callable;
+        if (!use_arc or !value.isCall()) return false;
+        const c = value.asCall();
         const p = CallableProps.getProps(c) orelse return false;
         const ps = p.lookup("prototype") orelse return false;
-        if (ps.* != .collection or ps.collection.id != proto.id) return false;
+        if (!ps.*.isCol() or ps.asCol().id != proto.id) return false;
         registerWeakCtor(proto, c);
         value.drop();
         return true;
     }
     fn attachBoundCtor(c: Callable, proto: V, p: *Collection) void {
-        if (proto != .collection) return;
-        const pid = proto.collection.id;
+        if (!proto.isCol()) return;
+        const pid = proto.asCol().id;
         inline for (.{ .{ 1, .arr }, .{ 2, .str_t }, .{ 3, .num_t }, .{ 7, .date } }) |m| {
             if (Objects.proto_sentinels[m[0]]) |s| if (pid == s.id) return GlobalStatics.attachCommon(p, m[1]);
         }
@@ -573,14 +573,14 @@ pub const Es2025Extra = struct {
                 Flow.caught().drop();
                 if (comptime feat.binary) {
                     const b2 = c.call(&.{str("")});
-                    if (pending != null) Flow.caught().drop() else if (b2 == .collection and b2.collection.kind == .bytes) GlobalStatics.attachCommon(p, .buf);
+                    if (pending != null) Flow.caught().drop() else if (b2.isCol() and b2.asCol().kind == .bytes) GlobalStatics.attachCommon(p, .buf);
                     b2.drop();
                 }
                 return;
             }
             defer probe.drop();
-            if (probe == .collection) {
-                if (probe.collection.kind == .object) GlobalStatics.attachObject(p) else if ((comptime feat.symbol) and probe.collection.kind == .symbol) GlobalStatics.attachCommon(p, .sym) else if ((comptime feat.binary) and probe.collection.kind == .bytes) GlobalStatics.attachCommon(p, .u8a);
+            if (probe.isCol()) {
+                if (probe.asCol().kind == .object) GlobalStatics.attachObject(p) else if ((comptime feat.symbol) and probe.asCol().kind == .symbol) GlobalStatics.attachCommon(p, .sym) else if ((comptime feat.binary) and probe.asCol().kind == .bytes) GlobalStatics.attachCommon(p, .u8a);
             }
         };
     }
@@ -602,8 +602,8 @@ pub const RegexEscape = struct {
     fn escape(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        if (v != .str) return Flow.throwError("TypeError", "RegExp.escape requires a string argument");
-        const bytes = v.str.bytes;
+        if (!v.isStr()) return Flow.throwError("TypeError", "RegExp.escape requires a string argument");
+        const bytes = v.asStr().bytes;
         if (bytes.len == 0) return str("");
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);

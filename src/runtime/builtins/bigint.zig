@@ -501,7 +501,7 @@ pub const BigIntBuiltin = struct {
         if (other.isStr()) return Flow.throwError("TypeError", "Cannot compare BigInt with string");
         if (other.isCol() and other.asCol().kind == .symbol)
             return Flow.throwError("TypeError", "Cannot convert a Symbol value to a number");
-        const rhs_num: f64 = switch (other) {
+        const rhs_num: f64 = switch (other.view()) {
             .num => |x| x,
             .boolean => |flag| if (flag) 1.0 else 0.0,
             .nil => 0.0,

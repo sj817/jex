@@ -279,6 +279,6 @@ pub const DisposableStackOps = struct {
         if (!v.isCol() or v.asCol().kind != .object) return boolean(false);
         const tag = v.asCol().lookup("\x00tag") orelse return boolean(false);
         const want = if (is_async) "AsyncDisposableStack" else "DisposableStack";
-        return boolean(tag.* == .str and std.mem.eql(u8, tag.str.bytes, want));
+        return boolean(tag.isStr() and std.mem.eql(u8, tag.asStr().bytes, want));
     }
 };

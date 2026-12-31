@@ -91,11 +91,11 @@ pub const AbortSignalObj = struct {
         const ev_obj = EventObj.create("abort", false, false, false, false, .undef);
         const ev_v = Collection.makeWebEvent(ev_obj);
         defer ev_v.drop();
-        ev_obj.beginDispatch(.{ .collection = sig_col });
-        defer ev_obj.endDispatch(ev_v.collection, sig_col);
+        ev_obj.beginDispatch(V.makeCol(sig_col));
+        defer ev_obj.endDispatch(ev_v.asCol(), sig_col);
         for (listeners) |item| {
             if (pending != null or ev_obj.stop_imm) break;
-            NodeEvents.callBorrowed(item.listener.callable, &.{ev_v}).drop();
+            NodeEvents.callBorrowed(item.listener.asCall(), &.{ev_v}).drop();
         }
     }
     fn collectAndMark(self: *AbortSignalObj, sig_col: *Collection, reason_val: V, order: *std.ArrayList(*Collection)) void {
@@ -112,7 +112,7 @@ pub const AbortSignalObj = struct {
         }
         self.aborted = true;
         self.reason = reason_val;
-        order.append(allocator, sig_col.read().collection) catch @panic("out of memory");
+        order.append(allocator, sig_col.read().asCol()) catch @panic("out of memory");
         var snap_deps = self.dependents;
         self.dependents = .empty;
         defer {
@@ -155,7 +155,7 @@ pub const AbortControllerObj = struct {
     fn create() *AbortControllerObj {
         const sig_v = Collection.makeAbortSignal(AbortSignalObj.create());
         const self = allocator.create(AbortControllerObj) catch @panic("out of memory");
-        self.* = .{ .signal_col = sig_v.collection };
+        self.* = .{ .signal_col = sig_v.asCol() };
         return self;
     }
     fn deinit(self: *AbortControllerObj) void {
@@ -182,8 +182,8 @@ pub const AbortBuiltin = struct {
     }
     fn controllerMethod(comptime name: []const u8, base: V, args: []const V) V {
         if (comptime eq(u8, name, "abort")) {
-            const c = base.collection.data.abort_controller.?;
-            const reason_opt: ?V = if (args.len > 0 and args[0] != .undef) args[0].read() else null;
+            const c = base.asCol().data.abort_controller.?;
+            const reason_opt: ?V = if (args.len > 0 and !args[0].isUndef()) args[0].read() else null;
             c.signal_col.data.abort_signal.?.triggerAbort(c.signal_col, reason_opt);
             return .undef;
         }
@@ -193,7 +193,7 @@ pub const AbortBuiltin = struct {
         defer Builtins.release(args);
         const sig = AbortSignalObj.create();
         sig.aborted = true;
-        sig.reason = if (args.len > 0 and args[0] != .undef)
+        sig.reason = if (args.len > 0 and !args[0].isUndef())
             args[0].read()
         else
             makeDomError("AbortError", "This operation was aborted", 20);
@@ -201,7 +201,7 @@ pub const AbortBuiltin = struct {
     }
     fn timeoutCallback(frame: Frame) V {
         defer frame.releaseExtra(0);
-        const sig_col = frame.env[0].collection;
+        const sig_col = frame.env[0].asCol();
         const err_v = makeDomError("TimeoutError", "The operation was aborted due to timeout", 23);
         sig_col.data.abort_signal.?.triggerAbort(sig_col, err_v);
         return .undef;
@@ -210,7 +210,7 @@ pub const AbortBuiltin = struct {
         if (!use_arc) fail("AbortSignal.timeout requires ARC");
         defer Builtins.release(args);
         if (args.len < 1) return Flow.throwError("TypeError", "AbortSignal.timeout requires 1 argument");
-        if (args[0] == .collection or args[0] == .callable) {
+        if (args[0].isCol() or args[0].isCall()) {
             return Flow.throwError("TypeError", "AbortSignal.timeout delay must be a number");
         }
         const ms = NumberBuiltin.toNumber(args[0]);
@@ -236,11 +236,11 @@ pub const AbortBuiltin = struct {
         var iter = Iterator.initBorrowed(args[0]);
         defer iter.deinit();
         while (iter.next()) |item| {
-            if (item != .collection or item.collection.kind != .abort_signal) {
+            if (!item.isCol() or item.asCol().kind != .abort_signal) {
                 item.drop();
                 return Flow.throwError("TypeError", "AbortSignal.any elements must be AbortSignal instances");
             }
-            sources.append(allocator, item.collection) catch @panic("out of memory");
+            sources.append(allocator, item.asCol()) catch @panic("out of memory");
         }
         for (sources.items) |src_col| {
             const src_sig = src_col.data.abort_signal.?;
@@ -252,11 +252,11 @@ pub const AbortBuiltin = struct {
             }
         }
         const composite_v = Collection.makeAbortSignal(AbortSignalObj.create());
-        const composite_col = composite_v.collection;
+        const composite_col = composite_v.asCol();
         for (sources.items) |src_col| {
             const src_sig = src_col.data.abort_signal.?;
             if (std.mem.indexOfScalar(*Collection, src_sig.dependents.items, composite_col) == null) {
-                src_sig.dependents.append(allocator, composite_col.read().collection) catch @panic("out of memory");
+                src_sig.dependents.append(allocator, composite_col.read().asCol()) catch @panic("out of memory");
             }
         }
         return composite_v;
@@ -270,7 +270,7 @@ pub const AbortBuiltin = struct {
         return .undef;
     }
     fn signalMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const s = base.collection.data.abort_signal.?;
+        const s = base.asCol().data.abort_signal.?;
         if (comptime eq(u8, name, "throwIfAborted")) {
             if (s.aborted) pending = s.reason.read();
             return .undef;
@@ -278,18 +278,18 @@ pub const AbortBuiltin = struct {
         if (comptime eq(u8, name, "addEventListener")) {
             if (!use_arc) fail("AbortSignal.addEventListener requires ARC");
             if (args.len < 2) return Flow.throwError("TypeError", "AbortSignal.addEventListener requires at least 2 arguments");
-            if (args[1] == .nil or args[1] == .undef) return .undef;
-            if (args[1] != .callable) return Flow.throwError("TypeError", "AbortSignal listener must be a function");
+            if (args[1].isNil() or args[1].isUndef()) return .undef;
+            if (!args[1].isCall()) return Flow.throwError("TypeError", "AbortSignal listener must be a function");
             const opt = Builtins.arg(args, 2);
             if (WebEventsBuiltin.isOptionSignalAborted(opt)) return .undef;
             const ev_type = RtHelpers.toWebString(args[0]);
             defer allocator.free(ev_type);
-            s.addListener(base.collection, ev_type, args[1], WebEventsBuiltin.parseOnceOption(opt));
+            s.addListener(base.asCol(), ev_type, args[1], WebEventsBuiltin.parseOnceOption(opt));
             return .undef;
         }
         if (comptime eq(u8, name, "removeEventListener")) {
             if (args.len < 2) return Flow.throwError("TypeError", "AbortSignal.removeEventListener requires at least 2 arguments");
-            if (args[1] != .callable) return .undef;
+            if (!args[1].isCall()) return .undef;
             const ev_type = RtHelpers.toWebString(args[0]);
             defer allocator.free(ev_type);
             s.removeListener(ev_type, args[1]);

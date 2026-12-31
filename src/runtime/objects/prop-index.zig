@@ -211,7 +211,7 @@ pub const PropIndex = struct {
         self.* = .{ .slots = slots, .count = 0 };
         var i: usize = 0;
         while (i < items.len) : (i += 2) {
-            if (items[i] == .str) self.insertNoGrow(items, items[i].str.bytes, @intCast(i >> 1));
+            if (items[i].isStr()) self.insertNoGrow(items, items[i].asStr().bytes, @intCast(i >> 1));
         }
         return self;
     }
@@ -232,7 +232,7 @@ pub const PropIndex = struct {
                 return;
             }
             if ((sl & tag_mask) == tag) {
-                const existing = items[@as(usize, (sl & idx_mask) - 1) * 2].str.bytes;
+                const existing = items[@as(usize, (sl & idx_mask) - 1) * 2].asStr().bytes;
                 if (existing.len == key.len and (existing.ptr == key.ptr or std.mem.eql(u8, existing, key))) return;
             }
             pos = (pos + 1) & mask;
@@ -247,7 +247,7 @@ pub const PropIndex = struct {
         for (old) |sl| {
             if (sl == 0) continue;
             const pair_idx = (sl & idx_mask) - 1;
-            self.insertNoGrow(items, items[@as(usize, pair_idx) * 2].str.bytes, pair_idx);
+            self.insertNoGrow(items, items[@as(usize, pair_idx) * 2].asStr().bytes, pair_idx);
         }
         allocator.free(old);
     }
@@ -265,7 +265,7 @@ pub const PropIndex = struct {
             if (sl == 0) return null;
             if ((sl & tag_mask) == tag) {
                 const idx = @as(usize, (sl & idx_mask) - 1) * 2;
-                const existing = items[idx].str.bytes;
+                const existing = items[idx].asStr().bytes;
                 if (existing.len == key.len and (existing.ptr == key.ptr or std.mem.eql(u8, existing, key)))
                     return &items[idx + 1];
             }
@@ -273,15 +273,15 @@ pub const PropIndex = struct {
         }
     }
     fn callGetter(receiver: V, g: *const V) V {
-        if (g.* != .callable) return .undef;
+        if (!g.isCall()) return .undef;
         const guard = receiver.read();
         defer guard.drop();
         const gf = g.read();
         defer gf.drop();
-        return gf.callable.callWithReceiver(receiver, &.{});
+        return gf.asCall().callWithReceiver(receiver, &.{});
     }
     fn callSetter(receiver: V, s: *const V, value: V) void {
-        if (s.* != .callable) {
+        if (!s.isCall()) {
             value.drop();
             return;
         }
@@ -289,7 +289,7 @@ pub const PropIndex = struct {
         defer guard.drop();
         const sf = s.read();
         defer sf.drop();
-        sf.callable.callWithReceiver(receiver, &.{value}).drop();
+        sf.asCall().callWithReceiver(receiver, &.{value}).drop();
     }
 };
 
@@ -329,23 +329,23 @@ pub const CycleDiag = struct {
             if (obj.isDense()) {
                 var kbuf: [ShapeTable.max_dense_props]V = undefined;
                 const kn = ShapeTable.fillKeys(obj.shape_id, kbuf[0..obj.items.len]);
-                for (obj.items, 0..) |val, k| if (stepTo(val, target, seen)) |n| return .{ .edge = if (k < kn) kbuf[k].str.bytes else "[prop]", .next = n, .is_fn = val == .callable, .is_prop = true };
+                for (obj.items, 0..) |val, k| if (stepTo(val, target, seen)) |n| return .{ .edge = if (k < kn) kbuf[k].asStr().bytes else "[prop]", .next = n, .is_fn = val.isCall(), .is_prop = true };
             } else {
                 var i: usize = 0;
                 while (i + 1 < obj.items.len) : (i += 2) {
-                    if (stepTo(obj.items[i + 1], target, seen)) |n| return .{ .edge = if (obj.items[i] == .str) obj.items[i].str.bytes else "[symbol]", .next = n, .is_fn = obj.items[i + 1] == .callable, .is_prop = true };
+                    if (stepTo(obj.items[i + 1], target, seen)) |n| return .{ .edge = if (obj.items[i].isStr()) obj.items[i].asStr().bytes else "[symbol]", .next = n, .is_fn = obj.items[i + 1].isCall(), .is_prop = true };
                 }
             }
         };
         if (cur.kind == .array) {
-            for (cur.items, 0..) |val, idx| if (stepTo(val, target, seen)) |n| return .{ .edge = std.fmt.bufPrint(ibuf, "{d}", .{idx}) catch "[item]", .next = n, .is_fn = val == .callable, .is_prop = false };
+            for (cur.items, 0..) |val, idx| if (stepTo(val, target, seen)) |n| return .{ .edge = std.fmt.bufPrint(ibuf, "{d}", .{idx}) catch "[item]", .next = n, .is_fn = val.isCall(), .is_prop = false };
             if (cur.data.array_extra) |ex| {
                 if (ex.match_groups) |g| if (stepTo(g, target, seen)) |n| return .{ .edge = "groups", .next = n, .is_fn = false, .is_prop = true };
                 if (ex.template_raw) |r| if (stepTo(r, target, seen)) |n| return .{ .edge = "raw", .next = n, .is_fn = false, .is_prop = true };
             }
         }
         if (cur.kind == .map or cur.kind == .set) for (cur.data.table.?.entries.items) |row| if (row.active) {
-            for ([_]V{ row.key, row.value }) |v| if (stepTo(v, target, seen)) |n| return .{ .edge = "[entry]", .next = n, .is_fn = v == .callable, .is_prop = false };
+            for ([_]V{ row.key, row.value }) |v| if (stepTo(v, target, seen)) |n| return .{ .edge = "[entry]", .next = n, .is_fn = v.isCall(), .is_prop = false };
         };
         return null;
     }
@@ -394,7 +394,7 @@ pub const DefineIC = struct {
         return ((s *% 2654435761) ^ PropIndex.hashKey(key)) & 255;
     }
     inline fn checkFast(c: *Collection, comptime key: []const u8, value: V) void {
-        if (value == .collection and !(use_arc and c.refs == 1 and !c.has_weak and value.collection.id != c.id)) CollectionOps.checkCycleNamed(c, key, value);
+        if (value.isCol() and !(use_arc and c.refs == 1 and !c.has_weak and value.asCol().id != c.id)) CollectionOps.checkCycleNamed(c, key, value);
     }
     inline fn tryApply(c: *Collection, from_s: u32, to_s: u32, slot_i: u32, comptime key: []const u8, value: V) bool {
         if (to_s == from_s) {
@@ -425,9 +425,9 @@ pub const DefineIC = struct {
         return false;
     }
     inline fn defineStr(comptime own: bool, base: V, comptime key: []const u8, value: V, ic: *DefineIC) void {
-        if (base == .collection) {
-            const c = base.collection;
-            if (!c.is_frozen and value != .callable) {
+        if (base.isCol()) {
+            const c = base.asCol();
+            if (!c.is_frozen and !value.isCall()) {
                 const s = c.shape_id;
                 if (s == ic.from_shape) {
                     if (tryApply(c, ic.from_shape, ic.to_shape, ic.slot_idx, key, value)) return;
@@ -447,8 +447,8 @@ pub const DefineIC = struct {
         var can_cache = false;
         var prev_shape: u32 = 0;
         var prev_len: usize = 0;
-        if (base == .collection) {
-            const c = base.collection;
+        if (base.isCol()) {
+            const c = base.asCol();
             prev_shape = c.shape_id;
             prev_len = c.items.len;
             const cls_ok = own or (if (c.class_id) |cid| Class.canCacheSet(cid) else true);
@@ -456,7 +456,7 @@ pub const DefineIC = struct {
         }
         if (comptime own) LangOps.defineOwn(base, str(key), value) else CollectionOps.define(base, str(key), value);
         if (pending == null and can_cache) {
-            const c = base.collection;
+            const c = base.asCol();
             const step_n: usize = if (Collection.use_dense_vals and c.isDense()) 1 else 2;
             const hit: ?[2]u32 = if (c.items.len == prev_len + step_n and c.shape_id != 0 and c.data.prop_index == null)
                 .{ c.shape_id, @intCast(prev_len) }

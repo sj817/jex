@@ -159,8 +159,8 @@ pub const NodeTtyStreams = struct {
     fn readEnvVal(env_obj: ?*Collection, key: []const u8, buf: *[64]u8) ?[]const u8 {
         if (env_obj) |obj| {
             const sl = obj.lookup(key) orelse return null;
-            if (sl.* == .undef or sl.* == .nil) return null;
-            return if (sl.* == .str) sl.str.bytes else Builtins.asText(sl.*, buf);
+            if (sl.isUndef() or sl.isNil()) return null;
+            return if (sl.isStr()) sl.asStr().bytes else Builtins.asText(sl.*, buf);
         }
         return ProcessBuiltin.envMap().get(key);
     }
@@ -202,29 +202,29 @@ pub const NodeTtyStreams = struct {
     }
     fn parseFdArg(args: []const V) ?i32 {
         const v = Builtins.arg(args, 0);
-        if (v != .num) {
+        if (!v.isNum()) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fd\" argument must be of type number");
             return null;
         }
-        if (!std.math.isFinite(v.num) or @trunc(v.num) != v.num or v.num < 0.0 or v.num > 2147483647.0) {
+        if (!std.math.isFinite(v.asNum()) or @trunc(v.asNum()) != v.asNum() or v.asNum() < 0.0 or v.asNum() > 2147483647.0) {
             _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"fd\" is out of range. It must be >= 0");
             return null;
         }
-        return @intFromFloat(v.num);
+        return @intFromFloat(v.asNum());
     }
     fn getFd(recv: V) i32 {
-        if (recv == .collection and recv.collection.kind == .object) {
-            if (recv.collection.lookup("fd")) |sl| if (sl.* == .num and std.math.isFinite(sl.num) and sl.num >= 0.0 and sl.num <= 2147483647.0)
-                return @intFromFloat(@trunc(sl.num));
+        if (recv.isCol() and recv.asCol().kind == .object) {
+            if (recv.asCol().lookup("fd")) |sl| if (sl.isNum() and std.math.isFinite(sl.asNum()) and sl.asNum() >= 0.0 and sl.asNum() <= 2147483647.0)
+                return @intFromFloat(@trunc(sl.asNum()));
         }
         return -1;
     }
     fn getBool(recv: V, key: []const u8) bool {
-        return recv == .collection and recv.collection.kind == .object and (if (recv.collection.lookup(key)) |sl| sl.truthy() else false);
+        return recv.isCol() and recv.asCol().kind == .object and (if (recv.asCol().lookup(key)) |sl| sl.truthy() else false);
     }
     fn setField(recv: V, key: []const u8, val: V) void {
-        if (recv == .collection and recv.collection.kind == .object) {
-            if (recv.collection.lookup(key)) |sl| sl.replace(val) else CallableProps.appendRaw(recv.collection, str(key), val);
+        if (recv.isCol() and recv.asCol().kind == .object) {
+            if (recv.asCol().lookup(key)) |sl| sl.replace(val) else CallableProps.appendRaw(recv.asCol(), str(key), val);
         } else val.drop();
     }
     fn writeRawFd(fd: i32, bytes: []const u8) void {
@@ -259,18 +259,18 @@ pub const NodeTtyStreams = struct {
     fn writeAnsi(recv: V, seq: []const u8, cb: V) V {
         if (seq.len > 0) {
             var overridden = false;
-            if (recv == .collection and recv.collection.kind == .object) {
-                if (recv.collection.lookup("write")) |sl| if (sl.* == .callable and sl.callable.code != &writeFn) {
+            if (recv.isCol() and recv.asCol().kind == .object) {
+                if (recv.asCol().lookup("write")) |sl| if (sl.isCall() and sl.asCall().code != &writeFn) {
                     overridden = true;
                     const sv = RtHelpers.makeStr(seq);
                     defer sv.drop();
-                    sl.callable.callWithReceiver(recv, &.{sv.read()}).drop();
+                    sl.asCall().callWithReceiver(recv, &.{sv.read()}).drop();
                 };
             }
             if (!overridden) writeRawFd(getFd(recv), seq);
             if (pending != null) return .undef;
         }
-        if (cb == .callable) cb.callable.call(&.{}).drop();
+        if (cb.isCall()) cb.asCall().call(&.{}).drop();
         return if (pending != null) .undef else boolean(true);
     }
     fn evFn(comptime name: []const u8, arity: u16) V {
@@ -280,7 +280,7 @@ pub const NodeTtyStreams = struct {
                 if (comptime feat.events) if (use_arc) {
                     const ee_col = NodeEventsExtra.ensureEmitterCol(frame.receiver) orelse
                         return Flow.throwError("TypeError", "Illegal invocation");
-                    return NodeEvents.emitterSubMethod(name, frame.receiver, .{ .collection = ee_col }, frame.args);
+                    return NodeEvents.emitterSubMethod(name, frame.receiver, V.makeCol(ee_col), frame.args);
                 };
                 if (comptime eq(u8, name, "emit")) return boolean(false);
                 if (comptime eq(u8, name, "listenerCount")) return num(0);
@@ -290,14 +290,14 @@ pub const NodeTtyStreams = struct {
                 return frame.receiver.read();
             }
         };
-        return .{ .callable = .{ .code = S.run, .arity = arity, .named = 0, .env = null } };
+        return V.makeCall(.{ .code = S.run, .arity = arity, .named = 0, .env = null });
     }
     fn emitInternal(recv: V, ev_name: []const u8, err_opt: ?V) void {
         if (comptime feat.events) if (use_arc) if (NodeEvents.unwrapEmitterCol(recv)) |ec| {
             if (err_opt) |ev| {
-                _ = NodeEvents.emitterSubMethod("emit", recv, .{ .collection = ec }, &.{ str(ev_name), ev });
+                _ = NodeEvents.emitterSubMethod("emit", recv, V.makeCol(ec), &.{ str(ev_name), ev });
             } else {
-                _ = NodeEvents.emitterSubMethod("emit", recv, .{ .collection = ec }, &.{str(ev_name)});
+                _ = NodeEvents.emitterSubMethod("emit", recv, V.makeCol(ec), &.{str(ev_name)});
             }
         };
     }
@@ -322,7 +322,7 @@ pub const NodeTtyStreams = struct {
         if (!getBool(recv, "destroyed")) {
             setField(recv, flag_key, boolean(false));
             setField(recv, "destroyed", boolean(true));
-            if (err_v != .undef and err_v != .nil) emitInternal(recv, "error", err_v);
+            if (!err_v.isUndef() and !err_v.isNil()) emitInternal(recv, "error", err_v);
             if (pending == null) emitInternal(recv, "close", null);
         }
         return if (pending != null) .undef else recv.read();
@@ -374,7 +374,7 @@ pub const NodeTtyStreams = struct {
     fn getColorDepthFn(frame: Frame) V {
         defer Builtins.release(frame.args);
         const a0 = Builtins.arg(frame.args, 0);
-        const env_obj: ?*Collection = if (a0 == .undef) null else if (a0 == .collection and a0.collection.kind == .object) a0.collection else return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"env\" argument must be of type object");
+        const env_obj: ?*Collection = if (a0.isUndef()) null else if (a0.isCol() and a0.asCol().kind == .object) a0.asCol() else return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"env\" argument must be of type object");
         return num(@floatFromInt(colorDepth(getBool(frame.receiver, "isTTY"), env_obj)));
     }
     fn hasColorsFn(frame: Frame) V {
@@ -383,30 +383,30 @@ pub const NodeTtyStreams = struct {
         var env_obj: ?*Collection = null;
         const a0 = Builtins.arg(frame.args, 0);
         const a1 = Builtins.arg(frame.args, 1);
-        if (a0 == .collection and a0.collection.kind == .object) {
-            env_obj = a0.collection;
-        } else if (a0 != .undef) {
-            if (a0 != .num) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"count\" argument must be of type number");
-            if (!std.math.isFinite(a0.num) or a0.num < 2.0) return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"count\" is out of range");
-            count = a0.num;
-            if (a1 != .undef) {
-                if (a1 != .collection or a1.collection.kind != .object) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"env\" argument must be of type object");
-                env_obj = a1.collection;
+        if (a0.isCol() and a0.asCol().kind == .object) {
+            env_obj = a0.asCol();
+        } else if (!a0.isUndef()) {
+            if (!a0.isNum()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"count\" argument must be of type number");
+            if (!std.math.isFinite(a0.asNum()) or a0.asNum() < 2.0) return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"count\" is out of range");
+            count = a0.asNum();
+            if (!a1.isUndef()) {
+                if (!a1.isCol() or a1.asCol().kind != .object) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"env\" argument must be of type object");
+                env_obj = a1.asCol();
             }
         }
         const max_colors: f64 = @floatFromInt(@as(u64, 1) << @as(u6, @intCast(colorDepth(getBool(frame.receiver, "isTTY"), env_obj))));
         return boolean(max_colors >= count);
     }
     fn parseCoord(v: V, label: []const u8) ?i64 {
-        if (v != .num) {
+        if (!v.isNum()) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", label);
             return null;
         }
-        if (!std.math.isFinite(v.num)) {
+        if (!std.math.isFinite(v.asNum())) {
             _ = RtHelpers.throwCodeError("RangeError", "ERR_INVALID_ARG_VALUE", label);
             return null;
         }
-        return @intFromFloat(@max(@min(@trunc(v.num), 2147483647.0), 0.0));
+        return @intFromFloat(@max(@min(@trunc(v.asNum()), 2147483647.0), 0.0));
     }
     fn cursorToFn(frame: Frame) V {
         defer Builtins.release(frame.args);
@@ -414,13 +414,13 @@ pub const NodeTtyStreams = struct {
         const a1 = Builtins.arg(frame.args, 1);
         var y_opt: ?i64 = null;
         var cb: V = Builtins.arg(frame.args, 2);
-        if (a1 == .callable) cb = a1 else if (a1 != .undef and a1 != .nil) y_opt = parseCoord(a1, "The \"y\" argument must be a finite number") orelse return .undef;
+        if (a1.isCall()) cb = a1 else if (!a1.isUndef() and !a1.isNil()) y_opt = parseCoord(a1, "The \"y\" argument must be a finite number") orelse return .undef;
         var buf: [64]u8 = undefined;
         const seq = if (y_opt) |y_pos| std.fmt.bufPrint(&buf, "\x1b[{d};{d}H", .{ y_pos + 1, x_pos + 1 }) catch unreachable else std.fmt.bufPrint(&buf, "\x1b[{d}G", .{x_pos + 1}) catch unreachable;
         return writeAnsi(frame.receiver, seq, cb);
     }
     fn toDelta(v: V) i64 {
-        if (v == .undef or v == .nil) return 0;
+        if (v.isUndef() or v.isNil()) return 0;
         const n = NumberBuiltin.toNumber(v);
         return if (std.math.isFinite(n)) @intFromFloat(@max(@min(@trunc(n), 2147483647.0), -2147483647.0)) else 0;
     }
@@ -437,7 +437,7 @@ pub const NodeTtyStreams = struct {
     fn clearLineFn(frame: Frame) V {
         defer Builtins.release(frame.args);
         const dv = Builtins.arg(frame.args, 0);
-        const dir = if (dv == .undef or dv == .nil) @as(f64, 0.0) else NumberBuiltin.toNumber(dv);
+        const dir = if (dv.isUndef() or dv.isNil()) @as(f64, 0.0) else NumberBuiltin.toNumber(dv);
         return writeAnsi(frame.receiver, if (dir < 0.0) "\x1b[1K" else if (dir > 0.0) "\x1b[0K" else "\x1b[2K", Builtins.arg(frame.args, 1));
     }
     fn clearScreenDownFn(frame: Frame) V {
@@ -448,35 +448,35 @@ pub const NodeTtyStreams = struct {
         defer Builtins.release(frame.args);
         const chunk = Builtins.arg(frame.args, 0);
         const a1 = Builtins.arg(frame.args, 1);
-        const enc_v: V = if (a1 == .callable) .undef else a1;
-        const cb: V = if (a1 == .callable) a1 else Builtins.arg(frame.args, 2);
+        const enc_v: V = if (a1.isCall()) .undef else a1;
+        const cb: V = if (a1.isCall()) a1 else Builtins.arg(frame.args, 2);
         var owned_bytes: ?[]u8 = null;
         defer if (owned_bytes) |ob| allocator.free(ob);
         const slice: []const u8 = blk: {
-            if (chunk == .str) {
-                if (comptime feat.binary) if (enc_v == .str) {
+            if (chunk.isStr()) {
+                if (comptime feat.binary) if (enc_v.isStr()) {
                     const enc = BufferBuiltin.parseEncoding(enc_v) orelse return Flow.throwError("TypeError", "Unknown encoding");
                     if (enc != .utf8) {
-                        owned_bytes = BufferBuiltin.encodeString(chunk.str.bytes, enc);
+                        owned_bytes = BufferBuiltin.encodeString(chunk.asStr().bytes, enc);
                         break :blk owned_bytes.?;
                     }
                 };
-                break :blk chunk.str.bytes;
+                break :blk chunk.asStr().bytes;
             }
             if (comptime feat.binary) {
-                if (chunk == .collection and chunk.collection.kind == .bytes) break :blk chunk.collection.data.bytes.?.slice();
-                if (chunk == .collection and (chunk.collection.kind == .typed_array or chunk.collection.kind == .data_view)) {
+                if (chunk.isCol() and chunk.asCol().kind == .bytes) break :blk chunk.asCol().data.bytes.?.slice();
+                if (chunk.isCol() and (chunk.asCol().kind == .typed_array or chunk.asCol().kind == .data_view)) {
                     if (BinaryViews.extractBytes(chunk)) |b| break :blk b;
                 }
             }
             return Flow.throwError("TypeError", "The \"chunk\" argument must be of type string or an instance of Buffer or Uint8Array");
         };
         writeRawFd(getFd(frame.receiver), slice);
-        if (cb == .callable) cb.callable.call(&.{}).drop();
+        if (cb.isCall()) cb.asCall().call(&.{}).drop();
         return if (pending != null) .undef else boolean(true);
     }
     fn statFn(code: *const fn (Frame) V, arity: u16) V {
-        return .{ .callable = .{ .code = code, .arity = arity, .named = 0, .env = null } };
+        return V.makeCall(.{ .code = code, .arity = arity, .named = 0, .env = null });
     }
     fn readStreamNew(args: []const V) V {
         defer Builtins.release(args);
@@ -489,7 +489,7 @@ pub const NodeTtyStreams = struct {
             str("pause"),     statFn(pauseResumeFn(true), 0), str("resume"),     statFn(pauseResumeFn(false), 0),
             str("isPaused"),  statFn(isPausedFn, 0),          str("destroy"),    statFn(readDestroyFn, 1),
         });
-        attachEvMethods(obj.collection);
+        attachEvMethods(obj.asCol());
         return obj;
     }
     fn writeStreamNew(args: []const V) V {
@@ -506,7 +506,7 @@ pub const NodeTtyStreams = struct {
             str("clearLine"),     statFn(clearLineFn, 2),      str("clearScreenDown"), statFn(clearScreenDownFn, 1),
             str("write"),         statFn(writeFn, 3),          str("destroy"),         statFn(writeDestroyFn, 1),
         });
-        attachEvMethods(obj.collection);
+        attachEvMethods(obj.asCol());
         return obj;
     }
 };

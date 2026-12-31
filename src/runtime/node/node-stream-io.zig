@@ -456,7 +456,7 @@ pub const NodeStreamIo = struct {
                 return NodeStream.method(name, frame.receiver, frame.args);
             }
         };
-        return .{ .callable = .{ .code = S.run, .arity = 0, .named = @intCast(0x5354_0001 + idx), .env = null } };
+        return V.makeCall(.{ .code = S.run, .arity = 0, .named = @intCast(0x5354_0001 + idx), .env = null });
     }
 
     fn lookupMethodThunk(name: []const u8) ?V {
@@ -475,11 +475,11 @@ pub const NodeStreamIo = struct {
 
     fn pipeEmitDest(dest_col: *Collection, ev_name: []const u8, src_col: *Collection) void {
         if (dest_col.kind == .node_stream) {
-            _ = NodeStream.emitInternal(dest_col, ev_name, &.{.{ .collection = src_col }});
+            _ = NodeStream.emitInternal(dest_col, ev_name, &.{V.makeCol(src_col)});
             return;
         }
         if (comptime feat.http_node) if (dest_col.kind == .http_client_req) {
-            _ = NodeHttpClient.emitReqEvent(dest_col, ev_name, &.{.{ .collection = src_col }});
+            _ = NodeHttpClient.emitReqEvent(dest_col, ev_name, &.{V.makeCol(src_col)});
             return;
         };
         if (comptime feat.http_node) if (dest_col.kind == .http_server_res) {
@@ -491,7 +491,7 @@ pub const NodeStreamIo = struct {
                 }
             }
             if (comptime @hasDecl(NodeHttpServer, "emitResEvent")) {
-                _ = NodeHttpServer.emitResEvent(dest_col, ev_name, &.{.{ .collection = src_col }});
+                _ = NodeHttpServer.emitResEvent(dest_col, ev_name, &.{V.makeCol(src_col)});
             }
         };
     }

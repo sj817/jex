@@ -90,15 +90,15 @@ pub const FormDataBuiltin = struct {
         return bytes;
     }
     fn makeEntryValue(val: V, filename_arg: V) ?V {
-        if (val == .collection and val.collection.kind == .blob) {
-            const src = val.collection.data.blob.?;
-            const fname = if (filename_arg != .undef) makeFileName(RtHelpers.toWebString(filename_arg)) else BlobObj.dupeBytes(if (src.is_file) src.name else "blob");
-            const lm: f64 = if (src.is_file) src.last_modified else DateBuiltin.dateNow(&.{}).num;
+        if (val.isCol() and val.asCol().kind == .blob) {
+            const src = val.asCol().data.blob.?;
+            const fname = if (!filename_arg.isUndef()) makeFileName(RtHelpers.toWebString(filename_arg)) else BlobObj.dupeBytes(if (src.is_file) src.name else "blob");
+            const lm: f64 = if (src.is_file) src.last_modified else DateBuiltin.dateNow(&.{}).asNum();
             const file_obj = allocator.create(BlobObj) catch @panic("out of memory");
             file_obj.* = .{ .data = BlobObj.dupeBytes(src.data), .mime = BlobObj.dupeBytes(src.mime), .is_file = true, .name = fname, .last_modified = lm };
             return Collection.makeBlob(file_obj);
         }
-        if (filename_arg != .undef) {
+        if (!filename_arg.isUndef()) {
             _ = Flow.throwError("TypeError", "filename argument only allowed for Blob/File");
             return null;
         }
@@ -112,12 +112,12 @@ pub const FormDataBuiltin = struct {
     }
     fn forEachEntry(fd: *const FormDataObj, base: V, args: []const V) V {
         const cb = Builtins.arg(args, 0);
-        if (cb != .callable) return Flow.throwError("TypeError", "FormData.forEach callback must be a function");
-        if (args.len > 1 and args[1] != .undef) fail("FormData.forEach thisArg is not supported");
+        if (!cb.isCall()) return Flow.throwError("TypeError", "FormData.forEach callback must be a function");
+        if (args.len > 1 and !args[1].isUndef()) fail("FormData.forEach thisArg is not supported");
         const arr = fd.makePairsArray(.entries);
         defer arr.drop();
-        for (arr.collection.items) |pair| {
-            cb.callable.callback(&.{ pair.collection.items[1], pair.collection.items[0], base }).drop();
+        for (arr.asCol().items) |pair| {
+            cb.asCall().callback(&.{ pair.asCol().items[1], pair.asCol().items[0], base }).drop();
             if (pending != null) return .undef;
         }
         return .undef;
@@ -156,7 +156,7 @@ pub const FormDataBuiltin = struct {
         fd.entries.items.len = write;
     }
     fn method(comptime name: []const u8, base: V, args: []const V) V {
-        const fd = base.collection.data.form_data.?;
+        const fd = base.asCol().data.form_data.?;
         if (comptime eq(u8, name, "append") or eq(u8, name, "set")) {
             if (!use_arc) fail("FormData mutation requires ARC");
             if (args.len < 2) return Flow.throwError("TypeError", "FormData mutation requires at least 2 arguments");
@@ -190,7 +190,7 @@ pub const FormDataBuiltin = struct {
             const mode: IterMode = if (comptime eq(u8, name, "keys")) .keys else if (comptime eq(u8, name, "values")) .values else .entries;
             const arr = fd.makePairsArray(mode);
             defer arr.drop();
-            return Collection.makeIterator(arr.collection, .values);
+            return Collection.makeIterator(arr.asCol(), .values);
         }
         if (comptime eq(u8, name, "forEach")) return forEachEntry(fd, base, args);
         fail("unsupported FormData method");
@@ -206,8 +206,8 @@ pub const FormDataBuiltin = struct {
         for (fd.entries.items) |row| {
             out.appendSlice(allocator, "--" ++ boundary ++ "\r\nContent-Disposition: form-data; name=\"") catch @panic("out of memory");
             appendEscapedParam(&out, row.name);
-            if (row.value == .collection and row.value.collection.kind == .blob) {
-                const b = row.value.collection.data.blob.?;
+            if (row.value.isCol() and row.value.asCol().kind == .blob) {
+                const b = row.value.asCol().data.blob.?;
                 out.appendSlice(allocator, "\"; filename=\"") catch @panic("out of memory");
                 appendEscapedParam(&out, b.name);
                 out.appendSlice(allocator, "\"\r\nContent-Type: ") catch @panic("out of memory");
@@ -216,7 +216,7 @@ pub const FormDataBuiltin = struct {
                 out.appendSlice(allocator, b.data) catch @panic("out of memory");
             } else {
                 out.appendSlice(allocator, "\"\r\n\r\n") catch @panic("out of memory");
-                out.appendSlice(allocator, row.value.str.bytes) catch @panic("out of memory");
+                out.appendSlice(allocator, row.value.asStr().bytes) catch @panic("out of memory");
             }
             out.appendSlice(allocator, "\r\n") catch @panic("out of memory");
         }
@@ -323,7 +323,7 @@ pub const FormDataBuiltin = struct {
                 .mime = BlobBuiltin.normalizeType(ct_val orelse "text/plain"),
                 .is_file = true,
                 .name = makeFileName(unescapeParam(raw_fname)),
-                .last_modified = DateBuiltin.dateNow(&.{}).num,
+                .last_modified = DateBuiltin.dateNow(&.{}).asNum(),
             };
             fd.entries.append(allocator, .{ .name = field_name, .value = Collection.makeBlob(file_obj) }) catch @panic("out of memory");
         } else {

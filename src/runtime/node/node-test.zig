@@ -165,7 +165,7 @@ pub const TestRuntime = struct {
         defer err_v.drop();
         const s = NodeUtil.inspectToString(err_v, false);
         defer s.drop();
-        return RtHelpers.dupeBytes(allocator, s.str.bytes);
+        return RtHelpers.dupeBytes(allocator, s.asStr().bytes);
     }
     fn findActiveNode(id: u64) ?*TestNode {
         var i = active_nodes.items.len;
@@ -190,8 +190,8 @@ pub const TestRuntime = struct {
             fn call(frame: Frame) V {
                 defer frame.releaseExtra(1);
                 const val = Builtins.arg(frame.args, 0);
-                const id: u64 = @intFromFloat(frame.env[0].num);
-                const meta: u64 = @intFromFloat(frame.env[1].num);
+                const id: u64 = @intFromFloat(frame.env[0].asNum());
+                const meta: u64 = @intFromFloat(frame.env[1].asNum());
                 const target: ?*TestNode = if (id == 0) null else findActiveNode(id);
                 if (id == 0) sf.root_hook_pending = false else if (target) |n| {
                     if ((meta & 1) != 0) {
@@ -212,8 +212,8 @@ pub const TestRuntime = struct {
         const env = Collection.make(true, &.{ num(@floatFromInt(node_id)), num(@floatFromInt(meta)) });
         defer env.drop();
         PromiseBuiltin.attachReaction(p_col, .{
-            .on_fulfilled = .{ .callable = .{ .code = settleCb(false), .arity = 1, .named = 0, .env = env.read().collection } },
-            .on_rejected = .{ .callable = .{ .code = settleCb(true), .arity = 1, .named = 0, .env = env.read().collection } },
+            .on_fulfilled = V.makeCall(.{ .code = settleCb(false), .arity = 1, .named = 0, .env = env.read().asCol() }),
+            .on_rejected = V.makeCall(.{ .code = settleCb(true), .arity = 1, .named = 0, .env = env.read().asCol() }),
         });
     }
     fn cancelNode(node: *TestNode) void {
@@ -234,7 +234,7 @@ pub const TestRuntime = struct {
     }
     fn onTimeout(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const node = findActiveNode(@intFromFloat(frame.env[0].num)) orelse return .undef;
+        const node = findActiveNode(@intFromFloat(frame.env[0].asNum())) orelse return .undef;
         node.timeout_timer_id = null;
         if (node.phase == .done or node.f.timed_out) return .undef;
         node.f.timed_out = true;
@@ -260,14 +260,14 @@ pub const TestRuntime = struct {
         const prev = current_node;
         current_node = node;
         defer current_node = prev;
-        const res = cb.callable.call(&.{});
+        const res = cb.asCall().call(&.{});
         if (pending != null) {
             res.drop();
             const msg = formatError(Flow.caught());
             defer allocator.free(msg);
             return failHookTarget(node, msg);
         }
-        if (res == .collection and res.collection.kind == .promise) {
+        if (res.isCol() and res.asCol().kind == .promise) {
             defer res.drop();
             var gen: u32 = 0;
             if (node) |n| {
@@ -275,7 +275,7 @@ pub const TestRuntime = struct {
                 n.f.hook_pending = true;
                 gen = n.hook_gen;
             } else sf.root_hook_pending = true;
-            return watchPromise(res.collection, if (node) |n| n.id else 0, true, gen);
+            return watchPromise(res.asCol(), if (node) |n| n.id else 0, true, gen);
         }
         res.drop();
     }
@@ -332,24 +332,24 @@ pub const TestRuntime = struct {
         const tc = allocator.create(TestCtxObj) catch @panic("out of memory");
         tc.* = .{ .name = RtHelpers.dupeBytes(allocator, node.name), .owner = node };
         const ctx_v = Collection.makeTestCtx(tc);
-        node.ctx_col = ctx_v.collection;
+        node.ctx_col = ctx_v.asCol();
         const fn_v = node.fn_val;
         node.fn_val = .undef;
         defer fn_v.drop();
         const prev = current_node;
         current_node = node;
         defer current_node = prev;
-        if (fn_v == .callable) {
-            const res = fn_v.callable.call(&.{ctx_v.read()});
+        if (fn_v.isCall()) {
+            const res = fn_v.asCall().call(&.{ctx_v.read()});
             if (pending != null) {
                 res.drop();
                 const msg = formatError(Flow.caught());
                 defer allocator.free(msg);
                 node.markFailed(msg);
-            } else if (res == .collection and res.collection.kind == .promise) {
+            } else if (res.isCol() and res.asCol().kind == .promise) {
                 defer res.drop();
                 node.f.body_pending = true;
-                watchPromise(res.collection, node.id, false, 0);
+                watchPromise(res.asCol(), node.id, false, 0);
             } else res.drop();
         }
         node.idx = 0;
@@ -466,20 +466,20 @@ pub const NodeTest = struct {
         const a0 = Builtins.arg(args, 0);
         const a1 = Builtins.arg(args, 1);
         var opts: ?*Collection = null;
-        if (a0 == .callable) spec.fn_val = a0 else if (a0 == .collection and a0.collection.kind == .object) {
-            opts = a0.collection;
-            if (a1 == .callable) spec.fn_val = a1;
-        } else if (a0 == .str) {
-            spec.name = a0.str.bytes;
-            if (a1 == .callable) spec.fn_val = a1 else if (a1 == .collection and a1.collection.kind == .object) {
-                opts = a1.collection;
-                if (Builtins.arg(args, 2) == .callable) spec.fn_val = args[2];
+        if (a0.isCall()) spec.fn_val = a0 else if (a0.isCol() and a0.asCol().kind == .object) {
+            opts = a0.asCol();
+            if (a1.isCall()) spec.fn_val = a1;
+        } else if (a0.isStr()) {
+            spec.name = a0.asStr().bytes;
+            if (a1.isCall()) spec.fn_val = a1 else if (a1.isCol() and a1.asCol().kind == .object) {
+                opts = a1.asCol();
+                if (Builtins.arg(args, 2).isCall()) spec.fn_val = args[2];
             }
         }
         if (opts) |o| inline for (.{ .{ "skip", TestNode.SkipMode.skip }, .{ "todo", TestNode.SkipMode.todo } }) |p| {
             if (spec.skip_mode == .none) if (o.lookup(p[0])) |s| {
-                if (s.* == .str) spec.skip_msg = s.str.bytes;
-                if (s.* == .str or (s.* != .undef and s.* != .nil and s.truthy())) spec.skip_mode = p[1];
+                if (s.isStr()) spec.skip_msg = s.asStr().bytes;
+                if (s.isStr() or (!s.isUndef() and !s.isNil() and s.truthy())) spec.skip_mode = p[1];
             };
         };
         spec.is_only = NodeTestPro.parseOptFlag(opts, "only");
@@ -502,14 +502,14 @@ pub const NodeTest = struct {
         if (force_ef or spec.expect_failure) NodeTestPro.markExpectFailure(id);
         const parent: ?*TestNode = explicit_parent orelse if (TestRuntime.register_stack.items.len > 0) TestRuntime.register_stack.items[TestRuntime.register_stack.items.len - 1] else null;
         const conc: usize = spec.concurrency orelse if (parent) |par| par.concurrency else 1;
-        node.* = .{ .id = id, .kind = kind, .name = RtHelpers.dupeBytes(allocator, spec.name), .fn_val = if (spec.fn_val == .callable) spec.fn_val.read() else .undef, .skip_mode = spec.skip_mode, .skip_msg = RtHelpers.dupeBytes(allocator, spec.skip_msg), .promise_col = p_v.read().collection, .parent = parent, .depth = if (parent) |par| par.depth + 1 else 0, .concurrency = conc, .timeout_ms = spec.timeout_ms };
-        if (kind == .suite and node.skip_mode == .none and node.fn_val == .callable) {
+        node.* = .{ .id = id, .kind = kind, .name = RtHelpers.dupeBytes(allocator, spec.name), .fn_val = if (spec.fn_val.isCall()) spec.fn_val.read() else .undef, .skip_mode = spec.skip_mode, .skip_msg = RtHelpers.dupeBytes(allocator, spec.skip_msg), .promise_col = p_v.read().asCol(), .parent = parent, .depth = if (parent) |par| par.depth + 1 else 0, .concurrency = conc, .timeout_ms = spec.timeout_ms };
+        if (kind == .suite and node.skip_mode == .none and node.fn_val.isCall()) {
             const suite_fn = node.fn_val;
             node.fn_val = .undef;
             defer suite_fn.drop();
             TestRuntime.register_stack.append(allocator, node) catch @panic("out of memory");
             defer _ = TestRuntime.register_stack.pop();
-            suite_fn.callable.call(&.{}).drop();
+            suite_fn.asCall().call(&.{}).drop();
             if (pending != null) {
                 const msg = TestRuntime.formatError(Flow.caught());
                 defer allocator.free(msg);
@@ -549,7 +549,7 @@ pub const NodeTest = struct {
         if (!use_arc) fail("node:test requires ARC");
         defer Builtins.release(args);
         const cb = Builtins.arg(args, 0);
-        if (cb != .callable) return Flow.throwError("TypeError", "Hook callback must be a function");
+        if (!cb.isCall()) return Flow.throwError("TypeError", "Hook callback must be a function");
         const target = if (TestRuntime.register_stack.items.len > 0) &TestRuntime.register_stack.items[TestRuntime.register_stack.items.len - 1].hooks[slot] else &TestRuntime.root_hooks[slot];
         target.append(allocator, cb.read()) catch @panic("out of memory");
         return .undef;
@@ -575,11 +575,11 @@ pub const NodeTest = struct {
     }
     fn rejectClosedSubtest() V {
         const p = Collection.makePromise();
-        PromiseBuiltin.rejectPromise(p.collection, Flow.makeNamedError("Error", str("Cannot create subtest after parent test has completed")));
+        PromiseBuiltin.rejectPromise(p.asCol(), Flow.makeNamedError("Error", str("Cannot create subtest after parent test has completed")));
         return p;
     }
     fn ctxMethod(comptime name: []const u8, base: V, args: []const V) V {
-        const tc = base.collection.data.test_ctx.?;
+        const tc = base.asCol().data.test_ctx.?;
         if (comptime eq(u8, name, "test")) {
             const owner = tc.owner orelse return rejectClosedSubtest();
             if (owner.f.timed_out or owner.phase == .run_after_each or owner.phase == .done) return rejectClosedSubtest();
@@ -592,7 +592,7 @@ pub const NodeTest = struct {
         if (comptime eq(u8, name, "skip") or eq(u8, name, "todo")) {
             if (tc.owner) |owner| {
                 const a0 = Builtins.arg(args, 0);
-                const msg: ?[]u8 = if (a0 != .undef and a0 != .nil) RtHelpers.toWebString(a0) else null;
+                const msg: ?[]u8 = if (!a0.isUndef() and !a0.isNil()) RtHelpers.toWebString(a0) else null;
                 defer if (msg) |m| allocator.free(m);
                 owner.skip_mode = if (comptime eq(u8, name, "skip")) .skip else .todo;
                 RtHelpers.replaceStr(&owner.skip_msg, msg orelse "");

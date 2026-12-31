@@ -224,7 +224,7 @@ pub const HttpClientRuntime = struct {
         const req = job.req_col.data.http_client_req.?;
         req.reused_socket = job.reused_socket.load(.acquire);
         if (req.active_job == job) req.active_job = null;
-        const req_v = V{ .collection = job.req_col };
+        const req_v = V.makeCol(job.req_col);
         defer NetEventList.clearAll(&req.listeners);
         if (pending != null or req.destroyed) return;
         if (!job.ok) {
@@ -544,7 +544,7 @@ pub const NodeHttpClient = struct {
         return col.data.http_client_req.?.ended or col.data.http_client_req.?.destroyed;
     }
     fn emitReqEvent(col: *Collection, ev_name: []const u8, borrowed: []const V) bool {
-        return if (NodeHttpAgent.eventIdx(.http_client_req, ev_name)) |idx| NodeHttpAgent.emitListWithReceiver(&col.data.http_client_req.?.listeners[idx], .{ .collection = col }, borrowed) else false;
+        return if (NodeHttpAgent.eventIdx(.http_client_req, ev_name)) |idx| NodeHttpAgent.emitListWithReceiver(&col.data.http_client_req.?.listeners[idx], V.makeCol(col), borrowed) else false;
     }
     fn reqGetProperty(req: *const HttpClientReq, name: []const u8) V {
         if (eq(u8, name, "reusedSocket")) return boolean(if (req.active_job) |j| j.reused_socket.load(.acquire) else req.reused_socket);

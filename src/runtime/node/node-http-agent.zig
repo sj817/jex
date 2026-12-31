@@ -127,8 +127,8 @@ pub const NodeHttpAgent = struct {
     }
     fn getSharedSocket() V {
         if (!use_arc or shared_socket.isUndef()) {
-            const noop = V{ .callable = .{ .code = socketNoopSelf, .arity = 2, .named = 0, .env = null } };
-            const d_fn = V{ .callable = .{ .code = destroyFn, .arity = 0, .named = 0, .env = null } };
+            const noop = V.makeCall(.{ .code = socketNoopSelf, .arity = 2, .named = 0, .env = null });
+            const d_fn = V.makeCall(.{ .code = destroyFn, .arity = 0, .named = 0, .env = null });
             const sock = Collection.make(false, &.{ str("remoteAddress"), str("127.0.0.1"), str("remoteFamily"), str("IPv4"), str("encrypted"), boolean(false), str("readable"), boolean(true), str("writable"), boolean(true), str("destroyed"), boolean(false), str("on"), noop, str("addListener"), noop, str("once"), noop, str("off"), noop, str("removeListener"), noop, str("destroy"), d_fn });
             if (!use_arc) return sock;
             shared_socket = sock;
@@ -164,7 +164,7 @@ pub const NodeHttpAgent = struct {
     }
     fn buildAgent(o: AgentOpts) V {
         const proto_v = if (o.custom_proto) |p| RtHelpers.makeStr(p) else str(if (o.is_https) "https:" else "http:");
-        return Collection.make(false, &.{ str("\x00tag"), str(if (o.is_https) "HttpsAgent" else "HttpAgent"), str("keepAlive"), boolean(o.keep_alive), str("keepAliveMsecs"), num(o.keep_alive_msecs), str("maxSockets"), num(o.max_sockets), str("maxTotalSockets"), num(o.max_total_sockets), str("maxFreeSockets"), num(o.max_free_sockets), str("scheduling"), str(o.scheduling), str("protocol"), proto_v, str("defaultPort"), num(o.default_port), str("sockets"), Collection.make(false, &.{}), str("freeSockets"), Collection.make(false, &.{}), str("requests"), Collection.make(false, &.{}), str("destroy"), .{ .callable = .{ .code = destroyFn, .arity = 0, .named = 0, .env = null } }, str("getName"), .{ .callable = .{ .code = getNameFn, .arity = 1, .named = 0, .env = null } } });
+        return Collection.make(false, &.{ str("\x00tag"), str(if (o.is_https) "HttpsAgent" else "HttpAgent"), str("keepAlive"), boolean(o.keep_alive), str("keepAliveMsecs"), num(o.keep_alive_msecs), str("maxSockets"), num(o.max_sockets), str("maxTotalSockets"), num(o.max_total_sockets), str("maxFreeSockets"), num(o.max_free_sockets), str("scheduling"), str(o.scheduling), str("protocol"), proto_v, str("defaultPort"), num(o.default_port), str("sockets"), Collection.make(false, &.{}), str("freeSockets"), Collection.make(false, &.{}), str("requests"), Collection.make(false, &.{}), str("destroy"), V.makeCall(.{ .code = destroyFn, .arity = 0, .named = 0, .env = null }), str("getName"), V.makeCall(.{ .code = getNameFn, .arity = 1, .named = 0, .env = null }) });
     }
     fn readNumOpt(obj: *Collection, key: []const u8, fallback: f64, ignore_zero: bool) f64 {
         const sl = obj.lookup(key) orelse return fallback;
@@ -292,7 +292,7 @@ pub const NodeHttpAgent = struct {
     }
     fn emitResEvent(res_col: *Collection, ev_name: []const u8, borrowed_args: []const V) bool {
         const idx = eventIdx(.http_server_res, ev_name) orelse return false;
-        const ran = emitListWithReceiver(&res_col.data.http_server_res.?.listeners[idx], .{ .collection = res_col }, borrowed_args);
+        const ran = emitListWithReceiver(&res_col.data.http_server_res.?.listeners[idx], V.makeCol(res_col), borrowed_args);
         if (!ran and idx == 4) pending = if (borrowed_args.len > 0 and !borrowed_args[0].isUndef()) borrowed_args[0].read() else Flow.makeNamedError("Error", str("Unhandled error"));
         return ran;
     }
@@ -304,7 +304,7 @@ pub const NodeHttpAgent = struct {
                 return if (kind == .http_server_res) resMethod(name, frame.receiver, frame.args) else if (kind == .http_client_req) NodeHttpClient.reqMethod(name, frame.receiver, frame.args) else incomingMethod(name, frame.receiver, frame.args);
             }
         };
-        return .{ .callable = .{ .code = S.run, .arity = arity, .named = 0, .env = null } };
+        return V.makeCall(.{ .code = S.run, .arity = arity, .named = 0, .env = null });
     }
     fn incomingGetProperty(inc: *HttpIncoming, name: []const u8) V {
         return switch (incoming_keys.get(name) orelse return .undef) {
@@ -487,7 +487,7 @@ pub const NodeHttpAgent = struct {
         if (!res.endBody(chunk, enc_arg)) return;
         const has_fin = res.listeners[0].items.items.len > 0;
         const has_cls = res.listeners[1].items.items.len > 0;
-        const base: V = .{ .collection = res_col };
+        const base: V = V.makeCol(res_col);
         if (has_fin) _ = emitListWithReceiver(&res.listeners[0], base, &.{});
         if (cb) |f| RtHelpers.scheduleCallback(f, null);
         if (has_cls and pending == null) _ = emitListWithReceiver(&res.listeners[1], base, &.{});

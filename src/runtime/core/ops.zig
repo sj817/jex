@@ -46,7 +46,7 @@ pub const Ops = struct {
             peak_bytes = @max(peak_bytes, live_bytes);
         }
         b.drop();
-        return .{ .str = .{ .bytes = base[@sizeOf(String.Header)..][0..total], .owner = left.owner } };
+        return V.makeStr(.{ .bytes = base[@sizeOf(String.Header)..][0..total], .owner = left.owner });
     }
     inline fn isBig(v: V) bool {
         return (comptime feat.bigint) and v.isCol() and v.asCol().kind == .bigint;
@@ -132,7 +132,7 @@ pub const Ops = struct {
         if (value.isCol() and value.asCol().kind == .web_event)
             return boolean(!custom_only or value.asCol().data.web_event.?.is_custom);
         if (!custom_only and value.isCol() and value.asCol().kind == .object) {
-            if (value.asCol().lookup("\x00tag")) |t| if (t.* == .str and (std.mem.eql(u8, t.asStr().bytes, "MessageEvent") or std.mem.eql(u8, t.asStr().bytes, "CloseEvent"))) return boolean(true);
+            if (value.asCol().lookup("\x00tag")) |t| if (t.isStr() and (std.mem.eql(u8, t.asStr().bytes, "MessageEvent") or std.mem.eql(u8, t.asStr().bytes, "CloseEvent"))) return boolean(true);
         }
         return boolean(false);
     }
@@ -141,7 +141,7 @@ pub const Ops = struct {
         if (comptime feat.http_node) if (NodeHttpAgent.isHttpClassInstance(tag_name, value)) return boolean(true);
         if (value.isCol()) {
             const p = if (value.asCol().kind == .object) value.asCol() else value.asCol().props;
-            if (p) |props| if (props.lookup("\x00tag")) |t| if (t.* == .str and std.mem.eql(u8, t.asStr().bytes, tag_name)) return boolean(true);
+            if (p) |props| if (props.lookup("\x00tag")) |t| if (t.isStr() and std.mem.eql(u8, t.asStr().bytes, tag_name)) return boolean(true);
         }
         return boolean(false);
     }
@@ -181,7 +181,7 @@ pub const Ops = struct {
         return boolean(k != .bigint and k != .symbol);
     }
     fn typeNameBorrowed(value: V) V {
-        return str(switch (value) {
+        return str(switch (value.view()) {
             .nil => "object",
             .undef => "undefined",
             .str => "string",
@@ -220,14 +220,14 @@ pub const Ops = struct {
         var buf: [64]u8 = undefined;
         if (value.isCol() and value.asCol().is_error) {
             const name_s: ?[]const u8 = if (value.asCol().lookup("name")) |sl|
-                (if (sl.* == .str) sl.asStr().bytes else null)
+                (if (sl.isStr()) sl.asStr().bytes else null)
             else
                 LangOps.builtinErrorName(value.asCol());
             const message = if (value.asCol().lookup("message")) |sl| sl.* else V.undef;
             if (name_s != null and message.isStr())
                 return std.debug.print("Uncaught {s}: {s}\n", .{ name_s.?, message.asStr().bytes });
         }
-        const text = switch (value) {
+        const text = switch (value.view()) {
             .collection => "[object]",
             .callable => "[function]",
             else => value.text(&buf),

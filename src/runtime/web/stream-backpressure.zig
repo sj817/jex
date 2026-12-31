@@ -49,7 +49,7 @@ pub const StreamBp = struct {
     fn registerHook(col: *Collection, user_cb: V, is_xform: bool, is_fin: bool, size: usize) u64 {
         const id = next_id;
         next_id += 1;
-        hook_slots.append(allocator, .{ .id = id, .col = col.read().collection, .user_cb = user_cb, .is_xform = is_xform, .is_fin = is_fin, .size = size }) catch @panic("out of memory");
+        hook_slots.append(allocator, .{ .id = id, .col = col.read().asCol(), .user_cb = user_cb, .is_xform = is_xform, .is_fin = is_fin, .size = size }) catch @panic("out of memory");
         return id;
     }
     fn takeHook(id: u64) ?HookSlot {
@@ -61,8 +61,8 @@ pub const StreamBp = struct {
 
     fn chunkSize(object_mode: bool, chunk: V) usize {
         if (object_mode) return 1;
-        if (chunk == .collection and chunk.collection.kind == .bytes) return chunk.collection.data.bytes.?.len;
-        return if (chunk == .str) chunk.str.bytes.len else 0;
+        if (chunk.isCol() and chunk.asCol().kind == .bytes) return chunk.asCol().data.bytes.?.len;
+        return if (chunk.isStr()) chunk.asStr().bytes.len else 0;
     }
     fn readableBufferedLen(s: *const NodeStreamObj) usize {
         if (s.readable_object_mode) return s.read_queue.items.len;
@@ -77,20 +77,20 @@ pub const StreamBp = struct {
         return total;
     }
     fn parseNodeHwmVal(val: V, out: *usize) bool {
-        if (val == .undef) return true;
-        if (val != .num or !std.math.isFinite(val.num) or val.num < 0.0) {
+        if (val.isUndef()) return true;
+        if (!val.isNum() or !std.math.isFinite(val.asNum()) or val.asNum() < 0.0) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "Invalid highWaterMark value");
             return false;
         }
-        out.* = @intFromFloat(@trunc(@min(val.num, 9007199254740991.0)));
+        out.* = @intFromFloat(@trunc(@min(val.asNum(), 9007199254740991.0)));
         return true;
     }
     fn applyNodeHwmOptions(s: *NodeStreamObj, opt: V) bool {
         s.readable_hwm = if (s.readable_object_mode) NodeStreamExtra.default_hwm_obj else NodeStreamExtra.default_hwm_bytes;
         s.writable_hwm = if (s.writable_object_mode) NodeStreamExtra.default_hwm_obj else NodeStreamExtra.default_hwm_bytes;
-        if (opt != .collection or opt.collection.kind != .object) return true;
-        const obj = opt.collection;
-        if (obj.lookup("highWaterMark")) |sl| if (sl.* != .undef) {
+        if (!opt.isCol() or opt.asCol().kind != .object) return true;
+        const obj = opt.asCol();
+        if (obj.lookup("highWaterMark")) |sl| if (!sl.isUndef()) {
             var hwm: usize = 0;
             if (!parseNodeHwmVal(sl.*, &hwm)) return false;
             s.readable_hwm = hwm;
@@ -145,7 +145,7 @@ pub const StreamBp = struct {
     }
     fn pipeDrainWakeFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        const target_id: u64 = @intFromFloat(frame.env[0].num);
+        const target_id: u64 = @intFromFloat(frame.env[0].asNum());
         for (pipe_waiters.items, 0..) |w, i| {
             if (w.id != target_id) continue;
             const removed = pipe_waiters.swapRemove(i);
@@ -165,7 +165,7 @@ pub const StreamBp = struct {
         const id = next_id;
         next_id += 1;
         src_obj.pipe_drain_wait += 1;
-        pipe_waiters.append(allocator, .{ .id = id, .src_col = src_col.read().collection, .src_obj = src_obj, .dest_obj = dest_obj }) catch @panic("out of memory");
+        pipe_waiters.append(allocator, .{ .id = id, .src_col = src_col.read().asCol(), .src_obj = src_obj, .dest_obj = dest_obj }) catch @panic("out of memory");
         const cb = Callable.make(pipeDrainWakeFn, 0, 0, &.{num(@floatFromInt(id))});
         defer cb.drop();
         dest_obj.addListener("drain", cb, true);
@@ -238,20 +238,20 @@ pub const StreamBp = struct {
     fn applyWebStrategy(ws: *WebStreamObj, strategy: V, is_writable: bool, default_hwm: f64, allow_size: bool) bool {
         var hwm: f64 = default_hwm;
         var sz_fn: V = .undef;
-        if (strategy != .undef and strategy != .nil) {
-            if (strategy != .collection or strategy.collection.kind != .object) {
+        if (!strategy.isUndef() and !strategy.isNil()) {
+            if (!strategy.isCol() or strategy.asCol().kind != .object) {
                 _ = Flow.throwError("TypeError", "Queuing strategy must be an object");
                 return false;
             }
-            const obj = strategy.collection;
-            if (obj.lookup("size")) |sl| if (sl.* != .undef) {
-                if (!allow_size or sl.* != .callable) {
+            const obj = strategy.asCol();
+            if (obj.lookup("size")) |sl| if (!sl.isUndef()) {
+                if (!allow_size or !sl.isCall()) {
                     _ = Flow.throwError(if (!allow_size) "RangeError" else "TypeError", if (!allow_size) "A queuing strategy with a size property cannot be used with a byte stream" else "Queuing strategy size must be a function");
                     return false;
                 }
                 sz_fn = sl.read();
             };
-            if (obj.lookup("highWaterMark")) |sl| if (sl.* != .undef) {
+            if (obj.lookup("highWaterMark")) |sl| if (!sl.isUndef()) {
                 hwm = NumberBuiltin.toNumber(sl.*);
                 if (std.math.isNan(hwm) or hwm < 0.0) {
                     sz_fn.drop();
@@ -271,8 +271,8 @@ pub const StreamBp = struct {
         return true;
     }
     fn evalChunkSize(size_fn: V, chunk: V) ?f64 {
-        if (size_fn != .callable) return 1.0;
-        const res = size_fn.callable.call(&.{chunk.read()});
+        if (!size_fn.isCall()) return 1.0;
+        const res = size_fn.asCall().call(&.{chunk.read()});
         if (pending != null) {
             res.drop();
             return null;
@@ -391,18 +391,18 @@ pub const StreamBp = struct {
         }
         if (ws.w_state == .errored) {
             const p = Collection.makePromise();
-            WebStreams.rejectHandled(p.collection, ws.w_error.read());
-            ws.w_ready_p = p.collection;
+            WebStreams.rejectHandled(p.asCol(), ws.w_error.read());
+            ws.w_ready_p = p.asCol();
             ws.w_backpressure = false;
             return;
         }
         if (ws.w_state == .closed or ws.w_closing) {
-            ws.w_ready_p = WebStreams.resolvedUndef().collection;
+            ws.w_ready_p = WebStreams.resolvedUndef().asCol();
             ws.w_backpressure = false;
             return;
         }
         ws.w_backpressure = writableDesiredSizeNum(ws) <= 0.0;
-        ws.w_ready_p = if (ws.w_backpressure) Collection.makePromise().collection else WebStreams.resolvedUndef().collection;
+        ws.w_ready_p = if (ws.w_backpressure) Collection.makePromise().asCol() else WebStreams.resolvedUndef().asCol();
     }
     fn updateWritableBackpressure(ws: *WebStreamObj) void {
         if (ws.w_state != .readable) return;
@@ -412,7 +412,7 @@ pub const StreamBp = struct {
         const rp = ws.w_ready_p orelse return;
         if (bp) {
             rp.drop();
-            ws.w_ready_p = Collection.makePromise().collection;
+            ws.w_ready_p = Collection.makePromise().asCol();
         } else PromiseBuiltin.resolvePromise(rp, .undef);
     }
     fn subtractWritableSize(ws: *WebStreamObj, sz: f64) void {
@@ -433,7 +433,7 @@ pub const StreamBp = struct {
             ws.w_queue_size += sz;
         }
         const p = Collection.makePromise();
-        ws.w_queue.append(allocator, .{ .chunk = if (is_close) .undef else chunk.read(), .promise = p.read().collection, .is_close = is_close, .size = sz }) catch @panic("out of memory");
+        ws.w_queue.append(allocator, .{ .chunk = if (is_close) .undef else chunk.read(), .promise = p.read().asCol(), .is_close = is_close, .size = sz }) catch @panic("out of memory");
         updateWritableBackpressure(ws);
         WebStreamOps.pumpWritable(ws_col);
         return p;
@@ -451,7 +451,7 @@ pub const StreamBp = struct {
         const rp = ws.w_ready_p orelse return;
         if (rp.data.promise.?.status == .pending) return WebStreams.rejectHandled(rp, reason.read());
         rp.drop();
-        ws.w_ready_p = Collection.makePromise().collection;
+        ws.w_ready_p = Collection.makePromise().asCol();
         WebStreams.rejectHandled(ws.w_ready_p.?, reason.read());
     }
     fn releaseWriterReady(writer: *WebStreamObj, ws: *WebStreamObj, err: V) void {
@@ -485,9 +485,9 @@ pub const StreamBp = struct {
         }
         if (rs.r_state == .closed or rs.r_close_requested) {
             chunk.drop();
-            return if (rs.r_error != .undef) WebStreams.rejectedPromise(rs.r_error.read()) else WebStreams.rejectType("TransformStream readable side is closed");
+            return if (!rs.r_error.isUndef()) WebStreams.rejectedPromise(rs.r_error.read()) else WebStreams.rejectType("TransformStream readable side is closed");
         }
-        if (xform_fn != .callable) {
+        if (!xform_fn.isCall()) {
             if (!enqueueReadableChunk(rs, chunk, true)) {
                 const err = Flow.caught();
                 WebStreams.errorReadable(rs, err);
@@ -495,11 +495,11 @@ pub const StreamBp = struct {
             }
             return .undef;
         }
-        return WebStreamOps.wrapTransformResult(rs_col, xform_fn.callable.call(&.{ chunk, WebStreams.makeController(.t_ctrl, rs_col) }), false);
+        return WebStreamOps.wrapTransformResult(rs_col, xform_fn.asCall().call(&.{ chunk, WebStreams.makeController(.t_ctrl, rs_col) }), false);
     }
     fn transformAfterBpFn(frame: Frame) V {
         defer Builtins.release(frame.args);
-        return runTransformChunk(frame.env[0].collection, frame.env[1], frame.env[2].read());
+        return runTransformChunk(frame.env[0].asCol(), frame.env[1], frame.env[2].read());
     }
     fn transformWrite(rs_col: *Collection, xform_fn: V, chunk: V) V {
         const rs = rs_col.data.web_stream.?;
@@ -508,7 +508,7 @@ pub const StreamBp = struct {
             return WebStreams.rejectedPromise(rs.r_error.read());
         }
         if (rs.t_is_transform and rs.t_backpressure) {
-            if (rs.t_bp_change_p == null) rs.t_bp_change_p = Collection.makePromise().collection;
+            if (rs.t_bp_change_p == null) rs.t_bp_change_p = Collection.makePromise().asCol();
             const wait_p = rs.t_bp_change_p.?.read();
             defer wait_p.drop();
             const on_go = Callable.make(transformAfterBpFn, 1, 0, &.{ rs_col.read(), xform_fn.read(), chunk });
