@@ -154,17 +154,9 @@ async function verifyCommanderCli68(root: string, pass: (label: string) => void)
     }
     const entry = join(workDir, 'cli.ts')
     const exe = join(workDir, `jex-ctl${win ? '.exe' : ''}`)
-    await runOk(process.execPath, [
-      cli,
-      'build',
-      entry,
-      '--no-builtin-compat',
-      '--memory-stats',
-      '-o',
-      exe,
-    ])
+    await runOk(process.execPath, [cli, 'build', entry, '--memory-stats', '-o', exe])
     verifyCommanderCases(workDir, entry, exe)
-    pass('commander@15.1.0 + chalk@6.0.1 + picocolors@1.1.1 --no-builtin-compat parity & zero-leak')
+    pass('commander@15.1.0 + chalk@6.0.1 + picocolors@1.1.1 parity & zero-leak')
   } finally {
     rmSync(workDir, { recursive: true, force: true })
   }

@@ -280,7 +280,7 @@ export function stage36CMarkedCli66Tests({
       }),
     /process\.stdin stream requires ARC/,
   )
-  assert.throws(() => lower('rt-ns.ts', 'namespace RuntimeNs { export const x = 1 }'))
+  assert.ok(lower('rt-ns.ts', 'namespace RuntimeNs { export const x = 1 }'))
 
   add(() => verifyExample66ZeroLeak(tmp, pass))
   add(() => verifyRaw16ModuleBuild(root, pass))

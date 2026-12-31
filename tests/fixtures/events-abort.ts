@@ -173,10 +173,11 @@ async function main() {
 
   console.log('util-arc', await asyncAdd(10, 32), cbRes, rejFail, sameRef === bytes, quotaErr)
 
-  // Cycle check guard for EventEmitter.
+  // Self-referential EventEmitter listener (auto-detached on drop).
   if (mode === 'ee-cycle') {
     const c = new EventEmitter()
     c.on('self', () => c.listenerCount('self'))
+    console.log('ee-cycle', c.emit('self'), c.listenerCount('self'))
   }
 
   // Stress loop (ARC zero-leak verification).

@@ -401,14 +401,12 @@ function httpTests({ compare, checkCollections, rejectCall }: RunnerHooks) {
   }
 }
 
-function eventsUtilTests({ compare, checkCollections, rejectCall }: RunnerHooks) {
+function eventsUtilTests({ compare, checkCollections }: RunnerHooks) {
   compare('examples/events-util.ts', [], ['Native'])
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/node-util-globals.ts', flags, [[], ['long']])
   }
-  checkCollections('tests/fixtures/events-abort.ts', [], [[], ['long']], async (binary) => {
-    await rejectCall(binary, 'ee-cycle', /cyclic reference/)
-  })
+  checkCollections('tests/fixtures/events-abort.ts', [], [[], ['long'], ['ee-cycle']])
   const noArcRejects: [string, RegExp][] = [
     ["import EventEmitter from 'node:events'; new EventEmitter()", /EventEmitter requires ARC/],
     ["import { once } from 'node:events'; once(null, 'a')", /EventEmitter requires ARC/],

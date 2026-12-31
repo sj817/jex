@@ -11,7 +11,7 @@ function assertZeroLeak(stderr: string, label: string): void {
     `${label}: expected live_bytes=0
 ${stderr}`,
   )
-  const col = /JEX_COLLECTIONS created=(d+) destroyed=(d+) /.exec(stderr)
+  const col = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) /.exec(stderr)
   assert.ok(
     col && col[1] === col[2],
     `${label}: collection leak

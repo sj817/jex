@@ -11,12 +11,19 @@ async function verifyDirectAbiEmission(tmp: string, pass: (label: string) => voi
   writeFileSync(
     src,
     `function add3(a: number, b: number, c: number): number {
-  return a + b + c
+  let acc = a + b + c
+  if (a > 0) acc += a * 2
+  if (b > 0) acc += b * 3
+  if (c > 0) acc += c * 4
+  return acc > 100 ? add3(a - 1, b - 1, c - 1) : acc
 }
 function join2(a: string, b: string): string {
-  return a + ':' + b
+  let out = a + ':' + b
+  if (a.length > 1) out = out + '!'
+  if (b.length > 1) out = out + '?'
+  return out.length > 40 ? join2(a.slice(1), b) : out
 }
-console.log(add3(1, 2, 3), join2('jex', '63'))
+console.log(add3(1, 2, 3), add3(4, 5, 6), join2('jex', '63'))
 `,
   )
   await runOk(process.execPath, [cli, 'emit-zig', src, '-o', zig])

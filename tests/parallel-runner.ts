@@ -15,6 +15,7 @@ export type CliOptions = {
   filters: string[]
   workerStage: string | null
   noCache: boolean
+  keepGoing: boolean
 }
 
 export type StageSpec = {
@@ -81,6 +82,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
   const filters: string[] = []
   let workerStage: string | null = null
   let noCache = process.env.JEX_NO_NODE_CACHE === '1'
+  let keepGoing = false
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
@@ -113,10 +115,12 @@ export function parseCliArgs(argv: string[]): CliOptions {
       workerStage = arg.slice('--worker-stage='.length)
     } else if (arg === '--no-cache') {
       noCache = true
+    } else if (arg === '--keep-going') {
+      keepGoing = true
     }
   }
 
-  return { jobs, filters, workerStage, noCache }
+  return { jobs, filters, workerStage, noCache, keepGoing }
 }
 
 export function matchesFilters(stage: StageSpec, filters: string[]): boolean {
@@ -369,7 +373,7 @@ ${String(err)}`.trim(),
 export async function runStagePool(
   entryScript: string,
   stages: StageSpec[],
-  options: { jobs: number; noCache: boolean },
+  options: { jobs: number; noCache: boolean; keepGoing?: boolean },
 ): Promise<StageResult[]> {
   if (!stages.length) return []
   const order = new Map<string, number>(stages.map((s, idx) => [s.id, idx]))
@@ -388,7 +392,7 @@ export async function runStagePool(
       const stage = queue[cursor++]
       const res = await spawnStageWorker(entryScript, stage, innerJobs, options.noCache)
       results.push(res)
-      if (res.status !== 0) failed = true
+      if (res.status !== 0 && !options.keepGoing) failed = true
     }
   })
   await Promise.all(workers)

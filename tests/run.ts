@@ -478,7 +478,12 @@ async function runWorkerStage(stageId: string, jobs: number, noCache: boolean): 
   }
 }
 
-async function runCoordinator(jobs: number, filters: string[], noCache: boolean): Promise<void> {
+async function runCoordinator(
+  jobs: number,
+  filters: string[],
+  noCache: boolean,
+  keepGoing: boolean,
+): Promise<void> {
   const matched = stages.filter((s) => matchesFilters(s, filters))
   if (!matched.length) {
     throw Error(
@@ -487,7 +492,7 @@ async function runCoordinator(jobs: number, filters: string[], noCache: boolean)
   }
   const entryScript = resolve(import.meta.dirname, 'run.ts')
   const started = performance.now()
-  const results = await runStagePool(entryScript, matched, { jobs, noCache })
+  const results = await runStagePool(entryScript, matched, { jobs, noCache, keepGoing })
   const wallMs = Math.round(performance.now() - started)
 
   let totalCases = 0
@@ -524,5 +529,5 @@ const opts = parseCliArgs(process.argv.slice(2))
 if (opts.workerStage) {
   await runWorkerStage(opts.workerStage, opts.jobs, opts.noCache)
 } else {
-  await runCoordinator(opts.jobs, opts.filters, opts.noCache)
+  await runCoordinator(opts.jobs, opts.filters, opts.noCache, opts.keepGoing)
 }
