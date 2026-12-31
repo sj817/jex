@@ -33,13 +33,19 @@ export type DecoratorPlan = {
 }
 
 export function isSymbolMember(node: Node, propName: string): boolean {
-  if (node.type !== 'MemberExpression' || node.computed) return false
-  if (node.object.type !== 'Identifier' || node.object.name !== 'Symbol') return false
+  if (node.type !== 'MemberExpression' || node.computed) {
+    return false
+  }
+  if (node.object.type !== 'Identifier' || node.object.name !== 'Symbol') {
+    return false
+  }
   return node.property.type === 'Identifier' && node.property.name === propName
 }
 
 export function hasClassDecorators(n: Class): boolean {
-  if (n.decorators && n.decorators.length > 0) return true
+  if (n.decorators && n.decorators.length > 0) {
+    return true
+  }
   for (const m of n.body.body) {
     if (
       (m.type === 'MethodDefinition' || m.type === 'PropertyDefinition') &&
@@ -53,11 +59,15 @@ export function hasClassDecorators(n: Class): boolean {
 }
 
 export function makeDecoratorPlan(env: ScopeEnv, n: Class): DecoratorPlan | null {
-  if (!hasClassDecorators(n)) return null
+  if (!hasClassDecorators(n)) {
+    return null
+  }
+
   env.state.control = true
   env.state.exceptions = true
   env.state.hasAccessors = true
   const classDecorators = n.decorators ? [...n.decorators] : []
+
   return {
     hasClassDec: classDecorators.length > 0,
     classDecorators,
@@ -82,8 +92,13 @@ export function addDecoratedMethod(
   const kind: DecMemberKind = mk === 'get' ? 'getter' : mk === 'set' ? 'setter' : 'method'
   const isStatic = !!m.static
   const isPrivate = m.key.type === 'PrivateIdentifier'
-  if (isStatic) plan.hasStaticExtra = true
-  else plan.hasInstExtra = true
+
+  if (isStatic) {
+    plan.hasStaticExtra = true
+  } else {
+    plan.hasInstExtra = true
+  }
+
   plan.members.push({
     kind,
     isStatic,
@@ -109,8 +124,13 @@ export function addDecoratedField(
 ): DecMemberEntry {
   const isStatic = !!m.static
   const isPrivate = m.key.type === 'PrivateIdentifier'
-  if (isStatic) plan.hasStaticExtra = true
-  else plan.hasInstExtra = true
+
+  if (isStatic) {
+    plan.hasStaticExtra = true
+  } else {
+    plan.hasInstExtra = true
+  }
+
   const entry: DecMemberEntry = {
     kind: 'field',
     isStatic,
@@ -126,6 +146,7 @@ export function addDecoratedField(
     fieldInitNode: m.value ?? null,
   }
   plan.members.push(entry)
+
   return entry
 }
 
@@ -148,6 +169,7 @@ function emitRunInitializers(arrGlobalSlot: number, thisExpr: IR, alloc: () => n
   const iSlot = alloc()
   const lenSlot = alloc()
   const fnSlot = alloc()
+
   return [
     'block',
     ['init', lenSlot, ['get', ['global', arrGlobalSlot], ['str', 'length']]],
@@ -174,6 +196,7 @@ function emitFieldInitTransform(
   const iSlot = alloc()
   const lenSlot = alloc()
   const fnSlot = alloc()
+
   return [
     'block',
     ['init', lenSlot, ['get', ['global', initArrSlot], ['str', 'length']]],
@@ -198,7 +221,9 @@ function appendFieldAndExtraInits(
   extraSlot: number,
   hasExtra: boolean,
 ): void {
-  if (compiled.length !== 3) return
+  if (compiled.length !== 3) {
+    return
+  }
   const code = compiled[2]
   let slots = compiled[1]
   const alloc = () => slots++
@@ -210,7 +235,9 @@ function appendFieldAndExtraInits(
     code.push(emitFieldInitTransform(entry.initArrSlot, valSlot, ['receiver'], alloc))
     code.push(['defineOwn', keyIR, ['local', valSlot]])
   }
-  if (hasExtra) code.push(emitRunInitializers(extraSlot, ['receiver'], alloc))
+  if (hasExtra) {
+    code.push(emitRunInitializers(extraSlot, ['receiver'], alloc))
+  }
   compiled[1] = slots
 }
 
@@ -220,14 +247,18 @@ export function patchFieldsCompiled(
   computedMembers: ComputedMember[],
   plan: DecoratorPlan | null,
 ): void {
-  if (compiled.length !== 3) return
+  if (compiled.length !== 3) {
+    return
+  }
   const code = compiled[2]
   for (const cm of computedMembers) {
     if (!cm.isStatic && cm.kind === 'method' && isSymbolMember(cm.key, 'asyncIterator')) {
       code.push(['defineOwn', lowerExpr(env, cm.key), ['named', cm.id, cm.arity]])
     }
   }
-  if (!plan) return
+  if (!plan) {
+    return
+  }
   const instFields = plan.members.filter((m) => m.kind === 'field' && !m.isStatic)
   if (instFields.length > 0 || plan.hasInstExtra) {
     appendFieldAndExtraInits(env, compiled, instFields, plan.instExtraSlot, plan.hasInstExtra)
@@ -239,7 +270,9 @@ export function patchStaticsCompiled(
   compiled: Compiled,
   plan: DecoratorPlan | null,
 ): void {
-  if (!plan || compiled.length !== 3) return
+  if (!plan || compiled.length !== 3) {
+    return
+  }
   const staticFields = plan.members.filter((m) => m.kind === 'field' && m.isStatic)
   if (staticFields.length > 0 || plan.hasStaticExtra) {
     appendFieldAndExtraInits(env, compiled, staticFields, plan.staticExtraSlot, plan.hasStaticExtra)
@@ -251,7 +284,9 @@ export function needsFieldsMember(
   computedMembers: ComputedMember[],
   plan: DecoratorPlan | null,
 ): boolean {
-  if (fieldsLen > 0) return true
+  if (fieldsLen > 0) {
+    return true
+  }
   if (
     computedMembers.some(
       (cm) => !cm.isStatic && cm.kind === 'method' && isSymbolMember(cm.key, 'asyncIterator'),
@@ -259,7 +294,9 @@ export function needsFieldsMember(
   ) {
     return true
   }
-  if (!plan) return false
+  if (!plan) {
+    return false
+  }
   return plan.hasInstExtra || plan.members.some((m) => m.kind === 'field' && !m.isStatic)
 }
 
@@ -268,8 +305,12 @@ export function needsStaticsMember(
   computedMembersLen: number,
   plan: DecoratorPlan | null,
 ): boolean {
-  if (staticItemsLen > 0 || computedMembersLen > 0) return true
-  if (!plan) return false
+  if (staticItemsLen > 0 || computedMembersLen > 0) {
+    return true
+  }
+  if (!plan) {
+    return false
+  }
   return plan.hasStaticExtra || plan.members.some((m) => m.kind === 'field' && m.isStatic)
 }
 
@@ -377,12 +418,15 @@ export function emitDecoratorApplyIR(
   ]
   const decArgs: IR[] = []
   const classDecParamIdx: number[] = []
+
   for (const d of plan.classDecorators) {
     classDecParamIdx.push(decArgs.length)
     decArgs.push(lowerExpr(env, d.expression))
   }
+
   const memberDecParamIdx: number[][] = []
   const memberKeyParamIdx: number[] = []
+
   for (const m of plan.members) {
     const idxs: number[] = []
     for (const d of m.decorators) {
@@ -396,7 +440,9 @@ export function emitDecoratorApplyIR(
     } else {
       memberKeyParamIdx.push(-1)
     }
-    if (m.kind === 'field') preInits.push(['globalInit', m.initArrSlot, ['array']])
+    if (m.kind === 'field') {
+      preInits.push(['globalInit', m.initArrSlot, ['array']])
+    }
   }
 
   let nextSlot = 0
@@ -407,6 +453,7 @@ export function emitDecoratorApplyIR(
 
   const clsSlot = alloc()
   body.push(['init', clsSlot, ['global', slot]])
+
   if (plan.hasClassDec) {
     const ctxSlot = alloc()
     body.push([
@@ -429,10 +476,12 @@ export function emitDecoratorApplyIR(
     }
     body.push(emitRunInitializers(plan.classExtraSlot, ['local', clsSlot], alloc))
   }
+
   body.push(['return', ['local', clsSlot]])
 
   const applyId = ++env.state.nextId
   env.state.fnMeta[applyId] = ['applyDecorators', env.unit.file, 0]
   env.state.all[applyId] = [decArgs.length, nextSlot, body]
+
   return { preInits, applyExpr: ['invoke', ['named', applyId, decArgs.length], ...decArgs] }
 }

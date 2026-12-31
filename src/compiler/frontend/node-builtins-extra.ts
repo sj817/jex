@@ -31,6 +31,7 @@ function makeEventsModule(): Exports {
   const ctor: Binding = { kind: 'builtin_ctor', name: 'EventEmitter', exports: root }
   root.set('EventEmitter', ctor)
   root.set('default', ctor)
+
   return root
 }
 
@@ -57,11 +58,14 @@ function makeAssertModule(strictMode: boolean): Exports {
     ['ifError', fn('assert_ifError', 1)],
     ['AssertionError', { kind: 'builtin_ctor', name: 'AssertionError' }],
   ])
+
   if (!strictMode) {
     const strictExports = makeAssertModule(true)
     root.set('strict', { kind: 'namespace', exports: strictExports, call: okFn })
   }
+
   root.set('default', { kind: 'namespace', exports: root, call: okFn })
+
   return root
 }
 
@@ -163,6 +167,7 @@ function makeUtilModule(): Exports {
     ['TextDecoder', { kind: 'builtin_ctor', name: 'TextDecoder' }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
+
   return root
 }
 
@@ -232,6 +237,7 @@ function makeZlibModule(): Exports {
     ],
     ['constants', { kind: 'builtin_val', op: 'zlib_constants' }],
   ])
+
   for (const k of [
     'Gzip',
     'Gunzip',
@@ -251,7 +257,9 @@ function makeZlibModule(): Exports {
       call: fn(`zlib_create${k}`, 1, true, true, 'node:stream requires ARC'),
     })
   }
+
   root.set('default', { kind: 'namespace', exports: root })
+
   return root
 }
 
@@ -272,6 +280,7 @@ function makeBufferModule(): Exports {
     ['constants', { kind: 'builtin_val', op: 'buffer_constants' }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
+
   return root
 }
 
@@ -356,22 +365,51 @@ function makePerfHooksModule(): Exports {
     ],
   ])
   root.set('default', { kind: 'namespace', exports: root })
+
   return root
 }
 
 export function resolveExtraBuiltinModule(name: string): Exports | null {
-  if (name === 'events') return makeEventsModule()
-  if (name === 'assert') return makeAssertModule(false)
-  if (name === 'assert/strict') return makeAssertModule(true)
-  if (name === 'util' || name === 'sys') return makeUtilModule()
-  if (name === 'util/types') return makeUtilTypesModule()
-  if (name === 'querystring') return makeQuerystringModule()
-  if (name === 'zlib') return makeZlibModule()
-  if (name === 'buffer') return makeBufferModule()
-  if (name === 'string_decoder') return makeStringDecoderModule()
-  if (name === 'child_process') return makeChildProcessModule()
-  if (name === 'timers') return makeTimersModule()
-  if (name === 'timers/promises') return makeTimersPromisesModule()
-  if (name === 'perf_hooks') return makePerfHooksModule()
+  if (name === 'events') {
+    return makeEventsModule()
+  }
+  if (name === 'assert') {
+    return makeAssertModule(false)
+  }
+  if (name === 'assert/strict') {
+    return makeAssertModule(true)
+  }
+  if (name === 'util' || name === 'sys') {
+    return makeUtilModule()
+  }
+
+  if (name === 'util/types') {
+    return makeUtilTypesModule()
+  }
+  if (name === 'querystring') {
+    return makeQuerystringModule()
+  }
+  if (name === 'zlib') {
+    return makeZlibModule()
+  }
+  if (name === 'buffer') {
+    return makeBufferModule()
+  }
+  if (name === 'string_decoder') {
+    return makeStringDecoderModule()
+  }
+  if (name === 'child_process') {
+    return makeChildProcessModule()
+  }
+  if (name === 'timers') {
+    return makeTimersModule()
+  }
+  if (name === 'timers/promises') {
+    return makeTimersPromisesModule()
+  }
+  if (name === 'perf_hooks') {
+    return makePerfHooksModule()
+  }
+
   return resolveNetBuiltinModule(name)
 }

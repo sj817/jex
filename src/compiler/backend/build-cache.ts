@@ -25,7 +25,9 @@ const STALE_SLOT_LOCK_MS = 5 * 60 * 1000
 let cachedZigVersion: string | undefined
 
 export function getZigVersion(): string {
-  if (cachedZigVersion !== undefined) return cachedZigVersion
+  if (cachedZigVersion !== undefined) {
+    return cachedZigVersion
+  }
   const r = spawnSync('zig', ['version'], { encoding: 'utf8', windowsHide: true })
   cachedZigVersion = r.status === 0 ? r.stdout.trim() : 'unknown'
   return cachedZigVersion
@@ -53,7 +55,9 @@ export function computeBinaryCacheKey(input: BuildCacheKeyInput): string {
   h.update(
     `zig:${input.zigVersion}\0opt:${input.optMode}\0strip:${strip ? 1 : 0}\0stats:${input.memoryStats ? 1 : 0}\0`,
   )
-  if (input.selfHosted) h.update('backend:selfhosted\0')
+  if (input.selfHosted) {
+    h.update('backend:selfhosted\0')
+  }
   for (const flag of [...input.linkFlags].sort()) {
     h.update(`flag:${flag}\0`)
   }
@@ -88,7 +92,9 @@ export type StageSlot = {
 }
 
 function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false
+  }
   try {
     process.kill(pid, 0)
     return true
@@ -152,7 +158,9 @@ export function acquireStageSlot(
           }
         }
       }
-      if (!locked) continue
+      if (!locked) {
+        continue
+      }
       try {
         writeFileSync(join(lockDir, 'owner.json'), ownerPayload)
       } catch {
@@ -187,7 +195,9 @@ export function acquireStageSlot(
 
 export function writeFileIfChanged(filePath: string, content: string): boolean {
   try {
-    if (existsSync(filePath) && readFileSync(filePath, 'utf8') === content) return false
+    if (existsSync(filePath) && readFileSync(filePath, 'utf8') === content) {
+      return false
+    }
   } catch {
     // Fall through to rewrite.
   }
@@ -207,7 +217,9 @@ export function touchCacheEntry(filePath: string): void {
 export function materializeBinary(cachedPath: string, dstPath: string): void {
   const tmpPath = `${dstPath}.${process.pid}.tmp`
   try {
-    if (existsSync(tmpPath)) unlinkSync(tmpPath)
+    if (existsSync(tmpPath)) {
+      unlinkSync(tmpPath)
+    }
   } catch {
     // Ignore stale temp file cleanup failure.
   }
@@ -240,7 +252,9 @@ export function storeBinaryInCache(stagedExe: string, cachePath: string): void {
     renameSync(tempTarget, cachePath)
   } catch {
     try {
-      if (!existsSync(cachePath)) copyFileSync(tempTarget, cachePath)
+      if (!existsSync(cachePath)) {
+        copyFileSync(tempTarget, cachePath)
+      }
     } finally {
       try {
         rmSync(tempTarget, { force: true })
@@ -257,12 +271,20 @@ export function pruneBinaryCache(
   maxEntries: number = DEFAULT_MAX_BIN_CACHE_ENTRIES,
 ): number {
   const binDir = join(cacheDir, 'bin')
-  if (!existsSync(binDir)) return 0
+  if (!existsSync(binDir)) {
+    return 0
+  }
   const entries: { full: string; mtimeMs: number }[] = []
   for (const item of readdirSync(binDir, { withFileTypes: true })) {
-    if (!item.isFile()) continue
-    if (suffix && !item.name.endsWith(suffix)) continue
-    if (!/^[0-9a-f]{64}/.test(item.name)) continue
+    if (!item.isFile()) {
+      continue
+    }
+    if (suffix && !item.name.endsWith(suffix)) {
+      continue
+    }
+    if (!/^[0-9a-f]{64}/.test(item.name)) {
+      continue
+    }
     const full = join(binDir, item.name)
     try {
       entries.push({ full, mtimeMs: statSync(full).mtimeMs })
@@ -270,7 +292,9 @@ export function pruneBinaryCache(
       // File may have been removed concurrently.
     }
   }
-  if (entries.length <= maxEntries) return 0
+  if (entries.length <= maxEntries) {
+    return 0
+  }
   entries.sort((a, b) => a.mtimeMs - b.mtimeMs)
   const excess = entries.length - maxEntries
   let removed = 0

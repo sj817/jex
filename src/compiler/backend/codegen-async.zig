@@ -7,6 +7,7 @@ const WriteError = std.Io.Writer.Error;
 fn at(n: Json, i: usize) Json {
     return n.array.items[i];
 }
+
 fn is(a: S, b: S) bool {
     return std.mem.eql(u8, a, b);
 }
@@ -37,7 +38,9 @@ fn directYieldInfo(e: anytype, yield_pc: i64, rv: i64) ?i64 {
     const s0 = stmts[0];
     if (!is(at(s0, 0).string, "genYield")) return null;
     const arg0 = at(s0, 1);
-    if (arg0 != .array or arg0.array.items.len < 2 or !is(at(arg0, 0).string, "local")) return null;
+    if (arg0 != .array or arg0.array.items.len < 2 or !is(at(arg0, 0).string, "local")) {
+        return null;
+    }
     if (at(arg0, 1).integer != rv) return null;
     return resolvePc(e, at(s0, 2).integer);
 }
@@ -210,6 +213,7 @@ const SlotAnalysis = struct {
     last_state: []usize,
     pinned: []bool,
     used_any: []bool,
+
     fn mark(self: *SlotAnalysis, s: i64, si: usize, is_init: bool, pin: bool) void {
         if (s < 0 or @as(usize, @intCast(s)) >= self.pinned.len) return;
         const u: usize = @intCast(s);
@@ -220,27 +224,36 @@ const SlotAnalysis = struct {
             self.last_state[u] = si;
         }
     }
+
     fn scan(self: *SlotAnalysis, n: Json, si: usize, is_init: bool) void {
         if (n != .array or n.array.items.len == 0 or n.array.items[0] != .string) return;
         const op = at(n, 0).string;
         const args = n.array.items[1..];
         if (is(op, "local") or is(op, "init") or is(op, "set") or is(op, "stepLocal") or is(op, "guard")) {
-            if (args.len > 0 and args[0] == .integer) self.mark(args[0].integer, si, is_init, is(op, "stepLocal") or is(op, "guard"));
+            if (args.len > 0 and args[0] == .integer) {
+                self.mark(args[0].integer, si, is_init, is(op, "stepLocal") or is(op, "guard"));
+            }
             for (args[1..]) |ch| self.scan(ch, si, is_init);
             return;
         }
         if (is(op, "asyncClear")) {
-            for (args) |a| if (a == .integer) self.mark(a.integer, si, is_init, false);
+            for (args) |a| {
+                if (a == .integer) self.mark(a.integer, si, is_init, false);
+            }
             return;
         }
         if (is(op, "asyncBranch")) {
             if (args.len > 0) self.scan(args[0], si, is_init);
-            for (args[3..]) |a| if (a == .integer) self.mark(a.integer, si, is_init, false);
+            for (args[3..]) |a| {
+                if (a == .integer) self.mark(a.integer, si, is_init, false);
+            }
             return;
         }
         if (is(op, "genResume") or is(op, "genResumeRaw") or is(op, "genDelInit") or is(op, "genDelStep") or is(op, "asyncResume") or is(op, "asyncIterInit") or is(op, "asyncIterNext") or is(op, "asyncFinDispatch") or is(op, "asyncForAwaitInit") or is(op, "asyncForAwaitNext") or is(op, "asyncForAwaitStep")) {
             const pn: usize = if (is(op, "genDelStep")) 4 else if (is(op, "genResumeRaw") or is(op, "asyncIterNext")) 2 else 1;
-            for (args[0..@min(pn, args.len)]) |a| if (a == .integer) self.mark(a.integer, si, is_init, true);
+            for (args[0..@min(pn, args.len)]) |a| {
+                if (a == .integer) self.mark(a.integer, si, is_init, true);
+            }
             for (args[@min(pn, args.len)..]) |ch| self.scan(ch, si, is_init);
             return;
         }
@@ -254,10 +267,16 @@ fn nodeUsesSlot(n: Json, target: i64) bool {
     const args = n.array.items[1..];
     if ((is(op, "local") or is(op, "init") or is(op, "set") or is(op, "stepLocal") or is(op, "guard")) and args.len > 0 and args[0] == .integer) {
         if (args[0].integer == target) return true;
-        for (args[1..]) |ch| if (nodeUsesSlot(ch, target)) return true;
+        for (args[1..]) |ch| {
+            if (nodeUsesSlot(ch, target)) return true;
+        }
         return false;
     }
-    for (args) |ch| if (nodeUsesSlot(ch, target)) return true;
+
+    for (args) |ch| {
+        if (nodeUsesSlot(ch, target)) return true;
+    }
+
     return false;
 }
 
@@ -266,13 +285,17 @@ fn canPromoteInState(stmts: []const Json, s: i64) bool {
     for (stmts) |st| {
         if (!nodeUsesSlot(st, s)) continue;
         if (!seen_write) {
-            if (st != .array or st.array.items.len < 3 or st.array.items[0] != .string) return false;
+            if (st != .array or st.array.items.len < 3 or st.array.items[0] != .string) {
+                return false;
+            }
+
             const op = at(st, 0).string;
             if ((!is(op, "init") and !is(op, "set")) or at(st, 1).integer != s) return false;
             if (nodeUsesSlot(at(st, 2), s)) return false;
             seen_write = true;
         }
     }
+
     return seen_write;
 }
 
@@ -321,11 +344,14 @@ fn emitAsyncChunksAndStep(e: anytype, id: usize, slots: usize, states: []const J
             for (0..slots) |s| if (promoted[s] and last_state[s] == si) {
                 try e.out.print("var _t_{d}: V = .undef; defer _t_{d}.drop();\n", .{ s, s });
             };
+
             for (stmts) |stmt| try e.emit(stmt);
             e.async_stack_slots = &.{};
         }
+
         try e.put("},\n");
     }
+
     try e.put("else => unreachable,\n}\nif(process_exiting){ af.clear(); return; }\nif(pending!=null){\nconst err_v = Flow.caught();\nswitch(cur){\n");
     for (states, 0..) |st, si| {
         const hpc = at(st, 0).integer;
@@ -340,8 +366,10 @@ fn emitAsyncChunksAndStep(e: anytype, id: usize, slots: usize, states: []const J
             try e.out.print(" af.pc={d}; continue; }},\n", .{resolvePc(e, hpc)});
         }
     }
+
     try e.put("else => { af.finishReject(err_v); return; },\n}\n}\n}\n}\n");
 }
+
 pub fn emitAsyncFunction(e: anytype, n: Json, id: usize) WriteError!void {
     const arity: usize = @intCast(at(n, 0).integer);
     const slots: usize = @intCast(at(n, 1).integer);
@@ -377,6 +405,7 @@ pub fn emitAsyncFunction(e: anytype, n: Json, id: usize) WriteError!void {
         if (eslot >= 0) sa.mark(eslot, si, true, true);
         for (at(st, 2).array.items) |stmt| sa.scan(stmt, si, false);
     }
+
     var new_slots: usize = 0;
     for (0..slots) |s| {
         if (!used_any[s]) continue;
@@ -411,7 +440,11 @@ pub fn emitAsyncFunction(e: anytype, n: Json, id: usize) WriteError!void {
         try e.put("const af = af_col.data.async_frame.?;\n_ = &af;\nvar flow: Flow = .{};\n_ = &flow;\n");
         if (new_slots > 0) try e.put("const slots = af.slots.ptr; _ = &slots;\n");
     } else try e.put("_ = af_col;\n");
-    if (arity > 0) try e.put("var consumed:usize=0; defer frame.releaseExtra(consumed);\n") else try e.put("defer frame.releaseExtra(0);\n");
+    if (arity > 0) {
+        try e.put("var consumed:usize=0; defer frame.releaseExtra(consumed);\n");
+    } else {
+        try e.put("defer frame.releaseExtra(0);\n");
+    }
     e.serial += 1;
     e.zone = e.serial;
     try e.out.print("exit{d}: {{ if(process_exiting or pending!=null) break :exit{d};\n", .{ e.zone, e.zone });

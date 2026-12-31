@@ -45,46 +45,67 @@ function clean() {
   let files = 0
   let bytes = 0
   for (const d of [state, cache, binCache, tmp]) {
-    if (existsSync(d) && lstatSync(d).isSymbolicLink())
+    if (existsSync(d) && lstatSync(d).isSymbolicLink()) {
       throw Error(`refusing linked directory: ${d}`)
+    }
   }
-  if (existsSync(tmp) && readdirSync(tmp).length)
+
+  if (existsSync(tmp) && readdirSync(tmp).length) {
     throw Error('check active builds or leftover files in .jex/tmp before cleaning')
+  }
+
   for (const d of [cache, state]) {
-    if (!existsSync(d)) continue
+    if (!existsSync(d)) {
+      continue
+    }
     for (const item of readdirSync(d, { withFileTypes: true })) {
-      if (!item.isFile() || !/^gen-[0-9a-f]{16}(?:.exe|.pdb)?$/.test(item.name)) continue
+      if (!item.isFile() || !/^gen-[0-9a-f]{16}(?:.exe|.pdb)?$/.test(item.name)) {
+        continue
+      }
       const target = join(d, item.name)
       bytes += statSync(target).size
       unlinkSync(target)
       files++
     }
   }
+
   if (existsSync(binCache)) {
     for (const item of readdirSync(binCache, { withFileTypes: true })) {
-      if (!item.isFile() || !/^[0-9a-f]{64}(?:.exe)?$/.test(item.name)) continue
+      if (!item.isFile() || !/^[0-9a-f]{64}(?:.exe)?$/.test(item.name)) {
+        continue
+      }
       const target = join(binCache, item.name)
       bytes += statSync(target).size
       unlinkSync(target)
       files++
     }
   }
+
   console.log(`Jex clean: ${files} cache files, ${bytes} bytes`)
 }
 
 function collectZigFiles(dir: string, out: string[] = []): string[] {
   for (const item of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, item.name)
-    if (item.isDirectory()) collectZigFiles(full, out)
-    else if (item.isFile() && item.name.endsWith('.zig')) out.push(full)
+    if (item.isDirectory()) {
+      collectZigFiles(full, out)
+    } else if (item.isFile() && item.name.endsWith('.zig')) {
+      out.push(full)
+    }
   }
+
   return out.sort()
 }
 
 function run(exe: string, args: string[], env?: NodeJS.ProcessEnv) {
   const p = spawnSync(exe, args, { stdio: 'inherit', windowsHide: true, env })
-  if (p.error) throw p.error
-  if (p.status !== 0) throw Error(`${basename(exe)} failed (${p.signal || p.status})`)
+  if (p.error) {
+    throw p.error
+  }
+
+  if (p.status !== 0) {
+    throw Error(`${basename(exe)} failed (${p.signal || p.status})`)
+  }
 }
 
 function zigBuildExe(
@@ -108,7 +129,11 @@ function zigBuildExe(
     ...extraLibs,
     ...linkFlags,
   ]
-  if (extraLibs.length) args.push('-lc')
+
+  if (extraLibs.length) {
+    args.push('-lc')
+  }
+
   const env = zigLocalCache
     ? {
         ...process.env,
@@ -123,10 +148,14 @@ function ensureGeneratorCompiler(work: string): { compiler: string; hit: boolean
   const srcDir = join(root, 'src')
   const src = join(srcDir, 'compiler', 'backend', 'codegen.zig')
   const hasher = createHash('sha256').update(process.platform + process.arch)
-  for (const filePath of collectZigFiles(srcDir)) hasher.update(readFileSync(filePath))
+  for (const filePath of collectZigFiles(srcDir)) {
+    hasher.update(readFileSync(filePath))
+  }
+
   const hash = hasher.digest('hex')
   const compiler = join(cache, `gen-${hash.slice(0, 16)}${suffix}`)
   const hit = existsSync(compiler)
+
   if (!hit) {
     const staged = join(work, `gen${suffix}`)
     const rtEmbed = join(srcDir, 'runtime', 'rt-embed.zig')
@@ -152,9 +181,12 @@ function ensureGeneratorCompiler(work: string): { compiler: string; hit: boolean
     try {
       renameSync(staged, compiler)
     } catch {
-      if (!existsSync(compiler)) copyFileSync(staged, compiler)
+      if (!existsSync(compiler)) {
+        copyFileSync(staged, compiler)
+      }
     }
   }
+
   return { compiler, hit }
 }
 
@@ -182,6 +214,7 @@ async function buildNativeOutput(opts: {
   const strip = !dev
   const selfHosted = dev && depLink.libs.length === 0 && depLink.linkFlags.length === 0
   const compacted = compactGeneratedZig(readFileSync(zig, 'utf8'))
+
   const cacheKey = computeBinaryCacheKey({
     zigVersion: getZigVersion(),
     optMode,
@@ -192,12 +225,14 @@ async function buildNativeOutput(opts: {
     linkFlags: depLink.linkFlags,
     zigSource: compacted,
   })
+
   const cachedBin = getBinaryCachePath(cache, cacheKey, suffix)
   const crtName = 'compiler_rt.dll'
   const nativeCrt = join(work, crtName)
   const cachedCrt = join(binCache, `${cacheKey}.${crtName}`)
   const dstCrt = join(dirname(dst), crtName)
   const crtReady = !selfHosted || existsSync(cachedCrt)
+
   if (!noCache && existsSync(cachedBin) && crtReady) {
     touchCacheEntry(cachedBin)
     materializeBinary(cachedBin, dst)
@@ -207,6 +242,7 @@ async function buildNativeOutput(opts: {
     }
     return ', binary cache hit'
   }
+
   const compactZigPath = join(work, 'app-compact.zig')
   writeFileIfChanged(compactZigPath, compacted)
   zigBuildExe(
@@ -219,6 +255,7 @@ async function buildNativeOutput(opts: {
     strip,
     selfHosted,
   )
+
   if (!noCache) {
     storeBinaryInCache(native, cachedBin)
     materializeBinary(existsSync(cachedBin) ? cachedBin : native, dst)
@@ -229,14 +266,19 @@ async function buildNativeOutput(opts: {
     pruneBinaryCache(cache, suffix)
     return ', binary cache miss'
   }
+
   copyFileSync(native, dst)
-  if (selfHosted && existsSync(nativeCrt)) copyFileSync(nativeCrt, dstCrt)
+  if (selfHosted && existsSync(nativeCrt)) {
+    copyFileSync(nativeCrt, dstCrt)
+  }
   return ', binary cache bypass'
 }
 
 async function main([cmd, file, ...options]: string[]) {
   const start = performance.now()
-  if (cmd === 'clean' && file === undefined) return clean()
+  if (cmd === 'clean' && file === undefined) {
+    return clean()
+  }
   const noArc = options.includes('--no-arc')
   const stats = options.includes('--memory-stats')
   const fast = options.includes('--fast')
@@ -252,9 +294,15 @@ async function main([cmd, file, ...options]: string[]) {
     '--no-builtin-compat',
   ])
   const [opt, out, ...extra] = options.filter((x) => !flags.has(x))
-  if (cmd === '--version') return console.log(version)
-  if (!cmd || cmd === '--help') return console.log(HELP)
-  if (fast && dev) throw Error('cannot combine --fast and --dev')
+  if (cmd === '--version') {
+    return console.log(version)
+  }
+  if (!cmd || cmd === '--help') {
+    return console.log(HELP)
+  }
+  if (fast && dev) {
+    throw Error('cannot combine --fast and --dev')
+  }
   if (
     !['check', 'build', 'emit-zig'].includes(cmd) ||
     !file ||
@@ -262,20 +310,29 @@ async function main([cmd, file, ...options]: string[]) {
     (cmd === 'check' && stats) ||
     (cmd !== 'build' && (fast || dev || noCache)) ||
     (opt !== undefined && (opt !== '-o' || !out || cmd === 'check'))
-  )
+  ) {
     throw Error('invalid arguments, see --help')
-  if (!/.[cm]?[jt]s$/i.test(file)) throw Error('expected a JS or TS file')
+  }
+  if (!/.[cm]?[jt]s$/i.test(file)) {
+    throw Error('expected a JS or TS file')
+  }
+
   const ir = lower(file, undefined, { noArc, builtinCompat })
   const summary = `${ir.modules} modules, ${ir.removed} unused functions removed`
-  if (cmd === 'check') return console.log(`Jex subset check passed: ${summary}`)
+  if (cmd === 'check') {
+    return console.log(`Jex subset check passed: ${summary}`)
+  }
+
   const emit = cmd === 'emit-zig'
   const dst = resolve(out ?? join('dist', basename(file, extname(file)) + (emit ? '.zig' : suffix)))
   if (
     (emit && !dst.endsWith('.zig')) ||
     (!emit && suffix && !dst.toLowerCase().endsWith(suffix)) ||
     /.[cm]?[jt]s$/i.test(dst)
-  )
+  ) {
     throw Error('invalid output extension')
+  }
+
   mkdirSync(cache, { recursive: true })
   mkdirSync(tmp, { recursive: true })
   const slot = acquireStageSlot(cache)
@@ -311,7 +368,9 @@ async function main([cmd, file, ...options]: string[]) {
   } finally {
     for (const p of [input, native, join(work, 'compiler_rt.dll')]) {
       try {
-        if (existsSync(p)) rmSync(p, { force: true })
+        if (existsSync(p)) {
+          rmSync(p, { force: true })
+        }
       } catch {
         // Best-effort cleanup of ephemeral stage outputs.
       }

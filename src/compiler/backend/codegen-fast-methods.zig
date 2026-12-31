@@ -2,12 +2,16 @@
 const std = @import("std");
 const Json = std.json.Value;
 const S = []const u8;
+
 fn isBorrowKind(n: Json, allow_str: bool) bool {
     if (n != .array or n.array.items.len == 0) return false;
     const t = n.array.items[0].string;
-    if (std.mem.eql(u8, t, "local") or std.mem.eql(u8, t, "env") or std.mem.eql(u8, t, "global") or std.mem.eql(u8, t, "num")) return true;
+    if (std.mem.eql(u8, t, "local") or std.mem.eql(u8, t, "env") or std.mem.eql(u8, t, "global") or std.mem.eql(u8, t, "num")) {
+        return true;
+    }
     return allow_str and std.mem.eql(u8, t, "str");
 }
+
 pub fn tryEmitFastMethod(e: anytype, args: []const Json) !bool {
     const base_ok = isBorrowKind(args[1], true);
     if (!base_ok) return false;
@@ -60,6 +64,7 @@ pub fn tryEmitFastMethod(e: anytype, args: []const Json) !bool {
         try e.out.print(", {}, {}, {})", .{ has_end, !bs, if (has_end) !be else false });
         return true;
     }
+
     if ((args.len == 3 or args.len == 4) and std.mem.eql(u8, mn, "indexOf")) {
         const has_pos = args.len == 4;
         const bn = isBorrowKind(args[2], true);
@@ -75,18 +80,21 @@ pub fn tryEmitFastMethod(e: anytype, args: []const Json) !bool {
         try e.out.print(", {}, {}, {})", .{ has_pos, !bn, if (has_pos) !bp else false });
         return true;
     }
+
     if (args.len == 2 and std.mem.eql(u8, mn, "trim")) {
         try e.put("StringExtra.trimFast(");
         try e.emitBorrowed(args[1]);
         try e.put(")");
         return true;
     }
+
     if (args.len == 2 and (std.mem.eql(u8, mn, "toLowerCase") or std.mem.eql(u8, mn, "toUpperCase"))) {
         try e.put("StringExtra.caseFast(");
         try e.emitBorrowed(args[1]);
         try e.put(if (std.mem.eql(u8, mn, "toLowerCase")) ", true)" else ", false)");
         return true;
     }
+
     if (args.len == 3 and (std.mem.eql(u8, mn, "startsWith") or std.mem.eql(u8, mn, "endsWith"))) {
         const bn = isBorrowKind(args[2], true);
         try e.out.print("StringExtra.strBoolFast(\"{s}\", ", .{mn});
@@ -96,11 +104,13 @@ pub fn tryEmitFastMethod(e: anytype, args: []const Json) !bool {
         try e.put(if (bn) ", false)" else ", true)");
         return true;
     }
+
     if (args.len == 2 and std.mem.eql(u8, mn, "pop")) {
         try e.put("StringExtra.popFast(");
         try e.emitBorrowed(args[1]);
         try e.put(")");
         return true;
     }
+
     return false;
 }

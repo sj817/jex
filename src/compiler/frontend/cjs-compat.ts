@@ -24,6 +24,7 @@ import {
 import { findUpwardFile } from './compat-config.ts'
 
 export { detectCommonJs } from './cjs-helpers.ts'
+
 export {
   type CompatConfig,
   type CompatOverrideMap,
@@ -34,55 +35,83 @@ export {
   resolveCompatRule,
   satisfiesVersionRange,
 } from './compat-config.ts'
+
 export type PackageType = 'module' | 'commonjs'
 export type CjsTransformResult = { code: string; hasNamedExports: string[] }
 
 type TxCtx = ReturnType<typeof makeCtx>
 
 export const findNearestPackageJson = (startDir: string) => findUpwardFile(startDir, 'package.json')
+
 export const isExplicitCjsExt = (filePath: string) => /\.(?:cjs|cts)$/i.test(filePath)
+
 export function readNearestPackageType(filePath: string): PackageType | null {
   const pkgPath = findNearestPackageJson(dirname(resolve(filePath)))
-  if (!pkgPath) return null
+  if (!pkgPath) {
+    return null
+  }
   try {
     const p: unknown = JSON.parse(readFileSync(pkgPath, 'utf8'))
-    if (isObj(p) && (p.type === 'module' || p.type === 'commonjs')) return p.type
+    if (isObj(p) && (p.type === 'module' || p.type === 'commonjs')) {
+      return p.type
+    }
   } catch {
     /* ignore */
   }
   return null
 }
+
 export function readPackageType(filePath: string): PackageType {
-  if (/\.(?:mjs|mts)$/i.test(filePath)) return 'module'
-  if (isExplicitCjsExt(filePath)) return 'commonjs'
+  if (/\.(?:mjs|mts)$/i.test(filePath)) {
+    return 'module'
+  }
+  if (isExplicitCjsExt(filePath)) {
+    return 'commonjs'
+  }
   const nearest = readNearestPackageType(filePath)
-  if (nearest) return nearest
+  if (nearest) {
+    return nearest
+  }
   const inNm = resolve(filePath).split(sep).includes('node_modules')
   return extname(filePath).toLowerCase() === '.js' && inNm ? 'commonjs' : 'module'
 }
 
 function tryReqImport(stmt: VariableDeclaration, st: TxCtx, mutated: Set<string>): string | null {
   const lines: string[] = []
+
   for (const d of stmt.declarations) {
     const init = d.init ? unwrap(d.init) : null
-    if (init?.type !== 'CallExpression' || !isReqCall(init)) return null
+    if (init?.type !== 'CallExpression' || !isReqCall(init)) {
+      return null
+    }
     const q = JSON.stringify(reqSpecOrFail(init, st.file, st.source))
     if (d.id.type === 'Identifier') {
-      if (mutated.has(d.id.name)) return null
+      if (mutated.has(d.id.name)) {
+        return null
+      }
       lines.push(`import ${d.id.name} from ${q};`)
     } else if (d.id.type === 'ObjectPattern') {
       const specs: string[] = []
       for (const p of d.id.properties) {
-        if (p.type !== 'Property' || p.computed || p.value.type !== 'Identifier') return null
-        if (mutated.has(p.value.name)) return null
+        if (p.type !== 'Property' || p.computed || p.value.type !== 'Identifier') {
+          return null
+        }
+        if (mutated.has(p.value.name)) {
+          return null
+        }
         const k = propKey(p.key, false)
-        if (k === null) return null
+        if (k === null) {
+          return null
+        }
         const exp = keyLit(k)
         specs.push(exp === p.value.name ? exp : `${exp} as ${p.value.name}`)
       }
       lines.push(specs.length ? `import { ${specs.join(', ')} } from ${q};` : `import ${q};`)
-    } else return null
+    } else {
+      return null
+    }
   }
+
   return lines.length ? lines.join('\n') : null
 }
 
@@ -95,18 +124,26 @@ function makeCtx(
   const topNames = new Set<string>()
   collectDecls(ast.body, topNames)
   const topObjs = new Map<string, Expression>()
-  for (const s of ast.body)
-    if (s.type === 'VariableDeclaration')
-      for (const d of s.declarations)
-        if (d.id.type === 'Identifier' && d.init && unwrap(d.init).type === 'ObjectExpression')
+
+  for (const s of ast.body) {
+    if (s.type === 'VariableDeclaration') {
+      for (const d of s.declarations) {
+        if (d.id.type === 'Identifier' && d.init && unwrap(d.init).type === 'ObjectExpression') {
           topObjs.set(d.id.name, unwrap(d.init))
+        }
+      }
+    }
+  }
+
   const used = new Set(topNames)
   const hdr: string[] = []
   const reqMap = new Map<string, string>()
   let seq = 0
   const fresh = (base: string) => {
     let name = base
-    while (used.has(name) || source.includes(name)) name = `${base}_${seq++}`
+    while (used.has(name) || source.includes(name)) {
+      name = `${base}_${seq++}`
+    }
     used.add(name)
     return name
   }
@@ -119,6 +156,7 @@ function makeCtx(
     }
     return id
   }
+
   return {
     file,
     source,
@@ -139,6 +177,7 @@ function classifyTop(ast: Program, st: TxCtx) {
   const propExps: { stmt: Node; prop: string; rhs: Expression }[] = []
   const noReq = !st.topNames.has('require')
   const mutated = collectMutatedTopVars(ast)
+
   for (const stmt of ast.body) {
     if (stmt.type === 'VariableDeclaration' && noReq) {
       const text = tryReqImport(stmt, st, mutated)
@@ -148,7 +187,9 @@ function classifyTop(ast: Program, st: TxCtx) {
       }
       continue
     }
-    if (stmt.type !== 'ExpressionStatement') continue
+    if (stmt.type !== 'ExpressionStatement') {
+      continue
+    }
     const e = unwrap(stmt.expression)
     if (noReq && e.type === 'CallExpression' && isReqCall(e)) {
       const q = JSON.stringify(reqSpecOrFail(e, st.file, st.source))
@@ -166,6 +207,7 @@ function classifyTop(ast: Program, st: TxCtx) {
       }
     }
   }
+
   return { modExps, propExps }
 }
 
@@ -189,7 +231,11 @@ function emitExports(
       { start: stmt.start, end: rhs.start, text: a },
       { start: rhs.end, end: stmt.end, text: b },
     )
-  if (!modExps.length && !propExps.length && !body.otherRefs) return []
+
+  if (!modExps.length && !propExps.length && !body.otherRefs) {
+    return []
+  }
+
   if (modExps.length === 1 && !propExps.length && !body.otherRefs) {
     const { stmt, rhs } = modExps[0]
     const u = unwrap(rhs)
@@ -204,18 +250,25 @@ function emitExports(
     wrap(stmt, rhs, `const ${v} = `, `;\n${tail}`)
     return keys
   }
+
   const uniq = new Set(propExps.map((e) => e.prop)).size === propExps.length
+
   if (!modExps.length && propExps.length && !body.otherRefs && uniq) {
     const defs: string[] = []
     const named: string[] = []
     for (const { stmt, prop, rhs } of propExps) {
       const isDef = prop === 'default'
-      if (!isDef) named.push(prop)
+      if (!isDef) {
+        named.push(prop)
+      }
       if (!isDef && canBind(prop, st.topNames)) {
         st.topNames.add(prop)
         const u = unwrap(rhs)
-        if (u.type === 'FunctionExpression' && u.id?.name === prop) wrap(stmt, u, 'export ', '')
-        else wrap(stmt, rhs, `export const ${prop} = `, ';')
+        if (u.type === 'FunctionExpression' && u.id?.name === prop) {
+          wrap(stmt, u, 'export ', '')
+        } else {
+          wrap(stmt, rhs, `export const ${prop} = `, ';')
+        }
         defs.push(prop)
       } else {
         const tmp = st.fresh('__jex_exp')
@@ -228,6 +281,7 @@ function emitExports(
     st.post.push(`const ${dv} = { ${defs.join(', ')} };`, `export default ${dv};`)
     return named
   }
+
   if (!body.usedModule && !modExps.length) {
     st.hdr.push('let exports = {};')
     st.topNames.add('exports')
@@ -237,6 +291,7 @@ function emitExports(
     )
     return body.staticKeys
   }
+
   st.hdr.push('let exports = {};', 'const module = { exports };')
   st.topNames.add('exports')
   st.topNames.add('module')
@@ -244,6 +299,7 @@ function emitExports(
     'export default module.exports;',
     ...body.staticKeys.map((k) => emitReexport('module.exports', k, st)),
   )
+
   return body.staticKeys
 }
 
@@ -252,14 +308,19 @@ function rewriteBody(ast: Program, st: TxCtx) {
   let otherRefs = false
   let usedModule = false
   const inNodeModules = /[\\/]node_modules[\\/]/.test(st.file)
-  for (const stmt of ast.body)
+
+  for (const stmt of ast.body) {
     walk(stmt, [st.topNames], (n, sc, sh, inTry, inDead) => {
-      if (st.skip.has(n)) return true
+      if (st.skip.has(n)) {
+        return true
+      }
+
       if (n.type === 'ThisExpression' && sc.length === 1 && !isShadowed(sc, 'exports')) {
         otherRefs = true
         st.edits.push({ start: n.start, end: n.end, text: 'exports' })
         return true
       }
+
       if (n.type === 'CallExpression' && isReqCall(n) && !isShadowed(sc, 'require')) {
         if (inDead) {
           st.edits.push({ start: n.start, end: n.end, text: 'undefined' })
@@ -288,6 +349,7 @@ function rewriteBody(ast: Program, st: TxCtx) {
         st.edits.push({ start: n.start, end: n.end, text: id })
         return true
       }
+
       if (n.type === 'Identifier' && !isShadowed(sc, n.name)) {
         if (n.name === 'module') {
           otherRefs = true
@@ -302,13 +364,18 @@ function rewriteBody(ast: Program, st: TxCtx) {
       } else if (n.type === 'AssignmentExpression' && n.operator === '=') {
         const hit = expProp(n.left)
         if (hit && !isShadowed(sc, hit.base)) {
-          if (hit.base === 'module') usedModule = true
-          if (hit.prop !== 'default' && !staticKeys.includes(hit.prop)) staticKeys.push(hit.prop)
+          if (hit.base === 'module') {
+            usedModule = true
+          }
+          if (hit.prop !== 'default' && !staticKeys.includes(hit.prop)) {
+            staticKeys.push(hit.prop)
+          }
         } else if (isModExp(n.left) && !isShadowed(sc, 'module')) {
           usedModule = true
           let rhs = unwrap(n.right)
-          while (rhs.type === 'AssignmentExpression' && rhs.operator === '=')
+          while (rhs.type === 'AssignmentExpression' && rhs.operator === '=') {
             rhs = unwrap(rhs.right)
+          }
           collectObjKeys(
             rhs,
             staticKeys,
@@ -316,8 +383,11 @@ function rewriteBody(ast: Program, st: TxCtx) {
           )
         }
       }
+
       return false
     })
+  }
+
   return { otherRefs, usedModule, staticKeys }
 }
 
@@ -332,14 +402,24 @@ export function transformCommonJs(
   const body = rewriteBody(ast, st)
   const hasNamedExports = emitExports(st, top, body)
   let pos = ast.hashbang?.end ?? 0
-  if (pos && source[pos] === '\r') pos++
-  if (pos && source[pos] === '\n') pos++
+
+  if (pos && source[pos] === '\r') {
+    pos++
+  }
+
+  if (pos && source[pos] === '\n') {
+    pos++
+  }
+
   const all: Edit[] = []
   const add = (at: number, ls: string[], nl: boolean) => {
-    if (ls.length) all.push({ start: at, end: at, text: `${nl ? '\n' : ''}${ls.join('\n')}\n` })
+    if (ls.length) {
+      all.push({ start: at, end: at, text: `${nl ? '\n' : ''}${ls.join('\n')}\n` })
+    }
   }
   add(pos, st.hdr, pos > 0 && source[pos - 1] !== '\n')
   all.push(...st.edits)
   add(source.length, st.post, source.length > 0 && !source.endsWith('\n'))
+
   return { code: applyEdits(source, all), hasNamedExports }
 }

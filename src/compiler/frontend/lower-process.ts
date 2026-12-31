@@ -49,6 +49,7 @@ export function materializeBuiltinCtor(env: ScopeEnv, site: Node, name: string):
     bufFns.push(['str', 'prototype'], ['builtin', 'proto_object'])
     return ['object', ...bufFns]
   }
+
   if (name === 'EventEmitter' || name === 'Stream') {
     const isStream = name === 'Stream'
     const ctorFn = isStream
@@ -78,13 +79,18 @@ export function materializeBuiltinCtor(env: ScopeEnv, site: Node, name: string):
     }
     return ['call', initId]
   }
+
   if (name === 'StringDecoder' && !env.state.noArc) {
     return ['builtin', 'string_decoder_ctor']
   }
+
   const ctorSpec = importedCtorNewOpMap.get(name)
+
   if (ctorSpec) {
     const [op, arcMsg] = ctorSpec
-    if (arcMsg && env.state.noArc) return makeUniqueCtorFn(env, name)
+    if (arcMsg && env.state.noArc) {
+      return makeUniqueCtorFn(env, name)
+    }
     return wrapBuiltinFn(env, site, {
       kind: 'builtin_fn',
       op,
@@ -94,6 +100,7 @@ export function materializeBuiltinCtor(env: ScopeEnv, site: Node, name: string):
       arcMsg: arcMsg ?? undefined,
     })
   }
+
   return makeUniqueCtorFn(env, name)
 }
 
@@ -104,16 +111,26 @@ export function materializeNamespace(
   seen = new Set<Exports>(),
 ): IR {
   const argvBinding = exports.get('argv')
+
   if (argvBinding?.kind === 'builtin_val' && argvBinding.op === 'process_argv') {
     return ['builtin', 'process_object']
   }
-  if (seen.has(exports)) return ['object']
+
+  if (seen.has(exports)) {
+    return ['object']
+  }
+
   seen.add(exports)
   const entries: IR[] = []
+
   for (const [k, b] of exports) {
-    if (!b || k === 'default') continue
+    if (!b || k === 'default') {
+      continue
+    }
     if (b.kind === 'builtin_fn') {
-      if (b.needsArc && env.state.noArc) continue
+      if (b.needsArc && env.state.noArc) {
+        continue
+      }
       env.state.objectMethods.add(k)
       entries.push(['str', k], wrapBuiltinFn(env, site, b))
     } else if (b.kind === 'builtin_val') {
@@ -130,14 +147,19 @@ export function materializeNamespace(
       entries.push(['str', k], materializeBuiltinCtor(env, site, b.name))
     }
   }
+
   return ['object', ...entries]
 }
 
 export function materializeDynamicImportNamespace(env: ScopeEnv, site: Node, exports: Exports): IR {
   const base = materializeNamespace(env, site, exports)
-  if (base[0] !== 'object') return base
+  if (base[0] !== 'object') {
+    return base
+  }
   const def = exports.get('default')
-  if (def?.kind === 'value') return [...base, ['str', 'default'], ['global', def.id]]
+  if (def?.kind === 'value') {
+    return [...base, ['str', 'default'], ['global', def.id]]
+  }
   if (def?.kind === 'fn') {
     env.state.objectMethods.add('default')
     return [...base, ['str', 'default'], ['named', def.id, callbackArity(def.n.params)]]
@@ -146,12 +168,14 @@ export function materializeDynamicImportNamespace(env: ScopeEnv, site: Node, exp
 }
 
 export function isProcessEnvMember(env: ScopeEnv, n: MemberExpression): boolean {
-  return (
-    !n.computed &&
-    n.property.type === 'Identifier' &&
-    n.property.name === 'env' &&
-    env.builtin(n.object, 'process')
-  )
+  if (n.computed || n.property.type !== 'Identifier' || n.property.name !== 'env') {
+    return false
+  }
+  if (env.builtin(n.object, 'process')) {
+    return true
+  }
+  const b = env.namespace(n)
+  return b?.kind === 'builtin_val' && b.op === 'process_env'
 }
 
 export function lowerProcessMember(
@@ -160,11 +184,15 @@ export function lowerProcessMember(
   expr: (env: ScopeEnv, x: Node | null) => IR,
 ): IR | null {
   const obj = n.object
+
   if (obj.type === 'MemberExpression' && isProcessEnvMember(env, obj)) {
-    if (n.property.type === 'PrivateIdentifier') env.unit.fail(n)
+    if (n.property.type === 'PrivateIdentifier') {
+      env.unit.fail(n)
+    }
     const key: IR = n.computed ? expr(env, n.property) : ['str', n.property.name]
     return ['builtin', 'process_env_get', key]
   }
+
   if (
     obj.type === 'MemberExpression' &&
     env.builtin(obj.object, 'process') &&
@@ -176,8 +204,10 @@ export function lowerProcessMember(
     typeof n.property.value === 'number' &&
     Number.isSafeInteger(n.property.value) &&
     n.property.value >= 2
-  )
+  ) {
     return ['argv', n.property.value - 1]
+  }
+
   if (
     obj.type === 'MemberExpression' &&
     !obj.computed &&
@@ -191,11 +221,15 @@ export function lowerProcessMember(
     (n.property.name === 'isTTY' ||
       ((obj.property.name === 'stdout' || obj.property.name === 'stderr') &&
         (n.property.name === 'columns' || n.property.name === 'rows')))
-  )
+  ) {
     return ['builtin', `process_${obj.property.name}_${n.property.name}`]
+  }
+
   if (env.builtin(obj, 'process') && !n.computed && n.property.type === 'Identifier') {
     const prop = n.property.name
-    if (prop === 'exitCode') return ['builtin', 'process_get_exitCode']
+    if (prop === 'exitCode') {
+      return ['builtin', 'process_get_exitCode']
+    }
     if (
       prop === 'defaultApp' ||
       prop === 'type' ||
@@ -204,12 +238,18 @@ export function lowerProcessMember(
       prop === 'noDeprecation' ||
       prop === 'throwDeprecation' ||
       prop === 'traceDeprecation'
-    )
+    ) {
       return ['undefined']
-    if (prop === 'connected') return ['builtin', 'process_connected']
-    if (prop === 'send') return ['builtin', 'process_get_send']
-    if (prop === 'stdin' || prop === 'stdout' || prop === 'stderr')
+    }
+    if (prop === 'connected') {
+      return ['builtin', 'process_connected']
+    }
+    if (prop === 'send') {
+      return ['builtin', 'process_get_send']
+    }
+    if (prop === 'stdin' || prop === 'stdout' || prop === 'stderr') {
       return ['get', ['builtin', 'process_object'], ['str', prop]]
+    }
     if (
       [
         'cwd',
@@ -259,10 +299,12 @@ export function lowerProcessMember(
         'allowedNodeEnvironmentFlags',
         'sourceMapsEnabled',
       ].includes(prop)
-    )
+    ) {
       return ['builtin', `process_${prop}`]
+    }
     env.unit.fail(n, `unsupported process.${prop}`)
   }
+
   return null
 }
 
@@ -287,24 +329,35 @@ export function lowerProcessCall(
   c: MemberExpression,
   evalArgs: () => IR[],
 ): IR | null {
-  if (c.computed || c.property.type !== 'Identifier') return null
+  if (c.computed || c.property.type !== 'Identifier') {
+    return null
+  }
+
   const name = c.property.name
+
   if (env.builtin(c.object, 'process')) {
     if (name === 'nextTick') {
-      if (env.state.noArc) env.unit.fail(n, 'process.nextTick requires ARC')
+      if (env.state.noArc) {
+        env.unit.fail(n, 'process.nextTick requires ARC')
+      }
       env.state.control = env.state.exceptions = true
       return ['builtin', 'process_nextTick', ...evalArgs()]
     }
     if (name === 'getBuiltinModule') {
       const arg0 = n.arguments[0]
-      if (arg0?.type !== 'Literal' || typeof arg0.value !== 'string')
+      if (arg0?.type !== 'Literal' || typeof arg0.value !== 'string') {
         env.unit.fail(n, 'process.getBuiltinModule requires a static module specifier string')
+      }
       const mod = resolveBuiltinModule(arg0.value)
-      if (!mod) return ['undefined']
+      if (!mod) {
+        return ['undefined']
+      }
       return materializeNamespace(env, n, mod)
     }
     if (name === 'setUncaughtExceptionCaptureCallback') {
-      if (env.state.noArc) env.unit.fail(n, 'process uncaught capture requires ARC')
+      if (env.state.noArc) {
+        env.unit.fail(n, 'process uncaught capture requires ARC')
+      }
       env.state.control = env.state.exceptions = true
       return ['builtin', 'process_setUncaughtExceptionCaptureCallback', ...evalArgs()]
     }
@@ -332,15 +385,20 @@ export function lowerProcessCall(
       name === 'constrainedMemory' ||
       name === 'getActiveResourcesInfo' ||
       name === 'hasUncaughtExceptionCaptureCallback'
-    )
+    ) {
       return ['builtin', `process_${name}`, ...evalArgs()]
+    }
     if (name === 'send' || name === 'disconnect') {
-      if (env.state.noArc) env.unit.fail(n, `process.${name} requires ARC`)
+      if (env.state.noArc) {
+        env.unit.fail(n, `process.${name} requires ARC`)
+      }
       env.state.control = env.state.exceptions = true
       return ['builtin', `process_${name}`, ...evalArgs()]
     }
     if (procEvents.has(name)) {
-      if (env.state.noArc) env.unit.fail(n, 'process events require ARC')
+      if (env.state.noArc) {
+        env.unit.fail(n, 'process events require ARC')
+      }
       env.state.control = env.state.exceptions = true
       return ['builtin', `process_${name}`, ...evalArgs()]
     }
@@ -349,12 +407,15 @@ export function lowerProcessCall(
       return ['builtin', 'process_binding', ...evalArgs()]
     }
     if (name === 'dlopen') {
-      if (env.state.noArc) env.unit.fail(n, 'process.dlopen requires ARC')
+      if (env.state.noArc) {
+        env.unit.fail(n, 'process.dlopen requires ARC')
+      }
       env.state.control = env.state.exceptions = true
       return ['builtin', 'process_dlopen', ...evalArgs()]
     }
     env.unit.fail(n, `unsupported process.${name}`)
   }
+
   if (
     c.object.type === 'MemberExpression' &&
     !c.object.computed &&
@@ -363,18 +424,24 @@ export function lowerProcessCall(
   ) {
     const sub = c.object.property.name
     if (sub === 'hrtime') {
-      if (name !== 'bigint') env.unit.fail(n, `unsupported process.hrtime.${name}`)
+      if (name !== 'bigint') {
+        env.unit.fail(n, `unsupported process.hrtime.${name}`)
+      }
       return ['builtin', 'process_hrtime_bigint', ...evalArgs()]
     }
     if (sub === 'memoryUsage') {
-      if (name !== 'rss') env.unit.fail(n, `unsupported process.memoryUsage.${name}`)
+      if (name !== 'rss') {
+        env.unit.fail(n, `unsupported process.memoryUsage.${name}`)
+      }
       return ['builtin', 'process_memoryUsage_rss', ...evalArgs()]
     }
     if (sub === 'stdout' || sub === 'stderr') {
-      if (name !== 'write' && name !== 'hasColors')
+      if (name !== 'write' && name !== 'hasColors') {
         env.unit.fail(n, `unsupported process.${sub}.${name}`)
+      }
       return ['builtin', `process_${sub}_${name}`, ...evalArgs()]
     }
   }
+
   return null
 }

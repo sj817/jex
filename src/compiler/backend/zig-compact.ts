@@ -62,14 +62,22 @@ const OP_PAIRS: Readonly<Record<number, string>> = {
   62: '>=',
 }
 function needsTokenSpace(prev: number, next: number): boolean {
-  if (prev === 0 || next === 0) return false
-  if (isWordChar(prev) && isWordChar(next)) return true
-  if (isDigit(prev) && next === 0x2e) return true
+  if (prev === 0 || next === 0) {
+    return false
+  }
+  if (isWordChar(prev) && isWordChar(next)) {
+    return true
+  }
+  if (isDigit(prev) && next === 0x2e) {
+    return true
+  }
   return OP_PAIRS[prev]?.includes(String.fromCharCode(next)) ?? false
 }
 function peekWord(line: string, start: number): string {
   let i = start
-  while (i < line.length && isWordChar(line.charCodeAt(i))) i++
+  while (i < line.length && isWordChar(line.charCodeAt(i))) {
+    i++
+  }
   return line.slice(start, i)
 }
 function unescapeDoubleQuotedString(src: string, start: number): { text: string; end: number } {
@@ -146,7 +154,9 @@ function compactCodeLine(line: string): string {
       break
     }
     if (c === 0x5c && line.charCodeAt(i + 1) === 0x5c) {
-      if (pendingSpace && needsTokenSpace(lastCode, c)) out.push(' ')
+      if (pendingSpace && needsTokenSpace(lastCode, c)) {
+        out.push(' ')
+      }
       out.push(line.slice(i))
       return out.join('')
     }
@@ -164,7 +174,9 @@ function compactCodeLine(line: string): string {
           lastCode !== 0x7b &&
           lastCode !== 0x2c &&
           lastCode !== 0x3b)
-      if (keep) out.push(' ')
+      if (keep) {
+        out.push(' ')
+      }
       mirrorSpace = keep && (!isWordChar(c) || isBinKw || isConcat)
       pendingSpace = false
     }
@@ -199,7 +211,9 @@ function compactCodeLine(line: string): string {
     }
     const tok = line.slice(start, i)
     out.push(tok)
-    if (BIN_OP_KW.has(tok)) mirrorSpace = true
+    if (BIN_OP_KW.has(tok)) {
+      mirrorSpace = true
+    }
     lastCode = line.charCodeAt(i - 1)
   }
 
@@ -208,19 +222,25 @@ function compactCodeLine(line: string): string {
 
 function isColdOneShotHeader(trimmed: string): boolean {
   for (const re of COLD_FN_PATTERNS) {
-    if (re.test(trimmed)) return true
+    if (re.test(trimmed)) {
+      return true
+    }
   }
   return false
 }
 
 function hoistFnMetaFiles(zigSrc: string): string {
   const match = FN_META_BLOCK_RE.exec(zigSrc)
-  if (!match) return zigSrc
+  if (!match) {
+    return zigSrc
+  }
   const block = match[0]
   const counts = new Map<string, number>()
   for (const m of block.matchAll(FN_META_FILE_RE)) {
     const lit = m[1]
-    if (lit && lit.length >= 16) counts.set(lit, (counts.get(lit) ?? 0) + 1)
+    if (lit && lit.length >= 16) {
+      counts.set(lit, (counts.get(lit) ?? 0) + 1)
+    }
   }
   const aliases = new Map<string, string>()
   const decls: string[] = []
@@ -234,7 +254,9 @@ function hoistFnMetaFiles(zigSrc: string): string {
       idx++
     }
   }
-  if (decls.length === 0) return zigSrc
+  if (decls.length === 0) {
+    return zigSrc
+  }
   const newBlock = block.replace(FN_META_FILE_RE, (full: string, lit: string): string => {
     const alias = aliases.get(lit)
     return alias ? `.file = ${alias}` : full
@@ -268,8 +290,12 @@ function compactLinesAndTokens(zigSrc: string): string {
     const isLineLiteral = leadTrimmed.startsWith('\\\\')
     const isDocComment = leadTrimmed.startsWith('///') || leadTrimmed.startsWith('//!')
     const trimmed = isLineLiteral ? leadTrimmed : leadTrimmed.trimEnd()
-    if (trimmed.length === 0) continue
-    if (trimmed.startsWith('//') && !isDocComment) continue
+    if (trimmed.length === 0) {
+      continue
+    }
+    if (trimmed.startsWith('//') && !isDocComment) {
+      continue
+    }
     if (injectCold) {
       injectCold = false
       if (
@@ -284,7 +310,9 @@ function compactLinesAndTokens(zigSrc: string): string {
       out.push(trimmed)
     } else {
       const compactedLine = compactCodeLine(trimmed)
-      if (compactedLine.length > 0) out.push(compactedLine)
+      if (compactedLine.length > 0) {
+        out.push(compactedLine)
+      }
     }
     if (!isLineLiteral && !isDocComment && isColdOneShotHeader(trimmed)) {
       injectCold = true
@@ -295,7 +323,9 @@ function compactLinesAndTokens(zigSrc: string): string {
 }
 
 export function compactGeneratedZig(zigSrc: string): string {
-  if (zigSrc.length === 0) return zigSrc
+  if (zigSrc.length === 0) {
+    return zigSrc
+  }
   const normalized = zigSrc.replace(/\r\n/g, '\n')
   const prepared = stripDeadTopFlow(hoistFnMetaFiles(normalized))
   return compactLinesAndTokens(prepared)

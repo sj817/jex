@@ -99,7 +99,9 @@ function acquireLock(lockDir: string) {
       mkdirSync(lockDir)
       return
     } catch {
-      if (Date.now() > deadline) throw Error(`timed out waiting for native dep lock: ${lockDir}`)
+      if (Date.now() > deadline) {
+        throw Error(`timed out waiting for native dep lock: ${lockDir}`)
+      }
       sleepMs(150)
     }
   }
@@ -113,29 +115,40 @@ function verifySha256(filePath: string, expected: string): boolean {
 async function ensureArchive(archivesDir: string, spec: DepSpec): Promise<string> {
   mkdirSync(archivesDir, { recursive: true })
   const dst = join(archivesDir, spec.archive)
-  if (existsSync(dst) && verifySha256(dst, spec.sha256)) return dst
+  if (existsSync(dst) && verifySha256(dst, spec.sha256)) {
+    return dst
+  }
 
   const offlineDir = process.env.JEX_NATIVE_DEPS_DIR
   if (offlineDir) {
     const src = join(offlineDir, spec.archive)
-    if (!existsSync(src)) throw Error(`offline native dep missing: ${src}`)
-    if (!verifySha256(src, spec.sha256)) throw Error(`SHA-256 mismatch for ${src}`)
+    if (!existsSync(src)) {
+      throw Error(`offline native dep missing: ${src}`)
+    }
+    if (!verifySha256(src, spec.sha256)) {
+      throw Error(`SHA-256 mismatch for ${src}`)
+    }
     copyFileSync(src, dst)
     return dst
   }
 
   const res = await fetch(spec.url)
-  if (!res.ok) throw Error(`failed to download ${spec.url}: HTTP ${res.status}`)
+  if (!res.ok) {
+    throw Error(`failed to download ${spec.url}: HTTP ${res.status}`)
+  }
   const buf = Buffer.from(await res.arrayBuffer())
   const actual = createHash('sha256').update(buf).digest('hex')
-  if (actual !== spec.sha256)
+  if (actual !== spec.sha256) {
     throw Error(`SHA-256 mismatch for ${spec.archive}: expected ${spec.sha256}, got ${actual}`)
+  }
   const staged = `${dst}.${process.pid}.tmp`
   writeFileSync(staged, buf)
   try {
     renameSync(staged, dst)
   } catch {
-    if (!existsSync(dst)) copyFileSync(staged, dst)
+    if (!existsSync(dst)) {
+      copyFileSync(staged, dst)
+    }
     rmSync(staged, { force: true })
   }
   return dst
@@ -143,23 +156,33 @@ async function ensureArchive(archivesDir: string, spec: DepSpec): Promise<string
 
 function runTool(exe: string, args: string[], cwd?: string) {
   const p = spawnSync(exe, args, { cwd, stdio: 'inherit', windowsHide: true })
-  if (p.error) throw p.error
-  if (p.status !== 0) throw Error(`${exe} failed (${p.signal || p.status})`)
+  if (p.error) {
+    throw p.error
+  }
+  if (p.status !== 0) {
+    throw Error(`${exe} failed (${p.signal || p.status})`)
+  }
 }
 
 function findExtractedRoot(extractDir: string): string {
   const entries = readdirSync(extractDir, { withFileTypes: true })
-  if (entries.length === 1 && entries[0].isDirectory()) return join(extractDir, entries[0].name)
+  if (entries.length === 1 && entries[0].isDirectory()) {
+    return join(extractDir, entries[0].name)
+  }
   return extractDir
 }
 
 function collectSources(rootDir: string, spec: DepSpec): string[] {
   const out: string[] = []
-  for (const rel of spec.sources ?? []) out.push(join(rootDir, rel))
+  for (const rel of spec.sources ?? []) {
+    out.push(join(rootDir, rel))
+  }
   for (const dirRel of spec.sourceDirs ?? []) {
     const dir = join(rootDir, dirRel)
     for (const item of readdirSync(dir, { withFileTypes: true })) {
-      if (item.isFile() && item.name.endsWith('.c')) out.push(join(dir, item.name))
+      if (item.isFile() && item.name.endsWith('.c')) {
+        out.push(join(dir, item.name))
+      }
     }
   }
   return out.sort()
@@ -170,8 +193,11 @@ function runToolAsync(exe: string, args: string[]): Promise<void> {
     const child = spawn(exe, args, { stdio: 'inherit', windowsHide: true })
     child.on('error', rej)
     child.on('close', (code, sig) => {
-      if (code === 0) res()
-      else rej(Error(`${exe} failed (${sig || code})`))
+      if (code === 0) {
+        res()
+      } else {
+        rej(Error(`${exe} failed (${sig || code})`))
+      }
     })
   })
 }
@@ -197,8 +223,22 @@ async function compileObjectsParallel(
 
 function depTag(spec: DepSpec): string {
   const h = createHash('sha256')
-  if (spec.shim) h.update(readFileSync(join(repoRoot, spec.shim)))
-  if (spec.id === 'sqlite') h.update(spec.cflags.join('\0'))
+  if (spec.shim) {
+    h.update(readFileSync(join(repoRoot, spec.shim)))
+    if (spec.shim.includes('mbedtls')) {
+      const nodeDir = join(repoRoot, 'src/runtime/node')
+      const hdrs = readdirSync(nodeDir)
+        .filter((n) => n.startsWith('c-shim-mbedtls-') && n.endsWith('.h'))
+        .sort()
+      for (const hdr of hdrs) {
+        h.update(hdr)
+        h.update(readFileSync(join(nodeDir, hdr)))
+      }
+    }
+  }
+  if (spec.id === 'sqlite') {
+    h.update(spec.cflags.join('\0'))
+  }
   const suffix = spec.shim || spec.id === 'sqlite' ? `-${h.digest('hex').slice(0, 8)}` : ''
   return `${spec.id}-${spec.version}${suffix}-${process.platform}-${process.arch}`
 }
@@ -208,14 +248,18 @@ async function ensureSingleDep(cacheDir: string, tmpDir: string, spec: DepSpec):
   const tag = depTag(spec)
   const outDir = join(depsRoot, tag)
   const libPath = join(outDir, `lib${spec.id}.a`)
-  if (existsSync(libPath)) return libPath
+  if (existsSync(libPath)) {
+    return libPath
+  }
 
   mkdirSync(depsRoot, { recursive: true })
   mkdirSync(tmpDir, { recursive: true })
   const lockDir = join(depsRoot, `${tag}.lock`)
   acquireLock(lockDir)
   try {
-    if (existsSync(libPath)) return libPath
+    if (existsSync(libPath)) {
+      return libPath
+    }
     const archivePath = await ensureArchive(join(depsRoot, 'archives'), spec)
     const work = mkdtempSync(join(tmpDir, `dep-${spec.id}-`))
     try {
@@ -227,8 +271,12 @@ async function ensureSingleDep(cacheDir: string, tmpDir: string, spec: DepSpec):
       const srcRoot = findExtractedRoot(extractDir)
       const includes = spec.includeDirs.map((d) => `-I${join(srcRoot, d)}`)
       const sources = collectSources(srcRoot, spec)
-      if (spec.shim) sources.push(join(repoRoot, spec.shim))
-      if (!sources.length) throw Error(`no C sources found for native dep ${spec.id}`)
+      if (spec.shim) {
+        sources.push(join(repoRoot, spec.shim))
+      }
+      if (!sources.length) {
+        throw Error(`no C sources found for native dep ${spec.id}`)
+      }
       const objs = await compileObjectsParallel(sources, objDir, spec.cflags, includes)
       mkdirSync(outDir, { recursive: true })
       const stagedLib = join(work, `lib${spec.id}.a`)
@@ -236,7 +284,9 @@ async function ensureSingleDep(cacheDir: string, tmpDir: string, spec: DepSpec):
       try {
         renameSync(stagedLib, libPath)
       } catch {
-        if (!existsSync(libPath)) copyFileSync(stagedLib, libPath)
+        if (!existsSync(libPath)) {
+          copyFileSync(stagedLib, libPath)
+        }
       }
       return libPath
     } finally {
@@ -254,10 +304,18 @@ export type NativeDepLink = {
 
 export function requiredNativeDeps(f: RuntimeFeatures): NativeDepId[] {
   const list: NativeDepId[] = []
-  if (f.sqlite) list.push('sqlite')
-  if (f.brotli) list.push('brotli')
-  if (f.mbedtls) list.push('mbedtls')
-  if (f.http2) list.push('nghttp2')
+  if (f.sqlite) {
+    list.push('sqlite')
+  }
+  if (f.brotli) {
+    list.push('brotli')
+  }
+  if (f.mbedtls) {
+    list.push('mbedtls')
+  }
+  if (f.http2) {
+    list.push('nghttp2')
+  }
   return list
 }
 
@@ -272,12 +330,16 @@ export async function ensureNativeDeps(
     const spec = DEPS[id]
     libs.push(await ensureSingleDep(cacheDir, tmpDir, spec))
     if (process.platform === 'win32') {
-      for (const fl of spec.winLibs ?? []) flags.add(fl)
+      for (const fl of spec.winLibs ?? []) {
+        flags.add(fl)
+      }
     }
   }
   if (f.napi) {
     flags.add('-rdynamic')
-    if (process.platform !== 'win32') flags.add('-lc')
+    if (process.platform !== 'win32') {
+      flags.add('-lc')
+    }
   }
   return { libs, linkFlags: [...flags] }
 }

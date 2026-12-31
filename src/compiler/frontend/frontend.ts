@@ -36,7 +36,10 @@ import { ScopeEnv } from './scope.ts'
 import { analyzeNativeTypes } from './type-infer.ts'
 
 function emitClassHomeInits(env: ScopeEnv, code: IR[]) {
-  if (!env.home) return
+  if (!env.home) {
+    return
+  }
+
   const homeSlot = env.home.slot
   const keyOf = (item: { computed: boolean; key: Node }): IR =>
     item.computed
@@ -49,9 +52,11 @@ function emitClassHomeInits(env: ScopeEnv, code: IR[]) {
               ? item.key.name
               : '',
         ]
+
   for (const f of env.home.fields ?? []) {
     code.push(['defineOwn', keyOf(f), f.value ? lowerExpr(env, f.value) : ['undefined']])
   }
+
   for (const item of env.home.staticItems ?? []) {
     if (item.type === 'StaticBlock') {
       code.push(env.scoped(() => ['block', ...lowerSequence(env, item.body)]))
@@ -59,6 +64,7 @@ function emitClassHomeInits(env: ScopeEnv, code: IR[]) {
       code.push(['defineOwn', keyOf(item), item.value ? lowerExpr(env, item.value) : ['undefined']])
     }
   }
+
   for (const cm of env.home.computedMembers ?? []) {
     code.push([
       'discard',
@@ -94,6 +100,7 @@ function compileFunction(
     }
     return compileAsyncFunction(state, unit, params, body, options)
   }
+
   const realParams = runtimeParams(params)
   const fixed = realParams.length - Number(realParams.at(-1)?.type === 'RestElement')
   const env = new ScopeEnv(
@@ -113,41 +120,61 @@ function compileFunction(
     options.sharedCaptured,
   )
   const paramNames = new Set<string>()
+
   for (const p of realParams) {
     env.reserve(p)
-    for (const id of bindings(p)) paramNames.add(id.name)
+    for (const id of bindings(p)) {
+      paramNames.add(id.name)
+    }
   }
+
   const code: IR[] = realParams.flatMap((p, i) =>
     p.type === 'RestElement'
       ? lowerBind(env, p.argument, ['rest', i], 'let')
       : lowerBind(env, p, ['parameter', i], 'let'),
   )
+
   if (options.top) {
-    for (const id of unit.varGlobals) code.push(['globalInit', id, ['undefined']])
+    for (const id of unit.varGlobals) {
+      code.push(['globalInit', id, ['undefined']])
+    }
   } else if (Array.isArray(body)) {
     code.push(...hoistFunctionVars(env, body, paramNames))
   }
+
   emitClassHomeInits(env, code)
-  if (Array.isArray(body)) code.push(...lowerSequence(env, body))
-  else code.push(['return', lowerExpr(env, body)])
+
+  if (Array.isArray(body)) {
+    code.push(...lowerSequence(env, body))
+  } else {
+    code.push(['return', lowerExpr(env, body)])
+  }
+
   if (env.home?.kind === 'ctor' && env.home.derived && !env.ready) {
     unit.fail(
       Array.isArray(body) ? (body[0] ?? unit.body[0]) : body,
       'derived constructor must call super()',
     )
   }
+
   for (const [name, slot] of env.selfSlots) {
     const sf = env.selfFns.get(name)
-    if (sf) code.unshift(['init', slot.slot, ['selfClosure', sf.id, sf.arity]])
+    if (sf) {
+      code.unshift(['init', slot.slot, ['selfClosure', sf.id, sf.arity]])
+    }
   }
+
   if (env.argumentsSlot) {
     const argRef = env.argumentsSlot
     const argInit: IR = ['init', argRef.slot, ['rest', 0]]
     env.fixups.push(() => {
-      if (needsCell(argRef, env.state.noArc)) argInit[2] = ['array', ['rest', 0]]
+      if (needsCell(argRef, env.state.noArc)) {
+        argInit[2] = ['array', ['rest', 0]]
+      }
     })
     code.unshift(argInit)
   }
+
   return [fixed, env.count, code]
 }
 
@@ -161,12 +188,26 @@ function collectReferencedGlobals(functions: Compiled[]): Set<number> {
     ) {
       used.add(ir[1])
     }
-    for (const item of ir) if (Array.isArray(item)) walk(item)
+    for (const item of ir) {
+      if (Array.isArray(item)) {
+        walk(item)
+      }
+    }
   }
+
   for (const fn of functions) {
-    for (const stmt of fn[2]) walk(stmt)
-    if (fn[3]) for (const st of fn[3]) for (const stmt of st[2]) walk(stmt)
+    for (const stmt of fn[2]) {
+      walk(stmt)
+    }
+    if (fn[3]) {
+      for (const st of fn[3]) {
+        for (const stmt of st[2]) {
+          walk(stmt)
+        }
+      }
+    }
   }
+
   return used
 }
 
@@ -210,6 +251,7 @@ export function lower(
   // bodies unreachable from their calls. Even unused code is validated first.
   const hasTopAwait = graph.units.some((u) => u.body.some((s) => nodeHasSuspend(s)))
   let entry: Compiled
+
   if (hasTopAwait) {
     if (noArc) {
       const site = graph.units.find((u) => u.body.some((s) => nodeHasSuspend(s)))?.body[0] ?? {}
@@ -224,10 +266,15 @@ export function lower(
       entry[2].push(['block', ...body])
     }
   }
+
   for (const unit of graph.units) {
     for (const { id, n } of unit.functions) {
-      if (n.async && state.noArc) unit.fail(n, 'Promise and async require ARC')
-      if (n.generator && state.noArc) unit.fail(n, 'generators require ARC')
+      if (n.async && state.noArc) {
+        unit.fail(n, 'Promise and async require ARC')
+      }
+      if (n.generator && state.noArc) {
+        unit.fail(n, 'generators require ARC')
+      }
       state.fnMeta[id] = [n.id?.name ?? '', unit.file, unit.lineOf(n.start)]
       state.all[id] = compileFunction(state, unit, n.params, n.body?.body ?? [], {
         hasThis: true,
@@ -237,12 +284,22 @@ export function lower(
       })
     }
   }
-  for (const finish of state.fixups) finish()
+
+  for (const finish of state.fixups) {
+    finish()
+  }
+
   const entryFile = graph.units.at(-1)?.file ?? file
   const pureFnIds = new Set<number>()
+
   for (const unit of graph.units) {
-    if (unit.noSideEffectsFns) for (const id of unit.noSideEffectsFns) pureFnIds.add(id)
+    if (unit.noSideEffectsFns) {
+      for (const id of unit.noSideEffectsFns) {
+        pureFnIds.add(id)
+      }
+    }
   }
+
   const initialShake = treeShake(
     entry,
     ['', entryFile, 1],
@@ -266,12 +323,16 @@ export function lower(
     ? graph.lazyJson.filter(([id]) => usedGlobals.has(id))
     : []
   const features = collectFeatures(functions)
-  if (lazyJson.length > 0) features.json = true
+
+  if (lazyJson.length > 0) {
+    features.json = true
+  }
   const nativeMeta = analyzeNativeTypes(functions, {
     hasBigInt: features.bigint,
     hasSymbol: features.symbol,
   })
   const needsEx = state.exceptions || features.bigint || features.symbol
+
   return {
     functions,
     fnMeta,

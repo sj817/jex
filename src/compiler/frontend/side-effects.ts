@@ -70,6 +70,7 @@ function globToRegExp(raw: string): RegExp {
   const normalized = raw.replaceAll('\\', '/').replace(/^\.\//, '')
   const caseFlag = process.platform === 'win32' ? 'i' : ''
   let re = '^'
+
   for (let i = 0; i < normalized.length; i++) {
     const ch = normalized[i]
     if (ch === '*') {
@@ -112,12 +113,16 @@ function globToRegExp(raw: string): RegExp {
       re += ch
     }
   }
+
   re += '$'
+
   return new RegExp(re, caseFlag)
 }
 
 function parseSideEffectsField(value: unknown): SideEffectsPolicy {
-  if (value === false) return { kind: 'none' }
+  if (value === false) {
+    return { kind: 'none' }
+  }
   if (Array.isArray(value)) {
     const patterns: RegExp[] = []
     for (const item of value) {
@@ -133,9 +138,13 @@ function parseSideEffectsField(value: unknown): SideEffectsPolicy {
 function readPkgPolicy(dir: string): CachedPkg | null {
   const pkgJsonPath = join(dir, 'package.json')
   try {
-    if (!existsSync(pkgJsonPath) || !statSync(pkgJsonPath).isFile()) return null
+    if (!existsSync(pkgJsonPath) || !statSync(pkgJsonPath).isFile()) {
+      return null
+    }
     const parsed: unknown = JSON.parse(readFileSync(pkgJsonPath, 'utf8'))
-    if (!isRecord(parsed)) return null
+    if (!isRecord(parsed)) {
+      return null
+    }
     return { root: dir, policy: parseSideEffectsField(parsed.sideEffects) }
   } catch {
     return null
@@ -147,6 +156,7 @@ function findCachedPkgPolicy(filePath: string): CachedPkg | null {
   const visited: string[] = []
   let dir = startDir
   let found: CachedPkg | null = null
+
   while (true) {
     const cached = pkgPolicyCache.get(dir)
     if (cached !== undefined) {
@@ -160,33 +170,53 @@ function findCachedPkgPolicy(filePath: string): CachedPkg | null {
       break
     }
     visited.push(dir)
-    if (basename(dir) === 'node_modules') break
+    if (basename(dir) === 'node_modules') {
+      break
+    }
     const parent = dirname(dir)
-    if (parent === dir) break
+    if (parent === dir) {
+      break
+    }
     dir = parent
   }
-  for (const d of visited) pkgPolicyCache.set(d, found)
+
+  for (const d of visited) {
+    pkgPolicyCache.set(d, found)
+  }
+
   return found
 }
 
 export function isFileSideEffectFree(filePath: string): boolean {
   const pkg = findCachedPkgPolicy(filePath)
-  if (!pkg) return false
-  if (pkg.policy.kind === 'all') return false
-  if (pkg.policy.kind === 'none') return true
+  if (!pkg) {
+    return false
+  }
+  if (pkg.policy.kind === 'all') {
+    return false
+  }
+  if (pkg.policy.kind === 'none') {
+    return true
+  }
   const rel = relative(pkg.root, resolve(filePath)).replaceAll('\\', '/')
   const base = basename(rel)
   for (const re of pkg.policy.patterns) {
-    if (re.test(rel) || re.test(base)) return false
+    if (re.test(rel) || re.test(base)) {
+      return false
+    }
   }
   return true
 }
 
 export function getRequestedExports(n: ImportDeclaration): Set<string> | null {
-  if (n.specifiers.length === 0) return null
+  if (n.specifiers.length === 0) {
+    return null
+  }
   const needed = new Set<string>()
   for (const s of n.specifiers) {
-    if (s.type === 'ImportNamespaceSpecifier') return null
+    if (s.type === 'ImportNamespaceSpecifier') {
+      return null
+    }
     if (s.type === 'ImportDefaultSpecifier') {
       needed.add('default')
     } else if (s.type === 'ImportSpecifier' && s.importKind !== 'type') {
@@ -197,10 +227,13 @@ export function getRequestedExports(n: ImportDeclaration): Set<string> | null {
 }
 
 function isAmbientOrTypeStmt(n: Node): boolean {
-  if (n.type === 'EmptyStatement') return true
+  if (n.type === 'EmptyStatement') {
+    return true
+  }
   if (n.type === 'ExpressionStatement' && 'directive' in n && typeof n.directive === 'string') {
     return true
   }
+
   if (
     n.type === 'TSDeclareFunction' ||
     n.type === 'TSTypeAliasDeclaration' ||
@@ -209,9 +242,15 @@ function isAmbientOrTypeStmt(n: Node): boolean {
   ) {
     return true
   }
-  if (n.type === 'ImportDeclaration' && n.importKind === 'type') return true
+
+  if (n.type === 'ImportDeclaration' && n.importKind === 'type') {
+    return true
+  }
+
   if (n.type === 'ExportNamedDeclaration') {
-    if (n.exportKind === 'type') return true
+    if (n.exportKind === 'type') {
+      return true
+    }
     if (!n.source && n.declaration) {
       const d = n.declaration
       if (
@@ -221,7 +260,9 @@ function isAmbientOrTypeStmt(n: Node): boolean {
       ) {
         return true
       }
-      if (d.type === 'FunctionDeclaration' && (!d.body || d.declare === true)) return true
+      if (d.type === 'FunctionDeclaration' && (!d.body || d.declare === true)) {
+        return true
+      }
       if (
         (d.type === 'TSModuleDeclaration' ||
           d.type === 'VariableDeclaration' ||
@@ -233,6 +274,7 @@ function isAmbientOrTypeStmt(n: Node): boolean {
       }
     }
   }
+
   return n.type === 'ExportAllDeclaration' && n.exportKind === 'type'
 }
 
@@ -240,12 +282,19 @@ export function inspectPureBarrel(body: readonly Stmt[]): BarrelInfo | null {
   const named: DeferredNamed[] = []
   const stars: DeferredStar[] = []
   const explicitNames = new Set<string>()
+
   for (const n of body) {
-    if (isAmbientOrTypeStmt(n)) continue
+    if (isAmbientOrTypeStmt(n)) {
+      continue
+    }
     if (n.type === 'ExportAllDeclaration') {
-      if (n.attributes.length > 0) return null
+      if (n.attributes.length > 0) {
+        return null
+      }
       const exportedNs = n.exported ? exportKey(n.exported) : undefined
-      if (exportedNs !== undefined) explicitNames.add(exportedNs)
+      if (exportedNs !== undefined) {
+        explicitNames.add(exportedNs)
+      }
       stars.push({
         site: n.source,
         node: n,
@@ -256,9 +305,13 @@ export function inspectPureBarrel(body: readonly Stmt[]): BarrelInfo | null {
       continue
     }
     if (n.type === 'ExportNamedDeclaration' && n.source && n.exportKind !== 'type') {
-      if (n.attributes.length > 0) return null
+      if (n.attributes.length > 0) {
+        return null
+      }
       for (const s of n.specifiers) {
-        if (s.exportKind === 'type') continue
+        if (s.exportKind === 'type') {
+          continue
+        }
         const exported = exportKey(s.exported)
         explicitNames.add(exported)
         named.push({
@@ -273,7 +326,11 @@ export function inspectPureBarrel(body: readonly Stmt[]): BarrelInfo | null {
     }
     return null
   }
-  if (named.length === 0 && stars.length === 0) return null
+
+  if (named.length === 0 && stars.length === 0) {
+    return null
+  }
+
   return { named, stars, explicitNames, fullyLoaded: false }
 }
 
@@ -283,11 +340,17 @@ export function selectBarrelBatches(
 ): { namedBatches: BarrelNamedBatch[]; starBatches: BarrelStarBatch[] } {
   const namedBySpec = new Map<string, BarrelNamedBatch>()
   const starBatches: BarrelStarBatch[] = []
-  if (info.fullyLoaded) return { namedBatches: [], starBatches }
+  if (info.fullyLoaded) {
+    return { namedBatches: [], starBatches }
+  }
 
   for (const entry of info.named) {
-    if (entry.loaded) continue
-    if (needed !== null && !needed.has(entry.exported)) continue
+    if (entry.loaded) {
+      continue
+    }
+    if (needed !== null && !needed.has(entry.exported)) {
+      continue
+    }
     entry.loaded = true
     let batch = namedBySpec.get(entry.site.value)
     if (!batch) {
@@ -299,7 +362,9 @@ export function selectBarrelBatches(
   }
 
   for (const star of info.stars) {
-    if (star.allLoaded) continue
+    if (star.allLoaded) {
+      continue
+    }
     if (star.exportedNs !== undefined) {
       if (needed === null || needed.has(star.exportedNs)) {
         star.allLoaded = true
@@ -314,14 +379,21 @@ export function selectBarrelBatches(
     }
     const delta = new Set<string>()
     for (const sym of needed) {
-      if (sym === 'default' || info.explicitNames.has(sym) || star.requested.has(sym)) continue
+      if (sym === 'default' || info.explicitNames.has(sym) || star.requested.has(sym)) {
+        continue
+      }
       star.requested.add(sym)
       delta.add(sym)
     }
-    if (delta.size > 0) starBatches.push({ star, requested: delta })
+    if (delta.size > 0) {
+      starBatches.push({ star, requested: delta })
+    }
   }
 
-  if (needed === null) info.fullyLoaded = true
+  if (needed === null) {
+    info.fullyLoaded = true
+  }
+
   return { namedBatches: [...namedBySpec.values()], starBatches }
 }
 
@@ -332,10 +404,19 @@ export function materializeBarrel(
   resolveDep: (site: StringLiteral, req: ReadonlySet<string> | null) => Exports,
 ): void {
   const info = rec.barrel
-  if (!info || info.fullyLoaded) return
+
+  if (!info || info.fullyLoaded) {
+    return
+  }
+
   const { namedBatches, starBatches } = selectBarrelBatches(info, needed)
-  if (namedBatches.length === 0 && starBatches.length === 0) return
+
+  if (namedBatches.length === 0 && starBatches.length === 0) {
+    return
+  }
+
   pathStack.push(rec.file)
+
   try {
     for (const batch of namedBatches) {
       const dep = resolveDep(batch.site, batch.requested)

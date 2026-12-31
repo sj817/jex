@@ -44,6 +44,7 @@ export const mathCalls = new Set(
 )
 
 export const jsonCalls = new Set(['parse', 'stringify', 'rawJSON', 'isRawJSON'])
+
 export const objectCalls = new Set([
   'keys',
   'values',
@@ -69,10 +70,13 @@ export const objectCalls = new Set([
   'isExtensible',
   'groupBy',
 ])
+
 export const mapStaticCalls = new Set(['groupBy'])
+
 export const regexStaticCalls = new Set(['escape'])
 
 export type RegexLitKind = 'test' | 'exec' | 'search' | 'replace' | 'split'
+
 export const regexLitBuiltins: Readonly<Record<RegexLitKind, string>> = {
   test: 'regex_lit_test',
   exec: 'regex_lit_exec',
@@ -80,6 +84,7 @@ export const regexLitBuiltins: Readonly<Record<RegexLitKind, string>> = {
   replace: 'regex_lit_replace',
   split: 'regex_lit_split',
 }
+
 export const regexAotBuiltins: Readonly<Record<RegexLitKind, string>> = {
   test: 'regex_aot_test',
   exec: 'regex_aot_exec',
@@ -87,7 +92,9 @@ export const regexAotBuiltins: Readonly<Record<RegexLitKind, string>> = {
   replace: 'regex_aot_replace',
   split: 'regex_aot_split',
 }
+
 export const iteratorStaticCalls = new Set(['from'])
+
 export const reflectCalls = new Set([
   'get',
   'set',
@@ -103,6 +110,7 @@ export const reflectCalls = new Set([
   'isExtensible',
   'preventExtensions',
 ])
+
 export const navigatorProps = new Set([
   'hardwareConcurrency',
   'platform',
@@ -110,8 +118,11 @@ export const navigatorProps = new Set([
   'language',
   'languages',
 ])
+
 export const bigintStaticCalls = new Set(['asIntN', 'asUintN'])
+
 export const symbolStaticCalls = new Set(['for', 'keyFor'])
+
 export const symbolWellKnown = new Set([
   'iterator',
   'asyncIterator',
@@ -122,6 +133,7 @@ export const symbolWellKnown = new Set([
   'species',
   'toPrimitive',
 ])
+
 export const errorSubclasses = [
   'Error',
   'TypeError',
@@ -133,9 +145,13 @@ export const errorSubclasses = [
   'AggregateError',
   'SuppressedError',
 ] as const
+
 export const arrayCalls = new Set(['isArray', 'from', 'fromAsync', 'of'])
+
 export const stringCalls = new Set(['fromCharCode', 'fromCodePoint', 'raw'])
+
 export const dateCalls = new Set(['now', 'parse', 'UTC'])
+
 export const promiseCalls = new Set([
   'resolve',
   'reject',
@@ -146,6 +162,7 @@ export const promiseCalls = new Set([
   'race',
   'any',
 ])
+
 export const perfCalls = new Set([
   'now',
   'mark',
@@ -156,10 +173,15 @@ export const perfCalls = new Set([
   'clearMarks',
   'clearMeasures',
 ])
+
 export const urlCalls = new Set(['canParse', 'parse', 'createObjectURL', 'revokeObjectURL'])
+
 export const responseCalls = new Set(['json', 'redirect', 'error'])
+
 export const abortSignalCalls = new Set(['abort', 'timeout', 'any'])
+
 export const arrayBufferCalls = new Set(['isView'])
+
 export const consoleCalls = new Set([
   'error',
   'warn',
@@ -180,7 +202,9 @@ export const consoleCalls = new Set([
   'trace',
   'dirxml',
 ])
+
 export const globalCryptoCalls = new Set(['randomUUID', 'getRandomValues'])
+
 export const subtleCalls = new Set([
   'digest',
   'generateKey',
@@ -195,13 +219,16 @@ export const subtleCalls = new Set([
   'wrapKey',
   'unwrapKey',
 ])
+
 export const webSocketConstants = new Map<string, number>([
   ['CONNECTING', 0],
   ['OPEN', 1],
   ['CLOSING', 2],
   ['CLOSED', 3],
 ])
+
 export const uint8Calls = new Set(['from', 'of'])
+
 export const bufferCalls = new Set([
   'alloc',
   'allocUnsafe',
@@ -215,6 +242,7 @@ export const bufferCalls = new Set([
   'compare',
   'copyBytesFrom',
 ])
+
 export const timerCalls = new Set([
   'setTimeout',
   'clearTimeout',
@@ -223,6 +251,7 @@ export const timerCalls = new Set([
   'setImmediate',
   'clearImmediate',
 ])
+
 export const numberCalls = new Set([
   'isNaN',
   'isFinite',
@@ -231,6 +260,7 @@ export const numberCalls = new Set([
   'parseInt',
   'parseFloat',
 ])
+
 export const globalCalls = new Set([
   'Number',
   'String',
@@ -259,6 +289,7 @@ export const globalCalls = new Set([
   'unescape',
   'structuredClone',
 ])
+
 export const throwingGlobalCalls = new Set([
   'BigInt',
   'Symbol',

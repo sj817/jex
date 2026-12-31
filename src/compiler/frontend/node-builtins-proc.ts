@@ -9,9 +9,11 @@ function fnBinding(
 ): BuiltinFnBinding {
   return { kind: 'builtin_fn', op, arity, throws, needsArc, arcMsg }
 }
+
 function valBinding(op: string): Binding {
   return { kind: 'builtin_val', op }
 }
+
 function makeStdinExports(): Exports {
   const msg = 'process.stdin stream requires ARC'
   return new Map([
@@ -28,6 +30,7 @@ function makeStdinExports(): Exports {
     ['destroy', fnBinding('process_stdin_destroy', 1, true, true, msg)],
   ])
 }
+
 function makeOutStreamExports(prefix: 'stdout' | 'stderr'): Exports {
   const noop = fnBinding('process_stdio_event_noop', 2, false, false)
   return new Map([
@@ -45,9 +48,12 @@ function makeOutStreamExports(prefix: 'stdout' | 'stderr'): Exports {
     ['emit', noop],
   ])
 }
+
 export function makeProcessModule(): Exports {
   const stdin = makeStdinExports()
+
   const stdout = makeOutStreamExports('stdout')
+
   const stderr = makeOutStreamExports('stderr')
   const root: Exports = new Map([
     ['argv', valBinding('process_argv')],
@@ -132,6 +138,7 @@ export function makeProcessModule(): Exports {
     ['stdout', { kind: 'namespace', exports: stdout }],
     ['stderr', { kind: 'namespace', exports: stderr }],
   ])
+
   const evMsg = 'process events require ARC'
   const evSpecs: readonly (readonly [string, number])[] = [
     ['on', 2],
@@ -147,8 +154,12 @@ export function makeProcessModule(): Exports {
     ['listeners', 1],
     ['eventNames', 0],
   ]
-  for (const [evName, arity] of evSpecs)
+
+  for (const [evName, arity] of evSpecs) {
     root.set(evName, fnBinding(`process_${evName}`, arity, true, true, evMsg))
+  }
+
   root.set('default', { kind: 'namespace', exports: root })
+
   return root
 }

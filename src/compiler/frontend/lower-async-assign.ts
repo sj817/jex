@@ -10,10 +10,13 @@ import { isProcessEnvMember } from './node-builtins.ts'
 
 export function lowerAsyncNew(ctx: AsyncCtx, n: NewExpression): IR {
   const { env } = ctx
+
   for (const errName of errorSubclasses) {
-    if (env.builtin(n.callee, errName))
+    if (env.builtin(n.callee, errName)) {
       return ['builtin', `error_new_${errName}`, ...lowerArgList(ctx, n.arguments)]
+    }
   }
+
   if (
     n.callee.type === 'MemberExpression' &&
     !n.callee.computed &&
@@ -21,19 +24,31 @@ export function lowerAsyncNew(ctx: AsyncCtx, n: NewExpression): IR {
     env.builtin(n.callee.object, 'Intl')
   ) {
     const op = intlCtors.get(n.callee.property.name)
-    if (!op) env.unit.fail(n, `unsupported new Intl.${n.callee.property.name}`)
+    if (!op) {
+      env.unit.fail(n, `unsupported new Intl.${n.callee.property.name}`)
+    }
     return ['builtin', op as string, ...lowerArgList(ctx, n.arguments)]
   }
+
   for (const [name, op] of importedCtorNewOps) {
-    if (env.importedCtor(n.callee, name)) return ['builtin', op, ...lowerArgList(ctx, n.arguments)]
+    if (env.importedCtor(n.callee, name)) {
+      return ['builtin', op, ...lowerArgList(ctx, n.arguments)]
+    }
   }
+
   for (const [name, op] of builtinNewOps) {
-    if (env.builtin(n.callee, name)) return ['builtin', op, ...lowerArgList(ctx, n.arguments)]
+    if (env.builtin(n.callee, name)) {
+      return ['builtin', op, ...lowerArgList(ctx, n.arguments)]
+    }
   }
-  if (env.builtin(n.callee, 'Buffer'))
+
+  if (env.builtin(n.callee, 'Buffer')) {
     env.unit.fail(n, 'use Buffer.from or Buffer.alloc instead of new Buffer')
+  }
+
   const rawC = lowerAsyncExpr(ctx, n.callee)
   const callee = n.arguments.some((a) => containsAwait(a)) ? spill(ctx, rawC) : rawC
+
   return [
     'invoke',
     ['target', 'construct', 0, callee, ['str', '']],
@@ -43,11 +58,15 @@ export function lowerAsyncNew(ctx: AsyncCtx, n: NewExpression): IR {
 
 export function lowerAsyncAssign(ctx: AsyncCtx, n: AssignmentExpression, discard = false): IR {
   const { env } = ctx
+
   if (n.operator === '=' && (n.left.type === 'ArrayPattern' || n.left.type === 'ObjectPattern')) {
     const val = spill(ctx, lowerAsyncExpr(ctx, n.right))
-    for (const stmt of lowerBind(env, n.left, val, 'assign')) ctx.emit(stmt)
+    for (const stmt of lowerBind(env, n.left, val, 'assign')) {
+      ctx.emit(stmt)
+    }
     return val
   }
+
   if (n.operator === '&&=' || n.operator === '||=' || n.operator === '??=') {
     const rhsPc = ctx.newState()
     const joinPc = ctx.newState()
@@ -77,6 +96,7 @@ export function lowerAsyncAssign(ctx: AsyncCtx, n: AssignmentExpression, discard
     }
     env.unit.fail(n, 'async logical member assignment is not supported')
   }
+
   if (n.left.type === 'Identifier') {
     const rhs = lowerAsyncExpr(ctx, n.right)
     const finalVal: IR =
@@ -89,6 +109,7 @@ export function lowerAsyncAssign(ctx: AsyncCtx, n: AssignmentExpression, discard
     ctx.emit(env.storeBinding(n.left, res))
     return res
   }
+
   if (n.left.type === 'MemberExpression') {
     if (n.left.property.type === 'PrivateIdentifier') {
       const info = env.resolvePrivate(n.left.property, n.left.property.name)
@@ -113,7 +134,9 @@ export function lowerAsyncAssign(ctx: AsyncCtx, n: AssignmentExpression, discard
       n.left.property.name === 'stackTraceLimit' &&
       env.builtin(n.left.object, 'Error')
     ) {
-      if (n.operator !== '=') env.unit.fail(n, 'Error.stackTraceLimit only supports = assignment')
+      if (n.operator !== '=') {
+        env.unit.fail(n, 'Error.stackTraceLimit only supports = assignment')
+      }
       const res = spill(ctx, lowerAsyncExpr(ctx, n.right))
       ctx.emit(['discard', ['builtin', 'error_set_stackTraceLimit', res]])
       return res
@@ -126,13 +149,17 @@ export function lowerAsyncAssign(ctx: AsyncCtx, n: AssignmentExpression, discard
         (env.namespace(n.left)?.kind === 'builtin_val' &&
           (env.namespace(n.left) as { kind: 'builtin_val'; op: string }).op === 'process_title'))
     ) {
-      if (n.operator !== '=') env.unit.fail(n, 'process.title only supports = assignment')
+      if (n.operator !== '=') {
+        env.unit.fail(n, 'process.title only supports = assignment')
+      }
       const res = spill(ctx, lowerAsyncExpr(ctx, n.right))
       ctx.emit(['discard', ['builtin', 'process_set_title', res]])
       return res
     }
     if (n.left.object.type === 'MemberExpression' && isProcessEnvMember(env, n.left.object)) {
-      if (n.operator !== '=') env.unit.fail(n, 'process.env only supports = assignment')
+      if (n.operator !== '=') {
+        env.unit.fail(n, 'process.env only supports = assignment')
+      }
       const keyRaw: IR = n.left.computed
         ? lowerAsyncExpr(ctx, n.left.property)
         : ['str', n.left.property.name]
@@ -155,19 +182,28 @@ export function lowerAsyncAssign(ctx: AsyncCtx, n: AssignmentExpression, discard
     ctx.emit(['write', obj, key, res])
     return res
   }
+
   return env.unit.fail(n)
 }
 
 export function lowerAsyncEffect(ctx: AsyncCtx, n: Node): void {
   const mark = ctx.temps.length
   const expr = n.type === 'ParenthesizedExpression' ? n.expression : n
+
   if (expr.type === 'SequenceExpression') {
-    for (const sub of expr.expressions) lowerAsyncEffect(ctx, sub)
+    for (const sub of expr.expressions) {
+      lowerAsyncEffect(ctx, sub)
+    }
     ctx.clearTemps(mark)
     return
   }
-  if (expr.type === 'AssignmentExpression') lowerAsyncAssign(ctx, expr, true)
-  else ctx.emit(['discard', lowerAsyncExpr(ctx, expr)])
+
+  if (expr.type === 'AssignmentExpression') {
+    lowerAsyncAssign(ctx, expr, true)
+  } else {
+    ctx.emit(['discard', lowerAsyncExpr(ctx, expr)])
+  }
+
   ctx.clearTemps(mark)
 }
 
@@ -177,6 +213,7 @@ export function lowerAsyncObject(
 ): IR {
   const keys = new Set<string>()
   const pairs: IR[] = []
+
   for (const [i, p] of n.properties.entries()) {
     const later = n.properties.slice(i + 1).some((x) => containsAwait(x))
     if (p.type === 'SpreadElement') {
@@ -184,17 +221,20 @@ export function lowerAsyncObject(
       pairs.push(['spread', later ? spill(ctx, val) : val])
       continue
     }
-    if (p.type !== 'Property' || p.method || p.computed || p.kind !== 'init')
+    if (p.type !== 'Property' || p.method || p.computed || p.kind !== 'init') {
       ctx.env.unit.fail(p, 'expected plain data property')
+    }
     const rawKey =
       p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null
     const key = typeof rawKey === 'number' && Number.isFinite(rawKey) ? String(rawKey) : rawKey
-    if (typeof key !== 'string' || !key.isWellFormed() || key === '__proto__' || keys.has(key))
+    if (typeof key !== 'string' || !key.isWellFormed() || key === '__proto__' || keys.has(key)) {
       ctx.env.unit.fail(p, 'expected unique string key without __proto__')
+    }
     keys.add(key)
     const val = lowerAsyncExpr(ctx, p.value)
     pairs.push(['str', key], later ? spill(ctx, val) : val)
   }
+
   return ['object', ...pairs]
 }
 
@@ -208,10 +248,17 @@ export function lowerAsyncForIn(
   ctx.env.scoped(() => {
     const left = n.left
     const isDecl = left.type === 'VariableDeclaration'
-    if (isDecl && left.kind !== 'const' && left.kind !== 'let' && left.kind !== 'var')
+
+    if (isDecl && left.kind !== 'const' && left.kind !== 'let' && left.kind !== 'var') {
       ctx.env.unit.fail(n, 'expected for-in with let, const or var')
+    }
+
     const pattern = isDecl ? left.declarations[0].id : left
-    if (isDecl && left.kind !== 'var') ctx.env.reserve(pattern)
+
+    if (isDecl && left.kind !== 'var') {
+      ctx.env.reserve(pattern)
+    }
+
     const mark = ctx.temps.length
     const src: IR = ['builtin', 'forin_keys', lowerAsyncExpr(ctx, n.right)]
     const iterSlot = ctx.env.allocSlot()
@@ -234,6 +281,7 @@ export function lowerAsyncForIn(
     })
     const bindKind: 'const' | 'let' | 'assign' =
       isDecl && left.kind === 'const' ? 'const' : isDecl && left.kind === 'let' ? 'let' : 'assign'
+
     if (!isDecl && pattern.type === 'MemberExpression') {
       ctx.emit([
         'write',
@@ -244,12 +292,17 @@ export function lowerAsyncForIn(
         ['local', elemSlot],
       ])
     } else {
-      for (const s of lowerBind(ctx.env, pattern, ['local', elemSlot], bindKind)) ctx.emit(s)
+      for (const s of lowerBind(ctx.env, pattern, ['local', elemSlot], bindKind)) {
+        ctx.emit(s)
+      }
     }
+
     ctx.emit(['asyncClear', elemSlot])
     lowerAsyncBlock(ctx, n.body)
     clearScopeSlots(ctx)
-    if (!ctx.isTerminated()) ctx.emit(['asyncGoto', headPc])
+    if (!ctx.isTerminated()) {
+      ctx.emit(['asyncGoto', headPc])
+    }
     ctx.loops.pop()
     ctx.switchTo(afterPc)
     ctx.emit(['asyncClear', iterSlot, elemSlot])
@@ -267,21 +320,27 @@ export function lowerAsyncWhile(
   const bodyPc = ctx.newState()
   const afterPc = ctx.newState()
   ctx.emit(['asyncGoto', isDo ? bodyPc : testPc])
+
   if (!isDo) {
     ctx.switchTo(testPc)
     const mark = ctx.temps.length
     ctx.emitBranch(lowerAsyncExpr(ctx, n.test), bodyPc, afterPc, mark)
   }
+
   ctx.switchTo(bodyPc)
   ctx.loops.push({ breakPc: afterPc, continuePc: testPc, depth: ctx.fins.length, labels })
   lowerAsyncBlock(ctx, n.body)
-  if (!ctx.isTerminated()) ctx.emit(['asyncGoto', testPc])
+  if (!ctx.isTerminated()) {
+    ctx.emit(['asyncGoto', testPc])
+  }
   ctx.loops.pop()
+
   if (isDo) {
     ctx.switchTo(testPc)
     const mark = ctx.temps.length
     ctx.emitBranch(lowerAsyncExpr(ctx, n.test), bodyPc, afterPc, mark)
   }
+
   ctx.switchTo(afterPc)
 }
 
@@ -293,9 +352,12 @@ export function lowerAsyncLogical(
   ctx.emit(['set', resSlot, lowerAsyncExpr(ctx, n.left)])
   const rhsPc = ctx.newState()
   const joinPc = ctx.newState()
-  if (n.operator === '&&') ctx.emit(['asyncBranch', ['local', resSlot], rhsPc, joinPc])
-  else if (n.operator === '||') ctx.emit(['asyncBranch', ['local', resSlot], joinPc, rhsPc])
-  else {
+
+  if (n.operator === '&&') {
+    ctx.emit(['asyncBranch', ['local', resSlot], rhsPc, joinPc])
+  } else if (n.operator === '||') {
+    ctx.emit(['asyncBranch', ['local', resSlot], joinPc, rhsPc])
+  } else {
     const nonNull: IR = [
       'lazy',
       '&&',
@@ -304,6 +366,7 @@ export function lowerAsyncLogical(
     ]
     ctx.emit(['asyncBranch', nonNull, joinPc, rhsPc])
   }
+
   ctx.switchTo(rhsPc)
   const mark = ctx.temps.length
   const rval = lowerAsyncExpr(ctx, n.right)
@@ -311,6 +374,7 @@ export function lowerAsyncLogical(
   ctx.clearTemps(mark)
   ctx.emit(['asyncGoto', joinPc])
   ctx.switchTo(joinPc)
+
   return ['local', resSlot]
 }
 
@@ -324,6 +388,7 @@ export function lowerAsyncConditional(
   const altPc = ctx.newState()
   const joinPc = ctx.newState()
   ctx.emit(['asyncBranch', test, consPc, altPc])
+
   for (const [pc, branch] of [
     [consPc, n.consequent],
     [altPc, n.alternate],
@@ -334,27 +399,34 @@ export function lowerAsyncConditional(
     ctx.clearTemps(mark)
     ctx.emit(['asyncGoto', joinPc])
   }
+
   ctx.switchTo(joinPc)
+
   return ['local', resSlot]
 }
 
 export function lowerAsyncChain(ctx: AsyncCtx, root: Node): IR {
   const steps: Node[] = []
   let cursor = root
+
   while (cursor.type === 'MemberExpression' || cursor.type === 'CallExpression') {
-    if (cursor.optional)
+    if (cursor.optional) {
       steps.unshift(cursor.type === 'MemberExpression' ? cursor.object : cursor.callee)
+    }
     cursor = cursor.type === 'MemberExpression' ? cursor.object : cursor.callee
   }
+
   const resSlot = ctx.allocTemp()
   const joinPc = ctx.newState()
   function next(i: number) {
     const base = steps[i]
+
     if (!base) {
       ctx.emit(['set', resSlot, lowerAsyncExpr(ctx, root)])
       ctx.emit(['asyncGoto', joinPc])
       return
     }
+
     const baseSlot = ctx.allocTemp()
     ctx.emit(['set', baseSlot, lowerAsyncExpr(ctx, base)])
     const contPc = ctx.newState()
@@ -376,5 +448,6 @@ export function lowerAsyncChain(ctx: AsyncCtx, root: Node): IR {
   }
   next(0)
   ctx.switchTo(joinPc)
+
   return ['local', resSlot]
 }

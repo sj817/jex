@@ -13,6 +13,7 @@ function fn(
 
 function makeModuleBuiltin(): Exports {
   const smCtor: Binding = { kind: 'builtin_ctor', name: 'SourceMap' }
+
   const root: Exports = new Map<string, Binding | null>([
     ['builtinModules', { kind: 'builtin_val', op: 'mod_builtinModules' }],
     ['isBuiltin', fn('mod_isBuiltin', 1, false)],
@@ -38,6 +39,7 @@ function makeModuleBuiltin(): Exports {
   const ctor: Binding = { kind: 'builtin_ctor', name: 'NodeModule', exports: root }
   root.set('Module', ctor)
   root.set('default', ctor)
+
   return root
 }
 
@@ -75,6 +77,7 @@ function makeConsoleModule(): Exports {
     ['dirxml', fn('console_dirxml', 64, false)],
   ])
   root.set('default', { kind: 'namespace', exports: root })
+
   return root
 }
 
@@ -141,12 +144,15 @@ function makeAsyncHooksModule(): Exports {
     ['asyncWrapProviders', { kind: 'builtin_val', op: 'als_asyncWrapProviders' }],
   ])
   root.set('default', { kind: 'namespace', exports: root })
+
   return root
 }
 
 function makeConstantsModule(): Exports {
   const root: Exports = new Map<string, Binding | null>()
-  for (const k of constantNames) root.set(k, { kind: 'builtin_val', op: 'constants_all', prop: k })
+  for (const k of constantNames) {
+    root.set(k, { kind: 'builtin_val', op: 'constants_all', prop: k })
+  }
   root.set('default', { kind: 'builtin_val', op: 'constants_all' })
   return root
 }
@@ -183,11 +189,13 @@ function makeWorkerThreadsModule(): Exports {
     ['isMarkedAsUntransferable', fn('wt_isMarkedAsUntransferable', 1, false)],
   ])
   root.set('default', { kind: 'namespace', exports: root })
+
   return root
 }
 
 function makeTlsModule(): Exports {
   const msg = 'node:tls requires ARC'
+
   const root: Exports = new Map<string, Binding | null>([
     ['createServer', fn('tls_createServer', 2, true, true, msg)],
     ['Server', { kind: 'builtin_ctor', name: 'TlsServer' }],
@@ -265,6 +273,7 @@ function makeTestModule(): Exports {
     ],
   ])
   root.set('default', { kind: 'namespace', exports: root, call: testCall })
+
   return root
 }
 
@@ -305,19 +314,48 @@ function makeSqliteModule(): Exports {
 }
 
 export function resolveTlsBuiltinModule(name: string): Exports | null {
-  if (name === 'stream/consumers') return makeStreamConsumersModule()
-  if (name === 'module') return makeModuleBuiltin()
-  if (name === 'tty') return makeTtyModule()
-  if (name === 'console') return makeConsoleModule()
-  if (name === 'punycode') return makePunycodeModule()
-  if (name === 'diagnostics_channel') return makeDiagnosticsChannelModule()
-  if (name === 'async_hooks') return makeAsyncHooksModule()
-  if (name === 'constants') return makeConstantsModule()
-  if (name === 'worker_threads') return makeWorkerThreadsModule()
-  if (name === 'tls') return makeTlsModule()
-  if (name === 'v8') return makeV8Module()
-  if (name === 'node:test') return makeTestModule()
-  if (name === 'node:test/reporters') return makeTestReportersModule()
-  if (name === 'node:sqlite') return makeSqliteModule()
+  if (name === 'stream/consumers') {
+    return makeStreamConsumersModule()
+  }
+  if (name === 'module') {
+    return makeModuleBuiltin()
+  }
+  if (name === 'tty') {
+    return makeTtyModule()
+  }
+  if (name === 'console') {
+    return makeConsoleModule()
+  }
+  if (name === 'punycode') {
+    return makePunycodeModule()
+  }
+  if (name === 'diagnostics_channel') {
+    return makeDiagnosticsChannelModule()
+  }
+  if (name === 'async_hooks') {
+    return makeAsyncHooksModule()
+  }
+  if (name === 'constants') {
+    return makeConstantsModule()
+  }
+  if (name === 'worker_threads') {
+    return makeWorkerThreadsModule()
+  }
+  if (name === 'tls') {
+    return makeTlsModule()
+  }
+  if (name === 'v8') {
+    return makeV8Module()
+  }
+  if (name === 'node:test') {
+    return makeTestModule()
+  }
+  if (name === 'node:test/reporters') {
+    return makeTestReportersModule()
+  }
+  if (name === 'node:sqlite') {
+    return makeSqliteModule()
+  }
+
   return null
 }

@@ -22,6 +22,7 @@ function makeStreamPromisesModule(): Exports {
 
 function makeStreamModule(): Exports {
   const promises = makeStreamPromisesModule()
+
   const readableExports: Exports = new Map<string, Binding | null>([
     ['from', fn('stream_readable_from', 2, true, true, 'node:stream requires ARC')],
     ['toWeb', fn('stream_readable_toWeb', 2, true, true, 'node:stream requires ARC')],
@@ -60,6 +61,7 @@ function makeStreamModule(): Exports {
   const streamCtor: Binding = { kind: 'builtin_ctor', name: 'Stream', exports: root }
   root.set('Stream', streamCtor)
   root.set('default', streamCtor)
+
   return root
 }
 
@@ -68,6 +70,7 @@ function makeNetModule(): Exports {
   const blockListExports: Exports = new Map<string, Binding | null>([
     ['isBlockList', fn('net_blocklist_isBlockList', 1, false)],
   ])
+
   const sockAddrExports: Exports = new Map<string, Binding | null>([
     ['parse', fn('net_sockaddr_parse', 1)],
   ])
@@ -94,6 +97,7 @@ function makeNetModule(): Exports {
     ],
   ])
   root.set('default', { kind: 'namespace', exports: root })
+
   return root
 }
 
@@ -133,7 +137,9 @@ const dnsErrorCodes = [
 ]
 
 function addDnsErrorCodes(root: Exports) {
-  for (const code of dnsErrorCodes) root.set(code, { kind: 'builtin_val', op: `dns_err_${code}` })
+  for (const code of dnsErrorCodes) {
+    root.set(code, { kind: 'builtin_val', op: `dns_err_${code}` })
+  }
 }
 
 function makeDnsPromisesModule(): Exports {
@@ -161,6 +167,7 @@ function makeDnsPromisesModule(): Exports {
   ])
   addDnsErrorCodes(root)
   root.set('default', { kind: 'namespace', exports: root })
+
   return root
 }
 
@@ -194,6 +201,7 @@ function makeDnsModule(): Exports {
   ])
   addDnsErrorCodes(root)
   root.set('default', { kind: 'namespace', exports: root })
+
   return root
 }
 
@@ -268,16 +276,38 @@ function makeHttp2Module(): Exports {
 }
 
 export function resolveNetBuiltinModule(name: string): Exports | null {
-  if (name === 'stream') return makeStreamModule()
-  if (name === 'stream/promises') return makeStreamPromisesModule()
-  if (name === 'stream/web') return makeStreamWebModule()
-  if (name === 'net') return makeNetModule()
-  if (name === 'dgram') return makeDgramModule()
-  if (name === 'dns') return makeDnsModule()
-  if (name === 'dns/promises') return makeDnsPromisesModule()
-  if (name === 'readline') return makeReadlineModule()
-  if (name === 'readline/promises') return makeReadlinePromisesModule()
-  if (name === 'https') return makeHttpsModule()
-  if (name === 'http2') return makeHttp2Module()
+  if (name === 'stream') {
+    return makeStreamModule()
+  }
+  if (name === 'stream/promises') {
+    return makeStreamPromisesModule()
+  }
+  if (name === 'stream/web') {
+    return makeStreamWebModule()
+  }
+  if (name === 'net') {
+    return makeNetModule()
+  }
+  if (name === 'dgram') {
+    return makeDgramModule()
+  }
+  if (name === 'dns') {
+    return makeDnsModule()
+  }
+  if (name === 'dns/promises') {
+    return makeDnsPromisesModule()
+  }
+  if (name === 'readline') {
+    return makeReadlineModule()
+  }
+  if (name === 'readline/promises') {
+    return makeReadlinePromisesModule()
+  }
+  if (name === 'https') {
+    return makeHttpsModule()
+  }
+  if (name === 'http2') {
+    return makeHttp2Module()
+  }
   return resolveTlsBuiltinModule(name)
 }

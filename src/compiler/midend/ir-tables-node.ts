@@ -1,4 +1,5 @@
 // Built-in constructor, instance kind and Node/Web imported constructor tables.
+
 export const builtinNewOps: readonly (readonly [string, string, boolean, boolean, string?])[] = [
   ['Array', 'array_new', true, false],
   ['Object', 'object_call', false, false],
@@ -66,6 +67,7 @@ export const builtinNewOps: readonly (readonly [string, string, boolean, boolean
   ['URLPattern', 'url_pattern_new', true, false],
   ['PerformanceObserver', 'perf_observer_new', true, true, 'PerformanceObserver requires ARC'],
 ]
+
 export const builtinInstanceKinds: readonly (readonly [string, string])[] = [
   ['Map', 'map'],
   ['Set', 'set'],
@@ -91,8 +93,10 @@ export const builtinInstanceKinds: readonly (readonly [string, string])[] = [
   ['WebSocket', 'web_socket'],
   ['Array', 'array'],
 ]
+
 export const builtinFunctionNames = new Set([
   'Error',
+
   'TypeError',
   'RangeError',
   'SyntaxError',
@@ -103,6 +107,7 @@ export const builtinFunctionNames = new Set([
   'SuppressedError',
   'Array',
   'Map',
+
   'Set',
   'WeakMap',
   'WeakSet',
@@ -113,6 +118,7 @@ export const builtinFunctionNames = new Set([
   'Date',
   'RegExp',
   'Promise',
+
   'Uint8Array',
   'Buffer',
   'ArrayBuffer',
@@ -124,6 +130,7 @@ export const builtinFunctionNames = new Set([
   'Int32Array',
   'Uint32Array',
   'Float16Array',
+
   'Float32Array',
   'Float64Array',
   'BigInt64Array',
@@ -134,6 +141,7 @@ export const builtinFunctionNames = new Set([
   'ReadableStream',
   'WritableStream',
   'TransformStream',
+
   'CompressionStream',
   'DecompressionStream',
   'URL',
@@ -144,6 +152,7 @@ export const builtinFunctionNames = new Set([
   'Request',
   'Response',
   'Event',
+
   'CustomEvent',
   'EventTarget',
   'AbortController',
@@ -155,6 +164,7 @@ export const builtinFunctionNames = new Set([
   'CryptoKey',
   'WebSocket',
   'Iterator',
+
   'DisposableStack',
   'AsyncDisposableStack',
   'ByteLengthQueuingStrategy',
@@ -165,6 +175,7 @@ export const builtinFunctionNames = new Set([
   'CloseEvent',
   'URLPattern',
   'PerformanceObserver',
+
   'fetch',
   'encodeURI',
   'decodeURI',
@@ -175,6 +186,7 @@ export const builtinFunctionNames = new Set([
   'escape',
   'unescape',
   'structuredClone',
+
   'Number',
   'String',
   'Boolean',
@@ -186,12 +198,14 @@ export const builtinFunctionNames = new Set([
   'parseFloat',
   'queueMicrotask',
   'setTimeout',
+
   'clearTimeout',
   'setInterval',
   'clearInterval',
   'setImmediate',
   'clearImmediate',
 ])
+
 export const bareNewOnlyNames = [
   'Map',
   'Set',
@@ -199,6 +213,7 @@ export const bareNewOnlyNames = [
   'WeakSet',
   'WeakRef',
   'FinalizationRegistry',
+
   'Proxy',
   'Promise',
   'Uint8Array',
@@ -209,6 +224,7 @@ export const bareNewOnlyNames = [
   'Int16Array',
   'Uint16Array',
   'Int32Array',
+
   'Uint32Array',
   'Float16Array',
   'Float32Array',
@@ -220,6 +236,7 @@ export const bareNewOnlyNames = [
   'FormData',
   'ReadableStream',
   'WritableStream',
+
   'TransformStream',
   'CompressionStream',
   'DecompressionStream',
@@ -230,6 +247,7 @@ export const bareNewOnlyNames = [
   'Headers',
   'Request',
   'Response',
+
   'Event',
   'CustomEvent',
   'EventTarget',
@@ -240,6 +258,7 @@ export const bareNewOnlyNames = [
   'MessagePort',
   'BroadcastChannel',
   'CryptoKey',
+
   'WebSocket',
   'DisposableStack',
   'AsyncDisposableStack',

@@ -1,5 +1,6 @@
 export const constantNames = [
   'F_OK',
+
   'R_OK',
   'W_OK',
   'X_OK',
@@ -13,6 +14,7 @@ export const constantNames = [
   'COPYFILE_EXCL',
   'COPYFILE_FICLONE',
   'COPYFILE_FICLONE_FORCE',
+
   'UV_FS_COPYFILE_EXCL',
   'UV_FS_COPYFILE_FICLONE',
   'UV_FS_COPYFILE_FICLONE_FORCE',
@@ -26,6 +28,7 @@ export const constantNames = [
   'S_IFMT',
   'S_IFREG',
   'S_IFDIR',
+
   'S_IFLNK',
   'S_IFCHR',
   'S_IFIFO',
@@ -39,6 +42,7 @@ export const constantNames = [
   'EAGAIN',
   'EALREADY',
   'EBADF',
+
   'EBADMSG',
   'EBUSY',
   'ECANCELED',
@@ -52,6 +56,7 @@ export const constantNames = [
   'EEXIST',
   'EFAULT',
   'EFBIG',
+
   'EHOSTUNREACH',
   'EIDRM',
   'EILSEQ',
@@ -66,6 +71,7 @@ export const constantNames = [
   'EMLINK',
   'EMSGSIZE',
   'ENAMETOOLONG',
+
   'ENETDOWN',
   'ENETRESET',
   'ENETUNREACH',
@@ -79,6 +85,7 @@ export const constantNames = [
   'ENOLINK',
   'ENOMEM',
   'ENOMSG',
+
   'ENOPROTOOPT',
   'ENOSPC',
   'ENOSR',
@@ -92,6 +99,7 @@ export const constantNames = [
   'ENOTTY',
   'ENXIO',
   'EOPNOTSUPP',
+
   'EOVERFLOW',
   'EPERM',
   'EPIPE',
@@ -105,6 +113,7 @@ export const constantNames = [
   'ETIME',
   'ETIMEDOUT',
   'ETXTBSY',
+
   'EWOULDBLOCK',
   'EXDEV',
   'WSAEACCES',
@@ -119,6 +128,7 @@ export const constantNames = [
   'WSAEHOSTUNREACH',
   'WSAEINPROGRESS',
   'WSAEINTR',
+
   'WSAEINVAL',
   'WSAEISCONN',
   'WSAEMSGSIZE',
@@ -132,6 +142,7 @@ export const constantNames = [
   'SIGINT',
   'SIGQUIT',
   'SIGILL',
+
   'SIGABRT',
   'SIGFPE',
   'SIGKILL',
@@ -145,6 +156,7 @@ export const constantNames = [
   'DH_UNABLE_TO_CHECK_GENERATOR',
   'OPENSSL_VERSION_NUMBER',
   'POINT_CONVERSION_COMPRESSED',
+
   'POINT_CONVERSION_HYBRID',
   'POINT_CONVERSION_UNCOMPRESSED',
   'SSL_OP_ALL',
@@ -158,6 +170,7 @@ export const constantNames = [
   'SSL_OP_NO_TLSv1',
   'SSL_OP_NO_TLSv1_1',
   'SSL_OP_NO_TLSv1_2',
+
   'SSL_OP_NO_TLSv1_3',
   'TLS1_VERSION',
   'TLS1_1_VERSION',

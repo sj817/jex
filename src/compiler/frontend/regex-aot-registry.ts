@@ -56,7 +56,9 @@ export function getRegexAotEntries(): readonly RegexAotEntry[] {
 export function registerStaticRegex(pattern: string, flags: string): RegexAotEntry {
   const key = makeKey(pattern, flags)
   const existing = idByKey.get(key)
-  if (existing !== undefined) return entries[existing]
+  if (existing !== undefined) {
+    return entries[existing]
+  }
   const id = entries.length
   const compiled = compilerHook ? compilerHook(id, pattern, flags) : null
   const entry: RegexAotEntry = { id, pattern, flags, compiled }
@@ -83,17 +85,27 @@ export function emitRegexAotPayload(): string {
   const compiled = entries.filter(
     (e): e is RegexAotEntry & { compiled: RegexAotCompiled } => e.compiled !== null,
   )
-  if (compiled.length === 0) return ''
+  if (compiled.length === 0) {
+    return ''
+  }
+
   const parts: string[] = [emitRegexAotPrelude()]
-  for (const e of compiled) parts.push(emitRegexAotZig(e.compiled, e.id))
+
+  for (const e of compiled) {
+    parts.push(emitRegexAotZig(e.compiled, e.id))
+  }
+
   parts.push(
     'pub fn jex_re_aot_dispatch(id: usize, input: []const u8, from: usize, anchored_only: bool, caps: []isize) RegexAotResult {',
     '    return switch (id) {',
   )
+
   for (const e of compiled) {
     parts.push(`        ${e.id} => jex_re_aot_${e.id}_exec(input, from, anchored_only, caps),`)
   }
+
   parts.push('        else => .fallback_utf8,', '    };', '}', '')
   parts.push(emitRegexAotLookup(compiled))
+
   return parts.join(String.fromCharCode(10))
 }

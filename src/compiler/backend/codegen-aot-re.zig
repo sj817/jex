@@ -3,12 +3,15 @@ const native_fn = @import("codegen-native-fn.zig");
 const Json = std.json.Value;
 const S = []const u8;
 const WriteError = std.Io.Writer.Error;
+
 fn at(n: Json, i: usize) Json {
     return n.array.items[i];
 }
+
 fn tag(n: Json) S {
     return at(n, 0).string;
 }
+
 fn is(a: S, b: S) bool {
     return std.mem.eql(u8, a, b);
 }
@@ -29,7 +32,9 @@ pub fn emitRegexAot(out: *std.Io.Writer, ir: Json) WriteError!void {
 
 pub fn emitLazyGlobals(emitter: anytype, ir: Json) WriteError!void {
     const items: []const Json = if (ir.object.get("lazyJson")) |v| v.array.items else &.{};
-    if (items.len == 0) return emitter.put("fn initLazyGlobal(_: usize) ?*V { return null; }\n");
+    if (items.len == 0) {
+        return emitter.put("fn initLazyGlobal(_: usize) ?*V { return null; }\n");
+    }
     try emitter.put("fn initLazyGlobal(i: usize) ?*V {\n    @branchHint(.cold);\n    const raw: []const u8 = switch (i) {\n");
     for (items) |entry| {
         try emitter.out.print("        {d} => \"", .{at(entry, 0).integer});
@@ -44,8 +49,12 @@ pub fn needsFlowObj(items: []const Json) bool {
         if (item != .array or item.array.items.len == 0) continue;
         if (item.array.items[0] == .string) {
             const op = item.array.items[0].string;
-            if (is(op, "stop") or is(op, "next") or is(op, "labeled") or is(op, "switch") or is(op, "try") or is(op, "tryDispose") or is(op, "throw")) return true;
-            if (is(op, "do") and item.array.items.len >= 3 and native_fn.definitelyReturns(at(item, 2))) return true;
+            if (is(op, "stop") or is(op, "next") or is(op, "labeled") or is(op, "switch") or is(op, "try") or is(op, "tryDispose") or is(op, "throw")) {
+                return true;
+            }
+            if (is(op, "do") and item.array.items.len >= 3 and native_fn.definitelyReturns(at(item, 2))) {
+                return true;
+            }
         }
         if (needsFlowObj(item.array.items[1..])) return true;
     }
@@ -57,7 +66,9 @@ pub fn hasAnyOp(items: []const Json, ops_list: []const S) bool {
         if (item != .array or item.array.items.len == 0) continue;
         if (item.array.items[0] == .string) {
             const op = item.array.items[0].string;
-            for (ops_list) |want| if (is(op, want)) return true;
+            for (ops_list) |want| {
+                if (is(op, want)) return true;
+            }
         }
         if (hasAnyOp(item.array.items, ops_list)) return true;
     }

@@ -25,6 +25,7 @@ export { lowerAsyncAssign, lowerAsyncEffect } from './lower-async-assign.ts'
 
 export type AsyncState = [number, number, IR[]]
 export type HandlerFrame = { pc: number; errSlot: number }
+
 export type FinFrame = {
   startPc: number
   kindSlot: number
@@ -32,6 +33,7 @@ export type FinFrame = {
   depth: number
   jumps: Map<number, number>
 }
+
 export type LoopFrame = {
   breakPc: number
   continuePc: number | null
@@ -100,7 +102,9 @@ export class AsyncCtx {
 
   clearTemps(since = 0) {
     const list = this.temps.splice(since)
-    if (list.length) this.emit(['asyncClear', ...list])
+    if (list.length) {
+      this.emit(['asyncClear', ...list])
+    }
   }
 
   emitBranch(cond: IR, truePc: number, falsePc: number, since = 0) {
@@ -139,10 +143,18 @@ export function lowerArgList(ctx: AsyncCtx, nodes: (Node | null)[]): IR[] {
 const callOps: AsyncCallOps = { containsAwait, spill, lowerArgList, lowerAsyncExpr }
 
 export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
-  if (!n) throw Error('missing expression')
+  if (!n) {
+    throw Error('missing expression')
+  }
+
   const rep = ctx.env.replacements.get(n)
-  if (rep) return rep
-  if (!containsAwait(n)) return lowerExpr(ctx.env, n)
+  if (rep) {
+    return rep
+  }
+  if (!containsAwait(n)) {
+    return lowerExpr(ctx.env, n)
+  }
+
   switch (n.type) {
     case 'ImportExpression': {
       const rawSrc = lowerAsyncExpr(ctx, n.source)
@@ -151,7 +163,9 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
       return ['builtin', 'mod_dynamic_import', srcIr, optIr]
     }
     case 'AwaitExpression': {
-      if (ctx.genKind === 'gen') ctx.env.unit.fail(n, 'await requires an async function')
+      if (ctx.genKind === 'gen') {
+        ctx.env.unit.fail(n, 'await requires an async function')
+      }
       const val = lowerAsyncExpr(ctx, n.argument)
       const dst = ctx.allocTemp()
       const resumePc = ctx.newState()
@@ -184,8 +198,12 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
     case 'AssignmentExpression':
       return lowerAsyncAssign(ctx, n)
     case 'SequenceExpression': {
-      if (!n.expressions.length) return ['undefined']
-      for (const sub of n.expressions.slice(0, -1)) lowerAsyncEffect(ctx, sub)
+      if (!n.expressions.length) {
+        return ['undefined']
+      }
+      for (const sub of n.expressions.slice(0, -1)) {
+        lowerAsyncEffect(ctx, sub)
+      }
       return lowerAsyncExpr(ctx, n.expressions[n.expressions.length - 1])
     }
     case 'NewExpression':
@@ -239,9 +257,15 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
       const exprs = lowerArgList(ctx, n.expressions)
       let result: IR = ['str', '']
       for (const [i, q] of n.quasis.entries()) {
-        if (!q.value.cooked?.isWellFormed()) ctx.env.unit.fail(q, 'invalid template literal')
-        if (i) result = ['+', result, exprs[i - 1]]
-        if (q.value.cooked) result = ['+', result, ['str', q.value.cooked]]
+        if (!q.value.cooked?.isWellFormed()) {
+          ctx.env.unit.fail(q, 'invalid template literal')
+        }
+        if (i) {
+          result = ['+', result, exprs[i - 1]]
+        }
+        if (q.value.cooked) {
+          result = ['+', result, ['str', q.value.cooked]]
+        }
       }
       return result
     }
@@ -255,11 +279,15 @@ export function emitReturn(ctx: AsyncCtx, value: IR, clearActiveFin?: FinFrame) 
   if (fin) {
     ctx.emit(['set', fin.valSlot, value])
     ctx.emit(['set', fin.kindSlot, ['num', 1]])
-    if (clearActiveFin) ctx.emit(['asyncClear', clearActiveFin.kindSlot, clearActiveFin.valSlot])
+    if (clearActiveFin) {
+      ctx.emit(['asyncClear', clearActiveFin.kindSlot, clearActiveFin.valSlot])
+    }
     ctx.emit(['asyncGoto', fin.startPc])
     return
   }
-  if (clearActiveFin) ctx.emit(['asyncClear', clearActiveFin.kindSlot, clearActiveFin.valSlot])
+  if (clearActiveFin) {
+    ctx.emit(['asyncClear', clearActiveFin.kindSlot, clearActiveFin.valSlot])
+  }
   ctx.emit(['asyncReturn', value])
 }
 
@@ -269,7 +297,9 @@ export function emitJump(
   targetDepth: number,
   clearSlots: number[] = [],
 ) {
-  if (clearSlots.length) ctx.emit(['asyncClear', ...clearSlots])
+  if (clearSlots.length) {
+    ctx.emit(['asyncClear', ...clearSlots])
+  }
   const fin = ctx.fins.at(-1)
   if (fin && fin.depth > targetDepth) {
     let code = fin.jumps.get(targetPc)

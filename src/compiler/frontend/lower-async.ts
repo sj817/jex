@@ -25,8 +25,9 @@ import {
   lowerAsyncSwitch,
   lowerAsyncTry,
 } from './lower-async-loops.ts'
+import { canStayStructured } from './lower-async-struct.ts'
 import { lowerClassDeclaration } from './lower-class.ts'
-import { lowerAsyncLabeled, lowerAsyncUsing, nodeHasSuspend } from './lower-gen.ts'
+import { lowerAsyncLabeled, lowerAsyncUsing } from './lower-gen.ts'
 import {
   emitNestedFnBucket,
   hoistFunctionVars,
@@ -41,69 +42,22 @@ import { ScopeEnv } from './scope.ts'
 
 const loopOps: AsyncLoopOps = { lowerAsyncBlock, lowerAsyncSequence }
 
-const STRUCT_BLOCKED = new Set([
-  'ReturnStatement',
-  'ThrowStatement',
-  'TryStatement',
-  'SwitchStatement',
-  'LabeledStatement',
-  'ForOfStatement',
-  'ForInStatement',
-])
-
-function hasStructuredBlocker(node: Node | null | undefined, inLoop = false): boolean {
-  if (!node) return false
-  if (node.type === 'BreakStatement' || node.type === 'ContinueStatement')
-    return !inLoop || !!node.label
-  if (STRUCT_BLOCKED.has(node.type)) return true
-  if (node.type === 'VariableDeclaration' && (node.kind === 'using' || node.kind === 'await using'))
-    return true
-  if (
-    node.type === 'FunctionExpression' ||
-    node.type === 'ArrowFunctionExpression' ||
-    node.type === 'FunctionDeclaration' ||
-    node.type === 'ClassDeclaration' ||
-    node.type === 'ClassExpression'
-  )
-    return false
-  const isLoop =
-    node.type === 'WhileStatement' ||
-    node.type === 'DoWhileStatement' ||
-    node.type === 'ForStatement'
-  for (const [k, val] of Object.entries(node)) {
-    if (!val || typeof val !== 'object') continue
-    const childInLoop = inLoop || (isLoop && k === 'body')
-    if (Array.isArray(val)) {
-      for (const item of val) {
-        if (
-          item &&
-          typeof item === 'object' &&
-          'type' in item &&
-          hasStructuredBlocker(item as Node, childInLoop)
-        )
-          return true
-      }
-    } else if ('type' in val && hasStructuredBlocker(val as Node, childInLoop)) return true
-  }
-  return false
-}
-
-function canStayStructured(ctx: AsyncCtx, n: Node): boolean {
-  if (ctx.env.pendingLoopLabels.length > 0) return false
-  return !nodeHasSuspend(n) && !hasStructuredBlocker(n)
-}
-
 function lowerAsyncBlock(ctx: AsyncCtx, n: Stmt) {
   if (n.type === 'BlockStatement') {
     ctx.env.scoped(() => {
       lowerAsyncSequence(ctx, n.body)
       clearScopeSlots(ctx)
     })
-  } else lowerAsyncStmt(ctx, n)
+  } else {
+    lowerAsyncStmt(ctx, n)
+  }
 }
 
 function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
-  if (ctx.isTerminated()) return
+  if (ctx.isTerminated()) {
+    return
+  }
+
   switch (n.type) {
     case 'TSDeclareFunction':
     case 'TSTypeAliasDeclaration':
@@ -117,36 +71,54 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
     case 'BlockStatement':
       return lowerAsyncBlock(ctx, n)
     case 'VariableDeclaration':
-      if (n.declare) return
-      if (!['const', 'let', 'var'].includes(n.kind))
+      if (n.declare) {
+        return
+      }
+      if (!['const', 'let', 'var'].includes(n.kind)) {
         ctx.env.unit.fail(n, 'only const, let and var supported')
+      }
       for (const d of n.declarations) {
-        if (n.kind === 'var' && !d.init) continue
+        if (n.kind === 'var' && !d.init) {
+          continue
+        }
         const mark = ctx.temps.length
         const val = d.init ? lowerAsyncExpr(ctx, d.init) : (['undefined'] as IR)
         const kind = n.kind === 'var' ? 'assign' : n.kind === 'const' ? 'const' : 'let'
-        for (const s of lowerBind(ctx.env, d.id, val, kind)) ctx.emit(s)
+        for (const s of lowerBind(ctx.env, d.id, val, kind)) {
+          ctx.emit(s)
+        }
+
         ctx.clearTemps(mark)
       }
       return
     case 'ExpressionStatement':
       return lowerAsyncEffect(ctx, n.expression)
     case 'ClassDeclaration':
-      if (n.declare) return
-      for (const s of lowerClassDeclaration(ctx.env, n)) ctx.emit(s)
+      if (n.declare) {
+        return
+      }
+      for (const s of lowerClassDeclaration(ctx.env, n)) {
+        ctx.emit(s)
+      }
       return
     case 'ExportDefaultDeclaration': {
       const d = n.declaration
-      if (d.type === 'Identifier' && ctx.env.unit.names.get(d.name)?.kind === 'fn') return
+      if (d.type === 'Identifier' && ctx.env.unit.names.get(d.name)?.kind === 'fn') {
+        return
+      }
       const b = ctx.env.unit.names.get('#default')
-      if (b?.kind !== 'value') ctx.env.unit.fail(n)
+      if (b?.kind !== 'value') {
+        ctx.env.unit.fail(n)
+      }
       const mark = ctx.temps.length
       ctx.emit(['globalInit', b.id, lowerAsyncExpr(ctx, d)])
       ctx.clearTemps(mark)
       return
     }
     case 'ReturnStatement': {
-      if (ctx.env.noReturn) ctx.env.unit.fail(n, 'return is not allowed at module top level')
+      if (ctx.env.noReturn) {
+        ctx.env.unit.fail(n, 'return is not allowed at module top level')
+      }
       const mark = ctx.temps.length
       const retSlot = ctx.env.allocSlot()
       ctx.emit([
@@ -168,12 +140,19 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
     }
     case 'IfStatement': {
       if (canStayStructured(ctx, n)) {
-        for (const s of lowerStmt(ctx.env, n)) ctx.emit(s)
+        for (const s of lowerStmt(ctx.env, n)) {
+          ctx.emit(s)
+        }
         return
       }
+
       const staticGuard = evalStaticTypeofGuard(ctx.env, n.test)
-      if (staticGuard === true) return lowerAsyncBlock(ctx, n.consequent)
-      if (staticGuard === false) return n.alternate ? lowerAsyncBlock(ctx, n.alternate) : undefined
+      if (staticGuard === true) {
+        return lowerAsyncBlock(ctx, n.consequent)
+      }
+      if (staticGuard === false) {
+        return n.alternate ? lowerAsyncBlock(ctx, n.alternate) : undefined
+      }
       const mark = ctx.temps.length
       const cond = lowerAsyncExpr(ctx, n.test)
       const consPc = ctx.newState()
@@ -182,11 +161,15 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
       ctx.emitBranch(cond, consPc, altPc, mark)
       ctx.switchTo(consPc)
       lowerAsyncBlock(ctx, n.consequent)
-      if (!ctx.isTerminated()) ctx.emit(['asyncGoto', afterPc])
+      if (!ctx.isTerminated()) {
+        ctx.emit(['asyncGoto', afterPc])
+      }
       if (n.alternate) {
         ctx.switchTo(altPc)
         lowerAsyncBlock(ctx, n.alternate)
-        if (!ctx.isTerminated()) ctx.emit(['asyncGoto', afterPc])
+        if (!ctx.isTerminated()) {
+          ctx.emit(['asyncGoto', afterPc])
+        }
       }
       ctx.switchTo(afterPc)
       return
@@ -194,13 +177,18 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
     case 'WhileStatement':
     case 'DoWhileStatement':
       if (canStayStructured(ctx, n)) {
-        for (const s of lowerStmt(ctx.env, n)) ctx.emit(s)
+        for (const s of lowerStmt(ctx.env, n)) {
+          ctx.emit(s)
+        }
         return
       }
+
       return lowerAsyncWhile(ctx, n, lowerAsyncBlock)
     case 'ForStatement':
       if (canStayStructured(ctx, n)) {
-        for (const s of lowerStmt(ctx.env, n)) ctx.emit(s)
+        for (const s of lowerStmt(ctx.env, n)) {
+          ctx.emit(s)
+        }
         return
       }
       return lowerAsyncFor(ctx, n, loopOps)
@@ -230,12 +218,20 @@ function lowerAsyncSeqItems(
 ) {
   for (let i = 0; i < nodes.length; i++) {
     const absIdx = offset + i
-    if (plan) for (const s of emitNestedFnBucket(ctx.env, absIdx, plan, lowerBind)) ctx.emit(s)
+    if (plan) {
+      for (const s of emitNestedFnBucket(ctx.env, absIdx, plan, lowerBind)) {
+        ctx.emit(s)
+      }
+    }
     const n = nodes[i]
-    if (n.type === 'TSDeclareFunction' || n.type === 'FunctionDeclaration') continue
+    if (n.type === 'TSDeclareFunction' || n.type === 'FunctionDeclaration') {
+      continue
+    }
     const sibGroup = plan?.siblingGroups.get(absIdx)
     if (sibGroup) {
-      for (const s of lowerSiblingClosures(ctx.env, sibGroup, lowerBind)) ctx.emit(s)
+      for (const s of lowerSiblingClosures(ctx.env, sibGroup, lowerBind)) {
+        ctx.emit(s)
+      }
       i += sibGroup.count - 1
       continue
     }
@@ -243,6 +239,7 @@ function lowerAsyncSeqItems(
       lowerAsyncUsing(ctx, n, 0, nodes.slice(i + 1), lowerAsyncSeqItems, emitReturn, emitJump)
       return
     }
+
     if (
       n.type === 'VariableDeclaration' &&
       (n.kind === 'let' || n.kind === 'const' || n.kind === 'var') &&
@@ -255,7 +252,9 @@ function lowerAsyncSeqItems(
     ) {
       const bindKind = n.kind === 'const' ? 'const' : n.kind === 'var' ? 'assign' : 'let'
       for (const d of n.declarations) {
-        if (n.kind === 'var' && !d.init) continue
+        if (n.kind === 'var' && !d.init) {
+          continue
+        }
         const mark = ctx.temps.length
         const val: IR =
           d.id.type === 'Identifier' &&
@@ -266,9 +265,13 @@ function lowerAsyncSeqItems(
             : d.init
               ? lowerAsyncExpr(ctx, d.init)
               : ['undefined']
-        if (d.id.type === 'Identifier' && plan.hoistedVars.has(d.id.name))
+        if (d.id.type === 'Identifier' && plan.hoistedVars.has(d.id.name)) {
           ctx.emit(ctx.env.storeBinding(d.id, val))
-        else for (const s of lowerBind(ctx.env, d.id, val, bindKind)) ctx.emit(s)
+        } else {
+          for (const s of lowerBind(ctx.env, d.id, val, bindKind)) {
+            ctx.emit(s)
+          }
+        }
         ctx.clearTemps(mark)
       }
       continue
@@ -279,7 +282,9 @@ function lowerAsyncSeqItems(
 
 function lowerAsyncSequence(ctx: AsyncCtx, nodes: Stmt[]) {
   const { plan, pre } = prepareNestedFunctions(ctx.env, nodes, lowerBind)
-  for (const s of pre) ctx.emit(s)
+  for (const s of pre) {
+    ctx.emit(s)
+  }
   lowerAsyncSeqItems(ctx, nodes, plan, 0)
 }
 
@@ -291,8 +296,11 @@ export function compileAsyncFunction(
   options: CompileOptions = {},
 ): Compiled {
   state.control = state.exceptions = true
+
   const realParams = runtimeParams(params)
+
   const fixed = realParams.length - Number(realParams.at(-1)?.type === 'RestElement')
+
   const env = new ScopeEnv(
     state,
     unit,
@@ -309,38 +317,58 @@ export function compileAsyncFunction(
     options.selfFns,
     options.sharedCaptured,
   )
+
   const paramNames = new Set<string>()
+
   for (const p of realParams) {
     env.reserve(p)
-    for (const id of bindings(p)) paramNames.add(id.name)
+    for (const id of bindings(p)) {
+      paramNames.add(id.name)
+    }
   }
+
   const initStmts: IR[] = realParams.flatMap((p, i) =>
     p.type === 'RestElement'
       ? lowerBind(env, p.argument, ['rest', i], 'let')
       : lowerBind(env, p, ['parameter', i], 'let'),
   )
-  if (Array.isArray(body)) initStmts.push(...hoistFunctionVars(env, body, paramNames))
+
+  if (Array.isArray(body)) {
+    initStmts.push(...hoistFunctionVars(env, body, paramNames))
+  }
+
   const genKind: GenKind = options.isGenerator ? (options.isAsync ? 'async_gen' : 'gen') : 'async'
+
   const ctx = new AsyncCtx(env, genKind, (v) => emitReturn(ctx, v))
+
   if (Array.isArray(body)) {
     lowerAsyncSequence(ctx, body)
-    if (!ctx.isTerminated()) ctx.emit(['asyncReturn', ['undefined']])
+    if (!ctx.isTerminated()) {
+      ctx.emit(['asyncReturn', ['undefined']])
+    }
   } else {
     const val = lowerAsyncExpr(ctx, body)
     ctx.emit(['asyncReturn', val])
   }
+
   for (const [name, slot] of env.selfSlots) {
     const sf = env.selfFns.get(name)
-    if (sf) initStmts.unshift(['init', slot.slot, ['selfClosure', sf.id, sf.arity]])
+    if (sf) {
+      initStmts.unshift(['init', slot.slot, ['selfClosure', sf.id, sf.arity]])
+    }
   }
+
   if (env.argumentsSlot) {
     const argRef = env.argumentsSlot
     const argInit: IR = ['init', argRef.slot, ['rest', 0]]
     env.fixups.push(() => {
-      if (needsCell(argRef, env.state.noArc)) argInit[2] = ['array', ['rest', 0]]
+      if (needsCell(argRef, env.state.noArc)) {
+        argInit[2] = ['array', ['rest', 0]]
+      }
     })
     initStmts.unshift(argInit)
   }
+
   return genKind === 'async'
     ? [fixed, env.count, initStmts, ctx.states]
     : [fixed, env.count, initStmts, ctx.states, genKind]
@@ -348,14 +376,19 @@ export function compileAsyncFunction(
 
 export function compileTopLevelAsync(state: CompilerState, units: Unit[]): Compiled {
   state.control = state.exceptions = true
+
   const env = new ScopeEnv(state, units[0], true, undefined, [], undefined, undefined, false, true)
   const ctx = new AsyncCtx(env, 'async', (v) => emitReturn(ctx, v))
   for (const unit of units) {
     env.unit = unit
     env.scopes = [new Map()]
-    for (const id of unit.varGlobals) ctx.emit(['globalInit', id, ['undefined']])
+    for (const id of unit.varGlobals) {
+      ctx.emit(['globalInit', id, ['undefined']])
+    }
     lowerAsyncSequence(ctx, unit.body)
   }
-  if (!ctx.isTerminated()) ctx.emit(['asyncReturn', ['undefined']])
+  if (!ctx.isTerminated()) {
+    ctx.emit(['asyncReturn', ['undefined']])
+  }
   return [0, env.count, [], ctx.states]
 }

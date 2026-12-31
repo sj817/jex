@@ -8,9 +8,11 @@ const WriteError = std.Io.Writer.Error;
 fn at(n: Json, i: usize) Json {
     return n.array.items[i];
 }
+
 fn tag(n: Json) S {
     return at(n, 0).string;
 }
+
 fn is(a: S, b: S) bool {
     return std.mem.eql(u8, a, b);
 }
@@ -36,7 +38,9 @@ pub fn exactIntLiteral(v: Json, allow_neg_zero: bool) ?i64 {
 }
 
 fn exactNegIntLiteral(args: []const Json) ?i64 {
-    if (args.len != 1 or args[0] != .array or args[0].array.items.len != 2 or !is(tag(args[0]), "num")) return null;
+    if (args.len != 1 or args[0] != .array or args[0].array.items.len != 2 or !is(tag(args[0]), "num")) {
+        return null;
+    }
     const k = exactIntLiteral(at(args[0], 1), false) orelse return null;
     return if (k >= 1 and k <= 2147483648) -k else null;
 }
@@ -80,7 +84,9 @@ pub fn isProvablyU32(e: anytype, n: Json, pure: bool) bool {
     if (is(op, "local")) return e.isU32Slot(@intCast(args[0].integer));
     if (is(op, "pos")) return args.len == 1 and isProvablyU32(e, args[0], pure);
     if (is(op, ">>>")) return true;
-    if (is(op, "math") and args.len == 2 and args[0] == .string) return is(args[0].string, "clz32");
+    if (is(op, "math") and args.len == 2 and args[0] == .string) {
+        return is(args[0].string, "clz32");
+    }
     return is(op, "?:") and args.len == 3 and isProvablyU32(e, args[1], pure) and isProvablyU32(e, args[2], pure);
 }
 
@@ -121,7 +127,9 @@ pub fn emitI32Expr(e: anytype, n: Json, pure: bool) WriteError!void {
 pub fn emitI32Op(e: anytype, op: S, args: []const Json, pure: bool) WriteError!void {
     if (is(op, "num")) {
         if (exactIntLiteral(args[0], true)) |v| {
-            if (v >= -2147483648 and v <= 2147483647) return e.out.print("@as(i32, {d})", .{v});
+            if (v >= -2147483648 and v <= 2147483647) {
+                return e.out.print("@as(i32, {d})", .{v});
+            }
             return e.out.print("@as(i32, @bitCast(@as(u32, {d})))", .{v});
         }
     }
@@ -132,7 +140,9 @@ pub fn emitI32Op(e: anytype, op: S, args: []const Json, pure: bool) WriteError!v
     if (is(op, "local")) {
         const s: usize = @intCast(args[0].integer);
         if (e.isI32Slot(s)) return e.out.print("i_{d}", .{s});
-        if (e.isU32Slot(s) or e.isBit32Slot(s)) return e.out.print("@as(i32, @bitCast(u_{d}))", .{s});
+        if (e.isU32Slot(s) or e.isBit32Slot(s)) {
+            return e.out.print("@as(i32, @bitCast(u_{d}))", .{s});
+        }
         if (e.isBoolSlot(s)) return e.out.print("@as(i32, @intFromBool(b_{d}))", .{s});
         return e.out.print("NativeMath.i32Of(n_{d})", .{s});
     }
@@ -143,8 +153,12 @@ pub fn emitI32Op(e: anytype, op: S, args: []const Json, pure: bool) WriteError!v
         return e.put(")");
     }
     if (is(op, "&") or is(op, "|") or is(op, "^")) {
-        if ((is(op, "|") or is(op, "^")) and isZeroLit(args[1])) return emitI32Expr(e, args[0], pure);
-        if ((is(op, "|") or is(op, "^")) and isZeroLit(args[0])) return emitI32Expr(e, args[1], pure);
+        if ((is(op, "|") or is(op, "^")) and isZeroLit(args[1])) {
+            return emitI32Expr(e, args[0], pure);
+        }
+        if ((is(op, "|") or is(op, "^")) and isZeroLit(args[0])) {
+            return emitI32Expr(e, args[1], pure);
+        }
         try e.put("(");
         try emitI32Expr(e, args[0], pure);
         try e.out.print(" {s} ", .{op});
@@ -212,7 +226,9 @@ pub fn emitU32Op(e: anytype, op: S, args: []const Json, pure: bool) WriteError!v
     }
     if (is(op, "special")) return e.put("@as(u32, 0)");
     if (is(op, "neg")) {
-        if (exactNegIntLiteral(args)) |v| return e.out.print("@as(u32, @bitCast(@as(i32, {d})))", .{v});
+        if (exactNegIntLiteral(args)) |v| {
+            return e.out.print("@as(u32, @bitCast(@as(i32, {d})))", .{v});
+        }
     }
     if (is(op, "local")) {
         const s: usize = @intCast(args[0].integer);
@@ -310,20 +326,24 @@ pub fn tryEmitIntTruth(e: anytype, op: S, args: []const Json, pure: bool) WriteE
         try e.put(" != 0)");
         return true;
     }
+
     if (is(op, "local")) {
         const s: usize = @intCast(args[0].integer);
         if (e.isI32Slot(s)) {
             try e.out.print("(i_{d} != 0)", .{s});
             return true;
         }
+
         if (e.isU32Slot(s)) {
             try e.out.print("(u_{d} != 0)", .{s});
             return true;
         }
+
         if (e.isBoolSlot(s)) {
             try e.out.print("b_{d}", .{s});
             return true;
         }
     }
+
     return false;
 }
