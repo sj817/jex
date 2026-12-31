@@ -95,6 +95,10 @@
       "target": "./fast-xml-parser.ts",
       "versions": "^5.0.0",
       "notes": "Built-in acyclic dual-mode (ARC and --no-arc) XMLParser, XMLBuilder, and XMLValidator replacing upstream dead-code ESM exports reference"
+    },
+    "path-expression-matcher": {
+      "target": "./path-expression-matcher.ts",
+      "notes": "Built-in acyclic path-expression-matcher leaf shim"
     }
   }
 }

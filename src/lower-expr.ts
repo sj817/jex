@@ -276,6 +276,22 @@ function lowerMemberExpr(env: ScopeEnv, n: MemberExpression): IR {
   return ['get', ...lowerMember(env, n)]
 }
 
+function lowerUnboundReferenceError(env: ScopeEnv, name: string): IR {
+  env.state.control = env.state.exceptions = true
+  const key = `#ref_err:${name}`
+  let id = env.state.builtinWrappers.get(key)
+  if (id === undefined) {
+    id = ++env.state.nextId
+    env.state.all[id] = [
+      0,
+      0,
+      [['throw', ['builtin', 'error_new_ReferenceError', ['str', `${name} is not defined`]]]],
+    ]
+    env.state.builtinWrappers.set(key, id)
+  }
+  return ['call', id]
+}
+
 function lowerIdentifier(env: ScopeEnv, n: Extract<Node, { type: 'Identifier' }>): IR {
   const ref = env.lookup(n.name)
   if (ref?.pending) env.unit.fail(n, 'binding used before initialization')
@@ -298,6 +314,8 @@ function lowerIdentifier(env: ScopeEnv, n: Extract<Node, { type: 'Identifier' }>
     const gv = lowerGlobalIdentValue(env, n)
     if (gv) return gv
   }
+  if (!binding && !env.moduleScope() && /.(?:m|c)?js$/i.test(env.unit.file))
+    return lowerUnboundReferenceError(env, n.name)
   return env.unit.fail(n, `unknown binding ${n.name}`)
 }
 
