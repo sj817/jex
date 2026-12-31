@@ -10,9 +10,46 @@ const Class = struct {
     inst_shape: u32 = 0,
     cls_shape: u32 = 0,
     has_accessors: bool = false,
+    chain_has_accessors: bool = false,
+    is_array: bool = false,
     inst_cap_hint: u8 = 0,
+    valid_epoch: u32 = 0,
     var table: [@max(1, globals.len)]Class = @splat(.{});
-    var reparented: bool = false;
+    var proto_epoch: u32 = 1;
+    var any_computed_accessor: bool = false;
+    const FindCache = struct { slot: usize = 0, kind: Kind = .ctor, name: []const u8 = &.{}, method: ?Method = null, valid: bool = false };
+    var find_cache: [256]FindCache = @splat(.{});
+    inline fn findCacheIdx(slot: usize, kind: Kind, name: []const u8) usize {
+        return ((slot *% 2654435761) ^ (@as(usize, @intFromEnum(kind)) *% 40503) ^ PropIndex.hashKey(name)) & 255;
+    }
+    fn resetFindCache() void {
+        @memset(&find_cache, FindCache{});
+    }
+    inline fn bumpProtoEpoch() void {
+        proto_epoch +%= 1;
+        if (proto_epoch == 0) proto_epoch = 1;
+    }
+    inline fn ensureEpoch(slot: usize) void {
+        if (table[slot].valid_epoch == proto_epoch) return;
+        refreshEpoch(slot);
+    }
+    fn refreshEpoch(slot: usize) void {
+        var has_acc = false;
+        var is_arr = false;
+        var cursor: ?usize = slot;
+        var depth: usize = 0;
+        while (cursor) |id| : (cursor = table[id].parent) {
+            if (depth > table.len) break;
+            depth += 1;
+            if (table[id].has_accessors) has_acc = true;
+            if (table[id].builtin_error) |bn| {
+                if (std.mem.eql(u8, bn, "Array")) is_arr = true;
+            }
+        }
+        table[slot].chain_has_accessors = has_acc;
+        table[slot].is_array = is_arr;
+        table[slot].valid_epoch = proto_epoch;
+    }
 
     fn methodsHaveAccessors(methods: []const Method) bool {
         for (methods) |m| switch (m.kind) {
@@ -29,19 +66,24 @@ const Class = struct {
         defer parent.drop();
         const next_parent: ?usize = if (derived) idOf(parent) else null;
         const prev = table[slot];
-        if (prev.cls_shape != 0 and prev.parent != next_parent) reparented = true;
+        if (prev.cls_shape != 0 and prev.parent != next_parent) bumpProtoEpoch();
         const reuse = prev.cls_shape != 0 and prev.parent == next_parent and prev.builtin_error == null;
         const cls_s = if (reuse) prev.cls_shape else ShapeTable.allocRoot();
         const inst_s = if (reuse) prev.inst_shape else ShapeTable.allocRoot();
+        const own_acc = methodsHaveAccessors(methods);
         table[slot] = .{
             .parent = next_parent,
             .builtin_error = null,
             .methods = methods,
             .inst_shape = inst_s,
             .cls_shape = cls_s,
-            .has_accessors = methodsHaveAccessors(methods),
+            .has_accessors = own_acc,
+            .chain_has_accessors = own_acc or (if (next_parent) |p| table[p].chain_has_accessors else false),
+            .is_array = if (next_parent) |p| isArrayBase(p) else false,
             .inst_cap_hint = if (reuse) prev.inst_cap_hint else 0,
+            .valid_epoch = proto_epoch,
         };
+        resetFindCache();
         const value = Collection.make(false, &.{});
         value.collection.is_class = true;
         value.collection.class_id = slot;
@@ -50,19 +92,24 @@ const Class = struct {
     }
     fn createBuiltinError(slot: usize, err_name: []const u8, methods: []const Method) V {
         const prev = table[slot];
-        if (prev.cls_shape != 0 and prev.parent != null) reparented = true;
+        if (prev.cls_shape != 0 and prev.parent != null) bumpProtoEpoch();
         const reuse = prev.cls_shape != 0 and prev.parent == null and prev.builtin_error != null and std.mem.eql(u8, prev.builtin_error.?, err_name);
         const cls_s = if (reuse) prev.cls_shape else ShapeTable.allocRoot();
         const inst_s = if (reuse) prev.inst_shape else ShapeTable.allocRoot();
+        const own_acc = methodsHaveAccessors(methods);
         table[slot] = .{
             .parent = null,
             .builtin_error = err_name,
             .methods = methods,
             .inst_shape = inst_s,
             .cls_shape = cls_s,
-            .has_accessors = methodsHaveAccessors(methods),
+            .has_accessors = own_acc,
+            .chain_has_accessors = own_acc,
+            .is_array = std.mem.eql(u8, err_name, "Array"),
             .inst_cap_hint = if (reuse) prev.inst_cap_hint else 0,
+            .valid_epoch = proto_epoch,
         };
+        resetFindCache();
         const value = Collection.make(false, &.{});
         value.collection.is_class = true;
         value.collection.class_id = slot;
@@ -93,12 +140,24 @@ const Class = struct {
         return false;
     }
     fn find(slot: usize, kind: Kind, name: []const u8) ?Method {
-        for (table[slot].methods) |m| {
-            if (m.kind == kind and std.mem.eql(u8, m.name, name)) return m;
+        const methods = table[slot].methods;
+        if (methods.len == 0) return null;
+        const ci = findCacheIdx(slot, kind, name);
+        const e = find_cache[ci];
+        if (e.valid and e.slot == slot and e.kind == kind and e.name.len == name.len and (e.name.ptr == name.ptr or std.mem.eql(u8, e.name, name))) return e.method;
+        var found: ?Method = null;
+        for (methods) |m| {
+            if (m.kind == kind and std.mem.eql(u8, m.name, name)) {
+                found = m;
+                break;
+            }
         }
-        return null;
+        find_cache[ci] = .{ .slot = slot, .kind = kind, .name = name, .method = found, .valid = true };
+        return found;
     }
     fn findAccessor(start: usize, is_static: bool, is_setter: bool, name: []const u8) ?Method {
+        ensureEpoch(start);
+        if (!any_computed_accessor and !table[start].chain_has_accessors) return null;
         const want: Kind = if (is_static) (if (is_setter) .static_setter else .static_getter) else (if (is_setter) .setter else .getter);
         var cursor: ?usize = start;
         while (cursor) |id| : (cursor = table[id].parent) {
@@ -124,10 +183,11 @@ const Class = struct {
         return false;
     }
     fn canCacheSet(start: usize) bool {
-        if (reparented) return false;
+        ensureEpoch(start);
+        if (!any_computed_accessor and table[start].chain_has_accessors) return false;
         var cursor: ?usize = start;
         while (cursor) |id| : (cursor = table[id].parent) {
-            if (table[id].has_accessors) return false;
+            if (any_computed_accessor and table[id].has_accessors) return false;
             if (comptime globals.len > 0) if (id < globals.len) if (globals[id]) |gv| {
                 if (gv == .collection and gv.collection.props != null) return false;
             };
@@ -148,11 +208,8 @@ const Class = struct {
         return true;
     }
     fn isArrayBase(start: usize) bool {
-        var cursor: ?usize = start;
-        while (cursor) |id| : (cursor = table[id].parent) {
-            if (table[id].builtin_error) |bn| if (std.mem.eql(u8, bn, "Array")) return true;
-        }
-        return false;
+        ensureEpoch(start);
+        return table[start].is_array;
     }
     fn initBuiltinArray(receiver: V, args: []const V) void {
         defer Builtins.release(args);
@@ -296,7 +353,11 @@ const Class = struct {
         const key_v = Builtins.arg(args, 3);
         const fn_v = Builtins.arg(args, 4);
         const cls = globalSlot(slot).collection;
-        if (!std.mem.eql(u8, kind, "method")) table[slot].has_accessors = true;
+        if (!std.mem.eql(u8, kind, "method")) {
+            table[slot].has_accessors = true;
+            any_computed_accessor = true;
+            bumpProtoEpoch();
+        }
         const dst = if (is_static) cls else CallableProps.ensureExpando(cls);
         if (comptime feat.symbol) if (key_v == .collection and key_v.collection.kind == .symbol) {
             const sid = key_v.collection.data.symbol.?.id;

@@ -18,7 +18,7 @@ const KeyContext = struct {
                 const bits: u64 = if (std.math.isNan(n)) 0x7ff8000000000000 else if (n == 0) 0 else @bitCast(n);
                 break :blk mix64(bits);
             },
-            .str => |s| std.hash.Wyhash.hash(2, s.bytes),
+            .str => |s| mix64(String.hash(s)),
             .collection => |c| blk: {
                 if (comptime feat.bigint) if (c.kind == .bigint) break :blk c.data.bigint.?.hash();
                 if (comptime feat.symbol) if (c.kind == .symbol) break :blk mix64(@as(u64, c.data.symbol.?.id) ^ 0x517cc1b727220a95);
@@ -332,7 +332,7 @@ const IterState = struct {
             }
             const start = self.cursor;
             self.cursor += std.unicode.utf8ByteSequenceLength(bytes[start]) catch fail("invalid UTF-8");
-            return String.adopt(allocator.dupe(u8, bytes[start..self.cursor]) catch @panic("out of memory"));
+            return String.sliceOf(self.str_v.str, bytes[start..self.cursor]);
         }
         if (comptime feat.regex) if (self.regex) |re| {
             if (self.cursor > self.input_u16.len) {

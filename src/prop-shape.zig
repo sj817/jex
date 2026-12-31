@@ -1,3 +1,54 @@
+const StubCache = struct {
+    const empty: u32 = std.math.maxInt(u32);
+    const Entry = struct { shape: u32 = empty, epoch: u32 = 0, slot: u32 = 0, key: []const u8 = &.{}, code: ?*const fn (Frame) V = null };
+    var prop_p: [1024]Entry = @splat(.{});
+    var prop_s: [256]Entry = @splat(.{});
+    var meth_p: [1024]Entry = @splat(.{});
+    var meth_s: [256]Entry = @splat(.{});
+    inline fn curEpoch() u32 {
+        return if (comptime @hasDecl(Class, "proto_epoch")) Class.proto_epoch else 1;
+    }
+    inline fn hash(shape: u32, key: []const u8) usize {
+        return (shape *% 2654435761) ^ PropIndex.hashKey(key);
+    }
+    inline fn match(e: Entry, shape: u32, ep: u32, key: []const u8) bool {
+        return e.shape == shape and e.epoch == ep and e.key.len == key.len and (e.key.ptr == key.ptr or std.mem.eql(u8, e.key, key));
+    }
+    inline fn getProp(shape: u32, key: []const u8, ep: u32) ?u32 {
+        const h = hash(shape, key);
+        const e1 = prop_p[h & 1023];
+        if (match(e1, shape, ep, key)) return e1.slot;
+        const e2 = prop_s[(h >> 10) & 255];
+        return if (match(e2, shape, ep, key)) e2.slot else null;
+    }
+    fn putProp(shape: u32, key: []const u8, ep: u32, slot: u32) void {
+        if (shape == 0 or shape == empty) return;
+        const h = hash(shape, key);
+        const p = &prop_p[h & 1023];
+        if (p.shape != empty and !match(p.*, shape, ep, key)) prop_s[(hash(p.shape, p.key) >> 10) & 255] = p.*;
+        p.* = .{ .shape = shape, .epoch = ep, .slot = slot, .key = key, .code = null };
+    }
+    inline fn getMeth(shape: u32, key: []const u8, ep: u32) ?Entry {
+        const h = hash(shape, key);
+        const e1 = meth_p[h & 1023];
+        if (match(e1, shape, ep, key)) return e1;
+        const e2 = meth_s[(h >> 10) & 255];
+        return if (match(e2, shape, ep, key)) e2 else null;
+    }
+    fn putMeth(shape: u32, key: []const u8, ep: u32, slot: u32, code: ?*const fn (Frame) V) void {
+        if (shape == 0 or shape == empty) return;
+        const h = hash(shape, key);
+        const p = &meth_p[h & 1023];
+        if (p.shape != empty and !match(p.*, shape, ep, key)) meth_s[(hash(p.shape, p.key) >> 10) & 255] = p.*;
+        p.* = .{ .shape = shape, .epoch = ep, .slot = slot, .key = key, .code = code };
+    }
+    fn cleanup() void {
+        @memset(&prop_p, Entry{});
+        @memset(&prop_s, Entry{});
+        @memset(&meth_p, Entry{});
+        @memset(&meth_s, Entry{});
+    }
+};
 const PropIC = struct {
     const empty: u32 = std.math.maxInt(u32);
     shapes: [4]u32 = @splat(empty),
@@ -9,6 +60,10 @@ const PropIC = struct {
         if (self.shapes[2] == shape) return self.slots[2];
         if (self.shapes[3] == shape) return self.slots[3];
         return null;
+    }
+    fn recordKey(self: *PropIC, shape: u32, slot: u32, key: []const u8) void {
+        self.record(shape, slot);
+        StubCache.putProp(shape, key, StubCache.curEpoch(), slot);
     }
     fn record(self: *PropIC, shape: u32, slot: u32) void {
         if (shape == 0 or shape == empty) return;
@@ -28,16 +83,22 @@ const MethodIC = struct {
     shapes: [4]u32 = @splat(empty),
     slots: [4]u32 = @splat(0),
     codes: [4]?*const fn (Frame) V = @splat(null),
+    epoch: u32 = 0,
     next: u8 = 0,
-    inline fn lookup(self: *const MethodIC, shape: u32) ?usize {
+    inline fn lookup(self: *const MethodIC, shape: u32, ep: u32) ?usize {
+        if (self.epoch != ep) return null;
         if (self.shapes[0] == shape) return 0;
         if (self.shapes[1] == shape) return 1;
         if (self.shapes[2] == shape) return 2;
         if (self.shapes[3] == shape) return 3;
         return null;
     }
-    fn record(self: *MethodIC, shape: u32, slot_idx: u32, code: ?*const fn (Frame) V) void {
+    fn record(self: *MethodIC, shape: u32, slot_idx: u32, code: ?*const fn (Frame) V, ep: u32) void {
         if (shape == 0 or shape == empty) return;
+        if (self.epoch != ep) {
+            self.shapes = @splat(empty);
+            self.epoch = ep;
+        }
         inline for (0..4) |i| if (self.shapes[i] == empty or self.shapes[i] == shape) {
             self.shapes[i] = shape;
             self.slots[i] = slot_idx;
@@ -69,6 +130,7 @@ const ShapeTable = struct {
         key_buf.deinit(allocator);
         key_buf = .empty;
         next_shape = 2;
+        StubCache.cleanup();
     }
     fn allocRoot() u32 {
         if (next_shape >= max_shapes) return dict_shape;
@@ -197,7 +259,7 @@ const ShapeTable = struct {
         if (base == .collection) {
             const c = base.collection;
             if (c.shape_id != dict_shape) {
-                if (ic.lookup(c.shape_id)) |slot_idx| {
+                if (ic.lookup(c.shape_id) orelse StubCache.getProp(c.shape_id, key, StubCache.curEpoch())) |slot_idx| {
                     const slot = &c.items[slot_idx];
                     if (slot.* != .callable or slot.callable.env == null or slot.callable.env.?.owner_slots == 0)
                         return slot.read();
@@ -212,7 +274,7 @@ const ShapeTable = struct {
     inline fn setStrBorrowedIC(base: V, key: []const u8, value: V, ic: *PropIC) void {
         if (base == .collection) {
             const c = base.collection;
-            if (c.shape_id != dict_shape) if (ic.lookup(c.shape_id)) |slot_idx| {
+            if (c.shape_id != dict_shape and !c.is_frozen) if (ic.lookup(c.shape_id) orelse StubCache.getProp(c.shape_id, key, StubCache.curEpoch())) |slot_idx| {
                 if (value != .collection and value != .callable) {
                     c.items[slot_idx].replace(value);
                     return;
@@ -343,31 +405,36 @@ const ShapeTable = struct {
         }
         CollectionOps.define(base, num(idx_f), value);
     }
-    inline fn resolveMethodIC(c: *Collection, base: V, args: []const V, ic: *const MethodIC) ?V {
-        if (ic.lookup(c.shape_id)) |idx| {
-            const slot_idx = ic.slots[idx];
-            if (slot_idx == std.math.maxInt(u32)) {
-                defer base.drop();
-                return ic.codes[idx].?(.{ .receiver = base, .args = args });
-            }
-            return CallableProps.invokeSlot(&c.items[slot_idx], base, args);
+    inline fn callMethodSlot(c: *Collection, base: V, args: []const V, slot_idx: u32, code: ?*const fn (Frame) V) V {
+        if (slot_idx == std.math.maxInt(u32)) {
+            defer base.drop();
+            return code.?(.{ .receiver = base, .args = args });
         }
+        return CallableProps.invokeSlot(&c.items[slot_idx], base, args);
+    }
+    inline fn resolveMethodIC(c: *Collection, name: []const u8, base: V, args: []const V, ic: *const MethodIC) ?V {
+        const ep = StubCache.curEpoch();
+        if (ic.lookup(c.shape_id, ep)) |idx| return callMethodSlot(c, base, args, ic.slots[idx], ic.codes[idx]);
+        if (StubCache.getMeth(c.shape_id, name, ep)) |e| return callMethodSlot(c, base, args, e.slot, e.code);
         return null;
     }
     fn populateMethodIC(c: *Collection, name: []const u8, ic: *MethodIC) bool {
         if (c.shape_id == dict_shape) return false;
+        const ep = StubCache.curEpoch();
         if (c.lookup(name)) |slot| {
             const idx = c.slotIndex(slot);
             if (idx < std.math.maxInt(u32)) {
-                ic.record(c.shape_id, @intCast(idx), null);
+                ic.record(c.shape_id, @intCast(idx), null, ep);
+                StubCache.putMeth(c.shape_id, name, ep, @intCast(idx), null);
                 return true;
             }
             return false;
         }
         if (c.class_id) |cid| {
-            if (!Class.reparented and !Class.hasDynProps(cid)) {
+            if (!Class.hasDynProps(cid)) {
                 if (Class.findMethod(cid, c.is_class, name)) |m| {
-                    ic.record(c.shape_id, std.math.maxInt(u32), m.code);
+                    ic.record(c.shape_id, std.math.maxInt(u32), m.code, ep);
+                    StubCache.putMeth(c.shape_id, name, ep, std.math.maxInt(u32), m.code);
                     return true;
                 }
             }
@@ -378,11 +445,11 @@ const ShapeTable = struct {
         if (base == .collection) {
             const c = base.collection;
             if (c.shape_id != dict_shape) {
-                if (resolveMethodIC(c, base, args, ic)) |res| return res;
+                if (resolveMethodIC(c, name, base, args, ic)) |res| return res;
                 if ((c.kind == .object or c.props != null or c.class_id != null) and
                     @call(.never_inline, populateMethodIC, .{ c, name, ic }))
                 {
-                    if (resolveMethodIC(c, base, args, ic)) |res| return res;
+                    if (resolveMethodIC(c, name, base, args, ic)) |res| return res;
                 }
             }
         }

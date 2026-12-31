@@ -1,6 +1,5 @@
 // O(1) open-addressing property hash index for large JS objects (> 12 props),
-// rare out-of-line ArrayExtras, Collection kind/payload definitions, and
-// single-allocation inline-tail CollectionPool slab freelist.
+// ArrayExtras, Collection kinds/payloads, and bump-first CollectionPool slabs.
 const CollectionKind = enum { array, object, map, set, weak_map, weak_set, bigint, symbol, iterator, date, regexp, promise, async_frame, bytes, url, search_params, text_codec, crypto_hash, headers, http_request, http_response, http_server, http_incoming, http_server_res, http_client_req, event_emitter, web_event, event_target, abort_signal, abort_controller, array_buffer, typed_array, data_view, blob, string_decoder, child_process, child_stream, node_stream, net_server, net_socket, net_blocklist, net_sockaddr, dgram_socket, readline, web_stream, form_data, crypto_cipher, console_obj, crypto_key, crypto_sign, crypto_ecdh, crypto_dh, x509_cert, diag_channel, async_local, web_socket, message_channel, message_port, broadcast_channel, tls_socket, test_ctx, test_mock, fs_dir, fs_handle, mime_type, mime_params, proxy };
 
 const CollectionPayload = union {
@@ -76,63 +75,85 @@ const CollectionPool = struct {
     fn SlabClass(comptime tail_len: usize, comptime max_mag: usize) type {
         return struct {
             const Self = @This();
-            const Node = if (tail_len == 0)
-                struct { col: Collection, slab: *Slab, slot_idx: u8 }
-            else
-                struct { col: Collection, tail: [tail_len]V, slab: *Slab, slot_idx: u8 };
-            const Slab = struct {
-                free_mask: u64 = ~@as(u64, 0),
-                partial_next: ?*Slab = null,
-                all_next: ?*Slab = null,
-                slots: [64]Node = undefined,
-            };
+            const Node = if (tail_len == 0) struct { col: Collection, slab: *Slab, slot_idx: u8 } else struct { col: Collection, tail: [tail_len]V, slab: *Slab, slot_idx: u8 };
+            const Slab = struct { free_mask: u64 = ~@as(u64, 0), bump: u8 = 0, partial_next: ?*Slab = null, all_next: ?*Slab = null, slots: [64]Node = undefined };
             head: ?*Collection = null,
             count: usize = 0,
+            bump_slab: ?*Slab = null,
             partial: ?*Slab = null,
             all_slabs: ?*Slab = null,
 
+            inline fn initSlot(s: *Slab, idx: u6) *Node {
+                const node = &s.slots[idx];
+                node.slab = s;
+                node.slot_idx = idx;
+                return node;
+            }
+            inline fn activateBump(self: *Self, s: *Slab) *Node {
+                s.bump = 1;
+                s.free_mask = ~@as(u64, 1);
+                self.bump_slab = s;
+                return initSlot(s, 0);
+            }
+            inline fn unlinkPartial(self: *Self, s: *Slab) void {
+                self.partial = s.partial_next;
+                s.partial_next = null;
+            }
             inline fn pop(self: *Self) *Node {
                 if (self.head) |c| {
                     self.head = c.props;
                     self.count -= 1;
                     return @fieldParentPtr("col", c);
                 }
+                if (self.bump_slab) |s| {
+                    const idx: u6 = @intCast(s.bump);
+                    s.bump += 1;
+                    s.free_mask &= ~(@as(u64, 1) << idx);
+                    if (s.bump == 64) {
+                        self.bump_slab = null;
+                        if (s.free_mask != 0) {
+                            s.partial_next = self.partial;
+                            self.partial = s;
+                        }
+                    }
+                    return initSlot(s, idx);
+                }
+                return @call(.never_inline, popSlow, .{self});
+            }
+            fn popSlow(self: *Self) *Node {
                 if (self.partial) |s| {
+                    if (s.bump == 0) {
+                        self.unlinkPartial(s);
+                        return self.activateBump(s);
+                    }
                     const bit: u6 = @intCast(@ctz(s.free_mask));
                     s.free_mask &= s.free_mask - 1;
-                    if (s.free_mask == 0) {
-                        self.partial = s.partial_next;
-                        s.partial_next = null;
-                    }
-                    const node = &s.slots[bit];
-                    node.slab = s;
-                    node.slot_idx = bit;
-                    return node;
+                    if (s.free_mask == 0) self.unlinkPartial(s);
+                    return initSlot(s, bit);
                 }
-                return @call(.never_inline, popNewSlab, .{self});
-            }
-            fn popNewSlab(self: *Self) *Node {
                 const s = allocator.create(Slab) catch @panic("out of memory");
-                s.* = .{ .free_mask = ~@as(u64, 1), .partial_next = self.partial, .all_next = self.all_slabs };
-                self.partial = s;
+                s.* = .{ .all_next = self.all_slabs };
                 self.all_slabs = s;
-                const node = &s.slots[0];
-                node.slab = s;
-                node.slot_idx = 0;
-                return node;
+                return self.activateBump(s);
             }
             inline fn push(self: *Self, col: *Collection) void {
+                const node: *Node = @fieldParentPtr("col", col);
+                const s = node.slab;
+                if (s == self.bump_slab and node.slot_idx + 1 == s.bump) {
+                    s.bump -= 1;
+                    s.free_mask |= @as(u64, 1) << @intCast(node.slot_idx);
+                    return;
+                }
                 if (self.count < max_mag) {
                     col.props = self.head;
                     self.head = col;
                     self.count += 1;
                     return;
                 }
-                const node: *Node = @fieldParentPtr("col", col);
-                const s = node.slab;
                 const was_full = s.free_mask == 0;
                 s.free_mask |= @as(u64, 1) << @intCast(node.slot_idx);
-                if (was_full) {
+                if (s.free_mask == ~@as(u64, 0)) s.bump = 0;
+                if (was_full and s != self.bump_slab) {
                     s.partial_next = self.partial;
                     self.partial = s;
                 }
@@ -149,18 +170,12 @@ const CollectionPool = struct {
         };
     }
 
-    var pool0: SlabClass(0, 2048) = .{};
-    var pool4: SlabClass(4, 2048) = .{};
-    var pool8: SlabClass(8, 1024) = .{};
-    var pool16: SlabClass(16, 1024) = .{};
-
+    var pool0: SlabClass(0, 64) = .{};
+    var pool4: SlabClass(4, 64) = .{};
+    var pool8: SlabClass(8, 64) = .{};
+    var pool16: SlabClass(16, 64) = .{};
     inline fn initPayload(kind: CollectionKind) CollectionPayload {
-        return switch (kind) {
-            .object => .{ .prop_index = null },
-            .array => .{ .array_extra = null },
-            .date => .{ .time_ms = std.math.nan(f64) },
-            else => .{ .none = {} },
-        };
+        return if (kind == .object) .{ .prop_index = null } else if (kind == .array) .{ .array_extra = null } else if (kind == .date) .{ .time_ms = std.math.nan(f64) } else .{ .none = {} };
     }
     fn allocCap(kind: CollectionKind, len: usize, min_cap: usize, id: u64) *Collection {
         const is_seq = kind == .array or kind == .object;
@@ -196,7 +211,6 @@ const CollectionPool = struct {
     fn cleanup() void {
         inline for (.{ &pool0, &pool4, &pool8, &pool16 }) |p| p.drain();
     }
-
     fn cloneNoArc(self: *Collection) V {
         if (ShapeTable.cloneCoreNoArc(self)) |copy| return copy;
         if (NodeDispatch.readExtended(self)) |copy| return copy;
@@ -487,15 +501,22 @@ const DefineIC = struct {
     from_shape2: u32 = empty,
     to_shape2: u32 = 0,
     slot_idx2: u32 = 0,
-
+    const Mega = struct { from: u32 = empty, to: u32 = 0, slot: u32 = 0, own: bool = false, key: []const u8 = &.{} };
+    var mega: [256]Mega = @splat(.{});
+    inline fn megaIdx(s: u32, key: []const u8) usize {
+        return ((s *% 2654435761) ^ PropIndex.hashKey(key)) & 255;
+    }
+    inline fn checkFast(c: *Collection, comptime key: []const u8, value: V) void {
+        if (value == .collection and !(use_arc and c.refs == 1 and !c.has_weak and value.collection.id != c.id)) CollectionOps.checkCycleNamed(c, key, value);
+    }
     inline fn tryApply(c: *Collection, from_s: u32, to_s: u32, slot_i: u32, comptime key: []const u8, value: V) bool {
         if (to_s == from_s) {
-            if (value == .collection) CollectionOps.checkCycleNamed(c, key, value);
+            checkFast(c, key, value);
             c.items[slot_i].replace(value);
             return true;
         }
         if (c.items.len == slot_i and c.cap >= slot_i + 2 and c.is_extensible) {
-            if (value == .collection) CollectionOps.checkCycleNamed(c, key, value);
+            checkFast(c, key, value);
             const idx: usize = slot_i;
             c.items = c.items.ptr[0 .. idx + 2];
             c.items[idx] = str(key);
@@ -514,6 +535,11 @@ const DefineIC = struct {
                     if (tryApply(c, ic.from_shape, ic.to_shape, ic.slot_idx, key, value)) return;
                 } else if (s == ic.from_shape2) {
                     if (tryApply(c, ic.from_shape2, ic.to_shape2, ic.slot_idx2, key, value)) return;
+                } else if (s != 0) {
+                    const m = mega[megaIdx(s, key)];
+                    if (m.from == s and m.own == own and m.key.len == key.len and (m.key.ptr == key.ptr or std.mem.eql(u8, m.key, key))) {
+                        if (tryApply(c, m.from, m.to, m.slot, key, value)) return;
+                    }
                 }
             }
         }
@@ -523,7 +549,7 @@ const DefineIC = struct {
         var can_cache = false;
         var prev_shape: u32 = 0;
         var prev_len: usize = 0;
-        if (base == .collection and (ic.from_shape == empty or ic.from_shape2 == empty)) {
+        if (base == .collection) {
             const c = base.collection;
             prev_shape = c.shape_id;
             prev_len = c.items.len;
@@ -544,10 +570,12 @@ const DefineIC = struct {
                     ic.from_shape = prev_shape;
                     ic.to_shape = h[0];
                     ic.slot_idx = h[1];
-                } else {
+                } else if (ic.from_shape2 == empty) {
                     ic.from_shape2 = prev_shape;
                     ic.to_shape2 = h[0];
                     ic.slot_idx2 = h[1];
+                } else {
+                    mega[megaIdx(prev_shape, key)] = .{ .from = prev_shape, .to = h[0], .slot = h[1], .own = own, .key = key };
                 }
             }
         }

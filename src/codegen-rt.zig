@@ -179,7 +179,7 @@ const class_stub =
     "const Kind = enum { ctor, method, static_method, getter, setter, static_getter, static_setter, fields, statics }; " ++
     "const Method = struct { kind: Kind, name: []const u8, code: *const fn (Frame) V }; " ++
     "parent: ?usize = null, builtin_error: ?[]const u8 = null, methods: []const Method = &.{}, inst_shape: u32 = 0, cls_shape: u32 = 0, has_accessors: bool = false, " ++
-    "var table: [1]Class = @splat(.{}); var reparented: bool = false; " ++
+    "var table: [1]Class = @splat(.{}); var proto_epoch: u32 = 1; fn bumpProtoEpoch() void {} " ++
     "fn find(_: usize, _: Kind, _: []const u8) ?Method { return null; } " ++
     "fn findMethod(_: usize, _: bool, _: []const u8) ?Method { return null; } " ++
     "fn call(_: []const u8, _: usize, base: V, args: []const V) V { base.drop(); Builtins.release(args); return .undef; } " ++
@@ -189,7 +189,9 @@ const class_stub =
     "fn lookupSymbol(_: *Collection, _: u64, _: V) ?V { return null; } " ++
     "fn lookupDynProp(_: *Collection, _: []const u8, _: V) ?V { return null; } };\n";
 
-pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool, has_str_extra: bool, has_class: bool) WriteError!void {
+pub fn emitRuntime(out: *std.Io.Writer, raw_f: Features, has_stack: bool, has_str_extra: bool, has_class: bool) WriteError!void {
+    var f = raw_f;
+    if (f.http_node or f.mc or f.als_diag or f.ws or f.util_web) f.events = true;
     try out.writeAll(@embedFile("runtime.zig"));
     if (has_stack) try out.writeAll(@embedFile("error-stack.zig")) else try out.writeAll("const CallStack = struct { fn push(_: usize) void {} fn pop() void {} fn attach(_: *Collection) void {} fn cleanup() void {} fn captureStackTrace(_: []const V) V { unreachable; } fn getLimit(_: []const V) V { unreachable; } fn setLimit(_: []const V) V { unreachable; } fn getPrepareStackTrace(_: []const V) V { unreachable; } fn setPrepareStackTrace(_: []const V) V { unreachable; } fn getCallSites(_: []const V) V { unreachable; } };\n");
     try out.writeAll("\nconst feat = struct {");
@@ -289,7 +291,8 @@ fn emitAsyncModules(out: *std.Io.Writer, f: Features) WriteError!void {
     if (!f.async_rt) {
         try out.writeAll(
             "const PromiseState = opaque {}; const AsyncFrame = opaque {}; const PromiseBuiltin = struct {}; const GeneratorOps = struct {}; const AsyncIterOps = struct {}; const PromiseComb = struct {}; " ++
-                "const Microtasks = struct {}; const EventLoop = struct {}; const PerfHooks = struct {}; const TimerHandles = struct {}; const PerfEntries = struct {}; const PerfHist = struct { fn cleanup() void {} }; const TimersPromises = struct {};\n",
+                "const Microtasks = struct {}; const EventLoop = struct {}; const PerfHooks = struct {}; const TimerHandles = struct {}; const PerfEntries = struct {}; const PerfHist = struct { fn cleanup() void {} }; const TimersPromises = struct {}; " ++
+                "const IoPool = struct { const DoneJob = opaque {}; const OpKind = enum {}; const work_alloc = std.heap.smp_allocator; fn dupeBytes(_: []const u8) []u8 { unreachable; } fn submit(_: anytype) void { unreachable; } fn hasActive() bool { return false; } fn poll() bool { return false; } fn cleanup() void {} };\n",
         );
         return;
     }
@@ -297,7 +300,7 @@ fn emitAsyncModules(out: *std.Io.Writer, f: Features) WriteError!void {
     if (f.gen_rt) {
         try out.writeAll(@embedFile("generator.zig"));
         try out.writeAll(@embedFile("async-iter.zig"));
-    } else try out.writeAll("const GeneratorOps = struct { fn finishGen(_: *AsyncFrame, _: V, _: bool) void { unreachable; } fn iterNextStep(_: V) ?V { unreachable; } fn method(comptime _: []const u8, _: V, _: []const V) V { unreachable; } fn selfIterThunk(_: Frame) V { unreachable; } }; const AsyncIterOps = struct {};\n");
+    } else try out.writeAll("const GeneratorOps = struct { pub const IterStep = struct { value: V, done: bool }; pub fn syncStepRaw(_: *Collection, _: AsyncFrame.ReqKind, _: V) IterStep { unreachable; } fn finishGen(_: *AsyncFrame, _: V, _: bool) void { unreachable; } fn iterNextStep(_: V) ?V { unreachable; } fn method(comptime _: []const u8, _: V, _: []const V) V { unreachable; } fn selfIterThunk(_: Frame) V { unreachable; } }; const AsyncIterOps = struct {};\n");
     if (f.promise_comb) {
         try out.writeAll(@embedFile("promise-comb.zig"));
     } else try out.writeAll("const PromiseComb = struct { fn resolve(args: []const V) V { if (!use_arc) fail(\"Promise and async require ARC\"); defer Builtins.release(args); return PromiseBuiltin.resolveValue(Builtins.arg(args, 0).read()); } fn reject(args: []const V) V { if (!use_arc) fail(\"Promise and async require ARC\"); defer Builtins.release(args); const p = Collection.makePromise(); PromiseBuiltin.rejectPromise(p.collection, Builtins.arg(args, 0).read()); return p; } };\n");
@@ -359,6 +362,7 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("regex-parse.zig"));
         try out.writeAll(@embedFile("regex-ext.zig"));
         try out.writeAll(@embedFile("regex-vm.zig"));
+        try out.writeAll(@embedFile("regex-unicode.zig"));
         try out.writeAll(@embedFile("regex-ascii.zig"));
         try out.writeAll(@embedFile("regex-cache.zig"));
         try out.writeAll(@embedFile("regex.zig"));
@@ -399,6 +403,7 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
     } else try out.writeAll("const CryptoHasher = opaque {}; const CryptoCipherObj = opaque {}; const NodeCrypto = struct {}; const NodeCryptoCipher = struct {}; const Aes192 = struct {}; const NodeCryptoAsync = struct {}; ");
     if (f.crypto_asym) {
         try out.writeAll(@embedFile("node-crypto-key.zig"));
+        try out.writeAll(@embedFile("node-crypto-asym.zig"));
         try out.writeAll(@embedFile("node-crypto-ec.zig"));
         try out.writeAll(@embedFile("web-crypto-subtle.zig"));
         try out.writeAll(@embedFile("node-crypto-sign.zig"));
@@ -475,6 +480,7 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
     } else try out.writeAll("const NodeCpIpc = struct { fn ensureChildIpc() void {} fn processHasChannel() bool { return false; } fn pump() bool { return false; } fn hasPending() bool { return false; } fn cleanup() void {} }; ");
     if (f.net) {
         try out.writeAll(@embedFile("node-net.zig"));
+        try out.writeAll(@embedFile("node-net-socket.zig"));
         try out.writeAll(@embedFile("node-dgram.zig"));
         try out.writeAll(@embedFile("node-dns.zig"));
         try out.writeAll(@embedFile("node-net-extra.zig"));

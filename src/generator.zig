@@ -36,22 +36,25 @@ const GeneratorOps = struct {
         return startGen(.async_gen, slot_count, init_fn, step_fn, frame);
     }
 
-    fn syncStep(af_col: *Collection, kind: AsyncFrame.ReqKind, arg: V) V {
+    pub const IterStep = struct { value: V, done: bool };
+
+    pub fn syncStepRaw(af_col: *Collection, kind: AsyncFrame.ReqKind, arg: V) IterStep {
         const af = af_col.data.async_frame.?;
         if (af.gen_state == .executing) {
             arg.drop();
-            return Flow.throwError("TypeError", "Generator is already running");
+            _ = Flow.throwError("TypeError", "Generator is already running");
+            return .{ .value = .undef, .done = true };
         }
         if (af.gen_state == .completed) {
             return switch (kind) {
                 .next => blk: {
                     arg.drop();
-                    break :blk makeIterResult(.undef, true);
+                    break :blk .{ .value = .undef, .done = true };
                 },
-                .ret => makeIterResult(arg, true),
+                .ret => .{ .value = arg, .done = true },
                 .throw => blk: {
                     pending = arg;
-                    break :blk .undef;
+                    break :blk .{ .value = .undef, .done = true };
                 },
             };
         }
@@ -59,13 +62,13 @@ const GeneratorOps = struct {
             if (kind == .ret) {
                 af.gen_state = .completed;
                 af.clear();
-                return makeIterResult(arg, true);
+                return .{ .value = arg, .done = true };
             }
             if (kind == .throw) {
                 af.gen_state = .completed;
                 af.clear();
                 pending = arg;
-                return .undef;
+                return .{ .value = .undef, .done = true };
             }
             arg.drop();
             af.resume_val.replace(.undef);
@@ -84,15 +87,24 @@ const GeneratorOps = struct {
         if (pending != null) {
             af.gen_state = .completed;
             af.clear();
-            return .undef;
+            return .{ .value = .undef, .done = true };
         }
         if (af.did_yield) {
             af.did_yield = false;
             af.gen_state = .suspended_yield;
-            return makeIterResult(af.takeYieldVal(), false);
+            return .{ .value = af.takeYieldVal(), .done = false };
         }
         af.gen_state = .completed;
-        return makeIterResult(af.takeYieldVal(), true);
+        return .{ .value = af.takeYieldVal(), .done = true };
+    }
+
+    fn syncStep(af_col: *Collection, kind: AsyncFrame.ReqKind, arg: V) V {
+        const step = syncStepRaw(af_col, kind, arg);
+        if (pending != null) {
+            step.value.drop();
+            return .undef;
+        }
+        return makeIterResult(step.value, step.done);
     }
 
     fn finishGen(af: *AsyncFrame, val: V, is_reject: bool) void {
@@ -238,14 +250,12 @@ const GeneratorOps = struct {
         const c = iter_v.collection;
         if (c.kind == .iterator) return c.data.iter.?.step();
         if (c.kind == .async_frame and c.data.async_frame.?.gen_mode == .sync_gen) {
-            const res = syncStep(c, .next, .undef);
-            if (pending != null) {
-                res.drop();
+            const step = syncStepRaw(c, .next, .undef);
+            if (pending != null or step.done) {
+                step.value.drop();
                 return null;
             }
-            defer res.drop();
-            if (res.collection.lookup("done")) |d| if (d.truthy()) return null;
-            return if (res.collection.lookup("value")) |v| v.read() else .undef;
+            return step.value;
         }
         if (c.kind == .object) {
             if (c.lookup("next")) |ns| if (ns.* == .callable) {

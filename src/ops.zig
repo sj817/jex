@@ -1,5 +1,24 @@
 // Unified arithmetic, bitwise and relational operators with comptime-pruned BigInt dispatch.
 const Ops = struct {
+    fn tryAppendInPlace(a: V, b: V) ?V {
+        const left, const right = .{ a.str, b.str };
+        if (!use_arc or (left.owner & 1) == 0) return null;
+        const base: [*]align(@alignOf(String.Header)) u8 = @ptrFromInt(left.owner & ~@as(usize, 1));
+        const hdr: *String.Header = @ptrCast(base);
+        const cur = hdr.alloc_len & String.len_mask;
+        const total = left.bytes.len + right.bytes.len;
+        if (hdr.refs != 1 or cur != left.bytes.len or left.bytes.ptr != base + @sizeOf(String.Header)) return null;
+        if (cur > String.slab_caps[String.slab_classes - 1] or total > String.slab_caps[String.slabClass(cur)]) return null;
+        @memcpy(base[@sizeOf(String.Header) + cur ..][0..right.bytes.len], right.bytes);
+        hdr.raw_hash = 0;
+        hdr.alloc_len = total;
+        if (report_memory) {
+            live_bytes += total - cur;
+            peak_bytes = @max(peak_bytes, live_bytes);
+        }
+        b.drop();
+        return .{ .str = .{ .bytes = base[@sizeOf(String.Header)..][0..total], .owner = left.owner } };
+    }
     inline fn isBig(v: V) bool {
         return (comptime feat.bigint) and v == .collection and v.collection.kind == .bigint;
     }
@@ -231,11 +250,7 @@ fn plusSlow(a: V, b: V) V {
 }
 inline fn plus(a: V, b: V) V {
     if (a == .num and b == .num) return num(a.num + b.num);
-    if (a == .str and b == .str) {
-        defer a.drop();
-        defer b.drop();
-        return String.concat(a.str.bytes, b.str.bytes);
-    }
+    if (a == .str and b == .str) return String.concatValues(a, b);
     return @call(.never_inline, plusSlow, .{ a, b });
 }
 fn log(values: []const V) V {

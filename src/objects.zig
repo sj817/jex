@@ -28,10 +28,7 @@ const Objects = struct {
         allocator.free(keys);
     }
     fn assignChecked(dst: *Collection, dst_owner: ?*Collection, key: V, val: V) bool {
-        if (dst_owner) |o| if (val.storage()) |n| {
-            Collection.epoch += 1;
-            if (n.reaches(o)) fail("cyclic reference");
-        };
+        if (dst_owner) |o| if (o.id != dst.id) CollectionOps.checkCycleNamed(o, if (key == .str) key.str.bytes else "[symbol]", val);
         dst.assignProp(key, val);
         return pending == null;
     }

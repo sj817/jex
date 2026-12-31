@@ -8,6 +8,7 @@ const ProcessBuiltin = struct {
 
     var raw_environ: std.process.Environ = .empty;
     var lazy_env_map: ?std.process.Environ.Map = null;
+    var env_cache: ?V = null;
     var start_ns: i96 = 0;
     var custom_title: ?[]u8 = null;
 
@@ -24,6 +25,10 @@ const ProcessBuiltin = struct {
     }
 
     fn cleanup() void {
+        if (env_cache) |v| {
+            env_cache = null;
+            v.drop();
+        }
         if (lazy_env_map) |*m| {
             m.deinit();
             lazy_env_map = null;
@@ -77,6 +82,7 @@ const ProcessBuiltin = struct {
     }
 
     fn getEnvObject() V {
+        if (env_cache) |cached| return cached.read();
         var pack: Pack = .{};
         defer pack.free();
         var it = envMap().iterator();
@@ -86,7 +92,9 @@ const ProcessBuiltin = struct {
             pack.add(k);
             pack.add(v);
         }
-        return Collection.make(false, pack.values.items);
+        const obj = Collection.make(false, pack.values.items);
+        env_cache = obj;
+        return obj.read();
     }
 
     fn envGet(args: []const V) V {
@@ -105,7 +113,12 @@ const ProcessBuiltin = struct {
         const key = Collection.property(Builtins.arg(args, 0), &kbuf);
         const val = Builtins.asText(Builtins.arg(args, 1), &vbuf);
         envMap().put(key, val) catch @panic("out of memory");
-        return String.adopt(allocator.dupe(u8, val) catch @panic("out of memory"));
+        const out = String.adopt(allocator.dupe(u8, val) catch @panic("out of memory"));
+        if (env_cache) |cached| {
+            const kv = String.adopt(allocator.dupe(u8, key) catch @panic("out of memory"));
+            Collection.setBorrowed(cached, kv, out.read());
+        }
+        return out;
     }
 
     fn cwd(args: []const V) V {

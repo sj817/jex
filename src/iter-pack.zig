@@ -113,7 +113,7 @@ const Iterator = struct {
             if (self.index >= bytes.len) return null;
             const start = self.index;
             self.index += std.unicode.utf8ByteSequenceLength(bytes[start]) catch fail("invalid UTF-8");
-            return String.adopt(allocator.dupe(u8, bytes[start..self.index]) catch @panic("out of memory"));
+            return String.sliceOf(v.str, bytes[start..self.index]);
         }
         if (v != .collection) fail("expected iterable value");
         const c = v.collection;
@@ -160,7 +160,18 @@ const Iterator = struct {
                 return Collection.make(true, &.{ k, val });
             },
             .iterator => return c.data.iter.?.step(),
-            .async_frame => return if (comptime feat.async_rt) GeneratorOps.iterNextStep(v) else fail("expected iterable value"),
+            .async_frame => return if (comptime (feat.async_rt and feat.gen_rt)) blk: {
+                const af = c.data.async_frame.?;
+                if (af.gen_mode == .sync_gen) {
+                    const step = GeneratorOps.syncStepRaw(c, .next, .undef);
+                    if (pending != null or step.done) {
+                        step.value.drop();
+                        break :blk null;
+                    }
+                    break :blk step.value;
+                }
+                break :blk GeneratorOps.iterNextStep(v);
+            } else fail("expected iterable value"),
             .proxy => return if (comptime feat.proxy) ProxyHooks.nextArrayProxy(self, v) else fail("expected iterable value"),
             .headers, .form_data, .mime_params => unreachable,
             .object, .weak_map, .weak_set, .bigint, .symbol, .date, .regexp, .promise, .url, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream => fail("expected iterable value"),

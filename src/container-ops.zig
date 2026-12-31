@@ -20,7 +20,7 @@ const CollectionOps = struct {
         if (self.lookup(name)) |slot| {
             if (ic) |cache| if (self.shape_id != 0) {
                 const idx = self.slotIndex(slot);
-                if (idx < std.math.maxInt(u32)) cache.record(self.shape_id, @intCast(idx));
+                if (idx < std.math.maxInt(u32)) cache.recordKey(self.shape_id, @intCast(idx), name);
             };
             if (slot.* == .callable) if (slot.callable.env) |env| if (env.owner_slots != 0)
                 return CallableProps.rehydrateOwner(slot.*, base);
@@ -30,6 +30,10 @@ const CollectionOps = struct {
         if (self.has_accessor) {
             if (LangOps.lookupAccessor(self, "\x00g:", name)) |g| return callGetter(base, g);
             if (LangOps.lookupAccessor(self, "\x00s:", name) != null) return .undef;
+        }
+        if (self.has_proto) {
+            if (CallableProps.lookupProtoProp(base, self, name)) |pv| return pv;
+            return ShapeTable.fallbackProperty(self, name);
         }
         if (self.class_id != null) {
             var next = self.class_id;
@@ -52,7 +56,6 @@ const CollectionOps = struct {
             if (comptime @hasDecl(Class, "ensurePrototype")) if (self.is_class and std.mem.eql(u8, name, "prototype")) return Class.ensurePrototype(self);
             if (Class.lookupDynProp(self, name, base)) |dv| return dv;
         }
-        if (self.has_proto) if (CallableProps.lookupProtoProp(base, self, name)) |pv| return pv;
         return ShapeTable.fallbackProperty(self, name);
     }
     fn getCollectionProp(base: V, self: *Collection, name: []const u8, ic: ?*PropIC) V {
@@ -155,7 +158,7 @@ const CollectionOps = struct {
         if (node.props == null) switch (node.kind) {
             .array => if (node.data.array_extra == null) {
                 if (node.items.len == 0) return null;
-                if (node.items.len <= 8) {
+                if (node.items.len <= 16) {
                     var has_child = false;
                     for (node.items) |it| if (it.storage() != null) {
                         has_child = true;
@@ -166,7 +169,7 @@ const CollectionOps = struct {
             },
             .object => {
                 if (node.items.len == 0) return null;
-                if (node.items.len <= 16) {
+                if (node.items.len <= 32) {
                     var has_child = false;
                     var i: usize = 1;
                     while (i < node.items.len) : (i += 2) if (node.items[i].storage() != null) {
@@ -296,6 +299,7 @@ const CollectionOps = struct {
                 return true;
             }
         }
+        if (self.kind == .object and self.has_proto and self.lookup(prop_name) == null) return CallableProps.trySetProtoAccessor(base, self, prop_name, value);
         if (self.class_id) |cid| {
             if (Class.findAccessor(cid, self.is_class, true, prop_name)) |m| {
                 const guard = base.read();
@@ -309,7 +313,6 @@ const CollectionOps = struct {
                 return true;
             }
         }
-        if (self.kind == .object and self.has_proto and self.lookup(prop_name) == null and CallableProps.trySetProtoAccessor(base, self, prop_name, value)) return true;
         return false;
     }
     fn tryDefineSpecial(base: V, key: V, value: V) bool {
@@ -400,7 +403,7 @@ const CollectionOps = struct {
         if (self.kind != .object or self.shape_id == 0 or self.is_frozen) return;
         if (std.mem.eql(u8, prop_name, "constructor") or idx >= std.math.maxInt(u32)) return;
         if (self.class_id) |cid| if (!Class.canCacheSet(cid)) return;
-        ic.record(self.shape_id, @intCast(idx));
+        ic.recordKey(self.shape_id, @intCast(idx), prop_name);
     }
     fn dropTypeErr(v: V, msg: []const u8) void {
         v.drop();

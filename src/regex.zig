@@ -412,8 +412,14 @@ const RegexBuiltin = struct {
                 const sp = testRegexSpan(re, s) orelse return base.read();
                 return replaceSinglePlain(s, sp, rep_units.?);
             }
-            const m = execRegex(re, s) orelse return base.read();
-            defer m.deinit();
+            var gbuf: [RegexVm.max_stack_caps]?RegexVm.Span = undefined;
+            const start_idx = startIndexFor(re, s.len) orelse return base.read();
+            const m = RegexVm.execAtBuf(re, s, start_idx, re.flags.sticky, &gbuf) orelse {
+                if (re.flags.global or re.flags.sticky) re.last_index = 0.0;
+                return base.read();
+            };
+            if (re.flags.global or re.flags.sticky) re.last_index = @floatFromInt(m.end);
+            defer if (re.capture_count > gbuf.len) m.deinit();
             var out: std.ArrayList(u16) = .empty;
             defer out.deinit(allocator);
             out.appendSlice(allocator, s[0..m.start]) catch @panic("out of memory");
@@ -437,8 +443,9 @@ const RegexBuiltin = struct {
                 pos = if (sp.end == sp.start) advanceIndex(s, sp.end, re.flags.isUnicode()) else sp.end;
                 continue;
             }
-            const m = RegexVm.execAt(re, s, pos, re.flags.sticky) orelse break;
-            defer m.deinit();
+            var gbuf: [RegexVm.max_stack_caps]?RegexVm.Span = undefined;
+            const m = RegexVm.execAtBuf(re, s, pos, re.flags.sticky, &gbuf) orelse break;
+            defer if (re.capture_count > gbuf.len) m.deinit();
             matched = true;
             out.appendSlice(allocator, s[last_end..m.start]) catch @panic("out of memory");
             if (!applyRegexReplace(&out, base, s, ascii, m, rep_arg, rep_units)) return .undef;
@@ -459,8 +466,9 @@ const RegexBuiltin = struct {
         var last_end: usize = 0;
         var pos: usize = 0;
         while (pos < s.len) {
-            const m = RegexVm.execAt(re, s, pos, false) orelse break;
-            defer m.deinit();
+            var gbuf: [RegexVm.max_stack_caps]?RegexVm.Span = undefined;
+            const m = RegexVm.execAtBuf(re, s, pos, false, &gbuf) orelse break;
+            defer if (re.capture_count > gbuf.len) m.deinit();
             if (m.start == s.len) break;
             if (m.end == last_end and m.start == last_end) {
                 pos = advanceIndex(s, m.end, re.flags.isUnicode());

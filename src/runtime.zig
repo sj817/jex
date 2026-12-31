@@ -8,14 +8,10 @@ fn globalSlot(i: usize) *V {
 fn dropGlobals() void {
     for (globals) |slot| if (slot) |value| value.drop();
 }
-const ascii_chars: [128]u8 = blk: {
-    var t: [128]u8 = undefined;
-    for (&t, 0..) |*b, i| b.* = @intCast(i);
-    break :blk t;
-};
+const ascii_chars: [128]u8 = std.simd.iota(u8, 128);
 const String = struct {
-    const Header = extern struct { refs: usize, alloc_len: usize };
-    const ExtHeader = extern struct { refs: usize, base_ptr: [*]u8, alloc_len: usize };
+    const Header = extern struct { refs: u32, raw_hash: u32 = 0, alloc_len: usize };
+    const ExtHeader = extern struct { refs: u32, raw_hash: u32 = 0, base_ptr: [*]u8, alloc_len: usize };
     const max_shared_alloc: usize = 4096;
     const len_shift = @bitSizeOf(usize) - 2;
     const len_mask: usize = (@as(usize, 1) << len_shift) - 1;
@@ -68,7 +64,7 @@ const String = struct {
             }
             break :blk (allocator.alignedAlloc(u8, .fromByteUnits(@alignOf(Header)), @sizeOf(Header) + slab_caps[cls]) catch @panic("out of memory")).ptr;
         } else (allocator.alignedAlloc(u8, .fromByteUnits(@alignOf(Header)), @sizeOf(Header) + len) catch @panic("out of memory")).ptr;
-        @as(*Header, @ptrCast(base)).* = .{ .refs = 1, .alloc_len = len };
+        @as(*Header, @ptrCast(base)).* = .{ .refs = 1, .raw_hash = 0, .alloc_len = len };
         trackAlloc(len);
         return .{ .dst = base[@sizeOf(Header)..][0..len], .owner = @intFromPtr(base) | 1 };
     }
@@ -94,14 +90,15 @@ const String = struct {
         return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
     }
     fn adopt(bytes: []u8) V {
-        if (bytes.len == 0) {
+        if (bytes.len == 0 or (bytes.len == 1 and bytes[0] < 128)) {
+            const out = if (bytes.len == 0) str("") else str(ascii_chars[bytes[0]..][0..1]);
             allocator.free(bytes);
-            return str("");
+            return out;
         }
         var s = String{ .bytes = bytes };
         if (use_arc) {
             const ext = allocator.create(ExtHeader) catch @panic("out of memory");
-            ext.* = .{ .refs = 1, .base_ptr = bytes.ptr, .alloc_len = bytes.len };
+            ext.* = .{ .refs = 1, .raw_hash = 0, .base_ptr = bytes.ptr, .alloc_len = bytes.len };
             s.owner = @intFromPtr(ext);
         } else s.owner = true;
         trackAlloc(bytes.len);
@@ -115,7 +112,7 @@ const String = struct {
         const addr = base.owner & ~@as(usize, 1);
         const alloc_len = (if ((base.owner & 1) != 0) @as(*const Header, @ptrFromInt(addr)).alloc_len else @as(*const ExtHeader, @ptrFromInt(addr)).alloc_len) & len_mask;
         if (alloc_len <= max_shared_alloc or sub.len >= (alloc_len + 3) / 4) {
-            @as(*usize, @ptrFromInt(addr)).* += 1;
+            @as(*u32, @ptrFromInt(addr)).* += 1;
             return .{ .str = .{ .bytes = sub, .owner = base.owner } };
         }
         return @call(.never_inline, copy, .{sub});
@@ -130,6 +127,29 @@ const String = struct {
         }
         if (n >= 4) return ((std.mem.readInt(u32, a[0..4], .little) ^ std.mem.readInt(u32, b[0..4], .little)) | (std.mem.readInt(u32, a[n - 4 ..][0..4], .little) ^ std.mem.readInt(u32, b[n - 4 ..][0..4], .little))) == 0;
         return ((a[0] ^ b[0]) | (a[n - 1] ^ b[n - 1]) | (a[n >> 1] ^ b[n >> 1])) == 0;
+    }
+    inline fn hash(s: String) u32 {
+        if (s.bytes.len == 0) return 0x811c9dc5;
+        if (s.bytes.len == 1 and s.bytes[0] < 128) return (@as(u32, s.bytes[0]) *% 0x01000193) ^ 0x811c9dc5;
+        if (use_arc and s.owner != 0) {
+            const addr, const is_inl = .{ s.owner & ~@as(usize, 1), (s.owner & 1) != 0 };
+            const hp: *u32 = if (is_inl) &@as(*Header, @ptrFromInt(addr)).raw_hash else &@as(*ExtHeader, @ptrFromInt(addr)).raw_hash;
+            const plen = (if (is_inl) @as(*const Header, @ptrFromInt(addr)).alloc_len else @as(*const ExtHeader, @ptrFromInt(addr)).alloc_len) & len_mask;
+            const bp = if (is_inl) @as([*]const u8, @ptrFromInt(addr + @sizeOf(Header))) else @as(*const ExtHeader, @ptrFromInt(addr)).base_ptr;
+            if (s.bytes.len == plen and s.bytes.ptr == bp) {
+                if (hp.* == 0) hp.* = @max(1, @as(u32, @truncate(std.hash.Wyhash.hash(2, s.bytes))));
+                return hp.*;
+            }
+        }
+        return @max(1, @as(u32, @truncate(std.hash.Wyhash.hash(2, s.bytes))));
+    }
+    fn concatValues(a: V, b: V) V {
+        if (a.str.bytes.len == 0) return if (Flow.ignore(a) == .undef) b else unreachable;
+        if (b.str.bytes.len == 0) return if (Flow.ignore(b) == .undef) a else unreachable;
+        if (Ops.tryAppendInPlace(a, b)) |res| return res;
+        defer a.drop();
+        defer b.drop();
+        return concat(a.str.bytes, b.str.bytes);
     }
     fn dropZero(s: String) void {
         if (!use_arc) {
@@ -161,13 +181,10 @@ const String = struct {
     }
     fn cleanup() void {
         inline for (0..slab_classes) |cls| {
-            var cur = slab_heads[cls];
-            while (cur) |n| {
-                cur = @as(*?*anyopaque, @ptrCast(@alignCast(n))).*;
-                const base: [*]align(@alignOf(Header)) u8 = @ptrCast(@alignCast(n));
-                allocator.free(@as([]align(@alignOf(Header)) u8, base[0 .. @sizeOf(Header) + slab_caps[cls]]));
+            while (slab_heads[cls]) |n| {
+                slab_heads[cls] = @as(*?*anyopaque, @ptrCast(@alignCast(n))).*;
+                allocator.free(@as([]align(@alignOf(Header)) u8, @as([*]align(@alignOf(Header)) u8, @ptrCast(@alignCast(n)))[0 .. @sizeOf(Header) + slab_caps[cls]]));
             }
-            slab_heads[cls] = null;
             slab_counts[cls] = 0;
         }
     }
@@ -263,7 +280,7 @@ const V = union(enum) {
         if (@intFromEnum(std.meta.activeTag(v)) < @intFromEnum(std.meta.Tag(V).str)) return v;
         switch (v) {
             .str => |s| if (s.owner != 0) {
-                @as(*usize, @ptrFromInt(s.owner & ~@as(usize, 1))).* += 1;
+                @as(*u32, @ptrFromInt(s.owner & ~@as(usize, 1))).* += 1;
             },
             .collection => |c| c.refs += 1,
             .callable => |c| if (c.env) |env| {
@@ -278,7 +295,7 @@ const V = union(enum) {
         if (@intFromEnum(std.meta.activeTag(v)) < @intFromEnum(std.meta.Tag(V).str)) return;
         switch (v) {
             .str => |s| if (s.owner != 0) {
-                const cnt: *usize = @ptrFromInt(s.owner & ~@as(usize, 1));
+                const cnt: *u32 = @ptrFromInt(s.owner & ~@as(usize, 1));
                 cnt.* -= 1;
                 if (cnt.* == 0) {
                     @branchHint(.cold);
@@ -431,9 +448,8 @@ const Flow = struct {
         }
     }
     fn caught() V {
-        const value = pending.?;
-        pending = null;
-        return value;
+        defer pending = null;
+        return pending.?;
     }
     fn checked(value: V) ?V {
         if (!process_exiting and pending == null) return value;
@@ -484,8 +500,8 @@ var output: *std.Io.Writer = undefined;
 comptime {
     if (@sizeOf(Callable) != 24) @compileError("Callable must stay compact (24 bytes)");
     if (@sizeOf(V) != 32) @compileError("V must stay compact (32 bytes)");
-    if (@offsetOf(String.Header, "refs") != 0) @compileError("String.Header.refs must be at offset 0");
-    if (@offsetOf(String.ExtHeader, "refs") != 0) @compileError("String.ExtHeader.refs must be at offset 0");
+    if (@offsetOf(String.Header, "refs") != 0 or @sizeOf(String.Header) != 16) @compileError("String.Header layout mismatch");
+    if (@offsetOf(String.ExtHeader, "refs") != 0 or @sizeOf(String.ExtHeader) != 24) @compileError("String.ExtHeader layout mismatch");
 }
 var raw_args: std.process.Args = undefined;
 var argv: []const [:0]const u8 = &.{};
@@ -500,12 +516,8 @@ fn ensureArgv() []const [:0]const u8 {
     return argv;
 }
 fn freeArgv() void {
-    if (argv_arena) |*arena| {
-        arena.deinit();
-        argv_arena = null;
-    }
-    argv = &.{};
-    argv_ready = false;
+    if (argv_arena) |*arena| arena.deinit();
+    argv_arena, argv, argv_ready = .{ null, &.{}, false };
 }
 fn argument(i: usize) V {
     const args = ensureArgv();
@@ -513,23 +525,12 @@ fn argument(i: usize) V {
 }
 fn runCleanup() void {
     dropGlobals();
-    inline for (.{
-        .{ feat.proc_more, ProcessExtra39 },                      .{ feat.process_binding, NodeProcessBinding }, .{ feat.napi, NodeNapi },              .{ feat.async_rt, PerfHist },
-        .{ feat.http_node, NodeHttpAgent },                       .{ feat.net or feat.mc, NodeNetWt39 },         .{ feat.sqlite, NodeSqlite },          .{ feat.brotli, NodeZlibBrotli },
-        .{ feat.events, ProcessEvents },                          .{ feat.binary, ObjectUrlRegistry },           .{ feat.fs_os, NodeFs37 },             .{ feat.fs_os, FsFdTable },
-        .{ feat.regex, RegexCache },                              .{ feat.proxy, ProxyOps },                     .{ feat.weak, WeakRuntime },           .{ feat.symbol, SymbolRuntime },
-        .{ feat.util_web, ConsoleExtra },                         .{ feat.util_web, NodeTtyStreams },            .{ feat.als_diag, AsyncHooksRuntime }, .{ feat.mod_builtin, NodeModuleHooks },
-        .{ @hasDecl(ProcessBuiltin, "cleanup"), ProcessBuiltin }, .{ true, CallStack },                          .{ true, Objects },                    .{ true, CallableProps },
-        .{ true, CollectionPool },                                .{ true, Collection },                         .{ true, String },
-    }) |entry_c| if (comptime entry_c[0]) entry_c[1].cleanup();
+    inline for (.{ .{ feat.proc_more, ProcessExtra39 }, .{ feat.process_binding, NodeProcessBinding }, .{ feat.napi, NodeNapi }, .{ feat.async_rt, PerfHist }, .{ feat.http_node, NodeHttpAgent }, .{ feat.net or feat.mc, NodeNetWt39 }, .{ feat.sqlite, NodeSqlite }, .{ feat.brotli, NodeZlibBrotli }, .{ feat.events, ProcessEvents }, .{ feat.binary, ObjectUrlRegistry }, .{ feat.fs_os, NodeFs37 }, .{ feat.fs_os, FsFdTable }, .{ feat.regex, RegexCache }, .{ feat.proxy, ProxyOps }, .{ feat.weak, WeakRuntime }, .{ feat.symbol, SymbolRuntime }, .{ feat.util_web, ConsoleExtra }, .{ feat.util_web, NodeTtyStreams }, .{ feat.als_diag, AsyncHooksRuntime }, .{ feat.mod_builtin, NodeModuleHooks }, .{ @hasDecl(ProcessBuiltin, "cleanup"), ProcessBuiltin }, .{ true, CallStack }, .{ true, Objects }, .{ true, CallableProps }, .{ true, CollectionPool }, .{ true, Collection }, .{ true, String } }) |entry_c| if (comptime entry_c[0]) entry_c[1].cleanup();
 }
 pub fn main(init: std.process.Init.Minimal) !void {
     allocator = std.heap.smp_allocator;
     const needs_threaded_io = feat.async_rt or feat.http_node or feat.net or feat.fetch or feat.http_web or feat.child_proc or feat.cp_ipc or feat.mc or feat.fs_os or feat.crypto or feat.crypto_asym or feat.tls or feat.ws or feat.http2 or feat.sqlite;
-    var threaded_io: std.Io.Threaded = if (comptime needs_threaded_io)
-        .init(allocator, .{ .environ = init.environ })
-    else
-        .init_single_threaded;
+    var threaded_io: std.Io.Threaded = if (comptime needs_threaded_io) .init(allocator, .{ .environ = init.environ }) else .init_single_threaded;
     global_io = threaded_io.io();
     raw_args = init.args;
     if (comptime @hasDecl(ProcessBuiltin, "initMinimal")) ProcessBuiltin.initMinimal(init.environ);
