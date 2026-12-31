@@ -28,10 +28,10 @@ import {
   touchCacheEntry,
   writeFileIfChanged,
   type ZigOptMode,
-} from './src/build-cache.ts'
-import { lower } from './src/frontend.ts'
-import { ensureNativeDeps } from './src/native-deps.ts'
-import { compactGeneratedZig } from './src/zig-compact.ts'
+} from './src/compiler/backend/build-cache.ts'
+import { ensureNativeDeps } from './src/compiler/backend/native-deps.ts'
+import { compactGeneratedZig } from './src/compiler/backend/zig-compact.ts'
+import { lower } from './src/compiler/frontend/frontend.ts'
 
 const root = import.meta.dirname
 const suffix = process.platform === 'win32' ? '.exe' : ''
@@ -121,7 +121,7 @@ function zigBuildExe(
 
 function ensureGeneratorCompiler(work: string): { compiler: string; hit: boolean } {
   const srcDir = join(root, 'src')
-  const src = join(srcDir, 'codegen.zig')
+  const src = join(srcDir, 'compiler', 'backend', 'codegen.zig')
   const hasher = createHash('sha256').update(process.platform + process.arch)
   for (const filePath of collectZigFiles(srcDir)) hasher.update(readFileSync(filePath))
   const hash = hasher.digest('hex')
@@ -129,7 +129,26 @@ function ensureGeneratorCompiler(work: string): { compiler: string; hit: boolean
   const hit = existsSync(compiler)
   if (!hit) {
     const staged = join(work, `gen${suffix}`)
-    zigBuildExe(src, staged, 'ReleaseSmall', [], [], getZigLocalCacheDir(cache), true)
+    const rtEmbed = join(srcDir, 'runtime', 'rt-embed.zig')
+    run(
+      'zig',
+      [
+        'build-exe',
+        '--dep',
+        'rt_embed',
+        `-Mroot=${src}`,
+        `-Mrt_embed=${rtEmbed}`,
+        '-O',
+        'ReleaseSmall',
+        '-fstrip',
+        `-femit-bin=${staged}`,
+      ],
+      {
+        ...process.env,
+        ZIG_LOCAL_CACHE_DIR: getZigLocalCacheDir(cache),
+        ZIG_GLOBAL_CACHE_DIR: getZigGlobalCacheDir(cache),
+      },
+    )
     try {
       renameSync(staged, compiler)
     } catch {

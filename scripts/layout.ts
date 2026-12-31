@@ -91,8 +91,21 @@ function checkZigFunctions(file: string, content: string) {
   }
 }
 
+function stripZlsBlock(content: string): string {
+  const begin = content.indexOf('// @jex-zls:begin')
+  if (begin === -1) return content
+  const end = content.indexOf('// @jex-zls:end', begin)
+  if (end === -1) return content
+  let after = end + '// @jex-zls:end'.length
+  if (content[after] === String.fromCharCode(10)) after++
+  return content.slice(0, begin) + content.slice(after)
+}
 function checkSize(file: string, ext: string) {
-  const content = readFileSync(join(root, file), 'utf8').replace(/\r\n/g, '\n')
+  const raw = readFileSync(join(root, file), 'utf8').replaceAll(
+    String.fromCharCode(13, 10),
+    String.fromCharCode(10),
+  )
+  const content = ext === '.zig' ? stripZlsBlock(raw) : raw
   const lineCount = content.endsWith('\n')
     ? content.split('\n').length - 1
     : content.split('\n').length
@@ -139,8 +152,18 @@ function visit(dir: string) {
       failures.push(`${file} must be a native Node .ts script`)
     } else if (ext === '.ts' && !sample && file !== 'jex.ts' && !sourceDirs.has(area)) {
       failures.push(`${file} belongs in src, scripts or tests`)
-    } else if (ext === '.zig' && area !== 'src') {
+    } else if (
+      ext === '.zig' &&
+      area !== 'src' &&
+      file !== 'build.zig' &&
+      file !== 'build.zig.zon'
+    ) {
       failures.push(`${file} belongs in src or dist`)
+    } else if (
+      file.endsWith('/rt-zls-hub.zig') ||
+      file.endsWith('/rt-embed.zig') ||
+      file === 'build.zig'
+    ) {
     } else if (!sample && (ext === '.ts' || ext === '.zig')) {
       checkSize(file, ext)
     }

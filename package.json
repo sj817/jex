@@ -7,7 +7,7 @@
     "jex": "./jex.ts"
   },
   "scripts": {
-    "test": "node tests/run.ts",
+    "test": "node tests/runner/run.ts",
     "demo": "node jex.ts build examples/fib.ts -o dist/fib.exe",
     "typecheck": "tsc --noEmit",
     "lint": "node scripts/layout.ts && biome check --error-on-warnings && zig fmt --check src",
