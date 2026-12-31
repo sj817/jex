@@ -9,6 +9,7 @@ const ProcessBuiltin = struct {
     var raw_environ: std.process.Environ = .empty;
     var lazy_env_map: ?std.process.Environ.Map = null;
     var start_ns: i96 = 0;
+    var custom_title: ?[]u8 = null;
 
     fn initMinimal(env: std.process.Environ) void {
         raw_environ = env;
@@ -26,6 +27,10 @@ const ProcessBuiltin = struct {
         if (lazy_env_map) |*m| {
             m.deinit();
             lazy_env_map = null;
+        }
+        if (custom_title) |t| {
+            allocator.free(t);
+            custom_title = null;
         }
     }
 
@@ -126,23 +131,44 @@ const ProcessBuiltin = struct {
         defer Builtins.release(args);
         const code_arg = Builtins.arg(args, 0);
         const code: u8 = if (code_arg == .undef) (ProcessExtra.exit_code orelse 0) else @truncate(NumberBuiltin.toUint32(NumberBuiltin.toNumber(code_arg)));
-        if (comptime feat.events) {
-            ProcessEvents.emitExit(code);
-            ProcessEvents.cleanup();
+        ProcessExtra.exit_code = code;
+        process_exit_code = code;
+        if (!process_exit_emitted) {
+            process_exit_emitted = true;
+            if (comptime feat.events) {
+                ProcessEvents.emitExit(code);
+                ProcessEvents.cleanup();
+            }
         }
-        if (pending != null) Flow.report(Flow.caught());
+        process_exiting = true;
+        if (pending != null) Flow.caught().drop();
         output.flush() catch {};
-        std.process.exit(code);
+        return .undef;
     }
 
     fn writeStream(args: []const V, is_stderr: bool) V {
         defer Builtins.release(args);
-        const data = Builtins.arg(args, 0);
+        const arg0 = Builtins.arg(args, 0);
+        const arg1 = Builtins.arg(args, 1);
+        const arg2 = Builtins.arg(args, 2);
         var tmp: [64]u8 = undefined;
-        const bytes: []const u8 = if (comptime feat.binary)
-            (if (data == .collection and data.collection.kind == .bytes) data.collection.data.bytes.?.slice() else Builtins.asText(data, &tmp))
-        else
-            Builtins.asText(data, &tmp);
+        var owned: ?[]u8 = null;
+        defer if (owned) |o| allocator.free(o);
+        const bytes: []const u8 = if (comptime feat.binary) blk: {
+            if (arg0 == .collection and arg0.collection.kind == .bytes) break :blk arg0.collection.data.bytes.?.slice();
+            if (arg1 == .str) {
+                const enc = BufferBuiltin.parseEncoding(arg1) orelse {
+                    _ = RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
+                    return .undef;
+                };
+                if (enc != .utf8) {
+                    const txt = Builtins.asText(arg0, &tmp);
+                    owned = BufferBuiltin.encodeString(txt, enc);
+                    break :blk owned.?;
+                }
+            }
+            break :blk Builtins.asText(arg0, &tmp);
+        } else Builtins.asText(arg0, &tmp);
         if (is_stderr) {
             var sbuf: [1024]u8 = undefined;
             var err_w = std.Io.File.Writer.init(.stderr(), global_io, &sbuf);
@@ -151,6 +177,12 @@ const ProcessBuiltin = struct {
         } else {
             output.writeAll(bytes) catch @panic("stdout");
             output.flush() catch @panic("stdout");
+        }
+        const cb = if (arg1 == .callable) arg1 else if (arg2 == .callable) arg2 else V.undef;
+        if (cb == .callable) {
+            const fn_copy = cb.read();
+            defer fn_copy.drop();
+            fn_copy.callable.call(&.{}).drop();
         }
         return boolean(true);
     }
@@ -162,7 +194,7 @@ const ProcessBuiltin = struct {
     fn getVersions() V {
         return Collection.make(false, &.{
             str("node"), str("24.0.0"),
-            str("jex"),  str("0.1.0-alpha.65"),
+            str("jex"),  str("0.1.0-alpha.66"),
         });
     }
 
@@ -172,7 +204,16 @@ const ProcessBuiltin = struct {
     }
 
     fn getTitle() V {
-        return str("jex");
+        return if (custom_title) |t| RtHelpers.makeStr(t) else str("jex");
+    }
+
+    fn setTitle(args: []const V) V {
+        defer Builtins.release(args);
+        var buf: [64]u8 = undefined;
+        const txt = Builtins.asText(Builtins.arg(args, 0), &buf);
+        if (custom_title) |old| allocator.free(old);
+        custom_title = allocator.dupe(u8, txt) catch @panic("out of memory");
+        return .undef;
     }
 
     fn nextTickThunk(frame: Frame) V {

@@ -333,7 +333,7 @@ const EventLoop = struct {
     fn runTimersPhase() bool {
         var did_run = false;
         const now = monotonicNs();
-        while (pending == null) {
+        while (!process_exiting and pending == null) {
             const idx = pickDueTimer(now) orelse break;
             did_run = true;
             const timer_id = timers.items[idx].id;
@@ -355,7 +355,7 @@ const EventLoop = struct {
                 cb.callable.call(call_args).drop();
             }
             finishTimerFire(timer_id);
-            if (pending != null) break;
+            if (process_exiting or pending != null) break;
             Microtasks.drainTick();
         }
         return did_run;
@@ -364,7 +364,7 @@ const EventLoop = struct {
         var did_run = false;
         const count = immediates.items.len;
         var ran: usize = 0;
-        while (ran < count and pending == null) : (ran += 1) {
+        while (ran < count and !process_exiting and pending == null) : (ran += 1) {
             const item = immediates.orderedRemove(0);
             if (item.cancelled) {
                 item.deinit();
@@ -382,7 +382,7 @@ const EventLoop = struct {
                 defer cb.drop();
                 cb.callable.call(call_args).drop();
             }
-            if (pending != null) break;
+            if (process_exiting or pending != null) break;
             Microtasks.drainTick();
         }
         return did_run;
@@ -425,46 +425,47 @@ const EventLoop = struct {
         return hasPollingNetworkWork();
     }
     fn pollNetwork() bool {
+        if (process_exiting) return false;
         var did = RtHelpers.drainPendingCalls();
-        if (comptime feat.fetch) did = (pending == null and FetchRuntime.poll()) or did;
+        if (comptime feat.fetch) did = (!process_exiting and pending == null and FetchRuntime.poll()) or did;
         if (comptime feat.http_node) {
-            if (pending == null and HttpServerRuntime.poll()) did = true;
-            if (pending == null and HttpClientRuntime.poll()) did = true;
-            if (comptime feat.tls and feat.mbedtls) did = (pending == null and NodeHttpsServer.pump()) or did;
+            if (!process_exiting and pending == null and HttpServerRuntime.poll()) did = true;
+            if (!process_exiting and pending == null and HttpClientRuntime.poll()) did = true;
+            if (comptime feat.tls and feat.mbedtls) did = (!process_exiting and pending == null and NodeHttpsServer.pump()) or did;
         }
-        if (comptime feat.child_proc) did = (pending == null and ChildProcessRuntime.poll()) or did;
-        if (comptime feat.cp_ipc) did = (pending == null and NodeCpIpc.pump()) or did;
+        if (comptime feat.child_proc) did = (!process_exiting and pending == null and ChildProcessRuntime.poll()) or did;
+        if (comptime feat.cp_ipc) did = (!process_exiting and pending == null and NodeCpIpc.pump()) or did;
         if (comptime feat.streams) {
-            if (pending == null and StreamRuntime.poll()) did = true;
-            if (pending == null and WebStreamRuntime.poll()) did = true;
+            if (!process_exiting and pending == null and StreamRuntime.poll()) did = true;
+            if (!process_exiting and pending == null and WebStreamRuntime.poll()) did = true;
         }
         if (comptime feat.net) {
-            if (pending == null and NetRuntime.poll()) did = true;
-            if (pending == null and DgramRuntime.poll()) did = true;
-            if (pending == null and DnsRuntime.poll()) did = true;
-            if (pending == null and DnsRecordRuntime.poll()) did = true;
+            if (!process_exiting and pending == null and NetRuntime.poll()) did = true;
+            if (!process_exiting and pending == null and DgramRuntime.poll()) did = true;
+            if (!process_exiting and pending == null and DnsRuntime.poll()) did = true;
+            if (!process_exiting and pending == null and DnsRecordRuntime.poll()) did = true;
         }
-        if (comptime feat.ws) did = (pending == null and WebSocketRuntime.poll()) or did;
+        if (comptime feat.ws) did = (!process_exiting and pending == null and WebSocketRuntime.poll()) or did;
         if (comptime feat.mc) {
-            if (pending == null and WorkerBuiltin.poll()) did = true;
-            if (pending == null and MessageChannelRuntime.poll()) did = true;
+            if (!process_exiting and pending == null and WorkerBuiltin.poll()) did = true;
+            if (!process_exiting and pending == null and MessageChannelRuntime.poll()) did = true;
         }
         if (comptime feat.tls) {
-            if (pending == null and TlsRuntime.poll()) did = true;
-            if (comptime feat.mbedtls) did = (pending == null and NodeTlsServer.pump()) or did;
+            if (!process_exiting and pending == null and TlsRuntime.poll()) did = true;
+            if (comptime feat.mbedtls) did = (!process_exiting and pending == null and NodeTlsServer.pump()) or did;
         }
-        if (comptime feat.http2) did = (pending == null and NodeHttp2.pump()) or did;
-        if (comptime feat.test_rt) did = (pending == null and TestRuntime.poll()) or did;
+        if (comptime feat.http2) did = (!process_exiting and pending == null and NodeHttp2.pump()) or did;
+        if (comptime feat.test_rt) did = (!process_exiting and pending == null and TestRuntime.poll()) or did;
         return did;
     }
     fn run() void {
         Microtasks.drainTick();
         var just_did_work = false;
-        while (pending == null) {
+        while (!process_exiting and pending == null) {
             purgeCancelled();
             if (!hasRefedWork()) {
                 if (comptime feat.events) if (ProcessEvents.emitBeforeExit(ProcessExtra.exit_code orelse 0)) {
-                    if (pending != null) break;
+                    if (process_exiting or pending != null) break;
                     Microtasks.drainTick();
                     purgeCancelled();
                     if (hasRefedWork()) continue;
@@ -478,15 +479,15 @@ const EventLoop = struct {
             }
             if (wake_state.load(.monotonic) != 0) _ = wake_state.swap(0, .seq_cst);
             if (pollNetwork()) {
-                if (pending != null) break;
+                if (process_exiting or pending != null) break;
                 Microtasks.drainTick();
                 just_did_work = true;
                 continue;
             }
             const ran_timers = runTimersPhase();
-            if (pending != null) break;
+            if (process_exiting or pending != null) break;
             const ran_imms = runImmediatesPhase();
-            if (pending != null) break;
+            if (process_exiting or pending != null) break;
             purgeCancelled();
             if (ran_timers or ran_imms or Microtasks.hasPending() or immediates.items.len > 0 or RtHelpers.hasPendingCalls()) {
                 just_did_work = true;
@@ -503,7 +504,7 @@ const EventLoop = struct {
                     }
                 }
                 if (HttpServerRuntime.pollWait(cap_ms)) {
-                    if (pending != null) break;
+                    if (process_exiting or pending != null) break;
                     Microtasks.drainTick();
                     just_did_work = true;
                     continue;

@@ -16,7 +16,7 @@ import {
 } from './lower-builtin.ts'
 import { lowerCallExpr, lowerNewExpr } from './lower-call.ts'
 import { lowerClassExpression } from './lower-class.ts'
-import { materializeBuiltinCtor } from './lower-process.ts'
+import { materializeBuiltinCtor, materializeDynamicImportNamespace } from './lower-process.ts'
 import { lowerBind } from './lower-stmt.ts'
 import {
   evalStaticTypeofGuard,
@@ -334,6 +334,29 @@ function lowerLiteral(env: ScopeEnv, n: Extract<Node, { type: 'Literal' }>): IR 
   return env.unit.fail(n, 'unsupported literal')
 }
 
+function lowerImportExpr(env: ScopeEnv, n: Extract<Node, { type: 'ImportExpression' }>): IR {
+  if (env.state.noArc) env.unit.fail(n, 'Promise and async require ARC')
+  env.state.control = env.state.exceptions = true
+  const rawSpec =
+    n.source.type === 'Literal' && typeof n.source.value === 'string'
+      ? n.source.value
+      : n.source.type === 'TemplateLiteral' &&
+          n.source.expressions.length === 0 &&
+          n.source.quasis.length === 1
+        ? (n.source.quasis[0].value.cooked ?? null)
+        : null
+  if (rawSpec !== null) {
+    const dep = env.unit.dynamicImports.get(rawSpec)
+    if (dep) return ['builtin', 'promise_resolve', materializeDynamicImportNamespace(env, n, dep)]
+  }
+  return [
+    'builtin',
+    'mod_dynamic_import',
+    lowerExpr(env, n.source),
+    n.options ? lowerExpr(env, n.options) : ['undefined'],
+  ]
+}
+
 export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
   if (!n) throw Error('missing expression')
   const replacement = env.replacements.get(n)
@@ -409,6 +432,7 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
     case 'TSSatisfiesExpression':
     case 'TSNonNullExpression':
     case 'TSTypeAssertion':
+    case 'TSInstantiationExpression':
     case 'ParenthesizedExpression':
       return lowerExpr(env, n.expression)
     case 'UnaryExpression':
@@ -436,6 +460,8 @@ export function lowerExpr(env: ScopeEnv, n: Node | null): IR {
       return lowerMemberExpr(env, n)
     case 'CallExpression':
       return lowerCallExpr(env, n)
+    case 'ImportExpression':
+      return lowerImportExpr(env, n)
     case 'AwaitExpression':
       return env.unit.fail(n, 'await requires an async function')
     case 'YieldExpression':

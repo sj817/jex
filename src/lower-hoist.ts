@@ -58,7 +58,7 @@ function walkClosureRefs(node: unknown, refs: Set<string>, insideFn = false) {
     return
   }
   const n = node as Node
-  if (n.type === 'FunctionDeclaration') return
+  if (n.type === 'TSDeclareFunction' || n.type === 'FunctionDeclaration') return
   if (n.type === 'ArrowFunctionExpression' || n.type === 'FunctionExpression') {
     const dummy = new Set<string>()
     walkRefs(n.body, refs, dummy)
@@ -331,7 +331,8 @@ export function planNestedFunctions(nodes: Stmt[]): NestedFnPlan | null {
   const varDeclIdx = new Map<string, { idx: number; kind: string; simple: boolean }>()
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i]
-    if (n.type === 'FunctionDeclaration' && n.id) {
+    if (n.type === 'TSDeclareFunction') continue
+    if (n.type === 'FunctionDeclaration' && n.id && n.body && !n.declare) {
       fnDecls.push({ fn: n, idx: i, name: n.id.name })
     } else if (n.type === 'ClassDeclaration' && n.id) {
       varDeclIdx.set(n.id.name, { idx: i, kind: 'let', simple: true })
@@ -442,7 +443,8 @@ export function prepareNestedFunctions(
   for (const n of nodes) {
     if (n.type === 'VariableDeclaration' && n.kind !== 'var') {
       for (const d of n.declarations) env.reserve(d.id)
-    } else if (n.type === 'FunctionDeclaration' && n.id) {
+    } else if (n.type === 'TSDeclareFunction') {
+    } else if (n.type === 'FunctionDeclaration' && n.id && n.body && !n.declare) {
       env.reserve(n.id)
     } else if (n.type === 'ClassDeclaration' && n.id && !env.moduleScope()) {
       env.reserve(n.id)
@@ -457,7 +459,13 @@ export function prepareNestedFunctions(
         }
       } else if (n.type === 'ClassDeclaration' && n.id && plan.hoistedVars.has(n.id.name)) {
         pre.push(...bind(env, n.id, ['undefined'], 'let'))
-      } else if (n.type === 'FunctionDeclaration' && n.id && plan.predeclared.has(n.id.name)) {
+      } else if (
+        n.type === 'FunctionDeclaration' &&
+        n.id &&
+        n.body &&
+        !n.declare &&
+        plan.predeclared.has(n.id.name)
+      ) {
         pre.push(...bind(env, n.id, ['undefined'], 'let'))
       }
     }
@@ -493,6 +501,7 @@ export function collectVarDeclNames(nodes: readonly Node[]): string[] {
     }
     const n = node as Node
     if (
+      n.type === 'TSDeclareFunction' ||
       n.type === 'FunctionDeclaration' ||
       n.type === 'FunctionExpression' ||
       n.type === 'ArrowFunctionExpression' ||

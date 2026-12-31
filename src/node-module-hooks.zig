@@ -5,7 +5,7 @@ const NodeModuleHooks = struct {
     const Extra = NodeModuleExtra;
     const max_file_bytes: usize = 64 * 1024 * 1024;
     const HookEntry = struct { id: u64, resolve_fn: V, load_fn: V };
-    const SmMatch = struct { gen_col: i64, src_idx: i64, orig_line: i64, orig_col: i64, name_idx: i64, has_src: bool, has_name: bool };
+    const newSourceMap = NodeSourceMap.newSourceMap;
 
     var extensions_obj: V = .undef;
     var cache_obj: V = .undef;
@@ -358,6 +358,11 @@ const NodeModuleHooks = struct {
         if (eq(u8, name, "path/win32")) return makePathNs(true, false);
         if (eq(u8, name, "os")) return Collection.make(false, &.{ str("EOL"), NodeOs.eol(), str("devNull"), NodeOs.devNull(), str("platform"), wrapFn(NodeOs.platform, 0), str("arch"), wrapFn(NodeOs.arch, 0), str("type"), wrapFn(NodeOs.osType, 0), str("endianness"), wrapFn(NodeOs.endianness, 0), str("tmpdir"), wrapFn(NodeOs.tmpdir, 0), str("homedir"), wrapFn(NodeOs.homedir, 0), str("hostname"), wrapFn(NodeOs.hostname, 0), str("cpus"), wrapFn(NodeOs.cpus, 0) });
         if (eq(u8, name, "fs")) return Collection.make(false, &.{ str("readFileSync"), wrapFn(NodeFs.readFileSync, 2), str("writeFileSync"), wrapFn(NodeFs.writeFileSync, 3), str("existsSync"), wrapFn(NodeFs.existsSync, 1), str("statSync"), wrapFn(NodeFs.statSync, 1), str("readdirSync"), wrapFn(NodeFs.readdirSync, 2), str("mkdirSync"), wrapFn(NodeFs.mkdirSync, 2), str("unlinkSync"), wrapFn(NodeFs.unlinkSync, 1), str("rmSync"), wrapFn(NodeFs.rmSync, 2), str("realpathSync"), wrapFn(NodeFs.realpathSync, 1) });
+        if (comptime feat.child_proc) if (eq(u8, name, "child_process")) {
+            const cp = Collection.make(false, &.{ str("spawn"), wrapFn(NodeChildProcess.spawn, 3), str("spawnSync"), wrapFn(NodeChildProcess.spawnSync, 3), str("exec"), wrapFn(NodeCpAsync.exec, 3), str("execFile"), wrapFn(NodeCpAsync.execFile, 4), str("execSync"), wrapFn(NodeChildProcess.execSync, 2), str("execFileSync"), wrapFn(NodeChildProcess.execFileSync, 3) });
+            if (comptime feat.cp_ipc) CollectionOps.define(cp, str("fork"), wrapFn(NodeCpIpc.fork, 3));
+            return cp;
+        };
         if (eq(u8, name, "url")) return Collection.make(false, &.{ str("fileURLToPath"), wrapFn(UrlBuiltin.fileURLToPath, 1), str("pathToFileURL"), wrapFn(UrlBuiltin.pathToFileURL, 1) });
         if (comptime feat.constants) if (eq(u8, name, "constants")) return NodeConstants.allConstants(&.{});
         if (comptime feat.util_web) if (eq(u8, name, "util")) return Collection.make(false, &.{ str("format"), wrapFn(NodeUtil.format, 64), str("inspect"), wrapFn(NodeUtil.inspect, 2), str("isDeepStrictEqual"), wrapFn(NodeUtil.isDeepStrictEqual, 2) });
@@ -484,80 +489,45 @@ const NodeModuleHooks = struct {
         return req;
     }
 
-    fn decodeVlq(s: []const u8, pos: *usize) ?i64 {
-        var res: u64 = 0;
-        var shift: u6 = 0;
-        while (pos.* < s.len) {
-            const c = s[pos.*];
-            const d: u32 = if (c >= 'A' and c <= 'Z') c - 'A' else if (c >= 'a' and c <= 'z') c - 'a' + 26 else if (c >= '0' and c <= '9') c - '0' + 52 else if (c == '+') 62 else if (c == '/') 63 else return null;
-            pos.* += 1;
-            res |= @as(u64, d & 0x1F) << shift;
-            if ((d & 0x20) == 0) return if ((res & 1) != 0) -@as(i64, @intCast(res >> 1)) else @intCast(res >> 1);
-            if (shift >= 55) return null;
-            shift += 5;
-        }
-        return null;
-    }
-    fn smLookupRaw(payload: *Collection, target_line: i64, target_col: i64) ?SmMatch {
-        const ms = if (target_line >= 0 and target_col >= 0) (payload.lookup("mappings") orelse return null) else return null;
-        if (ms.* != .str) return null;
-        const m = ms.str.bytes;
-        var v = [6]i64{ 0, 0, 0, 0, 0, 0 };
-        var pos: usize = 0;
-        var best: ?SmMatch = null;
-        outer: while (pos < m.len) {
-            if (m[pos] == ';' or m[pos] == ',') {
-                if (m[pos] == ';') {
-                    if (v[0] == target_line) break;
-                    v[0] += 1;
-                    v[1] = 0;
-                }
-                pos += 1;
-                continue;
-            }
-            v[1] += decodeVlq(m, &pos) orelse break;
-            const hs = pos < m.len and m[pos] != ',' and m[pos] != ';';
-            if (hs) inline for (2..5) |k| {
-                v[k] += decodeVlq(m, &pos) orelse break :outer;
-            };
-            const hn = hs and pos < m.len and m[pos] != ',' and m[pos] != ';';
-            if (hn) v[5] += decodeVlq(m, &pos) orelse break;
-            if (v[0] == target_line and v[1] <= target_col and (best == null or v[1] >= best.?.gen_col)) best = .{ .gen_col = v[1], .src_idx = v[2], .orig_line = v[3], .orig_col = v[4], .name_idx = v[5], .has_src = hs, .has_name = hn };
-        }
-        return best;
-    }
-    fn smArrayElem(payload: *Collection, key: []const u8, idx: i64) V {
-        if (idx < 0) return .undef;
-        const sl = payload.lookup(key) orelse return .undef;
-        return if (sl.* == .collection and sl.collection.kind == .array and @as(usize, @intCast(idx)) < sl.collection.items.len) sl.collection.items[@intCast(idx)].read() else .undef;
-    }
-    fn smFindImpl(frame: Frame, comptime one_based: bool) V {
-        defer Builtins.release(frame.args);
-        const ps = if (frame.receiver == .collection and frame.receiver.collection.kind == .object) (frame.receiver.collection.lookup("payload") orelse return Collection.make(false, &.{})) else return Collection.make(false, &.{});
-        if (ps.* != .collection or ps.collection.kind != .object) return Collection.make(false, &.{});
-        const lf = Builtins.arg(frame.args, 0).numeric();
-        const cf = Builtins.arg(frame.args, 1).numeric();
-        if (!std.math.isFinite(lf) or !std.math.isFinite(cf) or @abs(lf) > 1e15 or @abs(cf) > 1e15) return Collection.make(false, &.{});
-        const off: i64 = if (one_based) 1 else 0;
-        const ql: i64 = @as(i64, @intFromFloat(@trunc(lf))) - off;
-        const hit = smLookupRaw(ps.collection, ql, @as(i64, @intFromFloat(@trunc(cf))) - off) orelse return Collection.make(false, &.{});
-        if (one_based) return if (!hit.has_src) Collection.make(false, &.{}) else Collection.make(false, &.{ str("name"), if (hit.has_name) smArrayElem(ps.collection, "names", hit.name_idx) else .undef, str("fileName"), smArrayElem(ps.collection, "sources", hit.src_idx), str("lineNumber"), num(@floatFromInt(hit.orig_line + 1)), str("columnNumber"), num(@floatFromInt(hit.orig_col + 1)) });
-        if (!hit.has_src) return Collection.make(false, &.{ str("generatedLine"), num(@floatFromInt(ql)), str("generatedColumn"), num(@floatFromInt(hit.gen_col)) });
-        return Collection.make(false, &.{ str("generatedLine"), num(@floatFromInt(ql)), str("generatedColumn"), num(@floatFromInt(hit.gen_col)), str("originalSource"), smArrayElem(ps.collection, "sources", hit.src_idx), str("originalLine"), num(@floatFromInt(hit.orig_line)), str("originalColumn"), num(@floatFromInt(hit.orig_col)), str("name"), if (hit.has_name) smArrayElem(ps.collection, "names", hit.name_idx) else .undef });
-    }
-    fn smF0(fr: Frame) V {
-        return smFindImpl(fr, false);
-    }
-    fn smF1(fr: Frame) V {
-        return smFindImpl(fr, true);
-    }
-    fn newSourceMap(args: []const V) V {
+    fn dynamicImport(args: []const V) V {
         defer Builtins.release(args);
-        const payload = Builtins.arg(args, 0);
-        if (payload != .collection or payload.collection.kind != .object) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"payload\" argument must be of type object");
-        const opt = Builtins.arg(args, 1);
-        const ll_v: V = if (opt == .collection and opt.collection.kind == .object) (if (opt.collection.lookup("lineLengths")) |ls| ls.read() else .undef) else .undef;
-        return Collection.make(false, &.{ str("\x00tag"), str("SourceMap"), str("payload"), payload.read(), str("lineLengths"), ll_v, str("findEntry"), .{ .callable = .{ .code = smF0, .arity = 2, .named = 0, .env = null } }, str("findOrigin"), .{ .callable = .{ .code = smF1, .arity = 2, .named = 0, .env = null } } });
+        if (comptime !use_arc or !feat.async_rt) fail("Promise and async require ARC");
+        const arg0 = Builtins.arg(args, 0);
+        const url_href = Extra.urlHrefAlloc(arg0);
+        defer if (url_href) |h| allocator.free(h);
+        var buf: [64]u8 = undefined;
+        const spec: []const u8 = if (url_href) |h| h else if (arg0 == .str) arg0.str.bytes else if (arg0 == .undef or arg0 == .nil) {
+            _ = throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"specifier\" argument must be of type string or URL");
+            return PromiseComb.reject(&.{Flow.caught()});
+        } else Builtins.asText(arg0, &buf);
+        if (NodeHttpsMod.isBuiltinName(spec)) {
+            const b = loadBuiltin(spec);
+            if (pending != null) {
+                b.drop();
+                return PromiseComb.reject(&.{Flow.caught()});
+            }
+            return PromiseComb.resolve(&.{b});
+        }
+        if (std.mem.endsWith(u8, spec, ".json")) {
+            const fp_owned: ?[]u8 = if (Extra.isFileUrlStr(spec)) (Extra.parseFileUrl(spec) orelse return PromiseComb.reject(&.{Flow.caught()})) else null;
+            defer if (fp_owned) |fp| allocator.free(fp);
+            const fp = fp_owned orelse spec;
+            const bytes = std.Io.Dir.cwd().readFileAlloc(global_io, fp, allocator, .limited(max_file_bytes)) catch |err| {
+                _ = NodeFs.throwFsError(err, "open", fp);
+                return PromiseComb.reject(&.{Flow.caught()});
+            };
+            defer allocator.free(bytes);
+            const parsed = parseJsonBytes(bytes);
+            if (pending != null) {
+                parsed.drop();
+                return PromiseComb.reject(&.{Flow.caught()});
+            }
+            const ns = Collection.make(false, &.{ str("default"), parsed });
+            defer ns.drop();
+            return PromiseComb.resolve(&.{ns.read()});
+        }
+        _ = throwErr("Error", "ERR_UNSUPPORTED_DYNAMIC_JS", "Dynamic JS execution is not supported in Jex AOT mode");
+        return PromiseComb.reject(&.{Flow.caught()});
     }
 
     fn dispatch(comptime name: []const u8, args: []const V) ?V {
@@ -565,7 +535,7 @@ const NodeModuleHooks = struct {
             Builtins.release(args);
             return if (comptime eq(u8, name, "mod_extensions")) getExtensions() else getCache();
         }
-        inline for (.{ .{ "mod_findPackageJSON", Extra.findPackageJSON }, .{ "mod_module_new", Extra.newModule }, .{ "mod_wrapper", Extra.wrapper }, .{ "mod_wrap", Extra.wrap }, .{ "mod_nodeModulePaths", Extra.nodeModulePaths }, .{ "mod_syncBuiltinESMExports", Extra.noopUndef }, .{ "mod_constants", Extra.constants }, .{ "mod_enableCompileCache", Extra.enableCompileCache }, .{ "mod_getCompileCacheDir", Extra.getCompileCacheDir }, .{ "mod_flushCompileCache", Extra.noopUndef }, .{ "mod_stripTypeScriptTypes", Extra.stripTypeScriptTypes }, .{ "mod_resolveFilename", resolveFilename }, .{ "mod_createRequire", createRequire }, .{ "mod_registerHooks", registerHooks }, .{ "mod_register", register }, .{ "mod_sourcemap_new", newSourceMap }, .{ "mod_findSourceMap", Extra.noopUndef } }) |row| {
+        inline for (.{ .{ "mod_findPackageJSON", Extra.findPackageJSON }, .{ "mod_module_new", Extra.newModule }, .{ "mod_wrapper", Extra.wrapper }, .{ "mod_wrap", Extra.wrap }, .{ "mod_nodeModulePaths", Extra.nodeModulePaths }, .{ "mod_syncBuiltinESMExports", Extra.noopUndef }, .{ "mod_constants", Extra.constants }, .{ "mod_enableCompileCache", Extra.enableCompileCache }, .{ "mod_getCompileCacheDir", Extra.getCompileCacheDir }, .{ "mod_flushCompileCache", Extra.noopUndef }, .{ "mod_stripTypeScriptTypes", Extra.stripTypeScriptTypes }, .{ "mod_resolveFilename", resolveFilename }, .{ "mod_createRequire", createRequire }, .{ "mod_registerHooks", registerHooks }, .{ "mod_register", register }, .{ "mod_sourcemap_new", newSourceMap }, .{ "mod_findSourceMap", Extra.noopUndef }, .{ "mod_dynamic_import", dynamicImport } }) |row| {
             if (comptime eq(u8, name, row[0])) return row[1](args);
         }
         return null;

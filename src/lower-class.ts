@@ -23,7 +23,8 @@ function maybeCallableExpr(n: Node | null | undefined): boolean {
     n.type === 'TSAsExpression' ||
     n.type === 'TSSatisfiesExpression' ||
     n.type === 'TSNonNullExpression' ||
-    n.type === 'TSTypeAssertion'
+    n.type === 'TSTypeAssertion' ||
+    n.type === 'TSInstantiationExpression'
   ) {
     return maybeCallableExpr(n.expression)
   }
@@ -37,6 +38,10 @@ function maybeCallableExpr(n: Node | null | undefined): boolean {
     'NewExpression',
     'ClassExpression',
   ].includes(n.type)
+}
+
+function isMethodOverload(m: MethodDefinition): boolean {
+  return m.value.type === 'TSEmptyBodyFunctionExpression' || !m.value.body
 }
 
 function walkNodeForMethods(
@@ -54,6 +59,7 @@ function walkNodeForMethods(
   if (n.type === 'ClassDeclaration' || n.type === 'ClassExpression') {
     for (const m of n.body.body) {
       if (m.type === 'MethodDefinition') {
+        if (isMethodOverload(m)) continue
         if (m.computed && m.kind === 'method') flags.dynamic = true
         else if (!m.computed && m.key.type === 'Identifier' && m.kind === 'method')
           classMethods.add(m.key.name)
@@ -99,7 +105,11 @@ function walkNodeForMethods(
     n.callee.property.type === 'Identifier'
   ) {
     let rawObj: Node = n.callee.object
-    while (rawObj.type === 'ParenthesizedExpression' || rawObj.type === 'TSAsExpression')
+    while (
+      rawObj.type === 'ParenthesizedExpression' ||
+      rawObj.type === 'TSAsExpression' ||
+      rawObj.type === 'TSInstantiationExpression'
+    )
       rawObj = rawObj.expression
     const obj = rawObj.type === 'Identifier' ? rawObj.name : ''
     const prop = n.callee.property.name
@@ -182,6 +192,7 @@ function registerPrivateMembers(env: ScopeEnv, n: Class, slot: number): PrivateS
   for (const m of n.body.body) {
     if (m.type === 'StaticBlock') continue
     if (m.type !== 'MethodDefinition' && m.type !== 'PropertyDefinition') continue
+    if (m.type === 'MethodDefinition' && isMethodOverload(m)) continue
     if (m.key.type !== 'PrivateIdentifier') continue
     const name = m.key.name
     const isStatic = !!m.static
@@ -339,6 +350,7 @@ function lowerClassBody(
     }
     if ((m.type !== 'MethodDefinition' && m.type !== 'PropertyDefinition') || m.decorators?.length)
       env.unit.fail(m, 'expected class member with a static or private name')
+    if (m.type === 'MethodDefinition' && isMethodOverload(m)) continue
     if (m.computed) {
       if (m.type === 'PropertyDefinition') {
         env.state.control = env.state.exceptions = true

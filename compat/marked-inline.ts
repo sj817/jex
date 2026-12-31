@@ -118,10 +118,14 @@ export type RendererOverrides = Partial<{
 export type MarkedOptions = {
   async?: boolean
   breaks?: boolean
+  extensions?: unknown
   gfm?: boolean
+  hooks?: unknown
   pedantic?: boolean
-  silent?: boolean
   renderer?: RendererOverrides | null
+  silent?: boolean
+  tokenizer?: unknown
+  walkTokens?: ((token: Token) => void) | null
 }
 export type MarkedExtension = MarkedOptions
 

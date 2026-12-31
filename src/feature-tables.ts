@@ -289,6 +289,16 @@ export const procMoreOps = new Set([
   'process_stderr_rows',
   'process_stderr_hasColors',
   'process_defaultApp',
+  'process_set_title',
+  'process_stdio_event_noop',
+  'process_stdin_setEncoding',
+  'process_stdin_on',
+  'process_stdin_once',
+  'process_stdin_off',
+  'process_stdin_removeAllListeners',
+  'process_stdin_resume',
+  'process_stdin_pause',
+  'process_stdin_destroy',
 ])
 
 export const procEventOps = new Set([

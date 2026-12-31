@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, resolve, sep } from 'node:path'
 import {
   type Directive,
@@ -12,18 +12,19 @@ import {
   type Statement,
   type StringLiteral,
 } from 'oxc-parser'
-import { ResolverFactory } from 'oxc-resolver'
+import type { ResolverFactory } from 'oxc-resolver'
 import { detectCommonJs, isExplicitCjsExt, transformCommonJs } from './cjs-compat.ts'
-import {
-  type CompatOverrideMap,
-  getBuiltinCompatDir,
-  loadLayeredCompatOverrides,
-  resolveCompatRule,
-} from './compat-config.ts'
+import { type CompatOverrideMap, resolveCompatRule } from './compat-config.ts'
 import { rewriteCreateRequire } from './create-require.ts'
 import { collectVarDeclNames } from './lower-hoist.ts'
+import { scanDynamicImports } from './modules-link.ts'
 import { isBuiltinSpecifier, resolveBuiltinModule } from './node-builtins.ts'
-import { findNodeModulesPackage, formatModuleError } from './pkg-diag.ts'
+import {
+  findEnclosingPackage,
+  findNodeModulesPackage,
+  formatModuleError,
+  isPackageMainEntry,
+} from './pkg-diag.ts'
 
 export type Stmt = Statement | Directive
 export type BuiltinFnBinding = {
@@ -54,11 +55,12 @@ export type Unit = {
   cjsExports?: string[]
   varGlobals: number[]
   importChain: string[]
+  dynamicImports: Map<string, Exports>
 }
 type LocalExport = { site: Site; local: string; external: string }
 type ReexportRef = { site: Site; target: Exports; imported: string; exported: string }
 type PendingImport = { node: ImportDeclaration; dep: Exports }
-type ModuleRecord = {
+export type ModuleRecord = {
   file: string
   originDir?: string
   pkgDir?: string
@@ -69,7 +71,7 @@ type ModuleRecord = {
   reexports: ReexportRef[]
   imports: PendingImport[]
 }
-type LinkerState = {
+export type LinkerState = {
   resolver: ResolverFactory
   compat: CompatOverrideMap | null
   builtinCompatDir: string
@@ -106,17 +108,17 @@ export function bindings(n: Node): Extract<Node, { type: 'Identifier' }>[] {
   }
 }
 
-function key(name: ModuleExportName) {
+export function key(name: ModuleExportName) {
   return name.type === 'Literal' ? name.value : name.name
 }
 
-function external(unit: Unit, table: Exports, name: string, site: Site) {
+export function external(unit: Unit, table: Exports, name: string, site: Site) {
   const value = table.get(name)
   if (!value) unit.fail(site, `${value === null ? 'ambiguous' : 'missing'} export "${name}"`)
   return value
 }
 
-function bindName(unit: Unit, name: string, b: Binding, site: Site, own = true) {
+export function bindName(unit: Unit, name: string, b: Binding, site: Site, own = true) {
   if (unit.names.has(name)) unit.fail(site, `duplicate binding ${name}`)
   unit.names.set(name, b)
   if (own) unit.own.add(name)
@@ -186,6 +188,7 @@ function createRecord(
     cjsExports,
     varGlobals: [],
     importChain,
+    dynamicImports: new Map(),
   }
   return {
     file,
@@ -225,7 +228,25 @@ function resolveDependency(state: LinkerState, rec: ModuleRecord, site: StringLi
     rec.unit.fail(site, `unsupported Node.js built-in module "${effective}"`)
   const result = resolveSpec(state, rec, effective)
   if (!result.path || result.builtin) rec.unit.fail(site, `cannot resolve module "${spec}"`)
-  const dest = realpathSync.native(result.path)
+  let dest = realpathSync.native(result.path)
+  let effBuiltin = compatRes.builtin === true
+  let effNote = compatRes.skippedReason
+  let effPkgDir = installed?.dir
+  if (state.compat && !isInsideDir(rec.file, state.builtinCompatDir) && !isBareSpecifier(spec)) {
+    const relPkg = findEnclosingPackage(dest)
+    if (relPkg && dest !== rec.file && isPackageMainEntry(dest, relPkg)) {
+      const pkgCompat = resolveCompatRule(state.compat, relPkg.name, relPkg.version)
+      if (pkgCompat.target) {
+        const cRes = resolveSpec(state, rec, pkgCompat.target)
+        if (cRes.path && !cRes.builtin) {
+          dest = realpathSync.native(cRes.path)
+          effBuiltin = pkgCompat.builtin === true
+          effNote = pkgCompat.skippedReason
+          effPkgDir = relPkg.root
+        }
+      }
+    }
+  }
   const isJson = dest.toLowerCase().endsWith('.json')
   if ((!isJson && !/\.[cm]?[jt]s$/i.test(dest)) || /\.d\.[cm]?ts$/i.test(dest))
     rec.unit.fail(site, `unsupported dependency "${spec}"`)
@@ -244,22 +265,39 @@ function resolveDependency(state: LinkerState, rec: ModuleRecord, site: StringLi
     }
     return registerJsonModule(state, dest, compact)
   }
-  const inBuiltin = compatRes.builtin === true || isInsideDir(dest, state.builtinCompatDir)
-  const originDir = compatRes.builtin
+  const inBuiltin = effBuiltin || isInsideDir(dest, state.builtinCompatDir)
+  const originDir = effBuiltin
     ? (rec.originDir ?? dirname(rec.file))
     : inBuiltin
       ? rec.originDir
       : undefined
-  const pkgDir = compatRes.builtin
-    ? (installed?.dir ?? rec.pkgDir)
-    : inBuiltin
-      ? rec.pkgDir
-      : undefined
-  return loadModule(state, dest, raw, { compatNote: compatRes.skippedReason, originDir, pkgDir })
+  const pkgDir = effBuiltin ? (effPkgDir ?? rec.pkgDir) : inBuiltin ? rec.pkgDir : undefined
+  return loadModule(state, dest, raw, { compatNote: effNote, originDir, pkgDir })
+}
+
+function isAmbientDecl(n: Node): boolean {
+  if (
+    n.type === 'TSDeclareFunction' ||
+    n.type === 'TSTypeAliasDeclaration' ||
+    n.type === 'TSInterfaceDeclaration' ||
+    n.type === 'TSCallSignatureDeclaration'
+  )
+    return true
+  if (n.type === 'FunctionDeclaration' && (!n.body || n.declare === true)) return true
+  if (
+    (n.type === 'TSModuleDeclaration' ||
+      n.type === 'VariableDeclaration' ||
+      n.type === 'ClassDeclaration' ||
+      n.type === 'TSEnumDeclaration') &&
+    n.declare === true
+  )
+    return true
+  return false
 }
 
 function declareStmt(state: LinkerState, rec: ModuleRecord, n: Stmt, publish = false) {
   const { unit, exports } = rec
+  if (isAmbientDecl(n)) return
   if (n.type === 'ClassDeclaration') {
     if (!n.id) return unit.fail(n, 'expected named class')
     const b = bindName(unit, n.id.name, { kind: 'value', id: state.globals++, mutable: false }, n)
@@ -267,7 +305,6 @@ function declareStmt(state: LinkerState, rec: ModuleRecord, n: Stmt, publish = f
     unit.body.push(n)
     return
   }
-  if (n.type === 'TSTypeAliasDeclaration' || n.type === 'TSInterfaceDeclaration') return
   if (n.type === 'FunctionDeclaration') {
     if (!n.id || !n.body) return unit.fail(n, 'expected a named function')
     const b = registerFn(state, unit, n)
@@ -305,7 +342,7 @@ function registerNestedTopVars(state: LinkerState, rec: ModuleRecord, nodes: rea
 
 function registerDefaultExport(state: LinkerState, rec: ModuleRecord, n: ExportDefaultDeclaration) {
   const d = n.declaration
-  if (d.type === 'TSInterfaceDeclaration') return
+  if (isAmbientDecl(d)) return
   if (d.type === 'ClassDeclaration' && d.id) {
     declareStmt(state, rec, d)
     const binding = rec.unit.names.get(d.id.name)
@@ -330,6 +367,7 @@ function registerDefaultExport(state: LinkerState, rec: ModuleRecord, n: ExportD
 function registerNamedExport(state: LinkerState, rec: ModuleRecord, n: ExportNamedDeclaration) {
   if (n.exportKind === 'type') return
   if (n.attributes.length) rec.unit.fail(n, 'export attributes')
+  if (n.declaration && isAmbientDecl(n.declaration)) return
   if (n.declaration) declareStmt(state, rec, n.declaration, true)
   if (!n.source) {
     for (const s of n.specifiers) {
@@ -351,7 +389,12 @@ function makeCanResolve(state: LinkerState, file: string, originDir?: string, pk
   }
 }
 
-function loadModule(state: LinkerState, file: string, code: string, meta: LoadMeta = {}): Exports {
+export function loadModule(
+  state: LinkerState,
+  file: string,
+  code: string,
+  meta: LoadMeta = {},
+): Exports {
   const { compatNote, originDir, pkgDir } = meta
   let curCode = code
   let cjsExports: string[] | undefined
@@ -433,148 +476,14 @@ function loadModule(state: LinkerState, file: string, code: string, meta: LoadMe
     }
   }
 
+  scanDynamicImports(ast.program.body, (spec, site) => {
+    if (!rec.unit.dynamicImports.has(spec)) {
+      rec.unit.dynamicImports.set(spec, resolveDependency(state, rec, site))
+    }
+  })
   state.path.pop()
   state.order.push(rec)
   return rec.exports
 }
 
-function propagateStars(
-  order: ModuleRecord[],
-  explicitKeys: Map<ModuleRecord, Set<string>>,
-): boolean {
-  let changed = false
-  for (const rec of order) {
-    const explicit = explicitKeys.get(rec) ?? new Set<string>()
-    for (const star of rec.stars) {
-      for (const [name, b] of star) {
-        if (name === 'default' || explicit.has(name)) continue
-        const prev = rec.exports.get(name)
-        const next = rec.exports.has(name) && prev !== b ? null : b
-        if (!rec.exports.has(name) || prev !== next) {
-          rec.exports.set(name, next)
-          changed = true
-        }
-      }
-    }
-  }
-  return changed
-}
-
-function linkGraph(order: ModuleRecord[]) {
-  const explicitKeys = new Map<ModuleRecord, Set<string>>()
-  const boundSpecs = new Set<object>()
-  for (const rec of order) {
-    const keys = new Set(rec.exports.keys())
-    for (const e of rec.localExports) keys.add(e.external)
-    for (const r of rec.reexports) keys.add(r.exported)
-    explicitKeys.set(rec, keys)
-  }
-
-  let changed = true
-  for (let pass = 0; changed && pass <= order.length * 3 + 4; pass++) {
-    changed = false
-    for (const rec of order) {
-      for (const n of rec.unit.body) {
-        if (n.type === 'ExportDefaultDeclaration' && n.declaration.type === 'Identifier') {
-          const fn = rec.unit.names.get(n.declaration.name)
-          if (fn?.kind === 'fn' && rec.exports.get('default') !== fn) {
-            rec.exports.set('default', fn)
-            changed = true
-          }
-        }
-      }
-      for (const e of rec.localExports) {
-        if (rec.exports.has(e.external)) continue
-        const b = rec.unit.names.get(e.local)
-        if (b) {
-          rec.exports.set(e.external, b)
-          changed = true
-        }
-      }
-      for (const r of rec.reexports) {
-        if (rec.exports.has(r.exported)) continue
-        const found = r.target.get(r.imported)
-        if (found) {
-          rec.exports.set(r.exported, found)
-          changed = true
-        }
-      }
-    }
-    if (propagateStars(order, explicitKeys)) changed = true
-    for (const rec of order) {
-      for (const { node, dep } of rec.imports) {
-        for (const s of node.specifiers) {
-          if (boundSpecs.has(s) || (s.type === 'ImportSpecifier' && s.importKind === 'type'))
-            continue
-          let b: Binding | null | undefined
-          if (s.type === 'ImportNamespaceSpecifier') b = { kind: 'namespace', exports: dep }
-          else if (
-            s.type === 'ImportDefaultSpecifier' &&
-            !dep.has('default') &&
-            (s.local.name.startsWith('__jex_req') || s.local.name.startsWith('__jex_cr_'))
-          )
-            b = { kind: 'namespace', exports: dep }
-          else b = dep.get(s.type === 'ImportSpecifier' ? key(s.imported) : 'default')
-          if (b) {
-            bindName(rec.unit, s.local.name, b, s, false)
-            boundSpecs.add(s)
-            changed = true
-          }
-        }
-      }
-    }
-  }
-
-  // Final validation: report missing, ambiguous, or unknown exports accurately.
-  for (const rec of order) {
-    for (const { node, dep } of rec.imports) {
-      for (const s of node.specifiers) {
-        if (boundSpecs.has(s) || (s.type === 'ImportSpecifier' && s.importKind === 'type')) continue
-        external(rec.unit, dep, s.type === 'ImportSpecifier' ? key(s.imported) : 'default', s)
-      }
-    }
-    for (const e of rec.localExports) {
-      if (!rec.exports.has(e.external)) rec.unit.fail(e.site, `unknown export ${e.local}`)
-    }
-    for (const r of rec.reexports) {
-      if (!rec.exports.has(r.exported)) external(rec.unit, r.target, r.imported, r.site)
-    }
-  }
-}
-
-export function link(entry: string, source?: string, { builtinCompat = true }: LinkOptions = {}) {
-  const root = source === undefined ? realpathSync.native(entry) : resolve(entry)
-  const rawCompatDir = getBuiltinCompatDir()
-  const builtinCompatDir = existsSync(rawCompatDir)
-    ? realpathSync.native(rawCompatDir)
-    : rawCompatDir
-  const state: LinkerState = {
-    resolver: new ResolverFactory({
-      tsconfig: 'auto',
-      extensions: ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.json'],
-      extensionAlias: {
-        '.js': ['.js', '.ts'],
-        '.mjs': ['.mjs', '.mts'],
-        '.cjs': ['.cjs', '.cts'],
-      },
-      conditionNames: ['node', 'import', 'require', 'default'],
-      mainFields: ['module', 'main'],
-    }),
-    compat: loadLayeredCompatOverrides(dirname(root), builtinCompat),
-    builtinCompatDir,
-    records: new Map(),
-    path: [],
-    order: [],
-    lazyJson: [],
-    globals: 0,
-    functions: 0,
-  }
-  loadModule(state, root, source ?? readFileSync(root, 'utf8'))
-  linkGraph(state.order)
-  return {
-    units: state.order.map((r) => r.unit),
-    lazyJson: state.lazyJson,
-    globals: state.globals,
-    functions: state.functions,
-  }
-}
+export { link } from './modules-link.ts'

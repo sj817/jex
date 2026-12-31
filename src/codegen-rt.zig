@@ -156,10 +156,11 @@ pub fn emitRuntime(out: *std.Io.Writer, f: Features, has_stack: bool, has_str_ex
     }
     if (f.proc_more) {
         try out.writeAll(@embedFile("process-extra.zig"));
+        try out.writeAll(@embedFile("process-stdin.zig"));
         try out.writeAll(@embedFile("process-more.zig"));
         try out.writeAll(@embedFile("process-extra39.zig"));
     } else {
-        try out.writeAll("const ProcessExtra = struct { var exit_code: ?u8 = null; }; const ProcessMore = struct {}; const ProcessExtra39 = struct { fn cleanup() void {} fn tryHandleUncaught(_: V) bool { return false; } }; ");
+        try out.writeAll("const ProcessExtra = struct { var exit_code: ?u8 = null; }; const ProcessStdin = struct { fn cleanup() void {} }; const ProcessMore = struct {}; const ProcessExtra39 = struct { fn cleanup() void {} fn tryHandleUncaught(_: V) bool { return false; } }; ");
     }
     try emitOptionalModules(out, f);
     if (hasNodeExtra(f) or f.proc_more or f.intl or f.sqlite or f.brotli or f.mbedtls or f.http2 or f.cp_ipc or f.process_binding or f.napi or f.stack_api) {
@@ -357,8 +358,9 @@ fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
     if (f.http_node or f.mod_builtin) try out.writeAll(@embedFile("node-https-mod.zig")) else try out.writeAll("const NodeHttpsMod = struct {}; ");
     if (f.mod_builtin) {
         try out.writeAll(@embedFile("node-module-extra.zig"));
+        try out.writeAll(@embedFile("node-sourcemap.zig"));
         try out.writeAll(@embedFile("node-module-hooks.zig"));
-    } else try out.writeAll("const NodeModuleExtra = struct {}; const NodeModuleHooks = struct { fn cleanup() void {} }; ");
+    } else try out.writeAll("const NodeModuleExtra = struct {}; const NodeSourceMap = struct {}; const NodeModuleHooks = struct { fn cleanup() void {} }; ");
     if (f.zlib) {
         try out.writeAll(@embedFile("node-zlib.zig"));
         try out.writeAll(@embedFile("node-zlib-extra.zig"));

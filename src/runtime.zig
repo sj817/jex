@@ -15,16 +15,12 @@ const ascii_chars: [128]u8 = blk: {
     for (&t, 0..) |*b, i| b.* = @intCast(i);
     break :blk t;
 };
-// Literal and argv bytes outlive all calls. Only concatenation and explicit
-// copies own storage. In ARC mode, owner=0 is static/borrowed, odd ptr is an
-// inline [Header][bytes] single allocation, and even ptr is an *ExtHeader.
 const String = struct {
     const Header = extern struct { refs: usize, alloc_len: usize };
     const ExtHeader = extern struct { refs: usize, base_ptr: [*]u8, alloc_len: usize };
     const max_shared_alloc: usize = 4096;
     bytes: []const u8,
     owner: if (use_arc) usize else bool = if (use_arc) 0 else false,
-
     fn allocInline(len: usize) struct { dst: []u8, owner: usize } {
         const raw = allocator.alignedAlloc(u8, .fromByteUnits(@alignOf(Header)), @sizeOf(Header) + len) catch @panic("out of memory");
         const hdr: *Header = @ptrCast(raw.ptr);
@@ -131,8 +127,6 @@ var freed: usize = 0;
 var live_bytes: usize = 0;
 var peak_bytes: usize = 0;
 
-// Arguments are transferred into parameter slots. Captures stay borrowed
-// until the caller drops the function value, including during recursion.
 const Frame = struct {
     receiver: V = .undef,
     args: []const V,
@@ -153,9 +147,7 @@ const Callable = struct {
     named: u32,
     arity: u16,
     fn_kind: FnKind = .normal,
-
     fn make(code: *const fn (Frame) V, arity: usize, named: usize, values: []const V) V {
-        // Even a capture-free arrow has a new identity on each evaluation.
         const env = if (named == 0) Collection.make(true, values).collection else null;
         return .{ .callable = .{ .code = code, .arity = @intCast(@min(arity, 65535)), .named = @intCast(named), .env = env } };
     }
@@ -189,8 +181,6 @@ const Callable = struct {
     }
 };
 
-// Each expression yields one owned value. Calls consume their arguments
-// and return ownership to the caller. Reading a slot preserves the slot.
 const V = union(enum) {
     undef,
     nil,
@@ -373,16 +363,17 @@ const V = union(enum) {
     }
 };
 
-// Explicit throws cross native call boundaries here. All other completions
-// belong to the current function. A finalizer temporarily owns both states.
 var pending: ?V = null;
+var process_exiting: bool = false;
+var process_exit_code: u8 = 0;
+var process_exit_emitted: bool = false;
 const Flow = struct {
     kind: enum { normal, returned, stop, next } = .normal,
     label: usize = 0,
     value: V = .undef,
     saved: ?V = null,
     fn abrupt(self: *const Flow) bool {
-        return pending != null or self.kind != .normal;
+        return process_exiting or pending != null or self.kind != .normal;
     }
     fn pause(self: *Flow) Flow {
         var prior = self.*;
@@ -407,7 +398,7 @@ const Flow = struct {
         return value;
     }
     fn checked(value: V) ?V {
-        if (pending == null) return value;
+        if (!process_exiting and pending == null) return value;
         value.drop();
         return null;
     }
@@ -514,26 +505,29 @@ pub fn main(init: std.process.Init.Minimal) !void {
     output = &file.interface;
     entry().drop();
     if (comptime feat.async_rt) {
-        if (pending == null) EventLoop.run() else {
+        if (!process_exiting and pending == null) EventLoop.run() else {
             EventLoop.cleanup();
             Microtasks.cleanup();
         }
     }
-    if (comptime feat.proc_more) if (pending != null) {
+    if (comptime feat.proc_more) if (!process_exiting and pending != null) {
         const err = Flow.caught();
         if (ProcessExtra39.tryHandleUncaught(err)) {
             err.drop();
-            if (comptime feat.async_rt) if (pending == null) EventLoop.run();
+            if (comptime feat.async_rt) if (!process_exiting and pending == null) EventLoop.run();
         } else if (pending == null) pending = err else err.drop();
     };
-    if (comptime feat.events) if (pending == null) ProcessEvents.emitExit(ProcessExtra.exit_code orelse 0);
+    if (comptime feat.events) if (pending == null and !process_exit_emitted) {
+        process_exit_emitted = true;
+        ProcessEvents.emitExit(if (process_exiting) process_exit_code else ProcessExtra.exit_code orelse 0);
+    };
     if (comptime report_memory) runCleanup();
-    const failed = pending != null;
-    if (failed) if (comptime feat.mc) (if (WorkerBuiltin.isMainThread()) Flow.report(Flow.caught()) else Flow.caught().drop()) else Flow.report(Flow.caught());
-    const exit_fail = failed or (if (comptime feat.test_rt) TestRuntime.hasFailure() else false);
+    const failed = !process_exiting and pending != null;
+    if (failed) if (comptime feat.mc) (if (WorkerBuiltin.isMainThread()) Flow.report(Flow.caught()) else Flow.caught().drop()) else Flow.report(Flow.caught()) else if (pending != null) Flow.caught().drop();
+    const exit_fail = failed or (!process_exiting and (if (comptime feat.test_rt) TestRuntime.hasFailure() else false));
     output.flush() catch {};
     if (comptime !report_memory) {
-        const code: u8 = if (exit_fail) 1 else ProcessExtra.exit_code orelse 0;
+        const code: u8 = if (process_exiting) process_exit_code else if (exit_fail) 1 else ProcessExtra.exit_code orelse 0;
         std.process.exit(code);
     }
     freeArgv();
@@ -541,6 +535,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
     std.debug.print("JEX_MEMORY mode={s} allocated={d} freed={d} live_bytes={d} peak_bytes={d}\n", .{ if (use_arc) "arc" else "no-arc", allocated, freed, live_bytes, peak_bytes });
     if (Collection.created > 0) std.debug.print("JEX_COLLECTIONS created={d} destroyed={d} peak_live={d}\n", .{ Collection.created, Collection.destroyed, Collection.peak });
     if (allocated != freed or live_bytes != 0 or Collection.created != Collection.destroyed) std.process.exit(3);
+    if (process_exiting) {
+        if (process_exit_code != 0) std.process.exit(process_exit_code);
+        return;
+    }
     if (exit_fail) std.process.exit(1);
     if (ProcessExtra.exit_code) |code| if (code != 0) std.process.exit(code);
 }

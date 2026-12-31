@@ -133,6 +133,18 @@ export function materializeNamespace(
   return ['object', ...entries]
 }
 
+export function materializeDynamicImportNamespace(env: ScopeEnv, site: Node, exports: Exports): IR {
+  const base = materializeNamespace(env, site, exports)
+  if (base[0] !== 'object') return base
+  const def = exports.get('default')
+  if (def?.kind === 'value') return [...base, ['str', 'default'], ['global', def.id]]
+  if (def?.kind === 'fn') {
+    env.state.objectMethods.add('default')
+    return [...base, ['str', 'default'], ['named', def.id, callbackArity(def.n.params)]]
+  }
+  return base
+}
+
 export function isProcessEnvMember(env: ScopeEnv, n: MemberExpression): boolean {
   return (
     !n.computed &&

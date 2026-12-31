@@ -2,6 +2,7 @@ import type { Node } from 'oxc-parser'
 import type { IR } from './ir.ts'
 import type { Binding, BuiltinFnBinding, Exports } from './modules.ts'
 import { resolveExtraBuiltinModule } from './node-builtins-extra.ts'
+import { makeProcessModule } from './node-builtins-proc.ts'
 import type { ScopeEnv } from './scope.ts'
 
 export {
@@ -256,126 +257,6 @@ function makeFsModule(): Exports {
   ]
   for (const [name, arity] of cbSpecs)
     root.set(name, fnBinding(`fs_cb_${name}`, arity, true, true, cbMsg))
-  root.set('default', { kind: 'namespace', exports: root })
-  return root
-}
-
-function makeProcessModule(): Exports {
-  const stdin: Exports = new Map([['isTTY', valBinding('process_stdin_isTTY')]])
-  const stdout: Exports = new Map([
-    ['write', fnBinding('process_stdout_write', 1)],
-    ['isTTY', valBinding('process_stdout_isTTY')],
-    ['columns', valBinding('process_stdout_columns')],
-    ['rows', valBinding('process_stdout_rows')],
-    ['hasColors', fnBinding('process_stdout_hasColors', 0, false)],
-  ])
-  const stderr: Exports = new Map([
-    ['write', fnBinding('process_stderr_write', 1)],
-    ['isTTY', valBinding('process_stderr_isTTY')],
-    ['columns', valBinding('process_stderr_columns')],
-    ['rows', valBinding('process_stderr_rows')],
-    ['hasColors', fnBinding('process_stderr_hasColors', 0, false)],
-  ])
-  const root: Exports = new Map([
-    ['argv', valBinding('process_argv')],
-    ['argv0', valBinding('process_argv0')],
-    ['execArgv', valBinding('process_execArgv')],
-    ['env', valBinding('process_env')],
-    ['platform', valBinding('process_platform')],
-    ['arch', valBinding('process_arch')],
-    ['pid', valBinding('process_pid')],
-    ['ppid', valBinding('process_ppid')],
-    ['version', valBinding('process_version')],
-    ['versions', valBinding('process_versions')],
-    ['release', valBinding('process_release')],
-    ['features', valBinding('process_features')],
-    ['execPath', valBinding('process_execPath')],
-    ['title', valBinding('process_title')],
-    ['defaultApp', valBinding('process_defaultApp')],
-    ['type', valBinding('process_defaultApp')],
-    ['browser', valBinding('process_defaultApp')],
-    ['__nwjs', valBinding('process_defaultApp')],
-    ['noDeprecation', valBinding('process_defaultApp')],
-    ['throwDeprecation', valBinding('process_defaultApp')],
-    ['traceDeprecation', valBinding('process_defaultApp')],
-    ['exitCode', valBinding('process_get_exitCode')],
-    ['connected', valBinding('process_connected')],
-    ['send', fnBinding('process_send', 2, true, true, 'process.send requires ARC')],
-    [
-      'disconnect',
-      fnBinding('process_disconnect', 0, true, true, 'process.disconnect requires ARC'),
-    ],
-    ['cwd', fnBinding('process_cwd', 0)],
-    ['chdir', fnBinding('process_chdir', 1)],
-    ['exit', fnBinding('process_exit', 1, false)],
-    ['nextTick', fnBinding('process_nextTick', 64, true, true, 'process.nextTick requires ARC')],
-    ['uptime', fnBinding('process_uptime', 0, false)],
-    ['availableMemory', fnBinding('process_availableMemory', 0, false)],
-    ['constrainedMemory', fnBinding('process_constrainedMemory', 0, false)],
-    ['emitWarning', fnBinding('process_emitWarning', 3)],
-    ['loadEnvFile', fnBinding('process_loadEnvFile', 1)],
-    ['kill', fnBinding('process_kill', 2)],
-    ['umask', fnBinding('process_umask', 1)],
-    ['abort', fnBinding('process_abort', 0, false)],
-    ['binding', fnBinding('process_binding', 1)],
-    ['dlopen', fnBinding('process_dlopen', 3, true, true, 'process.dlopen requires ARC')],
-    ['sourceMapsEnabled', valBinding('process_sourceMapsEnabled')],
-    ['setSourceMapsEnabled', fnBinding('process_setSourceMapsEnabled', 2)],
-    ['getActiveResourcesInfo', fnBinding('process_getActiveResourcesInfo', 0, false)],
-    [
-      'setUncaughtExceptionCaptureCallback',
-      fnBinding(
-        'process_setUncaughtExceptionCaptureCallback',
-        1,
-        true,
-        true,
-        'process uncaught capture requires ARC',
-      ),
-    ],
-    [
-      'hasUncaughtExceptionCaptureCallback',
-      fnBinding('process_hasUncaughtExceptionCaptureCallback', 0, false),
-    ],
-    ['allowedNodeEnvironmentFlags', valBinding('process_allowedNodeEnvironmentFlags')],
-    [
-      'hrtime',
-      {
-        kind: 'namespace',
-        call: fnBinding('process_hrtime', 1),
-        exports: new Map([['bigint', fnBinding('process_hrtime_bigint', 0, false)]]),
-      },
-    ],
-    [
-      'memoryUsage',
-      {
-        kind: 'namespace',
-        call: fnBinding('process_memoryUsage', 0, false),
-        exports: new Map([['rss', fnBinding('process_memoryUsage_rss', 0, false)]]),
-      },
-    ],
-    ['cpuUsage', fnBinding('process_cpuUsage', 1)],
-    ['resourceUsage', fnBinding('process_resourceUsage', 0, false)],
-    ['stdin', { kind: 'namespace', exports: stdin }],
-    ['stdout', { kind: 'namespace', exports: stdout }],
-    ['stderr', { kind: 'namespace', exports: stderr }],
-  ])
-  const evMsg = 'process events require ARC'
-  const evSpecs: readonly (readonly [string, number])[] = [
-    ['on', 2],
-    ['addListener', 2],
-    ['once', 2],
-    ['prependListener', 2],
-    ['prependOnceListener', 2],
-    ['off', 2],
-    ['removeListener', 2],
-    ['removeAllListeners', 1],
-    ['emit', 64],
-    ['listenerCount', 1],
-    ['listeners', 1],
-    ['eventNames', 0],
-  ]
-  for (const [evName, arity] of evSpecs)
-    root.set(evName, fnBinding(`process_${evName}`, arity, true, true, evMsg))
   root.set('default', { kind: 'namespace', exports: root })
   return root
 }

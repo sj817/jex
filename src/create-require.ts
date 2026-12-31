@@ -10,7 +10,12 @@ import {
 } from 'oxc-parser'
 
 type Edit = { start: number; end: number; text: string }
-type ReqCandidate = { baseFile: string; stmt: VariableDeclaration; callCount: number; ok: boolean }
+type ReqCandidate = {
+  baseFile: string
+  stmt: VariableDeclaration
+  staticCalls: CallExpression[]
+  pureStatic: boolean
+}
 
 const IDENT_RE = /^[$_A-Za-z][$_A-Za-z0-9]*$/
 const LEAF_RE = /^(?:Identifier|BreakStatement|ContinueStatement|MetaProperty)$/
@@ -235,10 +240,10 @@ function filterStaticCandidates(
       if (cand && !scopes.some((s) => s.has(calleeName))) {
         const rawSpec = !n.optional && n.arguments.length === 1 ? staticStr(n.arguments[0]) : null
         if (rawSpec !== null && isStaticBundleableSpec(rawSpec)) {
-          cand.callCount++
+          cand.staticCalls.push(n)
           return
         }
-        cand.ok = false
+        cand.pureStatic = false
         for (const a of n.arguments) if (isNode(a)) scan(a, scopes, false)
         return
       }
@@ -246,7 +251,7 @@ function filterStaticCandidates(
     if (!pat && n.type === 'Identifier') {
       const cand = cands.get(n.name)
       if (cand && !scopes.some((s) => s.has(n.name))) {
-        cand.ok = false
+        cand.pureStatic = false
         return
       }
     }
@@ -255,7 +260,7 @@ function filterStaticCandidates(
   for (const stmt of ast.body) scan(stmt, [], false)
   const out = new Map<string, ReqCandidate>()
   for (const [name, cand] of cands) {
-    if (cand.ok && cand.callCount > 0) out.set(name, cand)
+    if (cand.staticCalls.length > 0) out.set(name, cand)
   }
   return out
 }
@@ -340,7 +345,7 @@ export function rewriteCreateRequire(file: string, source: string, ast: Program)
     if (arg0.type === 'SpreadElement') continue
     const baseFile = tryResolveBaseArg(arg0, file)
     if (!baseFile) continue
-    cands.set(d.id.name, { baseFile, stmt, callCount: 0, ok: true })
+    cands.set(d.id.name, { baseFile, stmt, staticCalls: [], pureStatic: true })
     declStmts.add(stmt)
   }
   if (!cands.size) return null
@@ -349,12 +354,16 @@ export function rewriteCreateRequire(file: string, source: string, ast: Program)
   if (!eligible.size) return null
 
   const reqVars = new Map<string, string>()
+  const pureReqVars = new Map<string, string>()
   const skip = new Set<Node>()
   const edits: Edit[] = []
   for (const [name, cand] of eligible) {
     reqVars.set(name, cand.baseFile)
-    skip.add(cand.stmt)
-    edits.push({ start: cand.stmt.start, end: cand.stmt.end, text: '' })
+    if (cand.pureStatic) {
+      pureReqVars.set(name, cand.baseFile)
+      skip.add(cand.stmt)
+      edits.push({ start: cand.stmt.start, end: cand.stmt.end, text: '' })
+    }
   }
 
   const hdr: string[] = []
@@ -373,7 +382,7 @@ export function rewriteCreateRequire(file: string, source: string, ast: Program)
 
   for (const stmt of ast.body) {
     if (skip.has(stmt) || stmt.type !== 'VariableDeclaration') continue
-    const text = tryTopReqImport(stmt, reqVars, file)
+    const text = tryTopReqImport(stmt, pureReqVars, file)
     if (text) {
       edits.push({ start: stmt.start, end: stmt.end, text })
       skip.add(stmt)
@@ -385,8 +394,8 @@ export function rewriteCreateRequire(file: string, source: string, ast: Program)
     if (!pat && n.type === 'CallExpression' && !n.optional && n.callee.type === 'Identifier') {
       const name = n.callee.name
       if (reqVars.has(name) && !scopes.some((s) => s.has(name))) {
-        const rawSpec = staticStr(n.arguments[0])
-        if (rawSpec !== null) {
+        const rawSpec = n.arguments.length === 1 ? staticStr(n.arguments[0]) : null
+        if (rawSpec !== null && isStaticBundleableSpec(rawSpec)) {
           const resolved = resolveReqSpec(rawSpec, file, reqVars.get(name) as string)
           edits.push({ start: n.start, end: n.end, text: hoist(resolved) })
           return

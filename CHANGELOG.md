@@ -1,10 +1,17 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.65`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.66`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.65`）
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.66`）
+
+### `v0.1.0-alpha.66` — 2026-12-31
+
+- **多模块 TypeScript CLI 编译、`ImportExpression` / `createRequire`、异步 `process.stdin` 流与软退出 0 泄漏统计**：
+  - **前端 TS 擦除、动态导入与无环兼容桥接（`src/lower-stmt.ts`、`src/lower-class.ts`、`src/lower-expr.ts`、`src/lower-async.ts`、`src/lower-async-expr.ts`、`src/lower-async-assign.ts`、`src/lower-hoist.ts`、`src/lower-call.ts`、`src/lower-assign.ts`、`src/lower-process.ts`、`src/create-require.ts`、`src/modules.ts`、`src/modules-link.ts`、`src/pkg-diag.ts`、`src/features.ts`、`src/feature-tables.ts`、`src/node-builtins.ts`、`src/node-builtins-proc.ts`）**：无损擦除顶层/导出 TS 函数重载、类方法重载签名、`declare namespace` 与 `TSInstantiationExpression`；支持混合静态+动态 `createRequire` 与静态/动态 `ImportExpression` AOT 降级（`mod_dynamic_import`）；默认兼容模式下自动将包主入口相对导入（如 `marked/bin/main.js` 中的 `../lib/marked.esm.js`）桥接至无环多模块 `compat/marked.ts` + `compat/marked-inline.ts`，并与上游 `marked@18.4.5` 对齐全部 GFM HTML 与 `--tokens` AST JSON 输出。
+  - **Zig CLI 运行时、软退出栈展开与 Windows 路径对齐（`src/process-stdin.zig`、`src/process.zig`、`src/process-more.zig`、`src/process-extra39.zig`、`src/node-fs.zig`、`src/node-module-hooks.zig`、`src/node-sourcemap.zig`、`src/promise.zig`、`src/timers.zig`、`src/codegen.zig`、`src/codegen-async.zig`、`src/codegen-rt.zig`、`src/runtime.zig`）**：新增异步 `ProcessStdin` 流、`stdout`/`stderr.write` 回调、`process.title` 读写与 `fs.writeFile` `wx`/`ax` 排他写标志；实现不可被 JS `try/catch` 拦截的 `process_exiting` 软退出栈展开，使 `process.exit(code)` 自动释放同步/异步栈帧并输出完整 `--memory-stats` / `JEX_COLLECTIONS` 统计；Windows 下 `NodeFs.throwFsError` 将 `ENOENT` 相对路径解析为绝对路径并补齐错误前缀；同步精简 `src/runtime.zig` 注释与空行，保持 `FIB_ZIG_LINES = 5984 < 6000`。
+  - **端到端回归与空载串行基准（`examples/c-marked-cli-66.ts`、`tests/fixtures/c-marked-66-noarc.ts`、`tests/c-marked-cli-66.ts`、`tests/run.ts`、`scripts/oss-bench-cli.ts`）**：`npm run check` **449** 项测试 + **250** 项无效源码 / **273** 项 no-ARC 写入 / **87** 项运行期拒绝 / **10** 项未捕获异常 100% 通过、0 泄漏（含上游 16 模块 `--no-builtin-compat --memory-stats` 直编与原版 `marked@18.4.5` CLI 全部 7 项工作流逐字节一致校验）；`oss-bench-cli.ts --fast` 实测 16 模块原生 TS 直编 **49.30s / 4.52 MB**、默认无环桥接 CLI **32.02s / 2.82 MB**（`128 KB` GFM `PASS 0B 187287/187287`），`--version` **25.9 vs 110.7 ms**、`4 KB` CLI **30.2 vs 123.7 ms**、`128 KB` CLI **115.1 vs 152.4 ms（1.09 vs 0.82 MB/s）**、`200×32KB` 批处理 **3885.4 vs 437.9 ms（1.61 vs 14.27 MB/s）**；`perf-bench.ts --fast` **8/8** 通过（`0B`），`npm-bench-web.ts --fast` **8/8** 通过（`0B`）。
 
 ### `v0.1.0-alpha.65` — 2026-12-31
 

@@ -181,7 +181,7 @@ const Emitter = struct {
         try self.endZone(previous);
     }
     pub fn propagate(self: *Emitter) WriteError!void {
-        return self.out.print("if({s}) break :exit{d};\n", .{ if (self.async_mode) "pending!=null" else "flow.abrupt()", self.zone });
+        return self.out.print("if({s}) break :exit{d};\n", .{ if (self.async_mode) "process_exiting or pending!=null" else "flow.abrupt()", self.zone });
     }
     fn hasLoopControl(self: *const Emitter, n: Json) bool {
         if (n != .array or n.array.items.len == 0) return false;
@@ -358,21 +358,21 @@ const Emitter = struct {
         if (is(op, "try")) {
             try self.region(args[0]);
             if (!is(tag(args[1]), "none")) {
-                try self.put("if(pending!=null){\n");
+                try self.put("if(!process_exiting and pending!=null){\n");
                 try self.region(args[1]);
                 try self.put("}\n");
             }
             if (!is(tag(args[2]), "none")) {
-                try self.out.print("const prior{d}=flow.pause();\n", .{id});
+                try self.out.print("if(!process_exiting){{\nconst prior{d}=flow.pause();\n", .{id});
                 try self.region(args[2]);
-                try self.out.print("flow.restore(prior{d});\n", .{id});
+                try self.out.print("flow.restore(prior{d});\n}}\n", .{id});
             }
             try self.propagate();
         } else if (is(op, "tryDispose")) {
             try self.region(args[1]);
-            try self.out.print("const prior{d}=flow.pause();\n{{ const dv{d}:V=", .{ id, id });
+            try self.out.print("if(!process_exiting){{\nconst prior{d}=flow.pause();\n{{ const dv{d}:V=", .{ id, id });
             try self.emit(args[0]);
-            try self.out.print("; defer dv{d}.drop(); Es2025Extra.disposeSync(dv{d}); }}\nif(pending!=null and prior{d}.saved!=null){{ const de{d}=Flow.caught(); pending=Es2025Extra.combineSuppressed(de{d},prior{d}.saved.?); var p{d}=prior{d}; p{d}.saved=null; flow.restore(p{d}); }} else {{ flow.restore(prior{d}); }}\n", .{ id, id, id, id, id, id, id, id, id, id, id });
+            try self.out.print("; defer dv{d}.drop(); Es2025Extra.disposeSync(dv{d}); }}\nif(!process_exiting and pending!=null and prior{d}.saved!=null){{ const de{d}=Flow.caught(); pending=Es2025Extra.combineSuppressed(de{d},prior{d}.saved.?); var p{d}=prior{d}; p{d}.saved=null; flow.restore(p{d}); }} else {{ flow.restore(prior{d}); }}\n}}\n", .{ id, id, id, id, id, id, id, id, id, id, id });
             try self.propagate();
         } else if (is(op, "labeled")) {
             try self.region(args[1]);

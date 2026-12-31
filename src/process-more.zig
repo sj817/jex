@@ -310,6 +310,12 @@ const ProcessMore = struct {
         if (comptime eq(u8, name, "process_emitWarning")) return emitWarning(args);
         if (comptime eq(u8, name, "process_env_delete")) return envDelete(args);
         if (comptime eq(u8, name, "process_env_has")) return envHas(args);
+        if (comptime eq(u8, name, "process_set_title")) return ProcessBuiltin.setTitle(args);
+        if (comptime eq(u8, name, "process_stdio_event_noop")) {
+            Builtins.release(args);
+            return .undef;
+        }
+        if (comptime std.mem.startsWith(u8, name, "process_stdin_")) return ProcessStdin.call(name, args);
         return null;
     }
 };

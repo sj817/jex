@@ -353,6 +353,14 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
   } else if (procMoreOps.has(op)) {
     f.proc_more = true
     if (op === 'process_loadEnvFile') f.fs_core = true
+    if (
+      op === 'process_object' ||
+      (op.startsWith('process_stdin_') && op !== 'process_stdin_isTTY')
+    ) {
+      f.events = true
+      f.binary = true
+      f.async_rt = true
+    }
   } else if (op.startsWith('intl_')) {
     f.intl = true
   } else if (op.startsWith('tls_')) {
@@ -376,6 +384,7 @@ function markNodeBuiltinOp(f: RuntimeFeatures, op: string): void {
     f.constants = true
   } else if (op.startsWith('mod_')) {
     f.mod_builtin = true
+    if (op === 'mod_dynamic_import') f.async_rt = f.json = f.fs_core = f.url = true
   } else markUtilWebOp(f, op)
 }
 

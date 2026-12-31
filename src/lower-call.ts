@@ -30,14 +30,16 @@ export function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
   const errCtor = lowerErrorCtor(env, n.callee, n.arguments)
   if (errCtor) return errCtor
   const args = n.arguments.map((a) => lowerExpr(env, a))
+  let callee = n.callee
+  while (callee.type === 'TSInstantiationExpression') callee = callee.expression
   if (
-    n.callee.type === 'MemberExpression' &&
-    !n.callee.computed &&
-    n.callee.property.type === 'Identifier' &&
-    env.builtin(n.callee.object, 'Intl')
+    callee.type === 'MemberExpression' &&
+    !callee.computed &&
+    callee.property.type === 'Identifier' &&
+    env.builtin(callee.object, 'Intl')
   ) {
-    const op = intlCtors.get(n.callee.property.name)
-    if (!op) env.unit.fail(n, `unsupported new Intl.${n.callee.property.name}`)
+    const op = intlCtors.get(callee.property.name)
+    if (!op) env.unit.fail(n, `unsupported new Intl.${callee.property.name}`)
     env.state.control = env.state.exceptions = true
     return ['builtin', op, ...args]
   }
@@ -139,7 +141,8 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
 }
 
 function lowerDirectBuiltinCall(env: ScopeEnv, n: CallExpression): IR | null {
-  const c = n.callee
+  let c = n.callee
+  while (c.type === 'TSInstantiationExpression') c = c.expression
   const errCtor = lowerErrorCtor(env, c, n.arguments)
   if (errCtor) return errCtor
   if (env.importedCtor(c, 'SlowBuffer')) {
@@ -182,7 +185,8 @@ function lowerDirectBuiltinCall(env: ScopeEnv, n: CallExpression): IR | null {
 export function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
   const direct = lowerDirectBuiltinCall(env, n)
   if (direct) return direct
-  const c = n.callee
+  let c = n.callee
+  while (c.type === 'TSInstantiationExpression') c = c.expression
   if (c.type === 'Super') {
     if (!env.home?.derived || env.home.kind !== 'ctor' || env.ready)
       env.unit.fail(n, 'unexpected super()')

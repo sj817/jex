@@ -114,6 +114,19 @@ export function lowerAsyncAssign(ctx: AsyncCtx, n: AssignmentExpression): IR {
       ctx.emit(['discard', ['builtin', 'error_set_stackTraceLimit', res]])
       return res
     }
+    if (
+      !n.left.computed &&
+      n.left.property.type === 'Identifier' &&
+      n.left.property.name === 'title' &&
+      (env.builtin(n.left.object, 'process') ||
+        (env.namespace(n.left)?.kind === 'builtin_val' &&
+          (env.namespace(n.left) as { kind: 'builtin_val'; op: string }).op === 'process_title'))
+    ) {
+      if (n.operator !== '=') env.unit.fail(n, 'process.title only supports = assignment')
+      const res = spill(ctx, lowerAsyncExpr(ctx, n.right))
+      ctx.emit(['discard', ['builtin', 'process_set_title', res]])
+      return res
+    }
     if (n.left.object.type === 'MemberExpression' && isProcessEnvMember(env, n.left.object)) {
       if (n.operator !== '=') env.unit.fail(n, 'process.env only supports = assignment')
       const keyRaw: IR = n.left.computed

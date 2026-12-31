@@ -154,6 +154,7 @@ const ProcessExtra39 = struct {
     fn cleanup() void {
         uncaught_capture_cb.drop();
         uncaught_capture_cb = .undef;
+        ProcessStdin.cleanup();
     }
 
     fn setUncaughtExceptionCaptureCallback(args: []const V) V {
@@ -507,17 +508,19 @@ const ProcessExtra39 = struct {
             str("columns"),   stdColumns(1, &.{}),
             str("rows"),      stdRows(1, &.{}),
             str("hasColors"), if (out_tty == .boolean and out_tty.boolean) Callable.make(procThunk(7), 0, 0x5052_0007, &.{}) else .undef,
-            str("write"),     Callable.make(procThunk(5), 1, 0x5052_0005, &.{}),
+            str("write"),     Callable.make(procThunk(5), 3, 0x5052_0005, &.{}),
         });
         const stderr_obj = Collection.make(false, &.{
             str("isTTY"),     err_tty,
             str("columns"),   stdColumns(2, &.{}),
             str("rows"),      stdRows(2, &.{}),
             str("hasColors"), if (err_tty == .boolean and err_tty.boolean) Callable.make(procThunk(8), 0, 0x5052_0008, &.{}) else .undef,
-            str("write"),     Callable.make(procThunk(6), 1, 0x5052_0006, &.{}),
+            str("write"),     Callable.make(procThunk(6), 3, 0x5052_0006, &.{}),
         });
-        const stdin_obj = Collection.make(false, &.{ str("isTTY"), ProcessExtra.stdIsTty(0) });
-        return Collection.make(false, &.{
+        ProcessStdin.attachStdioEvents(stdout_obj.collection);
+        ProcessStdin.attachStdioEvents(stderr_obj.collection);
+        const stdin_obj = if (comptime use_arc) ProcessStdin.makeObject() else Collection.make(false, &.{ str("isTTY"), ProcessExtra.stdIsTty(0) });
+        const proc_obj = Collection.make(false, &.{
             str("argv"),        ProcessBuiltin.getArgv(),
             str("argv0"),       ProcessMore.argv0(&.{}),
             str("execArgv"),    ProcessMore.execArgv(&.{}),
@@ -542,5 +545,36 @@ const ProcessExtra39 = struct {
             str("hrtime"),      Callable.make(procThunk(3), 1, 0x5052_0003, &.{}),
             str("memoryUsage"), Callable.make(procThunk(4), 0, 0x5052_0004, &.{}),
         });
+        if (comptime use_arc and feat.events) attachProcEvents(proc_obj);
+        return proc_obj;
+    }
+
+    fn evThunk(comptime kind: u8) *const fn (Frame) V {
+        return struct {
+            fn call(frame: Frame) V {
+                const res = switch (kind) {
+                    0 => ProcessEvents.on(frame.args, false, false),
+                    1 => ProcessEvents.on(frame.args, true, false),
+                    2 => ProcessEvents.off(frame.args),
+                    3 => ProcessEvents.removeAllListeners(frame.args),
+                    4 => return ProcessEvents.emit(frame.args),
+                    5 => return ProcessEvents.listenerCount(frame.args),
+                    6 => return ProcessEvents.listeners(frame.args),
+                    7 => return ProcessEvents.eventNames(frame.args),
+                    else => unreachable,
+                };
+                res.drop();
+                return frame.receiver.read();
+            }
+        }.call;
+    }
+
+    fn attachProcEvents(proc_obj: V) void {
+        inline for (.{
+            .{ "on", 0, 2 },         .{ "addListener", 0, 2 },    .{ "once", 1, 2 },
+            .{ "off", 2, 2 },        .{ "removeListener", 2, 2 }, .{ "removeAllListeners", 3, 1 },
+            .{ "emit", 4, 64 },      .{ "listenerCount", 5, 1 },  .{ "listeners", 6, 1 },
+            .{ "eventNames", 7, 0 },
+        }) |e| CollectionOps.define(proc_obj, str(e[0]), Callable.make(evThunk(e[1]), e[2], 0x5052_0010 + e[1], &.{}));
     }
 };

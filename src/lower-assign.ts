@@ -35,6 +35,14 @@ function isProcessExitCodeTarget(env: ScopeEnv, target: MemberExpression): boole
   return b?.kind === 'builtin_val' && b.op === 'process_get_exitCode'
 }
 
+function isProcessTitleTarget(env: ScopeEnv, target: MemberExpression): boolean {
+  if (target.computed || target.property.type !== 'Identifier') return false
+  if (target.property.name !== 'title') return false
+  if (env.builtin(target.object, 'process')) return true
+  const b = env.namespace(target)
+  return b?.kind === 'builtin_val' && b.op === 'process_title'
+}
+
 function lowerPrivateAssignment(
   env: ScopeEnv,
   target: MemberExpression,
@@ -139,6 +147,9 @@ function lowerMemberStore(env: ScopeEnv, target: MemberExpression, val: IR, expr
     env.state.control = env.state.exceptions = true
     return ['discard', ['builtin', 'process_set_exitCode', val]]
   }
+  if (isProcessTitleTarget(env, target)) {
+    return ['discard', ['builtin', 'process_set_title', val]]
+  }
   if (env.namespace(target)) env.unit.fail(target, 'cannot write to a module namespace')
   if (target.property.type === 'PrivateIdentifier') {
     const info = env.resolvePrivate(target.property, target.property.name)
@@ -242,6 +253,8 @@ function lowerMemberAssignment(
   }
   if (isProcessExitCodeTarget(env, target))
     env.unit.fail(n, 'process.exitCode only supports = assignment')
+  if (isProcessTitleTarget(env, target))
+    env.unit.fail(n, 'process.title only supports = assignment')
   if (env.namespace(target)) env.unit.fail(target, 'cannot write to a module namespace')
   if (target.property.type === 'PrivateIdentifier')
     return lowerPrivateAssignment(env, target, n, expr)
@@ -431,6 +444,16 @@ function lowerSpecialMemberAssignExpr(
       'seq',
       ['init', valSlot, expr(env, n.right)],
       ['discard', ['builtin', 'process_set_exitCode', ['local', valSlot]]],
+      ['local', valSlot],
+    ]
+  }
+  if (isProcessTitleTarget(env, target)) {
+    if (n.operator !== '=') env.unit.fail(n, 'process.title only supports = assignment')
+    const valSlot = env.allocSlot()
+    return [
+      'seq',
+      ['init', valSlot, expr(env, n.right)],
+      ['discard', ['builtin', 'process_set_title', ['local', valSlot]]],
       ['local', valSlot],
     ]
   }

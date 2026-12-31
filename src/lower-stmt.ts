@@ -318,6 +318,7 @@ export function lowerStatement(env: ScopeEnv, n: Stmt): IR[] {
     case 'SwitchStatement':
       return lowerSwitch(env, n)
     case 'ClassDeclaration':
+      if (n.declare) return []
       if (!env.moduleScope() && n.id) {
         const existing = env.lookup(n.id.name)
         const clsExpr = lowerClassExpression(env, n)
@@ -332,18 +333,27 @@ export function lowerStatement(env: ScopeEnv, n: Stmt): IR[] {
       if (b?.kind !== 'value') env.unit.fail(n)
       return [['globalInit', b.id, lowerExpr(env, d)]]
     }
+    case 'TSDeclareFunction':
+    case 'TSTypeAliasDeclaration':
+    case 'TSInterfaceDeclaration':
     case 'EmptyStatement':
       return []
+    case 'FunctionDeclaration':
+      return []
+    case 'TSModuleDeclaration':
+    case 'TSEnumDeclaration':
+      if (n.declare) return []
+      return env.unit.fail(n)
     case 'BlockStatement':
       return env.scoped(() => [['block', ...lowerSequence(env, n.body)]])
     case 'VariableDeclaration':
-      if (!['const', 'let', 'var'].includes(n.kind) || n.declare)
+      if (n.declare) return []
+      if (!['const', 'let', 'var'].includes(n.kind))
         env.unit.fail(n, 'only const, let and var supported')
-      if (n.kind === 'var') {
+      if (n.kind === 'var')
         return n.declarations.flatMap((d) =>
           d.init ? lowerBind(env, d.id, lowerExpr(env, d.init), 'assign') : [],
         )
-      }
       return n.declarations.flatMap((d) =>
         lowerBind(
           env,
@@ -432,7 +442,7 @@ function lowerSeqItems(
     const absIdx = offset + i
     if (plan) out.push(...emitNestedFnBucket(env, absIdx, plan, lowerBind))
     const n = nodes[i]
-    if (n.type === 'FunctionDeclaration') continue
+    if (n.type === 'TSDeclareFunction' || n.type === 'FunctionDeclaration') continue
     const sibGroup = plan?.siblingGroups.get(absIdx)
     if (sibGroup) {
       out.push(...lowerSiblingClosures(env, sibGroup, lowerBind))

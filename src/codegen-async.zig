@@ -34,17 +34,17 @@ fn emitGenStmt(e: anytype, op: S, args: []const Json) WriteError!bool {
     } else if (is(op, "genDelInit")) {
         try e.out.print("V.replace(&af.slots[{d}],GeneratorOps.syncDelegateInit(", .{args[0].integer});
         try e.emit(args[1]);
-        try e.out.print(")); if(pending!=null) break :exit{d};\n", .{e.zone});
+        try e.out.print(")); if(process_exiting or pending!=null) break :exit{d};\n", .{e.zone});
     } else if (is(op, "genDelStep")) {
         const it = args[0].integer;
         const ms = args[1].integer;
         const vs = args[2].integer;
         const rv = args[3].integer;
-        try e.out.print("{{ const dm:u8=@intFromFloat(af.slots[{d}].num); const din:V=af.slots[{d}].read(); V.replace(&af.slots[{d}],V.undef); const dres:V=GeneratorOps.syncDelegateStep(af.slots[{d}],dm,din); if(pending!=null){{dres.drop();break :exit{d};}} defer dres.drop(); const ddone:bool=if(dres==.collection and dres.collection.kind==.object)(if(dres.collection.lookup(\"done\"))|d| d.truthy() else false) else false; const dval:V=if(dres==.collection and dres.collection.kind==.object)(if(dres.collection.lookup(\"value\"))|v| v.read() else .undef) else .undef; V.replace(&af.slots[{d}],dval); if(ddone){{V.replace(&af.slots[{d}],V.undef);af.pc={d};}}else{{af.pc={d};}} break :exit{d}; }}\n", .{ ms, vs, vs, it, e.zone, rv, it, args[5].integer, args[4].integer, e.zone });
+        try e.out.print("{{ const dm:u8=@intFromFloat(af.slots[{d}].num); const din:V=af.slots[{d}].read(); V.replace(&af.slots[{d}],V.undef); const dres:V=GeneratorOps.syncDelegateStep(af.slots[{d}],dm,din); if(process_exiting or pending!=null){{dres.drop();break :exit{d};}} defer dres.drop(); const ddone:bool=if(dres==.collection and dres.collection.kind==.object)(if(dres.collection.lookup(\"done\"))|d| d.truthy() else false) else false; const dval:V=if(dres==.collection and dres.collection.kind==.object)(if(dres.collection.lookup(\"value\"))|v| v.read() else .undef) else .undef; V.replace(&af.slots[{d}],dval); if(ddone){{V.replace(&af.slots[{d}],V.undef);af.pc={d};}}else{{af.pc={d};}} break :exit{d}; }}\n", .{ ms, vs, vs, it, e.zone, rv, it, args[5].integer, args[4].integer, e.zone });
     } else if (is(op, "asyncForAwaitInit")) {
         try e.out.print("V.replace(&af.slots[{d}],AsyncIterOps.init(", .{args[0].integer});
         try e.emit(args[1]);
-        try e.out.print(")); if(pending!=null) break :exit{d};\n", .{e.zone});
+        try e.out.print(")); if(process_exiting or pending!=null) break :exit{d};\n", .{e.zone});
     } else if (is(op, "asyncForAwaitNext")) {
         const it = args[0].integer;
         try e.out.print("{{ const am:u8=@intFromFloat(V.number(", .{});
@@ -91,11 +91,11 @@ pub fn emitAsyncStmt(e: anytype, op: S, args: []const Json) WriteError!bool {
     } else if (is(op, "asyncIterInit")) {
         try e.out.print("V.replace(&af.slots[{d}],Collection.makeForOf(", .{args[0].integer});
         try e.emit(args[1]);
-        try e.out.print(")); if(pending!=null) break :exit{d};\n", .{e.zone});
+        try e.out.print(")); if(process_exiting or pending!=null) break :exit{d};\n", .{e.zone});
     } else if (is(op, "asyncIterNext")) {
         const it = args[0].integer;
         const elem = args[1].integer;
-        try e.out.print("if(GeneratorOps.iterNextStep(af.slots[{d}]))|it_v|{{V.replace(&af.slots[{d}],it_v);af.pc={d};}}else if(pending!=null){{break :exit{d};}}else{{V.replace(&af.slots[{d}],V.undef);af.pc={d};}} break :exit{d};\n", .{ it, elem, args[2].integer, e.zone, it, args[3].integer, e.zone });
+        try e.out.print("if(GeneratorOps.iterNextStep(af.slots[{d}]))|it_v|{{V.replace(&af.slots[{d}],it_v);af.pc={d};}}else if(process_exiting or pending!=null){{break :exit{d};}}else{{V.replace(&af.slots[{d}],V.undef);af.pc={d};}} break :exit{d};\n", .{ it, elem, args[2].integer, e.zone, it, args[3].integer, e.zone });
     } else if (is(op, "asyncFinDispatch")) {
         const ks = args[0].integer;
         try e.out.print("{{ const fk:i64=@intFromFloat(af.slots[{d}].num); V.replace(&af.slots[{d}],V.undef); af.pc=switch(fk){{ 0=>{d}, 1=>{d}, 2=>{d}", .{ ks, ks, args[1].integer, args[2].integer, args[3].integer });
@@ -137,7 +137,7 @@ pub fn emitAsyncFunction(e: anytype, n: Json, id: usize) WriteError!void {
     if (arity > 0) try e.put("var consumed:usize=0; defer frame.releaseExtra(consumed);\n") else try e.put("defer frame.releaseExtra(0);\n");
     e.serial += 1;
     e.zone = e.serial;
-    try e.out.print("exit{d}: {{ if(pending!=null) break :exit{d};\n", .{ e.zone, e.zone });
+    try e.out.print("exit{d}: {{ if(process_exiting or pending!=null) break :exit{d};\n", .{ e.zone, e.zone });
     for (init_body) |stmt| try e.emit(stmt);
     try e.put("}\n}\n");
 
@@ -158,7 +158,7 @@ pub fn emitAsyncFunction(e: anytype, n: Json, id: usize) WriteError!void {
             try e.out.print("\nfn jex_chunk_{d}_{d}_{d}(af_col: *Collection) u8 {{\nconst af = af_col.data.async_frame.?;\n_ = &af;\n", .{ id, si, ci });
             e.serial += 1;
             e.zone = e.serial;
-            try e.out.print("exit{d}: {{ if(pending!=null) break :exit{d};\n", .{ e.zone, e.zone });
+            try e.out.print("exit{d}: {{ if(process_exiting or pending!=null) break :exit{d};\n", .{ e.zone, e.zone });
             for (stmts[off..end]) |stmt| try e.emit(stmt);
             if (!endsState(stmts[end - 1])) try e.put("return 0;\n");
             try e.put("}\nreturn 1;\n}\n");
@@ -172,7 +172,7 @@ pub fn emitAsyncFunction(e: anytype, n: Json, id: usize) WriteError!void {
         const stmts = at(st, 2).array.items;
         e.serial += 1;
         e.zone = e.serial;
-        try e.out.print("{d} => exit{d}: {{ if(pending!=null) break :exit{d};\n", .{ si, e.zone, e.zone });
+        try e.out.print("{d} => exit{d}: {{ if(process_exiting or pending!=null) break :exit{d};\n", .{ si, e.zone, e.zone });
         if (stmts.len > chunk_size) {
             const chunks = (stmts.len + chunk_size - 1) / chunk_size;
             for (0..chunks) |ci| {
@@ -183,7 +183,7 @@ pub fn emitAsyncFunction(e: anytype, n: Json, id: usize) WriteError!void {
         }
         try e.put("},\n");
     }
-    try e.put("else => unreachable,\n}\nif(pending!=null){\nconst err_v = Flow.caught();\nswitch(cur){\n");
+    try e.put("else => unreachable,\n}\nif(process_exiting){ af.clear(); return; }\nif(pending!=null){\nconst err_v = Flow.caught();\nswitch(cur){\n");
     for (states, 0..) |st, si| {
         const hpc = at(st, 0).integer;
         if (hpc >= 0) {

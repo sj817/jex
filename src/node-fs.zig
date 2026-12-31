@@ -18,12 +18,27 @@ const NodeFs = struct {
 
     fn throwFsError(err: anyerror, op: []const u8, path: []const u8) V {
         const code = errCode(err);
-        const msg = std.fmt.allocPrint(allocator, "{s}: {s} '{s}'", .{ code, op, path }) catch @panic("out of memory");
+        const desc: []const u8 = switch (err) {
+            error.FileNotFound => "no such file or directory, ",
+            error.PathAlreadyExists => "file already exists, ",
+            error.IsDir => "illegal operation on a directory, ",
+            error.NotDir => "not a directory, ",
+            error.DirNotEmpty => "directory not empty, ",
+            error.AccessDenied, error.PermissionDenied => "permission denied, ",
+            else => "",
+        };
+        const resolved: ?[]u8 = if (comptime builtin.os.tag == .windows and @hasDecl(NodePath, "isAbsSlice") and @hasDecl(NodePath, "resolveSlice")) blk: {
+            if (path.len > 0 and !NodePath.isAbsSlice(path, true)) break :blk NodePath.resolveSlice(&.{path}, true);
+            break :blk null;
+        } else null;
+        defer if (resolved) |res| allocator.free(res);
+        const display_path = resolved orelse path;
+        const msg = std.fmt.allocPrint(allocator, "{s}: {s}{s} '{s}'", .{ code, desc, op, display_path }) catch @panic("out of memory");
         const value = Collection.make(false, &.{
             str("name"),    str("Error"),
             str("message"), String.adopt(msg),
             str("code"),    str(code),
-            str("path"),    String.adopt(allocator.dupe(u8, path) catch @panic("out of memory")),
+            str("path"),    String.adopt(allocator.dupe(u8, display_path) catch @panic("out of memory")),
         });
         value.collection.is_error = true;
         pending = value;
@@ -140,8 +155,35 @@ const NodeFs = struct {
     fn writeFileSync(args: []const V) V {
         defer Builtins.release(args);
         const path = requirePath(args, 0) orelse return .undef;
-        const enc_in = encodeInput(Builtins.arg(args, 1), Builtins.arg(args, 2)) orelse return .undef;
+        const opt = Builtins.arg(args, 2);
+        const enc_in = encodeInput(Builtins.arg(args, 1), opt) orelse return .undef;
         defer if (enc_in.owned) |o| allocator.free(o);
+        const flag: []const u8 = if (opt == .collection and opt.collection.kind == .object) blk: {
+            const sl = opt.collection.lookup("flag") orelse break :blk "w";
+            break :blk if (sl.* == .str) sl.str.bytes else "w";
+        } else "w";
+        if (eq(u8, flag, "wx") or eq(u8, flag, "wx+") or eq(u8, flag, "xw") or eq(u8, flag, "xw+")) {
+            const file = std.Io.Dir.cwd().createFile(global_io, path, .{ .exclusive = true, .truncate = true }) catch |err|
+                return throwFsError(err, "open", path);
+            defer file.close(global_io);
+            file.writePositionalAll(global_io, enc_in.bytes, 0) catch |err| return throwFsError(err, "write", path);
+            return .undef;
+        }
+        if (eq(u8, flag, "ax") or eq(u8, flag, "ax+") or eq(u8, flag, "xa") or eq(u8, flag, "xa+")) {
+            const file = std.Io.Dir.cwd().createFile(global_io, path, .{ .exclusive = true, .truncate = false }) catch |err|
+                return throwFsError(err, "open", path);
+            defer file.close(global_io);
+            file.writePositionalAll(global_io, enc_in.bytes, 0) catch |err| return throwFsError(err, "write", path);
+            return .undef;
+        }
+        if (eq(u8, flag, "a") or eq(u8, flag, "a+")) {
+            const file = std.Io.Dir.cwd().createFile(global_io, path, .{ .read = true, .truncate = false }) catch |err|
+                return throwFsError(err, "open", path);
+            defer file.close(global_io);
+            const len = file.length(global_io) catch |err| return throwFsError(err, "stat", path);
+            file.writePositionalAll(global_io, enc_in.bytes, len) catch |err| return throwFsError(err, "write", path);
+            return .undef;
+        }
         std.Io.Dir.cwd().writeFile(global_io, .{ .sub_path = path, .data = enc_in.bytes }) catch |err|
             return throwFsError(err, "open", path);
         return .undef;

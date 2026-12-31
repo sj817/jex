@@ -189,6 +189,10 @@ const AsyncFrame = struct {
         const af_v = Collection.makePtr(.async_frame, "async_frame", alloc(slot_count, frame, out_v.collection, step_fn));
         defer af_v.drop();
         init_fn(af_v.collection, frame);
+        if (process_exiting) {
+            af_v.collection.data.async_frame.?.clear();
+            return out_v;
+        }
         if (pending != null) {
             af_v.collection.data.async_frame.?.finishReject(Flow.caught());
             return out_v;
@@ -297,6 +301,11 @@ const Microtasks = struct {
         if (handler) |fn_v| {
             defer fn_v.drop();
             const res = fn_v.callable.call(&.{value});
+            if (process_exiting) {
+                res.drop();
+                if (child) |c| c.drop();
+                return;
+            }
             if (pending != null) {
                 res.drop();
                 const err = Flow.caught();
@@ -324,7 +333,7 @@ const Microtasks = struct {
         return nt_head < next_ticks.items.len or head < queue.items.len;
     }
     fn drainNextTicks() void {
-        while (nt_head < next_ticks.items.len) {
+        while (!process_exiting and nt_head < next_ticks.items.len) {
             const item = next_ticks.items[nt_head];
             nt_head += 1;
             if (nt_head == next_ticks.items.len) {
@@ -335,13 +344,13 @@ const Microtasks = struct {
             const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(item.als_ctx) else null;
             defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
             item.cb.callable.call(&.{}).drop();
-            if (pending != null) break;
+            if (process_exiting or pending != null) break;
         }
     }
     fn drainTick() void {
-        while (hasPending()) {
+        while (!process_exiting and hasPending()) {
             drainNextTicks();
-            if (pending != null or head >= queue.items.len) break;
+            if (process_exiting or pending != null or head >= queue.items.len) break;
             const entry_q = queue.items[head];
             head += 1;
             if (head == queue.items.len) {
@@ -355,7 +364,7 @@ const Microtasks = struct {
                     const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(entry_q.als_ctx) else null;
                     defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
                     cb.callable.call(&.{}).drop();
-                    if (pending != null) break;
+                    if (process_exiting or pending != null) break;
                 },
                 .reaction => |rj| runReaction(rj.reaction, rj.value, rj.is_reject),
                 .adopt => |ad| runAdopt(ad.source, ad.target),
@@ -363,7 +372,7 @@ const Microtasks = struct {
         }
     }
     fn finishAndCleanup() void {
-        if (pending == null) for (unhandled.items) |p| if (!p.data.promise.?.handled) {
+        if (!process_exiting and pending == null) for (unhandled.items) |p| if (!p.data.promise.?.handled) {
             pending = p.data.promise.?.value.read();
             break;
         };

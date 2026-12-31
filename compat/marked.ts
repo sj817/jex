@@ -20,10 +20,14 @@ type Hit<T = M.Token> = { token: T; next: number }
 export const getDefaults = (): M.MarkedOptions => ({
   async: false,
   breaks: false,
+  extensions: null,
   gfm: true,
+  hooks: null,
   pedantic: false,
-  silent: false,
   renderer: null,
+  silent: false,
+  tokenizer: null,
+  walkTokens: null,
 })
 
 const splitTableRow = (line: string): string[] =>
@@ -198,7 +202,7 @@ function scanListItem(
 }
 
 function buildListItem(
-  rawLines: string[],
+  rawText: string,
   bodyLines: string[],
   loose: boolean,
   opts: M.MarkedOptions,
@@ -216,7 +220,7 @@ function buildListItem(
   }
   const item: M.ListItemToken = {
     type: 'list_item',
-    raw: rawLines.join('\n'),
+    raw: rawText,
     task: Boolean(tm),
     loose,
     text: work.join('\n'),
@@ -236,7 +240,7 @@ function matchList(
   if (!first || RE_HR.test(lines[start])) return null
   const bullet = first[2]
   const ordered = bullet.length > 1
-  const scanned: { raw: string[]; body: string[] }[] = []
+  const scanned: { start: number; body: string[] }[] = []
   let i = start
   let loose = false
   while (i < lines.length && !RE_HR.test(lines[i])) {
@@ -244,10 +248,15 @@ function matchList(
     if (!m || !sameBullet(bullet, m[2])) break
     const res = scanListItem(lines, i, m[0].length, bullet, opts)
     if (res.hadBlank || res.looseNext) loose = true
-    scanned.push({ raw: res.raw, body: res.body })
+    scanned.push({ start: i, body: res.body })
     i = res.next
   }
-  const items = scanned.map((it) => buildListItem(it.raw, it.body, loose, opts, links))
+  const items = scanned.map((it, idx) => {
+    const hasNext = idx + 1 < scanned.length
+    const endLine = hasNext ? scanned[idx + 1].start : i
+    const itemRaw = lines.slice(it.start, endLine).join('\n') + (hasNext ? '\n' : '')
+    return buildListItem(itemRaw, it.body, loose, opts, links)
+  })
   const startNum: number | '' = ordered ? Number.parseInt(bullet.slice(0, -1), 10) : ''
   return {
     token: {
@@ -475,13 +484,16 @@ export class Marked {
       const renderer = ext.renderer
         ? { ...(this.defaults.renderer ?? {}), ...ext.renderer }
         : this.defaults.renderer
-      this.defaults = { ...this.defaults, ...ext, renderer }
+      Object.assign(this.defaults, ext, { renderer })
     }
     return this
   }
   setOptions(opt: M.MarkedOptions): this {
-    this.defaults = { ...this.defaults, ...opt }
+    Object.assign(this.defaults, opt)
     return this
+  }
+  walkTokens(tokens: M.Token[], callback: (token: M.Token) => void): void {
+    walkTokens(tokens, callback)
   }
   lexer(src: string, options?: M.MarkedOptions): M.TokensList {
     return Lexer.lex(src, { ...this.defaults, ...(options ?? {}) })
@@ -499,10 +511,26 @@ export class Marked {
   }
 }
 
+export function walkTokens(tokens: M.Token[], callback: (token: M.Token) => void): void {
+  for (const token of tokens) {
+    callback(token)
+    if (token.type === 'table') {
+      for (const c of token.header) walkTokens(c.tokens, callback)
+      for (const row of token.rows) for (const c of row) walkTokens(c.tokens, callback)
+    } else if (token.type === 'list') {
+      for (const item of token.items) walkTokens(item.tokens, callback)
+    } else if ('tokens' in token && token.tokens) {
+      walkTokens(token.tokens, callback)
+    }
+  }
+}
+
 export type MarkedCallable = ((src: string, options?: M.MarkedOptions | null) => string) &
   Pick<Marked, 'parse' | 'parseInline' | 'lexer' | 'parser' | 'defaults'> & {
     use(...args: M.MarkedExtension[]): MarkedCallable
     setOptions(opt: M.MarkedOptions): MarkedCallable
+    options(opt: M.MarkedOptions): MarkedCallable
+    walkTokens: typeof walkTokens
     getDefaults: typeof getDefaults
     Marked: typeof Marked
     Lexer: typeof Lexer
@@ -511,6 +539,7 @@ export type MarkedCallable = ((src: string, options?: M.MarkedOptions | null) =>
   }
 
 const defaultMarked = new Marked()
+export const defaults = defaultMarked.defaults
 export const parse = (s: string, o?: M.MarkedOptions | null) => defaultMarked.parse(s, o)
 export const parseInline = (s: string, o?: M.MarkedOptions | null) =>
   defaultMarked.parseInline(s, o)
@@ -519,13 +548,11 @@ export const parser = (t: M.Token[], o?: M.MarkedOptions) => defaultMarked.parse
 
 function useDef(this: MarkedCallable | undefined, ...args: M.MarkedExtension[]): MarkedCallable {
   defaultMarked.use(...args)
-  if (this) this.defaults = defaultMarked.defaults
-  return this as MarkedCallable
+  return (this ?? marked) as MarkedCallable
 }
 function setOptDef(this: MarkedCallable | undefined, opt: M.MarkedOptions): MarkedCallable {
   defaultMarked.setOptions(opt)
-  if (this) this.defaults = defaultMarked.defaults
-  return this as MarkedCallable
+  return (this ?? marked) as MarkedCallable
 }
 
 const marked = Object.assign((s: string, o?: M.MarkedOptions | null) => defaultMarked.parse(s, o), {
@@ -535,13 +562,15 @@ const marked = Object.assign((s: string, o?: M.MarkedOptions | null) => defaultM
   parser,
   use: useDef,
   setOptions: setOptDef,
+  options: setOptDef,
+  walkTokens,
   getDefaults,
-  defaults: defaultMarked.defaults,
+  defaults,
   Marked,
   Lexer,
   Parser,
   Renderer,
 }) as unknown as MarkedCallable
 
-export { marked }
+export { marked, useDef as use, setOptDef as setOptions, setOptDef as options }
 export default marked

@@ -441,6 +441,12 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
   if (rep) return rep
   if (!containsAwait(n)) return lowerExpr(ctx.env, n)
   switch (n.type) {
+    case 'ImportExpression': {
+      const rawSrc = lowerAsyncExpr(ctx, n.source)
+      const srcIr = n.options && containsAwait(n.options) ? spill(ctx, rawSrc) : rawSrc
+      const optIr: IR = n.options ? lowerAsyncExpr(ctx, n.options) : ['undefined']
+      return ['builtin', 'mod_dynamic_import', srcIr, optIr]
+    }
     case 'AwaitExpression': {
       if (ctx.genKind === 'gen') ctx.env.unit.fail(n, 'await requires an async function')
       const val = lowerAsyncExpr(ctx, n.argument)
@@ -457,6 +463,7 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
     case 'TSSatisfiesExpression':
     case 'TSNonNullExpression':
     case 'TSTypeAssertion':
+    case 'TSInstantiationExpression':
     case 'ParenthesizedExpression':
       return lowerAsyncExpr(ctx, n.expression)
     case 'UnaryExpression':
@@ -538,4 +545,38 @@ export function lowerAsyncExpr(ctx: AsyncCtx, n: Node | null): IR {
     default:
       return ctx.env.unit.fail(n)
   }
+}
+
+export function emitReturn(ctx: AsyncCtx, value: IR, clearActiveFin?: FinFrame) {
+  const fin = ctx.fins.at(-1)
+  if (fin) {
+    ctx.emit(['set', fin.valSlot, value])
+    ctx.emit(['set', fin.kindSlot, ['num', 1]])
+    if (clearActiveFin) ctx.emit(['asyncClear', clearActiveFin.kindSlot, clearActiveFin.valSlot])
+    ctx.emit(['asyncGoto', fin.startPc])
+    return
+  }
+  if (clearActiveFin) ctx.emit(['asyncClear', clearActiveFin.kindSlot, clearActiveFin.valSlot])
+  ctx.emit(['asyncReturn', value])
+}
+
+export function emitJump(
+  ctx: AsyncCtx,
+  targetPc: number,
+  targetDepth: number,
+  clearSlots: number[] = [],
+) {
+  if (clearSlots.length) ctx.emit(['asyncClear', ...clearSlots])
+  const fin = ctx.fins.at(-1)
+  if (fin && fin.depth > targetDepth) {
+    let code = fin.jumps.get(targetPc)
+    if (code === undefined) {
+      code = 3 + fin.jumps.size
+      fin.jumps.set(targetPc, code)
+    }
+    ctx.emit(['set', fin.kindSlot, ['num', code]])
+    ctx.emit(['asyncGoto', fin.startPc])
+    return
+  }
+  ctx.emit(['asyncGoto', targetPc])
 }

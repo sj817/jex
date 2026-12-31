@@ -15,7 +15,14 @@ import {
   runtimeParams,
 } from './ir.ts'
 import { lowerAsyncForIn, lowerAsyncWhile } from './lower-async-assign.ts'
-import { AsyncCtx, type FinFrame, lowerAsyncEffect, lowerAsyncExpr } from './lower-async-expr.ts'
+import {
+  AsyncCtx,
+  emitJump,
+  emitReturn,
+  type FinFrame,
+  lowerAsyncEffect,
+  lowerAsyncExpr,
+} from './lower-async-expr.ts'
 import { lowerClassDeclaration } from './lower-class.ts'
 import { lowerAsyncLabeled, lowerAsyncUsing, lowerForAwaitOf } from './lower-gen.ts'
 import {
@@ -28,35 +35,6 @@ import { lowerBind } from './lower-stmt.ts'
 import { evalStaticTypeofGuard, lowerFunctionExpr, lowerSiblingClosures } from './lower-values.ts'
 import { bindings, type Stmt, type Unit } from './modules.ts'
 import { ScopeEnv } from './scope.ts'
-
-function emitReturn(ctx: AsyncCtx, value: IR, clearActiveFin?: FinFrame) {
-  const fin = ctx.fins.at(-1)
-  if (fin) {
-    ctx.emit(['set', fin.valSlot, value])
-    ctx.emit(['set', fin.kindSlot, ['num', 1]])
-    if (clearActiveFin) ctx.emit(['asyncClear', clearActiveFin.kindSlot, clearActiveFin.valSlot])
-    ctx.emit(['asyncGoto', fin.startPc])
-    return
-  }
-  if (clearActiveFin) ctx.emit(['asyncClear', clearActiveFin.kindSlot, clearActiveFin.valSlot])
-  ctx.emit(['asyncReturn', value])
-}
-
-function emitJump(ctx: AsyncCtx, targetPc: number, targetDepth: number, clearSlots: number[] = []) {
-  if (clearSlots.length) ctx.emit(['asyncClear', ...clearSlots])
-  const fin = ctx.fins.at(-1)
-  if (fin && fin.depth > targetDepth) {
-    let code = fin.jumps.get(targetPc)
-    if (code === undefined) {
-      code = 3 + fin.jumps.size
-      fin.jumps.set(targetPc, code)
-    }
-    ctx.emit(['set', fin.kindSlot, ['num', code]])
-    ctx.emit(['asyncGoto', fin.startPc])
-    return
-  }
-  ctx.emit(['asyncGoto', targetPc])
-}
 
 function lowerAsyncFinally(
   ctx: AsyncCtx,
@@ -358,12 +336,20 @@ function lowerAsyncJump(
 function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
   if (ctx.isTerminated()) return
   switch (n.type) {
+    case 'TSDeclareFunction':
+    case 'TSTypeAliasDeclaration':
+    case 'TSInterfaceDeclaration':
+    case 'FunctionDeclaration':
     case 'EmptyStatement':
       return
+    case 'TSModuleDeclaration':
+    case 'TSEnumDeclaration':
+      return n.declare ? undefined : ctx.env.unit.fail(n)
     case 'BlockStatement':
       return lowerAsyncBlock(ctx, n)
     case 'VariableDeclaration': {
-      if (!['const', 'let', 'var'].includes(n.kind) || n.declare)
+      if (n.declare) return
+      if (!['const', 'let', 'var'].includes(n.kind))
         ctx.env.unit.fail(n, 'only const, let and var supported')
       for (const d of n.declarations) {
         if (n.kind === 'var' && !d.init) continue
@@ -377,9 +363,11 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
     }
     case 'ExpressionStatement':
       return lowerAsyncEffect(ctx, n.expression)
-    case 'ClassDeclaration':
+    case 'ClassDeclaration': {
+      if (n.declare) return
       for (const s of lowerClassDeclaration(ctx.env, n)) ctx.emit(s)
       return
+    }
     case 'ExportDefaultDeclaration': {
       const d = n.declaration
       if (d.type === 'Identifier' && ctx.env.unit.names.get(d.name)?.kind === 'fn') return
@@ -465,7 +453,7 @@ function lowerAsyncSeqItems(
     const absIdx = offset + i
     if (plan) for (const s of emitNestedFnBucket(ctx.env, absIdx, plan, lowerBind)) ctx.emit(s)
     const n = nodes[i]
-    if (n.type === 'FunctionDeclaration') continue
+    if (n.type === 'TSDeclareFunction' || n.type === 'FunctionDeclaration') continue
     const sibGroup = plan?.siblingGroups.get(absIdx)
     if (sibGroup) {
       for (const s of lowerSiblingClosures(ctx.env, sibGroup, lowerBind)) ctx.emit(s)
