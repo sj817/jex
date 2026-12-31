@@ -267,6 +267,14 @@ export function scanPodClasses(functions: readonly Compiled[]): Map<number, PodC
     if (!ctorFields) {
       continue
     }
+    if (
+      fieldsId >= 1 &&
+      fieldsId < functions.length &&
+      initFields.length > 0 &&
+      initFields.every((f, i) => i < ctorFields.length && ctorFields[i].key === f.key)
+    ) {
+      functions[fieldsId][2] = []
+    }
     const merged: PodField[] = [...initFields]
     const byKey = new Map<string, number>()
     for (let i = 0; i < merged.length; i++) {

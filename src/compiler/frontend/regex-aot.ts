@@ -149,16 +149,18 @@ function computePrefix(
 }
 
 function estimateExpansion(alts: RegexAotAlt[]): number {
-  let total = 1
+  let total = 0
   for (const alt of alts) {
-    let cost = 1
+    let paths = 1
     for (const q of alt) {
-      cost = q.atom.kind === 'group' ? cost * estimateExpansion(q.atom.alts) : cost + 1
-      if (cost > 128) {
-        return 999
+      if (q.atom.kind === 'group') {
+        paths *= estimateExpansion(q.atom.alts) + (q.min === 0 ? 1 : 0)
+        if (paths > 128) {
+          return 999
+        }
       }
     }
-    total += cost
+    total += paths
     if (total > 256) {
       return 999
     }

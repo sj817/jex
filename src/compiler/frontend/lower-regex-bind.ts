@@ -163,6 +163,115 @@ function isNonExecStmt(s: unknown): boolean {
   )
 }
 
+const isNonRefKey = (t: string, k: string, node: AstRec): boolean =>
+  k === 'type' ||
+  k === 'start' ||
+  k === 'end' ||
+  k === 'loc' ||
+  k === 'span' ||
+  (k === 'id' &&
+    (t === 'VariableDeclarator' ||
+      isFuncType(t) ||
+      t === 'ClassDeclaration' ||
+      t === 'ClassExpression')) ||
+  (k === 'label' &&
+    (t === 'LabeledStatement' || t === 'BreakStatement' || t === 'ContinueStatement')) ||
+  (k === 'property' && t === 'MemberExpression' && !node.computed) ||
+  (k === 'key' &&
+    (t === 'Property' || t === 'MethodDefinition' || t === 'PropertyDefinition') &&
+    !node.computed &&
+    !node.shorthand)
+
+function collectRefNames(node: unknown, out: Set<string>, skipTopFn: boolean): void {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectRefNames(item, out, skipTopFn)
+    }
+    return
+  }
+  if (!isAstRec(node)) {
+    return
+  }
+  const t = node.type
+  if (
+    t === 'Literal' ||
+    t === 'MetaProperty' ||
+    t.startsWith('TS') ||
+    (skipTopFn && t === 'FunctionDeclaration')
+  ) {
+    return
+  }
+  if (t === 'Identifier' && typeof node.name === 'string') {
+    out.add(node.name)
+    return
+  }
+  for (const [k, v] of Object.entries(node)) {
+    if (!isNonRefKey(t, k, node)) {
+      collectRefNames(v, out, false)
+    }
+  }
+}
+
+const fnDeclName = (n: unknown): string | null =>
+  isAstRec(n) &&
+  n.type === 'FunctionDeclaration' &&
+  isAstRec(n.id) &&
+  n.id.type === 'Identifier' &&
+  typeof n.id.name === 'string'
+    ? n.id.name
+    : null
+
+function computeUnsafeHoistedFns(
+  stmts: readonly unknown[],
+  sIdx: number,
+  dIdx: number,
+): Set<string> {
+  const fnDecls = new Map<string, AstRec[]>()
+  for (const raw of stmts) {
+    const name = fnDeclName(raw)
+    if (name && isAstRec(raw)) {
+      const list = fnDecls.get(name)
+      list ? list.push(raw) : fnDecls.set(name, [raw])
+    }
+  }
+  const prior = new Set<string>()
+  for (let i = 0; i < sIdx; i++) {
+    collectRefNames(stmts[i], prior, true)
+  }
+  const cur = stmts[sIdx]
+  if (dIdx > 0 && isAstRec(cur) && Array.isArray(cur.declarations)) {
+    for (let j = 0; j < dIdx; j++) {
+      const prev = cur.declarations[j]
+      if (isAstRec(prev) && prev.init) {
+        collectRefNames(prev.init, prior, false)
+      }
+    }
+  }
+  const queue = [...prior].filter((n) => fnDecls.has(n))
+  const unsafe = new Set(queue)
+  while (queue.length > 0) {
+    const refs = new Set<string>()
+    for (const d of fnDecls.get(queue.pop() ?? '') ?? []) {
+      collectRefNames(d.body, refs, false)
+    }
+    for (const ref of refs) {
+      if (fnDecls.has(ref) && !unsafe.has(ref)) {
+        unsafe.add(ref)
+        queue.push(ref)
+      }
+    }
+  }
+  return unsafe
+}
+
+const isUnsafeHoistedFn = (ch: unknown, unsafeFns: ReadonlySet<string> | null): boolean =>
+  Boolean(
+    unsafeFns &&
+      isAstRec(ch) &&
+      ch.type === 'FunctionDeclaration' &&
+      (fnDeclName(ch) === null || unsafeFns.has(fnDeclName(ch) ?? '')),
+  )
+
 function checkSafeRegexRefs(
   node: unknown,
   target: string,
@@ -171,7 +280,7 @@ function checkSafeRegexRefs(
   parent: AstRec | null,
   grand: AstRec | null,
   isRoot: boolean,
-  hasPriorExec = false,
+  unsafeFns: ReadonlySet<string> | null = null,
   inHoistedFn = false,
 ): boolean {
   if (Array.isArray(node)) {
@@ -184,9 +293,8 @@ function checkSafeRegexRefs(
         parent,
         grand,
         false,
-        hasPriorExec,
-        inHoistedFn ||
-          (isRoot && hasPriorExec && isAstRec(ch) && ch.type === 'FunctionDeclaration'),
+        unsafeFns,
+        inHoistedFn || (isRoot && isUnsafeHoistedFn(ch, unsafeFns)),
       ),
     )
   }
@@ -221,37 +329,11 @@ function checkSafeRegexRefs(
   }
 
   for (const [k, v] of Object.entries(node)) {
-    if (k === 'type' || k === 'start' || k === 'end' || k === 'loc' || k === 'span') {
+    if (isNonRefKey(t, k, node)) {
       continue
     }
     if (
-      k === 'id' &&
-      (t === 'VariableDeclarator' ||
-        isFuncType(t) ||
-        t === 'ClassDeclaration' ||
-        t === 'ClassExpression')
-    ) {
-      continue
-    }
-    if (
-      k === 'label' &&
-      (t === 'LabeledStatement' || t === 'BreakStatement' || t === 'ContinueStatement')
-    ) {
-      continue
-    }
-    if (k === 'property' && t === 'MemberExpression' && !node.computed) {
-      continue
-    }
-    if (
-      k === 'key' &&
-      (t === 'Property' || t === 'MethodDefinition' || t === 'PropertyDefinition') &&
-      !node.computed &&
-      !node.shorthand
-    ) {
-      continue
-    }
-    if (
-      !checkSafeRegexRefs(v, target, initEnd, safe, node, parent, false, hasPriorExec, inHoistedFn)
+      !checkSafeRegexRefs(v, target, initEnd, safe, node, parent, false, unsafeFns, inHoistedFn)
     ) {
       return false
     }
@@ -266,7 +348,8 @@ function indexConstRegexStmts(
   isModule: boolean,
 ): void {
   let hasPriorExec = false
-  for (const raw of stmts) {
+  for (let stmtIdx = 0; stmtIdx < stmts.length; stmtIdx++) {
+    const raw = stmts[stmtIdx]
     const stmtExec = !isNonExecStmt(raw)
     if (!isAstRec(raw)) {
       continue
@@ -282,27 +365,33 @@ function indexConstRegexStmts(
       raw.kind === 'const' &&
       Array.isArray(raw.declarations)
     ) {
-      for (const d of raw.declarations) {
+      let declPriorExec = hasPriorExec
+      for (let declIdx = 0; declIdx < raw.declarations.length; declIdx++) {
+        const d = raw.declarations[declIdx]
+        const isLitInit =
+          isAstRec(d) && (!d.init || (isAstRec(d.init) && d.init.type === 'Literal'))
         if (
           !isAstRec(d) ||
           !isAstRec(d.id) ||
           d.id.type !== 'Identifier' ||
           typeof d.id.name !== 'string'
         ) {
+          declPriorExec = declPriorExec || !isLitInit
           continue
         }
         const lit = asStaticRegexLit(d.init)
         if (!lit || !isAstRec(d.init) || typeof d.init.end !== 'number') {
+          declPriorExec = declPriorExec || !isLitInit
           continue
         }
+        const unsafeFns = declPriorExec ? computeUnsafeHoistedFns(stmts, stmtIdx, declIdx) : null
         const safe: Node[] = []
-        if (
-          checkSafeRegexRefs(stmts, d.id.name, d.init.end, safe, null, null, true, hasPriorExec)
-        ) {
+        if (checkSafeRegexRefs(stmts, d.id.name, d.init.end, safe, null, null, true, unsafeFns)) {
           for (const ref of safe) {
             out.set(ref, lit)
           }
         }
+        declPriorExec = true
       }
       if (stmtExec) {
         hasPriorExec = true
@@ -338,10 +427,9 @@ function walkConstRegexScopes(node: unknown, out: Map<Node, RegexLit>): void {
   }
 
   for (const [k, v] of Object.entries(node)) {
-    if (k === 'type' || k === 'start' || k === 'end' || k === 'loc' || k === 'span') {
-      continue
+    if (k !== 'type' && k !== 'start' && k !== 'end' && k !== 'loc' && k !== 'span') {
+      walkConstRegexScopes(v, out)
     }
-    walkConstRegexScopes(v, out)
   }
 }
 

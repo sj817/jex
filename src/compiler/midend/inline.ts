@@ -102,9 +102,11 @@ function canInlineCall(callIr: IR, ctx: InlineCtx): CalleeInfo | null {
     return null
   }
 
-  for (const p of info.reqNonNullObjParams) {
-    if (p >= args.length || !isNonNullObjExpr(args[p], ctx.objSlots, ctx.callees)) {
-      return null
+  if (!info.hasPropWrite) {
+    for (const p of info.reqNonNullObjParams) {
+      if (p >= args.length || !isNonNullObjExpr(args[p], ctx.objSlots, ctx.callees)) {
+        return null
+      }
     }
   }
 
@@ -191,6 +193,7 @@ function expandCall(
 
   if (
     exprSite &&
+    !info.hasPropWrite &&
     info.reqNonNullObjParams.size === 0 &&
     !info.returnsObjOrArr &&
     info.nodeCount > EXPR_SITE_SCALAR_MAX_NODES
@@ -256,7 +259,7 @@ function rwStmtToList(st: IR, ctx: InlineCtx): IR[] {
         m[i] = rwExpr(m[i] as IR, ctx)
       }
     }
-    const hof = expandArrayHof(m, ctx)
+    const hof = expandArrayHof(m, ctx) ?? expandGuardedArrayHof(m, ctx)
     if (hof) {
       return hof.preStmts
     }

@@ -8,6 +8,7 @@ import type {
   VariableDeclaration,
 } from 'oxc-parser'
 import { type IR, needsCell } from '../midend/ir.ts'
+import { tryFuseSyncGenForOf } from './inline-sync-gen-forof.ts'
 import { lowerExpr } from './lower-expr.ts'
 import {
   lowerBind,
@@ -164,6 +165,13 @@ export function lowerForOf(env: ScopeEnv, n: ForOfStatement): IR[] {
       (left.kind !== 'const' && left.kind !== 'let' && left.kind !== 'using')
     ) {
       env.unit.fail(n, 'expected for-of with let, const or using')
+    }
+
+    if (labelIds.length === 0 && (left.kind === 'const' || left.kind === 'let')) {
+      const fused = tryFuseSyncGenForOf(env, n, left)
+      if (fused) {
+        return fused
+      }
     }
 
     const pattern = left.declarations[0].id

@@ -99,7 +99,10 @@ export class Parser {
     if (!hasQuant) {
       return { atom, min: 1, max: 1, greedy: true }
     }
-    if (atom.kind === 'anchor' || atom.kind === 'group') {
+    if (atom.kind === 'anchor') {
+      return null
+    }
+    if (atom.kind === 'group' && (min !== 0 || max !== 1)) {
       return null
     }
 

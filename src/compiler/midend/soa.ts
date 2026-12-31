@@ -11,6 +11,7 @@ import {
   type SoaPlan,
   type StaticObj,
 } from './soa-analyze.ts'
+import { decomposePodRingArrays } from './soa-pod-ring.ts'
 import { type VerifyCtx, verifyStmt } from './soa-verify.ts'
 
 type SoaRewriteCtx = {
@@ -261,4 +262,5 @@ export function decomposeStructArrays(functions: Compiled[], flags: OptFlags): v
       runSoaFn(fn)
     }
   }
+  decomposePodRingArrays(functions, flags)
 }
