@@ -39,6 +39,7 @@ export type BuildCacheKeyInput = {
   zigVersion: string
   optMode: ZigOptMode
   strip?: boolean
+  selfHosted?: boolean
   memoryStats: boolean
   extraLibs: string[]
   linkFlags: string[]
@@ -52,6 +53,7 @@ export function computeBinaryCacheKey(input: BuildCacheKeyInput): string {
   h.update(
     `zig:${input.zigVersion}\0opt:${input.optMode}\0strip:${strip ? 1 : 0}\0stats:${input.memoryStats ? 1 : 0}\0`,
   )
+  if (input.selfHosted) h.update('backend:selfhosted\0')
   for (const flag of [...input.linkFlags].sort()) {
     h.update(`flag:${flag}\0`)
   }
@@ -69,6 +71,12 @@ export function getBinaryCachePath(cacheDir: string, key: string, suffix: string
 
 export function getZigLocalCacheDir(cacheDir: string): string {
   const dir = join(cacheDir, 'zig-local')
+  mkdirSync(dir, { recursive: true })
+  return dir
+}
+
+export function getZigGlobalCacheDir(cacheDir: string): string {
+  const dir = join(cacheDir, 'zig-global')
   mkdirSync(dir, { recursive: true })
   return dir
 }

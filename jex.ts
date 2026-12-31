@@ -19,6 +19,7 @@ import {
   acquireStageSlot,
   computeBinaryCacheKey,
   getBinaryCachePath,
+  getZigGlobalCacheDir,
   getZigLocalCacheDir,
   getZigVersion,
   materializeBinary,
@@ -94,6 +95,7 @@ function zigBuildExe(
   linkFlags: string[] = [],
   zigLocalCache?: string,
   strip: boolean = optMode !== 'Debug',
+  selfHosted = false,
 ) {
   const args = [
     'build-exe',
@@ -101,12 +103,19 @@ function zigBuildExe(
     '-O',
     optMode,
     strip ? '-fstrip' : '-fno-strip',
+    ...(selfHosted ? ['-fno-llvm', '-fno-lld'] : []),
     `-femit-bin=${output}`,
     ...extraLibs,
     ...linkFlags,
   ]
   if (extraLibs.length) args.push('-lc')
-  const env = zigLocalCache ? { ...process.env, ZIG_LOCAL_CACHE_DIR: zigLocalCache } : undefined
+  const env = zigLocalCache
+    ? {
+        ...process.env,
+        ZIG_LOCAL_CACHE_DIR: zigLocalCache,
+        ZIG_GLOBAL_CACHE_DIR: getZigGlobalCacheDir(cache),
+      }
+    : undefined
   run('zig', args, env)
 }
 
@@ -136,6 +145,75 @@ const HELP = [
   'jex emit-zig <file> -o output.zig [--no-arc] [--no-builtin-compat] [--memory-stats]',
   'jex clean',
 ].join(String.fromCharCode(10))
+
+async function buildNativeOutput(opts: {
+  work: string
+  zig: string
+  native: string
+  dst: string
+  features: Parameters<typeof ensureNativeDeps>[2]
+  dev: boolean
+  fast: boolean
+  stats: boolean
+  noCache: boolean
+}): Promise<string> {
+  const { work, zig, native, dst, features, dev, fast, stats, noCache } = opts
+  const depLink = await ensureNativeDeps(cache, tmp, features)
+  const optMode: ZigOptMode = dev ? 'Debug' : fast ? 'ReleaseFast' : 'ReleaseSmall'
+  const strip = !dev
+  const selfHosted = dev && depLink.libs.length === 0 && depLink.linkFlags.length === 0
+  const compacted = compactGeneratedZig(readFileSync(zig, 'utf8'))
+  const cacheKey = computeBinaryCacheKey({
+    zigVersion: getZigVersion(),
+    optMode,
+    strip,
+    selfHosted,
+    memoryStats: stats,
+    extraLibs: depLink.libs,
+    linkFlags: depLink.linkFlags,
+    zigSource: compacted,
+  })
+  const cachedBin = getBinaryCachePath(cache, cacheKey, suffix)
+  const crtName = 'compiler_rt.dll'
+  const nativeCrt = join(work, crtName)
+  const cachedCrt = join(binCache, `${cacheKey}.${crtName}`)
+  const dstCrt = join(dirname(dst), crtName)
+  const crtReady = !selfHosted || existsSync(cachedCrt)
+  if (!noCache && existsSync(cachedBin) && crtReady) {
+    touchCacheEntry(cachedBin)
+    materializeBinary(cachedBin, dst)
+    if (selfHosted && existsSync(cachedCrt)) {
+      touchCacheEntry(cachedCrt)
+      materializeBinary(cachedCrt, dstCrt)
+    }
+    return ', binary cache hit'
+  }
+  const compactZigPath = join(work, 'app-compact.zig')
+  writeFileIfChanged(compactZigPath, compacted)
+  zigBuildExe(
+    compactZigPath,
+    native,
+    optMode,
+    depLink.libs,
+    depLink.linkFlags,
+    getZigLocalCacheDir(cache),
+    strip,
+    selfHosted,
+  )
+  if (!noCache) {
+    storeBinaryInCache(native, cachedBin)
+    materializeBinary(existsSync(cachedBin) ? cachedBin : native, dst)
+    if (selfHosted && existsSync(nativeCrt)) {
+      storeBinaryInCache(nativeCrt, cachedCrt)
+      materializeBinary(existsSync(cachedCrt) ? cachedCrt : nativeCrt, dstCrt)
+    }
+    pruneBinaryCache(cache, suffix)
+    return ', binary cache miss'
+  }
+  copyFileSync(native, dst)
+  if (selfHosted && existsSync(nativeCrt)) copyFileSync(nativeCrt, dstCrt)
+  return ', binary cache bypass'
+}
 
 async function main([cmd, file, ...options]: string[]) {
   const start = performance.now()
@@ -195,53 +273,24 @@ async function main([cmd, file, ...options]: string[]) {
     if (emit) {
       copyFileSync(zig, dst)
     } else {
-      const depLink = await ensureNativeDeps(cache, tmp, ir.features)
-      const optMode: ZigOptMode = dev ? 'Debug' : fast ? 'ReleaseFast' : 'ReleaseSmall'
-      const strip = !dev
-      const compacted = compactGeneratedZig(readFileSync(zig, 'utf8'))
-      const cacheKey = computeBinaryCacheKey({
-        zigVersion: getZigVersion(),
-        optMode,
-        strip,
-        memoryStats: stats,
-        extraLibs: depLink.libs,
-        linkFlags: depLink.linkFlags,
-        zigSource: compacted,
+      binStatus = await buildNativeOutput({
+        work,
+        zig,
+        native,
+        dst,
+        features: ir.features,
+        dev,
+        fast,
+        stats,
+        noCache,
       })
-      const cachedBin = getBinaryCachePath(cache, cacheKey, suffix)
-      if (!noCache && existsSync(cachedBin)) {
-        touchCacheEntry(cachedBin)
-        materializeBinary(cachedBin, dst)
-        binStatus = ', binary cache hit'
-      } else {
-        const compactZigPath = join(work, 'app-compact.zig')
-        writeFileIfChanged(compactZigPath, compacted)
-        zigBuildExe(
-          compactZigPath,
-          native,
-          optMode,
-          depLink.libs,
-          depLink.linkFlags,
-          getZigLocalCacheDir(cache),
-          strip,
-        )
-        if (!noCache) {
-          storeBinaryInCache(native, cachedBin)
-          materializeBinary(existsSync(cachedBin) ? cachedBin : native, dst)
-          pruneBinaryCache(cache, suffix)
-          binStatus = ', binary cache miss'
-        } else {
-          copyFileSync(native, dst)
-          binStatus = ', binary cache bypass'
-        }
-      }
     }
     console.log(`Jex ${version} → ${dst}`)
     console.log(
       `${summary}, generator cache ${hit ? 'hit' : 'miss'}${binStatus}, ${statSync(dst).size} bytes, ${(performance.now() - start).toFixed(1)} ms`,
     )
   } finally {
-    for (const p of [input, native]) {
+    for (const p of [input, native, join(work, 'compiler_rt.dll')]) {
       try {
         if (existsSync(p)) rmSync(p, { force: true })
       } catch {
