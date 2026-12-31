@@ -92,9 +92,11 @@ static int append_out_buf(JexH2OutBuf *b, const uint8_t *data, size_t len) {
     b->pos = 0;
     b->len = 0;
   }
-  if (b->len + len > b->cap) {
-    size_t ncap = b->cap ? b->cap * 2 : 1024;
-    while (ncap < b->len + len) ncap *= 2;
+  if (len > SIZE_MAX - b->len) return -1;
+  size_t need = b->len + len;
+  if (need > b->cap) {
+    size_t ncap = b->cap ? (b->cap > SIZE_MAX / 2 ? need : b->cap * 2) : 1024;
+    while (ncap < need) ncap = ncap > SIZE_MAX / 2 ? need : ncap * 2;
     uint8_t *nb = (uint8_t *)realloc(b->data, ncap);
     if (!nb) return -1;
     b->data = nb;
@@ -253,9 +255,11 @@ int jex_h2_session_take_out(void *ptr, uint8_t **out_ptr, size_t *out_len) {
     nghttp2_ssize n = nghttp2_session_mem_send2(s->sess, &chunk);
     if (n < 0) { free(buf); return (int)n; }
     if (n == 0) break;
-    if (total + (size_t)n > cap) {
-      size_t ncap = cap ? cap * 2 : 4096;
-      while (ncap < total + (size_t)n) ncap *= 2;
+    if ((size_t)n > SIZE_MAX - total) { free(buf); return NGHTTP2_ERR_NOMEM; }
+    size_t need = total + (size_t)n;
+    if (need > cap) {
+      size_t ncap = cap ? (cap > SIZE_MAX / 2 ? need : cap * 2) : 4096;
+      while (ncap < need) ncap = ncap > SIZE_MAX / 2 ? need : ncap * 2;
       uint8_t *nb = (uint8_t *)realloc(buf, ncap);
       if (!nb) { free(buf); return -1; }
       buf = nb;

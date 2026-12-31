@@ -97,6 +97,7 @@ pub const NodeFs39 = struct {
             _ = .{ uid, gid };
             return .undef;
         } else {
+            if (std.mem.indexOfScalar(u8, path, 0) != null) return NodeFs.throwFsError(error.InvalidWtf8, op, path);
             const cpath = allocator.dupeZ(u8, path) catch @panic("out of memory");
             defer allocator.free(cpath);
             if (comptime follow and @hasDecl(std.c, "chown")) {

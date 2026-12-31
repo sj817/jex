@@ -158,12 +158,27 @@ pub const IoPool = struct {
         if (batch.items.len == 0) return false;
         defer batch.deinit(work_alloc);
         var did = false;
-        for (batch.items) |*done| {
+        for (batch.items, 0..) |*done, idx| {
             _ = in_flight.fetchSub(1, .seq_cst);
             done.on_done(done);
             done.deinit();
             did = true;
-            if (process_exiting or pending != null) break;
+            if (process_exiting or pending != null) {
+                const rest = batch.items[idx + 1 ..];
+                if (rest.len > 0) {
+                    if (process_exiting) {
+                        for (rest) |*rem| {
+                            _ = in_flight.fetchSub(1, .seq_cst);
+                            rem.deinit();
+                        }
+                    } else {
+                        mutex.lockUncancelable(global_io);
+                        done_queue.insertSlice(work_alloc, 0, rest) catch @panic("out of memory");
+                        mutex.unlock(global_io);
+                    }
+                }
+                break;
+            }
         }
         return did;
     }

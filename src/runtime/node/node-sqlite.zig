@@ -182,6 +182,7 @@ pub const NodeSqlite = struct {
     fn openDbState(st: *DbState) bool {
         if (st.handle != null) return failBool(RtHelpers.throwCodeError("Error", "ERR_SQLITE_ERROR", "database is already open"));
         const flags: c_int = if (st.read_only) SQLITE_OPEN_READONLY else (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
+        if (std.mem.indexOfScalar(u8, st.path, 0) != null) return failBool(RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'path' must be a string without null bytes"));
         const path_z = allocator.dupeZ(u8, st.path) catch @panic("out of memory");
         defer allocator.free(path_z);
         var h: ?*Sqlite3 = null;
@@ -237,6 +238,7 @@ pub const NodeSqlite = struct {
         const db = requireDb(frame, true) orelse return .undef;
         const a0 = Builtins.arg(frame.args, 0);
         if (!a0.isUndef() and !a0.isStr()) return throwType("The \"dbName\" argument must be of type string");
+        if (!a0.isUndef() and std.mem.indexOfScalar(u8, a0.asStr().bytes, 0) != null) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'dbName' must be a string without null bytes");
         const raw: ?[*:0]const u8 = if (a0.isUndef()) sqlite3_db_filename(db.handle.?, "main") else blk: {
             const nz = allocator.dupeZ(u8, a0.asStr().bytes) catch @panic("out of memory");
             defer allocator.free(nz);
@@ -261,6 +263,7 @@ pub const NodeSqlite = struct {
         const db = requireDb(frame, true) orelse return .undef;
         const a0 = Builtins.arg(frame.args, 0);
         if (!a0.isStr()) return throwType("The \"sql\" argument must be of type string");
+        if (std.mem.indexOfScalar(u8, a0.asStr().bytes, 0) != null) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'sql' must be a string without null bytes");
         const sql_z = allocator.dupeZ(u8, a0.asStr().bytes) catch @panic("out of memory");
         defer allocator.free(sql_z);
         var errmsg: ?[*:0]u8 = null;

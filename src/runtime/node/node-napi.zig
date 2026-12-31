@@ -260,6 +260,7 @@ pub const NodeNapi = struct {
         return null;
     }
     fn openNativeLib(filename: []const u8, flags: c_int) ?*anyopaque {
+        if (std.mem.indexOfScalar(u8, filename, 0) != null) return failDlopenFmt("Invalid addon path containing null byte: {s}", .{filename});
         if (comptime builtin.os.tag == .windows) {
             const wpath = std.unicode.wtf8ToWtf16LeAllocZ(allocator, filename) catch return failDlopenFmt("Invalid addon path: {s}", .{filename});
             defer allocator.free(wpath);

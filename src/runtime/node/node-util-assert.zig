@@ -526,17 +526,16 @@ pub const NodeAssert = struct {
                     for (0..n) |i| {
                         const slot = err.asCol().lookup(kbuf[i].asStr().bytes) orelse break :blk false;
                         const exp = vc.items[i];
-                        const hit = if (exp.isCol() and exp.asCol().kind == .regexp and slot.*.isStr()) regexMatches(exp.asCol().data.regex.?, slot.*.asStr().bytes) else NodeUtil.deepEqual(slot.*, exp, true);
-                        if (!hit) break :blk false;
+                        if (!(if (exp.isCol() and exp.asCol().kind == .regexp and slot.*.isStr()) regexMatches(exp.asCol().data.regex.?, slot.*.asStr().bytes) else NodeUtil.deepEqual(slot.*, exp, true))) break :blk false;
                     }
                     break :blk true;
                 }
                 var i: usize = 0;
                 while (i < vc.items.len) : (i += 2) {
+                    if (!vc.items[i].isStr()) continue;
                     const slot = err.asCol().lookup(vc.items[i].asStr().bytes) orelse break :blk false;
                     const exp = vc.items[i + 1];
-                    const hit = if (exp.isCol() and exp.asCol().kind == .regexp and slot.*.isStr()) regexMatches(exp.asCol().data.regex.?, slot.*.asStr().bytes) else NodeUtil.deepEqual(slot.*, exp, true);
-                    if (!hit) break :blk false;
+                    if (!(if (exp.isCol() and exp.asCol().kind == .regexp and slot.*.isStr()) regexMatches(exp.asCol().data.regex.?, slot.*.asStr().bytes) else NodeUtil.deepEqual(slot.*, exp, true))) break :blk false;
                 }
                 break :blk true;
             },

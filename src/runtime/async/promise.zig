@@ -382,6 +382,13 @@ pub const PromiseBuiltin = struct {
                 }
                 Microtasks.registerSuspended(af);
             }
+            if (r.child) |child_p| {
+                Collection.epoch += 1;
+                if (child_p.reaches(p)) {
+                    r.deinit();
+                    fail("cyclic reference");
+                }
+            }
             ps.reactions.append(allocator, r) catch @panic("out of memory");
             return;
         }
