@@ -151,3 +151,13 @@ pub fn tryEmitBorrowedExpr(e: anytype, op: S, args: []const Json, id: usize) Wri
     }
     return false;
 }
+
+pub fn lookupClassCapHint(hints: []const Json, slot: i64) ?i64 {
+    for (hints) |entry| {
+        if (entry == .array and entry.array.items.len >= 2 and entry.array.items[0].integer == slot) {
+            const cap = entry.array.items[1].integer;
+            if (cap > 0 and cap <= 16) return cap;
+        }
+    }
+    return null;
+}

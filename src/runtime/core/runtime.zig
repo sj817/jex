@@ -61,12 +61,10 @@ pub const String = struct {
     const len_mask: usize = (@as(usize, 1) << len_shift) - 1;
     inline fn isAscii(s: String) bool {
         if (use_arc and s.owner != 0) {
-            const addr = s.owner & ~@as(usize, 1);
-            const is_inl = (s.owner & 1) != 0;
+            const addr, const is_inl = .{ s.owner & ~@as(usize, 1), (s.owner & 1) != 0 };
             const rp: *usize = if (is_inl) &@as(*Header, @ptrFromInt(addr)).alloc_len else &@as(*ExtHeader, @ptrFromInt(addr)).alloc_len;
-            const f = rp.* >> len_shift;
+            const f, const plen = .{ rp.* >> len_shift, rp.* & len_mask };
             if (f == 1) return true;
-            const plen = rp.* & len_mask;
             if (f == 0) {
                 const ok = Builtins.isAscii((if (is_inl) @as([*]const u8, @ptrFromInt(addr + @sizeOf(Header))) else @as(*ExtHeader, @ptrFromInt(addr)).base_ptr)[0..plen]);
                 rp.* = plen | (@as(usize, if (ok) 1 else 2) << len_shift);
@@ -95,8 +93,7 @@ pub const String = struct {
         const base: [*]align(@alignOf(Header)) u8 = if (len <= slab_caps[slab_classes - 1]) blk: {
             const cls = slabClass(len);
             if (slab_heads[cls]) |h| {
-                slab_heads[cls] = @as(*?*anyopaque, @ptrCast(@alignCast(h))).*;
-                slab_counts[cls] -= 1;
+                slab_heads[cls], slab_counts[cls] = .{ @as(*?*anyopaque, @ptrCast(@alignCast(h))).*, slab_counts[cls] - 1 };
                 break :blk @ptrCast(@alignCast(h));
             }
             break :blk (allocator.alignedAlloc(u8, .fromByteUnits(@alignOf(Header)), @sizeOf(Header) + slab_caps[cls]) catch @panic("out of memory")).ptr;
@@ -154,10 +151,7 @@ pub const String = struct {
         const n = a.len;
         if (n != b.len) return false;
         if (n == 0 or a.ptr == b.ptr) return true;
-        if (n >= 8) {
-            if (std.mem.readInt(u64, a[0..8], .little) != std.mem.readInt(u64, b[0..8], .little)) return false;
-            return n == 8 or (std.mem.readInt(u64, a[n - 8 ..][0..8], .little) == std.mem.readInt(u64, b[n - 8 ..][0..8], .little) and (n <= 16 or std.mem.eql(u8, a[8 .. n - 8], b[8 .. n - 8])));
-        }
+        if (n >= 8) return std.mem.readInt(u64, a[0..8], .little) == std.mem.readInt(u64, b[0..8], .little) and (n == 8 or (std.mem.readInt(u64, a[n - 8 ..][0..8], .little) == std.mem.readInt(u64, b[n - 8 ..][0..8], .little) and (n <= 16 or std.mem.eql(u8, a[8 .. n - 8], b[8 .. n - 8]))));
         if (n >= 4) return ((std.mem.readInt(u32, a[0..4], .little) ^ std.mem.readInt(u32, b[0..4], .little)) | (std.mem.readInt(u32, a[n - 4 ..][0..4], .little) ^ std.mem.readInt(u32, b[n - 4 ..][0..4], .little))) == 0;
         return ((a[0] ^ b[0]) | (a[n - 1] ^ b[n - 1]) | (a[n >> 1] ^ b[n >> 1])) == 0;
     }
@@ -166,9 +160,7 @@ pub const String = struct {
         if (s.bytes.len == 1 and s.bytes[0] < 128) return (@as(u32, s.bytes[0]) *% 0x01000193) ^ 0x811c9dc5;
         if (use_arc and s.owner != 0) {
             const addr, const is_inl = .{ s.owner & ~@as(usize, 1), (s.owner & 1) != 0 };
-            const hp: *u32 = if (is_inl) &@as(*Header, @ptrFromInt(addr)).raw_hash else &@as(*ExtHeader, @ptrFromInt(addr)).raw_hash;
-            const plen = (if (is_inl) @as(*const Header, @ptrFromInt(addr)).alloc_len else @as(*const ExtHeader, @ptrFromInt(addr)).alloc_len) & len_mask;
-            const bp = if (is_inl) @as([*]const u8, @ptrFromInt(addr + @sizeOf(Header))) else @as(*const ExtHeader, @ptrFromInt(addr)).base_ptr;
+            const hp, const plen, const bp = .{ @as(*u32, if (is_inl) &@as(*Header, @ptrFromInt(addr)).raw_hash else &@as(*ExtHeader, @ptrFromInt(addr)).raw_hash), (if (is_inl) @as(*const Header, @ptrFromInt(addr)).alloc_len else @as(*const ExtHeader, @ptrFromInt(addr)).alloc_len) & len_mask, if (is_inl) @as([*]const u8, @ptrFromInt(addr + @sizeOf(Header))) else @as(*const ExtHeader, @ptrFromInt(addr)).base_ptr };
             if (s.bytes.len == plen and s.bytes.ptr == bp) {
                 if (hp.* == 0) hp.* = @max(1, @as(u32, @truncate(std.hash.Wyhash.hash(2, s.bytes))));
                 return hp.*;
@@ -196,8 +188,7 @@ pub const String = struct {
                 const cls = slabClass(alloc_len);
                 if (slab_counts[cls] < slab_max_mag) {
                     @as(*?*anyopaque, @ptrCast(base)).* = slab_heads[cls];
-                    slab_heads[cls] = base;
-                    slab_counts[cls] += 1;
+                    slab_heads[cls], slab_counts[cls] = .{ base, slab_counts[cls] + 1 };
                     return;
                 } else return allocator.free(base[0 .. @sizeOf(Header) + slab_caps[cls]]);
             }
@@ -244,8 +235,7 @@ pub const Callable = struct {
     arity: u16,
     fn_kind: FnKind = .normal,
     fn make(code: *const fn (Frame) V, arity: usize, named: usize, values: []const V) V {
-        const env = if (named == 0) Collection.make(true, values).collection else null;
-        return .{ .callable = .{ .code = code, .arity = @intCast(@min(arity, 65535)), .named = @intCast(named), .env = env } };
+        return makeKind(code, arity, named, values, .normal);
     }
     fn makeKind(code: *const fn (Frame) V, arity: usize, named: usize, values: []const V, kind: FnKind) V {
         const env = if (named == 0) Collection.make(true, values).collection else null;
@@ -320,18 +310,36 @@ pub const V = union(enum) {
     pub inline fn asBool(self: V) bool {
         return self.boolean;
     }
+    pub const View = V;
+    pub inline fn view(self: V) View {
+        return self;
+    }
+    pub inline fn makeCol(p: *Collection) V {
+        return .{ .collection = p };
+    }
+    pub inline fn makeCall(c: Callable) V {
+        return .{ .callable = c };
+    }
+    pub inline fn makeStr(s: String) V {
+        return .{ .str = s };
+    }
+    pub inline fn makeNum(n: f64) V {
+        return .{ .num = n };
+    }
+    pub inline fn makeBool(b: bool) V {
+        return .{ .boolean = b };
+    }
+    pub inline fn strBytes(self: V) []const u8 {
+        return self.str.bytes;
+    }
     fn storage(v: V) ?*Collection {
         return if (v == .collection) v.collection else if (v == .callable) v.callable.env else null;
     }
     fn readNoArc(v: V) V {
-        if (v == .callable) {
-            var c = v.callable;
-            if (c.env) |env| c.env = env.read().collection;
-            return .{ .callable = c };
-        }
-        if (v == .collection) return v.collection.read();
-        if (v == .str and v.str.owner) return String.concat(v.str.bytes, "");
-        return v;
+        if (v != .callable) return if (v == .collection) v.collection.read() else if (v == .str and v.str.owner) String.concat(v.str.bytes, "") else v;
+        var c = v.callable;
+        if (c.env) |env| c.env = env.read().collection;
+        return .{ .callable = c };
     }
     fn dropNoArc(v: V) void {
         if (v.storage()) |node| return node.dropZero();
@@ -339,8 +347,7 @@ pub const V = union(enum) {
     }
     fn read(v: V) V {
         if (comptime !use_arc) return @call(.never_inline, readNoArc, .{v});
-        if (@intFromEnum(std.meta.activeTag(v)) < @intFromEnum(std.meta.Tag(V).str)) return v;
-        switch (v) {
+        if (@intFromEnum(std.meta.activeTag(v)) >= @intFromEnum(std.meta.Tag(V).str)) switch (v) {
             .str => |s| if (s.owner != 0) {
                 @as(*u32, @ptrFromInt(s.owner & ~@as(usize, 1))).* += 1;
             },
@@ -349,13 +356,12 @@ pub const V = union(enum) {
                 env.refs += 1;
             },
             else => unreachable,
-        }
+        };
         return v;
     }
     fn drop(v: V) void {
         if (comptime !use_arc) return @call(.never_inline, dropNoArc, .{v});
-        if (@intFromEnum(std.meta.activeTag(v)) < @intFromEnum(std.meta.Tag(V).str)) return;
-        switch (v) {
+        if (@intFromEnum(std.meta.activeTag(v)) >= @intFromEnum(std.meta.Tag(V).str)) switch (v) {
             .str => |s| if (s.owner != 0) {
                 const cnt: *u32 = @ptrFromInt(s.owner & ~@as(usize, 1));
                 cnt.* -= 1;
@@ -364,7 +370,7 @@ pub const V = union(enum) {
             .collection => |c| c.drop(),
             .callable => |c| if (c.env) |env| env.drop(),
             else => unreachable,
-        }
+        };
     }
     fn stepCell(cell: V, inc: bool, prefix: bool) V {
         defer cell.drop();
@@ -372,8 +378,7 @@ pub const V = union(enum) {
     }
     fn step(slot: *V, inc: bool, prefix: bool) V {
         if (comptime feat.bigint) if (slot.* == .collection and slot.collection.kind == .bigint) {
-            const old = slot.read();
-            const next = BigIntBuiltin.stepOne(slot.collection, inc);
+            const old, const next = .{ slot.read(), BigIntBuiltin.stepOne(slot.collection, inc) };
             slot.replace(next.read());
             (if (prefix) old else next).drop();
             return if (prefix) next else old;
@@ -437,16 +442,10 @@ pub const V = union(enum) {
         };
     }
     fn sameValueZero(a: V, b: V) bool {
-        if (a == .num and b == .num and std.math.isNan(a.num) and std.math.isNan(b.num)) return true;
-        return same(a, b);
+        return (a == .num and b == .num and std.math.isNan(a.num) and std.math.isNan(b.num)) or same(a, b);
     }
     fn sameValue(a: V, b: V) bool {
-        if (a == .num and b == .num) {
-            if (std.math.isNan(a.num) and std.math.isNan(b.num)) return true;
-            if (a.num == 0 and b.num == 0) return std.math.signbit(a.num) == std.math.signbit(b.num);
-            return a.num == b.num;
-        }
-        return same(a, b);
+        return if (a == .num and b == .num) (std.math.isNan(a.num) and std.math.isNan(b.num)) or (if (a.num == 0 and b.num == 0) std.math.signbit(a.num) == std.math.signbit(b.num) else a.num == b.num) else same(a, b);
     }
     fn text(v: V, buf: *[64]u8) []const u8 {
         return switch (v) {
@@ -577,17 +576,14 @@ fn runCleanup() void {
     inline for (.{ .{ feat.proc_more, ProcessExtra39 }, .{ feat.process_binding, NodeProcessBinding }, .{ feat.napi, NodeNapi }, .{ feat.async_rt, PerfHist }, .{ feat.http_node, NodeHttpAgent }, .{ feat.net or feat.mc, NodeNetWt39 }, .{ feat.sqlite, NodeSqlite }, .{ feat.brotli, NodeZlibBrotli }, .{ feat.events, ProcessEvents }, .{ feat.binary, ObjectUrlRegistry }, .{ feat.fs_os, NodeFs37 }, .{ feat.fs_os, FsFdTable }, .{ feat.regex, RegexCache }, .{ feat.proxy, ProxyOps }, .{ feat.weak, WeakRuntime }, .{ feat.symbol, SymbolRuntime }, .{ feat.util_web, ConsoleExtra }, .{ feat.util_web, NodeTtyStreams }, .{ feat.als_diag, AsyncHooksRuntime }, .{ feat.mod_builtin, NodeModuleHooks }, .{ @hasDecl(ProcessBuiltin, "cleanup"), ProcessBuiltin }, .{ true, CallStack }, .{ true, Objects }, .{ true, CallableProps }, .{ true, CollectionPool }, .{ true, Collection }, .{ true, String } }) |entry_c| if (comptime entry_c[0]) entry_c[1].cleanup();
 }
 pub fn main(init: std.process.Init.Minimal) !void {
-    allocator = std.heap.smp_allocator;
+    allocator, raw_args = .{ std.heap.smp_allocator, init.args };
     const needs_threaded_io = feat.async_rt or feat.http_node or feat.net or feat.fetch or feat.http_web or feat.child_proc or feat.cp_ipc or feat.mc or feat.fs_os or feat.crypto or feat.crypto_asym or feat.tls or feat.ws or feat.http2 or feat.sqlite;
     var threaded_io: std.Io.Threaded = if (comptime needs_threaded_io) .init(allocator, .{ .environ = init.environ }) else .init_single_threaded;
     global_io = threaded_io.io();
-    raw_args = init.args;
     if (comptime @hasDecl(ProcessBuiltin, "initMinimal")) ProcessBuiltin.initMinimal(init.environ);
     if (comptime feat.mc) WorkerBuiltin.initWorkerSide();
-    if (comptime feat.async_rt) {
-        EventLoop.initClock();
-        PerfHooks.init();
-    }
+    if (comptime feat.async_rt) EventLoop.initClock();
+    if (comptime feat.async_rt) PerfHooks.init();
     if (comptime (feat.net or feat.mc or feat.test_rt or feat.util_web or feat.cp_ipc or feat.proc_more)) _ = ensureArgv();
     var buf: [4096]u8 = undefined;
     var file = std.Io.File.Writer.init(.stdout(), global_io, &buf);

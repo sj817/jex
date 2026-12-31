@@ -13,7 +13,12 @@ import { scalarReplaceAggregates } from '../midend/sra.ts'
 import { pruneUnreachableFunctions, treeShake } from '../midend/tree-shake.ts'
 import { collectFeatures } from './features.ts'
 import { compileAsyncFunction, compileTopLevelAsync } from './lower-async.ts'
-import { collectDeclaredMethods, privateMangle } from './lower-class.ts'
+import {
+  collectDeclaredMethods,
+  getClassCapHints,
+  privateMangle,
+  resetClassCapHints,
+} from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
 import { nodeHasSuspend } from './lower-gen.ts'
 import { hoistFunctionVars } from './lower-hoist.ts'
@@ -177,6 +182,7 @@ export function lower(
   { noArc = false, builtinCompat = true }: LowerOptions = {},
 ) {
   resetRegexAotRegistry()
+  resetClassCapHints()
   setRegexAotCompiler((_id, p, f) => {
     const c = tryCompileRegexAot(p, f)
     return c && c.capCount <= 15 ? c : null
@@ -276,6 +282,7 @@ export function lower(
     globals: state.globals,
     modules: graph.units.length,
     regexAotZig: emitRegexAotPayload(),
+    classCapHints: getClassCapHints(),
     removed,
   }
 }

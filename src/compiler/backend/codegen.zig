@@ -68,6 +68,7 @@ const Emitter = struct {
     method_ic_count: usize = 0,
     lit_shape_count: usize = 0,
     define_ic_count: usize = 0,
+    class_cap_hints: []const Json = &.{},
     pub fn emitAsyncSlotPtr(self: *Emitter, s: i64) WriteError!void {
         const u: usize = @intCast(s);
         if (u < self.async_stack_slots.len and self.async_stack_slots[u]) return self.out.print("_t_{d}", .{u});
@@ -356,6 +357,7 @@ const Emitter = struct {
         const args = n.array.items[1..];
         self.serial += 1;
         const id = self.serial;
+        if (is(op, "initialize")) if (aot_re.lookupClassCapHint(self.class_cap_hints, args[0].integer)) |cap| try self.out.print("Class.hintCap({d}, {d});\n", .{ args[0].integer, cap });
         const num_arr_op = native_fn.isNumArrOp(self, op, args);
         if (hasDynamicObjKey(op, args)) return ops.expanded(self, op, args, id);
         if (!num_arr_op and self.exceptions and isPackable(op) and self.containsThrowing(args)) return ops.expanded(self, op, args, id);
@@ -531,7 +533,7 @@ pub fn main(init: std.process.Init) !void {
     var fn_buf = std.Io.Writer.Allocating.init(a);
     const features = rt_gen.Features.fromJson(ir);
     const funcs = ir.object.get("functions").?.array.items;
-    var emitter = Emitter{ .out = &buffer.writer, .funcs = funcs, .control = ir.object.get("control").?.bool, .exceptions = ir.object.get("exceptions").?.bool, .has_bigint = features.bigint, .has_symbol = features.symbol, .has_accessors = if (ir.object.get("hasAccessors")) |v| v.bool else false, .has_proxy = features.proxy, .native_meta = native_fn.NativeMeta.fromJson(ir) };
+    var emitter = Emitter{ .out = &buffer.writer, .funcs = funcs, .control = ir.object.get("control").?.bool, .exceptions = ir.object.get("exceptions").?.bool, .has_bigint = features.bigint, .has_symbol = features.symbol, .has_accessors = if (ir.object.get("hasAccessors")) |v| v.bool else false, .has_proxy = features.proxy, .native_meta = native_fn.NativeMeta.fromJson(ir), .class_cap_hints = if (ir.object.get("classCapHints")) |v| if (v == .array) v.array.items else &.{} else &.{} };
     const has_str_extra = features.obj_extra or features.regex or aot_re.hasAnyOp(funcs, &.{ "method", "builtin" });
     const has_class = features.obj_extra or features.json or emitter.exceptions or aot_re.hasAnyOp(funcs, &.{ "class", "classError", "classExpr", "classExprError", "instance", "target", "initialize" });
     try rt_gen.emitRuntime(&buffer.writer, features, emitter.exceptions, has_str_extra, has_class);

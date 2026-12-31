@@ -61,11 +61,7 @@ function copyMarkedSourceSandbox(srcDir: string, workDir: string): void {
   }
   cpSync(join(srcDir, 'package.json'), join(workDir, 'package.json'))
   mkdirSync(join(workDir, 'lib'), { recursive: true })
-  writeFileSync(
-    join(workDir, 'lib', 'marked.esm.js'),
-    "export * from './src/marked.ts'\n",
-    'utf8',
-  )
+  writeFileSync(join(workDir, 'lib', 'marked.esm.js'), "export * from './src/marked.ts'\n", 'utf8')
 }
 
 function runCliPair(

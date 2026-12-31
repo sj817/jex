@@ -25,9 +25,24 @@ import type { Unit } from './modules.ts'
 import type { ScopeEnv } from './scope.ts'
 
 const classShapeCache = new WeakMap<Class, ClassShapeInfo>()
+const classCapHints = new Map<number, number>()
 
 export function getClassShapeInfo(n: Class): ClassShapeInfo | undefined {
   return classShapeCache.get(n)
+}
+
+export function resetClassCapHints(): void {
+  classCapHints.clear()
+}
+
+export function getClassCapHints(): [number, number][] {
+  return [...classCapHints.entries()]
+}
+
+function recordClassCapHint(slot: number, info: ClassShapeInfo): void {
+  if (info.initPropCount > 0 && info.initPropCount <= 16) {
+    classCapHints.set(slot, info.initPropCount)
+  }
 }
 
 export function privateMangle(slot: number, name: string): string {
@@ -468,10 +483,12 @@ function lowerClassBody(
 export function lowerClassDeclaration(env: ScopeEnv, n: Class): IR[] {
   if (!env.moduleScope() || !n.id || n.abstract || n.declare)
     env.unit.fail(n, 'expected concrete module class')
-  classShapeCache.set(n, analyzeClassShape(n))
   const binding = env.unit.names.get(n.id.name)
   if (binding?.kind !== 'value') env.unit.fail(n)
   const slot = binding.id
+  const shapeInfo = analyzeClassShape(n)
+  classShapeCache.set(n, shapeInfo)
+  recordClassCapHint(slot, shapeInfo)
   const errBase = findBuiltinErrorBase(env, n.superClass)
   const derived = !!n.superClass
   if (errBase === 'EventEmitter' && env.state.noArc) env.unit.fail(n, 'EventEmitter requires ARC')
@@ -494,8 +511,10 @@ export function lowerClassDeclaration(env: ScopeEnv, n: Class): IR[] {
 
 export function lowerClassExpression(env: ScopeEnv, n: Class, superOverride?: IR): IR {
   if (n.abstract || n.declare) env.unit.fail(n, 'expected concrete class expression')
-  classShapeCache.set(n, analyzeClassShape(n))
   const slot = env.state.globals++
+  const shapeInfo = analyzeClassShape(n)
+  classShapeCache.set(n, shapeInfo)
+  recordClassCapHint(slot, shapeInfo)
   const errBase = findBuiltinErrorBase(env, n.superClass)
   const derived = !!n.superClass
   if (errBase === 'EventEmitter' && env.state.noArc) env.unit.fail(n, 'EventEmitter requires ARC')

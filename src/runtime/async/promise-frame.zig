@@ -62,7 +62,7 @@ pub const AsyncFrame = struct {
             break :blk p;
         };
         af.slots = if (slot_count <= inline_slots_n) af.inline_slots[0..slot_count] else ensureBuf(&af.slots_buf, slot_count);
-        @memset(af.slots, .undef);
+        if (slot_count > 0) @memset(af.slots, .undef);
         af.env = if (frame.env.len <= inline_env_n) af.inline_env[0..frame.env.len] else ensureBuf(&af.env_buf, frame.env.len);
         for (frame.env, 0..) |v, i| af.env[i] = v.read();
         af.receiver = frame.receiver.read();
@@ -82,9 +82,21 @@ pub const AsyncFrame = struct {
         }
     }
     fn clearFrameOnly(self: *AsyncFrame) void {
-        for (self.slots) |*s| s.replace(.undef);
-        for (self.env) |*e| e.replace(.undef);
-        inline for (.{ "receiver", "resume_val", "yield_val" }) |f| @field(self, f).replace(.undef);
+        const slots = self.slots;
+        self.slots = &.{};
+        for (slots) |s| s.drop();
+        const env = self.env;
+        self.env = &.{};
+        for (env) |e| e.drop();
+        const r = self.receiver;
+        const rv = self.resume_val;
+        const yv = self.yield_val;
+        self.receiver = .undef;
+        self.resume_val = .undef;
+        self.yield_val = .undef;
+        r.drop();
+        rv.drop();
+        yv.drop();
         self.resume_throw = false;
         self.resume_return = false;
         self.did_yield = false;
@@ -95,11 +107,13 @@ pub const AsyncFrame = struct {
             self.out = null;
             o.drop();
         }
-        for (self.gen_queue.items) |req| {
-            req.arg.drop();
-            req.out.drop();
+        if (self.gen_queue.items.len > 0) {
+            for (self.gen_queue.items) |req| {
+                req.arg.drop();
+                req.out.drop();
+            }
+            self.gen_queue.clearRetainingCapacity();
         }
-        self.gen_queue.clearRetainingCapacity();
     }
     fn deinit(self: *AsyncFrame) void {
         Microtasks.unregisterSuspended(self);

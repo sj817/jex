@@ -251,13 +251,26 @@ pub const ShapeTable = struct {
             if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense())) {
                 if (ic.lookupOrStub(c.shape_id, key)) |slot_idx| {
                     const slot = &c.items[slot_idx];
-                    if (slot.* != .callable or slot.callable.env == null or slot.callable.env.?.owner_slots == 0)
-                        return slot.read();
+                    if (slot.* == .callable) if (slot.callable.env) |env| if (env.owner_slots != 0)
+                        return @call(.never_inline, CallableProps.rehydrateOwner, .{ slot.*, base });
+                    return slot.read();
                 }
-            } else if (c.kind == .array and std.mem.eql(u8, key, "length")) return Builtins.size(c.items.len);
+            } else if (c.kind == .array and std.mem.eql(u8, key, "length")) {
+                return Builtins.size(c.items.len);
+            } else if (c.kind == .object and (key.len == 0 or key[0] != 0)) {
+                if (c.data.prop_index) |pi| if (pi.lookup(c.items, key)) |slot| {
+                    if (slot.* == .callable) if (slot.callable.env) |env| if (env.owner_slots != 0)
+                        return @call(.never_inline, CallableProps.rehydrateOwner, .{ slot.*, base });
+                    return slot.read();
+                };
+            }
             if (comptime feat.regex) if (c.kind == .regexp and std.mem.eql(u8, key, "lastIndex")) return num(c.data.regex.?.last_index);
-        } else if (base == .str and std.mem.eql(u8, key, "length")) {
-            if (String.isAscii(base.str)) return Builtins.size(base.str.bytes.len);
+        } else if (base == .str) {
+            if (std.mem.eql(u8, key, "length")) {
+                if (String.isAscii(base.str)) return Builtins.size(base.str.bytes.len);
+            } else if (comptime !feat.obj_extra) {
+                if (key.len == 0 or key[0] < '0' or key[0] > '9') return .undef;
+            }
         }
         return @call(.never_inline, CollectionOps.getStrSlow, .{ base, key, ic });
     }
@@ -387,6 +400,7 @@ pub const ShapeTable = struct {
         }
         return CallableProps.invokeSlot(&c.items[slot_idx], base, args);
     }
+    const ResolvedMeth = struct { slot: u32, code: ?*const fn (Frame) V };
     inline fn resolveMethodIC(c: *Collection, name: []const u8, base: V, args: []const V, ic: *MethodIC) ?V {
         const ep = StubCache.curEpoch();
         if (ic.lookup(c.shape_id, ep)) |idx| return callMethodSlot(c, base, args, ic.slots[idx], ic.codes[idx]);
@@ -396,36 +410,37 @@ pub const ShapeTable = struct {
         }
         return null;
     }
-    fn populateMethodIC(c: *Collection, name: []const u8, ic: *MethodIC) bool {
-        if (c.shape_id == dict_shape or (Collection.use_dense_vals and !c.isDense())) return false;
+    fn populateMethodIC(c: *Collection, name: []const u8, ic: *MethodIC) ?ResolvedMeth {
+        if (c.shape_id == dict_shape or (Collection.use_dense_vals and !c.isDense())) return null;
         const ep = StubCache.curEpoch();
         if (c.lookup(name)) |slot| {
             const idx = c.slotIndex(slot);
             if (idx < std.math.maxInt(u32)) {
-                ic.record(c.shape_id, @intCast(idx), null, ep);
-                StubCache.putMeth(c.shape_id, name, ep, @intCast(idx), null);
-                return true;
+                const slot_i: u32 = @intCast(idx);
+                ic.record(c.shape_id, slot_i, null, ep);
+                StubCache.putMeth(c.shape_id, name, ep, slot_i, null);
+                return .{ .slot = slot_i, .code = null };
             }
-            return false;
+            return null;
         }
         if (c.class_id) |cid| {
             if (!Class.hasDynProps(cid)) {
                 if (Class.findMethod(cid, c.is_class, name)) |m| {
                     ic.record(c.shape_id, std.math.maxInt(u32), m.code, ep);
                     StubCache.putMeth(c.shape_id, name, ep, std.math.maxInt(u32), m.code);
-                    return true;
+                    return .{ .slot = std.math.maxInt(u32), .code = m.code };
                 }
             }
         }
-        return false;
+        return null;
     }
     fn methodIC(comptime name: []const u8, base: V, args: []const V, ic: *MethodIC) V {
         if (base == .collection) {
             const c = base.collection;
             if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense()) and (c.kind == .object or c.props != null or c.class_id != null)) {
                 if (resolveMethodIC(c, name, base, args, ic)) |res| return res;
-                if (@call(.never_inline, populateMethodIC, .{ c, name, ic })) {
-                    if (resolveMethodIC(c, name, base, args, ic)) |res| return res;
+                if (@call(.never_inline, populateMethodIC, .{ c, name, ic })) |r| {
+                    return callMethodSlot(c, base, args, r.slot, r.code);
                 }
             }
         }

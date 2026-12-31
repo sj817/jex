@@ -156,7 +156,7 @@ function findNonNullObjSlots(fn: Compiled, callees: ReadonlyMap<number, CalleeIn
 
 const MAX_NODE_GROWTH = 600
 const EXPR_SITE_SCALAR_MAX_NODES = 28
-const HOF_METHODS = words('forEach every some')
+const HOF_METHODS = words('forEach every some find')
 
 function findArraySlots(fn: Compiled, flags: OptFlags): Set<number> {
   if (flags.hasProxy || flags.hasAccessorsOrProtoTrap || flags.hasBigInt || flags.hasSymbol)
@@ -328,9 +328,11 @@ function expandArrayHof(ir: IR, ctx: InlineCtx): { preStmts: IR[]; retExpr: IR }
     return null
   const info = ctx.callees.get(fnId) ?? analyzeCallee(ctx.functions[fnId], fnId, ctx.flags)
   if (!info) return null
+  const isForEach = m === 'forEach'
+  const isFind = m === 'find'
   if (
     ctx.addedNodes + info.nodeCount > MAX_NODE_GROWTH ||
-    ctx.fn[1] + info.slots + info.arity + 4 > 256
+    ctx.fn[1] + info.slots + info.arity + (isFind ? 6 : 4) > 256
   )
     return null
   for (const p of info.reqNonNullObjParams) if (p !== 2) return null
@@ -343,7 +345,37 @@ function expandArrayHof(ir: IR, ctx: InlineCtx): { preStmts: IR[]; retExpr: IR }
     ['init', idxSlot, ['num', 0]],
   ]
   ctx.objSlots.add(arrSlot)
-  const isForEach = m === 'forEach'
+  const loopUpdate: IR = ['set', idxSlot, ['+', ['local', idxSlot], ['num', 1]]]
+  if (isFind) {
+    const foundSlot = ctx.fn[1]++
+    const resSlot = ctx.fn[1]++
+    const elemSlot = ctx.fn[1]++
+    preStmts.push(['init', foundSlot, ['bool', false]], ['init', resSlot, ['undefined']])
+    const cbArgs: IR[] = [
+      ['local', elemSlot],
+      ['local', idxSlot],
+      ['local', arrSlot],
+    ]
+    const cbExp = buildExpansion(info, cbArgs.slice(0, info.arity), ctx)
+    const loopBody: IR = [
+      'block',
+      ['init', elemSlot, ['get', ['local', arrSlot], ['local', idxSlot]]],
+      ...cbExp.preStmts,
+      [
+        'if',
+        cbExp.retExpr,
+        ['block', ['set', foundSlot, ['bool', true]], ['set', resSlot, ['local', elemSlot]]],
+      ],
+    ]
+    const loopCond: IR = [
+      'lazy',
+      '&&',
+      ['<', ['local', idxSlot], ['local', lenSlot]],
+      ['!', ['local', foundSlot]],
+    ]
+    preStmts.push(['while', loopCond, loopBody, loopUpdate])
+    return { preStmts, retExpr: ['local', resSlot] }
+  }
   const resSlot = isForEach ? -1 : ctx.fn[1]++
   if (!isForEach) preStmts.push(['init', resSlot, ['bool', m === 'every']])
   const allCbArgs: IR[] = [
@@ -364,7 +396,6 @@ function expandArrayHof(ir: IR, ctx: InlineCtx): { preStmts: IR[]; retExpr: IR }
         ['<', ['local', idxSlot], ['local', lenSlot]],
         m === 'every' ? ['local', resSlot] : ['!', ['local', resSlot]],
       ]
-  const loopUpdate: IR = ['set', idxSlot, ['+', ['local', idxSlot], ['num', 1]]]
   preStmts.push(['while', loopCond, loopBody, loopUpdate])
   return { preStmts, retExpr: isForEach ? ['undefined'] : ['local', resSlot] }
 }
