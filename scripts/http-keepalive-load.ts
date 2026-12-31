@@ -39,7 +39,9 @@ class KeepAliveClient {
     socket.on('error', (err: Error) => this.fail(err))
     socket.on('close', () => {
       this.closed = true
-      if (this.waiters.length > 0) this.fail(new Error('socket closed unexpectedly'))
+      if (this.waiters.length > 0) {
+        this.fail(new Error('socket closed unexpectedly'))
+      }
     })
   }
 
@@ -70,7 +72,9 @@ class KeepAliveClient {
   private drainResponses(): void {
     while (this.waiters.length > 0) {
       const consumed = parseHttpResponse(this.buf)
-      if (consumed === -1) return
+      if (consumed === -1) {
+        return
+      }
       if (typeof consumed === 'string') {
         this.fail(new Error(consumed))
         this.socket.destroy()
@@ -82,7 +86,9 @@ class KeepAliveClient {
   }
 
   sendMany(count: number): Promise<void> {
-    if (count <= 0) return Promise.resolve()
+    if (count <= 0) {
+      return Promise.resolve()
+    }
     return new Promise<void>((resolve, reject) => {
       let remaining = count
       const step = (): void => {
@@ -93,8 +99,11 @@ class KeepAliveClient {
         this.waiters.push({
           resolve: () => {
             remaining--
-            if (remaining === 0) resolve()
-            else step()
+            if (remaining === 0) {
+              resolve()
+            } else {
+              step()
+            }
           },
           reject,
         })
@@ -105,7 +114,9 @@ class KeepAliveClient {
   }
 
   close(): Promise<void> {
-    if (this.closed) return Promise.resolve()
+    if (this.closed) {
+      return Promise.resolve()
+    }
     return new Promise<void>((resolve) => {
       this.socket.once('close', () => resolve())
       this.socket.end()
@@ -116,13 +127,17 @@ class KeepAliveClient {
 
 function parseHttpResponse(buf: Buffer): number | -1 | string {
   const headerEnd = buf.indexOf(HEADER_END)
-  if (headerEnd === -1) return -1
+  if (headerEnd === -1) {
+    return -1
+  }
   const headerText = buf.subarray(0, headerEnd).toString('latin1')
   const firstLineEnd = headerText.indexOf('\r\n')
   const statusLine = firstLineEnd === -1 ? headerText : headerText.slice(0, firstLineEnd)
   const sp1 = statusLine.indexOf(' ')
   const status = sp1 === -1 ? 0 : Number.parseInt(statusLine.slice(sp1 + 1, sp1 + 4), 10)
-  if (status !== 200) return `unexpected HTTP status ${status || statusLine}`
+  if (status !== 200) {
+    return `unexpected HTTP status ${status || statusLine}`
+  }
   const bodyStart = headerEnd + 4
   const lower = headerText.toLowerCase()
   const clIdx = lower.indexOf('\r\ncontent-length:')
@@ -133,7 +148,9 @@ function parseHttpResponse(buf: Buffer): number | -1 | string {
       lower.slice(valStart, valEnd === -1 ? lower.length : valEnd).trim(),
       10,
     )
-    if (!Number.isFinite(contentLen) || contentLen < 0) return 'invalid Content-Length'
+    if (!Number.isFinite(contentLen) || contentLen < 0) {
+      return 'invalid Content-Length'
+    }
     const total = bodyStart + contentLen
     return buf.length >= total ? total : -1
   }
@@ -147,18 +164,24 @@ function parseChunkedBody(buf: Buffer, start: number): number | -1 | string {
   let pos = start
   while (pos < buf.length) {
     const lineEnd = buf.indexOf(CHUNK_END, pos)
-    if (lineEnd === -1) return -1
+    if (lineEnd === -1) {
+      return -1
+    }
     const sizeRaw = buf.subarray(pos, lineEnd).toString('ascii')
     const semi = sizeRaw.indexOf(';')
     const size = Number.parseInt((semi === -1 ? sizeRaw : sizeRaw.slice(0, semi)).trim(), 16)
-    if (!Number.isFinite(size) || size < 0) return 'invalid chunk size'
+    if (!Number.isFinite(size) || size < 0) {
+      return 'invalid chunk size'
+    }
     const dataStart = lineEnd + 2
     if (size === 0) {
       const end = dataStart + 2
       return buf.length >= end ? end : -1
     }
     const nextPos = dataStart + size + 2
-    if (buf.length < nextPos) return -1
+    if (buf.length < nextPos) {
+      return -1
+    }
     pos = nextPos
   }
   return -1

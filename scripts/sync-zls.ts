@@ -29,25 +29,37 @@ function readLf(file: string): string {
 
 function stripZlsBlock(content: string): string {
   const start = content.indexOf(ZLS_BEGIN)
-  if (start === -1) return content
+  if (start === -1) {
+    return content
+  }
+
   const end = content.indexOf(ZLS_END, start)
-  if (end === -1) return content
+  if (end === -1) {
+    return content
+  }
+
   let after = end + ZLS_END.length
-  if (content[after] === NL) after++
+  if (content[after] === NL) {
+    after++
+  }
   return content.slice(0, start) + content.slice(after)
 }
 
 function walkRuntimeZig(dir: string, out: string[] = []): string[] {
-  if (!existsSync(dir)) return out
+  if (!existsSync(dir)) {
+    return out
+  }
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name)
-    if (entry.isDirectory()) walkRuntimeZig(full, out)
-    else if (
+    if (entry.isDirectory()) {
+      walkRuntimeZig(full, out)
+    } else if (
       entry.isFile() &&
       entry.name.endsWith('.zig') &&
       entry.name !== 'rt-zls-hub.zig' &&
       entry.name !== 'rt-embed.zig' &&
-      entry.name !== 'value-nanbox.zig'
+      entry.name !== 'value-nanbox.zig' &&
+      entry.name !== 'value-nanbox-str.zig'
     ) {
       out.push(full)
     }
@@ -62,17 +74,23 @@ function stripCommentsAndStrings(src: string): string {
     const c = src[i]
     const n = src[i + 1]
     if (c === '/' && n === '/') {
-      while (i < src.length && src[i] !== NL) i++
+      while (i < src.length && src[i] !== NL) {
+        i++
+      }
       continue
     }
     if (c === String.fromCharCode(92) && n === String.fromCharCode(92)) {
-      while (i < src.length && src[i] !== NL) i++
+      while (i < src.length && src[i] !== NL) {
+        i++
+      }
       continue
     }
     if (c === '"') {
       i++
       while (i < src.length && src[i] !== '"') {
-        if (src[i] === String.fromCharCode(92)) i++
+        if (src[i] === String.fromCharCode(92)) {
+          i++
+        }
         i++
       }
       i++
@@ -82,7 +100,9 @@ function stripCommentsAndStrings(src: string): string {
     if (c === "'") {
       i++
       while (i < src.length && src[i] !== "'") {
-        if (src[i] === String.fromCharCode(92)) i++
+        if (src[i] === String.fromCharCode(92)) {
+          i++
+        }
         i++
       }
       i++
@@ -112,7 +132,9 @@ function parseTopLevelDecls(rel: string, content: string): Decl[] {
   const lines = content.split(NL)
   for (let i = 0; i < lines.length; i++) {
     const m = /^(pub\s+)?(?:inline\s+)?(const|var|fn)\s+([A-Za-z_][A-Za-z0-9_]*)\b/.exec(lines[i])
-    if (!m) continue
+    if (!m) {
+      continue
+    }
     decls.push({
       name: m[3],
       kind: m[2] as 'const' | 'var' | 'fn',
@@ -126,20 +148,28 @@ function parseTopLevelDecls(rel: string, content: string): Decl[] {
 }
 
 function extractFeatureNames(): string[] {
-  if (!existsSync(codegenRtPath)) return []
+  if (!existsSync(codegenRtPath)) {
+    return []
+  }
   const text = readLf(codegenRtPath)
   const m = /pub const Features = struct \{([\s\S]*?)\n\s*pub fn fromJson/.exec(text)
-  if (!m) return []
+  if (!m) {
+    return []
+  }
   const names: string[] = []
   for (const line of m[1].split(NL)) {
     const fm = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*bool/.exec(line)
-    if (fm) names.push(fm[1])
+    if (fm) {
+      names.push(fm[1])
+    }
   }
   return names
 }
 
 function patchCodegenRt(): void {
-  if (!existsSync(codegenRtPath)) return
+  if (!existsSync(codegenRtPath)) {
+    return
+  }
   let text = readLf(codegenRtPath)
   const helper = [
     'fn emitFragment(out: *std.Io.Writer, raw: []const u8) WriteError!void {',
@@ -151,6 +181,7 @@ function patchCodegenRt(): void {
     '    try out.writeAll(raw[after..]);',
     '}',
   ].join(NL)
+
   if (!text.includes('fn emitFragment(')) {
     text = text.replace('pub fn emitRuntime(', `${helper}${NL}${NL}pub fn emitRuntime(`)
   }
@@ -189,6 +220,7 @@ function buildHubContent(
     'pub fn jex_re_aot_dispatch(_: usize, _: []const u8, _: usize, _: bool, _: []isize) RegexAotResult { return .fallback_utf8; }',
     `pub const feat = struct { ${featureNames.map((n) => `pub const ${n} = true;`).join(' ')} };`,
   ].filter(Boolean)
+
   const exported = new Set<string>([
     'std',
     'use_arc',
@@ -201,8 +233,11 @@ function buildHubContent(
     'RegexAotResult',
     'jex_re_aot_dispatch',
   ])
+
   for (const d of crossDecls) {
-    if (d.kind === 'var' || exported.has(d.name)) continue
+    if (d.kind === 'var' || exported.has(d.name)) {
+      continue
+    }
     exported.add(d.name)
     lines.push(`pub const ${d.name} = @import("${d.ownerRel}").${d.name};`)
   }
@@ -219,7 +254,10 @@ function injectZlsBlock(
 ): string {
   const hubRel = toPosix(relative(dirname(fileAbs), hubPath))
   const block: string[] = [ZLS_BEGIN, `const _zls = @import("${hubRel}");`]
-  if (needsStd) block.push('const std = _zls.std;')
+  if (needsStd) {
+    block.push('const std = _zls.std;')
+  }
+
   if (needsAppGlobals) {
     for (const g of [
       'use_arc',
@@ -231,9 +269,12 @@ function injectZlsBlock(
       'RegexAotResult',
       'jex_re_aot_dispatch',
     ]) {
-      if (neededConsts.includes(g)) block.push(`const ${g} = _zls.${g};`)
+      if (neededConsts.includes(g)) {
+        block.push(`const ${g} = _zls.${g};`)
+      }
     }
   }
+
   for (const name of neededConsts) {
     if (
       [
@@ -252,21 +293,27 @@ function injectZlsBlock(
     }
     block.push(`const ${name} = _zls.${name};`)
   }
+
   const varText = neededVars.map((v) => varStubLine(v)).join(' ')
   const hasStd = needsStd || block.some((l) => l.startsWith('const std ='))
-  if (!hasStd && /\bstd\b/.test(varText) && !/^(?:pub\s+)?const\s+std\s*=/m.test(stripped))
+  if (!hasStd && /\bstd\b/.test(varText) && !/^(?:pub\s+)?const\s+std\s*=/m.test(stripped)) {
     block.push('const std = _zls.std;')
+  }
   const hasV = neededConsts.includes('V') || block.some((l) => l.startsWith('const V ='))
-  if (!hasV && /\bV\b/.test(varText) && !/^(?:pub\s+)?const\s+V\b/m.test(stripped))
+  if (!hasV && /\bV\b/.test(varText) && !/^(?:pub\s+)?const\s+V\b/m.test(stripped)) {
     block.push('const V = _zls.V;')
+  }
   for (const vd of neededVars) {
     block.push(varStubLine(vd))
   }
   block.push(ZLS_END)
+
   const blockText = `${block.join(NL)}${NL}`
   const lines = stripped.split(NL)
   let insertAt = 0
-  while (insertAt < lines.length && lines[insertAt].startsWith('//')) insertAt++
+  while (insertAt < lines.length && lines[insertAt].startsWith('//')) {
+    insertAt++
+  }
   if (insertAt < lines.length && /^const std = @import\("std"\);/.test(lines[insertAt])) {
     insertAt++
   }
@@ -298,10 +345,23 @@ function main(): void {
     const locals = new Set<string>()
     for (const d of decls) {
       locals.add(d.name)
-      if (!declByName.has(d.name)) declByName.set(d.name, d)
+      if (!declByName.has(d.name)) {
+        declByName.set(d.name, d)
+      }
     }
     localNames.set(f, locals)
     fileIds.set(f, extractIdentifiers(stripped))
+  }
+
+  if (!declByName.has('ValueNanbox')) {
+    declByName.set('ValueNanbox', {
+      name: 'ValueNanbox',
+      kind: 'const',
+      ownerRel: 'core/value-nanbox.zig',
+      lineIdx: 0,
+      isPub: true,
+      rawLine: '',
+    })
   }
 
   const crossNames = new Set<string>()
@@ -319,8 +379,12 @@ function main(): void {
     const locals = localNames.get(f) ?? new Set<string>()
     const ids = fileIds.get(f) ?? new Set<string>()
     for (const id of ids) {
-      if (locals.has(id)) continue
-      if (declByName.has(id)) crossNames.add(id)
+      if (locals.has(id)) {
+        continue
+      }
+      if (declByName.has(id)) {
+        crossNames.add(id)
+      }
     }
   }
 
@@ -351,20 +415,28 @@ function main(): void {
       ids.has('std') && !locals.has('std') && !/^(?:pub\s+)?const\s+std\s*=/m.test(pubFixed)
     let needsAppGlobals = false
     for (const id of [...ids].sort()) {
-      if (locals.has(id) || id === 'std') continue
+      if (locals.has(id) || id === 'std') {
+        continue
+      }
       if (appGlobals.includes(id)) {
         neededConsts.push(id)
         needsAppGlobals = true
         continue
       }
       const d = declByName.get(id)
-      if (!d || d.ownerRel === rel) continue
+      if (!d || d.ownerRel === rel) {
+        continue
+      }
       if (d.kind === 'var') {
         const strippedBody = stripCommentsAndStrings(pubFixed)
         const inFnParam = new RegExp(`fn\\s+\\w+\\s*\\([^)]*\\b${id}\\s*:`).test(strippedBody)
-        if (inFnParam) continue
+        if (inFnParam) {
+          continue
+        }
         neededVars.push(d)
-      } else neededConsts.push(id)
+      } else {
+        neededConsts.push(id)
+      }
     }
     const finalText = injectZlsBlock(
       f,
@@ -379,6 +451,7 @@ function main(): void {
       updated++
     }
   }
+
   console.log(
     `sync-zls: indexed ${files.length} files, ${crossDecls.length} cross-file symbols, updated ${updated} files`,
   )

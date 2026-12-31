@@ -39,9 +39,18 @@ function classifySrcTs(name: string): string {
 }
 
 function classifySrcZig(name: string): string {
-  if (name.startsWith('codegen')) return 'src/compiler/backend'
-  if (name.startsWith('node-') || name === 'dns-wire.zig') return 'src/runtime/node'
-  if (name.startsWith('regex')) return 'src/runtime/regex'
+  if (name.startsWith('codegen')) {
+    return 'src/compiler/backend'
+  }
+
+  if (name.startsWith('node-') || name === 'dns-wire.zig') {
+    return 'src/runtime/node'
+  }
+
+  if (name.startsWith('regex')) {
+    return 'src/runtime/regex'
+  }
+
   if (startsAny(name, ['promise', 'generator', 'async-iter', 'io-pool', 'timers'])) {
     return 'src/runtime/async'
   }
@@ -128,34 +137,52 @@ function buildMoveMap(): Map<string, string> {
   const srcDir = join(root, 'src')
   if (existsSync(srcDir)) {
     for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
-      if (!entry.isFile()) continue
+      if (!entry.isFile()) {
+        continue
+      }
       const name = entry.name
       const oldRel = `src/${name}`
       let targetDir: string | null = null
-      if (name.endsWith('.ts')) targetDir = classifySrcTs(name)
-      else if (name.endsWith('.zig') && name !== 'rt-zls-hub.zig') targetDir = classifySrcZig(name)
-      else if (name.endsWith('.c')) targetDir = 'src/runtime/node'
-      if (targetDir) moves.set(oldRel, `${targetDir}/${name}`)
+      if (name.endsWith('.ts')) {
+        targetDir = classifySrcTs(name)
+      } else if (name.endsWith('.zig') && name !== 'rt-zls-hub.zig') {
+        targetDir = classifySrcZig(name)
+      } else if (name.endsWith('.c')) {
+        targetDir = 'src/runtime/node'
+      }
+      if (targetDir) {
+        moves.set(oldRel, `${targetDir}/${name}`)
+      }
     }
   }
   const testsDir = join(root, 'tests')
+
   if (existsSync(testsDir)) {
     for (const entry of readdirSync(testsDir, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith('.ts')) continue
+      if (!entry.isFile() || !entry.name.endsWith('.ts')) {
+        continue
+      }
       const oldRel = `tests/${entry.name}`
       moves.set(oldRel, `${classifyTestTs(entry.name)}/${entry.name}`)
     }
   }
+
   return moves
 }
 
 function walkFiles(dir: string, out: string[] = []): string[] {
-  if (!existsSync(dir)) return out
+  if (!existsSync(dir)) {
+    return out
+  }
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.isDirectory()) {
-      if (IGNORED.has(entry.name)) continue
+      if (IGNORED.has(entry.name)) {
+        continue
+      }
       const rel = toPosix(relative(root, join(dir, entry.name)))
-      if (rel === 'tests/fixtures') continue
+      if (rel === 'tests/fixtures') {
+        continue
+      }
       walkFiles(join(dir, entry.name), out)
     } else if (entry.isFile()) {
       out.push(join(dir, entry.name))
@@ -171,11 +198,14 @@ function rewriteTsSpecifiers(
   absMap: Map<string, string>,
 ): string {
   const rewrite = (spec: string): string => {
-    if (!spec.startsWith('.')) return spec
+    if (!spec.startsWith('.')) {
+      return spec
+    }
     const resolvedOld = resolve(dirname(oldAbs), spec)
     const mapped = absMap.get(resolvedOld) ?? resolvedOld
     return relImport(newAbs, mapped)
   }
+
   let out = content.replace(
     /(\bfrom\s+['"])(\.{1,2}\/[^'"]+)(['"])/g,
     (_, pre: string, spec: string, post: string) => `${pre}${rewrite(spec)}${post}`,
@@ -194,7 +224,9 @@ function rewriteTsSpecifiers(
 function rewriteDirnameRefs(content: string, oldAbs: string, newAbs: string): string {
   const oldDir = dirname(oldAbs)
   const newDir = dirname(newAbs)
-  if (oldDir === newDir) return content
+  if (oldDir === newDir) {
+    return content
+  }
   return content.replace(
     /(resolve\s*\(\s*import\.meta\.dirname\s*,\s*['"])([^'"]+)(['"]\s*\))/g,
     (_, pre: string, relTarget: string, post: string) => {
@@ -217,12 +249,15 @@ function rewriteZigRefs(
   let out = content.replace(re, (_, pre: string, spec: string, post: string) => {
     const resolvedOld = resolve(dirname(oldAbs), spec)
     const mapped = absMap.get(resolvedOld)
-    if (!mapped) return `${pre}${spec}${post}`
+    if (!mapped) {
+      return `${pre}${spec}${post}`
+    }
     if (isCodegenRt && pre.includes('@embedFile')) {
       return `rt_embed.read("${toPosix(relative(rtRoot, mapped))}")`
     }
     return `${pre}${relEmbed(newAbs, mapped)}${post}`
   })
+
   if (isCodegenRt && !out.includes('const rt_embed = @import("rt_embed");')) {
     out = `const rt_embed = @import("rt_embed");\n${out}`
   }
@@ -256,7 +291,9 @@ function rewriteSpecialStrings(
   }
   if (newRel === 'src/compiler/backend/native-deps.ts') {
     for (const [oldRel, targetRel] of moves) {
-      if (oldRel.endsWith('.c')) out = out.replaceAll(oldRel, targetRel)
+      if (oldRel.endsWith('.c')) {
+        out = out.replaceAll(oldRel, targetRel)
+      }
     }
   }
   if (newRel === 'package.json') {
@@ -292,7 +329,9 @@ function main(): void {
   const allFiles: string[] = []
   for (const top of ['jex.ts', 'package.json']) {
     const p = join(root, top)
-    if (existsSync(p)) allFiles.push(p)
+    if (existsSync(p)) {
+      allFiles.push(p)
+    }
   }
   for (const dir of ['src', 'scripts', 'tests', 'compat']) {
     walkFiles(join(root, dir), allFiles)
@@ -319,6 +358,7 @@ function main(): void {
       rewritten++
     }
   }
+
   const rtEmbedPath = join(root, 'src', 'runtime', 'rt-embed.zig')
   if (!existsSync(rtEmbedPath)) {
     mkdirSync(dirname(rtEmbedPath), { recursive: true })

@@ -32,9 +32,11 @@ function parseArgs(argv: readonly string[]): BenchArgs {
   const extras: ExtraRuntime[] = []
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
-    if (arg === '--fast') fast = true
-    else if (arg === '--no-fast') fast = false
-    else if (arg === '--extra-rt' && i + 1 < argv.length) {
+    if (arg === '--fast') {
+      fast = true
+    } else if (arg === '--no-fast') {
+      fast = false
+    } else if (arg === '--extra-rt' && i + 1 < argv.length) {
       const raw = argv[++i]
       const eq = raw.indexOf('=')
       if (eq > 0 && eq < raw.length - 1) {
@@ -89,7 +91,9 @@ function buildSizedDoc(targetBytes: number): string {
 
 function ensureMarkedSource(): string {
   const cached = join(rootDir, '.jex', 'cache', 'oss-bench', 'marked-18.4.5')
-  if (existsSync(join(cached, 'src', 'marked.ts'))) return cached
+  if (existsSync(join(cached, 'src', 'marked.ts'))) {
+    return cached
+  }
   mkdirSync(join(rootDir, '.jex', 'cache', 'oss-bench'), { recursive: true })
   const r = spawnSync(
     'git',
@@ -104,6 +108,7 @@ function ensureMarkedSource(): string {
     ],
     { encoding: 'utf8', stdio: 'pipe', timeout: 120000 },
   )
+
   if (r.status !== 0 || !existsSync(join(cached, 'src', 'marked.ts'))) {
     throw new Error(`failed to prepare marked@18.4.5 source: ${r.stderr || r.stdout}`)
   }
@@ -145,6 +150,7 @@ function buildJex(
     ],
     { cwd: rootDir, encoding: 'utf8', timeout: 300000 },
   )
+
   const ms = performance.now() - t0
   if (r.status !== 0) {
     throw new Error(`Jex build failed (${entry}): ${r.stderr || r.stdout}`)
@@ -161,14 +167,18 @@ function measureWall(
 ): SampleStat {
   for (let i = 0; i < warmup; i++) {
     const r = spawnSync(cmd, [...args], { cwd, encoding: 'utf8', timeout: 60000 })
-    if (r.status !== 0) return { medianMs: 0, ok: false, detail: `exit ${r.status}` }
+    if (r.status !== 0) {
+      return { medianMs: 0, ok: false, detail: `exit ${r.status}` }
+    }
   }
   const times: number[] = []
   for (let i = 0; i < samples; i++) {
     const t0 = performance.now()
     const r = spawnSync(cmd, [...args], { cwd, encoding: 'utf8', timeout: 60000 })
     const dt = performance.now() - t0
-    if (r.status !== 0) return { medianMs: 0, ok: false, detail: `exit ${r.status}` }
+    if (r.status !== 0) {
+      return { medianMs: 0, ok: false, detail: `exit ${r.status}` }
+    }
     times.push(dt)
   }
   return { medianMs: median(times), ok: true, detail: 'ok' }
@@ -200,6 +210,7 @@ function verifyParityAndLeaks(
       `128KB HTML mismatch: jex=${jexOut.stdout.length} node=${nodeOut.stdout.length}`,
     )
   }
+
   const memOk = /live_bytes=0 /.test(jexOut.stderr)
   const col = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) /.exec(jexOut.stderr)
   const colOk = col !== null && col[1] === col[2]
@@ -240,11 +251,14 @@ function runBatch(
   docsCount: number,
 ): ThroughputStat {
   const r = spawnSync(cmd, [...args], { cwd, encoding: 'utf8', timeout: 120000 })
-  if (r.status !== 0) return { ok: false, ms: 0, mbPerSec: 0, docsPerSec: 0, checksum: 'FAIL' }
+  if (r.status !== 0) {
+    return { ok: false, ms: 0, mbPerSec: 0, docsPerSec: 0, checksum: 'FAIL' }
+  }
   const msMatch = /^BATCH_MS ([0-9.]+)$/m.exec(r.stdout)
   const lenMatch = /^BATCH_LEN (\d+)$/m.exec(r.stdout)
-  if (!msMatch || !lenMatch)
+  if (!msMatch || !lenMatch) {
     return { ok: false, ms: 0, mbPerSec: 0, docsPerSec: 0, checksum: 'FAIL' }
+  }
   const ms = Number(msMatch[1])
   const sec = ms / 1000
   const mbPerSec = sec > 0 ? totalBytes / (1024 * 1024) / sec : 0
@@ -266,7 +280,9 @@ function fmtBytes(bytes: number): string {
 }
 
 function fmtMbSec(bytes: number, ms: number): string {
-  if (ms <= 0) return '-'
+  if (ms <= 0) {
+    return '-'
+  }
   return `${(bytes / (1024 * 1024) / (ms / 1000)).toFixed(2)} MB/s`
 }
 
@@ -355,7 +371,9 @@ function runSuite(workDir: string, args: BenchArgs, moduleCount: number): void {
     const batchCmd = rt.isNative ? batchExe : rt.cmd
     const batchArgs = rt.isNative ? [] : rt.batchPrefix
     const batch = runBatch(batchCmd, batchArgs, workDir, totalBatchBytes, docsCount)
-    if (rt.label === 'Node 24' && batch.ok) baselineChecksum = batch.checksum
+    if (rt.label === 'Node 24' && batch.ok) {
+      baselineChecksum = batch.checksum
+    }
     const vCell = vStat.ok ? vStat.medianMs.toFixed(1) : 'FAIL'
     const c4 = s4.ok ? s4.medianMs.toFixed(1) : 'FAIL'
     const c128 = s128.ok

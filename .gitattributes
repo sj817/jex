@@ -1,4 +1,23 @@
 * text=auto eol=lf
+
 *.exe binary
+*.dll binary
+*.so binary
+*.dylib binary
+*.a binary
+*.lib binary
+*.o binary
+*.obj binary
+*.pdb binary
+*.wasm binary
+*.bin binary
 *.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.pdf binary
 *.zip binary
+*.tar binary
+*.gz binary

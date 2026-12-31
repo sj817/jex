@@ -224,9 +224,12 @@ function ensureInstalled(cases: readonly BenchCase[]) {
   mkdirSync(benchDir, { recursive: true })
   const pkgJsonPath = join(benchDir, 'package.json')
   const desired: Record<string, string> = {}
-  for (const c of cases) desired[c.pkg] = c.version
+  for (const c of cases) {
+    desired[c.pkg] = c.version
+  }
 
   let needInstall = !existsSync(pkgJsonPath)
+
   if (!needInstall) {
     try {
       const cur = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as {
@@ -245,7 +248,9 @@ function ensureInstalled(cases: readonly BenchCase[]) {
       needInstall = true
     }
   }
-  if (!needInstall) return
+  if (!needInstall) {
+    return
+  }
 
   writeFileSync(
     pkgJsonPath,
@@ -255,6 +260,7 @@ function ensureInstalled(cases: readonly BenchCase[]) {
       2,
     ),
   )
+
   console.log(`Installing ${cases.length} pinned npm packages into .jex/cache/npm-bench/ ...`)
   const res = win
     ? spawnSync('cmd.exe', ['/d', '/s', '/c', 'npm install --no-audit --no-fund'], {
@@ -267,6 +273,7 @@ function ensureInstalled(cases: readonly BenchCase[]) {
         encoding: 'utf8',
         timeout: 180000,
       })
+
   if (res.status !== 0) {
     throw new Error(`npm install failed:\n${res.stdout}\n${res.stderr}`)
   }
@@ -284,7 +291,10 @@ function summarizeError(raw: string): string {
     .split(/\r?\n/)
     .map((l) => l.trim())
     .find((l) => l.length > 0)
-  if (!first) return 'unknown error'
+  if (!first) {
+    return 'unknown error'
+  }
+
   const idx = first.indexOf('  ')
   return idx >= 0 ? first.slice(idx + 2) : first
 }
@@ -296,6 +306,7 @@ function runCase(c: BenchCase, useCompat: boolean): BenchRow {
   writeFileSync(entry, c.entryCode)
 
   const localCompatPath = join(workDir, 'jex.compat.json')
+
   if (useCompat && (c.compatShim || c.compatTarget)) {
     let target = c.compatTarget ?? ''
     if (c.compatShim) {
@@ -342,7 +353,9 @@ function runCase(c: BenchCase, useCompat: boolean): BenchRow {
 
   const exe = join(workDir, `bench-${c.pkg.replaceAll('/', '_')}${win ? '.exe' : ''}`)
   const buildArgs = [cliPath, 'build', entry, '--memory-stats', '-o', exe]
-  if (!useCompat) buildArgs.splice(3, 0, '--no-builtin-compat')
+  if (!useCompat) {
+    buildArgs.splice(3, 0, '--no-builtin-compat')
+  }
   const buildRes = measureRun(process.execPath, buildArgs, rootDir, 360000)
   if (buildRes.status !== 0) {
     return {
@@ -382,6 +395,7 @@ function runCase(c: BenchCase, useCompat: boolean): BenchRow {
   )
   const colText = colMatch ? `${colMatch[1]}/${colMatch[2]} (peak ${colMatch[3]})` : '0/0'
   const colOk = !colMatch || colMatch[1] === colMatch[2]
+
   const outOk = runRes.stdout === nodeRes.stdout
 
   return {
@@ -416,8 +430,10 @@ function printMarkdown(rows: readonly BenchRow[]) {
       `| \`${r.pkg}\` | ${r.version} | ${r.mode} | **${r.status}** | ${build} | ${size} | ${r.nodeMs.toFixed(1)} | ${run} | ${r.collections} | ${r.detail} |`,
     )
   }
+
   const nativePass = rows.filter((r) => r.mode === 'native' && r.status === 'PASS').length
   const nativeTotal = rows.filter((r) => r.mode === 'native').length
+
   const shimPass = rows.filter((r) => r.mode === 'compat-shim' && r.status === 'PASS').length
   console.log(
     `\nSummary: ${nativePass}/${nativeTotal} unmodified npm packages compile & run natively with 0 leaks (+${shimPass} verified via jex.compat.json v2 shims).`,
@@ -430,9 +446,11 @@ async function main() {
     await runWebBench(rootDir, cliPath, args)
     return
   }
+
   const withCompat = args.includes('--compat')
   const filter = args.filter((a) => !a.startsWith('--'))
   const selected = filter.length ? CASES.filter((c) => filter.includes(c.pkg)) : CASES
+
   ensureInstalled(selected)
 
   const rows: BenchRow[] = []
@@ -443,6 +461,7 @@ async function main() {
       rows.push(runCase(c, true))
     }
   }
+
   printMarkdown(rows)
 }
 

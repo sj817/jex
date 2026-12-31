@@ -220,7 +220,9 @@ function parseBenchOutput(stdout: string): { result: string; computeMs: number }
   const norm = stdout.replace(/\r\n/g, '\n')
   const res = /^RESULT (.+)$/m.exec(norm)
   const ms = /^BENCH_MS ([0-9.]+)$/m.exec(norm)
-  if (!res || !ms) return null
+  if (!res || !ms) {
+    return null
+  }
   return { result: res[1].trim(), computeMs: Number(ms[1]) }
 }
 
@@ -248,19 +250,29 @@ function measureRuns(
     const t0 = performance.now()
     const r = spawnSync(cmd, [...args], { cwd, encoding: 'utf8', timeout: 120000 })
     const wall = performance.now() - t0
-    if (r.status !== 0) return failStats(firstLine(r.stderr || r.stdout || `exit ${r.status}`))
+    if (r.status !== 0) {
+      return failStats(firstLine(r.stderr || r.stdout || `exit ${r.status}`))
+    }
 
     const parsed = parseBenchOutput(r.stdout ?? '')
-    if (!parsed || Number.isNaN(parsed.computeMs)) return failStats('malformed benchmark output')
-    if (i === 0) firstResult = parsed.result
-    else if (parsed.result !== firstResult) return failStats('non-deterministic output')
-    if (expectedResult !== null && parsed.result !== expectedResult)
+    if (!parsed || Number.isNaN(parsed.computeMs)) {
+      return failStats('malformed benchmark output')
+    }
+    if (i === 0) {
+      firstResult = parsed.result
+    } else if (parsed.result !== firstResult) {
+      return failStats('non-deterministic output')
+    }
+    if (expectedResult !== null && parsed.result !== expectedResult) {
       return failStats(`parity mismatch (${parsed.result} != ${expectedResult})`)
+    }
 
     if (checkMem) {
       const mem = parseMemStats(r.stderr ?? '')
       memSummary = mem.summary
-      if (!mem.ok) return failStats(`memory leak ${mem.summary}`, mem.summary)
+      if (!mem.ok) {
+        return failStats(`memory leak ${mem.summary}`, mem.summary)
+      }
     }
     computeTimes.push(parsed.computeMs)
     wallTimes.push(wall)
@@ -284,9 +296,13 @@ type BuildResult = {
 
 function buildBinary(entry: string, exe: string, fast: boolean): BuildResult {
   const args = [cliPath, 'build', entry, '--memory-stats', '-o', exe]
-  if (fast) args.splice(3, 0, '--fast')
+  if (fast) {
+    args.splice(3, 0, '--fast')
+  }
   const r = spawnSync(process.execPath, args, { cwd: rootDir, encoding: 'utf8', timeout: 300000 })
-  if (r.status !== 0) return { ok: false, kb: 0, error: firstLine(r.stderr || r.stdout) }
+  if (r.status !== 0) {
+    return { ok: false, kb: 0, error: firstLine(r.stderr || r.stdout) }
+  }
   return { ok: true, kb: Math.round(statSync(exe).size / 1024), error: '' }
 }
 
@@ -326,7 +342,9 @@ function runWorkload(w: Workload, workDir: string, withFast: boolean): BenchRow 
 }
 
 function fmtSpeedup(nodeMs: number, targetMs: number): string {
-  if (nodeMs <= 0 || targetMs <= 0) return '-'
+  if (nodeMs <= 0 || targetMs <= 0) {
+    return '-'
+  }
   return `${(nodeMs / targetMs).toFixed(2)}x`
 }
 
@@ -335,15 +353,25 @@ function fmtComputeMs(ms: number): string {
 }
 
 function fmtTarget(nodeMs: number, stats: RunStats | null): string {
-  if (!stats) return '-'
-  if (!stats.ok) return 'FAIL'
+  if (!stats) {
+    return '-'
+  }
+  if (!stats.ok) {
+    return 'FAIL'
+  }
   return `${fmtComputeMs(stats.computeMs)} (${fmtSpeedup(nodeMs, stats.computeMs)})`
 }
 
 function parityCell(row: BenchRow): string {
-  if (!row.node.ok) return `FAIL: node ${row.node.error}`
-  if (!row.small.ok) return `FAIL(S): ${row.small.error}`
-  if (row.fast && !row.fast.ok) return `FAIL(F): ${row.fast.error}`
+  if (!row.node.ok) {
+    return `FAIL: node ${row.node.error}`
+  }
+  if (!row.small.ok) {
+    return `FAIL(S): ${row.small.error}`
+  }
+  if (row.fast && !row.fast.ok) {
+    return `FAIL(F): ${row.fast.error}`
+  }
   const mem = row.fast ? row.fast.memSummary : row.small.memSummary
   return `PASS (${mem})`
 }
@@ -358,7 +386,9 @@ function printMarkdown(rows: readonly BenchRow[], withFast: boolean): boolean {
   let allOk = true
   for (const r of rows) {
     const rowOk = r.node.ok && r.small.ok && (!r.fast || r.fast.ok)
-    if (!rowOk) allOk = false
+    if (!rowOk) {
+      allOk = false
+    }
     const size = `${r.smallKb > 0 ? r.smallKb : '-'} / ${r.fastKb > 0 ? r.fastKb : '-'}`
     const nodeCompute = r.node.ok ? fmtComputeMs(r.node.computeMs) : 'FAIL'
     const wallTarget = withFast ? r.fast : r.small
@@ -399,7 +429,9 @@ function main() {
   try {
     const rows = selected.map((w) => runWorkload(w, workDir, withFast))
     const allOk = printMarkdown(rows, withFast)
-    if (!allOk) process.exitCode = 1
+    if (!allOk) {
+      process.exitCode = 1
+    }
   } finally {
     rmSync(workDir, { recursive: true, force: true })
   }

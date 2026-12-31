@@ -1,6 +1,13 @@
 {
   "files": {
-    "includes": ["jex.ts", "src/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts", "!!tests/fixtures"]
+    "includes": [
+      "jex.ts",
+      "src/**/*.ts",
+      "compat/**/*.ts",
+      "scripts/**/*.ts",
+      "tests/**/*.ts",
+      "!!tests/fixtures"
+    ]
   },
   "formatter": {
     "enabled": true,
@@ -15,10 +22,22 @@
       "semicolons": "asNeeded"
     }
   },
+  "assist": {
+    "enabled": true,
+    "actions": {
+      "source": {
+        "organizeImports": "on"
+      }
+    }
+  },
   "linter": {
     "enabled": true,
     "rules": {
       "preset": "recommended",
+      "style": {
+        "useBlockStatements": "error",
+        "useConst": "error"
+      },
       "suspicious": {
         "noExplicitAny": "error"
       }

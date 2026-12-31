@@ -36,9 +36,11 @@ function parseArgs(argv: readonly string[]): BenchArgs {
   const extras: ExtraRuntime[] = []
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
-    if (arg === '--fast') fast = true
-    else if (arg === '--no-fast') fast = false
-    else if (arg === '--extra-rt' && i + 1 < argv.length) {
+    if (arg === '--fast') {
+      fast = true
+    } else if (arg === '--no-fast') {
+      fast = false
+    } else if (arg === '--extra-rt' && i + 1 < argv.length) {
       const raw = argv[++i]
       const eq = raw.indexOf('=')
       if (eq > 0 && eq < raw.length - 1) {
@@ -71,6 +73,7 @@ function prepareSandbox(workDir: string): void {
   cpSync(srcDir, workDir, { recursive: true })
   const honoDir = join(rootDir, '.jex', 'cache', 'npm-web', 'node_modules', 'hono')
   const zodDir = join(rootDir, '.jex', 'cache', 'npm-bench', 'node_modules', 'zod')
+
   if (!existsSync(honoDir) || !existsSync(zodDir)) {
     throw new Error('missing cached hono/zod under .jex/cache')
   }
@@ -114,6 +117,7 @@ function verifyParityAndLeaks(workDir: string, entry: string, verifyExe: string)
   if (jRes.stdout !== nRes.stdout) {
     throw new Error(`CRUD stdout mismatch: ${jRes.stdout}`)
   }
+
   const memOk = /live_bytes=0 /.test(jRes.stderr)
   const col = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) /.exec(jRes.stderr)
   if (!memOk || !col || col[1] !== col[2]) {
@@ -127,7 +131,9 @@ function waitForListening(child: ChildProcess, timeoutMs: number): Promise<numbe
     let buf = ''
     let settled = false
     const timer = setTimeout(() => {
-      if (settled) return
+      if (settled) {
+        return
+      }
       settled = true
       rej(new Error('server start timed out'))
     }, timeoutMs)
@@ -142,7 +148,9 @@ function waitForListening(child: ChildProcess, timeoutMs: number): Promise<numbe
     }
     child.stdout?.on('data', onData)
     child.once('exit', (code) => {
-      if (settled) return
+      if (settled) {
+        return
+      }
       settled = true
       clearTimeout(timer)
       rej(new Error(`server exited early with code ${code}`))
@@ -218,6 +226,7 @@ async function main(): Promise<void> {
     buildJex(entry, verifyExe, ['--memory-stats'])
     const leakSummary = verifyParityAndLeaks(workDir, entry, verifyExe)
     const prodBuild = buildJex(entry, prodExe, args.fast ? ['--fast'] : [])
+
     const runtimes: RuntimeEntry[] = [
       { label: 'Node 24', cmd: process.execPath, args: [entry] },
       ...args.extras.map((ext) => ({ label: ext.label, cmd: ext.bin, args: [entry] })),
