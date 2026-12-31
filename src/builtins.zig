@@ -1,10 +1,7 @@
-// Embedded into the generated Zig program. Calls consume their arguments.
-// Helpers borrow values and acquire an independent owner for each result.
 const Builtins = struct {
     const eq = std.mem.eql;
     const nan = std.math.nan(f64);
     const inf = std.math.inf(f64);
-
     fn arg(args: []const V, i: usize) V {
         return if (i < args.len) args[i] else .undef;
     }
@@ -56,7 +53,6 @@ const Builtins = struct {
         if (comptime eq(u8, name, "log10")) return num(@log10(x));
         return NumberBuiltin.mathExtra(name, args);
     }
-
     fn integer(v: V) f64 {
         const n = v.numeric();
         return if (std.math.isNan(n)) 0 else @trunc(n);
@@ -206,6 +202,11 @@ const Builtins = struct {
         if (comptime feat.regex) {
             if (comptime eq(u8, name, "regex_new")) return RegexBuiltin.create(args, true);
             if (comptime eq(u8, name, "regex_call")) return RegexBuiltin.create(args, false);
+            if (comptime eq(u8, name, "regex_lit_test")) return RegexCache.litTest(args);
+            if (comptime eq(u8, name, "regex_lit_exec")) return RegexCache.litExec(args);
+            if (comptime eq(u8, name, "regex_lit_search")) return RegexCache.litSearch(args);
+            if (comptime eq(u8, name, "regex_lit_replace")) return RegexCache.litReplace(args);
+            if (comptime eq(u8, name, "regex_lit_split")) return RegexCache.litSplit(args);
         }
         if (comptime feat.async_rt) {
             if (comptime eq(u8, name, "array_fromAsync")) return AsyncIterOps.arrayFromAsync(args);
@@ -403,40 +404,26 @@ const Builtins = struct {
         const has_col = comptime hasCollectionMethod(name);
         if (comptime !has_has_own and !has_str and !has_num and !has_bool and !has_fn and !has_col)
             return @call(.never_inline, dispatchUserMethod, .{ name, base, args });
-        const may_have_dyn = switch (base) {
-            .callable => true,
-            .collection => |c| ((comptime feat.proxy) and c.kind == .proxy) or c.kind == .object or c.props != null or c.class_id != null,
-            else => false,
-        };
-        if (may_have_dyn) {
-            if (@call(.never_inline, dispatchDynamicMethod, .{ name, base, args })) |res| return res;
-        }
+        const may_have_dyn = base == .callable or (base == .collection and (((comptime feat.proxy) and base.collection.kind == .proxy) or base.collection.kind == .object or base.collection.props != null or base.collection.class_id != null));
+        if (may_have_dyn) if (@call(.never_inline, dispatchDynamicMethod, .{ name, base, args })) |res| return res;
         defer base.drop();
         defer release(args);
         if (comptime has_has_own) return Objects.objectHasOwn(&.{ base.read(), arg(args, 0).read() });
-        if (comptime has_str) if (base == .str) {
-            if (comptime feat.intl and eq(u8, name, "normalize")) return IntlBuiltin.stringNormalize(base, args);
-            if (comptime feat.intl and eq(u8, name, "localeCompare")) return IntlBuiltin.stringLocaleCompare(base, args);
-            return string(name, base, args);
-        };
-        if (comptime has_num) if (base == .num) {
-            if (comptime feat.intl and eq(u8, name, "toLocaleString")) return IntlBuiltin.numberToLocaleString(base, args);
-            return NumberBuiltin.numberMethod(name, base.num, args);
-        };
+        if (comptime has_str) if (base == .str) return if (comptime feat.intl and eq(u8, name, "normalize")) IntlBuiltin.stringNormalize(base, args) else if (comptime feat.intl and eq(u8, name, "localeCompare")) IntlBuiltin.stringLocaleCompare(base, args) else string(name, base, args);
+        if (comptime has_num) if (base == .num) return if (comptime feat.intl and eq(u8, name, "toLocaleString")) IntlBuiltin.numberToLocaleString(base, args) else NumberBuiltin.numberMethod(name, base.num, args);
         if (comptime has_bool) if (base == .boolean) return str(if (base.boolean) "true" else "false");
         if (comptime has_fn) if (base == .callable) return FuncProtoOps.method(name, base, args);
         if (comptime has_col) if (base == .collection) return dispatchCollectionMethod(name, base, args);
         @call(.never_inline, CallableProps.failMethod, .{ name, base });
     }
-
     const iterate = BuiltinArray.iterate;
     const array = BuiltinArray.array;
-
-    inline fn isAscii(bytes: []const u8) bool {
-        for (bytes) |b| if (b >= 0x80) return false;
+    fn isAscii(bytes: []const u8) bool {
+        var i: usize = 0;
+        while (i + 8 <= bytes.len) : (i += 8) if ((std.mem.readInt(u64, bytes[i..][0..8], .little) & 0x8080808080808080) != 0) return false;
+        while (i < bytes.len) : (i += 1) if (bytes[i] >= 0x80) return false;
         return true;
     }
-    // Text is stored as UTF-8. JavaScript offsets count UTF-16 code units.
     fn units(bytes: []const u8) []u16 {
         return std.unicode.utf8ToUtf16LeAlloc(allocator, bytes) catch fail("invalid UTF-8");
     }
@@ -445,12 +432,29 @@ const Builtins = struct {
         if (s.len == 1 and s[0] < 128) return str(ascii_chars[s[0]..][0..1]);
         return String.adopt(std.unicode.utf16LeToUtf8Alloc(allocator, s) catch fail("isolated UTF-16 surrogate"));
     }
-    fn stringProperty(bytes: []const u8, key: []const u8) V {
-        if (eq(u8, key, "length")) return size(if (isAscii(bytes)) bytes.len else std.unicode.calcUtf16LeLen(bytes) catch fail("invalid UTF-8"));
+    inline fn charCodeAtFast(base: V, idx: V, comptime own_idx: bool) V {
+        if (base == .str and idx == .num and String.isAscii(base.str)) {
+            const n = if (std.math.isNan(idx.num)) 0.0 else @trunc(idx.num);
+            if (n < 0.0 or n >= @as(f64, @floatFromInt(base.str.bytes.len))) return num(nan);
+            return size(base.str.bytes[@intFromFloat(n)]);
+        }
+        return method("charCodeAt", base.read(), &.{if (own_idx) idx else idx.read()});
+    }
+    inline fn pushFast(base: V, val: V) V {
+        if (base == .collection and base.collection.kind == .array and val != .collection and !base.collection.is_frozen and base.collection.is_extensible) {
+            base.collection.resizeItems(base.collection.items.len + 1);
+            base.collection.items[base.collection.items.len - 1] = val;
+            return size(base.collection.items.len);
+        }
+        return method("push", base.read(), &.{val});
+    }
+    fn stringProperty(s_val: String, key: []const u8) V {
+        const bytes = s_val.bytes;
+        if (eq(u8, key, "length")) return size(if (String.isAscii(s_val)) bytes.len else std.unicode.calcUtf16LeLen(bytes) catch fail("invalid UTF-8"));
         if (key.len == 0 or (key.len > 1 and key[0] == '0')) return .undef;
         for (key) |c| if (c < '0' or c > '9') return .undef;
         const i = std.fmt.parseInt(usize, key, 10) catch return .undef;
-        if (isAscii(bytes)) return if (i < bytes.len) str(ascii_chars[bytes[i]..][0..1]) else .undef;
+        if (String.isAscii(s_val)) return if (i < bytes.len) str(ascii_chars[bytes[i]..][0..1]) else .undef;
         const s = units(bytes);
         defer allocator.free(s);
         return if (i < s.len) fromUnits(s[i..][0..1]) else .undef;
@@ -468,17 +472,15 @@ const Builtins = struct {
         if (comptime eq(u8, name, "isWellFormed")) return boolean(true);
         if (comptime eq(u8, name, "repeat")) return StringExtra.repeat(base, args);
         if (comptime eq(u8, name, "concat")) return StringExtra.concat(base, args);
-        if (comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toUpperCase") or eq(u8, name, "toLocaleLowerCase") or eq(u8, name, "toLocaleUpperCase"))
-            return StringExtra.changeCase(base, comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toLocaleLowerCase"));
-        if (comptime eq(u8, name, "trim") or eq(u8, name, "trimStart") or eq(u8, name, "trimLeft") or eq(u8, name, "trimEnd") or eq(u8, name, "trimRight"))
-            return StringExtra.trimUtf8(name, base);
+        if (comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toUpperCase") or eq(u8, name, "toLocaleLowerCase") or eq(u8, name, "toLocaleUpperCase")) return StringExtra.changeCase(base, comptime eq(u8, name, "toLowerCase") or eq(u8, name, "toLocaleLowerCase"));
+        if (comptime eq(u8, name, "trim") or eq(u8, name, "trimStart") or eq(u8, name, "trimLeft") or eq(u8, name, "trimEnd") or eq(u8, name, "trimRight")) return StringExtra.trimUtf8(name, base);
         if (comptime eq(u8, name, "startsWith") or eq(u8, name, "endsWith") or eq(u8, name, "includes")) {
             if (args.len <= 1 or args[1] == .undef) return StringExtra.searchUtf8NoPos(name, bytes, arg(args, 0));
         }
         if (comptime eq(u8, name, "split")) {
             if (StringExtra.splitUtf8(base, arg(args, 0), arg(args, 1))) |res| return res;
         }
-        if (isAscii(bytes)) if (StringExtra.unitMethod(u8, name, base, bytes, args)) |res| return res;
+        if (String.isAscii(base.str)) if (StringExtra.unitMethod(u8, name, base, bytes, args)) |res| return res;
         return @call(.never_inline, stringUtf16, .{ name, base, bytes, args });
     }
 };

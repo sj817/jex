@@ -19,6 +19,7 @@ const CharRange = struct { lo: u32, hi: u32 };
 const CharClass = struct {
     negated: bool = false,
     exact: bool = false,
+    ascii_mask: u128 = 0,
     ranges: []CharRange = &.{},
     digit: bool = false,
     not_digit: bool = false,
@@ -68,6 +69,11 @@ const RegexObject = struct {
     group_names: []?[]u8,
     has_named_groups: bool,
     last_index: f64 = 0.0,
+    fast_alt_mask: u128 = 0,
+    fast_base_mask: u128 = 0,
+    fast_pref_count: u8 = 0,
+    fast_pref_lens: [4]u8 = .{ 0, 0, 0, 0 },
+    fast_prefs: [4][12]u8 = undefined,
 
     fn deinit(self: *RegexObject) void {
         allocator.free(self.source);
@@ -96,6 +102,11 @@ const RegexObject = struct {
             .group_names = RegexExt.cloneGroupNames(self.group_names),
             .has_named_groups = self.has_named_groups,
             .last_index = self.last_index,
+            .fast_alt_mask = self.fast_alt_mask,
+            .fast_base_mask = self.fast_base_mask,
+            .fast_pref_count = self.fast_pref_count,
+            .fast_pref_lens = self.fast_pref_lens,
+            .fast_prefs = self.fast_prefs,
         };
         return copy;
     }
@@ -543,7 +554,7 @@ const RegexParser = struct {
     }
 
     fn compileResult(pattern_utf8: []const u8, flags_utf8: []const u8) CompileErr!*RegexObject {
-        const parsed_flags = RegexBuiltin.parseFlags(flags_utf8) orelse return error.InvalidFlags;
+        const parsed_flags = RegexCache.parseFlags(flags_utf8) orelse return error.InvalidFlags;
         const pat_u16 = Builtins.units(pattern_utf8);
         defer allocator.free(pat_u16);
         const scanned = RegexExt.scanGroups(pat_u16, parsed_flags.flags.unicode_sets) catch {
@@ -570,7 +581,7 @@ const RegexParser = struct {
         _ = p.emit(.match);
         const obj = allocator.create(RegexObject) catch @panic("out of memory");
         obj.* = .{
-            .source = RegexBuiltin.escapeSource(pattern_utf8, parsed_flags.flags.unicode_sets),
+            .source = RegexCache.escapeSource(pattern_utf8, parsed_flags.flags.unicode_sets),
             .flags_str = parsed_flags.str,
             .flags = parsed_flags.flags,
             .code = p.code.toOwnedSlice(allocator) catch @panic("out of memory"),

@@ -19,6 +19,24 @@ const String = struct {
     const Header = extern struct { refs: usize, alloc_len: usize };
     const ExtHeader = extern struct { refs: usize, base_ptr: [*]u8, alloc_len: usize };
     const max_shared_alloc: usize = 4096;
+    const len_shift = @bitSizeOf(usize) - 2;
+    const len_mask: usize = (@as(usize, 1) << len_shift) - 1;
+    inline fn isAscii(s: String) bool {
+        if (use_arc and s.owner != 0) {
+            const addr = s.owner & ~@as(usize, 1);
+            const is_inl = (s.owner & 1) != 0;
+            const rp: *usize = if (is_inl) &@as(*Header, @ptrFromInt(addr)).alloc_len else &@as(*ExtHeader, @ptrFromInt(addr)).alloc_len;
+            const f = rp.* >> len_shift;
+            if (f == 1) return true;
+            const plen = rp.* & len_mask;
+            if (f == 0) {
+                const ok = Builtins.isAscii((if (is_inl) @as([*]const u8, @ptrFromInt(addr + @sizeOf(Header))) else @as(*ExtHeader, @ptrFromInt(addr)).base_ptr)[0..plen]);
+                rp.* = plen | (@as(usize, if (ok) 1 else 2) << len_shift);
+                if (ok or s.bytes.len == plen) return ok;
+            }
+        }
+        return Builtins.isAscii(s.bytes);
+    }
     bytes: []const u8,
     owner: if (use_arc) usize else bool = if (use_arc) 0 else false,
     fn allocInline(len: usize) struct { dst: []u8, owner: usize } {
@@ -81,10 +99,7 @@ const String = struct {
         if (use_arc) {
             if (base.owner == 0) return str(sub);
             const addr = base.owner & ~@as(usize, 1);
-            const alloc_len = if ((base.owner & 1) != 0)
-                @as(*const Header, @ptrFromInt(addr)).alloc_len
-            else
-                @as(*const ExtHeader, @ptrFromInt(addr)).alloc_len;
+            const alloc_len = (if ((base.owner & 1) != 0) @as(*const Header, @ptrFromInt(addr)).alloc_len else @as(*const ExtHeader, @ptrFromInt(addr)).alloc_len) & len_mask;
             if (alloc_len <= max_shared_alloc or sub.len >= (alloc_len + 3) / 4) {
                 @as(*usize, @ptrFromInt(addr)).* += 1;
                 return .{ .str = .{ .bytes = sub, .owner = base.owner } };
@@ -98,7 +113,7 @@ const String = struct {
         if (use_arc) {
             if ((s.owner & 1) != 0) {
                 const base: [*]align(@alignOf(Header)) u8 = @ptrFromInt(s.owner & ~@as(usize, 1));
-                const alloc_len = @as(*const Header, @ptrCast(base)).alloc_len;
+                const alloc_len = @as(*const Header, @ptrCast(base)).alloc_len & len_mask;
                 if (report_memory) {
                     freed += 1;
                     live_bytes -= alloc_len;
@@ -108,9 +123,9 @@ const String = struct {
                 const ext: *ExtHeader = @ptrFromInt(s.owner);
                 if (report_memory) {
                     freed += 1;
-                    live_bytes -= ext.alloc_len;
+                    live_bytes -= ext.alloc_len & len_mask;
                 }
-                allocator.free(ext.base_ptr[0..ext.alloc_len]);
+                allocator.free(ext.base_ptr[0 .. ext.alloc_len & len_mask]);
                 allocator.destroy(ext);
             }
         } else {
@@ -126,7 +141,6 @@ var allocated: usize = 0;
 var freed: usize = 0;
 var live_bytes: usize = 0;
 var peak_bytes: usize = 0;
-
 const Frame = struct {
     receiver: V = .undef,
     args: []const V,
@@ -180,7 +194,6 @@ const Callable = struct {
         return self.call(args);
     }
 };
-
 const V = union(enum) {
     undef,
     nil,
@@ -189,7 +202,6 @@ const V = union(enum) {
     str: String,
     collection: *Collection,
     callable: Callable,
-
     fn storage(v: V) ?*Collection {
         return switch (v) {
             .collection => v.collection,
@@ -197,7 +209,6 @@ const V = union(enum) {
             else => null,
         };
     }
-
     fn readNoArc(v: V) V {
         if (v == .callable) {
             var c = v.callable;
@@ -275,7 +286,6 @@ const V = union(enum) {
         slot.drop();
         slot.* = next;
     }
-
     fn truth(v: V) bool {
         defer v.drop();
         return v.truthy();
@@ -362,7 +372,6 @@ const V = union(enum) {
         };
     }
 };
-
 var pending: ?V = null;
 var process_exiting: bool = false;
 var process_exit_code: u8 = 0;
@@ -476,12 +485,13 @@ fn argument(i: usize) V {
 fn runCleanup() void {
     dropGlobals();
     inline for (.{
-        .{ feat.proc_more, ProcessExtra39 }, .{ feat.process_binding, NodeProcessBinding }, .{ feat.napi, NodeNapi },               .{ feat.async_rt, PerfHist },
-        .{ feat.http_node, NodeHttpAgent },  .{ feat.net or feat.mc, NodeNetWt39 },         .{ feat.sqlite, NodeSqlite },           .{ feat.brotli, NodeZlibBrotli },
-        .{ feat.events, ProcessEvents },     .{ feat.binary, ObjectUrlRegistry },           .{ feat.fs_os, NodeFs37 },              .{ feat.fs_os, FsFdTable },
-        .{ feat.proxy, ProxyOps },           .{ feat.weak, WeakRuntime },                   .{ feat.symbol, SymbolRuntime },        .{ feat.util_web, ConsoleExtra },
-        .{ feat.util_web, NodeTtyStreams },  .{ feat.als_diag, AsyncHooksRuntime },         .{ feat.mod_builtin, NodeModuleHooks }, .{ @hasDecl(ProcessBuiltin, "cleanup"), ProcessBuiltin },
-        .{ true, CallStack },                .{ true, Objects },                            .{ true, CallableProps },               .{ true, CollectionPool },
+        .{ feat.proc_more, ProcessExtra39 },                      .{ feat.process_binding, NodeProcessBinding }, .{ feat.napi, NodeNapi },              .{ feat.async_rt, PerfHist },
+        .{ feat.http_node, NodeHttpAgent },                       .{ feat.net or feat.mc, NodeNetWt39 },         .{ feat.sqlite, NodeSqlite },          .{ feat.brotli, NodeZlibBrotli },
+        .{ feat.events, ProcessEvents },                          .{ feat.binary, ObjectUrlRegistry },           .{ feat.fs_os, NodeFs37 },             .{ feat.fs_os, FsFdTable },
+        .{ feat.regex, RegexCache },                              .{ feat.proxy, ProxyOps },                     .{ feat.weak, WeakRuntime },           .{ feat.symbol, SymbolRuntime },
+        .{ feat.util_web, ConsoleExtra },                         .{ feat.util_web, NodeTtyStreams },            .{ feat.als_diag, AsyncHooksRuntime }, .{ feat.mod_builtin, NodeModuleHooks },
+        .{ @hasDecl(ProcessBuiltin, "cleanup"), ProcessBuiltin }, .{ true, CallStack },                          .{ true, Objects },                    .{ true, CallableProps },
+        .{ true, CollectionPool },
     }) |entry_c| if (comptime entry_c[0]) entry_c[1].cleanup();
 }
 pub fn main(init: std.process.Init.Minimal) !void {

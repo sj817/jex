@@ -109,7 +109,7 @@ const CollectionOps = struct {
         if (base == .collection) return getCollectionProp(base, base.collection, name, ic);
         if (base == .callable) return CallableProps.getProp(base, str(name));
         if (base == .str) {
-            const sv = Builtins.stringProperty(base.str.bytes, name);
+            const sv = Builtins.stringProperty(base.str, name);
             if (sv != .undef or (comptime !feat.obj_extra)) return sv;
             const sp = Objects.protoSentinel(2, &.{});
             defer sp.drop();

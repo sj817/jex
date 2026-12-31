@@ -1,6 +1,6 @@
 # Jex
 
-`JavaScript → Executable` · **`v0.1.0-alpha.66`** · Windows x64
+`JavaScript → Executable` · **`v0.1.0-alpha.67`** · Windows x64
 
 将 TypeScript / JavaScript 提前编译（AOT）为独立原生机器码可执行文件
 
@@ -117,14 +117,19 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 
 > 当前已完成非阻塞 `WSAPoll`/`poll` HTTP/1.1 引擎、HTTP 对象与缓冲池化、`pollWait` 栈缓冲、状态行常量快路径、Express 4/5 零正则路由及 Koa/Fastify 热路径精简，结合 IR 小函数内联、SRA/SoA、16 槽位内联对象池、`DefineIC` 与直接 C 寄存器传参 ABI；Web 基准表为持久连接 Keep-Alive 顺序与 32 并发 `req/s`（含 `--memory-stats`），以下数据基于当前空载宿主实测，不代表最终性能
 
-31 包基准：**23/31** 零修改直编通过（含 641 模块 `lodash-es`、73 模块 `yaml`、55 模块 `qs`、`cors`、`lru-cache`、`p-limit`），配合内置 `compat/` 全量 **31/31** 0 泄漏；全量回归 **449** 项测试用例 + **250** 项无效源码 / **273** 项 no-ARC 写入 / **87** 项运行期拒绝 / **10** 项未捕获异常全部 0 泄漏通过（`FIB_ZIG_LINES = 5984`）
+31 包基准：**23/31** 零修改直编通过（含 641 模块 `lodash-es`、73 模块 `yaml`、55 模块 `qs`、`cors`、`lru-cache`、`p-limit`），配合内置 `compat/` 全量 **31/31** 0 泄漏；全量回归 **454** 项测试用例 + **249** 项无效源码 / **273** 项 no-ARC 写入 / **87** 项运行期拒绝 / **10** 项未捕获异常全部 0 泄漏通过（`FIB_ZIG_LINES = 5980`）
 
-多模块 TS/CLI 端到端基准（`marked@18.4.5`）：16 模块原生 TS 源码 `--no-builtin-compat` 直编 `49.30s` / `4.52 MB`；默认无环桥接 CLI `32.02s` / `2.82 MB`，`128 KB` GFM 校验 `PASS (0B 187287/187287)`
+多模块 TS/CLI 端到端基准（`marked@18.4.5`）：16 模块原生 TS 源码 `--no-builtin-compat` 直编 `53.67s` / `4.63 MB`；默认无环桥接 CLI `42.99s` / `3.76 MB`，`128 KB` GFM 校验 `PASS (0B 167/167)`
 
 | 多模块 CLI（`marked@18.4.5`, `--fast`） | `--version` (ms) | `4 KB` CLI (ms) | `128 KB` CLI (ms / MB/s) | 批处理 `200×32KB` (ms / MB/s / docs/s) |
 | --- | ---: | ---: | ---: | ---: |
-| Node 24 | 110.7 | 123.7 | 152.4 (0.82 MB/s) | 437.9 (14.27 MB/s, 457 docs/s) |
-| Jex Native (`--fast`) | 25.9 | 30.2 | 115.1 (1.09 MB/s) | 3885.4 (1.61 MB/s, 51 docs/s) |
+| Node 24 | 112.6 | 125.0 | 156.2 (0.80 MB/s) | 439.4 (14.22 MB/s, 455 docs/s) |
+| Jex Native (`--fast`) | 35.7 | 36.6 | 38.5 (3.25 MB/s) | 357.2 (17.50 MB/s, 560 docs/s) |
+
+| 分层后端（`hono-conduit-67`, 15 模块 Hono + Zod + SQLite + Crypto） | 体积 | 冷启动 (ms) | Keep-Alive 顺序 req/s | 32 并发 req/s |
+| --- | ---: | ---: | ---: | ---: |
+| Node 24 | - | 280.2 | 2203 | 2483 |
+| Jex Native (`--fast`, 44 模块, `0B 5710/5710`) | 8.13 MB | 69.4 | 3381 | 4648 |
 
 | 计算基准（`--fast`） | Node 24 计算 | Jex 计算 | 提速 | 端到端（Node / Jex） |
 | --- | ---: | ---: | ---: | ---: |

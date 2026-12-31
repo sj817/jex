@@ -216,6 +216,7 @@ function inferSlotSpecialExpr(ir: IR, ctx: SlotCtx): ValType {
       if (name === 'split' && !ctx.opts.hasProxy) return 'arr'
     }
     if (name === 'push' && bt === 'arr' && !ctx.opts.hasProxy) return 'num'
+    if (name === 'join' && bt === 'arr' && !ctx.opts.hasProxy) return 'str'
     return 'any'
   }
   if (op === 'call') return inferSlotCall(ir, ctx)
@@ -243,7 +244,7 @@ function inferSlotExpr(ir: IR, ctx: SlotCtx): ValType {
   if (op === 'parameter') {
     const idx = ir[1]
     const pt = typeof idx === 'number' ? ctx.inter.params[ctx.fnId]?.[idx] : undefined
-    return pt && pt !== 'unseen' ? pt : 'any'
+    return pt && (pt !== 'unseen' || !ctx.inter.frozen) ? pt : 'any'
   }
   if (op === 'global') {
     const g = ir[1]
@@ -253,7 +254,10 @@ function inferSlotExpr(ir: IR, ctx: SlotCtx): ValType {
   }
   if (op === 'local') {
     const s = ir[1]
-    return typeof s === 'number' && s >= 0 && s < ctx.slots && ctx.types[s] !== 'unseen'
+    return typeof s === 'number' &&
+      s >= 0 &&
+      s < ctx.slots &&
+      (ctx.types[s] !== 'unseen' || !ctx.inter.frozen)
       ? ctx.types[s]
       : 'any'
   }
@@ -272,6 +276,8 @@ function inferSlotExpr(ir: IR, ctx: SlotCtx): ValType {
     const lt = inferChild(ir[1], ctx)
     const rt = inferChild(ir[2], ctx)
     if (op === '+') {
+      if (lt === 'unseen' || rt === 'unseen')
+        return lt === 'any' || rt === 'any' || ctx.inter.frozen ? 'any' : 'unseen'
       if (isNonStrPrim(lt) && isNonStrPrim(rt)) return 'num'
       const strConcat = (isStrType(lt) && isPrimOrStr(rt)) || (isStrType(rt) && isPrimOrStr(lt))
       return !ctx.opts.hasSymbol && strConcat ? 'str' : 'any'
@@ -512,7 +518,7 @@ function buildInterInfo(
     frozen: false,
     changed: true,
   }
-  for (let pass = 0; pass < 8 && inter.changed; pass++) {
+  for (let pass = 0; pass < 24 && inter.changed; pass++) {
     inter.changed = false
     for (let id = 0; id < fns.length; id++) {
       if (!called[id] || fns[id].length !== 3) continue

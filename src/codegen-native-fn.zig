@@ -6,7 +6,6 @@ const bitwise = @import("codegen-bitwise.zig");
 const Json = std.json.Value;
 const S = []const u8;
 const WriteError = std.Io.Writer.Error;
-
 fn at(n: Json, i: usize) Json {
     return n.array.items[i];
 }
@@ -19,7 +18,6 @@ fn is(a: S, b: S) bool {
 fn uses(code: S, needle: S) bool {
     return std.mem.indexOf(u8, code, needle) != null;
 }
-
 pub const NativeMeta = struct {
     num_fns: []const Json = &.{},
     bool_fns: []const Json = &.{},
@@ -34,7 +32,6 @@ pub const NativeMeta = struct {
     str_slots: []const Json = &.{},
     arr_slots: []const Json = &.{},
     num_arr_slots: []const Json = &.{},
-
     fn getArr(o: std.json.ObjectMap, key: S) []const Json {
         return if (o.get(key)) |v| (if (v == .array) v.array.items else &.{}) else &.{};
     }
@@ -57,7 +54,6 @@ pub const NativeMeta = struct {
         return id != 0 and hasInt(@field(self, field), id);
     }
 };
-
 fn emitNumArrHelper(out: *std.Io.Writer) WriteError!void {
     try out.writeAll(
         \\    const NumArr = struct {
@@ -89,23 +85,22 @@ fn emitNumArrHelper(out: *std.Io.Writer) WriteError!void {
         \\
     );
 }
-
 fn emitStrAndArrHelpers(out: *std.Io.Writer, code: S) WriteError!void {
     const need_cc = uses(code, "NativeMath.strCharCodeAt");
     const need_sm = uses(code, "NativeMath.StrMeta") or uses(code, "NativeMath.strLenCached(") or uses(code, "NativeMath.strLenI32(") or uses(code, "NativeMath.strCharCodeAtCached(") or uses(code, "NativeMath.strCharCodeAtI32(") or uses(code, "NativeMath.strCharCodeAtU32(");
-    if (need_sm) try out.writeAll("    const StrMeta = struct { len: usize = 0, ascii: bool = false, valid: bool = false, fn fill(self: *StrMeta, b: []const u8) void { self.ascii = Builtins.isAscii(b); self.len = if (self.ascii) b.len else (std.unicode.calcUtf16LeLen(b) catch fail(\"invalid UTF-8\")); self.valid = true; } };\n");
+    if (need_sm) try out.writeAll("    const StrMeta = struct { len: usize = 0, ascii: bool = false, valid: bool = false, fn fill(self: *StrMeta, v: V) void { const b = v.str.bytes; self.ascii = String.isAscii(v.str); self.len = if (self.ascii) b.len else (std.unicode.calcUtf16LeLen(b) catch fail(\"invalid UTF-8\")); self.valid = true; } };\n");
     if (need_cc) try out.writeAll("    fn utf16CodeAt(b: []const u8, target: usize) f64 { var i: usize = 0; var u: usize = 0; while (i < b.len) { const n = std.unicode.utf8ByteSequenceLength(b[i]) catch fail(\"invalid UTF-8\"); if (i + n > b.len) fail(\"invalid UTF-8\"); const cp = std.unicode.utf8Decode(b[i..][0..n]) catch fail(\"invalid UTF-8\"); i += n; if (cp <= 0xFFFF) { if (u == target) return @floatFromInt(cp); u += 1; } else { const adj = cp - 0x10000; if (u == target) return @floatFromInt(0xD800 + (adj >> 10)); if (u + 1 == target) return @floatFromInt(0xDC00 + (adj & 0x3FF)); u += 2; } } return std.math.nan(f64); }\n");
     const need_agf = uses(code, "NativeMath.arrGetF64Num(");
     if (need_agf or uses(code, "NativeMath.arrGetNum(")) try out.writeAll("    inline fn arrGetNum(v: V, idx_f: f64) V { const c = v.collection; if (idx_f >= 0.0 and idx_f < @as(f64, @floatFromInt(c.items.len))) { const i: usize = @intFromFloat(idx_f); if (@as(f64, @floatFromInt(i)) == idx_f) { const it = c.items[i]; return if (it == .num or it == .boolean or it == .nil or it == .undef) it else it.read(); } } if (idx_f >= 0.0 and idx_f < 4294967295.0 and @trunc(idx_f) == idx_f and c.props == null) return .undef; return @call(.never_inline, ShapeTable.getNumSlow, .{ v, idx_f }); }\n");
     if (uses(code, "NativeMath.arrSetNum(") or uses(code, "NativeMath.arrSetI32(") or uses(code, "NativeMath.arrSetU32(")) try out.writeAll("    inline fn arrSetAt(v: V, c: *Collection, i: usize, idx_f: f64, val: V) void { if (val != .collection and val != .callable) { const dst = &c.items[i]; if (dst.* != .num and (dst.* == .str or dst.* == .collection or dst.* == .callable)) @call(.never_inline, V.drop, .{dst.*}); dst.* = val; return; } if (comptime use_arc) { if (val == .collection and c.refs == 1 and !c.has_weak and val.collection.id != c.id) { c.items[i].replace(val); return; } } @call(.never_inline, ShapeTable.setNumSlow, .{ v, idx_f, val }); }\n");
     inline for (.{
-        .{ "NativeMath.strLen(", "    inline fn strLen(v: V) f64 { if (v != .str) return std.math.nan(f64); const b = v.str.bytes; return @floatFromInt(if (Builtins.isAscii(b)) b.len else (std.unicode.calcUtf16LeLen(b) catch fail(\"invalid UTF-8\"))); }\n" },
-        .{ "NativeMath.strLenCached(", "    inline fn strLenCached(v: V, m: *StrMeta) f64 { if (!m.valid) m.fill(v.str.bytes); return @floatFromInt(m.len); }\n" },
-        .{ "NativeMath.strLenI32(", "    inline fn strLenI32(v: V, m: *StrMeta) i32 { if (!m.valid) m.fill(v.str.bytes); return @intCast(m.len); }\n" },
-        .{ "NativeMath.strCharCodeAt(", "    inline fn strCharCodeAt(v: V, idx_f: f64) f64 { const b = v.str.bytes; const n = if (std.math.isNan(idx_f)) 0.0 else @trunc(idx_f); if (n < 0.0 or n >= @as(f64, @floatFromInt(b.len))) return std.math.nan(f64); const i: usize = @intFromFloat(n); return if (Builtins.isAscii(b)) @floatFromInt(b[i]) else @call(.never_inline, utf16CodeAt, .{ b, i }); }\n" },
-        .{ "NativeMath.strCharCodeAtCached(", "    inline fn strCharCodeAtCached(v: V, m: *StrMeta, idx_f: f64) f64 { if (!m.valid) m.fill(v.str.bytes); const n = if (idx_f >= 0.0 and idx_f < @as(f64, @floatFromInt(m.len))) idx_f else if (std.math.isNan(idx_f) or (idx_f > -1.0 and idx_f < 0.0)) 0.0 else return std.math.nan(f64); if (m.len == 0) return std.math.nan(f64); const i: usize = @intFromFloat(n); return if (m.ascii) @floatFromInt(v.str.bytes[i]) else @call(.never_inline, utf16CodeAt, .{ v.str.bytes, i }); }\n" },
-        .{ "NativeMath.strCharCodeAtI32(", "    inline fn strCharCodeAtI32(v: V, m: *StrMeta, idx: i32) f64 { if (!m.valid) m.fill(v.str.bytes); if (idx < 0) return std.math.nan(f64); const i: usize = @intCast(idx); if (i >= m.len) return std.math.nan(f64); return if (m.ascii) @floatFromInt(v.str.bytes[i]) else @call(.never_inline, utf16CodeAt, .{ v.str.bytes, i }); }\n" },
-        .{ "NativeMath.strCharCodeAtU32(", "    inline fn strCharCodeAtU32(v: V, m: *StrMeta, idx: u32) f64 { if (!m.valid) m.fill(v.str.bytes); if (idx >= m.len) return std.math.nan(f64); return if (m.ascii) @floatFromInt(v.str.bytes[idx]) else @call(.never_inline, utf16CodeAt, .{ v.str.bytes, idx }); }\n" },
+        .{ "NativeMath.strLen(", "    inline fn strLen(v: V) f64 { if (v != .str) return std.math.nan(f64); const b = v.str.bytes; return @floatFromInt(if (String.isAscii(v.str)) b.len else (std.unicode.calcUtf16LeLen(b) catch fail(\"invalid UTF-8\"))); }\n" },
+        .{ "NativeMath.strLenCached(", "    inline fn strLenCached(v: V, m: *StrMeta) f64 { if (!m.valid) m.fill(v); return @floatFromInt(m.len); }\n" },
+        .{ "NativeMath.strLenI32(", "    inline fn strLenI32(v: V, m: *StrMeta) i32 { if (!m.valid) m.fill(v); return @intCast(m.len); }\n" },
+        .{ "NativeMath.strCharCodeAt(", "    inline fn strCharCodeAt(v: V, idx_f: f64) f64 { const b = v.str.bytes; const n = if (std.math.isNan(idx_f)) 0.0 else @trunc(idx_f); if (n < 0.0 or n >= @as(f64, @floatFromInt(b.len))) return std.math.nan(f64); const i: usize = @intFromFloat(n); return if (String.isAscii(v.str)) @floatFromInt(b[i]) else @call(.never_inline, utf16CodeAt, .{ b, i }); }\n" },
+        .{ "NativeMath.strCharCodeAtCached(", "    inline fn strCharCodeAtCached(v: V, m: *StrMeta, idx_f: f64) f64 { if (!m.valid) m.fill(v); const n = if (idx_f >= 0.0 and idx_f < @as(f64, @floatFromInt(m.len))) idx_f else if (std.math.isNan(idx_f) or (idx_f > -1.0 and idx_f < 0.0)) 0.0 else return std.math.nan(f64); if (m.len == 0) return std.math.nan(f64); const i: usize = @intFromFloat(n); return if (m.ascii) @floatFromInt(v.str.bytes[i]) else @call(.never_inline, utf16CodeAt, .{ v.str.bytes, i }); }\n" },
+        .{ "NativeMath.strCharCodeAtI32(", "    inline fn strCharCodeAtI32(v: V, m: *StrMeta, idx: i32) f64 { if (!m.valid) m.fill(v); if (idx < 0) return std.math.nan(f64); const i: usize = @intCast(idx); if (i >= m.len) return std.math.nan(f64); return if (m.ascii) @floatFromInt(v.str.bytes[i]) else @call(.never_inline, utf16CodeAt, .{ v.str.bytes, i }); }\n" },
+        .{ "NativeMath.strCharCodeAtU32(", "    inline fn strCharCodeAtU32(v: V, m: *StrMeta, idx: u32) f64 { if (!m.valid) m.fill(v); if (idx >= m.len) return std.math.nan(f64); return if (m.ascii) @floatFromInt(v.str.bytes[idx]) else @call(.never_inline, utf16CodeAt, .{ v.str.bytes, idx }); }\n" },
         .{ "NativeMath.fromCharCode1(", "    inline fn fromCharCode1(x: f64) V { const c: u16 = @truncate(u32Of(x)); return if (c < 128) str(ascii_chars[c..][0..1]) else @call(.never_inline, Builtins.fromUnits, .{@as([]const u16, &[_]u16{c})}); }\n" },
         .{ "NativeMath.arrLen(", "    inline fn arrLen(v: V) f64 { return if (v == .collection and v.collection.kind == .array) @floatFromInt(v.collection.items.len) else std.math.nan(f64); }\n" },
         .{ "NativeMath.arrGetI32(", "    inline fn arrGetI32(v: V, idx: i32) V { const c = v.collection; if (idx >= 0) { const i: usize = @intCast(idx); if (i < c.items.len) { const it = c.items[i]; return if (it == .num or it == .boolean or it == .nil or it == .undef) it else it.read(); } if (c.props == null) return .undef; } return @call(.never_inline, ShapeTable.getNumSlow, .{ v, @as(f64, @floatFromInt(idx)) }); }\n" },
@@ -119,7 +114,6 @@ fn emitStrAndArrHelpers(out: *std.Io.Writer, code: S) WriteError!void {
     }) |item| if (uses(code, item[0])) try out.writeAll(item[1]);
     if (uses(code, "NativeMath.NumArr")) try emitNumArrHelper(out);
 }
-
 pub fn emitHelpers(out: *std.Io.Writer, code: S) WriteError!void {
     if (!uses(code, "NativeMath.")) return;
     try out.writeAll("const NativeMath = struct {\n");
@@ -156,7 +150,6 @@ pub fn emitHelpers(out: *std.Io.Writer, code: S) WriteError!void {
     }) |item| if (uses(code, item[0])) try out.writeAll(item[1]);
     try out.writeAll("};\n");
 }
-
 pub fn definitelyReturns(n: Json) bool {
     if (n != .array or n.array.items.len == 0) return false;
     const op = tag(n);
@@ -171,14 +164,12 @@ pub fn definitelyReturns(n: Json) bool {
     }
     return is(op, "if") and args.len == 3 and definitelyReturns(args[1]) and definitelyReturns(args[2]);
 }
-
 fn emitPureBranch(e: anytype, n: Json, is_bool_ret: bool) WriteError!void {
     if (is(tag(n), "block")) return emitPureStmt(e, n, is_bool_ret);
     try e.put("{\n");
     try emitPureStmt(e, n, is_bool_ret);
     try e.put("}\n");
 }
-
 fn emitPureStmt(e: anytype, n: Json, is_bool_ret: bool) WriteError!void {
     const op = tag(n);
     const args = n.array.items[1..];
@@ -258,7 +249,6 @@ fn emitPureStmt(e: anytype, n: Json, is_bool_ret: bool) WriteError!void {
     }
     unreachable;
 }
-
 fn usesParam(items: []const Json, idx: i64) bool {
     for (items) |item| {
         if (item != .array or item.array.items.len < 2) continue;
@@ -267,7 +257,6 @@ fn usesParam(items: []const Json, idx: i64) bool {
     }
     return false;
 }
-
 pub fn emitSlotDecls(e: anytype, slots: usize) WriteError!void {
     var has_v_slot = false;
     for (0..slots) |s| {
@@ -278,7 +267,6 @@ pub fn emitSlotDecls(e: anytype, slots: usize) WriteError!void {
     }
     if (has_v_slot) try e.out.print("var vars: [{d}]V = undefined; _ = &vars;\n", .{slots});
 }
-
 pub fn emitPureFunction(e: anytype, n: Json, id: usize, is_bool: bool) WriteError!void {
     const arity: usize = @intCast(at(n, 0).integer);
     const slots: usize = @intCast(at(n, 1).integer);
@@ -324,7 +312,6 @@ pub fn emitDirectTrampoline(e: anytype, id: usize, arity: usize) WriteError!void
     for (0..arity) |i| try e.out.print("{s}Builtins.arg(frame.args, {d})", .{ if (i != 0) ", " else "", i });
     try e.put("); }\n");
 }
-
 pub fn knownNumArrSlot(e: anytype, n: Json) ?usize {
     if (e.async_mode or e.has_proxy or n != .array or n.array.items.len != 2 or !is(tag(n), "local") or at(n, 1) != .integer) return null;
     const s: usize = @intCast(at(n, 1).integer);
@@ -432,7 +419,6 @@ pub fn tryEmitNumArrCoerced(e: anytype, cur: Json) WriteError!bool {
     };
     return false;
 }
-
 fn lenI32Slot(e: anytype, n: Json) ?usize {
     if (e.async_mode or n != .array or n.array.items.len != 3 or !is(tag(n), "get")) return null;
     const k = at(n, 2);
@@ -442,13 +428,11 @@ fn lenI32Slot(e: anytype, n: Json) ?usize {
     const s: usize = @intCast(at(b, 1).integer);
     return if (e.isNumArrSlot(s) or e.isStrSlot(s) or (!e.has_proxy and e.isArrSlot(s))) s else null;
 }
-
 fn emitLenI32Slot(e: anytype, s: usize) WriteError!void {
     if (e.isNumArrSlot(s)) return e.out.print("@as(i32, @intCast(na_{d}.len))", .{s});
     if (e.isStrSlot(s)) return e.out.print("NativeMath.strLenI32(vars[{d}], &sm_{d})", .{ s, s });
     return e.out.print("@as(i32, @intCast(vars[{d}].collection.items.len))", .{s});
 }
-
 pub fn tryEmitLenCmp(e: anytype, cmp: S, a: Json, b: Json, pure: bool) WriteError!bool {
     if (pure) return false;
     const rev = if (bitwise.isProvablyI32(e, a, false)) false else if (bitwise.isProvablyI32(e, b, false)) true else return false;
@@ -460,13 +444,11 @@ pub fn tryEmitLenCmp(e: anytype, cmp: S, a: Json, b: Json, pure: bool) WriteErro
     try e.put(")");
     return true;
 }
-
 fn isStepInc(n: Json, s: usize) bool {
     if (n != .array or n.array.items.len == 0) return false;
     if (is(tag(n), "block") and n.array.items.len == 2) return isStepInc(at(n, 1), s);
     return is(tag(n), "discard") and n.array.items.len == 2 and at(n, 1) == .array and is(tag(at(n, 1)), "stepLocal") and at(at(n, 1), 1) == .integer and @as(usize, @intCast(at(at(n, 1), 1).integer)) == s and at(at(n, 1), 2).bool;
 }
-
 fn isSafeDenseBody(n: Json, arr_s: usize, idx_s: usize) bool {
     if (n != .array or n.array.items.len == 0) return true;
     const op = tag(n);
@@ -477,7 +459,6 @@ fn isSafeDenseBody(n: Json, arr_s: usize, idx_s: usize) bool {
     for (args) |ch| if (!isSafeDenseBody(ch, arr_s, idx_s)) return false;
     return true;
 }
-
 pub fn tryEmitDenseNumArrLoop(e: anytype, cond: Json, body: Json, update: Json) WriteError!bool {
     if (e.async_mode or e.dense_arr_slot != null or cond != .array or cond.array.items.len != 3 or !is(tag(cond), "<")) return false;
     const lhs = at(cond, 1);
@@ -500,7 +481,6 @@ pub fn tryEmitDenseNumArrLoop(e: anytype, cond: Json, body: Json, update: Json) 
     try e.put("}\n}\n");
     return true;
 }
-
 pub fn tryEmitDiscard(e: anytype, arg: Json) WriteError!bool {
     if (arg == .array and is(tag(arg), "stepLocal")) {
         const s: usize = @intCast(at(arg, 1).integer);
@@ -521,7 +501,6 @@ pub fn tryEmitDiscard(e: anytype, arg: Json) WriteError!bool {
     try e.put(";\n");
     return true;
 }
-
 pub fn tryEmitSlotOp(e: anytype, op: S, args: []const Json) WriteError!bool {
     if (is(op, "init") or is(op, "set")) {
         const s: usize = @intCast(args[0].integer);
@@ -568,6 +547,48 @@ pub fn tryEmitSlotOp(e: anytype, op: S, args: []const Json) WriteError!bool {
     if (is(op, "stepLocal") and e.isNumSlot(@intCast(args[0].integer))) {
         try e.put("num(");
         try native.emitNumStepLocal(e, @intCast(args[0].integer), args[1].bool, args[2].bool);
+        try e.put(")");
+        return true;
+    }
+    return false;
+}
+pub fn tryEmitFastMethod(e: anytype, args: []const std.json.Value) !bool {
+    const t = if (args[1] == .array and args[1].array.items.len > 0) args[1].array.items[0].string else return false;
+    if (!(std.mem.eql(u8, t, "local") or std.mem.eql(u8, t, "env") or std.mem.eql(u8, t, "global") or std.mem.eql(u8, t, "str"))) return false;
+    const mn = args[0].string;
+    if (args.len == 3 and std.mem.eql(u8, mn, "charCodeAt")) {
+        const arg_t = if (args[2] == .array and args[2].array.items.len > 0) args[2].array.items[0].string else "";
+        const bi = std.mem.eql(u8, arg_t, "local") or std.mem.eql(u8, arg_t, "env") or std.mem.eql(u8, arg_t, "global") or std.mem.eql(u8, arg_t, "num");
+        try e.put("Builtins.charCodeAtFast(");
+        try e.emitBorrowed(args[1]);
+        try e.put(", ");
+        if (bi) try e.emitBorrowed(args[2]) else try e.emit(args[2]);
+        try e.put(if (bi) ", false)" else ", true)");
+        return true;
+    }
+    if (args.len == 3 and std.mem.eql(u8, mn, "test")) {
+        const arg_t = if (args[2] == .array and args[2].array.items.len > 0) args[2].array.items[0].string else "";
+        const base_t = if (args[1] == .array and args[1].array.items.len > 0) args[1].array.items[0].string else "";
+        const b_ok = std.mem.eql(u8, base_t, "local") or std.mem.eql(u8, base_t, "env") or std.mem.eql(u8, base_t, "global");
+        const a_ok = std.mem.eql(u8, arg_t, "local") or std.mem.eql(u8, arg_t, "env") or std.mem.eql(u8, arg_t, "global") or std.mem.eql(u8, arg_t, "str");
+        if (b_ok and a_ok) {
+            try e.put("if (comptime feat.regex) RegexBuiltin.testFast(");
+            try e.emitBorrowed(args[1]);
+            try e.put(", ");
+            try e.emitBorrowed(args[2]);
+            try e.put(") else Builtins.method(\"test\", ");
+            try e.emit(args[1]);
+            try e.put(", &.{");
+            try e.emit(args[2]);
+            try e.put("})");
+            return true;
+        }
+    }
+    if (args.len == 3 and std.mem.eql(u8, mn, "push")) {
+        try e.put("Builtins.pushFast(");
+        try e.emitBorrowed(args[1]);
+        try e.put(", ");
+        try e.emit(args[2]);
         try e.put(")");
         return true;
     }

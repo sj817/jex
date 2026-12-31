@@ -1,5 +1,3 @@
-// Hidden Class (ShapeTable) transitions, 4-way polymorphic PropIC/MethodIC inline caches,
-// fast-path property read/write/index helpers, and no-ARC core container cloning.
 const PropIC = struct {
     const empty: u32 = std.math.maxInt(u32);
     shape_id: u32 = empty,
@@ -7,7 +5,6 @@ const PropIC = struct {
     alt_shapes: [3]u32 = @splat(empty),
     alt_slots: [3]u32 = @splat(0),
     next: u8 = 0,
-
     inline fn lookup(self: *const PropIC, shape: u32) ?u32 {
         if (self.shape_id == shape) return self.slot_idx;
         if (self.alt_shapes[0] == shape) return self.alt_slots[0];
@@ -117,7 +114,6 @@ const ShapeTable = struct {
         if (edges.len > 0) allocator.free(edges);
         edges = next;
     }
-
     fn insertTransition(parent: u32, key: []const u8, h: u32) u32 {
         if (key_buf.items.len + key.len > max_key_bytes) return dict_shape;
         if (edges.len == 0 or (@as(usize, edge_count) + 1) * 10 >= edges.len * 7) growEdges();
@@ -138,7 +134,6 @@ const ShapeTable = struct {
         if (key.len >= 4 and key[1] == 's' and (key[2] == 'g' or key[2] == 's') and key[3] == ':') return true;
         return std.mem.eql(u8, key, "\x00proto") or std.mem.eql(u8, key, "\x00ee");
     }
-
     fn transition(parent: u32, key: []const u8) u32 {
         if (parent == dict_shape or key.len == 0 or key.len > 65535 or isUnsafeSpecialKey(key)) return dict_shape;
         const h = hashEdge(parent, PropIndex.hashKey(key));
@@ -158,7 +153,6 @@ const ShapeTable = struct {
         if (next_shape >= max_shapes) return dict_shape;
         return insertTransition(parent, key, h);
     }
-
     fn makeObjCached(items: []const V, cache: *u32) V {
         const cached = cache.*;
         if (cached != 0 and cached != std.math.maxInt(u32)) {
@@ -175,7 +169,6 @@ const ShapeTable = struct {
         }
         return v;
     }
-
     fn initObject(self: *Collection) void {
         const items = self.items;
         if (items.len == 0) {
@@ -212,7 +205,6 @@ const ShapeTable = struct {
         }
         self.shape_id = shape;
     }
-
     inline fn getStrBorrowedIC(base: V, key: []const u8, ic: *PropIC) V {
         if (base == .collection) {
             const c = base.collection;
@@ -222,11 +214,10 @@ const ShapeTable = struct {
                     if (slot.* != .callable or slot.callable.env == null or slot.callable.env.?.owner_slots == 0)
                         return slot.read();
                 }
-            } else if (c.kind == .array and std.mem.eql(u8, key, "length")) {
-                return Builtins.size(c.items.len);
-            }
+            } else if (c.kind == .array and std.mem.eql(u8, key, "length")) return Builtins.size(c.items.len);
+            if (comptime feat.regex) if (c.kind == .regexp and std.mem.eql(u8, key, "lastIndex")) return num(c.data.regex.?.last_index);
         } else if (base == .str and std.mem.eql(u8, key, "length")) {
-            if (Builtins.isAscii(base.str.bytes)) return Builtins.size(base.str.bytes.len);
+            if (String.isAscii(base.str)) return Builtins.size(base.str.bytes.len);
         }
         return @call(.never_inline, getStrMissIC, .{ base, key, ic });
     }
@@ -251,6 +242,10 @@ const ShapeTable = struct {
                     }
                 }
             }
+            if (comptime feat.regex) if (c.kind == .regexp and std.mem.eql(u8, key, "lastIndex") and value == .num) {
+                c.data.regex.?.last_index = value.num;
+                return;
+            };
         }
         @call(.never_inline, setStrMissIC, .{ base, key, value, ic });
     }
@@ -259,7 +254,6 @@ const ShapeTable = struct {
         CollectionOps.setStrSlow(base, key, value, &probe);
         if (probe.shape_id != PropIC.empty) ic.record(probe.shape_id, probe.slot_idx);
     }
-
     inline fn getNumBorrowed(base: V, idx_f: f64) V {
         if (base == .collection) {
             const c = base.collection;
@@ -270,7 +264,6 @@ const ShapeTable = struct {
         }
         return @call(.never_inline, getNumSlow, .{ base, idx_f });
     }
-
     inline fn setNumBorrowed(base: V, idx_f: f64, value: V) void {
         if (base == .collection) {
             const c = base.collection;
@@ -297,13 +290,12 @@ const ShapeTable = struct {
         }
         @call(.never_inline, setNumSlow, .{ base, idx_f, value });
     }
-
     fn getNumSlow(base: V, idx_f: f64) V {
         if (base == .str) {
             const bytes = base.str.bytes;
             if (idx_f >= 0.0 and @trunc(idx_f) == idx_f and idx_f < @as(f64, @floatFromInt(bytes.len))) {
                 const idx: usize = @intFromFloat(idx_f);
-                if (Builtins.isAscii(bytes)) return str(ascii_chars[bytes[idx]..][0..1]);
+                if (String.isAscii(base.str)) return str(ascii_chars[bytes[idx]..][0..1]);
                 const s = Builtins.units(bytes);
                 defer allocator.free(s);
                 return if (idx < s.len) Builtins.fromUnits(s[idx..][0..1]) else .undef;
@@ -331,7 +323,6 @@ const ShapeTable = struct {
         };
         return CollectionOps.getBorrowed(base, num(idx_f));
     }
-
     fn setNumSlow(base: V, idx_f: f64, value: V) void {
         if (base == .collection) {
             const c = base.collection;
@@ -373,7 +364,6 @@ const ShapeTable = struct {
         }
         CollectionOps.define(base, num(idx_f), value);
     }
-
     inline fn resolveMethodIC(c: *Collection, base: V, args: []const V, ic: *const MethodIC) ?V {
         if (ic.lookup(c.shape_id)) |idx| {
             const slot_idx = ic.slots[idx];
@@ -385,7 +375,6 @@ const ShapeTable = struct {
         }
         return null;
     }
-
     fn populateMethodIC(c: *Collection, name: []const u8, ic: *MethodIC) bool {
         if (c.shape_id == dict_shape) return false;
         if (c.lookup(name)) |slot| {
@@ -406,7 +395,6 @@ const ShapeTable = struct {
         }
         return false;
     }
-
     fn methodIC(comptime name: []const u8, base: V, args: []const V, ic: *MethodIC) V {
         if (base == .collection) {
             const c = base.collection;
@@ -421,7 +409,6 @@ const ShapeTable = struct {
         }
         return Builtins.method(name, base, args);
     }
-
     fn getSymbolProp(base: V, sid: u64) V {
         if (comptime !feat.symbol) unreachable;
         if (base == .collection and base.collection.kind == .object) {
@@ -442,7 +429,6 @@ const ShapeTable = struct {
         };
         return .undef;
     }
-
     fn fallbackProperty(self: *Collection, name: []const u8) V {
         if (self.kind == .object and self.has_proto) {
             if (self.lookup("\x00proto")) |ps| if (ps.* == .nil) return .undef;
@@ -483,7 +469,6 @@ const ShapeTable = struct {
         }
         return .undef;
     }
-
     fn defineArrayProp(self: *Collection, prop_name: []const u8, stored: V) void {
         if (std.mem.eql(u8, prop_name, "length")) {
             defer stored.drop();
@@ -527,13 +512,11 @@ const ShapeTable = struct {
         const props = CallableProps.ensureExpando(self);
         if (props.lookup(prop_name)) |dest| dest.replace(stored) else props.appendPair(str(prop_name), stored);
     }
-
     fn makePtrId(comptime kind: Collection.Kind, comptime field: []const u8, ptr: anytype, id: u64) V {
         const self = Collection.create(kind, 0, id);
         self.data = @unionInit(Collection.Payload, field, ptr);
         return .{ .collection = self };
     }
-
     fn cloneCoreNoArc(self: *Collection) ?V {
         return switch (self.kind) {
             .iterator => fail("iterator variable requires ARC"),

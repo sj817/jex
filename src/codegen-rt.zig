@@ -270,8 +270,10 @@ fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try out.writeAll(@embedFile("regex-parse.zig"));
         try out.writeAll(@embedFile("regex-ext.zig"));
         try out.writeAll(@embedFile("regex-vm.zig"));
+        try out.writeAll(@embedFile("regex-ascii.zig"));
+        try out.writeAll(@embedFile("regex-cache.zig"));
         try out.writeAll(@embedFile("regex.zig"));
-    } else try out.writeAll("const RegexObject = opaque {}; const RegexExt = struct {}; const RegexBuiltin = struct {}; const RegexVm = struct {}; ");
+    } else try out.writeAll("const RegexObject = opaque {}; const RegexExt = struct {}; const RegexBuiltin = struct {}; const RegexVm = struct {}; const RegexAscii = struct {}; const RegexCache = struct { fn cleanup() void {} }; ");
     try emitAsyncModules(out, f);
     if (f.binary) {
         try out.writeAll(@embedFile("buffer.zig"));

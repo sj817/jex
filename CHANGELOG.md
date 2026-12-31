@@ -1,10 +1,17 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.66`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.67`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
 
 ---
 
-## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.66`）
+## 阶段六 · 性能突破与核心 API 完备化（`v0.1.0-alpha.51` – `v0.1.0-alpha.67`）
+
+### `v0.1.0-alpha.67` — 2026-12-31
+
+- **`RegexCache` / `RegexAscii` 零拓宽正则引擎、字面量窥孔降级、互递归类型推断修复与 15 模块 Hono + Zod + SQLite 分层后端套件**：
+  - **正则字面量窥孔与零拓宽 ASCII 引擎（`src/lower-call.ts`、`src/lower-async-expr.ts`、`src/regex-cache.zig`、`src/regex-ascii.zig`、`src/regex-parse.zig`、`src/regex-vm.zig`、`src/regex.zig`、`src/builtins.zig`、`src/codegen-rt.zig`、`src/runtime.zig`）**：新增 `regex_lit_test` / `regex_lit_exec` / `regex_lit_replace` / `regex_lit_split` / `regex_lit_search` 字面量窥孔降级，配合 `RegexCache` 缓存与 `RegexAscii` 零拓宽快路径（保留 Unicode 边界、有状态 `g`/`y` `lastIndex` 与多行 `^` 快扫），并修复 `src/regex-cache.zig` 中局部迭代变量 `entry` 对顶层 `fn entry() V` 的命名遮蔽。
+  - **互递归类型推断不动点修复与 GFM 批处理反超 Node 24（`src/type-infer.ts`、`compat/marked-inline.ts`、`compat/marked-fast.ts`、`compat/marked-fast-inline.ts`）**：修复互递归函数不动点迭代中 `'unseen'` 过早宽化为 `'any'` 的通用缺陷，结合无环快路径实现 `200×32KB` GFM 批处理 **357.2 ms（17.50 MB/s, 560 docs/s）**，正面反超 Node 24 的 **439.4 ms（14.22 MB/s, 455 docs/s）**（较 `alpha.66` 的 `3885.4 ms` 提速 **10.9x**）；`128 KB` GFM CLI 降至 **38.5 ms vs 156.2 ms（3.25 vs 0.80 MB/s）**，集合分配从 `187,287` 骤降至 **`167/167`（0B）**，保持 `FIB_ZIG_LINES = 5980 < 6000`。
+  - **15 模块分层后端与回归验证（`tests/fixtures/hono-conduit-67/*`、`examples/c-regex-hono-67.ts`、`tests/fixtures/c-regex-67-noarc.ts`、`tests/c-regex-hono-67.ts`、`tests/run.ts`、`scripts/oss-bench-hono.ts`）**：新增覆盖 `hono@4.13.28` + `zod@4.6.7`（默认 `compat/zod.ts` 无环）+ `node:sqlite`（6 表外键事务）+ `node:crypto`（HS256 JWT + `scryptSync` + `timingSafeEqual` + SHA-256 ETag 304）的 15 模块分层后端套件；修复 `server.ts` 中 `server.close`/`server.listen` 闭包自环并接入 `crypto` ETag 中间件；全套 CRUD 与 Node 24 逐字节一致且 `0B (5710/5710)`，`--fast` 实测冷启动 **69.4 vs 280.2 ms（4.04x）**、顺序 Keep-Alive **3381 vs 2203 req/s（1.53x）**、32 并发 **4648 vs 2483 req/s（1.87x）**（44 模块，`8.13 MB`）；全量 `npm test` **454** 项测试用例 100% 通过、0 泄漏。
 
 ### `v0.1.0-alpha.66` — 2026-12-31
 

@@ -40,6 +40,7 @@ import {
   lowerAsyncObject,
 } from './lower-async-assign.ts'
 import { lowerInstanceof, lowerTaggedTemplate } from './lower-builtin.ts'
+import { lowerRegexLitMemberCall } from './lower-call.ts'
 import { lowerClassExpression } from './lower-class.ts'
 import { lowerExpr } from './lower-expr.ts'
 import { lowerYieldExpr, nodeHasSuspend } from './lower-gen.ts'
@@ -288,6 +289,10 @@ function lowerAsyncMemberCall(
   }
   const boundCall = lowerAsyncCallableMemberCall(ctx, n, c, name)
   if (boundCall) return boundCall
+  if (!containsAwait(c.object) && !n.arguments.some((a) => containsAwait(a))) {
+    const regexCall = lowerRegexLitMemberCall(env, n, c, name)
+    if (regexCall) return regexCall
+  }
   const knownObj = env.state.objectMethods.has(name) || env.state.hasDynamicMethods
   if (!methods.has(name) && !env.state.classMethods.has(name) && !knownObj) {
     if (c.optional) {

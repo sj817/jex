@@ -4,7 +4,6 @@ const native_fn = @import("codegen-native-fn.zig");
 const Json = std.json.Value;
 const S = []const u8;
 const WriteError = std.Io.Writer.Error;
-
 fn at(n: Json, i: usize) Json {
     return n.array.items[i];
 }
@@ -45,7 +44,6 @@ fn tryEmitDirectCall(e: anytype, args: []const Json, id: usize, safe: bool) Writ
     try e.put(")");
     return true;
 }
-
 pub fn selection(e: anytype, args: []const Json, id: usize) WriteError!void {
     try e.out.print("{{ const selector{d}:V=", .{id});
     try e.emit(args[0]);
@@ -80,7 +78,6 @@ pub fn selection(e: anytype, args: []const Json, id: usize) WriteError!void {
     try e.propagate();
     try e.put("}\n");
 }
-
 pub fn expanded(e: anytype, op: S, args: []const Json, id: usize) WriteError!void {
     if (is(op, "call") and try tryEmitDirectCall(e, args, id, true)) return;
     const object = is(op, "object");
@@ -329,6 +326,7 @@ pub fn emitCall(e: anytype, op: S, args: []const Json) WriteError!bool {
     if (!e.async_mode and try native.tryEmitCall(e, op, args)) return true;
     if (is(op, "math") or is(op, "method") or is(op, "isArray") or is(op, "builtin")) {
         const method = is(op, "method");
+        if (method and try @import("codegen-fast-methods.zig").tryEmitFastMethod(e, args)) return true;
         const test_array = is(op, "isArray");
         if (test_array) {
             try e.put("Builtins.isArray(");

@@ -94,6 +94,7 @@ const RegexVm = struct {
     }
     fn matchClass(self: *const RegexVm, cls_idx: usize, cp: u32) bool {
         const cls = self.re.classes[cls_idx];
+        if (cp < 128) return ((cls.ascii_mask >> @intCast(cp)) & 1) != 0;
         if (cls.exact) return RegexSet.contains(cls.ranges, cp);
         var hit = (cls.digit and matchShorthand(.digit, cp)) or
             (cls.not_digit and matchShorthand(.not_digit, cp)) or

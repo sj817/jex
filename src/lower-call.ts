@@ -113,9 +113,88 @@ function lowerErrorCtorCall(
   return null
 }
 
+function asRegexLit(env: ScopeEnv, raw: Node): { pattern: string; flags: string } | null {
+  let n = raw
+  while (n.type === 'ParenthesizedExpression') n = n.expression
+  if (n.type !== 'Literal' || !('regex' in n) || !n.regex) return null
+  if (!n.regex.pattern.isWellFormed()) env.unit.fail(n, 'invalid RegExp literal')
+  return { pattern: n.regex.pattern, flags: n.regex.flags }
+}
+
+export function lowerRegexLitMemberCall(
+  env: ScopeEnv,
+  n: CallExpression,
+  c: MemberExpression,
+  name: string,
+): IR | null {
+  if (c.computed || c.optional) return null
+  if (n.arguments.some((a) => a.type === 'SpreadElement')) return null
+  const recvLit = asRegexLit(env, c.object)
+  if (
+    recvLit &&
+    (name === 'test' || name === 'exec') &&
+    !recvLit.flags.includes('g') &&
+    !recvLit.flags.includes('y') &&
+    n.arguments.length <= 1
+  ) {
+    env.state.control = env.state.exceptions = true
+    return [
+      'builtin',
+      name === 'test' ? 'regex_lit_test' : 'regex_lit_exec',
+      ['str', recvLit.pattern],
+      ['str', recvLit.flags],
+      n.arguments[0] ? lowerExpr(env, n.arguments[0]) : ['undefined'],
+    ]
+  }
+  if (n.arguments.length === 0) return null
+  const argLit = asRegexLit(env, n.arguments[0])
+  if (!argLit) return null
+  if (name === 'search' && n.arguments.length === 1) {
+    env.state.control = env.state.exceptions = true
+    return [
+      'builtin',
+      'regex_lit_search',
+      ['str', argLit.pattern],
+      ['str', argLit.flags],
+      lowerExpr(env, c.object),
+    ]
+  }
+  if ((name === 'replace' || name === 'replaceAll') && n.arguments.length === 2) {
+    if (name === 'replaceAll' && !argLit.flags.includes('g')) return null
+    env.state.control = env.state.exceptions = true
+    const recvIr = lowerExpr(env, c.object)
+    const replIr = lowerExpr(env, n.arguments[1])
+    return [
+      'builtin',
+      'regex_lit_replace',
+      ['str', argLit.pattern],
+      ['str', argLit.flags],
+      recvIr,
+      replIr,
+      ['bool', name === 'replaceAll'],
+    ]
+  }
+  if (name === 'split' && n.arguments.length <= 2) {
+    env.state.control = env.state.exceptions = true
+    const recvIr = lowerExpr(env, c.object)
+    const limIr: IR = n.arguments[1] ? lowerExpr(env, n.arguments[1]) : ['undefined']
+    return [
+      'builtin',
+      'regex_lit_split',
+      ['str', argLit.pattern],
+      ['str', argLit.flags],
+      recvIr,
+      limIr,
+    ]
+  }
+  return null
+}
+
 function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, name: string): IR {
   const errCtorCall = lowerErrorCtorCall(env, c, name, n.arguments)
   if (errCtorCall) return errCtorCall
+  const regexCall = lowerRegexLitMemberCall(env, n, c, name)
+  if (regexCall) return regexCall
   const args = n.arguments.map((a) => lowerExpr(env, a))
   const builtinCall = lowerBuiltinMemberCall(env, n, c.object, name, args)
   if (builtinCall) return builtinCall
