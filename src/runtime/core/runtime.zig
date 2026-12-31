@@ -408,8 +408,9 @@ pub const V = union(enum) {
         return if (prefix) next else num(old);
     }
     fn replace(slot: *V, next: V) void {
-        slot.drop();
+        const old = slot.*;
         slot.* = next;
+        old.drop();
     }
     fn truth(v: V) bool {
         defer v.drop();

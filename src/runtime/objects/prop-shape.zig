@@ -110,19 +110,27 @@ pub const ShapeTable = struct {
         if (key.len >= 4 and key[1] == 's' and (key[2] == 'g' or key[2] == 's') and key[3] == ':') return true;
         return std.mem.eql(u8, key, "\x00proto") or std.mem.eql(u8, key, "\x00ee");
     }
-    fn fillPredChain(target: u32, out: *[8]u32) usize {
-        if (target <= empty_obj_shape or target >= nodes.len) return 0;
-        var tmp: [8]u32 = undefined;
+    fn fillPredChain(target: u32, out: []u32) usize {
+        if (target <= empty_obj_shape or target >= nodes.len or out.len == 0) return 0;
+        var tmp: [max_dense_props]u32 = undefined;
+        const limit = @min(out.len, max_dense_props);
         var n: usize = 0;
         var cur = target;
         while (cur > empty_obj_shape and cur < nodes.len) : (cur = nodes[cur].parent) {
-            if (n >= 8) return 0;
+            if (n >= limit) return 0;
             tmp[n] = cur;
             n += 1;
         }
         if (cur != empty_obj_shape) return 0;
         for (0..n) |i| out[i] = tmp[n - 1 - i];
         return n;
+    }
+    inline fn matchPredBytes(pred_child: u32, parent: u32, raw_key: []const u8) bool {
+        if (pred_child >= nodes.len) return false;
+        const n = nodes[pred_child];
+        if (n.parent != parent or n.key.isUndef()) return false;
+        const kb = n.key.asStr().bytes;
+        return kb.len == raw_key.len and (kb.ptr == raw_key.ptr or std.mem.eql(u8, kb, raw_key));
     }
     inline fn matchPred(pred_child: u32, parent: u32, raw_key: []const u8) ?V {
         if (comptime !use_arc) return null;
@@ -323,6 +331,10 @@ pub const ShapeTable = struct {
                 if (arrayIdx(idx_f, c.items.len)) |idx| return c.items[idx].read();
                 if (idx_f >= 0.0 and idx_f < 4294967295.0 and @trunc(idx_f) == idx_f and c.props == null) return .undef;
             }
+        } else if (base.isStr() and idx_f >= 0.0 and idx_f < 4294967295.0 and @trunc(idx_f) == idx_f and String.isAscii(base.asStr())) {
+            const bytes = base.asStr().bytes;
+            const idx: usize = @intFromFloat(idx_f);
+            return if (idx < bytes.len) str(ascii_chars[bytes[idx]..][0..1]) else .undef;
         }
         return @call(.never_inline, getNumSlow, .{ base, idx_f });
     }

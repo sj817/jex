@@ -27,12 +27,10 @@ pub const RegexCache = struct {
     const FastMeta = struct { qc_len: u8 = 0, qc_mask: u32 = 0, qc_val: u32 = 0, anchor_off: u8 = 0, anchor_byte: u8 = 0, anchor_ic: bool = false, has_back_walk: bool = false, lead_rep_cls: u128 = 0 };
     const MetaSlot = struct { re_ptr: usize = 0, meta: FastMeta = .{} };
     pub const AotFn = *const fn ([]const u8, *[32]isize) i32;
-    const AotSlot = struct { re_ptr: usize = 0, aot_fn: ?AotFn = null };
     pub var aot_lookup_fn: ?*const fn ([]const u8, []const u8) ?AotFn = if (@hasDecl(@import("root"), "jex_re_aot_lookup")) @import("root").jex_re_aot_lookup else null;
     var entries: std.StringHashMapUnmanaged(*RegexObject) = .empty;
     var l1_cache: [64]L1Slot = [_]L1Slot{.{}} ** 64;
     var meta_slots: [256]MetaSlot = [_]MetaSlot{.{}} ** 256;
-    var aot_slots: [256]AotSlot = [_]AotSlot{.{}} ** 256;
     inline fn flagsMask(raw: []const u8) ?u8 {
         var m: u8 = 0;
         for (raw) |c| {
@@ -47,16 +45,6 @@ pub const RegexCache = struct {
         const p = @intFromPtr(re);
         const sl = meta_slots[(p >> 4) & (meta_slots.len - 1)];
         return if (sl.re_ptr == p) sl.meta else .{};
-    }
-    inline fn getAot(re: *const RegexObject) ?AotFn {
-        const p = @intFromPtr(re);
-        const sl = aot_slots[(p >> 4) & (aot_slots.len - 1)];
-        return if (sl.re_ptr == p) sl.aot_fn else null;
-    }
-    inline fn copyAotSlot(src: *const RegexObject, dst: *const RegexObject) void {
-        const afn = getAot(src) orelse return;
-        const p = @intFromPtr(dst);
-        aot_slots[(p >> 4) & (aot_slots.len - 1)] = .{ .re_ptr = p, .aot_fn = afn };
     }
     fn parseFlags(raw: []const u8) ?struct { flags: RegexFlags, str: []u8 } {
         var f: RegexFlags = .{};
@@ -405,10 +393,7 @@ pub const RegexCache = struct {
         if (entries.get(key.slice)) |cached| return cached;
         const obj = try RegexParser.compileResult(pat, flags);
         prepare(obj);
-        if (aot_lookup_fn) |lu| if (lu(pat, flags)) |afn| {
-            const p = @intFromPtr(obj);
-            aot_slots[(p >> 4) & (aot_slots.len - 1)] = .{ .re_ptr = p, .aot_fn = afn };
-        };
+        if (aot_lookup_fn) |lu| obj.aot_fn = lu(pat, flags);
         const owned_key = allocator.dupe(u8, key.slice) catch @panic("out of memory");
         entries.put(allocator, owned_key, obj) catch @panic("out of memory");
         return obj;
@@ -426,7 +411,6 @@ pub const RegexCache = struct {
     fn cleanup() void {
         l1_cache = [_]L1Slot{.{}} ** 64;
         meta_slots = [_]MetaSlot{.{}} ** 256;
-        aot_slots = [_]AotSlot{.{}} ** 256;
         var it = entries.iterator();
         while (it.next()) |item| {
             allocator.free(item.key_ptr.*);
@@ -462,8 +446,8 @@ pub const RegexCache = struct {
         if (dispatchObjRegex("search", raw_recv, re, null)) |res| return res;
         var buf: [64]u8 = undefined;
         const bytes = Builtins.asText(raw_recv, &buf);
-        if (!re.flags.sticky) if (getAot(re)) |afn| {
-            var caps: [32]isize = undefined;
+        if (!re.flags.sticky and re.capture_count <= 15 and RegexAscii.canUse(re, bytes)) if (re.aot_fn) |afn| {
+            var caps: [32]isize = @splat(-2);
             const r = afn(bytes, &caps);
             if (r != -2) return boolean(r >= 0);
         };
@@ -483,7 +467,7 @@ pub const RegexCache = struct {
         for (0..n) |i| {
             const cs = caps[(1 + i) * 2];
             const ce = caps[(1 + i) * 2 + 1];
-            arr.asCol().items[1 + i] = if (cs >= 0 and ce >= cs) String.sliceOf(in_v.asStr(), bytes[@intCast(cs)..@intCast(ce)]) else .undef;
+            arr.asCol().items[1 + i] = if (cs >= 0 and ce >= cs and @as(usize, @intCast(ce)) <= bytes.len) String.sliceOf(in_v.asStr(), bytes[@intCast(cs)..@intCast(ce)]) else .undef;
         }
         const ex = arr.asCol().ensureArrayExtras();
         ex.match_index = s0;
@@ -504,11 +488,11 @@ pub const RegexCache = struct {
             break :blk s;
         };
         const bytes = in_v.asStr().bytes;
-        if (!re.flags.sticky and !re.flags.has_indices and !re.has_named_groups) if (getAot(re)) |afn| {
+        if (!re.flags.sticky and !re.flags.has_indices and !re.has_named_groups and re.capture_count <= 15 and RegexAscii.canUse(re, bytes)) if (re.aot_fn) |afn| {
             var caps: [32]isize = @splat(-2);
             const r = afn(bytes, &caps);
             if (r == -1) return V.nil;
-            if (r >= 0 and caps[0] >= 0 and caps[1] >= caps[0]) return buildAotMatch(in_v, bytes, &caps);
+            if (r >= 0 and caps[0] >= 0 and caps[1] >= caps[0] and @as(usize, @intCast(caps[1])) <= bytes.len) return buildAotMatch(in_v, bytes, &caps);
         };
         if (RegexAscii.canUse(re, bytes)) {
             const found = RegexAscii.execAt(re, bytes, 0, re.flags.sticky) orelse return V.nil;
@@ -546,11 +530,11 @@ pub const RegexCache = struct {
         const re = getOrThrow(args) orelse return .undef;
         var buf: [64]u8 = undefined;
         const bytes = Builtins.asText(Builtins.arg(args, 2), &buf);
-        if (getAot(re)) |afn| {
-            var caps: [32]isize = undefined;
+        if (re.capture_count <= 15 and RegexAscii.canUse(re, bytes)) if (re.aot_fn) |afn| {
+            var caps: [32]isize = @splat(-2);
             const r = afn(bytes, &caps);
             if (r != -2) return if (r >= 0) Builtins.size(@intCast(r)) else num(-1);
-        }
+        };
         if (RegexAscii.canUse(re, bytes)) {
             const sp = RegexAscii.testAt(re, bytes, 0, false) orelse return num(-1);
             return Builtins.size(sp.start);

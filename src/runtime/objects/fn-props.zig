@@ -32,7 +32,7 @@ var pending: ?V = null;
 // @jex-zls:end
 pub const CallableProps = struct {
     const eq = std.mem.eql;
-    const ProtoKey = struct { code: usize, env: usize };
+    const ProtoKey = struct { code: usize, env_id: u64 };
     var named_props: std.AutoHashMapUnmanaged(usize, *Collection) = .empty;
     var env_protos: std.AutoHashMapUnmanaged(ProtoKey, V) = .empty;
     fn cleanup() void {
@@ -47,7 +47,7 @@ pub const CallableProps = struct {
         ShapeTable.cleanup();
     }
     fn getEnvProto(c: Callable) ?V {
-        return if (c.env) |env| env_protos.get(.{ .code = @intFromPtr(c.code), .env = @intFromPtr(env) }) else null;
+        return if (c.env) |env| env_protos.get(.{ .code = @intFromPtr(c.code), .env_id = env.id }) else null;
     }
     fn getProps(c: Callable) ?*Collection {
         if (c.env) |env| return env.props;
@@ -73,7 +73,7 @@ pub const CallableProps = struct {
     }
     fn ensurePrototype(c: Callable) V {
         if (c.env) |env| {
-            const k = ProtoKey{ .code = @intFromPtr(c.code), .env = @intFromPtr(env) };
+            const k = ProtoKey{ .code = @intFromPtr(c.code), .env_id = env.id };
             if (env_protos.get(k)) |v| return v.read();
             const proto = Collection.make(false, &.{});
             env_protos.put(allocator, k, proto.read()) catch @panic("out of memory");
@@ -378,7 +378,11 @@ pub const CallableProps = struct {
         const c = base.asCall();
         var buf: [64]u8 = undefined;
         if (c.env) |env| if (eq(u8, Collection.property(key, &buf), "prototype")) {
-            const k = ProtoKey{ .code = @intFromPtr(c.code), .env = @intFromPtr(env) };
+            if (value.storage()) |node| {
+                Collection.epoch += 1;
+                if (node.reaches(env)) @call(.never_inline, CollectionOps.failCycleFrom, .{ "Function", "prototype", env, node });
+            }
+            const k = ProtoKey{ .code = @intFromPtr(c.code), .env_id = env.id };
             if (env_protos.getPtr(k)) |sl| sl.replace(value) else env_protos.put(allocator, k, value) catch @panic("out of memory");
             return key.drop();
         };

@@ -70,9 +70,7 @@ pub const RegexBuiltin = struct {
             error.InvalidFlags => return Flow.throwError("SyntaxError", "Invalid flags supplied to RegExp constructor"),
             error.InvalidPattern => return Flow.throwError("SyntaxError", "Invalid regular expression"),
         };
-        const cloned = cached.clone();
-        RegexCache.copyAotSlot(cached, cloned);
-        return Collection.makeRegex(cloned);
+        return Collection.makeRegex(cached.clone());
     }
     fn create(args: []const V, is_new: bool) V {
         defer Builtins.release(args);
@@ -216,8 +214,8 @@ pub const RegexBuiltin = struct {
             const re = base.asCol().data.regex.?;
             if (!re.flags.isUnicode() and String.isAscii(input.asStr())) {
                 const start_idx = startIndexFor(re, input.asStr().bytes.len) orelse return boolean(false);
-                if (start_idx == 0 and !re.flags.sticky) if (RegexCache.getAot(re)) |afn| {
-                    var caps: [32]isize = undefined;
+                if (start_idx == 0 and !re.flags.sticky and re.capture_count <= 15) if (re.aot_fn) |afn| {
+                    var caps: [32]isize = @splat(-2);
                     const r = afn(input.asStr().bytes, &caps);
                     if (r != -2) {
                         if (re.flags.global) re.last_index = if (r >= 0) @floatFromInt(caps[1]) else 0.0;
@@ -240,8 +238,8 @@ pub const RegexBuiltin = struct {
             const bytes = Builtins.asText(raw_in, &buf);
             if (!re.flags.isUnicode() and (if (raw_in.isStr()) String.isAscii(raw_in.asStr()) else Builtins.isAscii(bytes))) {
                 const start_idx = startIndexFor(re, bytes.len) orelse return boolean(false);
-                if (start_idx == 0 and !re.flags.sticky) if (RegexCache.getAot(re)) |afn| {
-                    var caps: [32]isize = undefined;
+                if (start_idx == 0 and !re.flags.sticky and re.capture_count <= 15) if (re.aot_fn) |afn| {
+                    var caps: [32]isize = @splat(-2);
                     const r = afn(bytes, &caps);
                     if (r != -2) {
                         if (re.flags.global) re.last_index = if (r >= 0) @floatFromInt(caps[1]) else 0.0;
@@ -269,14 +267,14 @@ pub const RegexBuiltin = struct {
             const bytes = in_v.asStr().bytes;
             if (!re.flags.isUnicode() and String.isAscii(in_v.asStr())) {
                 const start_idx = startIndexFor(re, bytes.len) orelse return V.nil;
-                if (start_idx == 0 and !re.flags.sticky and !re.flags.has_indices and !re.has_named_groups) if (RegexCache.getAot(re)) |afn| {
+                if (start_idx == 0 and !re.flags.sticky and !re.flags.has_indices and !re.has_named_groups and re.capture_count <= 15) if (re.aot_fn) |afn| {
                     var caps: [32]isize = @splat(-2);
                     const r = afn(bytes, &caps);
                     if (r == -1) {
                         if (re.flags.global) re.last_index = 0.0;
                         return V.nil;
                     }
-                    if (r >= 0 and caps[0] >= 0 and caps[1] >= caps[0]) {
+                    if (r >= 0 and caps[0] >= 0 and caps[1] >= caps[0] and @as(usize, @intCast(caps[1])) <= bytes.len) {
                         if (re.flags.global) re.last_index = @floatFromInt(caps[1]);
                         return RegexCache.buildAotMatch(in_v, bytes, &caps);
                     }

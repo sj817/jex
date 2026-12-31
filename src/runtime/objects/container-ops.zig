@@ -185,7 +185,7 @@ pub const CollectionOps = struct {
         if (key.isNum() and base.isCol() and base.asCol().kind == .array) {
             if (ShapeTable.arrayIdx(key.asNum(), base.asCol().items.len)) |idx| return base.asCol().items[idx].read();
             if (key.asNum() >= 0.0 and key.asNum() < 4294967295.0 and @trunc(key.asNum()) == key.asNum() and base.asCol().props == null) return .undef;
-        }
+        } else if (key.isNum() and base.isStr()) return ShapeTable.getNumBorrowed(base, key.asNum());
         if (comptime feat.symbol) if (key.isCol() and key.asCol().kind == .symbol) return ShapeTable.getSymbolProp(base, key.asCol().data.symbol.?.id);
         var buf: [64]u8 = undefined;
         return getStrSlow(base, Collection.property(key, &buf), null);

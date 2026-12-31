@@ -26,17 +26,17 @@ pub const StubCache = struct {
     inline fn matchKey(e: Entry, shape: u32, key: []const u8) bool {
         return e.shape == shape and e.key.len == key.len and (e.key.ptr == key.ptr or std.mem.eql(u8, e.key, key));
     }
-    inline fn getProp(shape: u32, key: []const u8, ep: u32, require_set: bool, neg_ep: u32) ?u32 {
+    inline fn getPropEntry(shape: u32, key: []const u8, ep: u32, require_set: bool, neg_ep: u32) ?Entry {
         const h = hash(shape, key);
         const e1 = prop_p[h & 1023];
         if (matchKey(e1, shape, key)) {
-            if (e1.slot == absent_slot) return if (!require_set and neg_ep != 0 and e1.epoch == neg_ep) absent_slot else null;
-            if (e1.epoch == ep and (!require_set or e1.can_set)) return e1.slot;
+            if (e1.slot == absent_slot) return if (!require_set and neg_ep != 0 and e1.epoch == neg_ep) e1 else null;
+            if (e1.epoch == ep and (!require_set or e1.can_set)) return e1;
         }
         const e2 = prop_s[(h >> 10) & 255];
         if (matchKey(e2, shape, key)) {
-            if (e2.slot == absent_slot) return if (!require_set and neg_ep != 0 and e2.epoch == neg_ep) absent_slot else null;
-            if (e2.epoch == ep and (!require_set or e2.can_set)) return e2.slot;
+            if (e2.slot == absent_slot) return if (!require_set and neg_ep != 0 and e2.epoch == neg_ep) e2 else null;
+            if (e2.epoch == ep and (!require_set or e2.can_set)) return e2;
         }
         return null;
     }
@@ -74,26 +74,43 @@ pub const PropIC = struct {
     shapes: [4]u32 = @splat(empty),
     slots: [4]u32 = @splat(0),
     epoch: u32 = 0,
+    pos_epoch: u32 = 0,
+    can_set_mask: u8 = 0,
     next: u8 = 0,
-    inline fn lookup(self: *const PropIC, shape: u32) ?u32 {
-        inline for (0..4) |i| if (self.shapes[i] == shape) return self.slots[i];
+    inline fn lookupIdx(self: *const PropIC, shape: u32) ?usize {
+        inline for (0..4) |i| if (self.shapes[i] == shape) return i;
         return null;
     }
+    fn clearPositive(self: *PropIC) void {
+        inline for (0..4) |i| if (self.slots[i] != absent_slot) {
+            self.shapes[i] = empty;
+            self.slots[i] = 0;
+        };
+        self.can_set_mask = 0;
+    }
     inline fn lookupOrStub(self: *PropIC, shape: u32, key: []const u8, require_set: bool, neg_ep: u32) ?u32 {
-        if (self.lookup(shape)) |sl| {
+        const ep = StubCache.curEpoch();
+        if (self.lookupIdx(shape)) |i| {
+            const sl = self.slots[i];
             if (sl == absent_slot) return if (!require_set and neg_ep != 0 and self.epoch == neg_ep) absent_slot else null;
-            return sl;
+            return if (self.pos_epoch == ep and (!require_set or (self.can_set_mask & (@as(u8, 1) << @intCast(i))) != 0)) sl else null;
         }
-        const sl = StubCache.getProp(shape, key, StubCache.curEpoch(), require_set, neg_ep) orelse return null;
-        if (sl == absent_slot) {
+        const e = StubCache.getPropEntry(shape, key, ep, require_set, neg_ep) orelse return null;
+        if (e.slot == absent_slot) {
             if (require_set or neg_ep == 0) return null;
             if (self.epoch != neg_ep) {
                 self.clearAbsent();
                 self.epoch = neg_ep;
             }
+            self.record(shape, absent_slot, false);
+            return absent_slot;
         }
-        self.record(shape, sl);
-        return sl;
+        if (self.pos_epoch != ep) {
+            self.clearPositive();
+            self.pos_epoch = ep;
+        }
+        self.record(shape, e.slot, e.can_set);
+        return e.slot;
     }
     fn clearAbsent(self: *PropIC) void {
         inline for (0..4) |i| if (self.slots[i] == absent_slot) {
@@ -107,24 +124,33 @@ pub const PropIC = struct {
             self.clearAbsent();
             self.epoch = neg_ep;
         }
-        self.record(shape, absent_slot);
+        self.record(shape, absent_slot, false);
         StubCache.putProp(shape, key, neg_ep, absent_slot, false);
     }
     fn recordKey(self: *PropIC, shape: u32, slot: u32, key: []const u8, can_set: bool) void {
-        self.record(shape, slot);
-        StubCache.putProp(shape, key, StubCache.curEpoch(), slot, can_set);
+        const ep = StubCache.curEpoch();
+        if (self.pos_epoch != ep) {
+            self.clearPositive();
+            self.pos_epoch = ep;
+        }
+        self.record(shape, slot, can_set);
+        StubCache.putProp(shape, key, ep, slot, can_set);
     }
-    fn record(self: *PropIC, shape: u32, slot: u32) void {
+    fn record(self: *PropIC, shape: u32, slot: u32, can_set: bool) void {
         if (shape == 0 or shape == empty) return;
         inline for (0..4) |i| if (self.shapes[i] == empty or self.shapes[i] == shape) {
             self.shapes[i] = shape;
             self.slots[i] = slot;
+            const bit: u8 = @as(u8, 1) << @intCast(i);
+            self.can_set_mask = if (can_set and slot != absent_slot) (self.can_set_mask | bit) else (self.can_set_mask & ~bit);
             return;
         };
         const v: usize = self.next & 3;
         self.next +%= 1;
         self.shapes[v] = shape;
         self.slots[v] = slot;
+        const bit: u8 = @as(u8, 1) << @intCast(v);
+        self.can_set_mask = if (can_set and slot != absent_slot) (self.can_set_mask | bit) else (self.can_set_mask & ~bit);
     }
 };
 pub const MethodIC = struct {

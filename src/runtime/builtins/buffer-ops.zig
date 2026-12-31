@@ -340,11 +340,11 @@ pub const BufferOps = struct {
             if (!use_arc) fail("buffer mutation requires ARC");
             const src = Builtins.arg(args, 0);
             const off_f = if (args.len > 1 and !args[1].isUndef()) Builtins.integer(args[1]) else 0.0;
-            if (off_f < 0 or !std.math.isFinite(off_f)) return Flow.throwError("RangeError", "Offset is out of bounds");
+            if (off_f < 0 or !std.math.isFinite(off_f) or off_f > @as(f64, @floatFromInt(slice.len))) return Flow.throwError("RangeError", "Offset is out of bounds");
             const off: usize = @intFromFloat(off_f);
             if (src.isCol() and src.asCol().kind == .bytes) {
                 const sb = src.asCol().data.bytes.?.slice();
-                if (off + sb.len > slice.len) return Flow.throwError("RangeError", "Offset is out of bounds");
+                if (sb.len > slice.len - off) return Flow.throwError("RangeError", "Offset is out of bounds");
                 if (src.asCol().data.bytes.?.storage == view.storage) {
                     const tmp = allocator.dupe(u8, sb) catch @panic("out of memory");
                     defer allocator.free(tmp);
@@ -353,7 +353,7 @@ pub const BufferOps = struct {
                 return .undef;
             }
             if (src.isCol() and src.asCol().kind == .array) {
-                if (off + src.asCol().items.len > slice.len) return Flow.throwError("RangeError", "Offset is out of bounds");
+                if (src.asCol().items.len > slice.len - off) return Flow.throwError("RangeError", "Offset is out of bounds");
                 for (src.asCol().items, 0..) |item, i| slice[off + i] = BufferBuiltin.toByte(item);
                 return .undef;
             }

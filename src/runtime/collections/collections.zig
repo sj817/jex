@@ -355,6 +355,7 @@ pub const IterState = struct {
             }
             const start = self.cursor;
             self.cursor += std.unicode.utf8ByteSequenceLength(bytes[start]) catch fail("invalid UTF-8");
+            if (self.cursor > bytes.len) fail("invalid UTF-8");
             return String.sliceOf(self.str_v.asStr(), bytes[start..self.cursor]);
         }
         if (comptime feat.regex) if (self.regex) |re| {

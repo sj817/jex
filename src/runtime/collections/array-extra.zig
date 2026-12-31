@@ -115,9 +115,9 @@ pub const ArrayExtra = struct {
                 res.drop();
                 return .undef;
             }
-            if (res.truth()) {
-                return if (comptime eq(u8, name, "findLast")) item.read() else Builtins.size(k);
-            }
+            const pass = res.truth();
+            res.drop();
+            if (pass) return if (comptime eq(u8, name, "findLast")) item.read() else Builtins.size(k);
         }
         if (comptime eq(u8, name, "findLastIndex")) return num(-1);
         return acc;
@@ -142,10 +142,8 @@ pub const ArrayExtra = struct {
     fn compareElements(x: V, y: V, cmp: ?Callable) ?i8 {
         if (cmp) |cb| {
             const res = cb.callback(&.{ x, y });
-            if (pending != null) {
-                res.drop();
-                return null;
-            }
+            defer res.drop();
+            if (pending != null) return null;
             const n = res.number();
             return if (n < 0) -1 else if (n > 0) 1 else 0;
         }
@@ -255,7 +253,7 @@ pub const ArrayExtra = struct {
         const start = Builtins.position(Builtins.arg(args, 0), len, 0, true);
         const del: usize = if (args.len == 0) 0 else if (args.len == 1) len - start else blk: {
             const raw = Builtins.integer(args[1]);
-            break :blk if (raw <= 0) 0 else @min(@as(usize, @intFromFloat(raw)), len - start);
+            break :blk if (raw <= 0) 0 else if (!std.math.isFinite(raw) or raw >= @as(f64, @floatFromInt(len - start))) len - start else @intFromFloat(raw);
         };
         const ins: []const V = if (args.len > 2) args[2..] else &.{};
         return .{ .start = start, .del = del, .ins = ins };

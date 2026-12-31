@@ -84,6 +84,7 @@ pub const RegexObject = struct {
     fast_pref_count: u8 = 0,
     fast_pref_lens: [4]u8 = .{ 0, 0, 0, 0 },
     fast_prefs: [4][12]u8 = undefined,
+    aot_fn: ?*const fn ([]const u8, *[32]isize) i32 = null,
     fn deinit(self: *RegexObject) void {
         allocator.free(self.source);
         allocator.free(self.flags_str);
@@ -116,6 +117,7 @@ pub const RegexObject = struct {
             .fast_pref_count = self.fast_pref_count,
             .fast_pref_lens = self.fast_pref_lens,
             .fast_prefs = self.fast_prefs,
+            .aot_fn = self.aot_fn,
         };
         return copy;
     }

@@ -223,7 +223,9 @@ pub const IteratorHelpers = struct {
                 val.drop();
                 return finishSrc(st);
             }
-            if (keep.truth()) return makeIterResult(val, false);
+            const pass = keep.truth();
+            keep.drop();
+            if (pass) return makeIterResult(val, false);
             val.drop();
         }
     }
@@ -377,6 +379,7 @@ pub const IteratorHelpers = struct {
                 return .undef;
             }
             const pass = res.truth();
+            res.drop();
             switch (mode) {
                 .some => {
                     val.drop();

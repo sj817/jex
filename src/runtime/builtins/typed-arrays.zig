@@ -459,11 +459,14 @@ pub const BinaryViews = struct {
             if (comptime eq(u8, name, "forEach")) res.drop() else if (comptime eq(u8, name, "map")) {
                 defer res.drop();
                 kept.append(allocator, NumberBuiltin.toNumber(res)) catch @panic("out of memory");
-            } else if (comptime eq(u8, name, "filter")) {
-                if (res.truth()) kept.append(allocator, x) catch @panic("out of memory");
-            } else if (comptime eq(u8, name, "every")) {
-                if (!res.truth()) return boolean(false);
-            } else if (res.truth()) return if (comptime eq(u8, name, "some")) boolean(true) else if (comptime eq(u8, name, "find")) num(x) else Builtins.size(i);
+            } else {
+                defer res.drop();
+                if (comptime eq(u8, name, "filter")) {
+                    if (res.truth()) kept.append(allocator, x) catch @panic("out of memory");
+                } else if (comptime eq(u8, name, "every")) {
+                    if (!res.truth()) return boolean(false);
+                } else if (res.truth()) return if (comptime eq(u8, name, "some")) boolean(true) else if (comptime eq(u8, name, "find")) num(x) else Builtins.size(i);
+            }
         }
         if (comptime eq(u8, name, "map") or eq(u8, name, "filter")) {
             const out = TypedArrayObj.createZero(ta.elem_kind, kept.items.len);

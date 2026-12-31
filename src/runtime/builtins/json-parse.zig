@@ -38,45 +38,63 @@ pub const JsonParse = struct {
             else => unreachable,
         };
     }
+    const pow10_f64 = [_]f64{ 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15 };
     fn parseNum(s: []const u8) V {
-        if (s.len <= 15 and s[0] >= '0' and s[0] <= '9') {
-            var acc: u64 = 0;
-            for (s) |b| {
-                if (b < '0' or b > '9') return num(std.fmt.parseFloat(f64, s) catch unreachable);
+        if (s.len == 0 or s.len > 20) return num(std.fmt.parseFloat(f64, s) catch unreachable);
+        var idx: usize = 0;
+        const neg = s[0] == '-';
+        if (neg) idx = 1;
+        if (idx >= s.len or s[idx] < '0' or s[idx] > '9') return num(std.fmt.parseFloat(f64, s) catch unreachable);
+        var acc: u64 = 0;
+        var digits: usize = 0;
+        var dot: ?usize = null;
+        while (idx < s.len) : (idx += 1) {
+            const b = s[idx];
+            if (b >= '0' and b <= '9') {
+                digits += 1;
+                if (digits > 15) return num(std.fmt.parseFloat(f64, s) catch unreachable);
                 acc = acc * 10 + (b - '0');
-            }
-            return num(@floatFromInt(acc));
+            } else if (b == '.' and dot == null) {
+                dot = digits;
+            } else return num(std.fmt.parseFloat(f64, s) catch unreachable);
         }
-        return num(std.fmt.parseFloat(f64, s) catch unreachable);
+        var f: f64 = @floatFromInt(acc);
+        if (dot) |d| f /= pow10_f64[digits - d];
+        return num(if (neg) -f else f);
     }
     fn parseObject(sc: *std.json.Scanner, depth: usize, comptime static_in: bool, hint: u32) ParseErr!V {
         if (depth >= max_depth) return error.DepthExceeded;
-        var stack: [32]V = undefined;
-        var slen: usize = 0;
+        var keys_raw: [ShapeTable.max_dense_props][]const u8 = undefined;
+        var vals: [ShapeTable.max_dense_props]V = undefined;
+        var owned_keys: [ShapeTable.max_dense_props]?V = .{null} ** ShapeTable.max_dense_props;
+        var count: usize = 0;
         var shape: u32 = ShapeTable.empty_obj_shape;
-        var pred: [8]u32 = undefined;
+        var pred: [ShapeTable.max_dense_props]u32 = undefined;
         const pred_len: usize = if (!static_in and use_arc and hint != 0) ShapeTable.fillPredChain(hint, &pred) else 0;
         var pred_ok = pred_len > 0;
         var col: ?*Collection = null;
-        errdefer if (col) |c| V.drop(V.makeCol(c)) else for (stack[0..slen]) |v| v.drop();
+        errdefer if (col) |c| V.drop(V.makeCol(c)) else for (0..count) |k| {
+            if (owned_keys[k]) |ok| ok.drop();
+            vals[k].drop();
+        };
         while (true) {
             const kt = try nextTok(sc);
             if (kt == .object_end) {
                 if (col) |c| return V.makeCol(c);
                 Collection.next_id += 1;
-                if (Collection.use_dense_vals and shape != ShapeTable.dict_shape and slen <= 32) {
-                    const n = slen >> 1;
-                    const c = Collection.create(.object, n, Collection.next_id);
-                    for (0..n) |k| {
-                        stack[k << 1].drop();
-                        c.items[k] = stack[(k << 1) + 1];
-                    }
+                if (Collection.use_dense_vals and shape != ShapeTable.dict_shape and count <= ShapeTable.max_dense_props) {
+                    const c = Collection.create(.object, count, Collection.next_id);
+                    if (count > 0) @memcpy(c.items, vals[0..count]);
+                    for (0..count) |k| if (owned_keys[k]) |ok| ok.drop();
                     c.shape_id = shape;
                     c.setDense(true);
                     return V.makeCol(c);
                 }
-                const c = Collection.create(.object, slen, Collection.next_id);
-                if (slen > 0) @memcpy(c.items, stack[0..slen]);
+                const c = Collection.create(.object, count * 2, Collection.next_id);
+                for (0..count) |k| {
+                    c.items[k * 2] = owned_keys[k] orelse if (static_in) str(keys_raw[k]) else String.copy(keys_raw[k]);
+                    c.items[k * 2 + 1] = vals[k];
+                }
                 c.shape_id = shape;
                 return V.makeCol(c);
             }
@@ -95,34 +113,45 @@ pub const JsonParse = struct {
                 continue;
             }
             if (pred_ok and kt == .string) {
-                const idx = slen >> 1;
-                if (idx < pred_len) if (ShapeTable.matchPred(pred[idx], shape, kb)) |kv| {
-                    stack[slen] = kv;
-                    stack[slen + 1] = val;
-                    slen += 2;
-                    shape = pred[idx];
+                if (count < pred_len and ShapeTable.matchPredBytes(pred[count], shape, kb)) {
+                    keys_raw[count] = kb;
+                    vals[count] = val;
+                    shape = pred[count];
+                    count += 1;
                     continue;
-                };
+                }
                 pred_ok = false;
             } else pred_ok = false;
-            var i: usize = 0;
-            while (i < slen) : (i += 2) {
-                const prev = stack[i].asStr().bytes;
+            var dup = false;
+            for (0..count) |i| {
+                const prev = keys_raw[i];
                 if (prev.len == kb.len and (prev.ptr == kb.ptr or std.mem.eql(u8, prev, kb))) {
                     freeTok(kt);
-                    stack[i + 1].replace(val);
+                    vals[i].replace(val);
+                    dup = true;
                     break;
                 }
-            } else if (slen < 32 and (kb.len == 0 or kb[0] != 0)) {
-                const tr = if (!static_in and use_arc and kt == .string and shape != ShapeTable.dict_shape) ShapeTable.transitionRaw(shape, kb, false) else ShapeTable.RawTrans{ .child = if (shape != ShapeTable.dict_shape) ShapeTable.transition(shape, kb) else shape, .key = tokStr(kt, static_in) };
-                stack[slen] = tr.key;
-                stack[slen + 1] = val;
-                slen += 2;
-                shape = tr.child;
+            }
+            if (dup) continue;
+            if (count < ShapeTable.max_dense_props and (kb.len == 0 or kb[0] != 0)) {
+                const next_shape = if (shape != ShapeTable.dict_shape) ShapeTable.transition(shape, kb) else shape;
+                if (kt == .allocated_string) {
+                    const ok = tokStr(kt, static_in);
+                    owned_keys[count] = ok;
+                    keys_raw[count] = ok.asStr().bytes;
+                } else keys_raw[count] = kb;
+                vals[count] = val;
+                shape = next_shape;
+                count += 1;
             } else {
                 Collection.next_id += 1;
-                const c = Collection.createWithCap(.object, slen, if (slen == 32) 48 else slen + 2, Collection.next_id);
-                if (slen > 0) @memcpy(c.items, stack[0..slen]);
+                const slen = count * 2;
+                const c = Collection.createWithCap(.object, slen, if (count == ShapeTable.max_dense_props) 48 else slen + 2, Collection.next_id);
+                for (0..count) |k| {
+                    c.items[k * 2] = owned_keys[k] orelse if (static_in) str(keys_raw[k]) else String.copy(keys_raw[k]);
+                    owned_keys[k] = null;
+                    c.items[k * 2 + 1] = vals[k];
+                }
                 c.shape_id = shape;
                 col = c;
                 c.appendPair(tokStr(kt, static_in), val);
@@ -141,15 +170,34 @@ pub const JsonParse = struct {
             .string, .allocated_string => return tokStr(tok, static_in),
             .array_begin => {
                 if (depth >= max_depth) return error.DepthExceeded;
-                const arr = Collection.make(true, &.{});
-                errdefer arr.drop();
+                var arr_buf: [16]V = undefined;
+                var arr_len: usize = 0;
+                var arr_col: ?*Collection = null;
+                errdefer if (arr_col) |c| V.drop(V.makeCol(c)) else for (arr_buf[0..arr_len]) |v| v.drop();
                 var hint: u32 = 0;
                 while (true) {
                     const next = try nextTok(sc);
-                    if (next == .array_end) return arr;
+                    if (next == .array_end) {
+                        if (arr_col) |c| return V.makeCol(c);
+                        Collection.next_id += 1;
+                        const c = Collection.create(.array, arr_len, Collection.next_id);
+                        if (arr_len > 0) @memcpy(c.items, arr_buf[0..arr_len]);
+                        return V.makeCol(c);
+                    }
                     const item = if (next == .object_begin) try parseObject(sc, depth + 1, static_in, hint) else try parseVal(sc, next, depth + 1, static_in);
                     if (next == .object_begin) hint = item.asCol().shape_id;
-                    arr.asCol().pushItem(item);
+                    if (arr_col) |c| {
+                        c.pushItem(item);
+                    } else if (arr_len < arr_buf.len) {
+                        arr_buf[arr_len] = item;
+                        arr_len += 1;
+                    } else {
+                        Collection.next_id += 1;
+                        const c = Collection.createWithCap(.array, arr_len, 32, Collection.next_id);
+                        @memcpy(c.items, arr_buf[0..arr_len]);
+                        arr_col = c;
+                        c.pushItem(item);
+                    }
                 }
             },
             .object_begin => return parseObject(sc, depth, static_in, 0),

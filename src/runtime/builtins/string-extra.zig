@@ -87,7 +87,9 @@ pub const StringExtra = struct {
         const raw = Builtins.integer(Builtins.arg(args, 0));
         if (raw < 0 or !std.math.isFinite(raw))
             return Flow.throwError("RangeError", "Invalid count value");
-        const count: usize = @intFromFloat(raw);
+        if (raw > 0 and bytes.len > 0 and raw > @as(f64, @floatFromInt(64 * 1024 * 1024)))
+            return Flow.throwError("RangeError", "Invalid string length");
+        const count: usize = if (bytes.len == 0) 0 else @intFromFloat(raw);
         if (count == 0 or bytes.len == 0) return str("");
         if (count == 1) return base.read();
         const total = std.math.mul(usize, bytes.len, count) catch

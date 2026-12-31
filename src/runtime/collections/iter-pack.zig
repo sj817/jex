@@ -141,6 +141,7 @@ pub const Iterator = struct {
             if (self.index >= bytes.len) return null;
             const start = self.index;
             self.index += std.unicode.utf8ByteSequenceLength(bytes[start]) catch fail("invalid UTF-8");
+            if (self.index > bytes.len) fail("invalid UTF-8");
             return String.sliceOf(v.asStr(), bytes[start..self.index]);
         }
         if (!v.isCol()) fail("expected iterable value");
@@ -380,6 +381,7 @@ pub const BuiltinArray = struct {
                 value.drop();
             } else {
                 const pass = value.truth();
+                value.drop();
                 if (comptime eq(u8, name, "filter")) {
                     if (pass) output_items.append(allocator, item.read()) catch @panic("out of memory");
                 } else if (comptime eq(u8, name, "every")) {
