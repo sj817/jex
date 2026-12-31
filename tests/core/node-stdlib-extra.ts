@@ -76,6 +76,7 @@ function stage3RejectTests() {
       /WebCrypto subtle requires ARC/,
     ],
   ]
+
   for (const [code, pattern] of noArcRejects) {
     assert.throws(() => lower('noarc-29.ts', code, { noArc: true }), pattern)
   }
@@ -159,6 +160,7 @@ export function stage4aApiTests({ tmp, add, pass, compare, checkCollections }: R
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/node-api-30-noarc.ts', flags, [[]])
   }
+
   add(async () => {
     const file = 'tests/fixtures/node-test-mock-30.ts'
     const exe = join(tmp, `node-test-mock-30${win ? '.exe' : ''}`)
@@ -289,6 +291,7 @@ export function stage5Es2025Tests({ compare, checkCollections }: RunnerHooks) {
   stage5RejectTests()
   compare('examples/es2025-control-33.ts')
   checkCollections('tests/fixtures/es2025-control-33.ts', [], [[], ['long']])
+
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/es2025-noarc-33.ts', flags, [[], ['long']])
   }

@@ -53,6 +53,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
       await rejectCall(binary, 'empty-rr', /empty reduce/)
     })
   }
+
   checkCollections('tests/fixtures/array-extra-write.ts', [], [[], ['long']], async (arrWrite) => {
     for (const arg of ['unshift-cycle', 'splice-cycle', 'fill-cycle']) {
       await rejectCall(arrWrite, arg, /cyclic reference/)
@@ -71,6 +72,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
       /array mutation requires ARC/,
     )
   }
+
   for (const code of [
     'Number.unknown()',
     'String.unknown()',
@@ -82,12 +84,14 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
   ]) {
     assert.throws(() => lower('invalid-std.ts', code), /invalid-std\.ts:\d+:\d+/)
   }
+
   compare('examples/schedule.ts', [], ['2025-12-31T20:00:00.000Z'])
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/bitwise-date.ts', flags, [[], ['long']], async (binary) => {
       await rejectCall(binary, 'unbound', /date methods require direct calls/)
     })
   }
+
   checkCollections('tests/fixtures/assign-date-write.ts', [], [[], ['long']], async (dateWrite) => {
     await rejectCall(dateWrite, 'assign-cycle', /cyclic reference/)
   })
@@ -97,6 +101,7 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
       /date mutation requires ARC/,
     )
   }
+
   assert.throws(
     () => lower('noarc-logic.ts', 'const o = { a: null }; o.a ??= 1', { noArc: true }),
     /property writes require ARC/,
@@ -183,10 +188,14 @@ function regexTests({ compare, checkCollections, rejectCall, checkUncaught }: Ru
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/regex.ts', flags, [[], ['long']], async (binary) => {
       await rejectCall(binary, 'unbound', /regexp methods require direct calls/)
-      if (flags.includes('--no-arc')) await rejectCall(binary, 'stateful', /stateful RegExp/)
+      if (flags.includes('--no-arc')) {
+        await rejectCall(binary, 'stateful', /stateful RegExp/)
+      }
+
       await checkUncaught(binary, 'uncaught', /Uncaught SyntaxError:/)
     })
   }
+
   checkCollections('tests/fixtures/regex-write.ts', [], [[], ['long']])
   assert.throws(
     () => lower('noarc-re.ts', 'const r = /a/g; r.lastIndex = 1', { noArc: true }),
@@ -219,6 +228,7 @@ function asyncTests({ compare, checkCollections, rejectCall, checkUncaught }: Ru
       /Promise and async require ARC/,
     )
   }
+
   for (const code of ['Promise()', 'Promise.unknown()', 'const Promise = {}; Promise.all([])']) {
     assert.throws(() => lower('invalid-async.ts', code), /invalid-async\.ts:\d+:\d+/)
   }
@@ -231,6 +241,7 @@ function timersBufferTests({ compare, checkCollections, rejectCall, checkUncaugh
       await rejectCall(binary, 'unbound', /buffer methods require direct calls/)
     })
   }
+
   checkCollections('tests/fixtures/buffer-timers-write.ts', [], [[], ['long']], async (writer) => {
     await checkUncaught(writer, 'uncaught-timer', /Uncaught Error: timer-boom/)
   })
@@ -242,12 +253,14 @@ function timersBufferTests({ compare, checkCollections, rejectCall, checkUncaugh
   ]) {
     assert.throws(() => lower('noarc-timer.ts', code, { noArc: true }), /timers require ARC/)
   }
+
   for (const call of ['b.copy(b)', 'b.write("a")', 'b.writeUInt8(1, 0)']) {
     assert.throws(
       () => lower('noarc-buf.ts', `const b = Buffer.alloc(2); ${call}`, { noArc: true }),
       /buffer mutation requires ARC/,
     )
   }
+
   assert.throws(
     () => lower('noarc-buf-idx.ts', 'const b = Buffer.alloc(2); b[0] = 1', { noArc: true }),
     /property writes require ARC/,
@@ -270,6 +283,7 @@ function nodeBuiltinTests({ compare, checkCollections }: RunnerHooks) {
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/node-std.ts', flags, [[], ['arg1', 'arg2'], ['long']])
   }
+
   checkCollections('tests/fixtures/node-async-fs.ts', [], [[], ['long']], async (binary) => {
     const exited = await spawnAsync(binary, ['exit42'], { timeout: 10000 })
     assert.equal(exited.status, 42, exited.stderr)
@@ -281,6 +295,7 @@ function nodeBuiltinTests({ compare, checkCollections }: RunnerHooks) {
       /process\.env writes require ARC/,
     )
   }
+
   for (const code of [
     "import { readFile } from 'node:fs/promises'; readFile('a')",
     "import fs from 'node:fs'; fs.promises.readFile('a')",
@@ -291,6 +306,7 @@ function nodeBuiltinTests({ compare, checkCollections }: RunnerHooks) {
       /Promise and async require ARC/,
     )
   }
+
   for (const code of [
     "import 'node:cluster'",
     "import { missing } from 'node:path'",
@@ -317,9 +333,11 @@ function urlCryptoTests({ compare, checkCollections, rejectCall }: RunnerHooks) 
       await rejectCall(binary, 'unbound-codec', /TextEncoder methods require direct calls/)
     })
   }
+
   checkCollections('tests/fixtures/url-crypto-write.ts', [], [[], ['long']], async (binary) => {
     await rejectCall(binary, 'unbound-crypto', /crypto methods require direct calls/)
   })
+
   const noArcRejects: [string, RegExp][] = [
     ["const u = new URL('https://a.com'); u.pathname = '/b'", /property writes require ARC/],
     [
@@ -349,6 +367,7 @@ function urlCryptoTests({ compare, checkCollections, rejectCall }: RunnerHooks) 
   for (const [code, pattern] of noArcRejects) {
     assert.throws(() => lower('noarc-url.ts', code, { noArc: true }), pattern)
   }
+
   for (const code of [
     "URL('https://a.com')",
     "URLSearchParams('a=1')",
@@ -374,6 +393,7 @@ function httpTests({ compare, checkCollections, rejectCall }: RunnerHooks) {
     })
   }
   checkCollections('tests/fixtures/http-loopback.ts', [], [[], ['long']])
+
   const noArcRejects: [string, RegExp][] = [
     ["fetch('https://example.com')", /fetch requires ARC/],
     ["new Response('hi').text()", /Promise and async require ARC/],
@@ -389,6 +409,7 @@ function httpTests({ compare, checkCollections, rejectCall }: RunnerHooks) {
   for (const [code, pattern] of noArcRejects) {
     assert.throws(() => lower('noarc-http.ts', code, { noArc: true }), pattern)
   }
+
   for (const code of [
     'Headers()',
     "Request('https://a.com')",
@@ -407,6 +428,7 @@ function eventsUtilTests({ compare, checkCollections }: RunnerHooks) {
     checkCollections('tests/fixtures/node-util-globals.ts', flags, [[], ['long']])
   }
   checkCollections('tests/fixtures/events-abort.ts', [], [[], ['long'], ['ee-cycle']])
+
   const noArcRejects: [string, RegExp][] = [
     ["import EventEmitter from 'node:events'; new EventEmitter()", /EventEmitter requires ARC/],
     ["import { once } from 'node:events'; once(null, 'a')", /EventEmitter requires ARC/],

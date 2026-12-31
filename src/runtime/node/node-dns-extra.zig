@@ -22,6 +22,7 @@ const formatIp = _zls.formatIp;
 const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
+
 pub const NodeDnsExtra = struct {
     const eq = std.mem.eql;
 
@@ -68,6 +69,7 @@ pub const NodeDnsExtra = struct {
             if (port == 53) return RtHelpers.dupeBytes(allocator, norm);
             return std.fmt.allocPrint(allocator, "[{s}]:{d}", .{ norm, port }) catch @panic("out of memory");
         }
+
         if (hasNoBadIpChars(s)) {
             if (std.Io.net.IpAddress.parse(s, 0)) |parsed| {
                 return RtHelpers.dupeBytes(allocator, formatIp(parsed, &buf));
@@ -82,6 +84,7 @@ pub const NodeDnsExtra = struct {
                 return std.fmt.allocPrint(allocator, "{s}:{d}", .{ norm, port }) catch @panic("out of memory");
             }
         }
+
         return null;
     }
 
@@ -115,6 +118,7 @@ pub const NodeDnsExtra = struct {
             };
             next_list.append(allocator, norm) catch @panic("out of memory");
         }
+
         for (servers.items) |s| RtHelpers.freeBytes(allocator, s);
         servers.deinit(allocator);
         servers = next_list;
@@ -176,6 +180,7 @@ pub const NodeDnsExtra = struct {
             return NodeDns.failArg(is_promise, "TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'address' is invalid");
         };
         const port_v = Builtins.arg(args, 1);
+
         if (!port_v.isNum()) {
             return NodeDns.failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"port\" argument must be of type number");
         }
@@ -184,6 +189,7 @@ pub const NodeDnsExtra = struct {
         }
         const port: u16 = @intFromFloat(port_v.asNum());
         const cb_v = Builtins.arg(args, 2);
+
         if (!is_promise and !cb_v.isCall()) {
             return NodeDns.failArg(false, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
         }
@@ -192,6 +198,7 @@ pub const NodeDnsExtra = struct {
         const host_v: V = if (eq(u8, norm_ip, "127.0.0.1") or eq(u8, norm_ip, "::1")) str("localhost") else RtHelpers.makeStr(norm_ip);
         var pbuf: [16]u8 = undefined;
         const svc_v: V = if (wellKnownService(port)) |name| str(name) else RtHelpers.makeStr(std.fmt.bufPrint(&pbuf, "{d}", .{port}) catch unreachable);
+
         if (is_promise) {
             const p = Collection.makePromise();
             const thunk = Callable.make(deliverPromiseFn, 0, 0, &.{ p.read(), host_v, svc_v });
@@ -200,6 +207,7 @@ pub const NodeDnsExtra = struct {
         }
         const thunk = Callable.make(deliverCallbackFn, 0, 0, &.{ cb_v.read(), host_v, svc_v });
         Microtasks.enqueue(.{ .callback = thunk });
+
         return .undef;
     }
 

@@ -152,7 +152,9 @@ export class TestRunner implements RunnerHooks {
         }
         console.log('PASS', ++this.cases, flags, args, stats ? stats[0] : mem[0])
       }
-      if (after) await after(exe)
+      if (after) {
+        await after(exe)
+      }
     })
   }
 
@@ -171,7 +173,9 @@ export class TestRunner implements RunnerHooks {
   }
 
   async runAll(options?: { jobs?: number }) {
-    if (!this.tasks.length) return
+    if (!this.tasks.length) {
+      return
+    }
     // Warm the generator cache with the first task before fanning out workers.
     await this.tasks[0]()
     let cursor = 1
@@ -189,12 +193,16 @@ export class TestRunner implements RunnerHooks {
         try {
           await next()
         } catch (err) {
-          if (firstError === null) firstError = err
+          if (firstError === null) {
+            firstError = err
+          }
           break
         }
       }
     })
     await Promise.all(workers)
-    if (firstError !== null) throw firstError
+    if (firstError !== null) {
+      throw firstError
+    }
   }
 }

@@ -8,6 +8,7 @@ const BufferBuiltin = _zls.BufferBuiltin;
 const BufferEncoding = _zls.BufferEncoding;
 const Builtins = _zls.Builtins;
 const Collection = _zls.Collection;
+const CryptoHasherOps = _zls.CryptoHasherOps;
 const Flow = _zls.Flow;
 const String = _zls.String;
 const V = _zls.V;
@@ -19,191 +20,6 @@ var allocator: std.mem.Allocator = undefined;
 var global_io: std.Io = undefined;
 var pending: ?V = null;
 // @jex-zls:end
-pub const CryptoHasher = struct {
-    const Algo = enum {
-        md5,
-        sha1,
-        sha224,
-        sha256,
-        sha384,
-        sha512,
-        sha3_256,
-        sha3_384,
-        sha3_512,
-        blake2b512,
-        blake2s256,
-    };
-
-    const State = union(enum) {
-        hash_md5: std.crypto.hash.Md5,
-        hash_sha1: std.crypto.hash.Sha1,
-        hash_sha224: std.crypto.hash.sha2.Sha224,
-        hash_sha256: std.crypto.hash.sha2.Sha256,
-        hash_sha384: std.crypto.hash.sha2.Sha384,
-        hash_sha512: std.crypto.hash.sha2.Sha512,
-        hash_sha3_256: std.crypto.hash.sha3.Sha3_256,
-        hash_sha3_384: std.crypto.hash.sha3.Sha3_384,
-        hash_sha3_512: std.crypto.hash.sha3.Sha3_512,
-        hash_blake2b512: std.crypto.hash.blake2.Blake2b512,
-        hash_blake2s256: std.crypto.hash.blake2.Blake2s256,
-        hmac_md5: std.crypto.auth.hmac.HmacMd5,
-        hmac_sha1: std.crypto.auth.hmac.HmacSha1,
-        hmac_sha224: std.crypto.auth.hmac.sha2.HmacSha224,
-        hmac_sha256: std.crypto.auth.hmac.sha2.HmacSha256,
-        hmac_sha384: std.crypto.auth.hmac.sha2.HmacSha384,
-        hmac_sha512: std.crypto.auth.hmac.sha2.HmacSha512,
-        hmac_sha3_256: std.crypto.auth.hmac.Hmac(std.crypto.hash.sha3.Sha3_256),
-        hmac_sha3_384: std.crypto.auth.hmac.Hmac(std.crypto.hash.sha3.Sha3_384),
-        hmac_sha3_512: std.crypto.auth.hmac.Hmac(std.crypto.hash.sha3.Sha3_512),
-        hmac_blake2b512: std.crypto.auth.hmac.Hmac(std.crypto.hash.blake2.Blake2b512),
-        hmac_blake2s256: std.crypto.auth.hmac.Hmac(std.crypto.hash.blake2.Blake2s256),
-    };
-
-    finalized: bool = false,
-    is_hmac: bool = false,
-    pooled_slot: i8 = -1,
-    state: State,
-
-    var pool: [8]CryptoHasher = undefined;
-    var pool_mask: u8 = 0;
-
-    inline fn allocSlot() *CryptoHasher {
-        if (pool_mask != 0xff) {
-            const idx: u3 = @intCast(@ctz(~pool_mask));
-            pool_mask |= @as(u8, 1) << idx;
-            const h = &pool[idx];
-            h.pooled_slot = @intCast(idx);
-            return h;
-        }
-        const h = allocator.create(CryptoHasher) catch @panic("out of memory");
-        h.pooled_slot = -1;
-        return h;
-    }
-
-    fn parseAlgo(raw: []const u8) ?Algo {
-        const eq = std.mem.eql;
-        switch (raw.len) {
-            3 => if (eq(u8, raw, "md5")) return .md5,
-            4 => if (eq(u8, raw, "sha1")) return .sha1,
-            6 => {
-                if (eq(u8, raw, "sha256")) return .sha256;
-                if (eq(u8, raw, "sha512")) return .sha512;
-                if (eq(u8, raw, "sha384")) return .sha384;
-                if (eq(u8, raw, "sha224")) return .sha224;
-            },
-            else => {},
-        }
-        var lower_buf: [16]u8 = undefined;
-        if (raw.len > lower_buf.len) return null;
-        const low = std.ascii.lowerString(lower_buf[0..raw.len], raw);
-        if (eq(u8, low, "md5")) return .md5;
-        if (eq(u8, low, "sha1") or eq(u8, low, "sha-1")) return .sha1;
-        if (eq(u8, low, "sha224") or eq(u8, low, "sha-224")) return .sha224;
-        if (eq(u8, low, "sha256") or eq(u8, low, "sha-256")) return .sha256;
-        if (eq(u8, low, "sha384") or eq(u8, low, "sha-384")) return .sha384;
-        if (eq(u8, low, "sha512") or eq(u8, low, "sha-512")) return .sha512;
-        if (eq(u8, low, "sha3-256")) return .sha3_256;
-        if (eq(u8, low, "sha3-384")) return .sha3_384;
-        if (eq(u8, low, "sha3-512")) return .sha3_512;
-        if (eq(u8, low, "blake2b512")) return .blake2b512;
-        if (eq(u8, low, "blake2s256")) return .blake2s256;
-        return null;
-    }
-
-    fn initHashValue(algo: Algo) CryptoHasher {
-        const hash = std.crypto.hash;
-        const state: State = switch (algo) {
-            .md5 => .{ .hash_md5 = hash.Md5.init(.{}) },
-            .sha1 => .{ .hash_sha1 = hash.Sha1.init(.{}) },
-            .sha224 => .{ .hash_sha224 = hash.sha2.Sha224.init(.{}) },
-            .sha256 => .{ .hash_sha256 = hash.sha2.Sha256.init(.{}) },
-            .sha384 => .{ .hash_sha384 = hash.sha2.Sha384.init(.{}) },
-            .sha512 => .{ .hash_sha512 = hash.sha2.Sha512.init(.{}) },
-            .sha3_256 => .{ .hash_sha3_256 = hash.sha3.Sha3_256.init(.{}) },
-            .sha3_384 => .{ .hash_sha3_384 = hash.sha3.Sha3_384.init(.{}) },
-            .sha3_512 => .{ .hash_sha3_512 = hash.sha3.Sha3_512.init(.{}) },
-            .blake2b512 => .{ .hash_blake2b512 = hash.blake2.Blake2b512.init(.{}) },
-            .blake2s256 => .{ .hash_blake2s256 = hash.blake2.Blake2s256.init(.{}) },
-        };
-        return .{ .is_hmac = false, .state = state };
-    }
-
-    fn initHash(algo: Algo) *CryptoHasher {
-        const hash = std.crypto.hash;
-        const h = allocSlot();
-        h.finalized = false;
-        h.is_hmac = false;
-        switch (algo) {
-            .sha256 => h.state = .{ .hash_sha256 = hash.sha2.Sha256.init(.{}) },
-            .md5 => h.state = .{ .hash_md5 = hash.Md5.init(.{}) },
-            .sha1 => h.state = .{ .hash_sha1 = hash.Sha1.init(.{}) },
-            .sha224 => h.state = .{ .hash_sha224 = hash.sha2.Sha224.init(.{}) },
-            .sha384 => h.state = .{ .hash_sha384 = hash.sha2.Sha384.init(.{}) },
-            .sha512 => h.state = .{ .hash_sha512 = hash.sha2.Sha512.init(.{}) },
-            .sha3_256 => h.state = .{ .hash_sha3_256 = hash.sha3.Sha3_256.init(.{}) },
-            .sha3_384 => h.state = .{ .hash_sha3_384 = hash.sha3.Sha3_384.init(.{}) },
-            .sha3_512 => h.state = .{ .hash_sha3_512 = hash.sha3.Sha3_512.init(.{}) },
-            .blake2b512 => h.state = .{ .hash_blake2b512 = hash.blake2.Blake2b512.init(.{}) },
-            .blake2s256 => h.state = .{ .hash_blake2s256 = hash.blake2.Blake2s256.init(.{}) },
-        }
-        return h;
-    }
-
-    fn initHmac(algo: Algo, key: []const u8) *CryptoHasher {
-        const hmac = std.crypto.auth.hmac;
-        const hash = std.crypto.hash;
-        const h = allocSlot();
-        h.finalized = false;
-        h.is_hmac = true;
-        switch (algo) {
-            .sha256 => h.state = .{ .hmac_sha256 = hmac.sha2.HmacSha256.init(key) },
-            .md5 => h.state = .{ .hmac_md5 = hmac.HmacMd5.init(key) },
-            .sha1 => h.state = .{ .hmac_sha1 = hmac.HmacSha1.init(key) },
-            .sha224 => h.state = .{ .hmac_sha224 = hmac.sha2.HmacSha224.init(key) },
-            .sha384 => h.state = .{ .hmac_sha384 = hmac.sha2.HmacSha384.init(key) },
-            .sha512 => h.state = .{ .hmac_sha512 = hmac.sha2.HmacSha512.init(key) },
-            .sha3_256 => h.state = .{ .hmac_sha3_256 = hmac.Hmac(hash.sha3.Sha3_256).init(key) },
-            .sha3_384 => h.state = .{ .hmac_sha3_384 = hmac.Hmac(hash.sha3.Sha3_384).init(key) },
-            .sha3_512 => h.state = .{ .hmac_sha3_512 = hmac.Hmac(hash.sha3.Sha3_512).init(key) },
-            .blake2b512 => h.state = .{ .hmac_blake2b512 = hmac.Hmac(hash.blake2.Blake2b512).init(key) },
-            .blake2s256 => h.state = .{ .hmac_blake2s256 = hmac.Hmac(hash.blake2.Blake2s256).init(key) },
-        }
-        return h;
-    }
-
-    fn deinit(self: *CryptoHasher) void {
-        if (self.pooled_slot >= 0) {
-            pool_mask &= ~(@as(u8, 1) << @intCast(self.pooled_slot));
-            return;
-        }
-        allocator.destroy(self);
-    }
-
-    fn clone(self: *const CryptoHasher) *CryptoHasher {
-        const copy = allocSlot();
-        const slot = copy.pooled_slot;
-        copy.* = self.*;
-        copy.pooled_slot = slot;
-        return copy;
-    }
-
-    fn updateBytes(self: *CryptoHasher, data: []const u8) void {
-        switch (self.state) {
-            inline else => |*h| h.update(data),
-        }
-    }
-
-    fn finalizeInto(self: *CryptoHasher, out: *[64]u8) usize {
-        switch (self.state) {
-            inline else => |*h| {
-                const T = @TypeOf(h.*);
-                const len = if (@hasDecl(T, "digest_length")) T.digest_length else T.mac_length;
-                h.final(out[0..len]);
-                return len;
-            },
-        }
-    }
-};
 
 pub const NodeCrypto = struct {
     const eq = std.mem.eql;
@@ -360,7 +176,9 @@ pub const NodeCrypto = struct {
     }
 
     fn getProperty(h: *const CryptoHasher, name: []const u8) V {
-        if (eq(u8, name, "update") or eq(u8, name, "digest")) fail("crypto methods require direct calls");
+        if (eq(u8, name, "update") or eq(u8, name, "digest")) {
+            fail("crypto methods require direct calls");
+        }
         if (!h.is_hmac and eq(u8, name, "copy")) fail("crypto methods require direct calls");
         return .undef;
     }
@@ -368,7 +186,9 @@ pub const NodeCrypto = struct {
     fn method(comptime name: []const u8, base: V, args: []const V) V {
         if (comptime eq(u8, name, "update")) {
             const h = base.asCol().data.crypto_hash.?;
-            if (h.finalized) return throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+            if (h.finalized) {
+                return throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+            }
             const data_arg = Builtins.arg(args, 0);
             if (data_arg.isCol() and data_arg.asCol().kind == .bytes) {
                 h.updateBytes(data_arg.asCol().data.bytes.?.slice());
@@ -396,7 +216,9 @@ pub const NodeCrypto = struct {
             return throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"data\" argument must be of type string or an instance of Buffer or Uint8Array");
         } else if (comptime eq(u8, name, "digest")) {
             const h = base.asCol().data.crypto_hash.?;
-            if (h.finalized) return throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+            if (h.finalized) {
+                return throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+            }
             const out_enc = parseOutputEncoding(Builtins.arg(args, 0), false) orelse
                 return throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
             h.finalized = true;
@@ -405,8 +227,12 @@ pub const NodeCrypto = struct {
             return formatDigest(buf[0..len], out_enc);
         } else if (comptime eq(u8, name, "copy")) {
             const h = base.asCol().data.crypto_hash.?;
-            if (h.is_hmac) return throwCodeError("TypeError", "ERR_INVALID_STATE", "hmac.copy is not a function");
-            if (h.finalized) return throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+            if (h.is_hmac) {
+                return throwCodeError("TypeError", "ERR_INVALID_STATE", "hmac.copy is not a function");
+            }
+            if (h.finalized) {
+                return throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+            }
             return Collection.makeCryptoHash(h.clone());
         } else {
             fail("unsupported crypto method");
@@ -430,8 +256,11 @@ pub const NodeCrypto = struct {
             return throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"algorithm\" argument must be of type string");
         const key_v = Builtins.arg(args, 1);
         const key_bytes: []const u8 = blk: {
-            if (comptime feat.crypto_asym) if (key_v.isCol() and key_v.asCol().kind == .crypto_key and key_v.asCol().data.crypto_key.?.key_type == .secret)
-                break :blk key_v.asCol().data.crypto_key.?.raw;
+            if (comptime feat.crypto_asym) {
+                if (key_v.isCol() and key_v.asCol().kind == .crypto_key and key_v.asCol().data.crypto_key.?.key_type == .secret) {
+                    break :blk key_v.asCol().data.crypto_key.?.raw;
+                }
+            }
             break :blk extractBytes(key_v, "The \"key\" argument must be of type string or an instance of Buffer or Uint8Array") orelse return .undef;
         };
         const algo = CryptoHasher.parseAlgo(alg_v.asStr().bytes) orelse
@@ -487,6 +316,7 @@ pub const NodeCrypto = struct {
             0;
         const max_v = if (has_two) args[1] else Builtins.arg(args, 0);
         const max = parseSafeInt(max_v, "The \"max\" argument must be a safe integer") orelse return .undef;
+
         if (max <= min)
             return throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"max\" must be greater than \"min\"");
         const diff: u128 = @intCast(@as(i128, max) - @as(i128, min));
@@ -495,6 +325,7 @@ pub const NodeCrypto = struct {
         const range: u64 = @intCast(diff);
         if (range == 1) return num(@floatFromInt(min));
         const threshold: u64 = (@as(u64, 0) -% range) % range;
+
         while (true) {
             var raw: [8]u8 = undefined;
             fillRandom(&raw);
@@ -568,6 +399,7 @@ pub const NodeCrypto = struct {
             "The value of \"keylen\" is out of range",
         ) orelse return .undef;
         const digest_v = Builtins.arg(args, 4);
+
         if (!digest_v.isStr())
             return throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"digest\" argument must be of type string");
         const algo = CryptoHasher.parseAlgo(digest_v.asStr().bytes) orelse
@@ -579,6 +411,7 @@ pub const NodeCrypto = struct {
                 return throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "PBKDF2 key derivation failed");
             };
         }
+
         return BufferBuiltin.makeFromRaw(out, true);
     }
 
@@ -599,3 +432,5 @@ pub const NodeCrypto = struct {
         });
     }
 };
+
+pub const CryptoHasher = CryptoHasherOps;

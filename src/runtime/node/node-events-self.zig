@@ -12,22 +12,27 @@ const std = _zls.std;
 var allocator: std.mem.Allocator = undefined;
 var pending: ?V = null;
 // @jex-zls:end
+
 pub const NodeEventsSelf = struct {
     const Listener = EventEmitterObj.Listener;
     const freeItem = EventEmitterObj.freeItem;
+
     fn reachesCol(owner: *Collection, fv: V) bool {
         const n = fv.storage() orelse return false;
         Collection.epoch += 1;
         return n.reaches(owner);
     }
+
     fn wrapEnv(val: V, env: *Collection, copy: *Collection, mask: u64) V {
         if (env.props) |pr| copy.props = pr.read().asCol();
         copy.owner_slots = mask;
         return V.makeCall(.{ .code = val.asCall().code, .arity = val.asCall().arity, .named = 0, .env = copy, .fn_kind = val.asCall().fn_kind });
     }
+
     fn isBox(v: V) bool {
         return v.isCol() and v.asCol().kind == .array and v.asCol().items.len == 1;
     }
+
     fn detachSelf(tgt: *Collection, owner: *Collection, val: V, d: usize) ?V {
         if (!use_arc or !val.isCall() or d > 4) return null;
         const env = val.asCall().env orelse return null;
@@ -54,6 +59,7 @@ pub const NodeEventsSelf = struct {
         copy.drop();
         return null;
     }
+
     fn rehydrateSelf(val: V, owner: V, d: usize) V {
         if (!val.isCall() or d > 4) return val.read();
         const env = val.asCall().env orelse return val.read();
@@ -66,6 +72,7 @@ pub const NodeEventsSelf = struct {
         }
         return wrapEnv(val, env, copy.asCol(), 0);
     }
+
     fn emitRemoved(self: *EventEmitterObj, receiver: V, removed: Listener) void {
         defer freeItem(removed);
         if (pending == null and self.hasStr("removeListener")) {
@@ -74,6 +81,7 @@ pub const NodeEventsSelf = struct {
             _ = NodeEvents.emitKey(self, receiver, EventKey.strRef("removeListener"), &.{ ev_v, removed.fn_val });
         }
     }
+
     fn addListener(self: *EventEmitterObj, receiver: V, owner: *Collection, key: EventKey, fn_val: V, once_flag: bool, prepend: bool, pair_id: u64) void {
         if (self.hasStr("newListener")) {
             const ev_v = key.toV();

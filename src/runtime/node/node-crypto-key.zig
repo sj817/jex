@@ -7,11 +7,13 @@ const Iterator = _zls.Iterator;
 const V = _zls.V;
 var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
+
 pub const CryptoKeyObj = struct {
     const eq = std.mem.eql;
     const eqlCI = std.ascii.eqlIgnoreCase;
 
     const KeyType = enum { secret, public, private };
+
     const AlgoKind = enum { hmac, aes_gcm, aes_cbc, aes_ctr, hkdf, pbkdf2, ed25519, ecdsa_p256, ecdsa_p384, ecdh_p256, ecdh_p384, x25519, ml_kem_512, ml_kem_768, ml_kem_1024, rsa, rsa_pss };
 
     const USE_ENCRYPT: u16 = 1;

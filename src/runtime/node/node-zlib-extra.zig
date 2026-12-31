@@ -52,6 +52,7 @@ pub const NodeZlibExtra = struct {
         for (chunk[1..]) |b| {
             if (b != first) return false;
         }
+
         return true;
     }
 
@@ -86,12 +87,14 @@ pub const NodeZlibExtra = struct {
         defer Builtins.release(args);
         const input = NodeZlib.extractInput(Builtins.arg(args, 0)) orelse return .undef;
         const opt = Builtins.arg(args, 1);
+
         if (!opt.isUndef() and !opt.isNil() and (!opt.isCol() or opt.asCol().kind != .object)) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
         }
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
         writeFrameHeader(&out, input.len);
+
         if (input.len == 0) {
             appendBlockHeader(&out, 1);
         } else {
@@ -126,7 +129,9 @@ pub const NodeZlibExtra = struct {
         if (!opt.isUndef() and !opt.isNil() and (!opt.isCol() or opt.asCol().kind != .object)) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
         }
-        if (input.len < 4) return NodeZlib.throwZlibError("Z_DATA_ERROR", "Invalid zstd input");
+        if (input.len < 4) {
+            return NodeZlib.throwZlibError("Z_DATA_ERROR", "Invalid zstd input");
+        }
         const win_len: u32 = zstd.default_window_len;
         const win_buf = allocator.alloc(u8, @as(usize, win_len) + zstd.block_size_max) catch @panic("out of memory");
         defer allocator.free(win_buf);

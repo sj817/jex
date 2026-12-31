@@ -22,6 +22,7 @@ export type ReqIdCtx = {
 }
 
 // Acyclic per-request object: NEVER references FastifyReply, FastifyInstance, or FastifyRoot.
+
 export class FastifyRequest {
   method: string
   url: string
@@ -70,31 +71,55 @@ export class FastifyRequest {
     this._hostname = hostname
     this._idCtx = idCtx
   }
+
   get headers(): HeaderMap {
-    return (this._headers ??= (this.raw as IncomingMessage).headers)
+    if (this._headers === undefined) {
+      this._headers = (this.raw as IncomingMessage).headers
+    }
+    return this._headers
   }
   set headers(v: HeaderMap) {
     this._headers = v
   }
   get id(): string {
-    if (this._id !== undefined) return this._id
+    if (this._id !== undefined) {
+      return this._id
+    }
     const ctx = this._idCtx
-    if (!ctx) return (this._id = '')
-    if (ctx.options.genReqId) return (this._id = String(ctx.options.genReqId(this.raw)))
-    const h = ctx.options.requestIdHeader ? headerString(this.headers, ctx.options.requestIdHeader) : ''
-    return (this._id = h || `req-${++ctx.reqSeq}`)
+    if (!ctx) {
+      this._id = ''
+      return this._id
+    }
+
+    if (ctx.options.genReqId) {
+      this._id = String(ctx.options.genReqId(this.raw))
+      return this._id
+    }
+    const h = ctx.options.requestIdHeader
+      ? headerString(this.headers, ctx.options.requestIdHeader)
+      : ''
+    this._id = h || `req-${++ctx.reqSeq}`
+    return this._id
   }
   set id(v: string) {
     this._id = v
   }
   get ip(): string {
-    return (this._ip ??= (this.raw.socket as { remoteAddress?: string } | undefined)?.remoteAddress || '127.0.0.1')
+    if (this._ip === undefined) {
+      this._ip =
+        (this.raw.socket as { remoteAddress?: string } | undefined)?.remoteAddress || '127.0.0.1'
+    }
+    return this._ip
   }
+
   set ip(v: string) {
     this._ip = v
   }
   get hostname(): string {
-    return (this._hostname ??= headerString(this.headers, 'host').replace(/:\d+$/, ''))
+    if (this._hostname === undefined) {
+      this._hostname = headerString(this.headers, 'host').replace(/:\d+$/, '')
+    }
+    return this._hostname
   }
   set hostname(v: string) {
     this._hostname = v
@@ -102,6 +127,7 @@ export class FastifyRequest {
 }
 
 // Acyclic per-reply object: NEVER references FastifyRequest, FastifyInstance, or FastifyRoot.
+
 export class FastifyReply {
   raw: ServerResponse | InjectRawRes
   log: FastifyLogger
@@ -121,6 +147,7 @@ export class FastifyReply {
   get statusCode(): number {
     return this._statusCode
   }
+
   set statusCode(code: number) {
     this._statusCode = code
   }
@@ -142,8 +169,13 @@ export class FastifyReply {
     this._headers[key.toLowerCase()] = Array.isArray(value) ? value.map(String) : String(value)
     return this
   }
+
   headers(values: Rec): this {
-    for (const [k, v] of Object.entries(values)) if (v !== undefined) this.header(k, v)
+    for (const [k, v] of Object.entries(values)) {
+      if (v !== undefined) {
+        this.header(k, v)
+      }
+    }
     return this
   }
   getHeader(key: string): HeaderVal | undefined {
@@ -157,6 +189,7 @@ export class FastifyReply {
     delete this._headers[key.toLowerCase()]
     return this
   }
+
   hasHeader(key: string): boolean {
     return this._hasHeaders && Object.hasOwn(this._headers, key.toLowerCase())
   }
@@ -183,15 +216,24 @@ export class FastifyReply {
 
 export function serializePayload(reply: FastifyReply, payload: unknown): string | Buffer | null {
   const code = reply._statusCode
-  if (code === 204 || code === 304 || payload === undefined) return null
+  if (code === 204 || code === 304 || payload === undefined) {
+    return null
+  }
+
   if (Buffer.isBuffer(payload) || payload instanceof Uint8Array) {
-    if (!reply.hasHeader('content-type')) reply.type('application/octet-stream')
+    if (!reply.hasHeader('content-type')) {
+      reply.type('application/octet-stream')
+    }
     return Buffer.isBuffer(payload) ? payload : Buffer.from(payload)
   }
   if (typeof payload === 'string') {
-    if (!reply.hasHeader('content-type')) reply.type('text/plain; charset=utf-8')
+    if (!reply.hasHeader('content-type')) {
+      reply.type('text/plain; charset=utf-8')
+    }
     return payload
   }
-  if (!reply.hasHeader('content-type')) reply.type('application/json; charset=utf-8')
+  if (!reply.hasHeader('content-type')) {
+    reply.type('application/json; charset=utf-8')
+  }
   return JSON.stringify(payload)
 }

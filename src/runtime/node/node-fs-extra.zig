@@ -18,6 +18,7 @@ const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 var global_io: std.Io = undefined;
 // @jex-zls:end
+
 pub const NodeFsExtra = struct {
     const builtin = @import("builtin");
 
@@ -69,7 +70,9 @@ pub const NodeFsExtra = struct {
             _ = Flow.throwError("TypeError", "The \"options\" argument must be of type string or an object");
             return null;
         }
-        if (raw_enc.isStr() and std.ascii.eqlIgnoreCase(raw_enc.asStr().bytes, "buffer")) return .buffer;
+        if (raw_enc.isStr() and std.ascii.eqlIgnoreCase(raw_enc.asStr().bytes, "buffer")) {
+            return .buffer;
+        }
         if (BufferBuiltin.parseEncoding(raw_enc)) |enc| return .{ .text = enc };
         _ = Flow.throwError("TypeError", "Unknown encoding");
         return null;
@@ -112,12 +115,15 @@ pub const NodeFsExtra = struct {
     fn mkdtempSync(args: []const V) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
-        if (!v.isStr()) return Flow.throwError("TypeError", "The \"prefix\" argument must be of type string");
+        if (!v.isStr()) {
+            return Flow.throwError("TypeError", "The \"prefix\" argument must be of type string");
+        }
         const enc = parseOutEncoding(Builtins.arg(args, 1)) orelse return .undef;
         const prefix = v.asStr().bytes;
         const chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
         const cand = allocator.alloc(u8, prefix.len + 6) catch @panic("out of memory");
         @memcpy(cand[0..prefix.len], prefix);
+
         for (0..128) |_| {
             var rand_bytes: [6]u8 = undefined;
             global_io.random(&rand_bytes);
@@ -132,6 +138,7 @@ pub const NodeFsExtra = struct {
         }
         const res = NodeFs.throwFsError(error.PathAlreadyExists, "mkdtemp", cand);
         allocator.free(cand);
+
         return res;
     }
 
@@ -153,13 +160,18 @@ pub const NodeFsExtra = struct {
     fn symlinkSync(args: []const V) V {
         defer Builtins.release(args);
         const target_v = Builtins.arg(args, 0);
-        if (!target_v.isStr()) return Flow.throwError("TypeError", "The \"target\" argument must be of type string");
+        if (!target_v.isStr()) {
+            return Flow.throwError("TypeError", "The \"target\" argument must be of type string");
+        }
         const path_v = Builtins.arg(args, 1);
-        if (!path_v.isStr()) return Flow.throwError("TypeError", "The \"path\" argument must be of type string");
+        if (!path_v.isStr()) {
+            return Flow.throwError("TypeError", "The \"path\" argument must be of type string");
+        }
         const target = target_v.asStr().bytes;
         const path = path_v.asStr().bytes;
         const type_v = Builtins.arg(args, 2);
         var is_dir = false;
+
         if (type_v.isUndef() or type_v.isNil()) {
             if (builtin.os.tag == .windows) is_dir = detectTargetIsDir(target, path);
         } else if (type_v.isStr()) {
@@ -174,6 +186,7 @@ pub const NodeFsExtra = struct {
         } else {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"type\" argument must be of type string");
         }
+
         if (builtin.os.tag == .windows) {
             const wpath = std.unicode.wtf8ToWtf16LeAllocZ(allocator, path) catch
                 return NodeFs.throwFsError(error.BadPathName, "symlink", path);
@@ -190,7 +203,9 @@ pub const NodeFsExtra = struct {
                 const err_code = WinFs.GetLastError();
                 if (err_code == 87) { // Retry without unprivileged flag on older Windows
                     const fallback: u32 = if (is_dir) WinFs.SYMBOLIC_LINK_FLAG_DIRECTORY else 0;
-                    if (WinFs.CreateSymbolicLinkW(wpath.ptr, wtarget.ptr, fallback) != 0) return .undef;
+                    if (WinFs.CreateSymbolicLinkW(wpath.ptr, wtarget.ptr, fallback) != 0) {
+                        return .undef;
+                    }
                     return NodeFs.throwFsError(WinFs.mapWinErr(WinFs.GetLastError()), "symlink", path);
                 }
                 return NodeFs.throwFsError(WinFs.mapWinErr(err_code), "symlink", path);
@@ -199,6 +214,7 @@ pub const NodeFsExtra = struct {
         }
         std.Io.Dir.cwd().symLink(global_io, target, path, .{ .is_directory = is_dir }) catch |err|
             return NodeFs.throwFsError(err, "symlink", path);
+
         return .undef;
     }
 
@@ -225,22 +241,29 @@ pub const NodeFsExtra = struct {
             WinFs.FILE_FLAG_BACKUP_SEMANTICS | WinFs.FILE_FLAG_OPEN_REPARSE_POINT,
             null,
         );
-        if (h == WinFs.INVALID_HANDLE) return NodeFs.throwFsError(WinFs.mapWinErr(WinFs.GetLastError()), "readlink", path);
+
+        if (h == WinFs.INVALID_HANDLE) {
+            return NodeFs.throwFsError(WinFs.mapWinErr(WinFs.GetLastError()), "readlink", path);
+        }
         defer _ = WinFs.CloseHandle(h);
         var buf: [16384]u8 align(4) = undefined;
         var ret_len: u32 = 0;
         if (WinFs.DeviceIoControl(h, WinFs.FSCTL_GET_REPARSE_POINT, null, 0, &buf, buf.len, &ret_len, null) == 0) {
             return NodeFs.throwFsError(WinFs.mapWinErr(WinFs.GetLastError()), "readlink", path);
         }
+
         if (ret_len < 20) return NodeFs.throwFsError(error.Unexpected, "readlink", path);
         const tag = std.mem.readInt(u32, buf[0..4], .little);
         const sub_off = std.mem.readInt(u16, buf[8..10], .little);
         const sub_len = std.mem.readInt(u16, buf[10..12], .little);
         const base: usize = if (tag == WinFs.IO_REPARSE_TAG_SYMLINK) 20 else if (tag == WinFs.IO_REPARSE_TAG_MOUNT_POINT) 16 else return NodeFs.throwFsError(error.Unexpected, "readlink", path);
         const start = base + sub_off;
-        if (start + sub_len > ret_len or (sub_len & 1) != 0) return NodeFs.throwFsError(error.Unexpected, "readlink", path);
+        if (start + sub_len > ret_len or (sub_len & 1) != 0) {
+            return NodeFs.throwFsError(error.Unexpected, "readlink", path);
+        }
         const wcount = sub_len / 2;
         const wslice = allocator.alloc(u16, wcount) catch @panic("out of memory");
+
         defer allocator.free(wslice);
         for (0..wcount) |i| wslice[i] = std.mem.readInt(u16, buf[start + i * 2 ..][0..2], .little);
         const utf8 = std.unicode.wtf16LeToWtf8Alloc(allocator, wslice) catch

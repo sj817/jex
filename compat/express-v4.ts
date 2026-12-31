@@ -44,6 +44,7 @@ interface ExpressV4Factory {
 
 const makeRouter = Router as unknown as RouterCreator
 const protoSet = (resProto as { set: ProtoSetFn }).set
+
 const protoJson = (resProto as { json: ProtoJsonFn }).json
 const protoSend = (resProto as { send: unknown }).send
 const fastSetHeader = createFastSetHeader(protoSet)
@@ -57,6 +58,7 @@ function attachFallbackEmitter(app: ExpressApp): void {
     ee.on(ev, fn)
     return this
   }
+
   app.once = function (ev: string, fn: (...args: unknown[]) => void) {
     ee.once(ev, fn)
     return this
@@ -76,7 +78,9 @@ function createApplication(): ExpressApp {
   }
   const app = rawApp as unknown as ExpressApp & { lazyrouter(): void }
   mixin(app, EventEmitter.prototype, false)
-  if (typeof app.on !== 'function') attachFallbackEmitter(app)
+  if (typeof app.on !== 'function') {
+    attachFallbackEmitter(app)
+  }
   mixin(app, proto, false)
   configureFastPrototypes(app, reqProto, resProto, fastSetHeader, fastJson)
   app.enabled = function enabled(this: ExpressApp, name: string): boolean {
@@ -102,7 +106,6 @@ function createApplication(): ExpressApp {
     res: ExpressRes,
     callback?: unknown,
   ) {
-    const appRef = this
     const settings = this.settings
     if (settings ? settings['x-powered-by'] : this.enabled('x-powered-by')) {
       res.setHeader('X-Powered-By', 'Express')
@@ -117,7 +120,7 @@ function createApplication(): ExpressApp {
       if (!doneFn) {
         doneFn = (err?: unknown) => {
           finalhandler(req, res, {
-            env: (settings ? settings.env : appRef.get('env')) as string | undefined,
+            env: (settings ? settings.env : this.get('env')) as string | undefined,
             onerror: noop,
           })(err)
         }
@@ -136,7 +139,9 @@ function createApplication(): ExpressApp {
       }
       router.handle(req, res, getDone())
     }
-    if (this === app && tryFastHandle(this, req, res, runFallback)) return
+    if (this === app && tryFastHandle(this, req, res, runFallback)) {
+      return
+    }
     runFallback()
   }
   app.init()
@@ -148,6 +153,7 @@ function createApplication(): ExpressApp {
 const jsonParser = wrapBodyParser(bodyParser.json as BodyParserFactory, true)
 const rawParser = wrapBodyParser(bodyParser.raw as BodyParserFactory, true)
 const textParser = wrapBodyParser(bodyParser.text as BodyParserFactory, true)
+
 const urlencodedParser = wrapBodyParser(bodyParser.urlencoded as BodyParserFactory, true)
 
 const factory = createApplication as unknown as ExpressV4Factory

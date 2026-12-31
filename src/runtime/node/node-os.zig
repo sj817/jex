@@ -202,7 +202,9 @@ pub const NodeOs = struct {
 
     fn uptime(args: []const V) V {
         defer Builtins.release(args);
-        if (builtin.os.tag == .windows) return num(@floatFromInt(WinOs.GetTickCount64() / 1000));
+        if (builtin.os.tag == .windows) {
+            return num(@floatFromInt(WinOs.GetTickCount64() / 1000));
+        }
         const ns = std.Io.Clock.awake.now(global_io).nanoseconds;
         const sec: i64 = if (ns > 0) @intCast(@divTrunc(ns, 1_000_000_000)) else 0;
         return num(@floatFromInt(sec));

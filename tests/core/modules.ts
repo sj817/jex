@@ -9,11 +9,14 @@ export async function moduleTests(
 ) {
   const dir = join(tmp, 'module graph')
   mkdirSync(dir)
+
   function fixture(name: string, code: string) {
     const file = join(dir, name)
     writeFileSync(file, code)
+
     return file
   }
+
   fixture('tsconfig.json', JSON.stringify({ compilerOptions: { paths: { '@/*': ['./*'] } } }))
   fixture(
     'source.ts',
@@ -44,12 +47,17 @@ export async function moduleTests(
     console.log(run(4), value, data.price, price, tag)
   `,
   )
+
   const ir = lower(root)
   assert.equal(ir.modules, 4)
   assert.equal(ir.removed, 1)
   assert.doesNotMatch(JSON.stringify(ir), /UNREACHABLE_JEX/)
+
   const outputs = await Promise.all([build(root, []), build(root, ['--no-arc'])])
-  for (const out of outputs) assert.equal(out, 'init\n17 5 12 100 tag1\n')
+  for (const out of outputs) {
+    assert.equal(out, 'init\n17 5 12 100 tag1\n')
+  }
+
   fixture(
     'a.ts',
     "import { bVal, callB } from './b.ts'\nexport const aVal = 'A'\nexport function callA(n: number): number { return n <= 0 ? 1 : callB(n - 1) + 1 }\nexport function readB() { return bVal }\n",
@@ -63,11 +71,15 @@ export async function moduleTests(
     "import { callA, readB } from './a.ts'\nimport { callB, readA } from './b.ts'\nconsole.log(callA(3), callB(2), readA(), readB())\n",
   )
   const circOuts = await Promise.all([build(circEntry, []), build(circEntry, ['--no-arc'])])
-  for (const out of circOuts) assert.equal(out, '6 5 A B\n')
+  for (const out of circOuts) {
+    assert.equal(out, '6 5 A B\n')
+  }
+
   fixture('other.ts', 'export const price=5')
   fixture('both.ts', "export * from './source.ts'; export * from './other.ts'")
   fixture('bad.ts', 'export const x=1\nconst y = unknownName')
   fixture('reexp-miss.ts', "export { missing } from './source.ts'")
+
   const rejects: [string, RegExp][] = [
     ["import './reexp-miss.ts'", /reexp-miss\.ts:1:\d+.*missing export/],
     ["import './missing.ts'", /index\.ts:1:\d+.*cannot resolve/],
@@ -78,7 +90,10 @@ export async function moduleTests(
     ["import nope from './both.ts'", /missing export/],
     ["import 'node:vm'", /cannot resolve|unsupported/],
   ]
-  for (const [code, pattern] of rejects) assert.throws(() => lower(root, code), pattern)
+  for (const [code, pattern] of rejects) {
+    assert.throws(() => lower(root, code), pattern)
+  }
+
   assert.equal(lower(resolve('examples/modules/index.ts')).modules, 4)
   console.log(
     'PASS module graph, aliases, tree shaking, two native builds and',

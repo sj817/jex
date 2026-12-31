@@ -16,20 +16,17 @@ const Frame = _zls.Frame;
 const FsDirObj = _zls.FsDirObj;
 const FsFdTable = _zls.FsFdTable;
 const FsFileHandleObj = _zls.FsFileHandleObj;
+const FsHandleExtraOps = _zls.FsHandleExtraOps;
 const NodeFs = _zls.NodeFs;
 const NodeFs37 = _zls.NodeFs37;
-const NodeReadline = _zls.NodeReadline;
 const NodeStream = _zls.NodeStream;
 const NodeStreamIo = _zls.NodeStreamIo;
 const NodeStreamObj = _zls.NodeStreamObj;
-const RtHelpers = _zls.RtHelpers;
 const StreamBp = _zls.StreamBp;
 const StreamRuntime = _zls.StreamRuntime;
 const String = _zls.String;
 const SymbolRuntime = _zls.SymbolRuntime;
 const V = _zls.V;
-const WebStreamOps = _zls.WebStreamOps;
-const WebStreams = _zls.WebStreams;
 const boolean = _zls.boolean;
 const fail = _zls.fail;
 const num = _zls.num;
@@ -38,8 +35,9 @@ var allocator: std.mem.Allocator = undefined;
 var global_io: std.Io = undefined;
 var pending: ?V = null;
 // @jex-zls:end
+
 pub const FsHandleExtra = struct {
-    const eq = std.mem.eql;
+    pub const eq = std.mem.eql;
 
     fn isHandleMethodName(name: []const u8) bool {
         const members = [_][]const u8{
@@ -179,7 +177,7 @@ pub const FsHandleExtra = struct {
         }).asCol();
     }
 
-    fn readvHandle(self: *FsFileHandleObj, args: []const V) V {
+    pub fn readvHandle(self: *FsFileHandleObj, args: []const V) V {
         if (self.closed) return FsFdTable.throwEbadf("readv");
         const bufs_v = Builtins.arg(args, 0);
         const pos_v = Builtins.arg(args, 1);
@@ -191,7 +189,7 @@ pub const FsHandleExtra = struct {
         return Collection.make(false, &.{ str("bytesRead"), n_v, str("buffers"), bufs_v.read() });
     }
 
-    fn writevHandle(self: *FsFileHandleObj, args: []const V) V {
+    pub fn writevHandle(self: *FsFileHandleObj, args: []const V) V {
         if (self.closed) return FsFdTable.throwEbadf("writev");
         const bufs_v = Builtins.arg(args, 0);
         const pos_v = Builtins.arg(args, 1);
@@ -203,7 +201,7 @@ pub const FsHandleExtra = struct {
         return Collection.make(false, &.{ str("bytesWritten"), n_v, str("buffers"), bufs_v.read() });
     }
 
-    fn appendFileHandle(self: *FsFileHandleObj, args: []const V) V {
+    pub fn appendFileHandle(self: *FsFileHandleObj, args: []const V) V {
         if (self.closed) return FsFdTable.throwEbadf("write");
         const ent = FsFdTable.getEntry(self.fd, "write", false, true) orelse return .undef;
         const eof = ent.file.length(global_io) catch |err| return NodeFs.throwFsError(err, "stat", "");
@@ -221,17 +219,19 @@ pub const FsHandleExtra = struct {
         return Flow.throwError("TypeError", "The \"data\" argument must be a string, Buffer, TypedArray, or DataView");
     }
 
-    fn makeEbadfVal(op: []const u8) V {
+    pub fn makeEbadfVal(op: []const u8) V {
         const msg = std.fmt.allocPrint(allocator, "EBADF: bad file descriptor, {s}", .{op}) catch @panic("out of memory");
         const value = Collection.make(false, &.{ str("name"), str("Error"), str("message"), String.adopt(msg), str("code"), str("EBADF") });
         value.asCol().is_error = true;
         return value;
     }
 
-    fn handleStreamCloseFn(frame: Frame) V {
+    pub fn handleStreamCloseFn(frame: Frame) V {
         defer Builtins.release(frame.args);
         const st = frame.env[0].asCol();
-        if (st.items[1].asBool()) FsFileHandleObj.closeHandle(st.items[0].asCol().data.fs_handle.?);
+        if (st.items[1].asBool()) {
+            FsFileHandleObj.closeHandle(st.items[0].asCol().data.fs_handle.?);
+        }
         return .undef;
     }
 
@@ -255,6 +255,7 @@ pub const FsHandleExtra = struct {
         const has_end = st.items[3].asNum() >= 0.0;
         const end_pos: u64 = if (has_end) @intFromFloat(st.items[3].asNum()) else 0;
         const chunk_size: usize = @intFromFloat(st.items[4].asNum());
+
         if (has_end and offset > end_pos) {
             st.items[5] = boolean(true);
             if (st.items[1].asBool()) FsFileHandleObj.closeHandle(fh);
@@ -275,6 +276,7 @@ pub const FsHandleExtra = struct {
             NodeStream.destroyInternal(col, err_v);
             return .undef;
         };
+
         if (n == 0) {
             allocator.free(buf);
             st.items[5] = boolean(true);
@@ -285,6 +287,7 @@ pub const FsHandleExtra = struct {
         const chunk_bytes = if (n == buf.len) buf else allocator.realloc(buf, n) catch @panic("out of memory");
         const next_off: u64 = offset + @as(u64, @intCast(n));
         st.items[2] = num(@floatFromInt(next_off));
+
         if (!st.items[6].asBool()) ent.pos = next_off;
         const buf_v = BufferBuiltin.makeFromRaw(chunk_bytes, true);
         defer buf_v.drop();
@@ -294,10 +297,11 @@ pub const FsHandleExtra = struct {
             if (st.items[1].asBool()) FsFileHandleObj.closeHandle(fh);
             _ = NodeStream.pushInternal(col, .nil, .undef);
         }
+
         return .undef;
     }
 
-    fn createReadStream(base: V, self: *FsFileHandleObj, args: []const V, default_enc: ?BufferEncoding) V {
+    pub fn createReadStream(base: V, self: *FsFileHandleObj, args: []const V, default_enc: ?BufferEncoding) V {
         if (comptime !feat.streams) {
             fail("FileHandle.createReadStream requires stream runtime");
         } else {
@@ -362,12 +366,14 @@ pub const FsHandleExtra = struct {
         if (comptime !feat.streams) unreachable;
         const st = frame.env[0].asCol();
         const cb = Builtins.arg(frame.args, 0);
-        if (st.items[1].asBool()) FsFileHandleObj.closeHandle(st.items[0].asCol().data.fs_handle.?);
+        if (st.items[1].asBool()) {
+            FsFileHandleObj.closeHandle(st.items[0].asCol().data.fs_handle.?);
+        }
         cb.asCall().call(&.{}).drop();
         return .undef;
     }
 
-    fn createWriteStream(base: V, self: *FsFileHandleObj, args: []const V) V {
+    pub fn createWriteStream(base: V, self: *FsFileHandleObj, args: []const V) V {
         if (comptime !feat.streams) {
             fail("FileHandle.createWriteStream requires stream runtime");
         } else {
@@ -380,7 +386,9 @@ pub const FsHandleExtra = struct {
             if (!ok) return .undef;
             var start_opt: ?u64 = null;
             if (opt_v.isCol() and opt_v.asCol().kind == .object) {
-                if (!NodeStreamIo.parseOptInt(opt_v.asCol(), "start", false, &start_opt)) return .undef;
+                if (!NodeStreamIo.parseOptInt(opt_v.asCol(), "start", false, &start_opt)) {
+                    return .undef;
+                }
             }
             const auto_close = NodeStream.optBool(opt_v, "autoClose", true);
             const s = allocator.create(NodeStreamObj) catch @panic("out of memory");
@@ -403,129 +411,9 @@ pub const FsHandleExtra = struct {
         }
     }
 
-    fn handleWebPullFn(frame: Frame) V {
-        defer Builtins.release(frame.args);
-        if (comptime !feat.streams) unreachable;
-        const st = frame.env[0].asCol();
-        const ctrl_ws = Builtins.arg(frame.args, 0).asCol().data.web_stream.?;
-        const fh = st.items[0].asCol().data.fs_handle.?;
-        const ent_opt = if (fh.closed) null else FsFdTable.table.getPtr(fh.fd);
-        if (ent_opt == null or !ent_opt.?.readable) {
-            const err_v = makeEbadfVal("read");
-            defer err_v.drop();
-            _ = WebStreamOps.ctrlError(ctrl_ws, err_v);
-            return .undef;
-        }
-        const ent = ent_opt.?;
-        const chunk_size: usize = @intFromFloat(st.items[2].asNum());
-        const buf = allocator.alloc(u8, chunk_size) catch @panic("out of memory");
-        const n = ent.file.readPositionalAll(global_io, buf, ent.pos) catch |err| {
-            allocator.free(buf);
-            const err_v = NodeStreamIo.makeFsError(err, "read", "");
-            defer err_v.drop();
-            _ = WebStreamOps.ctrlError(ctrl_ws, err_v);
-            return .undef;
-        };
-        if (n == 0) {
-            allocator.free(buf);
-            if (st.items[1].asBool()) FsFileHandleObj.closeHandle(fh);
-            if (ctrl_ws.owner) |o| WebStreams.requestCloseReadable(o.data.web_stream.?);
-            return .undef;
-        }
-        ent.pos += @as(u64, @intCast(n));
-        const chunk_bytes = if (n == buf.len) buf else allocator.realloc(buf, n) catch @panic("out of memory");
-        const chunk_v = BufferBuiltin.makeFromRaw(chunk_bytes, false);
-        defer chunk_v.drop();
-        _ = WebStreamOps.ctrlEnqueue(ctrl_ws, chunk_v);
-        return .undef;
-    }
-
-    fn handleWebCancelFn(frame: Frame) V {
-        defer Builtins.release(frame.args);
-        const st = frame.env[0].asCol();
-        if (st.items[1].asBool()) FsFileHandleObj.closeHandle(st.items[0].asCol().data.fs_handle.?);
-        return .undef;
-    }
-
-    fn readableWebStream(base: V, self: *FsFileHandleObj, args: []const V) V {
-        if (comptime !feat.streams) {
-            fail("FileHandle.readableWebStream requires stream runtime");
-        } else {
-            if (!use_arc) fail("Web Streams require ARC");
-            if (self.closed) return FsFdTable.throwEbadf("read");
-            _ = FsFdTable.getEntry(self.fd, "read", true, false) orelse return .undef;
-            const opt_v = Builtins.arg(args, 0);
-            var is_bytes = false;
-            var chunk_size: usize = 16384;
-            if (!opt_v.isUndef() and !opt_v.isNil()) {
-                if (!opt_v.isCol() or opt_v.asCol().kind != .object) {
-                    return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
-                }
-                if (opt_v.asCol().lookup("type")) |sl| if (!sl.*.isUndef()) {
-                    if (sl.*.isStr() and eq(u8, sl.asStr().bytes, "bytes")) {
-                        is_bytes = true;
-                    } else {
-                        return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'options.type' must be 'bytes' or undefined");
-                    }
-                };
-                var hwm_opt: ?u64 = null;
-                if (!NodeStreamIo.parseOptInt(opt_v.asCol(), "highWaterMark", false, &hwm_opt)) return .undef;
-                if (hwm_opt) |hwm| chunk_size = @max(@as(usize, @intCast(@min(hwm, @as(u64, NodeStreamIo.max_chunk_size)))), 1);
-            }
-            const auto_close = NodeStream.optBool(opt_v, "autoClose", false);
-            const st = Collection.make(true, &.{ base.read(), boolean(auto_close), num(@floatFromInt(chunk_size)) });
-            defer st.drop();
-            const pull_fn = Callable.make(handleWebPullFn, 1, 0, &.{st.read()});
-            const cancel_fn = Callable.make(handleWebCancelFn, 1, 0, &.{st.read()});
-            const src = if (is_bytes)
-                Collection.make(false, &.{ str("type"), str("bytes"), str("pull"), pull_fn, str("cancel"), cancel_fn })
-            else
-                Collection.make(false, &.{ str("pull"), pull_fn, str("cancel"), cancel_fn });
-            return WebStreams.readableNew(&.{src});
-        }
-    }
-
-    fn readLines(base: V, self: *FsFileHandleObj, args: []const V) V {
-        if (comptime !feat.streams) {
-            fail("FileHandle.readLines requires stream runtime");
-        } else {
-            if (!use_arc) fail("node:readline requires ARC");
-            if (self.closed) return FsFdTable.throwEbadf("read");
-            const auto_close = NodeStream.optBool(Builtins.arg(args, 0), "autoClose", true);
-            const rs_v = createReadStream(base, self, args, .utf8);
-            if (pending != null) {
-                rs_v.drop();
-                return .undef;
-            }
-            const rl_v = NodeReadline.createInterface(&.{rs_v}, true);
-            if (pending != null) {
-                rl_v.drop();
-                return .undef;
-            }
-            if (auto_close) {
-                const st = Collection.make(true, &.{ base.read(), boolean(true) });
-                defer st.drop();
-                const close_cb = Callable.make(handleStreamCloseFn, 0, 0, &.{st.read()});
-                defer close_cb.drop();
-                rl_v.asCol().data.readline.?.listeners[1].add(close_cb, true);
-            }
-            return rl_v;
-        }
-    }
-
-    fn handleMethod(comptime name: []const u8, base: V, self: *FsFileHandleObj, args: []const V) V {
-        if (comptime !feat.async_rt) {
-            fail("Promise and async require async runtime");
-        } else {
-            if (comptime eq(u8, name, "readv")) return NodeFs.wrapAsync(readvHandle(self, args));
-            if (comptime eq(u8, name, "writev")) return NodeFs.wrapAsync(writevHandle(self, args));
-            if (comptime eq(u8, name, "utimes")) return NodeFs.wrapAsync(if (self.closed) FsFdTable.throwEbadf("futime") else FsFdTable.futimesFd(self.fd, Builtins.arg(args, 0), Builtins.arg(args, 1)));
-            if (comptime eq(u8, name, "appendFile")) return NodeFs.wrapAsync(appendFileHandle(self, args));
-            if (comptime eq(u8, name, "createReadStream")) return createReadStream(base, self, args, null);
-            if (comptime eq(u8, name, "createWriteStream")) return createWriteStream(base, self, args);
-            if (comptime eq(u8, name, "readableWebStream")) return readableWebStream(base, self, args);
-            if (comptime eq(u8, name, "readLines")) return readLines(base, self, args);
-            fail("unsupported FileHandle method");
-        }
-    }
+    const handleWebPullFn = FsHandleExtraOps.handleWebPullFn;
+    const handleWebCancelFn = FsHandleExtraOps.handleWebCancelFn;
+    const readableWebStream = FsHandleExtraOps.readableWebStream;
+    const readLines = FsHandleExtraOps.readLines;
+    const handleMethod = FsHandleExtraOps.handleMethod;
 };

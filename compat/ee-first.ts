@@ -25,11 +25,15 @@ interface FirstThunk {
 
 function makeOnevent(state: FirstState, event: string): (...args: unknown[]) => void {
   return function onevent(this: unknown, ...args: unknown[]) {
-    if (state.fired) return
+    if (state.fired) {
+      return
+    }
     state.fired = true
     const cb = state.done
     state.done = null
-    if (!cb) return
+    if (!cb) {
+      return
+    }
     const err = event === 'error' ? args[0] : null
     cb(err, this, event, args)
   }
@@ -54,8 +58,11 @@ function first(
     for (let j = 1; j < arr.length; j++) {
       const event = arr[j]
       const fn = makeOnevent(state, event)
-      if (typeof ee.once === 'function') ee.once(event, fn)
-      else ee.on(event, fn)
+      if (typeof ee.once === 'function') {
+        ee.once(event, fn)
+      } else {
+        ee.on(event, fn)
+      }
       cleanups.push({ ee, event, fn })
     }
   }

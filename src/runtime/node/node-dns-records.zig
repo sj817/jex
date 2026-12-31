@@ -20,6 +20,7 @@ var allocator: std.mem.Allocator = undefined;
 var global_io: std.Io = undefined;
 var pending: ?V = null;
 // @jex-zls:end
+
 const DnsRecordJob = struct {
     const work_alloc = std.heap.smp_allocator;
 
@@ -160,14 +161,18 @@ pub const DnsRecordRuntime = struct {
             if (job.hostname.len == 0) return job.setError("ENOTFOUND");
             break :blk job.hostname;
         };
+
         if (job.use_custom_servers) {
             var addrs: std.ArrayList(std.Io.net.IpAddress) = .empty;
             defer addrs.deinit(work_alloc);
             for (job.servers.items) |spec| {
-                if (DnsWire.parseServerAddr(spec)) |addr| addrs.append(work_alloc, addr) catch @panic("out of memory");
+                if (DnsWire.parseServerAddr(spec)) |addr| {
+                    addrs.append(work_alloc, addr) catch @panic("out of memory");
+                }
             }
             return queryServerAddrs(job, addrs.items, qname, eff_type);
         }
+
         if (comptime builtin.os.tag == .windows) {
             const st = DnsWire.querySystemWindows(work_alloc, qname, eff_type, &job.records);
             if (st == .ok) return;
@@ -180,6 +185,7 @@ pub const DnsRecordRuntime = struct {
             return job.setError(code);
         }
         var sys_addrs: std.ArrayList(std.Io.net.IpAddress) = .empty;
+
         defer sys_addrs.deinit(work_alloc);
         loadPosixResolvConf(&sys_addrs);
         queryServerAddrs(job, sys_addrs.items, qname, eff_type);
@@ -301,6 +307,7 @@ pub const DnsRecordRuntime = struct {
             }
             return;
         }
+
         if (job.is_promise) PromiseBuiltin.resolvePromise(job.promise_col.?, result_v.?) else {
             job.cb.asCall().call(&.{ .nil, result_v.? }).drop();
             if (pending == null) Microtasks.drainTick();
@@ -344,7 +351,9 @@ pub const NodeDnsRecords = struct {
         if (custom_servers) |list| {
             job.use_custom_servers = true;
             for (list) |v| {
-                if (v.isStr()) job.servers.append(DnsRecordJob.work_alloc, RtHelpers.dupeBytes(DnsRecordJob.work_alloc, v.asStr().bytes)) catch @panic("out of memory");
+                if (v.isStr()) {
+                    job.servers.append(DnsRecordJob.work_alloc, RtHelpers.dupeBytes(DnsRecordJob.work_alloc, v.asStr().bytes)) catch @panic("out of memory");
+                }
             }
             return;
         }
@@ -396,7 +405,9 @@ pub const NodeDnsRecords = struct {
         if (!use_arc) fail("node:dns requires ARC");
         defer Builtins.release(args);
         const host_v = Builtins.arg(args, 0);
-        if (!host_v.isStr()) return NodeDns.failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"hostname\" argument must be of type string");
+        if (!host_v.isStr()) {
+            return NodeDns.failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"hostname\" argument must be of type string");
+        }
         var with_ttl = false;
         var cb_v: V = .undef;
         if (rrtype == .A or rrtype == .AAAA) {
@@ -417,7 +428,9 @@ pub const NodeDnsRecords = struct {
         if (!use_arc) fail("node:dns requires ARC");
         defer Builtins.release(args);
         const host_v = Builtins.arg(args, 0);
-        if (!host_v.isStr()) return NodeDns.failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"hostname\" argument must be of type string");
+        if (!host_v.isStr()) {
+            return NodeDns.failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"hostname\" argument must be of type string");
+        }
         const a1 = Builtins.arg(args, 1);
         const rr_v: V = if (is_promise or !a1.isCall()) a1 else .undef;
         const cb_v: V = if (is_promise) .undef else if (a1.isCall()) a1 else Builtins.arg(args, 2);
@@ -438,7 +451,9 @@ pub const NodeDnsRecords = struct {
         if (!use_arc) fail("node:dns requires ARC");
         defer Builtins.release(args);
         const ip_v = Builtins.arg(args, 0);
-        if (!ip_v.isStr()) return NodeDns.failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"ip\" argument must be of type string");
+        if (!ip_v.isStr()) {
+            return NodeDns.failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"ip\" argument must be of type string");
+        }
         const cb_v: V = if (is_promise) .undef else Builtins.arg(args, 1);
         if (!is_promise and !cb_v.isCall()) {
             return NodeDns.failArg(false, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");

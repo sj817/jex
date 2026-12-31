@@ -144,7 +144,8 @@ static int on_header_cb(nghttp2_session *session, const nghttp2_frame *frame,
                         const uint8_t *name, size_t namelen,
                         const uint8_t *value, size_t valuelen,
                         uint8_t flags, void *user_data) {
-  (void)session; (void)flags;
+  (void)session;
+  (void)flags;
   JexH2Session *s = (JexH2Session *)user_data;
   if (!s->cbs.on_header) return 0;
   if (frame->hd.type == NGHTTP2_HEADERS) {
@@ -184,7 +185,8 @@ static int on_frame_recv_cb(nghttp2_session *session, const nghttp2_frame *frame
 static int on_data_chunk_cb(nghttp2_session *session, uint8_t flags,
                             int32_t stream_id, const uint8_t *data, size_t len,
                             void *user_data) {
-  (void)session; (void)flags;
+  (void)session;
+  (void)flags;
   JexH2Session *s = (JexH2Session *)user_data;
   if (s->cbs.on_data && len > 0) s->cbs.on_data(s->user, stream_id, data, len);
   return 0;
@@ -205,7 +207,10 @@ void *jex_h2_session_new(int is_server, int enable_push, const JexH2Callbacks *c
   s->cbs = *cbs;
   s->user = user_data;
   nghttp2_session_callbacks *ng_cbs = NULL;
-  if (nghttp2_session_callbacks_new(&ng_cbs) != 0) { free(s); return NULL; }
+  if (nghttp2_session_callbacks_new(&ng_cbs) != 0) {
+    free(s);
+    return NULL;
+  }
   nghttp2_session_callbacks_set_on_header_callback(ng_cbs, on_header_cb);
   nghttp2_session_callbacks_set_on_frame_recv_callback(ng_cbs, on_frame_recv_cb);
   nghttp2_session_callbacks_set_on_data_chunk_recv_callback(ng_cbs, on_data_chunk_cb);
@@ -214,7 +219,10 @@ void *jex_h2_session_new(int is_server, int enable_push, const JexH2Callbacks *c
                ? nghttp2_session_server_new(&s->sess, ng_cbs, s)
                : nghttp2_session_client_new(&s->sess, ng_cbs, s);
   nghttp2_session_callbacks_del(ng_cbs);
-  if (rc != 0) { free(s); return NULL; }
+  if (rc != 0) {
+    free(s);
+    return NULL;
+  }
   nghttp2_settings_entry iv[2];
   size_t niv = 1;
   iv[0].settings_id = NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS;
@@ -253,15 +261,24 @@ int jex_h2_session_take_out(void *ptr, uint8_t **out_ptr, size_t *out_len) {
   while (1) {
     const uint8_t *chunk = NULL;
     nghttp2_ssize n = nghttp2_session_mem_send2(s->sess, &chunk);
-    if (n < 0) { free(buf); return (int)n; }
+    if (n < 0) {
+      free(buf);
+      return (int)n;
+    }
     if (n == 0) break;
-    if ((size_t)n > SIZE_MAX - total) { free(buf); return NGHTTP2_ERR_NOMEM; }
+    if ((size_t)n > SIZE_MAX - total) {
+      free(buf);
+      return NGHTTP2_ERR_NOMEM;
+    }
     size_t need = total + (size_t)n;
     if (need > cap) {
       size_t ncap = cap ? (cap > SIZE_MAX / 2 ? need : cap * 2) : 4096;
       while (ncap < need) ncap = ncap > SIZE_MAX / 2 ? need : ncap * 2;
       uint8_t *nb = (uint8_t *)realloc(buf, ncap);
-      if (!nb) { free(buf); return -1; }
+      if (!nb) {
+        free(buf);
+        return -1;
+      }
       buf = nb;
       cap = ncap;
     }
@@ -289,7 +306,10 @@ int32_t jex_h2_submit_request(void *ptr, const JexH2Header *hdrs, size_t nhdrs,
   JexH2OutBuf *ob = NULL;
   if (!end_stream) {
     ob = alloc_out_buf(s, 0);
-    if (!ob) { free(nva); return -1; }
+    if (!ob) {
+      free(nva);
+      return -1;
+    }
     dp.source.ptr = ob;
     dp.read_callback = data_read_cb;
   }
@@ -319,7 +339,10 @@ int jex_h2_submit_response(void *ptr, int32_t stream_id,
   JexH2OutBuf *ob = NULL;
   if (!end_stream) {
     ob = alloc_out_buf(s, stream_id);
-    if (!ob) { free(nva); return -1; }
+    if (!ob) {
+      free(nva);
+      return -1;
+    }
     dp.source.ptr = ob;
     dp.read_callback = data_read_cb;
   }

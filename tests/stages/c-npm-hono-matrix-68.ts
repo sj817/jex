@@ -15,6 +15,7 @@ function assertMemoryClean(output: string, label: string) {
   const mem = output.match(/live_bytes=(\d+)/)
   assert.ok(mem, `${label}: missing JEX_MEMORY live_bytes in output: ${output}`)
   assert.equal(Number(mem[1]), 0, `${label}: expected live_bytes=0, got ${mem[1]}`)
+
   const col = output.match(/JEX_COLLECTIONS\s+created=(\d+)\s+destroyed=(\d+)/)
   assert.ok(col, `${label}: missing JEX_COLLECTIONS in output: ${output}`)
   assert.equal(

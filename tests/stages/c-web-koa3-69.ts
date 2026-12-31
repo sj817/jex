@@ -14,6 +14,7 @@ import { cli, type RunnerHooks, runOk, win } from '../runner/runner.ts'
 
 function assertZeroLeak(stderr: string, label: string): void {
   assert.match(stderr, /live_bytes=0 /, `${label}: expected live_bytes=0\n${stderr}`)
+
   const col = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) /.exec(stderr)
   assert.ok(col && col[1] === col[2], `${label}: collection leak\n${stderr}`)
 }
@@ -26,9 +27,12 @@ function linkKoa3AndRouter(root: string, workDir: string): boolean {
   }
   const targetNm = join(workDir, 'node_modules')
   mkdirSync(targetNm, { recursive: true })
+
   const linkType = win ? 'junction' : 'dir'
   for (const name of readdirSync(koa3Nm)) {
-    if (name.startsWith('.')) continue
+    if (name.startsWith('.')) {
+      continue
+    }
     symlinkSync(join(koa3Nm, name), join(targetNm, name), linkType)
   }
   for (const name of ['@koa', 'debug', 'ms', 'path-to-regexp']) {

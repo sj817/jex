@@ -5,14 +5,7 @@ const rt = @import("codegen-rt.zig");
 const Features = rt.Features;
 const WriteError = std.Io.Writer.Error;
 
-fn emitFragment(out: *std.Io.Writer, raw: []const u8) WriteError!void {
-    const begin = std.mem.indexOf(u8, raw, "// @jex-zls:begin") orelse return out.writeAll(raw);
-    const end_marker = std.mem.indexOfPos(u8, raw, begin, "// @jex-zls:end") orelse return out.writeAll(raw);
-    var after = end_marker + "// @jex-zls:end".len;
-    if (after < raw.len and raw[after] == 10) after += 1;
-    try out.writeAll(raw[0..begin]);
-    try out.writeAll(raw[after..]);
-}
+const emitFragment = rt.emitFragment;
 
 pub fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
     if (f.events) {

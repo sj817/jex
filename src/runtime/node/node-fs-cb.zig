@@ -29,9 +29,12 @@ var allocator: std.mem.Allocator = undefined;
 var global_io: std.Io = undefined;
 var pending: ?V = null;
 // @jex-zls:end
+
 pub const NodeFsCb = struct {
     const eq = std.mem.eql;
+
     const CbArgs = struct { cb: V, prefix: []const V };
+
     const SyncSpec = struct { []const u8, *const fn ([]const V) V };
 
     const single_ops = [_]SyncSpec{
@@ -90,7 +93,13 @@ pub const NodeFsCb = struct {
     }
 
     fn statDateMs(receiver: V) f64 {
-        if (receiver.isCol()) if (receiver.asCol().lookup("\x00ms")) |sl| if (sl.*.isNum()) return sl.asNum();
+        if (receiver.isCol()) {
+            if (receiver.asCol().lookup("\x00ms")) |sl| {
+                if (sl.*.isNum()) {
+                    return sl.asNum();
+                }
+            }
+        }
         return std.math.nan(f64);
     }
 
@@ -333,6 +342,7 @@ pub const NodeFsCb = struct {
             defer allocator.free(cloned);
             res = FsFdTable.readSync(cloned);
         }
+
         if (pending != null) {
             const err_v = Flow.caught();
             res.drop();
@@ -372,7 +382,9 @@ pub const NodeFsCb = struct {
             const mem = String.allocInline(raw.len);
             @memcpy(mem.dst, raw);
             if (Builtins.isAscii(mem.dst)) return String.finishInline(mem, raw.len, 1);
-            if (std.unicode.utf8ValidateSlice(mem.dst)) return String.finishInline(mem, raw.len, 2);
+            if (std.unicode.utf8ValidateSlice(mem.dst)) {
+                return String.finishInline(mem, raw.len, 2);
+            }
             String.dropInline(mem);
         }
         return BufferBuiltin.decodeBytes(raw, .utf8);
@@ -391,6 +403,7 @@ pub const NodeFsCb = struct {
             cb.asCall().call(&.{err_v.read()}).drop();
             return;
         }
+
         switch (done.kind) {
             .fs_read_file => {
                 const raw = done.bytes orelse &.{};
@@ -466,6 +479,7 @@ pub const NodeFsCb = struct {
             .ctx = ctx,
             .on_done = onPoolDone,
         });
+
         return .undef;
     }
 

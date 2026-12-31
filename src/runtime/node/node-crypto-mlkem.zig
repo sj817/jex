@@ -27,9 +27,10 @@ var pending: ?V = null;
 pub const NodeCryptoMlKem = struct {
     const eq = std.mem.eql;
     const eqlCI = std.ascii.eqlIgnoreCase;
-
     pub const Variant = enum { ml_kem_512, ml_kem_768, ml_kem_1024 };
+
     pub const KeyPairBytes = struct { pub_bytes: []u8, priv_bytes: []u8 };
+
     pub const EncapsResult = struct { ct: []u8, ss: []u8 };
 
     const CipherInfo = struct {
@@ -78,6 +79,7 @@ pub const NodeCryptoMlKem = struct {
         const hex = "0123456789abcdef";
         const out = allocator.alloc(u8, 36) catch @panic("out of memory");
         var pos: usize = 0;
+
         for (bytes, 0..) |b, i| {
             if (i == 4 or i == 6 or i == 8 or i == 10) {
                 out[pos] = '-';
@@ -87,6 +89,7 @@ pub const NodeCryptoMlKem = struct {
             out[pos + 1] = hex[b & 0x0f];
             pos += 2;
         }
+
         return String.adopt(out);
     }
 
@@ -95,13 +98,19 @@ pub const NodeCryptoMlKem = struct {
             const s = arg0.asStr().bytes;
             for (cipher_table) |info| {
                 if (eqlCI(s, info.name)) return info;
-                if (info.alias) |a| if (eqlCI(s, a)) return info;
+                if (info.alias) |a| {
+                    if (eqlCI(s, a)) {
+                        return info;
+                    }
+                }
             }
             return null;
         }
         if (arg0.isNum()) {
             const x = arg0.asNum();
-            if (!std.math.isFinite(x) or @trunc(x) != x or x < 0.0 or x > 2147483647.0) return null;
+            if (!std.math.isFinite(x) or @trunc(x) != x or x < 0.0 or x > 2147483647.0) {
+                return null;
+            }
             const nid: u32 = @intFromFloat(x);
             for (cipher_table) |info| {
                 if (info.nid == nid) return info;
@@ -119,6 +128,7 @@ pub const NodeCryptoMlKem = struct {
             return false;
         }
         const obj = opts_v.asCol();
+
         if (obj.lookup("keyLength")) |kl_s| {
             if (!kl_s.*.isUndef()) {
                 if (!kl_s.*.isNum()) {
@@ -127,9 +137,12 @@ pub const NodeCryptoMlKem = struct {
                     return false;
                 }
                 const kl = kl_s.asNum();
-                if (!std.math.isFinite(kl) or @trunc(kl) != kl or kl != @as(f64, @floatFromInt(info.key_len))) return false;
+                if (!std.math.isFinite(kl) or @trunc(kl) != kl or kl != @as(f64, @floatFromInt(info.key_len))) {
+                    return false;
+                }
             }
         }
+
         if (obj.lookup("ivLength")) |iv_s| {
             if (!iv_s.*.isUndef()) {
                 if (!iv_s.*.isNum()) {
@@ -149,6 +162,7 @@ pub const NodeCryptoMlKem = struct {
                 }
             }
         }
+
         return true;
     }
 
@@ -165,6 +179,7 @@ pub const NodeCryptoMlKem = struct {
         const info = findCipherInfo(arg0) orelse return .undef;
         var ok = true;
         const matched = matchesCipherOpts(info, Builtins.arg(args, 1), &ok);
+
         if (!ok or !matched) return .undef;
         var pack: Pack = .{};
         defer pack.free();
@@ -174,6 +189,7 @@ pub const NodeCryptoMlKem = struct {
         pack.add(str(info.name));
         pack.add(str("nid"));
         pack.add(num(@floatFromInt(info.nid)));
+
         if (info.block_size) |bs| {
             pack.add(str("blockSize"));
             pack.add(num(@floatFromInt(bs)));
@@ -184,6 +200,7 @@ pub const NodeCryptoMlKem = struct {
         }
         pack.add(str("keyLength"));
         pack.add(num(@floatFromInt(info.key_len)));
+
         return Collection.make(false, pack.values.items);
     }
 
@@ -335,10 +352,14 @@ pub const NodeCryptoMlKem = struct {
         if (comptime !feat.crypto_asym) {
             return null;
         } else {
-            if (v.isCol() and v.asCol().kind == .crypto_key) return v.asCol().data.crypto_key.?;
+            if (v.isCol() and v.asCol().kind == .crypto_key) {
+                return v.asCol().data.crypto_key.?;
+            }
             if (v.isCol() and v.asCol().kind == .object) {
                 if (v.asCol().lookup("key")) |sl| {
-                    if (sl.*.isCol() and sl.asCol().kind == .crypto_key) return sl.asCol().data.crypto_key.?;
+                    if (sl.*.isCol() and sl.asCol().kind == .crypto_key) {
+                        return sl.asCol().data.crypto_key.?;
+                    }
                 }
             }
             return null;

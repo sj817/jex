@@ -11,6 +11,7 @@ function assertZeroLeak(stderr: string, label: string): void {
     `${label}: expected live_bytes=0
 ${stderr}`,
   )
+
   const col = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) /.exec(stderr)
   assert.ok(
     col && col[1] === col[2],
@@ -22,7 +23,9 @@ ${stderr}`,
 function linkHonoAndZod(root: string, workDir: string): boolean {
   const honoDir = join(root, '.jex', 'cache', 'npm-web', 'node_modules', 'hono')
   const zodDir = join(root, '.jex', 'cache', 'npm-bench', 'node_modules', 'zod')
-  if (!existsSync(honoDir) || !existsSync(zodDir)) return false
+  if (!existsSync(honoDir) || !existsSync(zodDir)) {
+    return false
+  }
   const nm = join(workDir, 'node_modules')
   mkdirSync(nm, { recursive: true })
   const linkType = win ? 'junction' : 'dir'
@@ -34,6 +37,7 @@ function linkHonoAndZod(root: string, workDir: string): boolean {
 async function verifyExampleAlpha68(tmp: string, pass: (label: string) => void): Promise<void> {
   const dir = join(tmp, 'alpha68-fullstack')
   mkdirSync(dir, { recursive: true })
+
   const exe = join(dir, `alpha68-fullstack${win ? '.exe' : ''}`)
   await runOk(process.execPath, [
     cli,

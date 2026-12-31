@@ -18,6 +18,7 @@ const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 var pending: ?V = null;
 // @jex-zls:end
+
 pub const NodeCryptoPkcs12 = struct {
     const eq = std.mem.eql;
     const empty_byte: [1]u8 = .{0};
@@ -25,7 +26,9 @@ pub const NodeCryptoPkcs12 = struct {
     const max_iterations: u32 = 10_000_000;
 
     const ParseError = error{ BadFormat, Unsupported, BadDecrypt, MacFail };
+
     const BerTlv = struct { tag: u8, val: []const u8, rest: []const u8 };
+
     const CertEntry = struct { cert: *X509CertObj, local_key_id: ?[]u8 = null };
 
     const ParseState = struct {
@@ -90,6 +93,7 @@ pub const NodeCryptoPkcs12 = struct {
             if (len > data.len - 2) return null;
             return .{ .tag = tag, .val = data[2 .. 2 + len], .rest = data[2 + len ..] };
         }
+
         if (b1 == 0x80) {
             if ((tag & 0x20) == 0) return null;
             var cur = data[2..];
@@ -104,6 +108,7 @@ pub const NodeCryptoPkcs12 = struct {
             return null;
         }
         const count: usize = b1 & 0x7f;
+
         if (count == 0 or count > 4 or 2 + count > data.len) return null;
         var len: usize = 0;
         for (0..count) |i| len = (len << 8) | data[2 + i];
@@ -314,6 +319,7 @@ pub const NodeCryptoPkcs12 = struct {
         const ctype = expectTag(eci.val, 0x06, 0) orelse return error.BadFormat;
         if (!eq(u8, ctype.val, &oid_pkcs7_data)) return error.Unsupported;
         const alg = expectTag(ctype.rest, 0x30, 0) orelse return error.BadFormat;
+
         if (alg.rest.len == 0) return;
         const enc_tlv = readTlv(alg.rest, 0) orelse return error.BadFormat;
         if (enc_tlv.rest.len != 0) return error.BadFormat;
@@ -327,6 +333,7 @@ pub const NodeCryptoPkcs12 = struct {
             break :blk owned_ct.?;
         } else return error.BadFormat;
         const plain = try decryptWithAlg(alg.val, ct, state.pwd);
+
         defer {
             if (plain.len > 0) std.crypto.secureZero(u8, plain);
             allocator.free(plain);
@@ -343,6 +350,7 @@ pub const NodeCryptoPkcs12 = struct {
         const auth_type = expectTag(auth_ci.val, 0x06, 0) orelse return error.BadFormat;
         if (!eq(u8, auth_type.val, &oid_pkcs7_data)) return error.BadFormat;
         const auth_ctx0 = expectTag(auth_type.rest, 0xa0, 0) orelse return error.BadFormat;
+
         if (auth_ctx0.rest.len != 0) return error.BadFormat;
         const auth_oct = readOctetBytes(auth_ctx0.val, 0) orelse return error.BadFormat;
         defer allocator.free(auth_oct.bytes);
@@ -353,6 +361,7 @@ pub const NodeCryptoPkcs12 = struct {
             try verifyMac(mac_tlv.val, auth_oct.bytes, state.pwd);
         }
         const safe_seq = expectTag(auth_oct.bytes, 0x30, 0) orelse return error.BadFormat;
+
         if (safe_seq.rest.len != 0) return error.BadFormat;
         var cur = safe_seq.val;
         while (cur.len > 0) {
@@ -439,6 +448,7 @@ pub const NodeCryptoPkcs12 = struct {
             priv_key = priv_v.asCol().data.crypto_key.?;
         }
         var leaf_idx: ?usize = null;
+
         if (priv_key) |pk| {
             for (state.certs.items, 0..) |ce, i| {
                 if (!certMatchesPrivateKey(ce.cert, pk)) continue;
@@ -453,6 +463,7 @@ pub const NodeCryptoPkcs12 = struct {
         }
         var cert_v: V = .nil;
         var extra_vals: std.ArrayList(V) = .empty;
+
         defer extra_vals.deinit(allocator);
         for (state.certs.items, 0..) |*ce, i| {
             if (ce.local_key_id) |id| {
@@ -464,6 +475,7 @@ pub const NodeCryptoPkcs12 = struct {
         }
         state.certs.items.len = 0;
         const add_arr = Collection.make(true, extra_vals.items);
+
         return Collection.make(false, &.{ str("privateKey"), priv_v, str("certificate"), cert_v, str("additionalCertificates"), add_arr });
     }
 

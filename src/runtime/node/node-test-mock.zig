@@ -52,15 +52,25 @@ pub const TestMockObj = struct {
     }
 
     fn reaches(self: *const TestMockObj, target: *Collection) bool {
-        if (self.orig_fn.storage()) |n| if (n.reaches(target)) return true;
-        if (self.impl_fn.storage()) |n| if (n.reaches(target)) return true;
+        if (self.orig_fn.storage()) |n| {
+            if (n.reaches(target)) return true;
+        }
+        if (self.impl_fn.storage()) |n| {
+            if (n.reaches(target)) return true;
+        }
         for (self.once_queue.items) |it| {
-            if (it.cb.storage()) |n| if (n.reaches(target)) return true;
+            if (it.cb.storage()) |n| {
+                if (n.reaches(target)) return true;
+            }
         }
         for (self.calls.items) |rec| {
-            if (rec.storage()) |n| if (n.reaches(target)) return true;
+            if (rec.storage()) |n| {
+                if (n.reaches(target)) return true;
+            }
         }
-        if (self.target_obj) |c| if (c.reaches(target)) return true;
+        if (self.target_obj) |c| {
+            if (c.reaches(target)) return true;
+        }
         return false;
     }
 };

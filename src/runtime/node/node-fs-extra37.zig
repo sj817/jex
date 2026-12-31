@@ -6,8 +6,6 @@ const use_arc = _zls.use_arc;
 const feat = _zls.feat;
 const BlobBuiltin = _zls.BlobBuiltin;
 const BlobObj = _zls.BlobObj;
-const BufferBuiltin = _zls.BufferBuiltin;
-const BufferEncoding = _zls.BufferEncoding;
 const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
 const Collection = _zls.Collection;
@@ -15,12 +13,10 @@ const EventLoop = _zls.EventLoop;
 const Flow = _zls.Flow;
 const Frame = _zls.Frame;
 const FsFdTable = _zls.FsFdTable;
-const IoPool = _zls.IoPool;
 const NodeFs = _zls.NodeFs;
+const NodeFs37Ops = _zls.NodeFs37Ops;
 const NodeFsExtra = _zls.NodeFsExtra;
-const PromiseBuiltin = _zls.PromiseBuiltin;
 const RtHelpers = _zls.RtHelpers;
-const String = _zls.String;
 const SymbolRuntime = _zls.SymbolRuntime;
 const V = _zls.V;
 const boolean = _zls.boolean;
@@ -31,11 +27,12 @@ var allocator: std.mem.Allocator = undefined;
 var global_io: std.Io = undefined;
 var pending: ?V = null;
 // @jex-zls:end
-pub const NodeFs37 = struct {
-    const eq = std.mem.eql;
 
-    var next_watcher_id: u64 = 1;
-    var watchers: std.ArrayList(V) = .empty;
+pub const NodeFs37 = struct {
+    pub const eq = std.mem.eql;
+
+    pub var next_watcher_id: u64 = 1;
+    pub var watchers: std.ArrayList(V) = .empty;
 
     fn parsePos(v: V) ?(?u64) {
         if (v.isUndef() or v.isNil()) return @as(?u64, null);
@@ -187,6 +184,7 @@ pub const NodeFs37 = struct {
             return NodeFs.wrapAsync(.undef);
         }
         var mime: []u8 = &.{};
+
         defer if (mime.len > 0) allocator.free(mime);
         const opts_v = Builtins.arg(args, 1);
         if (!opts_v.isUndef() and !opts_v.isNil()) {
@@ -205,6 +203,7 @@ pub const NodeFs37 = struct {
             }
         }
         const buf_v = NodeFs.readFileSync(&.{path_v.read()});
+
         defer buf_v.drop();
         if (pending != null) return NodeFs.wrapAsync(.undef);
         const b = allocator.create(BlobObj) catch @panic("out of memory");
@@ -216,6 +215,7 @@ pub const NodeFs37 = struct {
             .last_modified = 0,
         };
         mime = &.{};
+
         return NodeFs.wrapAsync(Collection.makeBlob(b));
     }
 
@@ -232,7 +232,7 @@ pub const NodeFs37 = struct {
         });
     }
 
-    fn statOrZero(path_v: V) V {
+    pub fn statOrZero(path_v: V) V {
         const st = NodeFs.statSync(&.{path_v.read()});
         if (pending != null) {
             st.drop();
@@ -247,11 +247,11 @@ pub const NodeFs37 = struct {
         return if (slot.*.isNum()) slot.asNum() else 0.0;
     }
 
-    fn pushListener(arr: *Collection, cb: V) void {
+    pub fn pushListener(arr: *Collection, cb: V) void {
         arr.pushItem(cb);
     }
 
-    fn removeListenerAt(arr: *Collection, idx: usize) void {
+    pub fn removeListenerAt(arr: *Collection, idx: usize) void {
         arr.items[idx].drop();
         if (idx + 1 < arr.items.len) {
             std.mem.copyForwards(V, arr.items[idx .. arr.items.len - 1], arr.items[idx + 1 ..]);
@@ -259,7 +259,7 @@ pub const NodeFs37 = struct {
         arr.resizeItems(arr.items.len - 1);
     }
 
-    fn stopWatcherAt(idx: usize) void {
+    pub fn stopWatcherAt(idx: usize) void {
         const w = watchers.swapRemove(idx);
         const st = w.asCol();
         if (st.items[4].asBool()) {
@@ -281,14 +281,14 @@ pub const NodeFs37 = struct {
         return null;
     }
 
-    fn findWatcherByPath(path: []const u8) ?usize {
+    pub fn findWatcherByPath(path: []const u8) ?usize {
         for (watchers.items, 0..) |w, i| {
             if (eq(u8, w.asCol().items[0].asStr().bytes, path)) return i;
         }
         return null;
     }
 
-    fn watchFileTick(frame: Frame) V {
+    pub fn watchFileTick(frame: Frame) V {
         defer Builtins.release(frame.args);
         const st = frame.env[0].asCol();
         if (!st.items[4].asBool()) return .undef;
@@ -325,7 +325,7 @@ pub const NodeFs37 = struct {
         return .undef;
     }
 
-    fn makeStatWatcher(id: u64) V {
+    pub fn makeStatWatcher(id: u64) V {
         const id_v = num(@floatFromInt(id));
         return Collection.make(false, &.{
             str("\x00tag"), str("StatWatcher"),
@@ -335,7 +335,7 @@ pub const NodeFs37 = struct {
         });
     }
 
-    fn parseWatchInterval(opts_v: V) ?f64 {
+    pub fn parseWatchInterval(opts_v: V) ?f64 {
         var interval_ms: f64 = 5007.0;
         if (opts_v.isUndef() or opts_v.isNil()) return interval_ms;
         if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
@@ -348,215 +348,21 @@ pub const NodeFs37 = struct {
                     _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.interval\" property must be of type number");
                     return null;
                 }
-                if (std.math.isFinite(slot.asNum())) interval_ms = @min(@max(slot.asNum(), 10.0), 2_147_483_647.0);
+                if (std.math.isFinite(slot.asNum())) {
+                    interval_ms = @min(@max(slot.asNum(), 10.0), 2_147_483_647.0);
+                }
             }
         }
         return interval_ms;
     }
 
-    fn watchFile(args: []const V) V {
-        if (comptime !feat.async_rt) fail("fs.watchFile requires async runtime");
-        if (!use_arc) fail("fs.watchFile requires ARC");
-        defer Builtins.release(args);
-        const path = NodeFs.requirePath(args, 0) orelse return .undef;
-        const a1 = Builtins.arg(args, 1);
-        const has_opts = !a1.isCall();
-        const listener_v = if (has_opts) Builtins.arg(args, 2) else a1;
-        if (!listener_v.isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
-        }
-        const interval_ms = parseWatchInterval(if (has_opts) a1 else .undef) orelse return .undef;
-        if (findWatcherByPath(path)) |idx| {
-            const existing = watchers.items[idx].asCol();
-            pushListener(existing.items[2].asCol(), listener_v.read());
-            return makeStatWatcher(@intFromFloat(existing.items[5].asNum()));
-        }
-        const id = next_watcher_id;
-        next_watcher_id += 1;
-        const path_v = args[0].read();
-        const prev_stats = statOrZero(path_v);
-        const listeners = Collection.make(true, &.{listener_v.read()});
-        const st = Collection.make(true, &.{
-            path_v,
-            prev_stats,
-            listeners,
-            num(0),
-            boolean(true),
-            num(@floatFromInt(id)),
-        });
-        const poll_cb = Callable.make(watchFileTick, 0, 0, &.{st.read()});
-        st.asCol().items[3] = EventLoop.scheduleTimer(&.{ poll_cb, num(interval_ms) }, true);
-        watchers.append(allocator, st) catch @panic("out of memory");
-        return makeStatWatcher(id);
-    }
-
-    fn unwatchFile(args: []const V) V {
-        defer Builtins.release(args);
-        const path = NodeFs.requirePath(args, 0) orelse return .undef;
-        const listener_v = Builtins.arg(args, 1);
-        if (!listener_v.isUndef() and !listener_v.isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
-        }
-        var i = watchers.items.len;
-        while (i > 0) {
-            i -= 1;
-            const st = watchers.items[i].asCol();
-            if (!eq(u8, st.items[0].asStr().bytes, path)) continue;
-            if (listener_v.isUndef()) {
-                stopWatcherAt(i);
-                continue;
-            }
-            const list = st.items[2].asCol();
-            var j = list.items.len;
-            while (j > 0) {
-                j -= 1;
-                if (V.same(list.items[j], listener_v)) {
-                    removeListenerAt(list, j);
-                    break;
-                }
-            }
-            if (list.items.len == 0) stopWatcherAt(i);
-        }
-        return .undef;
-    }
-
-    const FspCtx = struct {
-        promise: V,
-        enc: ?BufferEncoding = null,
-        throw_if_no_entry: bool = true,
-        want_bigint: bool = false,
-    };
-
-    fn decodeFspUtf8Fast(raw: []const u8) V {
-        if (raw.len == 0) return str("");
-        if (comptime use_arc) {
-            const mem = String.allocInline(raw.len);
-            @memcpy(mem.dst, raw);
-            if (Builtins.isAscii(mem.dst)) return String.finishInline(mem, raw.len, 1);
-            if (std.unicode.utf8ValidateSlice(mem.dst)) return String.finishInline(mem, raw.len, 2);
-            String.dropInline(mem);
-        }
-        return BufferBuiltin.decodeBytes(raw, .utf8);
-    }
-
-    fn onFspDone(done: *IoPool.DoneJob) void {
-        if (comptime !feat.async_rt) return;
-        const ctx: *FspCtx = @ptrCast(@alignCast(done.ctx.?));
-        const p = ctx.promise;
-        const enc = ctx.enc;
-        const throw_missing = ctx.throw_if_no_entry;
-        const want_bigint = ctx.want_bigint;
-        IoPool.work_alloc.destroy(ctx);
-        defer p.drop();
-        if (done.fs_err) |err| {
-            if ((done.kind == .fs_stat or done.kind == .fs_lstat) and !throw_missing and (err == error.FileNotFound or err == error.NotDir)) {
-                PromiseBuiltin.resolvePromise(p.asCol(), .undef);
-                return;
-            }
-            _ = NodeFs.throwFsError(err, done.err_op, done.err_path orelse "");
-            PromiseBuiltin.rejectPromise(p.asCol(), Flow.caught());
-            return;
-        }
-        switch (done.kind) {
-            .fs_read_file => {
-                const raw = done.bytes orelse &.{};
-                const val = if (enc) |e|
-                    (if (e == .utf8) decodeFspUtf8Fast(raw) else BufferBuiltin.decodeBytes(raw, e))
-                else
-                    BufferBuiltin.makeFromRaw(allocator.dupe(u8, raw) catch @panic("out of memory"), true);
-                PromiseBuiltin.resolvePromise(p.asCol(), val);
-            },
-            .fs_write_file, .fs_append_file => {
-                PromiseBuiltin.resolvePromise(p.asCol(), .undef);
-            },
-            .fs_stat, .fs_lstat => {
-                PromiseBuiltin.resolvePromise(p.asCol(), NodeFs.buildStats(done.stat.?, want_bigint));
-            },
-            else => {},
-        }
-    }
-
-    fn fspReadFile(args: []const V) V {
-        if (comptime !feat.async_rt) fail("Promise and async require async runtime");
-        if (!use_arc) fail("fs.promises.readFile requires ARC");
-        defer Builtins.release(args);
-        const path = NodeFs.requirePath(args, 0) orelse return NodeFs.wrapAsync(.undef);
-        const opt = Builtins.arg(args, 1);
-        const has_enc_opt = opt.isStr() or (opt.isCol() and opt.asCol().kind == .object and blk: {
-            const slot = opt.asCol().lookup("encoding") orelse break :blk false;
-            break :blk !slot.*.isUndef() and !slot.*.isNil();
-        });
-        const enc = NodeFs.optEncoding(opt);
-        if (has_enc_opt and enc == null) {
-            _ = Flow.throwError("TypeError", "Unknown encoding");
-            return NodeFs.wrapAsync(.undef);
-        }
-        const p = Collection.makePromise();
-        const ctx = IoPool.work_alloc.create(FspCtx) catch @panic("out of memory");
-        ctx.* = .{ .promise = p.read(), .enc = enc };
-        IoPool.submit(.{
-            .kind = .fs_read_file,
-            .path = IoPool.dupeBytes(path),
-            .ctx = ctx,
-            .on_done = onFspDone,
-        });
-        return p;
-    }
-
-    fn fspWriteFile(args: []const V) V {
-        if (comptime !feat.async_rt) fail("Promise and async require async runtime");
-        if (!use_arc) fail("fs.promises.writeFile requires ARC");
-        defer Builtins.release(args);
-        const path = NodeFs.requirePath(args, 0) orelse return NodeFs.wrapAsync(.undef);
-        const opt = Builtins.arg(args, 2);
-        const enc_in = NodeFs.encodeInput(Builtins.arg(args, 1), opt) orelse return NodeFs.wrapAsync(.undef);
-        defer if (enc_in.owned) |o| allocator.free(o);
-        const flag: []const u8 = if (opt.isCol() and opt.asCol().kind == .object) blk: {
-            const sl = opt.asCol().lookup("flag") orelse break :blk "w";
-            break :blk if (sl.*.isStr()) sl.asStr().bytes else "w";
-        } else "w";
-        const excl_w = eq(u8, flag, "wx") or eq(u8, flag, "wx+") or eq(u8, flag, "xw") or eq(u8, flag, "xw+");
-        const excl_a = eq(u8, flag, "ax") or eq(u8, flag, "ax+") or eq(u8, flag, "xa") or eq(u8, flag, "xa+");
-        const append = eq(u8, flag, "a") or eq(u8, flag, "a+");
-        const p = Collection.makePromise();
-        const ctx = IoPool.work_alloc.create(FspCtx) catch @panic("out of memory");
-        ctx.* = .{ .promise = p.read() };
-        IoPool.submit(.{
-            .kind = .fs_write_file,
-            .path = IoPool.dupeBytes(path),
-            .data = IoPool.dupeBytes(enc_in.bytes),
-            .flag_excl = excl_w or excl_a,
-            .flag_trunc = excl_w,
-            .flag_append = append,
-            .ctx = ctx,
-            .on_done = onFspDone,
-        });
-        return p;
-    }
-
-    fn fspStat(args: []const V, comptime follow: bool) V {
-        if (comptime !feat.async_rt) fail("Promise and async require async runtime");
-        if (!use_arc) fail("fs.promises.stat requires ARC");
-        defer Builtins.release(args);
-        const path = NodeFs.requirePath(args, 0) orelse return NodeFs.wrapAsync(.undef);
-        const opts = NodeFs.parseStatOpts(Builtins.arg(args, 1)) orelse return NodeFs.wrapAsync(.undef);
-        const p = Collection.makePromise();
-        const ctx = IoPool.work_alloc.create(FspCtx) catch @panic("out of memory");
-        ctx.* = .{ .promise = p.read(), .throw_if_no_entry = opts.throw_if_no_entry, .want_bigint = opts.want_bigint };
-        IoPool.submit(.{
-            .kind = if (follow) .fs_stat else .fs_lstat,
-            .path = IoPool.dupeBytes(path),
-            .ctx = ctx,
-            .on_done = onFspDone,
-        });
-        return p;
-    }
-
-    fn cleanup() void {
-        while (watchers.items.len > 0) {
-            stopWatcherAt(watchers.items.len - 1);
-        }
-        watchers.deinit(allocator);
-        watchers = .empty;
-    }
+    const watchFile = NodeFs37Ops.watchFile;
+    const unwatchFile = NodeFs37Ops.unwatchFile;
+    const FspCtx = NodeFs37Ops.FspCtx;
+    const decodeFspUtf8Fast = NodeFs37Ops.decodeFspUtf8Fast;
+    const onFspDone = NodeFs37Ops.onFspDone;
+    const fspReadFile = NodeFs37Ops.fspReadFile;
+    const fspWriteFile = NodeFs37Ops.fspWriteFile;
+    const fspStat = NodeFs37Ops.fspStat;
+    const cleanup = NodeFs37Ops.cleanup;
 };

@@ -66,6 +66,7 @@ try {
 async function verifyHttp65ZeroLeak(tmp: string, pass: (label: string) => void) {
   const dir = join(tmp, 'nb-http-65-mem')
   mkdirSync(dir, { recursive: true })
+
   const exe = join(dir, `http-65${win ? '.exe' : ''}`)
   await runOk(process.execPath, [
     cli,
@@ -75,6 +76,7 @@ async function verifyHttp65ZeroLeak(tmp: string, pass: (label: string) => void) 
     '-o',
     exe,
   ])
+
   const [expected, actual] = await Promise.all([
     runOk(process.execPath, ['examples/c-nb-http-express-65.ts']),
     spawnAsync(exe, [], { timeout: 60000 }),
@@ -82,6 +84,7 @@ async function verifyHttp65ZeroLeak(tmp: string, pass: (label: string) => void) 
   assert.equal(actual.status, 0, actual.stderr)
   assert.equal(actual.stdout, expected)
   assert.match(actual.stderr, /live_bytes=0 /)
+
   const col = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) /.exec(actual.stderr)
   assert.ok(col && col[1] === col[2], actual.stderr)
   pass('examples/c-nb-http-express-65.ts zero-leak memory & collections parity')
@@ -96,6 +99,7 @@ async function verifySingleExpressVersion(
     pass(`${label} skipped (cache not installed)`)
     return
   }
+
   const workDir = mkdtempSync(join(cacheDir, 'tmp-test-65-'))
   try {
     const entry = join(workDir, 'express-parity-65.ts')
@@ -124,9 +128,11 @@ export function stage35CNbHttpExpress65Tests({
 }: RunnerHooks) {
   const root = resolve(import.meta.dirname, '../..')
   compare('examples/c-nb-http-express-65.ts', [])
+
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/c-nb-http-65-noarc.ts', flags, [[]])
   }
+
   add(() => verifyHttp65ZeroLeak(tmp, pass))
   add(() =>
     verifySingleExpressVersion(

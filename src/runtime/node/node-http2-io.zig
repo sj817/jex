@@ -1,13 +1,15 @@
-// Native node:http2 worker transport, C FFI (nghttp2 + MbedTLS ALPN), timed socket I/O, and JS bridge helpers.
+// Native node:http2 IO core, connection state, and worker lifecycle.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const EventLoop = _zls.EventLoop;
 const NodeHttp2Codec = _zls.NodeHttp2Codec;
+const NodeHttp2IoCbs = _zls.NodeHttp2IoCbs;
 const RtHelpers = _zls.RtHelpers;
 const formatIp = _zls.formatIp;
 var global_io: std.Io = undefined;
 // @jex-zls:end
+
 pub const NodeHttp2Io = struct {
     const builtin = @import("builtin");
     const eq = std.mem.eql;
@@ -17,6 +19,7 @@ pub const NodeHttp2Io = struct {
     const empty_byte: [1]u8 = .{0};
 
     const JexH2Header = extern struct { name: [*]const u8, name_len: usize, value: [*]const u8, value_len: usize };
+
     const JexH2Callbacks = extern struct {
         on_header: ?*const fn (?*anyopaque, i32, [*]const u8, usize, [*]const u8, usize) callconv(.c) void,
         on_headers_done: ?*const fn (?*anyopaque, i32, c_int) callconv(.c) void,
@@ -57,8 +60,11 @@ pub const NodeHttp2Io = struct {
     extern "c" fn jex_tls_conn_free(ptr: ?*anyopaque) void;
 
     const CmdKind = enum { req, resp, push_promise, write, rst, goaway, close };
+
     const EvKind = enum { connected, headers, data, end_stream, stream_close, goaway, push_promise, push_result, remote_settings, err, sess_close };
+
     const SidMapRow = struct { local_id: i32, real_id: i32 };
+
     const PendingHdrGroup = struct { stream_id: i32, items: std.ArrayList(HdrPair) = .empty };
     const WinEvHandle = if (builtin.os.tag == .windows) ?std.os.windows.HANDLE else void;
 
@@ -70,6 +76,7 @@ pub const NodeHttp2Io = struct {
         NodeHttp2Codec.freePairs(work_alloc, hdrs);
         RtHelpers.freeBytes(work_alloc, data);
     }
+
     fn takeList(comptime T: type, mtx: *std.Io.Mutex, list: *std.ArrayList(T)) std.ArrayList(T) {
         mtx.lockUncancelable(global_io);
         const batch = list.*;
@@ -77,6 +84,7 @@ pub const NodeHttp2Io = struct {
         mtx.unlock(global_io);
         return batch;
     }
+
     fn pushList(comptime T: type, mtx: *std.Io.Mutex, list: *std.ArrayList(T), item: T) void {
         mtx.lockUncancelable(global_io);
         defer mtx.unlock(global_io);
@@ -91,6 +99,7 @@ pub const NodeHttp2Io = struct {
         end_stream: bool = false,
         code: u32 = 0,
     };
+
     const Ev = struct {
         kind: EvKind,
         stream_id: i32 = 0,
@@ -100,6 +109,7 @@ pub const NodeHttp2Io = struct {
         code: u32 = 0,
         last_sid: i32 = 0,
     };
+
     const SharedTlsCfg = struct {
         ptr: *anyopaque,
         refs: std.atomic.Value(u32) = .init(1),
@@ -108,10 +118,12 @@ pub const NodeHttp2Io = struct {
             self.* = .{ .ptr = ptr };
             return self;
         }
+
         fn retain(self: *SharedTlsCfg) *SharedTlsCfg {
             _ = self.refs.fetchAdd(1, .acq_rel);
             return self;
         }
+
         fn release(self: *SharedTlsCfg) void {
             if (self.refs.fetchSub(1, .acq_rel) != 1) return;
             jex_tls_cfg_free(self.ptr);
@@ -146,18 +158,24 @@ pub const NodeHttp2Io = struct {
         fn pushCmd(self: *ConnCore, cmd: Cmd) void {
             pushList(Cmd, &self.cmd_mutex, &self.cmds, cmd);
         }
+
         fn hasPendingCmds(self: *ConnCore) bool {
             self.cmd_mutex.lockUncancelable(global_io);
             defer self.cmd_mutex.unlock(global_io);
             return self.cmds.items.len > 0;
         }
+
         fn pushEv(self: *ConnCore, ev: Ev) void {
             pushList(Ev, &self.ev_mutex, &self.evs, ev);
             wakeLoop();
         }
+
         fn failEv(self: *ConnCore, msg: []const u8) void {
-            if (!self.stopping.load(.acquire)) self.pushEv(.{ .kind = .err, .data = RtHelpers.dupeBytes(work_alloc, msg) });
+            if (!self.stopping.load(.acquire)) {
+                self.pushEv(.{ .kind = .err, .data = RtHelpers.dupeBytes(work_alloc, msg) });
+            }
         }
+
         fn takePendingHdrs(self: *ConnCore, sid: i32) []HdrPair {
             for (self.pending_hdrs.items, 0..) |*g, idx| if (g.stream_id == sid) {
                 const hdrs = g.items.toOwnedSlice(work_alloc) catch @panic("out of memory");
@@ -166,6 +184,7 @@ pub const NodeHttp2Io = struct {
             };
             return &.{};
         }
+
         fn stopAndDestroy(self: *ConnCore) void {
             self.stopping.store(true, .release);
             if (self.thread) |t| t.join();
@@ -178,6 +197,7 @@ pub const NodeHttp2Io = struct {
             self.evs.deinit(work_alloc);
             work_alloc.destroy(self);
         }
+
         fn clearWorkerState(self: *ConnCore) void {
             for (self.pending_hdrs.items) |*g| NodeHttp2Codec.freePairs(work_alloc, g.items.toOwnedSlice(work_alloc) catch @panic("out of memory"));
             inline for (.{ &self.pending_hdrs, &self.sid_map, &self.seen_sids }) |l| {
@@ -185,17 +205,20 @@ pub const NodeHttp2Io = struct {
                 l.* = .empty;
             }
         }
+
         fn mapSid(self: *const ConnCore, id: i32, to_real: bool) i32 {
             if (self.f.is_server) return id;
             for (self.sid_map.items) |row| if (if (to_real) row.local_id == id else row.real_id == id) return if (to_real) row.real_id else row.local_id;
             return id;
         }
+
         fn writeWire(self: *ConnCore, bytes: []const u8) bool {
             if (bytes.len == 0) return true;
             if (self.tls_conn) |tc| return jex_tls_conn_write(tc, bytes.ptr, bytes.len) >= 0;
             writeTcp(self.tcp_stream orelse return false, bytes) catch return false;
             return true;
         }
+
         fn flushOut(self: *ConnCore) bool {
             const sess = self.h2_sess orelse return false;
             var out_ptr: ?[*]u8 = null;
@@ -205,6 +228,7 @@ pub const NodeHttp2Io = struct {
             if (rc != 0) return false;
             return if (out_len == 0 or out_ptr == null) true else self.writeWire(out_ptr.?[0..out_len]);
         }
+
         fn submitHeadersCmd(self: *ConnCore, cmd: *const Cmd) void {
             const sess = self.h2_sess orelse return;
             var stack_hdrs: [32]JexH2Header = undefined;
@@ -216,6 +240,7 @@ pub const NodeHttp2Io = struct {
             }
             const ptr: [*]const JexH2Header = if (dst.len > 0) dst.ptr else &stack_hdrs;
             const es: c_int = if (cmd.end_stream) 1 else 0;
+
             switch (cmd.kind) {
                 .req => {
                     const sid = jex_h2_submit_request(sess, ptr, dst.len, es);
@@ -238,6 +263,7 @@ pub const NodeHttp2Io = struct {
                 else => unreachable,
             }
         }
+
         fn processCmds(self: *ConnCore) bool {
             const sess = self.h2_sess orelse return false;
             var batch = takeList(Cmd, &self.cmd_mutex, &self.cmds);
@@ -257,10 +283,12 @@ pub const NodeHttp2Io = struct {
             }
             return batch.items.len > 0;
         }
+
         fn feedRecv(self: *ConnCore, bytes: []const u8) bool {
             const sess = self.h2_sess orelse return false;
             return jex_h2_session_recv(sess, bytes.ptr, bytes.len) >= 0 and self.flushOut();
         }
+
         fn readStep(self: *ConnCore, rbuf: []u8) enum { ok, timeout, eof } {
             if (self.tls_conn) |tc| {
                 while (true) {
@@ -276,10 +304,12 @@ pub const NodeHttp2Io = struct {
             if (n <= 0) return .eof;
             return if (self.feedRecv(rbuf[0..@intCast(n)])) .ok else .eof;
         }
+
         fn failTcp(self: *ConnCore, msg: []const u8) ?std.Io.net.Stream {
             self.failEv(msg);
             return null;
         }
+
         fn openTcp(self: *ConnCore) ?std.Io.net.Stream {
             if (self.f.is_server) {
                 defer self.accepted_stream = null;
@@ -288,6 +318,7 @@ pub const NodeHttp2Io = struct {
             const addr = resolveHost(self.target_host, self.target_port) catch return self.failTcp("Failed to resolve host");
             return addr.connect(global_io, .{ .mode = .stream, .protocol = .tcp }) catch return self.failTcp("connect ECONNREFUSED");
         }
+
         fn setupTls(self: *ConnCore, rc_out: *c_int) ?[]u8 {
             const cfg = self.tls_cfg orelse return null;
             const sni_z: ?[:0]u8 = if (!self.f.is_server and self.sni_host.len > 0) work_alloc.dupeZ(u8, self.sni_host) catch @panic("out of memory") else null;
@@ -301,10 +332,12 @@ pub const NodeHttp2Io = struct {
             }
             return RtHelpers.dupeBytes(work_alloc, if (jex_tls_conn_alpn(tc)) |p| std.mem.span(p) else "");
         }
+
         fn finishGraceful(self: *ConnCore) void {
             if (self.tls_conn) |tc| jex_tls_conn_close(tc);
             if (self.tcp_stream) |tcp| tcp.shutdown(global_io, .send) catch {};
         }
+
         fn runLoop(self: *ConnCore) void {
             if (!self.flushOut()) return;
             var rbuf: [16384]u8 = undefined;
@@ -312,12 +345,15 @@ pub const NodeHttp2Io = struct {
                 const had_cmds = self.processCmds();
                 if (!self.flushOut()) break;
                 if (had_cmds) wakeLoop();
-                if (self.f.closing_graceful and self.open_streams == 0) return self.finishGraceful();
+                if (self.f.closing_graceful and self.open_streams == 0) {
+                    return self.finishGraceful();
+                }
                 if (self.hasPendingCmds()) continue;
                 if (self.readStep(&rbuf) == .eof) break;
                 if (jex_h2_session_want_io(self.h2_sess.?) == 0) return self.finishGraceful();
             }
         }
+
         fn workerMain(self: *ConnCore) void {
             defer {
                 self.clearWorkerState();
@@ -326,13 +362,17 @@ pub const NodeHttp2Io = struct {
             }
             if (builtin.os.tag == .windows) {
                 var ev_h: std.os.windows.HANDLE = undefined;
-                if (std.os.windows.ntdll.NtCreateEvent(&ev_h, std.os.windows.ACCESS_MASK.Specific.Event.ALL_ACCESS, null, .Synchronization, .FALSE) != .SUCCESS) return self.failEv("Failed to create wait event");
+                if (std.os.windows.ntdll.NtCreateEvent(&ev_h, std.os.windows.ACCESS_MASK.Specific.Event.ALL_ACCESS, null, .Synchronization, .FALSE) != .SUCCESS) {
+                    return self.failEv("Failed to create wait event");
+                }
                 self.win_ev = ev_h;
             }
-            defer if (builtin.os.tag == .windows) if (self.win_ev) |ev_h| {
-                _ = std.os.windows.ntdll.NtClose(ev_h);
-                self.win_ev = null;
-            };
+
+            defer if (builtin.os.tag == .windows)
+                if (self.win_ev) |ev_h| {
+                    _ = std.os.windows.ntdll.NtClose(ev_h);
+                    self.win_ev = null;
+                };
             const tcp = self.openTcp() orelse return;
             self.tcp_stream = tcp;
             defer {
@@ -350,6 +390,7 @@ pub const NodeHttp2Io = struct {
             self.pushEv(.{ .kind = .connected, .data = alpn_owned });
             const cbs: JexH2Callbacks = .{ .on_header = onHeaderCb, .on_headers_done = onHeadersDoneCb, .on_data = onDataCb, .on_end_stream = onEndStreamCb, .on_close = onCloseCb, .on_goaway = onGoawayCb, .on_push_promise = onPushPromiseCb, .on_settings = onSettingsCb };
             self.h2_sess = jex_h2_session_new(if (self.f.is_server) 1 else 0, if (self.f.enable_push) 1 else 0, &cbs, self) orelse return;
+
             defer {
                 jex_h2_session_free(self.h2_sess);
                 self.h2_sess = null;
@@ -358,153 +399,20 @@ pub const NodeHttp2Io = struct {
         }
     };
 
-    fn onHeaderCb(user: ?*anyopaque, sid: i32, name: [*]const u8, nlen: usize, val: [*]const u8, vlen: usize) callconv(.c) void {
-        const core: *ConnCore = @ptrCast(@alignCast(user.?));
-        const grp = for (core.pending_hdrs.items) |*g| {
-            if (g.stream_id == sid) break g;
-        } else blk: {
-            core.pending_hdrs.append(work_alloc, .{ .stream_id = sid }) catch @panic("out of memory");
-            break :blk &core.pending_hdrs.items[core.pending_hdrs.items.len - 1];
-        };
-        grp.items.append(work_alloc, .{ .name = RtHelpers.dupeBytes(work_alloc, name[0..nlen]), .value = RtHelpers.dupeBytes(work_alloc, val[0..vlen]) }) catch @panic("out of memory");
-    }
-    fn onHeadersDoneCb(user: ?*anyopaque, sid: i32, end_stream: c_int) callconv(.c) void {
-        const core: *ConnCore = @ptrCast(@alignCast(user.?));
-        const hdrs = core.takePendingHdrs(sid);
-        if (core.f.is_server and std.mem.indexOfScalar(i32, core.seen_sids.items, sid) == null) {
-            core.seen_sids.append(work_alloc, sid) catch @panic("out of memory");
-            core.open_streams += 1;
-        }
-        core.pushEv(.{ .kind = .headers, .stream_id = core.mapSid(sid, false), .headers = hdrs, .end_stream = end_stream != 0 });
-    }
-    fn onDataCb(user: ?*anyopaque, sid: i32, data: [*]const u8, len: usize) callconv(.c) void {
-        const core: *ConnCore = @ptrCast(@alignCast(user.?));
-        if (len > 0) core.pushEv(.{ .kind = .data, .stream_id = core.mapSid(sid, false), .data = RtHelpers.dupeBytes(work_alloc, data[0..len]) });
-    }
-    fn onEndStreamCb(user: ?*anyopaque, sid: i32) callconv(.c) void {
-        const core: *ConnCore = @ptrCast(@alignCast(user.?));
-        core.pushEv(.{ .kind = .end_stream, .stream_id = core.mapSid(sid, false) });
-    }
-    fn onCloseCb(user: ?*anyopaque, sid: i32, err_code: u32) callconv(.c) void {
-        const core: *ConnCore = @ptrCast(@alignCast(user.?));
-        NodeHttp2Codec.freePairs(work_alloc, core.takePendingHdrs(sid));
-        if (core.open_streams > 0) core.open_streams -= 1;
-        core.pushEv(.{ .kind = .stream_close, .stream_id = core.mapSid(sid, false), .code = err_code });
-    }
-    fn onGoawayCb(user: ?*anyopaque, last_sid: i32, err_code: u32) callconv(.c) void {
-        const core: *ConnCore = @ptrCast(@alignCast(user.?));
-        core.pushEv(.{ .kind = .goaway, .last_sid = last_sid, .code = err_code });
-    }
-    fn onPushPromiseCb(user: ?*anyopaque, parent_sid: i32, promised_sid: i32) callconv(.c) void {
-        const core: *ConnCore = @ptrCast(@alignCast(user.?));
-        const hdrs = core.takePendingHdrs(promised_sid);
-        core.open_streams += 1;
-        core.pushEv(.{ .kind = .push_promise, .stream_id = promised_sid, .last_sid = core.mapSid(parent_sid, false), .headers = hdrs });
-    }
-    fn onSettingsCb(user: ?*anyopaque, push_enabled: c_int) callconv(.c) void {
-        const core: *ConnCore = @ptrCast(@alignCast(user.?));
-        core.pushEv(.{ .kind = .remote_settings, .end_stream = push_enabled != 0 });
-    }
-    fn tlsSendCb(ctx: ?*anyopaque, buf: [*]const u8, len: usize) callconv(.c) c_int {
-        const core: *ConnCore = @ptrCast(@alignCast(ctx.?));
-        writeTcp(core.tcp_stream orelse return -1, buf[0..len]) catch return -1;
-        return @intCast(len);
-    }
-    fn tlsRecvCb(ctx: ?*anyopaque, buf: [*]u8, len: usize) callconv(.c) c_int {
-        const core: *ConnCore = @ptrCast(@alignCast(ctx.?));
-        if (core.stopping.load(.acquire)) return -1;
-        return @intCast(tcpRecvTimed(core.tcp_stream orelse return -1, core.win_ev, buf[0..@min(len, 16384)], poll_timeout_ms));
-    }
-
-    const AcceptCore = struct {
-        bound_addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) },
-        net_server: ?std.Io.net.Server = null,
-        accept_thread: ?std.Thread = null,
-        stopping: std.atomic.Value(bool) = .init(false),
-        queue_mutex: std.Io.Mutex = .init,
-        accepted: std.ArrayList(std.Io.net.Stream) = .empty,
-
-        fn worker(self: *AcceptCore) void {
-            while (!self.stopping.load(.acquire)) {
-                const stream = self.net_server.?.accept(global_io) catch continue;
-                self.queue_mutex.lockUncancelable(global_io);
-                const ok = !self.stopping.load(.acquire) and (self.accepted.append(work_alloc, stream) catch null) != null;
-                self.queue_mutex.unlock(global_io);
-                if (ok) wakeLoop() else stream.close(global_io);
-            }
-        }
-        fn stopAndDestroy(self: *AcceptCore) void {
-            self.stopping.store(true, .release);
-            if (self.accept_thread) |t| {
-                const dummy = wakeLoopback(self.bound_addr).connect(global_io, .{ .mode = .stream, .protocol = .tcp }) catch null;
-                t.join();
-                if (dummy) |d| d.close(global_io);
-            }
-            if (self.net_server) |*ns| ns.deinit(global_io);
-            var rem = takeList(std.Io.net.Stream, &self.queue_mutex, &self.accepted);
-            for (rem.items) |s| s.close(global_io);
-            rem.deinit(work_alloc);
-            work_alloc.destroy(self);
-        }
-    };
-
-    fn writeTcp(s: std.Io.net.Stream, bytes: []const u8) !void {
-        var wbuf: [4096]u8 = undefined;
-        var sw = s.writer(global_io, &wbuf);
-        sw.interface.writeAll(bytes) catch return sw.err orelse error.ConnectionResetByPeer;
-        sw.interface.flush() catch return sw.err orelse error.ConnectionResetByPeer;
-    }
-    fn tcpRecvTimed(s: std.Io.net.Stream, win_ev: WinEvHandle, dst: []u8, timeout_ms: i32) isize {
-        if (builtin.os.tag == .windows) {
-            const windows = std.os.windows;
-            const ev = win_ev orelse return -1;
-            var iosb: windows.IO_STATUS_BLOCK = std.mem.zeroes(windows.IO_STATUS_BLOCK);
-            var iovecs: [1]windows.AFD.WSABUF(.@"var") = .{.{ .buf = dst.ptr, .len = @intCast(@min(dst.len, 65536)) }};
-            const info: windows.AFD.RECV_INFO = .{ .BufferArray = &iovecs, .BufferCount = 1, .AfdFlags = .{ .NO_FAST_IO = true, .OVERLAPPED = true }, .TdiFlags = .{ .NORMAL = true } };
-            const st = windows.ntdll.NtDeviceIoControlFile(s.socket.handle, ev, null, null, &iosb, windows.IOCTL.AFD.RECEIVE, &info, @sizeOf(windows.AFD.RECV_INFO), null, 0);
-            if (st == .SUCCESS) return @intCast(iosb.Information);
-            if (st != .PENDING) return -1;
-            var timeout: windows.LARGE_INTEGER = -@as(windows.LARGE_INTEGER, timeout_ms) * 10_000;
-            const wst = windows.ntdll.NtWaitForSingleObject(ev, .FALSE, &timeout);
-            if (wst == .SUCCESS) return if (iosb.u.Status == .SUCCESS) @intCast(iosb.Information) else -1;
-            var ciosb: windows.IO_STATUS_BLOCK = std.mem.zeroes(windows.IO_STATUS_BLOCK);
-            _ = windows.ntdll.NtCancelIoFileEx(s.socket.handle, &iosb, &ciosb);
-            _ = windows.ntdll.NtWaitForSingleObject(ev, .FALSE, null);
-            if (iosb.u.Status == .SUCCESS) return @intCast(iosb.Information);
-            return if (wst == .TIMEOUT and iosb.u.Status == .CANCELLED) -2 else -1;
-        } else {
-            var pfd = [1]std.posix.pollfd{.{ .fd = s.socket.handle, .events = std.posix.POLL.IN, .revents = 0 }};
-            if ((std.posix.poll(&pfd, timeout_ms) catch return -1) == 0) return -2;
-            const n = std.posix.read(s.socket.handle, dst) catch |err| return if (err == error.WouldBlock) -2 else -1;
-            return @intCast(n);
-        }
-    }
-    fn resolveHost(host: []const u8, port: u16) !std.Io.net.IpAddress {
-        if (std.Io.net.IpAddress.parse(host, port)) |parsed| return parsed else |_| {}
-        if (std.ascii.eqlIgnoreCase(host, "localhost")) return .{ .ip4 = .loopback(port) };
-        const hn = try std.Io.net.HostName.init(host);
-        var res_buf: [16]std.Io.net.HostName.LookupResult = undefined;
-        var q = std.Io.Queue(std.Io.net.HostName.LookupResult).init(&res_buf);
-        var canon_buf: [std.Io.net.HostName.max_len]u8 = undefined;
-        const lookup_res = hn.lookup(global_io, &q, .{ .port = port, .canonical_name_buffer = &canon_buf });
-        var found: ?std.Io.net.IpAddress = null;
-        while (q.getOneUncancelable(global_io)) |item| {
-            if (item == .address and found == null) found = item.address;
-        } else |_| {}
-        if (found) |a| return a;
-        try lookup_res;
-        return error.UnknownHostName;
-    }
-    fn wakeLoopback(addr: std.Io.net.IpAddress) std.Io.net.IpAddress {
-        return switch (addr) {
-            .ip4 => |a| if (eq(u8, &a.bytes, &.{ 0, 0, 0, 0 })) .{ .ip4 = .loopback(a.port) } else addr,
-            .ip6 => |a| if (eq(u8, &a.bytes, &([1]u8{0} ** 16))) .{ .ip6 = .loopback(a.port) } else addr,
-        };
-    }
-    fn formatIp(addr: std.Io.net.IpAddress, buf: *[64]u8) []const u8 {
-        return switch (addr) {
-            .ip4 => |a| std.fmt.bufPrint(buf, "{d}.{d}.{d}.{d}", .{ a.bytes[0], a.bytes[1], a.bytes[2], a.bytes[3] }) catch unreachable,
-            .ip6 => |a| std.fmt.bufPrint(buf, "{f}", .{std.Io.net.Ip6Address.Unresolved{ .bytes = a.bytes, .interface_name = null }}) catch unreachable,
-        };
-    }
+    const onHeaderCb = NodeHttp2IoCbs.onHeaderCb;
+    const onHeadersDoneCb = NodeHttp2IoCbs.onHeadersDoneCb;
+    const onDataCb = NodeHttp2IoCbs.onDataCb;
+    const onEndStreamCb = NodeHttp2IoCbs.onEndStreamCb;
+    const onCloseCb = NodeHttp2IoCbs.onCloseCb;
+    const onGoawayCb = NodeHttp2IoCbs.onGoawayCb;
+    const onPushPromiseCb = NodeHttp2IoCbs.onPushPromiseCb;
+    const onSettingsCb = NodeHttp2IoCbs.onSettingsCb;
+    const tlsSendCb = NodeHttp2IoCbs.tlsSendCb;
+    const tlsRecvCb = NodeHttp2IoCbs.tlsRecvCb;
+    const AcceptCore = NodeHttp2IoCbs.AcceptCore;
+    const writeTcp = NodeHttp2IoCbs.writeTcp;
+    const tcpRecvTimed = NodeHttp2IoCbs.tcpRecvTimed;
+    const resolveHost = NodeHttp2IoCbs.resolveHost;
+    const wakeLoopback = NodeHttp2IoCbs.wakeLoopback;
+    const formatIp = NodeHttp2IoCbs.formatIp;
 };

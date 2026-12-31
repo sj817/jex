@@ -20,10 +20,12 @@ const boolean = _zls.boolean;
 const fail = _zls.fail;
 var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
+
 pub const X509CertObj = struct {
     const eq = std.mem.eql;
 
     const SigOidKind = enum { unknown, ed25519, ecdsa_sha256, ecdsa_sha384, rsa_sha1, rsa_sha256, rsa_sha384, rsa_sha512 };
+
     const DerTlv = struct { tag: u8, full: []const u8, val: []const u8, rest: []const u8 };
 
     const oid_ed25519 = [_]u8{ 0x2b, 0x65, 0x70 };
@@ -129,7 +131,9 @@ pub const X509CertObj = struct {
                 const oid = expectTag(atv.val, 0x06) orelse return null;
                 const val = readTlv(oid.rest) orelse return null;
                 if (attrName(oid.val)) |label| {
-                    if (out.items.len > 0) out.append(allocator, '\n') catch @panic("out of memory");
+                    if (out.items.len > 0) {
+                        out.append(allocator, '\n') catch @panic("out of memory");
+                    }
                     out.appendSlice(allocator, label) catch @panic("out of memory");
                     out.append(allocator, '=') catch @panic("out of memory");
                     out.appendSlice(allocator, val.val) catch @panic("out of memory");
@@ -167,7 +171,10 @@ pub const X509CertObj = struct {
         const hour = parseTwoDigits(rest[4..6]) orelse return null;
         const min = parseTwoDigits(rest[6..8]) orelse return null;
         const sec = parseTwoDigits(rest[8..10]) orelse return null;
-        if (mon < 1 or mon > 12 or day < 1 or day > 31 or hour > 23 or min > 59 or sec > 59) return null;
+
+        if (mon < 1 or mon > 12 or day < 1 or day > 31 or hour > 23 or min > 59 or sec > 59) {
+            return null;
+        }
         const out = allocator.alloc(u8, 24) catch @panic("out of memory");
         @memcpy(out[0..3], months[mon - 1]);
         out[3] = ' ';
@@ -188,6 +195,7 @@ pub const X509CertObj = struct {
         out[18] = @as(u8, @intCast('0' + (year / 10) % 10));
         out[19] = @as(u8, @intCast('0' + year % 10));
         @memcpy(out[20..24], " GMT");
+
         return out;
     }
 
@@ -302,6 +310,7 @@ pub const X509CertObj = struct {
             allocator.free(der);
             return NodeCrypto.throwCodeError("Error", "ERR_CRYPTO_INVALID_CERT", "Invalid X.509 certificate");
         };
+
         return Collection.makePtr(.x509_cert, "x509_cert", cert);
     }
 
@@ -401,7 +410,10 @@ pub const X509CertObj = struct {
         if (eq(u8, name, "validFrom")) return RtHelpers.makeStr(self.valid_from);
         if (eq(u8, name, "validTo")) return RtHelpers.makeStr(self.valid_to);
         if (eq(u8, name, "ca")) return boolean(self.is_ca);
-        if (eq(u8, name, "raw")) return BufferBuiltin.makeFromRaw(allocator.dupe(u8, self.der) catch @panic("out of memory"), true);
+        if (eq(u8, name, "raw")) {
+            return BufferBuiltin.makeFromRaw(allocator.dupe(u8, self.der) catch @panic("out of memory"), true);
+        }
+
         if (eq(u8, name, "fingerprint")) return self.formatFingerprint(.sha1);
         if (eq(u8, name, "fingerprint256")) return self.formatFingerprint(.sha256);
         if (eq(u8, name, "fingerprint512")) return self.formatFingerprint(.sha512);
@@ -410,10 +422,15 @@ pub const X509CertObj = struct {
                 defer allocator.free(dec.raw);
                 return Collection.makeCryptoKey(CryptoKeyObj.create(false, .public, dec.algo, null, 0, true, 0, dec.raw));
             }
-            if (comptime feat.mbedtls) if (NodeCryptoRsa.parsePublicDerToKeyObj(self.spki_der)) |k| return Collection.makeCryptoKey(k);
+            if (comptime feat.mbedtls) {
+                if (NodeCryptoRsa.parsePublicDerToKeyObj(self.spki_der)) |k| {
+                    return Collection.makeCryptoKey(k);
+                }
+            }
             return .undef;
         }
         const methods = [_][]const u8{ "toString", "toJSON", "verify", "checkIssued" };
+
         for (methods) |m| if (eq(u8, name, m)) fail("X509Certificate methods require direct calls");
         return .undef;
     }
@@ -429,13 +446,16 @@ pub const X509CertObj = struct {
                 return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"publicKey\" argument must be an instance of KeyObject");
             }
             const k = pk_v.asCol().data.crypto_key.?;
-            if (comptime feat.mbedtls) if (k.algo == .rsa or k.algo == .rsa_pss) {
-                const h = self.rsaHashForSig() orelse return boolean(false);
-                return boolean(NodeCryptoRsa.verifyRaw(h, self.tbs, k.raw, k.key_type == .private, false, -2, self.sig_bytes));
-            };
+            if (comptime feat.mbedtls) {
+                if (k.algo == .rsa or k.algo == .rsa_pss) {
+                    const h = self.rsaHashForSig() orelse return boolean(false);
+                    return boolean(NodeCryptoRsa.verifyRaw(h, self.tbs, k.raw, k.key_type == .private, false, -2, self.sig_bytes));
+                }
+            }
             const pub_bytes = if (k.key_type == .public) k.raw else NodeCryptoEc.pubFromPrivate(k.algo, k.raw);
             return boolean(self.verifyBytes(k.algo, pub_bytes));
         }
+
         if (comptime eq(u8, name, "checkIssued")) {
             const other_v = Builtins.arg(args, 0);
             if (!other_v.isCol() or other_v.asCol().kind != .x509_cert) {
@@ -448,7 +468,11 @@ pub const X509CertObj = struct {
                     defer allocator.free(dec.raw);
                     return boolean(self.verifyBytes(dec.algo, dec.raw));
                 }
-                if (comptime feat.mbedtls) if (self.rsaHashForSig() != null) return boolean(self.verifyBytes(.rsa, other.spki_der));
+                if (comptime feat.mbedtls) {
+                    if (self.rsaHashForSig() != null) {
+                        return boolean(self.verifyBytes(.rsa, other.spki_der));
+                    }
+                }
             }
             return boolean(true);
         }

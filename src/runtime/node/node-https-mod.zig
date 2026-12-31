@@ -9,6 +9,7 @@ const V = _zls.V;
 const boolean = _zls.boolean;
 const str = _zls.str;
 // @jex-zls:end
+
 pub const NodeHttpsMod = struct {
     const builtin_names = [_][]const u8{
         "assert",
@@ -72,13 +73,18 @@ pub const NodeHttpsMod = struct {
     }
 
     fn isBuiltinName(raw: []const u8) bool {
-        if (std.mem.eql(u8, raw, "node:test") or std.mem.eql(u8, raw, "node:test/reporters") or std.mem.eql(u8, raw, "node:sqlite")) return true;
-        if (std.mem.eql(u8, raw, "test") or std.mem.eql(u8, raw, "test/reporters") or std.mem.eql(u8, raw, "sqlite")) return false;
+        if (std.mem.eql(u8, raw, "node:test") or std.mem.eql(u8, raw, "node:test/reporters") or std.mem.eql(u8, raw, "node:sqlite")) {
+            return true;
+        }
+        if (std.mem.eql(u8, raw, "test") or std.mem.eql(u8, raw, "test/reporters") or std.mem.eql(u8, raw, "sqlite")) {
+            return false;
+        }
         const name = if (std.mem.startsWith(u8, raw, "node:")) raw[5..] else raw;
         if (name.len == 0) return false;
         for (builtin_names) |item| {
             if (std.mem.eql(u8, name, item)) return true;
         }
+
         return false;
     }
 

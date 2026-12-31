@@ -36,6 +36,7 @@ pub const NodeV8 = struct {
         defer Builtins.release(args);
         const used_u: u64 = @intCast(live_bytes);
         const peak_u: u64 = @intCast(@max(peak_bytes, live_bytes));
+
         const total_u: u64 = peak_u + 65536;
         const limit_u: u64 = @max(@as(u64, 2147483648), total_u);
         const avail_u: u64 = limit_u - used_u;
@@ -56,6 +57,7 @@ pub const NodeV8 = struct {
             str("external_memory"),             num(0),
         });
     }
+
     fn makeHeapSpace(name: []const u8, sz: u64, used: u64, avail: u64, phys: u64) V {
         return Collection.make(false, &.{
             str("space_name"),           str(name),
@@ -65,15 +67,18 @@ pub const NodeV8 = struct {
             str("physical_space_size"),  num(@floatFromInt(phys)),
         });
     }
+
     fn getHeapSpaceStatistics(args: []const V) V {
         defer Builtins.release(args);
         const used_u: u64 = @intCast(live_bytes);
         const old_sz: u64 = @as(u64, @intCast(@max(peak_bytes, live_bytes))) + 65536;
+
         const ro = makeHeapSpace("read_only_space", 65536, 65536, 0, 65536);
         const young = makeHeapSpace("new_space", 1048576, 0, 1048576, 1048576);
         const old = makeHeapSpace("old_space", old_sz, used_u, old_sz - used_u, old_sz);
         return Collection.make(true, &.{ ro, young, old });
     }
+
     fn cachedDataVersionTag(args: []const V) V {
         defer Builtins.release(args);
         return num(1785034753.0);
@@ -83,43 +88,53 @@ pub const NodeV8 = struct {
         _ = Flow.throwError("Error", msg);
         return false;
     }
+
     fn writeByte(out: *std.ArrayList(u8), b: u8) void {
         out.append(allocator, b) catch @panic("out of memory");
     }
+
     fn writeU32(out: *std.ArrayList(u8), val: u32) void {
         var buf: [4]u8 = undefined;
         std.mem.writeInt(u32, &buf, val, .little);
         out.appendSlice(allocator, &buf) catch @panic("out of memory");
     }
+
     fn writeU64(out: *std.ArrayList(u8), val: u64) void {
         var buf: [8]u8 = undefined;
         std.mem.writeInt(u64, &buf, val, .little);
         out.appendSlice(allocator, &buf) catch @panic("out of memory");
     }
+
     fn writeBytes(out: *std.ArrayList(u8), bytes: []const u8) bool {
         if (bytes.len > std.math.maxInt(u32)) return serError("could not be cloned.");
         writeU32(out, @intCast(bytes.len));
         out.appendSlice(allocator, bytes) catch @panic("out of memory");
+
         return true;
     }
+
     fn writeErrorObj(out: *std.ArrayList(u8), c: *Collection, depth: usize) bool {
         const name_b: []const u8 = if (c.lookup("name")) |ns| (if (ns.*.isStr()) ns.asStr().bytes else "Error") else "Error";
         const msg_b: []const u8 = if (c.lookup("message")) |ms| (if (ms.*.isStr()) ms.asStr().bytes else "") else "";
         writeByte(out, 0x10);
+
         if (!writeBytes(out, name_b)) return false;
         if (!writeBytes(out, msg_b)) return false;
         if (c.lookup("cause")) |cs| {
             writeByte(out, 1);
+
             return writeVal(out, cs.*, depth + 1);
         }
         writeByte(out, 0);
         return true;
     }
+
     fn writePlainObject(out: *std.ArrayList(u8), c: *Collection, depth: usize) bool {
         if (c.is_class) return serError("could not be cloned.");
         if (c.is_error) return writeErrorObj(out, c, depth);
         if (c.isDense()) {
             var kbuf: [ShapeTable.max_dense_props]V = undefined;
+
             const n = ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]);
             if (n > std.math.maxInt(u32)) return serError("could not be cloned.");
             writeByte(out, 0x0A);
@@ -146,6 +161,7 @@ pub const NodeV8 = struct {
         }
         return true;
     }
+
     fn writeCollection(out: *std.ArrayList(u8), c: *Collection, depth: usize) bool {
         switch (c.kind) {
             .bigint => if (comptime feat.bigint) {
@@ -166,16 +182,22 @@ pub const NodeV8 = struct {
                 return writeBytes(out, re.flags_str);
             } else return serError("could not be cloned."),
             .array => {
-                if (c.items.len > std.math.maxInt(u32)) return serError("could not be cloned.");
+                if (c.items.len > std.math.maxInt(u32)) {
+                    return serError("could not be cloned.");
+                }
                 writeByte(out, 0x09);
                 writeU32(out, @intCast(c.items.len));
-                for (c.items) |item| if (!writeVal(out, item, depth + 1)) return false;
+                for (c.items) |item| {
+                    if (!writeVal(out, item, depth + 1)) return false;
+                }
                 return true;
             },
             .object => return writePlainObject(out, c, depth),
             .map, .set => {
                 const table = c.data.table.?;
-                if (table.count > std.math.maxInt(u32)) return serError("could not be cloned.");
+                if (table.count > std.math.maxInt(u32)) {
+                    return serError("could not be cloned.");
+                }
                 writeByte(out, if (c.kind == .map) 0x0B else 0x0C);
                 writeU32(out, @intCast(table.count));
                 for (table.entries.items) |row| {
@@ -214,6 +236,7 @@ pub const NodeV8 = struct {
             else => return serError("could not be cloned."),
         }
     }
+
     fn writeVal(out: *std.ArrayList(u8), v: V, depth: usize) bool {
         if (depth > max_depth) return serError("Maximum serialization depth exceeded");
         switch (v.view()) {
@@ -233,6 +256,7 @@ pub const NodeV8 = struct {
         }
         return true;
     }
+
     fn serialize(args: []const V) V {
         defer Builtins.release(args);
         var out: std.ArrayList(u8) = .empty;
@@ -246,24 +270,28 @@ pub const NodeV8 = struct {
         _ = Flow.throwError("Error", "Unable to deserialize cloned data.");
         return null;
     }
+
     fn readU8(raw: []const u8, pos: *usize) ?u8 {
         if (pos.* >= raw.len) return null;
         const b = raw[pos.*];
         pos.* += 1;
         return b;
     }
+
     fn readU32(raw: []const u8, pos: *usize) ?u32 {
         if (raw.len - pos.* < 4) return null;
         const val = std.mem.readInt(u32, raw[pos.*..][0..4], .little);
         pos.* += 4;
         return val;
     }
+
     fn readU64(raw: []const u8, pos: *usize) ?u64 {
         if (raw.len - pos.* < 8) return null;
         const val = std.mem.readInt(u64, raw[pos.*..][0..8], .little);
         pos.* += 8;
         return val;
     }
+
     fn readSlice(raw: []const u8, pos: *usize) ?[]const u8 {
         const n = readU32(raw, pos) orelse return null;
         if (n > raw.len - pos.*) return null;
@@ -271,6 +299,7 @@ pub const NodeV8 = struct {
         pos.* += n;
         return out;
     }
+
     fn decodeArray(raw: []const u8, pos: *usize, depth: usize) ?V {
         const count = readU32(raw, pos) orelse return failDeser();
         if (count > raw.len - pos.*) return failDeser();
@@ -285,6 +314,7 @@ pub const NodeV8 = struct {
         }
         return Collection.make(true, pack.values.items);
     }
+
     fn decodeObject(raw: []const u8, pos: *usize, depth: usize) ?V {
         const count = readU32(raw, pos) orelse return failDeser();
         if (count > (raw.len - pos.*) / 5) return failDeser();
@@ -303,6 +333,7 @@ pub const NodeV8 = struct {
         }
         return Collection.make(false, pack.values.items);
     }
+
     fn decodeTable(raw: []const u8, pos: *usize, depth: usize, is_map: bool) ?V {
         const count = readU32(raw, pos) orelse return failDeser();
         const min_entry: usize = if (is_map) 2 else 1;
@@ -327,6 +358,7 @@ pub const NodeV8 = struct {
         }
         return res;
     }
+
     fn decodeError(raw: []const u8, pos: *usize, depth: usize) ?V {
         const name_b = readSlice(raw, pos) orelse return failDeser();
         const msg_b = readSlice(raw, pos) orelse return failDeser();
@@ -350,6 +382,7 @@ pub const NodeV8 = struct {
         obj.asCol().is_error = true;
         return obj;
     }
+
     fn decodeBinary(tag_b: u8, raw: []const u8, pos: *usize) ?V {
         if (tag_b == 0x0D) {
             const bytes = readSlice(raw, pos) orelse return failDeser();
@@ -388,6 +421,7 @@ pub const NodeV8 = struct {
         const copy = allocator.dupe(u8, bytes) catch @panic("out of memory");
         return Collection.makeDataView(DataViewObj.initObj(ByteStorage.adopt(copy), 0, 0, copy.len));
     }
+
     fn decodeVal(raw: []const u8, pos: *usize, depth: usize) ?V {
         if (depth > max_depth) return failDeser();
         const tag_b = readU8(raw, pos) orelse return failDeser();
@@ -425,6 +459,7 @@ pub const NodeV8 = struct {
             else => failDeser(),
         };
     }
+
     fn deserialize(args: []const V) V {
         defer Builtins.release(args);
         const raw = BinaryViews.extractBytes(Builtins.arg(args, 0)) orelse

@@ -13,11 +13,13 @@ function depd(namespace: string): DeprecateFn {
   fn._namespace = namespace
   fn._file = ''
   fn._ignored = true
-  fn.function = function <T>(target: T): T {
-    if (typeof target !== 'function') throw new TypeError('argument fn must be a function')
+  fn.function = <T>(target: T): T => {
+    if (typeof target !== 'function') {
+      throw new TypeError('argument fn must be a function')
+    }
     return target
   }
-  fn.property = function (): void {}
+  fn.property = (): void => {}
   return fn
 }
 

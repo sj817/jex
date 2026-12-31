@@ -107,13 +107,41 @@ fn isMinimalCore(f: Features, has_stack: bool, has_str_extra: bool, has_class: b
     return true;
 }
 
-fn emitFragment(out: *std.Io.Writer, raw: []const u8) WriteError!void {
-    const begin = std.mem.indexOf(u8, raw, "// @jex-zls:begin") orelse return out.writeAll(raw);
-    const end_marker = std.mem.indexOfPos(u8, raw, begin, "// @jex-zls:end") orelse return out.writeAll(raw);
+fn writeCompactSlice(out: *std.Io.Writer, slice: []const u8) WriteError!void {
+    var it = std.mem.splitScalar(u8, slice, '\n');
+    var has_pending_nl = false;
+    var can_fold_close = false;
+    while (it.next()) |raw_line| {
+        const line = std.mem.trimEnd(u8, raw_line, "\r");
+        const lead = std.mem.trimStart(u8, line, " \t");
+        if (lead.len == 0) continue;
+        const is_line_lit = std.mem.startsWith(u8, lead, "\\\\");
+        const is_doc = std.mem.startsWith(u8, lead, "///") or std.mem.startsWith(u8, lead, "//!");
+        if (!is_doc and std.mem.startsWith(u8, lead, "//")) continue;
+        const trimmed = if (is_line_lit) lead else std.mem.trimEnd(u8, lead, " \t");
+        const is_close = !is_line_lit and !is_doc and (std.mem.eql(u8, trimmed, "}") or std.mem.eql(u8, trimmed, "};"));
+        if (is_close and can_fold_close) {
+            try out.writeAll(" ");
+            try out.writeAll(trimmed);
+            has_pending_nl = true;
+            can_fold_close = true;
+            continue;
+        }
+        if (has_pending_nl) try out.writeAll("\n");
+        try out.writeAll(if (is_line_lit or is_doc) trimmed else line);
+        has_pending_nl = true;
+        can_fold_close = !is_line_lit and !is_doc and std.mem.indexOf(u8, line, "//") == null;
+    }
+    if (has_pending_nl) try out.writeAll("\n");
+}
+
+pub fn emitFragment(out: *std.Io.Writer, raw: []const u8) WriteError!void {
+    const begin = std.mem.indexOf(u8, raw, "// @jex-zls:begin") orelse return writeCompactSlice(out, raw);
+    const end_marker = std.mem.indexOfPos(u8, raw, begin, "// @jex-zls:end") orelse return writeCompactSlice(out, raw);
     var after = end_marker + "// @jex-zls:end".len;
     if (after < raw.len and raw[after] == 10) after += 1;
-    try out.writeAll(raw[0..begin]);
-    try out.writeAll(raw[after..]);
+    try writeCompactSlice(out, raw[0..begin]);
+    try writeCompactSlice(out, raw[after..]);
 }
 
 pub fn emitRuntime(out: *std.Io.Writer, raw_f: Features, has_stack: bool, has_str_extra: bool, has_class: bool) WriteError!void {
@@ -126,7 +154,7 @@ pub fn emitRuntime(out: *std.Io.Writer, raw_f: Features, has_stack: bool, has_st
     const nb = rt_embed.read("core/value-nanbox.zig");
     const nb_b = std.mem.indexOf(u8, nb, "// @jex-rt:begin") orelse unreachable;
     const nb_e = std.mem.indexOfPos(u8, nb, nb_b, "// @jex-rt:end") orelse unreachable;
-    try out.writeAll(nb[nb_b + "// @jex-rt:begin".len .. nb_e]);
+    try writeCompactSlice(out, nb[nb_b + "// @jex-rt:begin".len .. nb_e]);
     try out.writeAll("};\n");
     if (has_stack) try emitFragment(out, rt_embed.read("core/error-stack.zig")) else try emitFragment(out, "const CallStack = struct { fn push(_: usize) void {} fn pop() void {} fn attach(_: *Collection) void {} fn cleanup() void {} fn captureStackTrace(_: []const V) V { unreachable; } fn getLimit(_: []const V) V { unreachable; } fn setLimit(_: []const V) V { unreachable; } fn getPrepareStackTrace(_: []const V) V { unreachable; } fn setPrepareStackTrace(_: []const V) V { unreachable; } fn getCallSites(_: []const V) V { unreachable; } };\n");
     try out.writeAll("\nconst feat = struct {");

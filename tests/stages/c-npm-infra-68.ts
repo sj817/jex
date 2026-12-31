@@ -12,7 +12,9 @@ function assertZeroLeak(stderr: string, label: string): void {
 function linkBenchNodeModules(root: string, workDir: string): boolean {
   const nmSrc = join(root, '.jex', 'cache', 'npm-bench', 'node_modules')
   const required = ['semver', 'lru-cache', 'qs']
-  if (!required.every((pkg) => existsSync(join(nmSrc, pkg)))) return false
+  if (!required.every((pkg) => existsSync(join(nmSrc, pkg)))) {
+    return false
+  }
   symlinkSync(nmSrc, join(workDir, 'node_modules'), win ? 'junction' : 'dir')
   return true
 }

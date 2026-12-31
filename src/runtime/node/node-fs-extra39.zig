@@ -20,6 +20,7 @@ var allocator: std.mem.Allocator = undefined;
 var global_io: std.Io = undefined;
 var pending: ?V = null;
 // @jex-zls:end
+
 pub const NodeFs39 = struct {
     const builtin = @import("builtin");
 
@@ -97,7 +98,9 @@ pub const NodeFs39 = struct {
             _ = .{ uid, gid };
             return .undef;
         } else {
-            if (std.mem.indexOfScalar(u8, path, 0) != null) return NodeFs.throwFsError(error.InvalidWtf8, op, path);
+            if (std.mem.indexOfScalar(u8, path, 0) != null) {
+                return NodeFs.throwFsError(error.InvalidWtf8, op, path);
+            }
             const cpath = allocator.dupeZ(u8, path) catch @panic("out of memory");
             defer allocator.free(cpath);
             if (comptime follow and @hasDecl(std.c, "chown")) {

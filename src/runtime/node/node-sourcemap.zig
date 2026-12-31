@@ -12,6 +12,7 @@ const str = _zls.str;
 // @jex-zls:end
 pub const NodeSourceMap = struct {
     const throwErr = RtHelpers.throwCodeError;
+
     const SmMatch = struct {
         gen_col: i64,
         src_idx: i64,
@@ -41,10 +42,13 @@ pub const NodeSourceMap = struct {
                 return null;
             pos.* += 1;
             res |= @as(u64, d & 0x1F) << shift;
+
             if ((d & 0x20) == 0) return if ((res & 1) != 0) -@as(i64, @intCast(res >> 1)) else @intCast(res >> 1);
+
             if (shift >= 55) return null;
             shift += 5;
         }
+
         return null;
     }
 
@@ -73,9 +77,18 @@ pub const NodeSourceMap = struct {
             const hn = hs and pos < m.len and m[pos] != ',' and m[pos] != ';';
             if (hn) v[5] += decodeVlq(m, &pos) orelse break;
             if (v[0] == target_line and v[1] <= target_col and (best == null or v[1] >= best.?.gen_col)) {
-                best = .{ .gen_col = v[1], .src_idx = v[2], .orig_line = v[3], .orig_col = v[4], .name_idx = v[5], .has_src = hs, .has_name = hn };
+                best = .{
+                    .gen_col = v[1],
+                    .src_idx = v[2],
+                    .orig_line = v[3],
+                    .orig_col = v[4],
+                    .name_idx = v[5],
+                    .has_src = hs,
+                    .has_name = hn,
+                };
             }
         }
+
         return best;
     }
 
@@ -91,13 +104,44 @@ pub const NodeSourceMap = struct {
         if (!ps.isCol() or ps.asCol().kind != .object) return Collection.make(false, &.{});
         const lf = Builtins.arg(frame.args, 0).numeric();
         const cf = Builtins.arg(frame.args, 1).numeric();
-        if (!std.math.isFinite(lf) or !std.math.isFinite(cf) or @abs(lf) > 1e15 or @abs(cf) > 1e15) return Collection.make(false, &.{});
+        if (!std.math.isFinite(lf) or !std.math.isFinite(cf) or @abs(lf) > 1e15 or @abs(cf) > 1e15) {
+            return Collection.make(false, &.{});
+        }
         const off: i64 = if (one_based) 1 else 0;
         const ql: i64 = @as(i64, @intFromFloat(@trunc(lf))) - off;
         const hit = smLookupRaw(ps.asCol(), ql, @as(i64, @intFromFloat(@trunc(cf))) - off) orelse return Collection.make(false, &.{});
-        if (one_based) return if (!hit.has_src) Collection.make(false, &.{}) else Collection.make(false, &.{ str("name"), if (hit.has_name) smArrayElem(ps.asCol(), "names", hit.name_idx) else .undef, str("fileName"), smArrayElem(ps.asCol(), "sources", hit.src_idx), str("lineNumber"), num(@floatFromInt(hit.orig_line + 1)), str("columnNumber"), num(@floatFromInt(hit.orig_col + 1)) });
-        if (!hit.has_src) return Collection.make(false, &.{ str("generatedLine"), num(@floatFromInt(ql)), str("generatedColumn"), num(@floatFromInt(hit.gen_col)) });
-        return Collection.make(false, &.{ str("generatedLine"), num(@floatFromInt(ql)), str("generatedColumn"), num(@floatFromInt(hit.gen_col)), str("originalSource"), smArrayElem(ps.asCol(), "sources", hit.src_idx), str("originalLine"), num(@floatFromInt(hit.orig_line)), str("originalColumn"), num(@floatFromInt(hit.orig_col)), str("name"), if (hit.has_name) smArrayElem(ps.asCol(), "names", hit.name_idx) else .undef });
+        if (one_based) return if (!hit.has_src) Collection.make(false, &.{}) else Collection.make(false, &.{
+            str("name"),
+            if (hit.has_name) smArrayElem(ps.asCol(), "names", hit.name_idx) else .undef,
+            str("fileName"),
+            smArrayElem(ps.asCol(), "sources", hit.src_idx),
+            str("lineNumber"),
+            num(@floatFromInt(hit.orig_line + 1)),
+            str("columnNumber"),
+            num(@floatFromInt(hit.orig_col + 1)),
+        });
+        if (!hit.has_src) {
+            return Collection.make(false, &.{
+                str("generatedLine"),
+                num(@floatFromInt(ql)),
+                str("generatedColumn"),
+                num(@floatFromInt(hit.gen_col)),
+            });
+        }
+        return Collection.make(false, &.{
+            str("generatedLine"),
+            num(@floatFromInt(ql)),
+            str("generatedColumn"),
+            num(@floatFromInt(hit.gen_col)),
+            str("originalSource"),
+            smArrayElem(ps.asCol(), "sources", hit.src_idx),
+            str("originalLine"),
+            num(@floatFromInt(hit.orig_line)),
+            str("originalColumn"),
+            num(@floatFromInt(hit.orig_col)),
+            str("name"),
+            if (hit.has_name) smArrayElem(ps.asCol(), "names", hit.name_idx) else .undef,
+        });
     }
 
     fn smF0(fr: Frame) V {
@@ -111,9 +155,22 @@ pub const NodeSourceMap = struct {
     fn newSourceMap(args: []const V) V {
         defer Builtins.release(args);
         const payload = Builtins.arg(args, 0);
-        if (!payload.isCol() or payload.asCol().kind != .object) return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"payload\" argument must be of type object");
+        if (!payload.isCol() or payload.asCol().kind != .object) {
+            return throwErr("TypeError", "ERR_INVALID_ARG_TYPE", "The \"payload\" argument must be of type object");
+        }
         const opt = Builtins.arg(args, 1);
         const ll_v: V = if (opt.isCol() and opt.asCol().kind == .object) (if (opt.asCol().lookup("lineLengths")) |ls| ls.read() else .undef) else .undef;
-        return Collection.make(false, &.{ str("\x00tag"), str("SourceMap"), str("payload"), payload.read(), str("lineLengths"), ll_v, str("findEntry"), V.makeCall(.{ .code = smF0, .arity = 2, .named = 0, .env = null }), str("findOrigin"), V.makeCall(.{ .code = smF1, .arity = 2, .named = 0, .env = null }) });
+        return Collection.make(false, &.{
+            str("\x00tag"),
+            str("SourceMap"),
+            str("payload"),
+            payload.read(),
+            str("lineLengths"),
+            ll_v,
+            str("findEntry"),
+            V.makeCall(.{ .code = smF0, .arity = 2, .named = 0, .env = null }),
+            str("findOrigin"),
+            V.makeCall(.{ .code = smF1, .arity = 2, .named = 0, .env = null }),
+        });
     }
 };

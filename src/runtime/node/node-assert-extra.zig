@@ -19,6 +19,7 @@ const boolean = _zls.boolean;
 const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
+
 pub const NodeAssertExtra = struct {
     const max_depth: usize = 128;
 
@@ -51,6 +52,7 @@ pub const NodeAssertExtra = struct {
             return true;
         }
         var i: usize = 0;
+
         while (i < cb.items.len) : (i += 2) {
             const key_v = cb.items[i];
             const slot = if (key_v.isStr())
@@ -65,6 +67,7 @@ pub const NodeAssertExtra = struct {
             const actual_slot = slot orelse return false;
             if (!partialMatch(actual_slot.*, cb.items[i + 1], depth + 1)) return false;
         }
+
         return true;
     }
 
@@ -93,6 +96,7 @@ pub const NodeAssertExtra = struct {
             }
             return false;
         }
+
         return true;
     }
 
@@ -151,6 +155,7 @@ pub const NodeAssertExtra = struct {
         var actual_v: V = .undef;
         var expected_v: V = .undef;
         var op_v: V = .undef;
+
         if (opts.isCol()) {
             const col = opts.asCol();
             if (col.lookup("message")) |s| msg_v = s.*;
@@ -178,6 +183,7 @@ pub const NodeAssertExtra = struct {
         });
         err.asCol().is_error = true;
         CallStack.attach(err.asCol());
+
         return err;
     }
 };

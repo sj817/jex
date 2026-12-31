@@ -32,9 +32,14 @@ export function enable(namespaces: string): void {
   names.length = 0
   skips.length = 0
   for (const part of activeNamespaces.split(/[\s,]+/)) {
-    if (!part) continue
-    if (part.startsWith('-')) skips.push(patternToRegex(part.slice(1)))
-    else names.push(patternToRegex(part))
+    if (!part) {
+      continue
+    }
+    if (part.startsWith('-')) {
+      skips.push(patternToRegex(part.slice(1)))
+    } else {
+      names.push(patternToRegex(part))
+    }
   }
 }
 
@@ -45,25 +50,35 @@ export function disable(): string {
 }
 
 export function enabled(name: string): boolean {
-  if (name.endsWith('*')) return true
+  if (name.endsWith('*')) {
+    return true
+  }
   for (const re of skips) {
-    if (re.test(name)) return false
+    if (re.test(name)) {
+      return false
+    }
   }
   for (const re of names) {
-    if (re.test(name)) return true
+    if (re.test(name)) {
+      return true
+    }
   }
   return false
 }
 
 export function coerce<T>(val: T): T {
-  if (val instanceof Error) return (val.stack || val.message) as unknown as T
+  if (val instanceof Error) {
+    return (val.stack || val.message) as unknown as T
+  }
   return val
 }
 
 function createDebug(ns: string): DebugInstance {
   const state = { enabled: enabled(ns) }
   function dbg(...args: unknown[]): void {
-    if (!state.enabled) return
+    if (!state.enabled) {
+      return
+    }
     console.error(ns, ...args)
   }
   const inst = dbg as unknown as DebugInstance
@@ -78,17 +93,16 @@ function createDebug(ns: string): DebugInstance {
       state.enabled = Boolean(v)
     },
   })
-  inst.extend = function (sub: string, delimiter = ':'): DebugInstance {
-    return createDebug(`${ns}${delimiter}${sub}`)
-  }
-  inst.destroy = function (): boolean {
-    return true
-  }
+  inst.extend = (sub: string, delimiter = ':'): DebugInstance =>
+    createDebug(`${ns}${delimiter}${sub}`)
+  inst.destroy = (): boolean => true
   return inst
 }
 
 const initDebug = process.env.DEBUG
-if (initDebug) enable(initDebug)
+if (initDebug) {
+  enable(initDebug)
+}
 
 const factory = createDebug as unknown as DebugFactory
 factory.enabled = enabled

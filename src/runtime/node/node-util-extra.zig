@@ -25,7 +25,9 @@ var allocator: std.mem.Allocator = undefined;
 pub const NodeUtilExtra = struct {
     const builtin = @import("builtin");
     const eq = std.mem.eql;
+
     const StyleSpec = struct { name: []const u8, open: []const u8, close: []const u8 };
+
     const ErrRow = struct { code: i64, name: []const u8 };
 
     const styles = [_]StyleSpec{
@@ -104,12 +106,18 @@ pub const NodeUtilExtra = struct {
     };
 
     fn findStyle(name: []const u8) ?StyleSpec {
-        for (styles) |sp| if (eq(u8, sp.name, name)) return sp;
+        for (styles) |sp| {
+            if (eq(u8, sp.name, name)) return sp;
+        }
+
         return null;
     }
 
     fn shouldEnableStyle() bool {
-        if (ProcessBuiltin.envMap().get("NO_COLOR")) |v| if (v.len > 0) return false;
+        if (ProcessBuiltin.envMap().get("NO_COLOR")) |v| {
+            if (v.len > 0) return false;
+        }
+
         if (ProcessBuiltin.envMap().get("NODE_DISABLE_COLORS") != null) return false;
         if (ProcessBuiltin.envMap().get("FORCE_COLOR")) |v| return !eq(u8, v, "0");
         const tty_v = NodeTty.isatty(&.{num(1)});
@@ -121,14 +129,17 @@ pub const NodeUtilExtra = struct {
         if (opts_v.isUndef()) return true;
         if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+
             return null;
         }
         const slot = opts_v.asCol().lookup("validateStream") orelse return true;
         if (slot.*.isUndef()) return true;
+
         if (!slot.*.isBool()) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.validateStream\" property must be of type boolean");
             return null;
         }
+
         return slot.asBool();
     }
 
@@ -162,12 +173,16 @@ pub const NodeUtilExtra = struct {
     fn styleText(args: []const V) V {
         defer Builtins.release(args);
         const text_v = Builtins.arg(args, 1);
-        if (!text_v.isStr()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"text\" argument must be of type string");
+        if (!text_v.isStr()) {
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"text\" argument must be of type string");
+        }
         const validate_stream = parseValidateStream(Builtins.arg(args, 2)) orelse return .undef;
         var specs: std.ArrayList(StyleSpec) = .empty;
         defer specs.deinit(allocator);
         if (!collectFormats(Builtins.arg(args, 0), &specs)) return .undef;
-        if (specs.items.len == 0 or (validate_stream and !shouldEnableStyle())) return text_v.read();
+        if (specs.items.len == 0 or (validate_stream and !shouldEnableStyle())) {
+            return text_v.read();
+        }
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
         for (specs.items) |sp| {
@@ -208,11 +223,17 @@ pub const NodeUtilExtra = struct {
         if (!use_arc) fail("util.deprecate requires ARC");
         defer Builtins.release(args);
         const fn_v = Builtins.arg(args, 0);
-        if (!fn_v.isCall()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+        if (!fn_v.isCall()) {
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+        }
         const msg_v = Builtins.arg(args, 1);
-        if (!msg_v.isStr()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"msg\" argument must be of type string");
+        if (!msg_v.isStr()) {
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"msg\" argument must be of type string");
+        }
         const code_v = Builtins.arg(args, 2);
-        if (!code_v.isUndef() and !code_v.isStr()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"code\" argument must be of type string");
+        if (!code_v.isUndef() and !code_v.isStr()) {
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"code\" argument must be of type string");
+        }
         const state = Collection.make(true, &.{boolean(false)});
         return Callable.make(deprecateWrapper, 64, 0, &.{ fn_v.read(), msg_v.read(), code_v.read(), state });
     }
@@ -220,14 +241,18 @@ pub const NodeUtilExtra = struct {
     fn getSystemErrorName(args: []const V) V {
         defer Builtins.release(args);
         const err_v = Builtins.arg(args, 0);
-        if (!err_v.isNum()) return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"err\" argument must be of type number");
+        if (!err_v.isNum()) {
+            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"err\" argument must be of type number");
+        }
         const x = err_v.asNum();
         if (!std.math.isFinite(x) or @trunc(x) != x or x >= 0.0 or x < -9007199254740991.0) {
             return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"err\" is out of range. It must be a negative integer.");
         }
         const err_i: i64 = @intFromFloat(x);
         const table: []const ErrRow = if (builtin.os.tag == .windows) &win_errors else &posix_errors;
-        for (table) |row| if (row.code == err_i) return str(row.name);
+        for (table) |row| {
+            if (row.code == err_i) return str(row.name);
+        }
         return String.adopt(std.fmt.allocPrint(allocator, "Unknown system error {d}", .{err_i}) catch @panic("out of memory"));
     }
 };
@@ -243,8 +268,12 @@ pub const NodeUtilTypesExtra = struct {
     fn checkValue(comptime name: []const u8, v: V) ?bool {
         if (comptime eq(u8, name, "isWeakMap")) return if (comptime feat.weak) v.isCol() and v.asCol().kind == .weak_map else false;
         if (comptime eq(u8, name, "isWeakSet")) return if (comptime feat.weak) v.isCol() and v.asCol().kind == .weak_set else false;
-        if (comptime eq(u8, name, "isAsyncFunction")) return v.isCall() and (v.asCall().fn_kind == .async_fn or v.asCall().fn_kind == .async_gen_fn);
-        if (comptime eq(u8, name, "isGeneratorFunction")) return v.isCall() and (v.asCall().fn_kind == .gen_fn or v.asCall().fn_kind == .async_gen_fn);
+        if (comptime eq(u8, name, "isAsyncFunction")) {
+            return v.isCall() and (v.asCall().fn_kind == .async_fn or v.asCall().fn_kind == .async_gen_fn);
+        }
+        if (comptime eq(u8, name, "isGeneratorFunction")) {
+            return v.isCall() and (v.asCall().fn_kind == .gen_fn or v.asCall().fn_kind == .async_gen_fn);
+        }
         if (comptime eq(u8, name, "isGeneratorObject")) {
             return if (comptime feat.async_rt) v.isCol() and v.asCol().kind == .async_frame and
                 (v.asCol().data.async_frame.?.gen_mode == .sync_gen or v.asCol().data.async_frame.?.gen_mode == .async_gen) else false;

@@ -24,6 +24,7 @@ var allocator: std.mem.Allocator = undefined;
 var global_io: std.Io = undefined;
 var pending: ?V = null;
 // @jex-zls:end
+
 pub const Aes192 = struct {
     const Block = std.crypto.core.aes.Block;
 
@@ -190,6 +191,7 @@ pub const NodeCryptoAsync = struct {
         if (!buf_v.isCol()) {
             return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"buffer\" argument must be an instance of Buffer, TypedArray, or DataView");
         }
+
         const ViewInfo = struct { slice: []u8, elem_size: usize, elem_count: usize };
         const info: ViewInfo = switch (buf_v.asCol().kind) {
             .bytes => blk: {
@@ -224,6 +226,7 @@ pub const NodeCryptoAsync = struct {
             "The value of \"size\" is out of range",
         ) orelse return .undef;
         NodeCrypto.fillRandom(info.slice[offset * info.elem_size ..][0 .. size * info.elem_size]);
+
         return args[0].read();
     }
 
@@ -302,13 +305,17 @@ pub const NodeCryptoAsync = struct {
 
     fn extractBytesOrStr(v: V) ?[]const u8 {
         if (v.isStr()) return v.asStr().bytes;
-        if (comptime feat.binary) if (v.isCol()) return switch (v.asCol().kind) {
-            .bytes => v.asCol().data.bytes.?.slice(),
-            .typed_array => v.asCol().data.typed_array.?.byteSlice(),
-            .data_view => v.asCol().data.data_view.?.slice(),
-            .array_buffer => v.asCol().data.array_buffer.?.sliceBytes(),
-            else => null,
-        };
+        if (comptime feat.binary) {
+            if (v.isCol()) {
+                return switch (v.asCol().kind) {
+                    .bytes => v.asCol().data.bytes.?.slice(),
+                    .typed_array => v.asCol().data.typed_array.?.byteSlice(),
+                    .data_view => v.asCol().data.data_view.?.slice(),
+                    .array_buffer => v.asCol().data.array_buffer.?.sliceBytes(),
+                    else => null,
+                };
+            }
+        }
         return null;
     }
 
@@ -370,6 +377,7 @@ pub const NodeCryptoAsync = struct {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"parameters.nonce\" property must be a string or buffer");
         const nonce = extractBytesOrStr(nonce_slot.*) orelse
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"parameters.nonce\" property must be a string or buffer");
+
         if (nonce.len < 8) {
             return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The \"parameters.nonce\" length must be at least 8 bytes");
         }
@@ -402,6 +410,7 @@ pub const NodeCryptoAsync = struct {
             allocator.free(out);
             return Flow.throwError("Error", "Argon2 key derivation failed");
         };
+
         return BufferBuiltin.makeFromRaw(out, true);
     }
 

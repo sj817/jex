@@ -25,6 +25,7 @@ var pending: ?V = null;
 // @jex-zls:end
 pub const NodeUtil39 = struct {
     const eq = std.mem.eql;
+
     const SigExitRow = struct { name: []const u8, code: f64 };
 
     const sig_exit_table = [_]SigExitRow{
@@ -51,22 +52,28 @@ pub const NodeUtil39 = struct {
         defer Builtins.release(args);
         const ctor = Builtins.arg(args, 0);
         const super_ctor = Builtins.arg(args, 1);
+
         const ctor_ok = ctor.isCall() or (ctor.isCol() and ctor.asCol().kind == .object);
         if (!ctor_ok) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"ctor\" argument must be of type function");
         }
         const super_ok = super_ctor.isCall() or (super_ctor.isCol() and super_ctor.asCol().kind == .object);
+
         if (!super_ok) {
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"superCtor\" argument must be of type function");
         }
         if (use_arc and ctor.isCall()) {
             const cp = CallableProps.ensureProps(ctor.asCall());
             var forms_cycle = false;
+
             if (super_ctor.storage()) |node| {
                 Collection.epoch += 1;
                 forms_cycle = node.reaches(cp) or (if (ctor.asCall().env) |ev| node.reaches(ev) else false);
             }
-            if (!forms_cycle) Collection.define(V.makeCol(cp), str("super_"), super_ctor.read());
+
+            if (!forms_cycle) {
+                Collection.define(V.makeCol(cp), str("super_"), super_ctor.read());
+            }
             const c_proto = CallableProps.ensurePrototype(ctor.asCall());
             defer c_proto.drop();
             const s_proto = if (super_ctor.isCall()) CallableProps.getProp(super_ctor, str("prototype")) else Collection.getBorrowed(super_ctor, str("prototype"));
@@ -80,12 +87,14 @@ pub const NodeUtil39 = struct {
                 if (!proto_cycle) Collection.define(c_proto, str("\x00proto"), s_proto.read());
             }
         }
+
         if (use_arc and ctor.isCol() and ctor.asCol().kind == .object) {
             var forms_cycle = false;
             if (super_ctor.storage()) |node| {
                 Collection.epoch += 1;
                 forms_cycle = node.reaches(ctor.asCol());
             }
+
             if (!forms_cycle) Collection.define(ctor, str("super_"), super_ctor.read());
         }
         return .undef;
@@ -95,13 +104,17 @@ pub const NodeUtil39 = struct {
         defer Builtins.release(args);
         const sig_v = Builtins.arg(args, 0);
         if (sig_v.isStr()) {
-            for (sig_exit_table) |row| if (eq(u8, sig_v.asStr().bytes, row.name)) return num(row.code);
+            for (sig_exit_table) |row| {
+                if (eq(u8, sig_v.asStr().bytes, row.name)) return num(row.code);
+            }
+
             return RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_SIGNAL", "Unknown signal");
         }
         if (sig_v.isNum()) {
             if (std.math.isFinite(sig_v.asNum()) and @trunc(sig_v.asNum()) == sig_v.asNum() and sig_v.asNum() >= 1.0 and sig_v.asNum() <= 64.0) {
                 return num(128.0 + sig_v.asNum());
             }
+
             return RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_SIGNAL", "Unknown signal");
         }
         return RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_SIGNAL", "Unknown signal");
@@ -111,6 +124,7 @@ pub const NodeUtil39 = struct {
         var i: usize = 0;
         while (i < s.len) {
             const n = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+
             const end = @min(i + n, s.len);
             out.append(allocator, RtHelpers.makeStr(s[i..end])) catch @panic("out of memory");
             i = end;
@@ -275,11 +289,15 @@ pub const NodeUtil39 = struct {
                 res.drop();
                 const err_v = Flow.caught();
                 defer err_v.drop();
-                for (waiters.asCol().items) |p_v| PromiseBuiltin.rejectPromise(p_v.asCol(), err_v.read());
+                for (waiters.asCol().items) |p_v| {
+                    PromiseBuiltin.rejectPromise(p_v.asCol(), err_v.read());
+                }
                 return .undef;
             }
             defer res.drop();
-            for (waiters.asCol().items) |p_v| PromiseBuiltin.resolvePromise(p_v.asCol(), res.read());
+            for (waiters.asCol().items) |p_v| {
+                PromiseBuiltin.resolvePromise(p_v.asCol(), res.read());
+            }
             return .undef;
         }
     }

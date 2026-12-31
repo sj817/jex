@@ -85,9 +85,13 @@ export const backgroundColorNames = Object.keys(BACKGROUND)
 export const colorNames = [...foregroundColorNames, ...backgroundColorNames]
 
 function detectDefaultLevel(): number {
-  if (process.env.NO_COLOR || process.env.FORCE_COLOR === '0') return 0
+  if (process.env.NO_COLOR || process.env.FORCE_COLOR === '0') {
+    return 0
+  }
   const fc = process.env.FORCE_COLOR
-  if (fc === '1' || fc === '2' || fc === '3') return Number(fc)
+  if (fc === '1' || fc === '2' || fc === '3') {
+    return Number(fc)
+  }
   return 3
 }
 
@@ -104,7 +108,9 @@ function parseHex(hex: string): readonly [number, number, number] {
       ? `${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`
       : clean
   const n = Number.parseInt(full, 16)
-  if (!Number.isFinite(n)) return [0, 0, 0]
+  if (!Number.isFinite(n)) {
+    return [0, 0, 0]
+  }
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
 }
 
@@ -118,7 +124,9 @@ function applyAnsi(
   if (str.includes('\x1b')) {
     for (let i = pairs.length - 1; i >= 0; i--) {
       const [open, close] = pairs[i]
-      if (close && str.includes(close)) str = str.replaceAll(close, open)
+      if (close && str.includes(close)) {
+        str = str.replaceAll(close, open)
+      }
     }
   }
   if (str.includes('\n')) {
@@ -149,10 +157,17 @@ function makeBuilder(
 ): ChalkBuilder {
   const fn = (...args: unknown[]): string => {
     let text = ''
-    if (args.length === 1) text = `${args[0]}`
-    else if (args.length > 1) text = args.map((a) => (a == null ? '' : `${a}`)).join(' ')
-    if (state.level <= 0 || !text) return isEmpty ? '' : text
-    if (!openAll && !closeAll) return text
+    if (args.length === 1) {
+      text = `${args[0]}`
+    } else if (args.length > 1) {
+      text = args.map((a) => (a == null ? '' : `${a}`)).join(' ')
+    }
+    if (state.level <= 0 || !text) {
+      return isEmpty ? '' : text
+    }
+    if (!openAll && !closeAll) {
+      return text
+    }
     return applyAnsi(text, pairs, openAll, closeAll)
   }
   Object.setPrototypeOf(fn, builderProto)
@@ -248,6 +263,7 @@ export const supportsColor = {
   has256: defaultLevel >= 2,
   has16m: defaultLevel >= 3,
 }
+
 export const supportsColorStderr = supportsColor
 
 const chalk = createChalk()

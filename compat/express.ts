@@ -51,6 +51,7 @@ function attachFallbackEmitter(app: ExpressApp): void {
     ee.on(ev, fn)
     return this
   }
+
   app.once = function (ev: string, fn: (...args: unknown[]) => void) {
     ee.once(ev, fn)
     return this
@@ -65,11 +66,13 @@ function attachFallbackEmitter(app: ExpressApp): void {
 }
 
 function createApplication(): ExpressApp {
-  const app: ExpressApp = function (req: ExpressReq, res: ExpressRes, next?: unknown) {
+  const app: ExpressApp = (req: ExpressReq, res: ExpressRes, next?: unknown) => {
     app.handle(req, res, next)
   }
   mixin(app, EventEmitter.prototype, false)
-  if (typeof app.on !== 'function') attachFallbackEmitter(app)
+  if (typeof app.on !== 'function') {
+    attachFallbackEmitter(app)
+  }
   mixin(app, proto, false)
   configureFastPrototypes(app, reqProto, resProto, fastSetHeader, fastJson)
   app.enabled = function enabled(this: ExpressApp, name: string): boolean {
@@ -79,6 +82,7 @@ function createApplication(): ExpressApp {
     return !this.settings[name]
   }
   installFastRouter(app)
+
   let cachedRouter: ExpressRouter | null = null
   app.handle = function handle(
     this: ExpressApp,
@@ -86,7 +90,6 @@ function createApplication(): ExpressApp {
     res: ExpressRes,
     callback?: unknown,
   ) {
-    const appRef = this
     const settings = this.settings
     if (settings ? settings['x-powered-by'] : this.enabled('x-powered-by')) {
       res.setHeader('X-Powered-By', 'Express')
@@ -101,11 +104,12 @@ function createApplication(): ExpressApp {
       if (!doneFn) {
         doneFn = (err?: unknown) => {
           finalhandler(req, res, {
-            env: (settings ? settings.env : appRef.get('env')) as string | undefined,
+            env: (settings ? settings.env : this.get('env')) as string | undefined,
             onerror: noop,
           })(err)
         }
       }
+
       return doneFn
     }
     const runFallback = (err?: unknown): void => {
@@ -115,7 +119,9 @@ function createApplication(): ExpressApp {
       }
       let router: ExpressRouter | undefined
       if (this === app) {
-        if (!cachedRouter) cachedRouter = this.router ?? null
+        if (!cachedRouter) {
+          cachedRouter = this.router ?? null
+        }
         router = cachedRouter ?? undefined
       } else {
         router = this.router
@@ -126,7 +132,9 @@ function createApplication(): ExpressApp {
       }
       router.handle(req, res, getDone())
     }
-    if (this === app && tryFastHandle(this, req, res, runFallback)) return
+    if (this === app && tryFastHandle(this, req, res, runFallback)) {
+      return
+    }
     runFallback()
   }
   app.init()
@@ -154,6 +162,7 @@ factory.urlencoded = urlencodedParser
 
 export const application = proto
 export const request = reqProto
+
 export const response = resProto
 export const Route = Router.Route
 export { Router }

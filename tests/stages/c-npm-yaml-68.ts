@@ -12,7 +12,9 @@ function assertZeroLeak(stderr: string, label: string): void {
 
 function linkYaml(root: string, workDir: string): boolean {
   const yamlDir = join(root, '.jex', 'cache', 'npm-bench', 'node_modules', 'yaml')
-  if (!existsSync(yamlDir)) return false
+  if (!existsSync(yamlDir)) {
+    return false
+  }
   const nm = join(workDir, 'node_modules')
   mkdirSync(nm, { recursive: true })
   const linkType = win ? 'junction' : 'dir'

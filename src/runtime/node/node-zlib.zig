@@ -25,6 +25,7 @@ pub const NodeZlib = struct {
             "ERR_INVALID_ARG_TYPE",
             "The \"buffer\" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer",
         );
+
         return null;
     }
 
@@ -32,10 +33,12 @@ pub const NodeZlib = struct {
         if (opts_arg.isUndef() or opts_arg.isNil()) return .default;
         if (!opts_arg.isCol() or opts_arg.asCol().kind != .object) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+
             return null;
         }
         const slot = opts_arg.asCol().lookup("level") orelse return .default;
         if (slot.*.isUndef()) return .default;
+
         if (!slot.*.isNum()) {
             _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.level\" property must be of type number");
             return null;

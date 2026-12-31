@@ -137,7 +137,9 @@ pub const NodeZlibBrotli = struct {
             const key_v = items[i];
             const val_v = items[i + 1];
             if (!key_v.isStr() and !key_v.isNum()) continue;
-            if (key_v.isStr() and key_v.asStr().bytes.len > 0 and key_v.asStr().bytes[0] == 0) continue;
+            if (key_v.isStr() and key_v.asStr().bytes.len > 0 and key_v.asStr().bytes[0] == 0) {
+                continue;
+            }
             if (val_v.isUndef()) continue;
             const param = parseParamKey(key_v) orelse {
                 _ = RtHelpers.throwCodeError("RangeError", "ERR_BROTLI_INVALID_PARAM", "Invalid Brotli parameter key");

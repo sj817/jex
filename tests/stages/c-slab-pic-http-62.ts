@@ -7,6 +7,7 @@ import { cli, type RunnerHooks, runOk, spawnAsync, win } from '../runner/runner.
 async function verifyNoThrowAnalysis(tmp: string, pass: (label: string) => void) {
   const dir = join(tmp, 'nothrow-62')
   mkdirSync(dir, { recursive: true })
+
   const file = join(dir, 'app.ts')
   writeFileSync(
     file,
@@ -34,6 +35,7 @@ console.log(out)
 `,
   )
   const ir = lower(file)
+
   const noThrowNames = ir.nativeMeta.noThrowFns
     .map((id) => ir.fnMeta[id]?.[0] ?? '')
     .filter(Boolean)
@@ -55,6 +57,7 @@ async function verifyExampleMemoryZeroLeak(tmp: string, pass: (label: string) =>
     '-o',
     exe,
   ])
+
   const [expected, actual] = await Promise.all([
     runOk(process.execPath, ['examples/c-slab-pic-http-62.ts']),
     spawnAsync(exe, [], { timeout: 60000 }),

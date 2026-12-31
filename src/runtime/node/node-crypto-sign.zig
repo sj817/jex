@@ -22,6 +22,7 @@ const fail = _zls.fail;
 const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
+
 pub const CryptoSignObj = struct {
     is_verify: bool,
     hash_algo: CryptoHasher.Algo,
@@ -94,6 +95,7 @@ pub const NodeCryptoSign = struct {
             return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'type' must be 'hmac' or 'aes'");
         }
         const opts_v = Builtins.arg(args, 1);
+
         if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
             return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
         }
@@ -103,6 +105,7 @@ pub const NodeCryptoSign = struct {
         }
         const x = len_v.asNum();
         var bits: usize = 0;
+
         if (is_hmac) {
             if (!std.math.isFinite(x) or @trunc(x) != x or x < 8.0 or x > 16384.0) {
                 return NodeCrypto.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"options.length\" is out of range");
@@ -116,6 +119,7 @@ pub const NodeCryptoSign = struct {
         }
         const byte_len = bits / 8;
         const buf = allocator.alloc(u8, byte_len) catch @panic("out of memory");
+
         defer {
             if (buf.len > 0) std.crypto.secureZero(u8, buf);
             allocator.free(buf);
@@ -131,6 +135,7 @@ pub const NodeCryptoSign = struct {
             0,
             buf,
         );
+
         return Collection.makeCryptoKey(k);
     }
 
@@ -145,6 +150,7 @@ pub const NodeCryptoSign = struct {
                 "The \"buffer\" argument must be an instance of Buffer, TypedArray, or DataView",
             );
         }
+
         const ViewInfo = struct { slice: []u8, elem_size: usize, elem_count: usize };
         const info: ViewInfo = switch (buf_v.asCol().kind) {
             .bytes => blk: {
@@ -185,6 +191,7 @@ pub const NodeCryptoSign = struct {
         const byte_off = offset * info.elem_size;
         const byte_size = size * info.elem_size;
         NodeCrypto.fillRandom(info.slice[byte_off .. byte_off + byte_size]);
+
         return args[0].read();
     }
 
@@ -216,18 +223,25 @@ pub const NodeCryptoSign = struct {
 
     fn getProperty(s: *const CryptoSignObj, name: []const u8) V {
         if (eq(u8, name, "update")) fail("Sign/Verify methods require direct calls");
-        if (!s.is_verify and eq(u8, name, "sign")) fail("Sign/Verify methods require direct calls");
-        if (s.is_verify and eq(u8, name, "verify")) fail("Sign/Verify methods require direct calls");
+        if (!s.is_verify and eq(u8, name, "sign")) {
+            fail("Sign/Verify methods require direct calls");
+        }
+        if (s.is_verify and eq(u8, name, "verify")) {
+            fail("Sign/Verify methods require direct calls");
+        }
         return .undef;
     }
 
     fn methodUpdate(s: *CryptoSignObj, base: V, args: []const V) V {
-        if (s.finalized) return NodeCrypto.throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+        if (s.finalized) {
+            return NodeCrypto.throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+        }
         const data_v = Builtins.arg(args, 0);
         if (BinaryViews.extractBytes(data_v)) |bytes| {
             s.data.appendSlice(allocator, bytes) catch @panic("out of memory");
             return base.read();
         }
+
         if (data_v.isStr()) {
             const enc_v = Builtins.arg(args, 1);
             if (!enc_v.isUndef() and !enc_v.isStr()) {
@@ -244,6 +258,7 @@ pub const NodeCryptoSign = struct {
             }
             return base.read();
         }
+
         return NodeCrypto.throwCodeError(
             "TypeError",
             "ERR_INVALID_ARG_TYPE",
@@ -252,13 +267,18 @@ pub const NodeCryptoSign = struct {
     }
 
     fn methodSign(s: *CryptoSignObj, args: []const V) V {
-        if (s.is_verify) return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_STATE", "verify.sign is not a function");
-        if (s.finalized) return NodeCrypto.throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+        if (s.is_verify) {
+            return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_STATE", "verify.sign is not a function");
+        }
+        if (s.finalized) {
+            return NodeCrypto.throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+        }
         const out_enc = NodeCrypto.parseOutputEncoding(Builtins.arg(args, 1), false) orelse
             return NodeCrypto.throwCodeError("TypeError", "ERR_UNKNOWN_ENCODING", "Unknown encoding");
         const key_v = Builtins.arg(args, 0);
         const ieee = NodeCryptoAsym.parseDsaEncoding(key_v) orelse return .undef;
         const dec = NodeCryptoAsym.resolvePrivateKey(key_v) orelse return .undef;
+
         defer allocator.free(dec.raw);
         if (comptime feat.mbedtls) {
             if (dec.algo == .rsa or dec.algo == .rsa_pss) {
@@ -273,6 +293,7 @@ pub const NodeCryptoSign = struct {
                 };
             }
         }
+
         if (dec.algo != .ecdsa_p256 and dec.algo != .ecdsa_p384) {
             return NodeCrypto.throwCodeError("TypeError", "ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE", "Sign requires an ECDSA or RSA private key");
         }
@@ -289,11 +310,16 @@ pub const NodeCryptoSign = struct {
     }
 
     fn methodVerify(s: *CryptoSignObj, args: []const V) V {
-        if (!s.is_verify) return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_STATE", "sign.verify is not a function");
-        if (s.finalized) return NodeCrypto.throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+        if (!s.is_verify) {
+            return NodeCrypto.throwCodeError("TypeError", "ERR_INVALID_STATE", "sign.verify is not a function");
+        }
+        if (s.finalized) {
+            return NodeCrypto.throwCodeError("Error", "ERR_CRYPTO_HASH_FINALIZED", "Digest already called");
+        }
         const key_v = Builtins.arg(args, 0);
         const ieee = NodeCryptoAsym.parseDsaEncoding(key_v) orelse return .undef;
         const dec = NodeCryptoAsym.resolvePublicKey(key_v) orelse return .undef;
+
         defer allocator.free(dec.raw);
         const is_rsa = (comptime feat.mbedtls) and (dec.algo == .rsa or dec.algo == .rsa_pss);
         if (!is_rsa and dec.algo != .ecdsa_p256 and dec.algo != .ecdsa_p384) {
@@ -318,6 +344,7 @@ pub const NodeCryptoSign = struct {
                 "The \"signature\" argument must be of type string or an instance of Buffer, TypedArray, DataView, or ArrayBuffer",
             );
         };
+
         if (comptime feat.mbedtls) {
             if (dec.algo == .rsa or dec.algo == .rsa_pss) {
                 const ok = NodeCryptoRsa.verifyBytes(s.hash_algo, s.data.items, key_v, dec.algo, dec.raw, sig_bytes) orelse return .undef;
@@ -326,6 +353,7 @@ pub const NodeCryptoSign = struct {
             }
         }
         s.finalized = true;
+
         return boolean(NodeCryptoEc.verifyEc(dec.algo, s.hash_algo, dec.raw, sig_bytes, s.data.items, ieee));
     }
 

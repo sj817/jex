@@ -22,6 +22,7 @@ var allocator: std.mem.Allocator = undefined;
 var global_io: std.Io = undefined;
 var pending: ?V = null;
 // @jex-zls:end
+
 pub fn countIp6Groups(part: []const u8, allow_v4: bool) ?u8 {
     var it = std.mem.splitScalar(u8, part, ':');
     var count: u8 = 0;
@@ -54,10 +55,14 @@ pub fn writeTcpStream(s: std.Io.net.Stream, bytes: []const u8) !void {
 pub fn readUnixStreamWindows(sock: *NetSocketObj, s: std.Io.net.Stream, buf: []u8) void {
     if (comptime @import("builtin").os.tag != .windows) unreachable;
     const w = std.os.windows;
+
     const PollHandle = extern struct { handle: w.HANDLE, events: u32, status: i32 };
+
     const PollInfo = extern struct { timeout: i64, count: u32, unique: u32, handles: [1]PollHandle };
     var ev: w.HANDLE = undefined;
-    if (w.ntdll.NtCreateEvent(&ev, @bitCast(@as(u32, 0x1F0003)), null, .Synchronization, .FALSE) != .SUCCESS) return;
+    if (w.ntdll.NtCreateEvent(&ev, @bitCast(@as(u32, 0x1F0003)), null, .Synchronization, .FALSE) != .SUCCESS) {
+        return;
+    }
     defer _ = w.ntdll.NtClose(ev);
     const h = s.socket.handle;
     while (!sock.stopping.load(.acquire)) {
@@ -69,7 +74,9 @@ pub fn readUnixStreamWindows(sock: *NetSocketObj, s: std.Io.net.Stream, buf: []u
             pst = iosb.u.Status;
         }
         if (pst != .SUCCESS) {
-            if (!sock.stopping.load(.acquire)) _ = sock.setError("read", error.ConnectionResetByPeer);
+            if (!sock.stopping.load(.acquire)) {
+                _ = sock.setError("read", error.ConnectionResetByPeer);
+            }
             return;
         }
         const evs = if (pi.count > 0) pi.handles[0].events else 0;
@@ -87,7 +94,9 @@ pub fn readUnixStreamWindows(sock: *NetSocketObj, s: std.Io.net.Stream, buf: []u
                 st = iosb.u.Status;
             }
             if (st != .SUCCESS) {
-                if (!sock.stopping.load(.acquire)) _ = sock.setError("read", error.ConnectionResetByPeer);
+                if (!sock.stopping.load(.acquire)) {
+                    _ = sock.setError("read", error.ConnectionResetByPeer);
+                }
                 return;
             }
             if (iosb.Information == 0) {
@@ -105,7 +114,9 @@ pub fn readUnixStreamWindows(sock: *NetSocketObj, s: std.Io.net.Stream, buf: []u
             sock.eof = true;
             return;
         }
-        if ((evs & 0x10) != 0 and !sock.stopping.load(.acquire)) _ = sock.setError("read", error.ConnectionResetByPeer);
+        if ((evs & 0x10) != 0 and !sock.stopping.load(.acquire)) {
+            _ = sock.setError("read", error.ConnectionResetByPeer);
+        }
         return;
     }
 }
@@ -114,17 +125,20 @@ pub fn makeAddrObj(addr: std.Io.net.IpAddress) V {
     var buf: [64]u8 = undefined;
     return Collection.make(false, &.{ str("address"), RtHelpers.makeStr(formatIp(addr, &buf)), str("family"), str(addrFamily(addr)), str("port"), num(@floatFromInt(addrPort(addr))) });
 }
+
 pub fn makeNetErr(code: []const u8, syscall: []const u8, msg: []const u8) V {
     const ev = Collection.make(false, &.{ str("name"), str("Error"), str("message"), RtHelpers.makeStr(msg), str("code"), str(code), str("syscall"), str(syscall) });
     ev.asCol().is_error = true;
     return ev;
 }
+
 pub fn wakeLoopbackAddr(addr: std.Io.net.IpAddress) std.Io.net.IpAddress {
     return switch (addr) {
         .ip4 => |a| if (std.mem.eql(u8, &a.bytes, &.{ 0, 0, 0, 0 })) .{ .ip4 = .loopback(a.port) } else addr,
         .ip6 => |a| if (std.mem.eql(u8, &a.bytes, &([1]u8{0} ** 16))) .{ .ip6 = .loopback(a.port) } else addr,
     };
 }
+
 pub fn effectiveLocalAddr(local: std.Io.net.IpAddress, remote: std.Io.net.IpAddress) std.Io.net.IpAddress {
     return switch (local) {
         .ip4 => |a| if (std.mem.eql(u8, &a.bytes, &.{ 0, 0, 0, 0 }) and remote == .ip4 and remote.ip4.bytes[0] == 127) .{ .ip4 = .loopback(a.port) } else local,
@@ -158,7 +172,9 @@ pub fn resolveHostIp(host: []const u8, port: u16, pref_fam: ?std.Io.net.IpAddres
     const lookup_res = hn.lookup(global_io, &q, .{ .port = port, .family = pref_fam, .canonical_name_buffer = &canon_buf });
     var found: ?std.Io.net.IpAddress = null;
     while (q.getOneUncancelable(global_io)) |item| {
-        if (item == .address and found == null and (pref_fam == null or std.meta.activeTag(item.address) == pref_fam.?)) found = item.address;
+        if (item == .address and found == null and (pref_fam == null or std.meta.activeTag(item.address) == pref_fam.?)) {
+            found = item.address;
+        }
     } else |_| {}
     if (found) |a| return a;
     try lookup_res;
@@ -167,6 +183,7 @@ pub fn resolveHostIp(host: []const u8, port: u16, pref_fam: ?std.Io.net.IpAddres
 
 const DnsJob = struct {
     const work_alloc = std.heap.smp_allocator;
+
     const Kind = enum { lookup, resolve };
 
     kind: Kind,
@@ -188,17 +205,24 @@ const DnsJob = struct {
         self.addrs.deinit(work_alloc);
         work_alloc.destroy(self);
     }
+
     fn syscallName(self: *const DnsJob) []const u8 {
         if (self.kind == .lookup) return "getaddrinfo";
         return if (self.family == .ip6) "queryAaaa" else "queryA";
     }
+
     fn setNotFound(self: *DnsJob) void {
         self.err_code = "ENOTFOUND";
         RtHelpers.freeBytes(work_alloc, self.err_msg);
         self.err_msg = std.fmt.allocPrint(work_alloc, "{s} ENOTFOUND {s}", .{ self.syscallName(), self.hostname }) catch @panic("out of memory");
     }
+
     fn appendUnique(self: *DnsJob, addr: std.Io.net.IpAddress) void {
-        if (self.family) |f| if (std.meta.activeTag(addr) != f) return;
+        if (self.family) |f| {
+            if (std.meta.activeTag(addr) != f) {
+                return;
+            }
+        }
         for (self.addrs.items) |prev| if (prev.eql(&addr)) return;
         self.addrs.append(work_alloc, addr) catch @panic("out of memory");
     }
@@ -210,6 +234,7 @@ pub const DnsRuntime = struct {
     fn hasActive() bool {
         return jobs.items.len > 0;
     }
+
     fn dnsWorker(job: *DnsJob) void {
         defer job.done.store(true, .release);
         if (job.hostname.len == 0) return job.setNotFound();
@@ -236,6 +261,7 @@ pub const DnsRuntime = struct {
             job.setNotFound();
         }
     }
+
     fn buildList(addrs: []const std.Io.net.IpAddress, as_objects: bool) V {
         const items = allocator.alloc(V, addrs.len) catch @panic("out of memory");
         defer allocator.free(items);
@@ -246,6 +272,7 @@ pub const DnsRuntime = struct {
         }
         return Collection.make(true, items);
     }
+
     fn deliverJob(job: *DnsJob) void {
         if (pending != null) return;
         if (job.err_code != null) {
@@ -257,6 +284,7 @@ pub const DnsRuntime = struct {
             }
             return;
         }
+
         if (job.kind == .lookup and !job.all) {
             const first = job.addrs.items[0];
             var buf: [64]u8 = undefined;
@@ -269,11 +297,13 @@ pub const DnsRuntime = struct {
             return;
         }
         const list = buildList(job.addrs.items, job.kind == .lookup);
+
         if (job.is_promise) PromiseBuiltin.resolvePromise(job.promise_col.?, list) else {
             job.cb.asCall().call(&.{ .nil, list }).drop();
             if (pending == null) Microtasks.drainTick();
         }
     }
+
     fn poll() bool {
         var finished: std.ArrayList(*DnsJob) = .empty;
         defer finished.deinit(allocator);
@@ -292,6 +322,7 @@ pub const DnsRuntime = struct {
         }
         return finished.items.len > 0;
     }
+
     fn cleanup() void {
         var active = jobs;
         jobs = .empty;
@@ -316,16 +347,20 @@ pub const NodeDns = struct {
         PromiseBuiltin.rejectPromise(p.asCol(), ev);
         return p;
     }
+
     const FamSpec = enum { any, ip4, ip6 };
+
     fn parseFamilyVal(v: V) ?FamSpec {
         if (v.isUndef() or v.isNil()) return .any;
         if (v.isNum()) return if (v.asNum() == 0) .any else if (v.asNum() == 4) .ip4 else if (v.asNum() == 6) .ip6 else null;
         if (v.isStr()) return if (eq(u8, v.asStr().bytes, "IPv4")) .ip4 else if (eq(u8, v.asStr().bytes, "IPv6")) .ip6 else null;
         return null;
     }
+
     fn toIpFamily(s: FamSpec) ?std.Io.net.IpAddress.Family {
         return if (s == .any) null else if (s == .ip4) .ip4 else .ip6;
     }
+
     fn dispatchJob(kind: DnsJob.Kind, host: []const u8, fam: ?std.Io.net.IpAddress.Family, all: bool, is_promise: bool, cb: V) V {
         const job = DnsJob.work_alloc.create(DnsJob) catch @panic("out of memory");
         const out_v: V = if (is_promise) Collection.makePromise() else .undef;
@@ -334,33 +369,49 @@ pub const NodeDns = struct {
         DnsRuntime.jobs.append(allocator, job) catch @panic("out of memory");
         return out_v;
     }
+
     fn lookup(args: []const V, is_promise: bool) V {
         if (!use_arc) fail("node:dns requires ARC");
         defer Builtins.release(args);
         const host_v = Builtins.arg(args, 0);
-        if (!host_v.isStr()) return failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"hostname\" argument must be of type string");
+        if (!host_v.isStr()) {
+            return failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"hostname\" argument must be of type string");
+        }
         const a1 = Builtins.arg(args, 1);
         const opts_v: V = if (is_promise or !a1.isCall()) a1 else .undef;
         const cb_v: V = if (is_promise) .undef else if (a1.isCall()) a1 else Builtins.arg(args, 2);
-        if (!is_promise and !cb_v.isCall()) return failArg(false, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+
+        if (!is_promise and !cb_v.isCall()) {
+            return failArg(false, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+        }
         var fam: ?std.Io.net.IpAddress.Family = null;
         var all = false;
         if (opts_v.isNum()) {
             fam = toIpFamily(parseFamilyVal(opts_v) orelse return failArg(is_promise, "TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'family' must be one of: 0, 4, 6"));
         } else if (opts_v.isCol() and opts_v.asCol().kind == .object) {
-            if (opts_v.asCol().lookup("family")) |fs| fam = toIpFamily(parseFamilyVal(fs.*) orelse return failArg(is_promise, "TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'options.family' must be one of: 0, 4, 6"));
+            if (opts_v.asCol().lookup("family")) |fs| {
+                fam = toIpFamily(parseFamilyVal(fs.*) orelse return failArg(is_promise, "TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'options.family' must be one of: 0, 4, 6"));
+            }
             if (opts_v.asCol().lookup("all")) |as| if (!as.*.isUndef() and !as.*.isNil()) {
-                if (!as.*.isBool()) return failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.all\" property must be of type boolean");
+                if (!as.*.isBool()) {
+                    return failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.all\" property must be of type boolean");
+                }
                 all = as.asBool();
             };
-        } else if (!opts_v.isUndef() and !opts_v.isNil()) return failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type number or object");
+        } else if (!opts_v.isUndef() and !opts_v.isNil()) {
+            return failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type number or object");
+        }
+
         return dispatchJob(.lookup, host_v.asStr().bytes, fam, all, is_promise, cb_v);
     }
+
     fn resolveFamily(args: []const V, comptime fam: ?std.Io.net.IpAddress.Family, is_promise: bool) V {
         if (!use_arc) fail("node:dns requires ARC");
         defer Builtins.release(args);
         const host_v = Builtins.arg(args, 0);
-        if (!host_v.isStr()) return failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"hostname\" argument must be of type string");
+        if (!host_v.isStr()) {
+            return failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"hostname\" argument must be of type string");
+        }
         const a1 = Builtins.arg(args, 1);
         const cb_v: V = if (is_promise) .undef else if (a1.isCall()) a1 else Builtins.arg(args, 2);
         const eff_fam: std.Io.net.IpAddress.Family = if (comptime fam) |f| f else blk: {
@@ -370,10 +421,14 @@ pub const NodeDns = struct {
                 if (eq(u8, rr_v.asStr().bytes, "AAAA")) break :blk .ip6;
                 return failArg(is_promise, "TypeError", "ERR_INVALID_ARG_VALUE", "Unsupported rrtype");
             }
-            if (!rr_v.isUndef() and !rr_v.isNil()) return failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"rrtype\" argument must be of type string");
+            if (!rr_v.isUndef() and !rr_v.isNil()) {
+                return failArg(is_promise, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"rrtype\" argument must be of type string");
+            }
             break :blk .ip4;
         };
-        if (!is_promise and !cb_v.isCall()) return failArg(false, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+        if (!is_promise and !cb_v.isCall()) {
+            return failArg(false, "TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+        }
         return dispatchJob(.resolve, host_v.asStr().bytes, eff_fam, false, is_promise, cb_v);
     }
 };

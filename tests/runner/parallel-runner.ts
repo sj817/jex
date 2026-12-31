@@ -73,7 +73,9 @@ export function resetCacheStats(): void {
 
 export function defaultJobs(): number {
   const envJobs = Number(process.env.JEX_TEST_JOBS)
-  if (Number.isInteger(envJobs) && envJobs > 0) return envJobs
+  if (Number.isInteger(envJobs) && envJobs > 0) {
+    return envJobs
+  }
   return Math.min(Math.max(2, availableParallelism()), 10)
 }
 
@@ -102,12 +104,16 @@ export function parseCliArgs(argv: string[]): CliOptions {
     } else if (arg === '--filter' && i + 1 < argv.length) {
       for (const part of argv[++i].split(',')) {
         const trimmed = part.trim().toLowerCase()
-        if (trimmed) filters.push(trimmed)
+        if (trimmed) {
+          filters.push(trimmed)
+        }
       }
     } else if (arg.startsWith('--filter=')) {
       for (const part of arg.slice('--filter='.length).split(',')) {
         const trimmed = part.trim().toLowerCase()
-        if (trimmed) filters.push(trimmed)
+        if (trimmed) {
+          filters.push(trimmed)
+        }
       }
     } else if (arg === '--worker-stage' && i + 1 < argv.length) {
       workerStage = argv[++i]
@@ -124,7 +130,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
 }
 
 export function matchesFilters(stage: StageSpec, filters: string[]): boolean {
-  if (!filters.length) return true
+  if (!filters.length) {
+    return true
+  }
   const hay = `${stage.id} ${stage.label}`.toLowerCase()
   return filters.some((kw) => hay.includes(kw))
 }
@@ -158,22 +166,30 @@ function resolveLocalImport(fromFile: string, specifier: string): string | null 
     join(base, 'index.js'),
   ]
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate
+    if (existsSync(candidate)) {
+      return candidate
+    }
   }
   return null
 }
 
 function collectFixtureHash(entryFile: string, args: string[]): string | null {
   const absEntry = isAbsolute(entryFile) ? entryFile : resolve(entryFile)
-  if (!existsSync(absEntry) || hasVolatileArg(args)) return null
+  if (!existsSync(absEntry) || hasVolatileArg(args)) {
+    return null
+  }
 
   const visited = new Map<string, string>()
   const queue = [absEntry]
 
   while (queue.length > 0) {
     const file = queue.pop()
-    if (!file || visited.has(file)) continue
-    if (visited.size >= MAX_DEP_FILES) return null
+    if (!file || visited.has(file)) {
+      continue
+    }
+    if (visited.size >= MAX_DEP_FILES) {
+      return null
+    }
 
     let content: string
     try {
@@ -182,16 +198,22 @@ function collectFixtureHash(entryFile: string, args: string[]): string | null {
       return null
     }
 
-    if (NONDETERMINISTIC_RE.test(content)) return null
+    if (NONDETERMINISTIC_RE.test(content)) {
+      return null
+    }
 
     const fileHash = createHash('sha256').update(content).digest('hex')
     visited.set(file, fileHash)
 
     for (const match of content.matchAll(IMPORT_RE)) {
       const spec = match[1] ?? match[2]
-      if (!spec) continue
+      if (!spec) {
+        continue
+      }
       const dep = resolveLocalImport(file, spec)
-      if (dep && !visited.has(dep)) queue.push(dep)
+      if (dep && !visited.has(dep)) {
+        queue.push(dep)
+      }
     }
   }
 
@@ -208,7 +230,9 @@ function collectFixtureHash(entryFile: string, args: string[]): string | null {
 
 function readCachedResult(key: string): CachedNodePayload | null {
   const file = join(cacheDir, `${key}.json`)
-  if (!existsSync(file)) return null
+  if (!existsSync(file)) {
+    return null
+  }
   try {
     const raw = readFileSync(file, 'utf8')
     const parsed = JSON.parse(raw) as Partial<CachedNodePayload>
@@ -292,7 +316,9 @@ function parseStageMarker(
   const lines = stdout.split(/\r?\n/)
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]
-    if (!line.startsWith(RESULT_MARKER)) continue
+    if (!line.startsWith(RESULT_MARKER)) {
+      continue
+    }
     try {
       const parsed = JSON.parse(line.slice(RESULT_MARKER.length)) as Partial<StageResult>
       return {
@@ -330,7 +356,9 @@ function spawnStageWorker(
   return new Promise((done) => {
     const started = performance.now()
     const args = [entryScript, '--worker-stage', stage.id, '--jobs', String(innerJobs)]
-    if (noCache) args.push('--no-cache')
+    if (noCache) {
+      args.push('--no-cache')
+    }
     const child = spawn(process.execPath, args, {
       cwd: repoRoot,
       env: { ...process.env, JEX_TEST_JOBS: String(innerJobs) },
@@ -375,7 +403,9 @@ export async function runStagePool(
   stages: StageSpec[],
   options: { jobs: number; noCache: boolean; keepGoing?: boolean },
 ): Promise<StageResult[]> {
-  if (!stages.length) return []
+  if (!stages.length) {
+    return []
+  }
   const order = new Map<string, number>(stages.map((s, idx) => [s.id, idx]))
   // LPT: schedule longest/heaviest stages first for balanced multi-core load.
   const queue = [...stages].sort(
@@ -392,7 +422,9 @@ export async function runStagePool(
       const stage = queue[cursor++]
       const res = await spawnStageWorker(entryScript, stage, innerJobs, options.noCache)
       results.push(res)
-      if (res.status !== 0 && !options.keepGoing) failed = true
+      if (res.status !== 0 && !options.keepGoing) {
+        failed = true
+      }
     }
   })
   await Promise.all(workers)

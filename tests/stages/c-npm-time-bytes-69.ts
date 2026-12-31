@@ -55,7 +55,9 @@ function assertZeroLeak(stderr: string, label: string): void {
 function linkCachedPackages(root: string, workDir: string): boolean {
   const cacheNm = join(root, '.jex', 'cache', 'npm-bench', 'node_modules')
   for (const pkg of PACKAGES) {
-    if (!existsSync(join(cacheNm, pkg))) return false
+    if (!existsSync(join(cacheNm, pkg))) {
+      return false
+    }
   }
   const nm = join(workDir, 'node_modules')
   mkdirSync(nm, { recursive: true })

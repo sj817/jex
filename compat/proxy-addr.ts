@@ -35,8 +35,9 @@ function isUniqueLocal(addr: string): boolean {
     ip.startsWith('192.168.') ||
     ip.startsWith('fc') ||
     ip.startsWith('fd')
-  )
+  ) {
     return true
+  }
   if (ip.startsWith('172.')) {
     const second = Number(ip.split('.')[1])
     return second >= 16 && second <= 31
@@ -46,25 +47,45 @@ function isUniqueLocal(addr: string): boolean {
 
 function matchRule(addr: string, rule: string): boolean {
   const low = rule.trim().toLowerCase()
-  if (low === 'loopback') return isLoopback(addr)
-  if (low === 'linklocal') return isLinkLocal(addr)
-  if (low === 'uniquelocal') return isUniqueLocal(addr)
+  if (low === 'loopback') {
+    return isLoopback(addr)
+  }
+  if (low === 'linklocal') {
+    return isLinkLocal(addr)
+  }
+  if (low === 'uniquelocal') {
+    return isUniqueLocal(addr)
+  }
   return normalizeIp(addr).toLowerCase() === normalizeIp(low)
 }
 
 export function compile(val: TrustInput): TrustFn {
-  if (typeof val === 'function') return val
-  if (val === true) return () => true
-  if (val === false || val === undefined) return () => false
-  if (typeof val === 'number') return (_addr: string, i: number) => i < val
-  const rules = Array.isArray(val) ? [...val] : String(val).split(',').map((s) => s.trim())
+  if (typeof val === 'function') {
+    return val
+  }
+  if (val === true) {
+    return () => true
+  }
+  if (val === false || val === undefined) {
+    return () => false
+  }
+  if (typeof val === 'number') {
+    return (_addr: string, i: number) => i < val
+  }
+  const rules = Array.isArray(val)
+    ? [...val]
+    : String(val)
+        .split(',')
+        .map((s) => s.trim())
   return (addr: string) => rules.some((r) => Boolean(r) && matchRule(addr, r))
 }
 
 function forwardedAddrs(req: ProxyRequest): string[] {
   const raw = req?.headers?.['x-forwarded-for']
   const str = Array.isArray(raw) ? raw.join(',') : raw
-  if (!str) return []
+  if (!str) {
+    return []
+  }
   return str
     .split(',')
     .map((s) => s.trim())
@@ -75,11 +96,15 @@ function forwardedAddrs(req: ProxyRequest): string[] {
 export function all(req: ProxyRequest, trust?: TrustInput): string[] {
   const remote = req?.socket?.remoteAddress || req?.connection?.remoteAddress || '127.0.0.1'
   const chain = [remote, ...forwardedAddrs(req)]
-  if (trust === undefined) return chain
+  if (trust === undefined) {
+    return chain
+  }
   const check = compile(trust)
   const out: string[] = [chain[0]]
   for (let i = 0; i < chain.length - 1; i++) {
-    if (!check(chain[i], i)) break
+    if (!check(chain[i], i)) {
+      break
+    }
     out.push(chain[i + 1])
   }
   return out

@@ -5,6 +5,7 @@ import { cli, type RunnerHooks, runOk, spawnAsync, win } from '../runner/runner.
 
 function assertZeroLeak(stderr: string, label: string): void {
   assert.match(stderr, /live_bytes=0\b/, `${label}: expected live_bytes=0\n${stderr}`)
+
   const col = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+)\b/.exec(stderr)
   assert.ok(col && col[1] === col[2], `${label}: collection leak\n${stderr}`)
 }
@@ -17,12 +18,14 @@ async function buildAndRun(
 ): Promise<string> {
   const dir = join(tmp, name)
   mkdirSync(dir, { recursive: true })
+
   const entry = join(dir, 'main.ts')
   const exe = join(dir, `${name}${win ? '.exe' : ''}`)
   writeFileSync(entry, code, 'utf8')
   await runOk(process.execPath, [cli, 'build', entry, ...flags, '--memory-stats', '-o', exe], {
     cwd: dir,
   })
+
   const res = await spawnAsync(exe, [], { cwd: dir, timeout: 60000 })
   assert.equal(res.status, 0, `${name} failed:\n${res.stderr}`)
   assertZeroLeak(res.stderr, name)
@@ -35,7 +38,10 @@ async function verifyLodashBarrel(
   pass: (m: string) => void,
 ): Promise<void> {
   const nmSrc = join(root, '.jex', 'cache', 'npm-bench', 'node_modules')
-  if (!existsSync(join(nmSrc, 'lodash-es'))) return pass('wave1 lodash barrel skipped')
+  if (!existsSync(join(nmSrc, 'lodash-es'))) {
+    return pass('wave1 lodash barrel skipped')
+  }
+
   const dir = join(tmp, 'w1-lodash')
   mkdirSync(dir, { recursive: true })
   symlinkSync(nmSrc, join(dir, 'node_modules'), win ? 'junction' : 'dir')
@@ -45,7 +51,9 @@ async function verifyLodashBarrel(
     "import { chunk, uniq } from 'lodash-es'\nconsole.log(JSON.stringify(uniq([1,2,1,3])), JSON.stringify(chunk([1,2,3,4],2)))\n",
     'utf8',
   )
+
   const checkOut = await runOk(process.execPath, [cli, 'check', entry], { cwd: dir })
+
   const modMatch = /(\d+) modules/.exec(checkOut)
   assert.ok(modMatch && Number(modMatch[1]) < 100, `expected <100 modules, got: ${checkOut}`)
   pass(`wave1 lodash-es barrel pruned (${modMatch[1]} modules)`)
@@ -57,11 +65,15 @@ async function verifyPLimitNoCompat(
   pass: (m: string) => void,
 ): Promise<void> {
   const nmSrc = join(root, '.jex', 'cache', 'npm-bench', 'node_modules')
-  if (!existsSync(join(nmSrc, 'p-limit'))) return pass('wave1 p-limit skipped')
+  if (!existsSync(join(nmSrc, 'p-limit'))) {
+    return pass('wave1 p-limit skipped')
+  }
   const dir = join(tmp, 'w1-plimit')
   mkdirSync(dir, { recursive: true })
   symlinkSync(nmSrc, join(dir, 'node_modules'), win ? 'junction' : 'dir')
+
   const entry = join(dir, 'main.ts')
+
   const exe = join(dir, `w1-plimit${win ? '.exe' : ''}`)
   writeFileSync(
     entry,

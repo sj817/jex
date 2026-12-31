@@ -16,8 +16,10 @@ var allocator: std.mem.Allocator = undefined;
 var global_io: std.Io = undefined;
 var pending: ?V = null;
 // @jex-zls:end
+
 pub const NodeFsHigh = struct {
     const builtin = @import("builtin");
+
     const eq = std.mem.eql;
 
     const WinFsHigh = if (builtin.os.tag == .windows) struct {
@@ -77,7 +79,9 @@ pub const NodeFsHigh = struct {
     }
 
     fn joinChildPath(base: []const u8, child: []const u8, sep: u8) []u8 {
-        if (base.len == 0 or eq(u8, base, ".")) return allocator.dupe(u8, child) catch @panic("out of memory");
+        if (base.len == 0 or eq(u8, base, ".")) {
+            return allocator.dupe(u8, child) catch @panic("out of memory");
+        }
         const last = base[base.len - 1];
         if (last == '/' or (sep == '\\' and last == '\\')) {
             return std.mem.concat(allocator, u8, &.{ base, child }) catch @panic("out of memory");
@@ -140,6 +144,7 @@ pub const NodeFsHigh = struct {
             return false;
         };
         var names: std.ArrayList([]u8) = .empty;
+
         defer {
             for (names.items) |nm| allocator.free(nm);
             names.deinit(allocator);
@@ -159,6 +164,7 @@ pub const NodeFsHigh = struct {
             }
         }
         const sep: u8 = if (NodePath.native_win) '\\' else '/';
+
         for (names.items) |nm| {
             const csrc = joinChildPath(src, nm, sep);
             defer allocator.free(csrc);
@@ -250,6 +256,7 @@ pub const NodeFsHigh = struct {
             return false;
         }
         const obj = opt.asCol();
+
         if (obj.lookup("cwd")) |s| if (!s.*.isUndef() and !s.*.isNil()) {
             if (!s.*.isStr()) {
                 _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.cwd\" property must be of type string");
@@ -273,6 +280,7 @@ pub const NodeFsHigh = struct {
                 return false;
             }
         };
+
         return true;
     }
 
@@ -291,7 +299,9 @@ pub const NodeFsHigh = struct {
             },
             .globs => |pats| {
                 for (pats) |pat| {
-                    if (NodePath.globMatchBraces(rel_path, pat, NodePath.native_win, 0)) return true;
+                    if (NodePath.globMatchBraces(rel_path, pat, NodePath.native_win, 0)) {
+                        return true;
+                    }
                 }
                 return false;
             },
@@ -367,6 +377,7 @@ pub const NodeFsHigh = struct {
         }
         var cwd_dir: []const u8 = ".";
         var excl: GlobExclude = .none;
+
         if (!parseGlobOpts(Builtins.arg(args, 1), &cwd_dir, &excl)) return .undef;
         defer switch (excl) {
             .globs => |pats| {
@@ -377,16 +388,20 @@ pub const NodeFsHigh = struct {
         };
         var results: std.ArrayList([]u8) = .empty;
         var seen: std.StringHashMapUnmanaged(void) = .empty;
+
         defer {
             seen.deinit(allocator);
             for (results.items) |r| allocator.free(r);
             results.deinit(allocator);
         }
         if (patterns.items.len > 0) {
-            if (!walkGlobDir(cwd_dir, "", patterns.items, excl, &seen, &results)) return .undef;
+            if (!walkGlobDir(cwd_dir, "", patterns.items, excl, &seen, &results)) {
+                return .undef;
+            }
         }
         std.mem.sort([]u8, results.items, {}, lessPath);
         var pack: Pack = .{};
+
         defer pack.free();
         for (results.items) |r| pack.add(RtHelpers.makeStr(r));
         return Collection.make(true, pack.values.items);
@@ -425,6 +440,7 @@ pub const NodeFsHigh = struct {
         var free_avail: u64 = 0;
         var total_bytes: u64 = 0;
         var total_free: u64 = 0;
+
         if (WinFsHigh.GetDiskFreeSpaceExW(wdir.ptr, &free_avail, &total_bytes, &total_free) == 0) {
             return NodeFs.throwFsError(WinFsHigh.mapWinErr(WinFsHigh.GetLastError()), "statfs", path);
         }
@@ -450,6 +466,7 @@ pub const NodeFsHigh = struct {
         const blocks = total_bytes / bsize;
         const bfree = total_free / bsize;
         const bavail = free_avail / bsize;
+
         return Collection.make(false, &.{
             str("type"),   num(0),
             str("bsize"),  num(@floatFromInt(bsize)),

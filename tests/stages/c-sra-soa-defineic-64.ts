@@ -6,6 +6,7 @@ import { cli, type RunnerHooks, runOk, spawnAsync, win } from '../runner/runner.
 async function verifySraZeroCollections(tmp: string, pass: (label: string) => void) {
   const dir = join(tmp, 'sra-zero-col-64')
   mkdirSync(dir, { recursive: true })
+
   const src = join(dir, 'pure-sra.ts')
   const exe = join(dir, `pure-sra${win ? '.exe' : ''}`)
   writeFileSync(
@@ -34,6 +35,7 @@ console.log(run())
 `,
   )
   await runOk(process.execPath, [cli, 'build', src, '--memory-stats', '-o', exe])
+
   const [expected, actual] = await Promise.all([
     runOk(process.execPath, [src]),
     spawnAsync(exe, [], { timeout: 60000 }),
@@ -49,6 +51,7 @@ async function verifySoaParticleDecomp(tmp: string, pass: (label: string) => voi
   const dir = join(tmp, 'soa-particle-64')
   mkdirSync(dir, { recursive: true })
   const src = join(dir, 'soa-particles.ts')
+
   const exe = join(dir, `soa-particles${win ? '.exe' : ''}`)
   writeFileSync(
     src,
@@ -77,6 +80,7 @@ console.log(runParticles())
   assert.equal(actual.status, 0, actual.stderr)
   assert.equal(actual.stdout, expected)
   assert.match(actual.stderr, /live_bytes=0 /)
+
   const col = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) /.exec(actual.stderr)
   assert.ok(col && col[1] === col[2] && Number(col[1]) <= 3, actual.stderr)
   pass('SoA particle array decomposition constant-collection & zero-leak verified')
@@ -94,6 +98,7 @@ async function verifyExampleMemoryZeroLeak(tmp: string, pass: (label: string) =>
     '-o',
     exe,
   ])
+
   const [expected, actual] = await Promise.all([
     runOk(process.execPath, ['examples/c-sra-soa-defineic-64.ts']),
     spawnAsync(exe, [], { timeout: 60000 }),

@@ -33,6 +33,7 @@ const MITT_KLEUR_ONLY_SRC = [
 
 function assertZeroLeak(stderr: string, label: string): void {
   assert.match(stderr, /live_bytes=0 /, `${label}: expected live_bytes=0\n${stderr}`)
+
   const mem = /JEX_MEMORY mode=arc allocated=(\d+) freed=(\d+) live_bytes=(\d+)/.exec(stderr)
   assert.ok(
     mem && mem[1] === mem[2] && mem[3] === '0',
@@ -44,12 +45,15 @@ function assertZeroLeak(stderr: string, label: string): void {
 
 function linkPackages(root: string, workDir: string, names: string[]): boolean {
   const cacheNm = join(root, '.jex', 'cache', 'npm-bench', 'node_modules')
+
   const nm = join(workDir, 'node_modules')
   mkdirSync(nm, { recursive: true })
   const linkType = win ? 'junction' : 'dir'
   for (const name of names) {
     const src = join(cacheNm, name)
-    if (!existsSync(src)) return false
+    if (!existsSync(src)) {
+      return false
+    }
     symlinkSync(src, join(nm, name), linkType)
   }
   return true
@@ -69,6 +73,7 @@ async function runPair(
     timeout: 60000,
   })
   assert.equal(nodeRes.status, 0, nodeRes.stderr)
+
   const nativeRes = spawnSync(exe, [], {
     cwd: workDir,
     encoding: 'utf8',

@@ -6,6 +6,7 @@ import { cli, type RunnerHooks, runOk, win } from '../runner/runner.ts'
 
 async function verifyFastifyMultiVersion(tmp: string, pass: (name: string) => void) {
   const base = join(tmp, 'fastify-multi-59')
+
   for (const [sub, ver] of [
     ['v4', '4.29.0'],
     ['v5', '5.12.10'],
@@ -64,7 +65,9 @@ try {
 
 async function verifyDayjsAndMarked(tmp: string, pass: (name: string) => void) {
   const base = join(tmp, 'dayjs-marked-59')
+
   const dPkg = join(base, 'node_modules', 'dayjs')
+
   const mPkg = join(base, 'node_modules', 'marked')
   mkdirSync(dPkg, { recursive: true })
   mkdirSync(mPkg, { recursive: true })
@@ -89,6 +92,7 @@ console.log(d.add(2, 'day').format('YYYY-MM-DD'), d.subtract(1, 'month').format(
 console.log(marked.parse('# Title\\n\\nHello **Jex** and \`code\`.').trim().replaceAll('\\n', '|'))
 `,
   )
+
   const exe = join(base, `dm59${win ? '.exe' : ''}`)
   await runOk(process.execPath, [cli, 'build', entry, '--memory-stats', '-o', exe])
   assert.equal(
@@ -121,6 +125,7 @@ export function stage29Ecosystem59Tests({
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/ecosystem-59-noarc.ts', flags, [[], ['long']])
   }
+
   add(async () => {
     await verifyFastifyMultiVersion(tmp, pass)
     await verifyDayjsAndMarked(tmp, pass)

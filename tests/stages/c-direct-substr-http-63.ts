@@ -6,6 +6,7 @@ import { cli, type RunnerHooks, runOk, spawnAsync, win } from '../runner/runner.
 async function verifyDirectAbiEmission(tmp: string, pass: (label: string) => void) {
   const dir = join(tmp, 'direct-abi-63')
   mkdirSync(dir, { recursive: true })
+
   const src = join(dir, 'app.ts')
   const zig = join(dir, 'out.zig')
   writeFileSync(
@@ -27,6 +28,7 @@ console.log(add3(1, 2, 3), add3(4, 5, 6), join2('jex', '63'))
 `,
   )
   await runOk(process.execPath, [cli, 'emit-zig', src, '-o', zig])
+
   const emitted = readFileSync(zig, 'utf8')
   assert.match(emitted, /fn jex_direct_\d+\(/)
   pass('direct C register-argument ABI jex_direct_<id> emission verified')
@@ -44,6 +46,7 @@ async function verifyExampleMemoryZeroLeak(tmp: string, pass: (label: string) =>
     '-o',
     exe,
   ])
+
   const [expected, actual] = await Promise.all([
     runOk(process.execPath, ['examples/c-direct-substr-http-63.ts']),
     spawnAsync(exe, [], { timeout: 60000 }),

@@ -40,6 +40,7 @@ function assertZeroLeak(stderr: string, label: string): void {
     `${label}: expected live_bytes=0
 ${stderr}`,
   )
+
   const col = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) /.exec(stderr)
   assert.ok(
     col && col[1] === col[2],
@@ -64,10 +65,13 @@ function makeColorEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
 function linkNpmBenchPackages(root: string, workDir: string, names: string[]): boolean {
   const benchNm = join(root, '.jex', 'cache', 'npm-bench', 'node_modules')
   for (const name of names) {
-    if (!existsSync(join(benchNm, name))) return false
+    if (!existsSync(join(benchNm, name))) {
+      return false
+    }
   }
   const nm = join(workDir, 'node_modules')
   mkdirSync(nm, { recursive: true })
+
   const linkType = win ? 'junction' : 'dir'
   for (const name of names) {
     symlinkSync(join(benchNm, name), join(nm, name), linkType)

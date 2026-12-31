@@ -39,7 +39,9 @@ console.log(r3.status, await r3.text())`,
       'v3',
       '3.3.1',
       `const r1 = await fetch(\`\${base}/hi?lang=zh\`, { headers: { cookie: 'sid=xyz', origin: 'https://jex.dev' } })
+
 const r2 = await fetch(\`\${base}/back\`, { headers: { referer: \`\${base}/home\` }, redirect: 'manual' })
+
 const r3 = await fetch(\`\${base}/boom\`)
 console.log(r1.status, r1.headers.get('x-ver'), await r1.text())
 console.log(r2.status, r2.headers.get('location'))
@@ -60,6 +62,7 @@ console.log(r3.status, await r3.text())`,
     writeFileSync(
       appFile,
       `import Koa from 'koa'
+
 const app = new Koa()
 app.use(async (ctx: any, next: () => Promise<void>) => {
   ctx.set('x-ver', 'koa${sub === 'v2' ? '2' : '3'}')
@@ -80,8 +83,10 @@ app.use(async (ctx: any) => {
     ${sub === 'v2' ? "ctx.throw('legacy-bad', 400)" : "ctx.throw(400, 'strict-bad')"}
   }
 })
+
 let server: any
 await new Promise<void>((r) => { server = app.listen(0, '127.0.0.1', () => r()) })
+
 const port = (server.address() as { port: number }).port
 console.log('PORT', port)
 try {
@@ -120,8 +125,11 @@ async function verifyZodAndCjs(tmp: string, pass: (name: string) => void) {
     writeFileSync(
       appFile,
       `import { z } from 'zod'
+
 const User = z.object({ name: z.string().trim().min(2), age: z.coerce.number().int().positive(), role: z.enum(['admin', 'user']).default('user') })
+
 const ok = User.parse({ name: '  Ada ', age: '30', extra: true })
+
 const bad = User.safeParse({ name: 'A', age: -1 })
 console.log(JSON.stringify(ok), bad.success, !bad.success && bad.error.issues.length >= 2)
 `,

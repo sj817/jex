@@ -91,6 +91,7 @@ pub const NodeOsExtra = struct {
 
     fn formatIpv4Mask(prefix: u8, buf: *[32]u8) []const u8 {
         const mask: u32 = if (prefix == 0) 0 else if (prefix >= 32) 0xFFFFFFFF else (~@as(u32, 0)) << @intCast(32 - prefix);
+
         return formatIpv4(.{
             @truncate(mask >> 24),
             @truncate(mask >> 16),
@@ -136,6 +137,7 @@ pub const NodeOsExtra = struct {
             pos += piece.len;
             idx += 1;
         }
+
         return buf[0..pos];
     }
 
@@ -145,12 +147,16 @@ pub const NodeOsExtra = struct {
         const full = clamped / 8;
         const rem: u3 = @intCast(clamped % 8);
         for (0..full) |i| mask_bytes[i] = 0xFF;
-        if (rem > 0 and full < 16) mask_bytes[full] = @as(u8, 0xFF) << @intCast(8 - @as(u4, rem));
+        if (rem > 0 and full < 16) {
+            mask_bytes[full] = @as(u8, 0xFF) << @intCast(8 - @as(u4, rem));
+        }
+
         return formatIpv6(mask_bytes, buf);
     }
 
     fn formatMac(addr: [8]u8, len: u32, buf: *[24]u8) []const u8 {
         if (len != 6) return "00:00:00:00:00:00";
+
         return std.fmt.bufPrint(buf, "{x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}:{x:0>2}", .{
             addr[0], addr[1], addr[2], addr[3], addr[4], addr[5],
         }) catch unreachable;
@@ -166,6 +172,7 @@ pub const NodeOsExtra = struct {
             RtHelpers.makeStr(std.fmt.bufPrint(&cidr_buf, "{s}/{d}", .{ ip_s, prefix }) catch unreachable)
         else
             V.nil;
+
         return Collection.make(false, &.{
             str("address"),  RtHelpers.makeStr(ip_s),
             str("netmask"),  RtHelpers.makeStr(mask_s),
@@ -330,7 +337,9 @@ pub const NodeOsExtra = struct {
                 _ = WinOsExtra.CloseHandle(handle);
             };
             const cls = WinOsExtra.GetPriorityClass(handle);
-            if (cls == 0) return throwWinPrioErr(WinOsExtra.GetLastError(), "uv_os_getpriority");
+            if (cls == 0) {
+                return throwWinPrioErr(WinOsExtra.GetLastError(), "uv_os_getpriority");
+            }
             const prio: f64 = switch (cls) {
                 WinOsExtra.IDLE_PRIORITY_CLASS => 19,
                 WinOsExtra.BELOW_NORMAL_PRIORITY_CLASS => 10,
