@@ -80,6 +80,9 @@ pub const String = struct {
     const slab_caps = [slab_classes]usize{ 32, 64, 128, 256 };
     var slab_heads: [slab_classes]?*anyopaque = @splat(null);
     var slab_counts: [slab_classes]usize = @splat(0);
+    inline fn setAllocLen(owner: usize, v: usize) void {
+        @as(*Header, @ptrFromInt(owner & ~@as(usize, 1))).alloc_len = v;
+    }
     inline fn slabClass(len: usize) usize {
         return if (len <= 32) 0 else (@bitSizeOf(usize) - 5) - @clz(len - 1);
     }
@@ -103,8 +106,7 @@ pub const String = struct {
         return .{ .dst = base[@sizeOf(Header)..][0..len], .owner = @intFromPtr(base) | 1 };
     }
     fn copy(src: []const u8) V {
-        if (src.len == 0) return str("");
-        if (src.len == 1 and src[0] < 128) return str(ascii_chars[src[0]..][0..1]);
+        if (src.len == 0 or (src.len == 1 and src[0] < 128)) return if (src.len == 0) str("") else str(ascii_chars[src[0]..][0..1]);
         if (!use_arc) return adopt(allocator.dupe(u8, src) catch @panic("out of memory"));
         const mem = allocInline(src.len);
         @memcpy(mem.dst, src);
@@ -112,8 +114,7 @@ pub const String = struct {
     }
     fn concat(left: []const u8, right: []const u8) V {
         const total = left.len + right.len;
-        if (total == 0) return str("");
-        if (total == 1 and (if (left.len == 1) left[0] else right[0]) < 128) return str(ascii_chars[if (left.len == 1) left[0] else right[0]..][0..1]);
+        if (total == 0 or (total == 1 and (if (left.len == 1) left[0] else right[0]) < 128)) return if (total == 0) str("") else str(ascii_chars[if (left.len == 1) left[0] else right[0]..][0..1]);
         if (!use_arc) return adopt(std.mem.concat(allocator, u8, &.{ left, right }) catch @panic("out of memory"));
         const mem = allocInline(total);
         if (left.len > 0) @memcpy(mem.dst[0..left.len], left);
@@ -128,15 +129,13 @@ pub const String = struct {
         var s = String{ .bytes = bytes };
         if (use_arc) {
             const ext = allocator.create(ExtHeader) catch @panic("out of memory");
-            ext.* = .{ .refs = 1, .raw_hash = 0, .base_ptr = bytes.ptr, .alloc_len = bytes.len };
-            s.owner = @intFromPtr(ext);
+            ext.*, s.owner = .{ .{ .refs = 1, .raw_hash = 0, .base_ptr = bytes.ptr, .alloc_len = bytes.len }, @intFromPtr(ext) };
         } else s.owner = true;
         trackAlloc(bytes.len);
         return .{ .str = s };
     }
     inline fn sliceOf(base: String, sub: []const u8) V {
-        if (sub.len == 0) return str("");
-        if (sub.len == 1 and sub[0] < 128) return str(ascii_chars[sub[0]..][0..1]);
+        if (sub.len == 0 or (sub.len == 1 and sub[0] < 128)) return if (sub.len == 0) str("") else str(ascii_chars[sub[0]..][0..1]);
         if (!use_arc) return if (!base.owner) str(sub) else @call(.never_inline, copy, .{sub});
         if (base.owner == 0) return str(sub);
         const addr = base.owner & ~@as(usize, 1);
@@ -156,8 +155,7 @@ pub const String = struct {
         return ((a[0] ^ b[0]) | (a[n - 1] ^ b[n - 1]) | (a[n >> 1] ^ b[n >> 1])) == 0;
     }
     inline fn hash(s: String) u32 {
-        if (s.bytes.len == 0) return 0x811c9dc5;
-        if (s.bytes.len == 1 and s.bytes[0] < 128) return (@as(u32, s.bytes[0]) *% 0x01000193) ^ 0x811c9dc5;
+        if (s.bytes.len == 0 or (s.bytes.len == 1 and s.bytes[0] < 128)) return if (s.bytes.len == 0) 0x811c9dc5 else (@as(u32, s.bytes[0]) *% 0x01000193) ^ 0x811c9dc5;
         if (use_arc and s.owner != 0) {
             const addr, const is_inl = .{ s.owner & ~@as(usize, 1), (s.owner & 1) != 0 };
             const hp, const plen, const bp = .{ @as(*u32, if (is_inl) &@as(*Header, @ptrFromInt(addr)).raw_hash else &@as(*ExtHeader, @ptrFromInt(addr)).raw_hash), (if (is_inl) @as(*const Header, @ptrFromInt(addr)).alloc_len else @as(*const ExtHeader, @ptrFromInt(addr)).alloc_len) & len_mask, if (is_inl) @as([*]const u8, @ptrFromInt(addr + @sizeOf(Header))) else @as(*const ExtHeader, @ptrFromInt(addr)).base_ptr };
@@ -169,18 +167,17 @@ pub const String = struct {
         return @max(1, @as(u32, @truncate(std.hash.Wyhash.hash(2, s.bytes))));
     }
     fn concatValues(a: V, b: V) V {
-        if (a.str.bytes.len == 0) return if (Flow.ignore(a) == .undef) b else unreachable;
-        if (b.str.bytes.len == 0) return if (Flow.ignore(b) == .undef) a else unreachable;
+        if (a.str.bytes.len == 0 or b.str.bytes.len == 0) return if (a.str.bytes.len == 0) (if (Flow.ignore(a) == .undef) b else unreachable) else if (Flow.ignore(b) == .undef) a else unreachable;
         if (Ops.tryAppendInPlace(a, b)) |res| return res;
         defer a.drop();
         defer b.drop();
         return concat(a.str.bytes, b.str.bytes);
     }
     fn dropZero(s: String) void {
-        if (!use_arc) return blk: {
+        if (!use_arc) return allocator.free(blk: {
             trackFree(s.bytes.len);
-            break :blk allocator.free(s.bytes);
-        };
+            break :blk s.bytes;
+        });
         if ((s.owner & 1) != 0) {
             const base: [*]align(@alignOf(Header)) u8, const alloc_len = .{ @ptrFromInt(s.owner & ~@as(usize, 1)), @as(*const Header, @ptrFromInt(s.owner & ~@as(usize, 1))).alloc_len & len_mask };
             trackFree(alloc_len);
@@ -199,6 +196,29 @@ pub const String = struct {
             allocator.free(ext.base_ptr[0 .. ext.alloc_len & len_mask]);
             allocator.destroy(ext);
         }
+    }
+    pub inline fn isStatic(v: V) bool {
+        return v.isStr() and (if (use_arc) v.asStr().owner == 0 else !v.asStr().owner);
+    }
+    pub inline fn finishInline(mem: anytype, len: usize, flag: u2) V {
+        if (comptime use_arc) if (flag != 0) setAllocLen(mem.owner, len | (@as(usize, flag) << len_shift));
+        return V.makeStr(.{ .bytes = mem.dst[0..len], .owner = mem.owner });
+    }
+    pub inline fn dropInline(mem: anytype) void {
+        V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner }).drop();
+    }
+    pub inline fn tryAppend(a: *V, right_bytes: []const u8) bool {
+        if (comptime !use_arc) return false;
+        const left = a.asStr();
+        if ((left.owner & 1) == 0) return false;
+        const base: [*]align(@alignOf(Header)) u8, const hdr: *Header = .{ @ptrFromInt(left.owner & ~@as(usize, 1)), @ptrFromInt(left.owner & ~@as(usize, 1)) };
+        const cur, const total = .{ hdr.alloc_len & len_mask, left.bytes.len + right_bytes.len };
+        if (hdr.refs != 1 or cur != left.bytes.len or left.bytes.ptr != base + @sizeOf(Header) or cur > slab_caps[slab_classes - 1] or total > slab_caps[slabClass(cur)]) return false;
+        @memcpy(base[@sizeOf(Header) + cur ..][0..right_bytes.len], right_bytes);
+        hdr.raw_hash, hdr.alloc_len = .{ 0, total };
+        if (report_memory) live_bytes, peak_bytes = .{ live_bytes + total - cur, @max(peak_bytes, live_bytes + total - cur) };
+        a.* = V.makeStr(.{ .bytes = base[@sizeOf(Header)..][0..total], .owner = left.owner });
+        return true;
     }
     fn cleanup() void {
         inline for (0..slab_classes) |cls| {
@@ -336,10 +356,7 @@ pub const V = union(enum) {
         return if (v == .collection) v.collection else if (v == .callable) v.callable.env else null;
     }
     fn readNoArc(v: V) V {
-        if (v != .callable) return if (v == .collection) v.collection.read() else if (v == .str and v.str.owner) String.concat(v.str.bytes, "") else v;
-        var c = v.callable;
-        if (c.env) |env| c.env = env.read().collection;
-        return .{ .callable = c };
+        return if (v != .callable) (if (v == .collection) v.collection.read() else if (v == .str and v.str.owner) String.concat(v.str.bytes, "") else v) else .{ .callable = .{ .code = v.callable.code, .env = if (v.callable.env) |e| e.read().collection else null, .named = v.callable.named, .arity = v.callable.arity, .fn_kind = v.callable.fn_kind } };
     }
     fn dropNoArc(v: V) void {
         if (v.storage()) |node| return node.dropZero();
@@ -348,12 +365,14 @@ pub const V = union(enum) {
     fn read(v: V) V {
         if (comptime !use_arc) return @call(.never_inline, readNoArc, .{v});
         if (@intFromEnum(std.meta.activeTag(v)) >= @intFromEnum(std.meta.Tag(V).str)) switch (v) {
-            .str => |s| if (s.owner != 0) {
+            .str => |s| if (s.owner != 0) blk: {
                 @as(*u32, @ptrFromInt(s.owner & ~@as(usize, 1))).* += 1;
+                break :blk;
             },
             .collection => |c| c.refs += 1,
-            .callable => |c| if (c.env) |env| {
+            .callable => |c| if (c.env) |env| blk: {
                 env.refs += 1;
+                break :blk;
             },
             else => unreachable,
         };
@@ -456,9 +475,7 @@ pub const V = union(enum) {
             .collection => "[object Object]",
             .callable => "function () { [native code] }",
             .num => |n| blk: {
-                if (std.math.isNan(n)) return "NaN";
-                if (std.math.isInf(n)) return if (n < 0) "-Infinity" else "Infinity";
-                if (n == 0) return if (std.math.signbit(n)) "-0" else "0";
+                if (std.math.isNan(n) or std.math.isInf(n) or n == 0) return if (std.math.isNan(n)) "NaN" else if (std.math.isInf(n)) (if (n < 0) "-Infinity" else "Infinity") else if (std.math.signbit(n)) "-0" else "0";
                 if (@abs(n) >= 1e21 or @abs(n) < 1e-6) {
                     const s = std.fmt.bufPrint(buf, "{e}", .{n}) catch unreachable;
                     const i = std.mem.indexOfScalar(u8, s, 'e') orelse return s;
@@ -501,8 +518,7 @@ pub const Flow = struct {
     }
     fn checked(value: V) ?V {
         if (!process_exiting and pending == null) return value;
-        value.drop();
-        return null;
+        return if (Flow.ignore(value) == .undef) null else null;
     }
     fn ignore(value: V) V {
         value.drop();
@@ -546,10 +562,7 @@ pub var allocator: std.mem.Allocator = undefined;
 pub var global_io: std.Io = undefined;
 pub var output: *std.Io.Writer = undefined;
 comptime {
-    if (@sizeOf(Callable) != 24) @compileError("Callable must stay compact (24 bytes)");
-    if (@sizeOf(V) != 32) @compileError("V must stay compact (32 bytes)");
-    if (@offsetOf(String.Header, "refs") != 0 or @sizeOf(String.Header) != 16) @compileError("String.Header layout mismatch");
-    if (@offsetOf(String.ExtHeader, "refs") != 0 or @sizeOf(String.ExtHeader) != 24) @compileError("String.ExtHeader layout mismatch");
+    if (@sizeOf(Callable) != 24 or @sizeOf(V) != 32 or @offsetOf(String.Header, "refs") != 0 or @sizeOf(String.Header) != 16 or @offsetOf(String.ExtHeader, "refs") != 0 or @sizeOf(String.ExtHeader) != 24) @compileError("runtime layout mismatch");
 }
 var raw_args: std.process.Args = undefined;
 pub var argv: []const [:0]const u8 = &.{};
@@ -564,8 +577,10 @@ pub fn ensureArgv() []const [:0]const u8 {
     return argv;
 }
 fn freeArgv() void {
-    if (argv_arena) |*arena| arena.deinit();
-    argv_arena, argv, argv_ready = .{ null, &.{}, false };
+    argv_arena, argv, argv_ready = blk: {
+        if (argv_arena) |*arena| arena.deinit();
+        break :blk .{ null, &.{}, false };
+    };
 }
 fn argument(i: usize) V {
     const args = ensureArgv();
@@ -582,8 +597,10 @@ pub fn main(init: std.process.Init.Minimal) !void {
     global_io = threaded_io.io();
     if (comptime @hasDecl(ProcessBuiltin, "initMinimal")) ProcessBuiltin.initMinimal(init.environ);
     if (comptime feat.mc) WorkerBuiltin.initWorkerSide();
-    if (comptime feat.async_rt) EventLoop.initClock();
-    if (comptime feat.async_rt) PerfHooks.init();
+    if (comptime feat.async_rt) {
+        EventLoop.initClock();
+        PerfHooks.init();
+    }
     if (comptime (feat.net or feat.mc or feat.test_rt or feat.util_web or feat.cp_ipc or feat.proc_more)) _ = ensureArgv();
     var buf: [4096]u8 = undefined;
     var file = std.Io.File.Writer.init(.stdout(), global_io, &buf);

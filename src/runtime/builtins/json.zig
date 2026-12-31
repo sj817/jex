@@ -342,7 +342,7 @@ pub const JsonBuiltin = struct {
                     .symbol => unreachable,
                     .map, .set, .weak_map, .weak_set, .iterator, .date, .regexp, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => self.putSlice("{}"),
                     .array => return self.writeArray(c),
-                    .object => if (isRawJsonObj(val)) self.putSlice(c.lookup("rawJSON").?.str.bytes) else return self.writeObject(c),
+                    .object => if (isRawJsonObj(val)) self.putSlice(c.lookup("rawJSON").?.asStr().bytes) else return self.writeObject(c),
                     .proxy => return if (comptime feat.proxy) self.writeProxy(val) else unreachable,
                     .bytes, .typed_array => return if (comptime feat.binary) self.writeBinaryObject(c) else unreachable,
                 },

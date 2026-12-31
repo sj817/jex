@@ -36,7 +36,6 @@ const UrlParamsBuiltin = _zls.UrlParamsBuiltin;
 const V = _zls.V;
 const WeakCollections = _zls.WeakCollections;
 const WebSocketBuiltin = _zls.WebSocketBuiltin;
-const boolean = _zls.boolean;
 const fail = _zls.fail;
 const globalSlot = _zls.globalSlot;
 const num = _zls.num;
@@ -65,7 +64,7 @@ pub const CollectionOps = struct {
         if (self.lookup(name)) |slot| {
             if (ic) |cache| if (self.shape_id != 0 and (!Collection.use_dense_vals or self.isDense())) {
                 const idx = self.slotIndex(slot);
-                if (idx < std.math.maxInt(u32)) cache.recordKey(self.shape_id, @intCast(idx), name);
+                if (idx < std.math.maxInt(u32)) cache.recordKey(self.shape_id, @intCast(idx), name, if (self.class_id) |cid| Class.canCacheSet(cid) else true);
             };
             if (slot.isCall()) if (slot.asCall().env) |env| if (env.owner_slots != 0)
                 return CallableProps.rehydrateOwner(slot.*, base);
@@ -101,7 +100,7 @@ pub const CollectionOps = struct {
             if (comptime @hasDecl(Class, "ensurePrototype")) if (self.is_class and std.mem.eql(u8, name, "prototype")) return Class.ensurePrototype(self);
             if (Class.lookupDynProp(self, name, base)) |dv| return dv;
         }
-        return ShapeTable.fallbackProperty(self, name);
+        return if (ic) |cache| ShapeTable.fallbackOrRecordAbsent(self, name, cache) else ShapeTable.fallbackProperty(self, name);
     }
     fn getCollectionProp(base: V, self: *Collection, name: []const u8, ic: ?*PropIC) V {
         return switch (self.kind) {
@@ -457,7 +456,7 @@ pub const CollectionOps = struct {
         if (self.kind != .object or self.shape_id == 0 or self.is_frozen or (Collection.use_dense_vals and !self.isDense())) return;
         if (std.mem.eql(u8, prop_name, "constructor") or idx >= std.math.maxInt(u32)) return;
         if (self.class_id) |cid| if (!Class.canCacheSet(cid)) return;
-        ic.recordKey(self.shape_id, @intCast(idx), prop_name);
+        ic.recordKey(self.shape_id, @intCast(idx), prop_name, true);
     }
     fn dropTypeErr(v: V, msg: []const u8) void {
         v.drop();

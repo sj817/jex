@@ -37,8 +37,7 @@ pub const NumberBuiltin = struct {
         if (!use_arc) return String.copy(src);
         const mem = String.allocInline(src.len);
         @memcpy(mem.dst, src);
-        @as(*String.Header, @ptrFromInt(mem.owner & ~@as(usize, 1))).alloc_len = src.len | (@as(usize, 1) << String.len_shift);
-        return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
+        return String.finishInline(mem, src.len, 1);
     }
     fn formatUint(v: u64, buf: *[24]u8, neg: bool) []const u8 {
         var pos: usize = 24;

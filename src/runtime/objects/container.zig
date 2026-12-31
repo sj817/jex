@@ -68,8 +68,6 @@ const V = _zls.V;
 const WeakRuntime = _zls.WeakRuntime;
 const WebSocketObj = _zls.WebSocketObj;
 const WebStreamObj = _zls.WebStreamObj;
-const num = _zls.num;
-const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
 pub const Collection = struct {
@@ -360,8 +358,17 @@ pub const Collection = struct {
         self.data = .{ .promise = state };
         return V.makeCol(self);
     }
+    fn initEmbeddedAsyncFrame(af: *AsyncFrame) V {
+        next_id += 1;
+        af.shell = .{ .items = &.{}, .id = next_id, .data = .{ .async_frame = af }, .kind = .async_frame };
+        if (report_memory) {
+            created += 1;
+            peak = @max(peak, created - destroyed);
+        }
+        return V.makeCol(&af.shell);
+    }
     fn makeAsyncFrame(slot_count: usize, frame: Frame, out: ?*Collection, step_fn: *const fn (*Collection) void) V {
-        return makePtr(.async_frame, "async_frame", AsyncFrame.alloc(slot_count, frame, out, step_fn));
+        return initEmbeddedAsyncFrame(AsyncFrame.alloc(slot_count, frame, out, step_fn));
     }
     fn makePtr(comptime kind: Kind, comptime field: []const u8, ptr: anytype) V {
         next_id += 1;
@@ -525,6 +532,11 @@ pub const Collection = struct {
             if (comptime feat.obj_extra) Es2025Extra.onProtoFreed(self.id);
         }
         if (self.props) |p| p.drop();
+        if (comptime feat.async_rt) if (self.kind == .async_frame) {
+            if (self.data.async_frame) |af| af.deinit();
+            if (report_memory) destroyed += 1;
+            return;
+        };
         CollectionPool.dropPayload(self);
         if ((self.inline_bucket & 0x7f) == 0 and shell_count < max_shell_mag) {
             self.props = shell_head;

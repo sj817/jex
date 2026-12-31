@@ -249,7 +249,8 @@ pub const ShapeTable = struct {
         if (base.isCol()) {
             const c = base.asCol();
             if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense())) {
-                if (ic.lookupOrStub(c.shape_id, key)) |slot_idx| {
+                if (ic.lookupOrStub(c.shape_id, key, false, negEpoch())) |slot_idx| {
+                    if (slot_idx == PropIC.absent_slot) return .undef;
                     const slot = &c.items[slot_idx];
                     if (slot.isCall()) if (slot.asCall().env) |env| if (env.owner_slots != 0)
                         return @call(.never_inline, CallableProps.rehydrateOwner, .{ slot.*, base });
@@ -277,7 +278,7 @@ pub const ShapeTable = struct {
     inline fn setStrBorrowedIC(base: V, key: []const u8, value: V, ic: *PropIC) void {
         if (base.isCol()) {
             const c = base.asCol();
-            if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense()) and !c.is_frozen) if (ic.lookupOrStub(c.shape_id, key)) |slot_idx| {
+            if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense()) and !c.is_frozen) if (ic.lookupOrStub(c.shape_id, key, true, 0)) |slot_idx| {
                 if (!value.isCol() and !value.isCall()) {
                     c.items[slot_idx].replace(value);
                     return;
@@ -411,7 +412,7 @@ pub const ShapeTable = struct {
         return null;
     }
     fn populateMethodIC(c: *Collection, name: []const u8, ic: *MethodIC) ?ResolvedMeth {
-        if (c.shape_id == dict_shape or (Collection.use_dense_vals and !c.isDense())) return null;
+        if (c.shape_id == dict_shape or (Collection.use_dense_vals and !c.isDense() and c.items.len != 0)) return null;
         const ep = StubCache.curEpoch();
         if (c.lookup(name)) |slot| {
             const idx = c.slotIndex(slot);
@@ -437,7 +438,7 @@ pub const ShapeTable = struct {
     fn methodIC(comptime name: []const u8, base: V, args: []const V, ic: *MethodIC) V {
         if (base.isCol()) {
             const c = base.asCol();
-            if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense()) and (c.kind == .object or c.props != null or c.class_id != null)) {
+            if (c.shape_id != dict_shape and (!Collection.use_dense_vals or c.isDense() or c.items.len == 0) and (c.kind == .object or c.props != null or c.class_id != null)) {
                 if (resolveMethodIC(c, name, base, args, ic)) |res| return res;
                 if (@call(.never_inline, populateMethodIC, .{ c, name, ic })) |r| {
                     return callMethodSlot(c, base, args, r.slot, r.code);
@@ -465,6 +466,26 @@ pub const ShapeTable = struct {
             }
         };
         return .undef;
+    }
+    inline fn negEpoch() u32 {
+        const pe = StubCache.curEpoch();
+        const op: u32 = if (Objects.proto_sentinels[0]) |p| (if (p.shape_id == dict_shape) return 0 else p.shape_id) else 1;
+        return (pe ^ (op *% 2654435761)) | 1;
+    }
+    fn isSpecialProtoKey(name: []const u8) bool {
+        const inherited = [_][]const u8{ "toString", "valueOf", "constructor", "__proto__", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "hasOwnProperty" };
+        for (inherited) |s| if (std.mem.eql(u8, name, s)) return true;
+        return false;
+    }
+    fn fallbackOrRecordAbsent(self: *Collection, name: []const u8, ic: *PropIC) V {
+        const res = fallbackProperty(self, name);
+        if (res.isUndef() and self.kind == .object and self.shape_id != dict_shape and (!Collection.use_dense_vals or self.isDense()) and !self.has_proto and !self.has_accessor and !isSpecialProtoKey(name)) {
+            if (self.class_id == null or !Class.hasDynProps(self.class_id.?)) {
+                const nep = negEpoch();
+                if (nep != 0) ic.recordAbsent(self.shape_id, name, nep);
+            }
+        }
+        return res;
     }
     fn fallbackProperty(self: *Collection, name: []const u8) V {
         if (self.kind == .object and self.has_proto) {

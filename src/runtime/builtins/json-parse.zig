@@ -51,7 +51,7 @@ pub const JsonParse = struct {
     }
     fn parseObject(sc: *std.json.Scanner, depth: usize, comptime static_in: bool, hint: u32) ParseErr!V {
         if (depth >= max_depth) return error.DepthExceeded;
-        var stack: [16]V = undefined;
+        var stack: [32]V = undefined;
         var slen: usize = 0;
         var shape: u32 = ShapeTable.empty_obj_shape;
         var pred: [8]u32 = undefined;
@@ -64,7 +64,7 @@ pub const JsonParse = struct {
             if (kt == .object_end) {
                 if (col) |c| return V.makeCol(c);
                 Collection.next_id += 1;
-                if (Collection.use_dense_vals and shape != ShapeTable.dict_shape and slen <= 16) {
+                if (Collection.use_dense_vals and shape != ShapeTable.dict_shape and slen <= 32) {
                     const n = slen >> 1;
                     const c = Collection.create(.object, n, Collection.next_id);
                     for (0..n) |k| {
@@ -113,7 +113,7 @@ pub const JsonParse = struct {
                     stack[i + 1].replace(val);
                     break;
                 }
-            } else if (slen < 16 and (kb.len == 0 or kb[0] != 0)) {
+            } else if (slen < 32 and (kb.len == 0 or kb[0] != 0)) {
                 const tr = if (!static_in and use_arc and kt == .string and shape != ShapeTable.dict_shape) ShapeTable.transitionRaw(shape, kb, false) else ShapeTable.RawTrans{ .child = if (shape != ShapeTable.dict_shape) ShapeTable.transition(shape, kb) else shape, .key = tokStr(kt, static_in) };
                 stack[slen] = tr.key;
                 stack[slen + 1] = val;
@@ -121,7 +121,7 @@ pub const JsonParse = struct {
                 shape = tr.child;
             } else {
                 Collection.next_id += 1;
-                const c = Collection.createWithCap(.object, slen, if (slen == 16) 24 else slen + 2, Collection.next_id);
+                const c = Collection.createWithCap(.object, slen, if (slen == 32) 48 else slen + 2, Collection.next_id);
                 if (slen > 0) @memcpy(c.items, stack[0..slen]);
                 c.shape_id = shape;
                 col = c;

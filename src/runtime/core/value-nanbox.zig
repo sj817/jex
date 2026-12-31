@@ -109,6 +109,65 @@ pub const Collection = struct {
     }
 };
 
+pub const STATIC_IMMORTAL: u32 = std.math.maxInt(u32);
+
+pub const CallableObj = struct {
+    code: FlatCallFn,
+    env: ?*anyopaque = null,
+    refs: u32 = 1,
+    named: u32 = 0,
+    arity: u16 = 0,
+    fn_kind: u8 = 0,
+    flags: u8 = 0,
+    reserved: u32 = 0,
+
+    pub inline fn isStatic(self: *const CallableObj) bool {
+        return self.refs == STATIC_IMMORTAL;
+    }
+    pub inline fn retain(self: *CallableObj) *CallableObj {
+        if (self.refs != STATIC_IMMORTAL) self.refs += 1;
+        return self;
+    }
+    pub inline fn call(self: *const CallableObj, recv: NanValue, args: []const NanValue) NanValue {
+        return self.code(self.env, recv, args.ptr, @intCast(args.len));
+    }
+};
+
+pub const CallablePool = struct {
+    const max_mag: usize = 256;
+    var free_head: ?*anyopaque = null;
+    var free_count: usize = 0;
+
+    pub fn alloc(allocator: std.mem.Allocator, code: FlatCallFn, arity: u16, named: u32, env: ?*anyopaque, fn_kind: u8) !*CallableObj {
+        const obj: *CallableObj = if (free_head) |h| blk: {
+            free_head = @as(*?*anyopaque, @ptrCast(@alignCast(h))).*;
+            free_count -= 1;
+            break :blk @ptrCast(@alignCast(h));
+        } else try allocator.create(CallableObj);
+        obj.* = .{ .code = code, .env = env, .refs = 1, .named = named, .arity = arity, .fn_kind = fn_kind, .flags = 0, .reserved = 0 };
+        return obj;
+    }
+    pub fn release(allocator: std.mem.Allocator, obj: *CallableObj) void {
+        if (obj.refs == STATIC_IMMORTAL) return;
+        obj.refs -= 1;
+        if (obj.refs != 0) return;
+        if (free_count < max_mag) {
+            @as(*?*anyopaque, @ptrCast(@alignCast(obj))).* = free_head;
+            free_head = obj;
+            free_count += 1;
+            return;
+        }
+        allocator.destroy(obj);
+    }
+    pub fn cleanup(allocator: std.mem.Allocator) void {
+        while (free_head) |h| {
+            free_head = @as(*?*anyopaque, @ptrCast(@alignCast(h))).*;
+            allocator.destroy(@as(*CallableObj, @ptrCast(@alignCast(h))));
+        }
+        free_count = 0;
+    }
+};
+
 pub const HeapCallable = struct {
     refs: u32,
     arity: u16,
@@ -332,6 +391,7 @@ pub const NanValue = extern struct {
 comptime {
     if (@sizeOf(NanValue) != 8) @compileError("NanValue must be exactly 8 bytes");
     if (@alignOf(NanValue) != 8) @compileError("NanValue must be 8-byte aligned");
+    if (@sizeOf(CallableObj) != 32) @compileError("CallableObj must be exactly 32 bytes");
 }
 
 test "NanValue size, constants, and float edge cases" {
@@ -415,4 +475,20 @@ test "NanValue 48-bit heap pointers, FlatCallFn, and ARC" {
     const frame = FlatFrame.init(&bias, NanValue.fromSmi(2), &args);
     try std.testing.expectEqual(@as(i32, 20), frame.invoke(flatAdder).asSmi());
     try std.testing.expectEqual(@as(i32, 20), v_call.asCall().call(NanValue.fromSmi(2), &args).asSmi());
+}
+
+test "CallablePool 32B slab, STATIC_IMMORTAL, and cleanup" {
+    const alloc = std.testing.allocator;
+    defer CallablePool.cleanup(alloc);
+    const obj = try CallablePool.alloc(alloc, flatAdder, 2, 0, null, 0);
+    try std.testing.expectEqual(@as(usize, 32), @sizeOf(CallableObj));
+    _ = obj.retain();
+    try std.testing.expectEqual(@as(u32, 2), obj.refs);
+    CallablePool.release(alloc, obj);
+    CallablePool.release(alloc, obj);
+    var static_obj: CallableObj = .{ .code = flatAdder, .refs = STATIC_IMMORTAL };
+    try std.testing.expect(static_obj.isStatic());
+    _ = static_obj.retain();
+    CallablePool.release(alloc, &static_obj);
+    try std.testing.expectEqual(STATIC_IMMORTAL, static_obj.refs);
 }

@@ -257,7 +257,7 @@ pub const GeneratorOps = struct {
             .throw
         else
             fail("unsupported generator method");
-        const arg = Builtins.arg(args, 0).read();
+        const arg = if (args.len > 0) args[0].read() else .undef;
         if (af.gen_mode == .sync_gen) return syncStep(base.asCol(), kind, arg);
         return asyncEnqueue(base.asCol(), kind, arg);
     }

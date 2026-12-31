@@ -171,19 +171,13 @@ pub const BufferBuiltin = struct {
         return true;
     }
 
-    inline fn markAsciiInline(owner: usize, len: usize) void {
-        const hdr: *String.Header = @ptrFromInt(owner & ~@as(usize, 1));
-        hdr.alloc_len = len | (@as(usize, 1) << String.len_shift);
-    }
-
     fn allocAsciiString(bytes: []const u8) V {
         if (bytes.len == 0) return str("");
         if (bytes.len == 1) return str(ascii_chars[bytes[0]..][0..1]);
         if (!use_arc) return String.adopt(allocator.dupe(u8, bytes) catch @panic("out of memory"));
         const mem = String.allocInline(bytes.len);
         @memcpy(mem.dst, bytes);
-        markAsciiInline(mem.owner, bytes.len);
-        return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
+        return String.finishInline(mem, bytes.len, 1);
     }
 
     fn decodeHexLut(text: []const u8) []u8 {
@@ -295,8 +289,7 @@ pub const BufferBuiltin = struct {
                 if (use_arc) {
                     const mem = String.allocInline(bytes.len);
                     for (bytes, 0..) |b, i| mem.dst[i] = b & 0x7F;
-                    markAsciiInline(mem.owner, bytes.len);
-                    return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
+                    return String.finishInline(mem, bytes.len, 1);
                 }
                 const out = allocator.alloc(u8, bytes.len) catch @panic("out of memory");
                 for (bytes, 0..) |b, i| out[i] = b & 0x7F;
@@ -323,8 +316,7 @@ pub const BufferBuiltin = struct {
                         mem.dst[i * 2] = hex_digits[b >> 4];
                         mem.dst[i * 2 + 1] = hex_digits[b & 0x0F];
                     }
-                    markAsciiInline(mem.owner, out_len);
-                    return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
+                    return String.finishInline(mem, out_len, 1);
                 }
                 const out = allocator.alloc(u8, out_len) catch @panic("out of memory");
                 for (bytes, 0..) |b, i| {
@@ -339,8 +331,7 @@ pub const BufferBuiltin = struct {
                 if (use_arc) {
                     const mem = String.allocInline(n);
                     _ = std.base64.standard.Encoder.encode(mem.dst, bytes);
-                    markAsciiInline(mem.owner, n);
-                    return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
+                    return String.finishInline(mem, n, 1);
                 }
                 const out = allocator.alloc(u8, n) catch @panic("out of memory");
                 _ = std.base64.standard.Encoder.encode(out, bytes);
@@ -352,8 +343,7 @@ pub const BufferBuiltin = struct {
                 if (use_arc) {
                     const mem = String.allocInline(n);
                     _ = std.base64.url_safe_no_pad.Encoder.encode(mem.dst, bytes);
-                    markAsciiInline(mem.owner, n);
-                    return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
+                    return String.finishInline(mem, n, 1);
                 }
                 const out = allocator.alloc(u8, n) catch @panic("out of memory");
                 _ = std.base64.url_safe_no_pad.Encoder.encode(out, bytes);

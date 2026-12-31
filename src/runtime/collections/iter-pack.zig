@@ -490,7 +490,7 @@ pub const BuiltinArray = struct {
         if (use_arc) {
             const mem = String.allocInline(total);
             _ = joinFill(mem.dst, items, sep, &tmp);
-            return V.makeStr(.{ .bytes = mem.dst, .owner = mem.owner });
+            return String.finishInline(mem, total, 0);
         }
         const out = allocator.alloc(u8, total) catch @panic("out of memory");
         _ = joinFill(out, items, sep, &tmp);

@@ -17,13 +17,14 @@ var process_exiting: bool = false;
 pub const AsyncFrame = struct {
     const inline_slots_n: usize = 48;
     const inline_env_n: usize = 8;
-    const max_pool: usize = 128;
+    const max_pool: usize = 1024;
     var pool: [max_pool]*AsyncFrame = undefined;
     var pool_len: usize = 0;
     const GenMode = enum { async_fn, sync_gen, async_gen };
     const GenState = enum { suspended_start, executing, suspended_yield, completed };
     const ReqKind = enum { next, ret, throw };
     const GenReq = struct { kind: ReqKind, arg: V, out: *Collection };
+    shell: Collection = undefined,
     slots: []V,
     env: []V,
     slots_buf: []V = &.{},
@@ -166,7 +167,7 @@ pub const AsyncFrame = struct {
     fn start(slot_count: usize, init_fn: *const fn (*Collection, Frame) void, step_fn: *const fn (*Collection) void, frame: Frame) V {
         if (!use_arc) fail("Promise and async require ARC");
         const out_v = PromiseBuiltin.makePromise();
-        const af_v = Collection.makePtr(.async_frame, "async_frame", alloc(slot_count, frame, out_v.asCol(), step_fn));
+        const af_v = Collection.initEmbeddedAsyncFrame(alloc(slot_count, frame, out_v.asCol(), step_fn));
         defer af_v.drop();
         init_fn(af_v.asCol(), frame);
         if (process_exiting) {
