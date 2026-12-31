@@ -8,7 +8,6 @@ const RegexFlags = struct {
     unicode: bool = false,
     unicode_sets: bool = false,
     sticky: bool = false,
-
     fn isUnicode(self: RegexFlags) bool {
         return self.unicode or self.unicode_sets;
     }
@@ -74,7 +73,6 @@ const RegexObject = struct {
     fast_pref_count: u8 = 0,
     fast_pref_lens: [4]u8 = .{ 0, 0, 0, 0 },
     fast_prefs: [4][12]u8 = undefined,
-
     fn deinit(self: *RegexObject) void {
         allocator.free(self.source);
         allocator.free(self.flags_str);
@@ -127,7 +125,6 @@ const RegexParser = struct {
 
     const ParseErr = error{InvalidPattern};
     const CompileErr = error{ InvalidFlags, InvalidPattern };
-
     fn deinitOnError(self: *RegexParser) void {
         self.code.deinit(allocator);
         for (self.classes.items) |cls| allocator.free(cls.ranges);
@@ -139,7 +136,6 @@ const RegexParser = struct {
         self.code.append(allocator, inst) catch @panic("out of memory");
         return idx;
     }
-
     fn parseClassAtom(self: *RegexParser, cls: *CharClass, ranges: *std.ArrayList(CharRange)) ParseErr!?u32 {
         const c = self.pat[self.pos];
         self.pos += 1;
@@ -237,7 +233,6 @@ const RegexParser = struct {
         self.classes.append(allocator, cls) catch @panic("out of memory");
         return idx;
     }
-
     fn parseEscape(self: *RegexParser) ParseErr!void {
         if (self.pos >= self.pat.len) return error.InvalidPattern;
         const c = self.pat[self.pos];
@@ -311,7 +306,6 @@ const RegexParser = struct {
             else => _ = self.emit(.{ .char = c }),
         }
     }
-
     fn parseBraceQuant(self: *RegexParser) ParseErr!?struct { min: usize, max: ?usize } {
         const saved = self.pos;
         if (self.pos >= self.pat.len or self.pat[self.pos] != '{') return null;
@@ -351,7 +345,6 @@ const RegexParser = struct {
         if (max_val) |m| if (m < min_val) return error.InvalidPattern;
         return .{ .min = min_val, .max = max_val };
     }
-
     fn parseCaptureBody(self: *RegexParser) ParseErr!void {
         const cap_id = self.next_cap;
         self.next_cap += 1;
@@ -365,7 +358,6 @@ const RegexParser = struct {
             _ = self.emit(.{ .save_end = cap_id });
         }
     }
-
     fn parseGroup(self: *RegexParser) ParseErr!bool {
         self.pos += 1;
         var quantifiable = true;
@@ -409,7 +401,6 @@ const RegexParser = struct {
         self.pos += 1;
         return quantifiable;
     }
-
     fn applyQuantifier(self: *RegexParser, atom_start: usize, cap_before: usize) ParseErr!void {
         if (self.pos >= self.pat.len) return;
         const q = self.pat[self.pos];
@@ -451,7 +442,6 @@ const RegexParser = struct {
         self.code.items[step_pc].rep_step.body = body_pc;
         self.code.items[step_pc].rep_step.after = self.code.items.len;
     }
-
     fn parseTerm(self: *RegexParser) ParseErr!void {
         const c = self.pat[self.pos];
         if (c == '^' or c == '$') {
@@ -496,11 +486,9 @@ const RegexParser = struct {
         }
         if (quantifiable) try self.applyQuantifier(atom_start, cap_before);
     }
-
     fn shiftPc(inst: RegInst, delta: usize) RegInst {
         return RegexExt.shiftPcSigned(inst, @intCast(delta));
     }
-
     fn parseSequence(self: *RegexParser) ParseErr!void {
         if (!self.backward) {
             while (self.pos < self.pat.len and self.pat[self.pos] != '|' and self.pat[self.pos] != ')') {
@@ -531,7 +519,6 @@ const RegexParser = struct {
             }
         }
     }
-
     fn parseAlternation(self: *RegexParser) ParseErr!void {
         var branch_jmps: std.ArrayList(usize) = .empty;
         defer branch_jmps.deinit(allocator);
@@ -552,32 +539,16 @@ const RegexParser = struct {
         const end_pc = self.code.items.len;
         for (branch_jmps.items) |j| self.code.items[j].jmp = end_pc;
     }
-
     fn compileResult(pattern_utf8: []const u8, flags_utf8: []const u8) CompileErr!*RegexObject {
         const parsed_flags = RegexCache.parseFlags(flags_utf8) orelse return error.InvalidFlags;
         const pat_u16 = Builtins.units(pattern_utf8);
         defer allocator.free(pat_u16);
-        const scanned = RegexExt.scanGroups(pat_u16, parsed_flags.flags.unicode_sets) catch {
-            allocator.free(parsed_flags.str);
-            return error.InvalidPattern;
-        };
-        var p = RegexParser{
-            .pat = pat_u16,
-            .flags = parsed_flags.flags,
-            .total_caps = scanned.names.len,
-            .group_names = scanned.names,
-            .has_named_groups = scanned.has_named,
-        };
-        p.parseAlternation() catch {
-            allocator.free(parsed_flags.str);
-            p.deinitOnError();
-            return error.InvalidPattern;
-        };
-        if (p.pos != p.pat.len) {
-            allocator.free(parsed_flags.str);
-            p.deinitOnError();
-            return error.InvalidPattern;
-        }
+        errdefer allocator.free(parsed_flags.str);
+        const scanned = RegexExt.scanGroups(pat_u16, parsed_flags.flags.unicode_sets) catch return error.InvalidPattern;
+        var p = RegexParser{ .pat = pat_u16, .flags = parsed_flags.flags, .total_caps = scanned.names.len, .group_names = scanned.names, .has_named_groups = scanned.has_named };
+        errdefer p.deinitOnError();
+        try p.parseAlternation();
+        if (p.pos != p.pat.len) return error.InvalidPattern;
         _ = p.emit(.match);
         const obj = allocator.create(RegexObject) catch @panic("out of memory");
         obj.* = .{
@@ -593,7 +564,6 @@ const RegexParser = struct {
         };
         return obj;
     }
-
     fn compile(pattern_utf8: []const u8, flags_utf8: []const u8) ?*RegexObject {
         return compileResult(pattern_utf8, flags_utf8) catch null;
     }

@@ -303,6 +303,29 @@ const Builtins = struct {
         if (comptime eq(u8, name, "next") or (feat.async_rt and inList("|return|throw|", name)) or (feat.obj_extra and (eq(u8, name, "toString") or eq(u8, name, "valueOf") or inList(iter_helpers, name)))) return true;
         return comptime if (@hasDecl(NodeDispatch, "hasExtendedMethod")) NodeDispatch.hasExtendedMethod(name) else false;
     }
+    inline fn dispatchKey(name: []const u8) u16 {
+        return if (name.len == 0 or name.len > 255) 0 else (@as(u16, @intCast(name.len)) << 8) | name[0];
+    }
+    fn dispatchEmitterMethod(name: []const u8, base: V, ee: V, args: []const V) V {
+        return switch (dispatchKey(name)) {
+            dispatchKey("on") => if (name[1] == 'n') NodeEvents.emitterSubMethod("on", base, ee, args) else fail("unsupported EventEmitter method"),
+            dispatchKey("off") => if (eq(u8, name, "off")) NodeEvents.emitterSubMethod("off", base, ee, args) else fail("unsupported EventEmitter method"),
+            dispatchKey("once") => if (eq(u8, name, "once")) NodeEvents.emitterSubMethod("once", base, ee, args) else fail("unsupported EventEmitter method"),
+            dispatchKey("emit") => if (eq(u8, name, "emit")) NodeEvents.emitterSubMethod("emit", base, ee, args) else fail("unsupported EventEmitter method"),
+            dispatchKey("listeners") => if (eq(u8, name, "listeners")) NodeEvents.emitterSubMethod("listeners", base, ee, args) else fail("unsupported EventEmitter method"),
+            dispatchKey("eventNames") => if (eq(u8, name, "eventNames")) NodeEvents.emitterSubMethod("eventNames", base, ee, args) else fail("unsupported EventEmitter method"),
+            dispatchKey("addListener") => if (eq(u8, name, "addListener")) NodeEvents.emitterSubMethod("addListener", base, ee, args) else fail("unsupported EventEmitter method"),
+            dispatchKey("rawListeners") => if (eq(u8, name, "rawListeners")) NodeEvents.emitterSubMethod("rawListeners", base, ee, args) else fail("unsupported EventEmitter method"),
+            dispatchKey("listenerCount") => if (eq(u8, name, "listenerCount")) NodeEvents.emitterSubMethod("listenerCount", base, ee, args) else fail("unsupported EventEmitter method"),
+            dispatchKey("removeListener") => if (eq(u8, name, "removeListener")) NodeEvents.emitterSubMethod("removeListener", base, ee, args) else fail("unsupported EventEmitter method"),
+            dispatchKey("prependListener") => if (eq(u8, name, "prependListener")) NodeEvents.emitterSubMethod("prependListener", base, ee, args) else fail("unsupported EventEmitter method"),
+            dispatchKey("setMaxListeners") => if (eq(u8, name, "setMaxListeners")) NodeEvents.emitterSubMethod("setMaxListeners", base, ee, args) else fail("unsupported EventEmitter method"),
+            dispatchKey("getMaxListeners") => if (eq(u8, name, "getMaxListeners")) NodeEvents.emitterSubMethod("getMaxListeners", base, ee, args) else fail("unsupported EventEmitter method"),
+            dispatchKey("removeAllListeners") => if (eq(u8, name, "removeAllListeners")) NodeEvents.emitterSubMethod("removeAllListeners", base, ee, args) else fail("unsupported EventEmitter method"),
+            dispatchKey("prependOnceListener") => if (eq(u8, name, "prependOnceListener")) NodeEvents.emitterSubMethod("prependOnceListener", base, ee, args) else fail("unsupported EventEmitter method"),
+            else => fail("unsupported EventEmitter method"),
+        };
+    }
     fn dispatchClassMethod(name: []const u8, base: V, args: []const V) V {
         const c = base.collection;
         const kind: Class.Kind = if (c.is_class) .static_method else .method;
@@ -317,10 +340,7 @@ const Builtins = struct {
         if (comptime feat.events) if (!c.is_class) if (c.lookup("\x00ee")) |ee_sl| {
             defer base.drop();
             defer release(args);
-            inline for (.{ "on", "addListener", "once", "prependListener", "prependOnceListener", "off", "removeListener", "removeAllListeners", "emit", "listenerCount", "eventNames", "listeners", "rawListeners", "setMaxListeners", "getMaxListeners" }) |em| {
-                if (eq(u8, name, em)) return NodeEvents.emitterSubMethod(em, base, ee_sl.*, args);
-            }
-            fail("unsupported EventEmitter method");
+            return dispatchEmitterMethod(name, base, ee_sl.*, args);
         };
         if (c.has_proto) if (CallableProps.lookupProtoProp(base, c, name)) |fv| return CallableProps.invokeVal(fv, base, args);
         base.drop();

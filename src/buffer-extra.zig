@@ -6,8 +6,7 @@ const BufferExtra = struct {
         defer Builtins.release(args);
         const raw = BinaryViews.extractBytes(Builtins.arg(args, 0)) orelse
             return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"input\" argument must be an instance of ArrayBuffer or ArrayBufferView");
-        for (raw) |b| if (b >= 0x80) return boolean(false);
-        return boolean(true);
+        return boolean(BufferBuiltin.isAscii64(raw));
     }
     fn isUtf8(args: []const V) V {
         defer Builtins.release(args);

@@ -274,6 +274,7 @@ const TextCodecBuiltin = struct {
         }
         if (tc.label == .windows1252) {
             if (!stream) tc.bom_seen = false;
+            if (BufferBuiltin.isAscii64(bytes)) return BufferBuiltin.allocAsciiString(bytes);
             return String.adopt(decodeWin1252(bytes));
         }
         if (!tc.ignore_bom and !tc.bom_seen) {
@@ -288,6 +289,11 @@ const TextCodecBuiltin = struct {
             } else if (bytes.len > 0) {
                 tc.bom_seen = true;
             }
+        }
+        if (BufferBuiltin.isAscii64(bytes)) {
+            tc.pending_len = 0;
+            if (!stream) tc.bom_seen = false;
+            return BufferBuiltin.allocAsciiString(bytes);
         }
         const decoded = decodeUtf8Stream(bytes, tc.fatal, stream, &tc.pending_buf, &tc.pending_len) orelse {
             if (!stream) {

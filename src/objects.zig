@@ -13,11 +13,37 @@ const Objects = struct {
     fn lessIndex(_: void, a: IndexPair, b: IndexPair) bool {
         return a.index < b.index;
     }
-    // ECMA-262 OrdinaryOwnPropertyKeys (string keys only): ascending canonical array indices first,
-    // followed by all other visible string keys in chronological insertion order. Skips private #keys
-    // and deduplicates object-literal getter/setter keys.
+    inline fn isPureShapeNoIndex(c: *const Collection) bool {
+        if (c.shape_id == 0 or c.is_error or c.has_accessor or c.has_proto) return false;
+        var i: usize = 0;
+        while (i < c.items.len) : (i += 2) {
+            if (c.items[i] != .str) return false;
+            const kb = c.items[i].str.bytes;
+            if (kb.len == 0 or kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and arrayIndex(kb) != null)) return false;
+        }
+        return true;
+    }
+    fn freeKeys(keys: []V) void {
+        Builtins.release(keys);
+        allocator.free(keys);
+    }
+    fn assignChecked(dst: *Collection, dst_owner: ?*Collection, key: V, val: V) bool {
+        if (dst_owner) |o| if (val.storage()) |n| {
+            Collection.epoch += 1;
+            if (n.reaches(o)) fail("cyclic reference");
+        };
+        dst.assignProp(key, val);
+        return pending == null;
+    }
+    // ECMA-262 OrdinaryOwnPropertyKeys (string keys only): array indices ascending, then insertion order.
     fn ownVisibleKeys(c: *const Collection, skip_error_hidden: bool) []V {
         const items = c.items;
+        if (items.len == 0) return allocator.alloc(V, 0) catch @panic("out of memory");
+        if (!skip_error_hidden and isPureShapeNoIndex(c)) {
+            const out = allocator.alloc(V, items.len >> 1) catch @panic("out of memory");
+            for (out, 0..) |*slot, k| slot.* = RtHelpers.makeStr(items[k << 1].str.bytes);
+            return out;
+        }
         var seen: std.ArrayList([]const u8) = .empty;
         defer seen.deinit(allocator);
         var numeric_count: usize = 0;
@@ -110,13 +136,18 @@ const Objects = struct {
         const text = Collection.property(v, &buf);
         return String.adopt(allocator.dupe(u8, text) catch @panic("out of memory"));
     }
+    inline fn pushEnum(comptime mode: IterMode, out: *std.ArrayList(V), key: V, val: V) void {
+        const item: V = switch (mode) {
+            .keys => key,
+            .values => val,
+            .entries => Collection.make(true, &.{ key, val }),
+        };
+        out.append(allocator, item) catch @panic("out of memory");
+    }
     fn enumCallable(comptime mode: IterMode, c: Callable, out_items: *std.ArrayList(V)) bool {
         const p = CallableProps.getProps(c) orelse return true;
         const keys = ownVisibleKeys(p, false);
-        defer {
-            Builtins.release(keys);
-            allocator.free(keys);
-        }
+        defer freeKeys(keys);
         for (keys) |kv| {
             if (eq(u8, kv.str.bytes, "prototype")) continue;
             if (comptime mode == .keys) {
@@ -144,14 +175,7 @@ const Objects = struct {
         if (obj == .str) {
             const s = Builtins.units(obj.str.bytes);
             defer allocator.free(s);
-            for (0..s.len) |i| {
-                const item: V = switch (mode) {
-                    .keys => indexKey(i),
-                    .values => Builtins.fromUnits(s[i..][0..1]),
-                    .entries => Collection.make(true, &.{ indexKey(i), Builtins.fromUnits(s[i..][0..1]) }),
-                };
-                out_items.append(allocator, item) catch @panic("out of memory");
-            }
+            for (0..s.len) |i| pushEnum(mode, &out_items, if (mode == .values) .undef else indexKey(i), if (mode == .keys) .undef else Builtins.fromUnits(s[i..][0..1]));
             return Collection.make(true, out_items.items);
         }
         if (obj == .callable) {
@@ -161,14 +185,7 @@ const Objects = struct {
         const c = obj.collection;
         switch (c.kind) {
             .array => {
-                for (c.items, 0..) |val, i| {
-                    const item: V = switch (mode) {
-                        .keys => indexKey(i),
-                        .values => val.read(),
-                        .entries => Collection.make(true, &.{ indexKey(i), val.read() }),
-                    };
-                    out_items.append(allocator, item) catch @panic("out of memory");
-                }
+                for (c.items, 0..) |val, i| pushEnum(mode, &out_items, if (mode == .values) .undef else indexKey(i), if (mode == .keys) .undef else val.read());
                 if (c.arrayExtras()) |ex| {
                     if (ex.match_index) |idx| {
                         const inp: V = if (ex.match_input) |iv| iv.read() else .undef;
@@ -180,23 +197,28 @@ const Objects = struct {
                             .{ .k = "input", .v = inp },
                             .{ .k = "groups", .v = grp },
                         };
-                        for (extras) |ex_item| {
-                            const item: V = switch (mode) {
-                                .keys => str(ex_item.k),
-                                .values => ex_item.v.read(),
-                                .entries => Collection.make(true, &.{ str(ex_item.k), ex_item.v.read() }),
-                            };
-                            out_items.append(allocator, item) catch @panic("out of memory");
-                        }
+                        for (extras) |ex_item| pushEnum(mode, &out_items, str(ex_item.k), if (mode == .keys) .undef else ex_item.v.read());
                     }
                 }
             },
             .object => {
-                const keys = ownVisibleKeys(c, c.is_error);
-                defer {
-                    Builtins.release(keys);
-                    allocator.free(keys);
+                if (isPureShapeNoIndex(c)) {
+                    const count = c.items.len >> 1;
+                    if (count == 0) return Collection.make(true, &.{});
+                    const arr = Collection.make(true, &.{});
+                    arr.collection.allocItems(count);
+                    for (arr.collection.items, 0..) |*slot, k| {
+                        const i = k << 1;
+                        slot.* = switch (mode) {
+                            .keys => c.items[i].read(),
+                            .values => c.items[i + 1].read(),
+                            .entries => Collection.make(true, &.{ c.items[i].read(), c.items[i + 1].read() }),
+                        };
+                    }
+                    return arr;
                 }
+                const keys = ownVisibleKeys(c, c.is_error);
+                defer freeKeys(keys);
                 for (keys) |kv| {
                     if (comptime mode == .keys) {
                         out_items.append(allocator, kv.read()) catch @panic("out of memory");
@@ -213,29 +235,13 @@ const Objects = struct {
                 }
             },
             .bytes => if (comptime feat.binary) {
-                const slice = c.data.bytes.?.slice();
-                for (slice, 0..) |b, i| {
-                    const item: V = switch (mode) {
-                        .keys => indexKey(i),
-                        .values => num(@floatFromInt(b)),
-                        .entries => Collection.make(true, &.{ indexKey(i), num(@floatFromInt(b)) }),
-                    };
-                    out_items.append(allocator, item) catch @panic("out of memory");
-                }
+                for (c.data.bytes.?.slice(), 0..) |b, i| pushEnum(mode, &out_items, if (mode == .values) .undef else indexKey(i), if (mode == .keys) .undef else num(@floatFromInt(b)));
             },
             .typed_array => if (comptime feat.binary) {
                 const ta = c.data.typed_array.?;
                 for (0..ta.len) |i| {
-                    const v = if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, i) else num(ta.getElem(i));
-                    const item: V = switch (mode) {
-                        .keys => blk: {
-                            v.drop();
-                            break :blk indexKey(i);
-                        },
-                        .values => v,
-                        .entries => Collection.make(true, &.{ indexKey(i), v }),
-                    };
-                    out_items.append(allocator, item) catch @panic("out of memory");
+                    const v = if (mode == .keys) V.undef else if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, i) else num(ta.getElem(i));
+                    pushEnum(mode, &out_items, if (mode == .values) .undef else indexKey(i), v);
                 }
             },
             .proxy => if (comptime feat.proxy) if (!ProxyHooks.proxyEnum(mode, obj, &out_items)) return .undef,
@@ -298,10 +304,7 @@ const Objects = struct {
                 const sc = CallableProps.getProps(src.callable) orelse continue;
                 if (sc.id == dst.id) continue;
                 const keys = ownVisibleKeys(sc, false);
-                defer {
-                    Builtins.release(keys);
-                    allocator.free(keys);
-                }
+                defer freeKeys(keys);
                 for (keys) |kv| {
                     if (eq(u8, kv.str.bytes, "prototype")) continue;
                     const val = LangOps.readOwnProp(.{ .collection = sc }, kv.str.bytes) orelse .undef;
@@ -309,12 +312,7 @@ const Objects = struct {
                         val.drop();
                         return .undef;
                     }
-                    if (dst_owner) |o| if (val.storage()) |n| {
-                        Collection.epoch += 1;
-                        if (n.reaches(o)) fail("cyclic reference");
-                    };
-                    dst.assignProp(kv.read(), val);
-                    if (pending != null) return .undef;
+                    if (!assignChecked(dst, dst_owner, kv.read(), val)) return .undef;
                 }
                 continue;
             }
@@ -346,23 +344,20 @@ const Objects = struct {
                 },
                 .object => {
                     if (sc.id == dst.id) continue;
-                    const keys = ownVisibleKeys(sc, sc.is_error);
-                    defer {
-                        Builtins.release(keys);
-                        allocator.free(keys);
+                    if (dst.kind == .object and !dst.has_accessor and !dst.has_proto and isPureShapeNoIndex(sc)) {
+                        var i: usize = 0;
+                        while (i < sc.items.len) : (i += 2) if (!assignChecked(dst, dst_owner, sc.items[i].read(), sc.items[i + 1].read())) return .undef;
+                        continue;
                     }
+                    const keys = ownVisibleKeys(sc, sc.is_error);
+                    defer freeKeys(keys);
                     for (keys) |kv| {
                         const val = LangOps.readOwnProp(src, kv.str.bytes) orelse .undef;
                         if (pending != null) {
                             val.drop();
                             return .undef;
                         }
-                        if (dst_owner) |o| if (val.storage()) |n| {
-                            Collection.epoch += 1;
-                            if (n.reaches(o)) fail("cyclic reference");
-                        };
-                        dst.assignProp(kv.read(), val);
-                        if (pending != null) return .undef;
+                        if (!assignChecked(dst, dst_owner, kv.read(), val)) return .undef;
                     }
                     if (comptime feat.symbol) {
                         var si: usize = 0;

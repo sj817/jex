@@ -1,6 +1,5 @@
 // Native ECMAScript Promise, FIFO microtask queue, and AsyncFrame runtime.
 const PromiseStatus = enum { pending, fulfilled, rejected };
-
 const Reaction = struct {
     on_fulfilled: ?V = null,
     on_rejected: ?V = null,
@@ -16,47 +15,50 @@ const Reaction = struct {
     }
 };
 const PromiseState = struct {
-    const max_pool: usize = 1024;
-    var pool: [max_pool]*PromiseState = undefined;
-    var pool_len: usize = 0;
+    const max_pool: usize = 256;
+    var free_head: ?*PromiseState = null;
+    var free_len: usize = 0;
+    next_free: ?*PromiseState = null,
     status: PromiseStatus = .pending,
     value: V = .undef,
     handled: bool = false,
     reactions: std.ArrayList(Reaction) = .empty,
     fn alloc() *PromiseState {
-        if (pool_len > 0) {
-            pool_len -= 1;
-            return pool[pool_len];
+        if (free_head) |ps| {
+            free_head = ps.next_free;
+            free_len -= 1;
+            ps.next_free = null;
+            return ps;
         }
         const ps = allocator.create(PromiseState) catch @panic("out of memory");
         ps.* = .{};
         return ps;
     }
     fn deinit(self: *PromiseState) void {
-        const val = self.value;
-        self.value = .undef;
-        val.drop();
+        self.value.replace(.undef);
         for (self.reactions.items) |r| r.deinit();
-        if (!Microtasks.pool_closed and pool_len < max_pool) {
+        if (!Microtasks.pool_closed and free_len < max_pool) {
             self.status = .pending;
             self.handled = false;
             if (self.reactions.capacity > 8) {
                 self.reactions.deinit(allocator);
                 self.reactions = .empty;
             } else self.reactions.clearRetainingCapacity();
-            pool[pool_len] = self;
-            pool_len += 1;
+            self.next_free = free_head;
+            free_head = self;
+            free_len += 1;
             return;
         }
         self.reactions.deinit(allocator);
         allocator.destroy(self);
     }
     fn drainPool() void {
-        while (pool_len > 0) {
-            pool_len -= 1;
-            pool[pool_len].reactions.deinit(allocator);
-            allocator.destroy(pool[pool_len]);
+        while (free_head) |ps| {
+            free_head = ps.next_free;
+            ps.reactions.deinit(allocator);
+            allocator.destroy(ps);
         }
+        free_len = 0;
     }
 };
 const AsyncFrame = struct {
@@ -145,16 +147,15 @@ const AsyncFrame = struct {
         }
         allocator.destroy(self);
     }
-    fn takeResumeFlag(self: *AsyncFrame, flag: *bool) ?V {
-        if (!flag.*) return null;
-        flag.* = false;
+    fn takeResumeThrow(self: *AsyncFrame) ?V {
+        if (!self.resume_throw) return null;
+        self.resume_throw = false;
         return self.takeResumeVal();
     }
-    fn takeResumeThrow(self: *AsyncFrame) ?V {
-        return self.takeResumeFlag(&self.resume_throw);
-    }
     fn takeResumeReturn(self: *AsyncFrame) ?V {
-        return self.takeResumeFlag(&self.resume_return);
+        if (!self.resume_return) return null;
+        self.resume_return = false;
+        return self.takeResumeVal();
     }
     fn takeResumeVal(self: *AsyncFrame) V {
         const val = self.resume_val;
@@ -201,13 +202,11 @@ const AsyncFrame = struct {
         return out_v;
     }
 };
-
 const Microtasks = struct {
     const Job = union(enum) {
         callback: V,
         reaction: struct { reaction: Reaction, value: V, is_reject: bool },
         adopt: struct { source: *Collection, target: *Collection },
-
         fn drop(self: Job) void {
             switch (self) {
                 .callback => |cb| cb.drop(),
@@ -222,7 +221,6 @@ const Microtasks = struct {
             }
         }
     };
-
     const QueuedJob = struct {
         job: Job,
         als_ctx: ?*AsyncCtxSnapshot = null,
@@ -231,18 +229,45 @@ const Microtasks = struct {
             if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(self.als_ctx);
         }
     };
-    const NextTickEntry = struct {
-        cb: V,
-        als_ctx: ?*AsyncCtxSnapshot = null,
-        fn drop(self: NextTickEntry) void {
-            self.cb.drop();
-            if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(self.als_ctx);
+    const Kfifo = struct {
+        buf: []QueuedJob = &.{},
+        head: usize = 0,
+        tail: usize = 0,
+        fn grow(q: *Kfifo) void {
+            const cap = q.buf.len;
+            const nb = allocator.alloc(QueuedJob, if (cap == 0) 64 else cap << 1) catch @panic("out of memory");
+            if (cap > 0) {
+                const n = q.tail -% q.head;
+                const st = q.head & (cap - 1);
+                const f = @min(n, cap - st);
+                @memcpy(nb[0..f], q.buf[st .. st + f]);
+                if (n > f) @memcpy(nb[f..n], q.buf[0 .. n - f]);
+                allocator.free(q.buf);
+                q.* = .{ .buf = nb, .head = 0, .tail = n };
+                return;
+            }
+            q.buf = nb;
+        }
+        inline fn push(q: *Kfifo, item: QueuedJob) void {
+            if (q.buf.len == 0 or (q.tail -% q.head) == q.buf.len) q.grow();
+            q.buf[q.tail & (q.buf.len - 1)] = item;
+            q.tail +%= 1;
+        }
+        inline fn pop(q: *Kfifo) ?QueuedJob {
+            if (q.head == q.tail) return null;
+            const item = q.buf[q.head & (q.buf.len - 1)];
+            q.head +%= 1;
+            if (q.head == q.tail) q.* = .{ .buf = q.buf };
+            return item;
+        }
+        fn deinit(q: *Kfifo) void {
+            while (q.pop()) |item| item.drop();
+            if (q.buf.len > 0) allocator.free(q.buf);
+            q.* = .{};
         }
     };
-    var queue: std.ArrayList(QueuedJob) = .empty;
-    var head: usize = 0;
-    var next_ticks: std.ArrayList(NextTickEntry) = .empty;
-    var nt_head: usize = 0;
+    var queue: Kfifo = .{};
+    var next_ticks: Kfifo = .{};
     var unhandled: std.ArrayList(*Collection) = .empty;
     var suspended: std.ArrayList(*AsyncFrame) = .empty;
     var pool_closed: bool = false;
@@ -261,10 +286,10 @@ const Microtasks = struct {
     }
     fn enqueue(job: Job) void {
         const snap = if (comptime feat.als_diag) if (job == .callback) AsyncLocalRuntime.capture() else null else null;
-        queue.append(allocator, .{ .job = job, .als_ctx = snap }) catch @panic("out of memory");
+        queue.push(.{ .job = job, .als_ctx = snap });
     }
     fn enqueueNextTick(cb: V) void {
-        next_ticks.append(allocator, .{ .cb = cb, .als_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.capture() else null }) catch @panic("out of memory");
+        next_ticks.push(.{ .job = .{ .callback = cb }, .als_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.capture() else null });
     }
     fn trackUnhandled(p: *Collection) void {
         if (p.data.promise.?.handled) return;
@@ -281,10 +306,8 @@ const Microtasks = struct {
     }
     fn runReaction(r: Reaction, value: V, is_reject: bool) void {
         const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(r.als_ctx) else null;
-        defer if (comptime feat.als_diag) {
-            AsyncLocalRuntime.restore(prev_ctx);
-            AsyncLocalRuntime.dropSnap(r.als_ctx);
-        };
+        defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
+        defer if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(r.als_ctx);
         if (r.async_frame) |af_col| {
             defer af_col.drop();
             const af = af_col.data.async_frame.?;
@@ -301,11 +324,10 @@ const Microtasks = struct {
         if (handler) |fn_v| {
             defer fn_v.drop();
             const res = fn_v.callable.call(&.{value});
-            if (process_exiting) {
+            if (process_exiting) return {
                 res.drop();
                 if (child) |c| c.drop();
-                return;
-            }
+            };
             if (pending != null) {
                 res.drop();
                 const err = Flow.caught();
@@ -324,50 +346,34 @@ const Microtasks = struct {
             c.drop();
         } else value.drop();
     }
-    fn runAdopt(source: *Collection, target: *Collection) void {
-        defer source.drop();
-        defer target.drop();
-        PromiseBuiltin.attachReaction(source, .{ .child = target.read().collection });
-    }
     fn hasPending() bool {
-        return nt_head < next_ticks.items.len or head < queue.items.len;
+        return next_ticks.head != next_ticks.tail or queue.head != queue.tail;
+    }
+    fn runCallback(entry_q: QueuedJob) void {
+        defer entry_q.drop();
+        const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(entry_q.als_ctx) else null;
+        defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
+        entry_q.job.callback.callable.call(&.{}).drop();
     }
     fn drainNextTicks() void {
-        while (!process_exiting and nt_head < next_ticks.items.len) {
-            const item = next_ticks.items[nt_head];
-            nt_head += 1;
-            if (nt_head == next_ticks.items.len) {
-                nt_head = 0;
-                next_ticks.clearRetainingCapacity();
-            }
-            defer item.drop();
-            const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(item.als_ctx) else null;
-            defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
-            item.cb.callable.call(&.{}).drop();
-            if (process_exiting or pending != null) break;
-        }
+        while (!process_exiting and pending == null) runCallback(next_ticks.pop() orelse break);
     }
     fn drainTick() void {
         while (!process_exiting and hasPending()) {
             drainNextTicks();
-            if (process_exiting or pending != null or head >= queue.items.len) break;
-            const entry_q = queue.items[head];
-            head += 1;
-            if (head == queue.items.len) {
-                head = 0;
-                queue.clearRetainingCapacity();
-            }
+            if (process_exiting or pending != null) break;
+            const entry_q = queue.pop() orelse break;
             switch (entry_q.job) {
-                .callback => |cb| {
-                    defer cb.drop();
-                    defer if (comptime feat.als_diag) AsyncLocalRuntime.dropSnap(entry_q.als_ctx);
-                    const prev_ctx = if (comptime feat.als_diag) AsyncLocalRuntime.enter(entry_q.als_ctx) else null;
-                    defer if (comptime feat.als_diag) AsyncLocalRuntime.restore(prev_ctx);
-                    cb.callable.call(&.{}).drop();
+                .callback => {
+                    runCallback(entry_q);
                     if (process_exiting or pending != null) break;
                 },
                 .reaction => |rj| runReaction(rj.reaction, rj.value, rj.is_reject),
-                .adopt => |ad| runAdopt(ad.source, ad.target),
+                .adopt => |ad| {
+                    defer ad.source.drop();
+                    defer ad.target.drop();
+                    PromiseBuiltin.attachReaction(ad.source, .{ .child = ad.target.read().collection });
+                },
             }
         }
     }
@@ -380,16 +386,9 @@ const Microtasks = struct {
     }
     fn cleanup() void {
         pool_closed = true;
-        while (nt_head < next_ticks.items.len) : (nt_head += 1) next_ticks.items[nt_head].drop();
-        nt_head = 0;
-        next_ticks.deinit(allocator);
-        next_ticks = .empty;
-        while (head < queue.items.len) : (head += 1) queue.items[head].drop();
-        head = 0;
-        queue.deinit(allocator);
-        queue = .empty;
-        while (suspended.items.len > 0) {
-            const af = suspended.pop().?;
+        next_ticks.deinit();
+        queue.deinit();
+        while (suspended.pop()) |af| {
             af.is_suspended = false;
             af.clear();
         }
@@ -415,12 +414,11 @@ const PromiseBuiltin = struct {
     fn settleFn(frame: Frame, comptime is_reject: bool) V {
         defer frame.releaseExtra(1);
         const val = Builtins.arg(frame.args, 0);
-        const settled = frame.env[1].collection;
-        if (settled.items[0].boolean) {
+        if (frame.env[1].collection.items[0].boolean) {
             val.drop();
             return .undef;
         }
-        settled.items[0] = boolean(true);
+        frame.env[1].collection.items[0] = boolean(true);
         if (is_reject) rejectPromise(frame.env[0].collection, val) else resolvePromise(frame.env[0].collection, val);
         return .undef;
     }
@@ -476,10 +474,9 @@ const PromiseBuiltin = struct {
         checkCycle(p, reason);
         ps.status = .rejected;
         ps.value = reason;
-        if (ps.reactions.items.len == 0) Microtasks.trackUnhandled(p) else {
-            ps.handled = true;
-            dispatchReactions(ps, true);
-        }
+        if (ps.reactions.items.len == 0) return Microtasks.trackUnhandled(p);
+        ps.handled = true;
+        dispatchReactions(ps, true);
     }
     fn attachReaction(p: *Collection, r_in: Reaction) void {
         var r = r_in;

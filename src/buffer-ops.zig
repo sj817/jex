@@ -15,7 +15,11 @@ const BufferOps = struct {
         if (first != .str) return Flow.throwError("TypeError", "Argument must be a string or Buffer");
         const enc = BufferBuiltin.parseEncoding(Builtins.arg(args, 1)) orelse
             return Flow.throwError("TypeError", "Unknown encoding");
-        const bytes = BufferBuiltin.encodeString(first.str.bytes, enc);
+        const s = first.str;
+        if (enc == .utf8) return Builtins.size(s.bytes.len);
+        if ((enc == .ascii or enc == .latin1) and String.isAscii(s)) return Builtins.size(s.bytes.len);
+        if (enc == .utf16le and String.isAscii(s)) return Builtins.size(s.bytes.len * 2);
+        const bytes = BufferBuiltin.encodeString(s.bytes, enc);
         defer allocator.free(bytes);
         return Builtins.size(bytes.len);
     }

@@ -73,11 +73,86 @@ const CollectionPayload = union {
 };
 
 const CollectionPool = struct {
-    const Block4 = struct { col: Collection, tail: [4]V };
-    const Block8 = struct { col: Collection, tail: [8]V };
-    const Block16 = struct { col: Collection, tail: [16]V };
-    const Bucket = struct { head: ?*Collection = null, count: usize = 0 };
-    var buckets: [4]Bucket = @splat(.{});
+    fn SlabClass(comptime tail_len: usize, comptime max_mag: usize) type {
+        return struct {
+            const Self = @This();
+            const Node = if (tail_len == 0)
+                struct { col: Collection, slab: *Slab, slot_idx: u8 }
+            else
+                struct { col: Collection, tail: [tail_len]V, slab: *Slab, slot_idx: u8 };
+            const Slab = struct {
+                free_mask: u64 = ~@as(u64, 0),
+                partial_next: ?*Slab = null,
+                all_next: ?*Slab = null,
+                slots: [64]Node = undefined,
+            };
+            head: ?*Collection = null,
+            count: usize = 0,
+            partial: ?*Slab = null,
+            all_slabs: ?*Slab = null,
+
+            inline fn pop(self: *Self) *Node {
+                if (self.head) |c| {
+                    self.head = c.props;
+                    self.count -= 1;
+                    return @fieldParentPtr("col", c);
+                }
+                if (self.partial) |s| {
+                    const bit: u6 = @intCast(@ctz(s.free_mask));
+                    s.free_mask &= s.free_mask - 1;
+                    if (s.free_mask == 0) {
+                        self.partial = s.partial_next;
+                        s.partial_next = null;
+                    }
+                    const node = &s.slots[bit];
+                    node.slab = s;
+                    node.slot_idx = bit;
+                    return node;
+                }
+                return @call(.never_inline, popNewSlab, .{self});
+            }
+            fn popNewSlab(self: *Self) *Node {
+                const s = allocator.create(Slab) catch @panic("out of memory");
+                s.* = .{ .free_mask = ~@as(u64, 1), .partial_next = self.partial, .all_next = self.all_slabs };
+                self.partial = s;
+                self.all_slabs = s;
+                const node = &s.slots[0];
+                node.slab = s;
+                node.slot_idx = 0;
+                return node;
+            }
+            inline fn push(self: *Self, col: *Collection) void {
+                if (self.count < max_mag) {
+                    col.props = self.head;
+                    self.head = col;
+                    self.count += 1;
+                    return;
+                }
+                const node: *Node = @fieldParentPtr("col", col);
+                const s = node.slab;
+                const was_full = s.free_mask == 0;
+                s.free_mask |= @as(u64, 1) << @intCast(node.slot_idx);
+                if (was_full) {
+                    s.partial_next = self.partial;
+                    self.partial = s;
+                }
+            }
+            fn drain(self: *Self) void {
+                var cur = self.all_slabs;
+                while (cur) |s| {
+                    const next = s.all_next;
+                    allocator.destroy(s);
+                    cur = next;
+                }
+                self.* = .{};
+            }
+        };
+    }
+
+    var pool0: SlabClass(0, 2048) = .{};
+    var pool4: SlabClass(4, 2048) = .{};
+    var pool8: SlabClass(8, 1024) = .{};
+    var pool16: SlabClass(16, 1024) = .{};
 
     inline fn initPayload(kind: CollectionKind) CollectionPayload {
         return switch (kind) {
@@ -87,44 +162,21 @@ const CollectionPool = struct {
             else => .{ .none = {} },
         };
     }
-    inline fn popBlock(comptime B: type, b: *Bucket) *B {
-        if (b.head) |c| {
-            b.head = c.props;
-            b.count -= 1;
-            return if (comptime B == Collection) c else @fieldParentPtr("col", c);
-        }
-        return allocator.create(B) catch @panic("out of memory");
-    }
-    inline fn pushBlock(comptime B: type, self: *Collection, b: *Bucket, comptime max_n: usize) void {
-        if (b.count < max_n) {
-            self.props = b.head;
-            b.head = self;
-            b.count += 1;
-        } else allocator.destroy(if (comptime B == Collection) self else @as(*B, @fieldParentPtr("col", self)));
-    }
-    fn drainBlock(comptime B: type, b: *Bucket) void {
-        while (b.head) |c| {
-            b.head = c.props;
-            allocator.destroy(if (comptime B == Collection) c else @as(*B, @fieldParentPtr("col", c)));
-        }
-        b.count = 0;
-    }
-
     fn allocCap(kind: CollectionKind, len: usize, min_cap: usize, id: u64) *Collection {
         const is_seq = kind == .array or kind == .object;
         const need_items: usize = if (is_seq) len else 0;
         const want_cap: usize = if (is_seq) @max(len, min_cap) else 0;
         const init_data = initPayload(kind);
         if (want_cap == 0) {
-            const self = popBlock(Collection, &buckets[0]);
-            self.* = .{ .kind = kind, .id = id, .items = &.{}, .cap = 0, .inline_bucket = 1, .inline_attached = false, .data = init_data };
-            return self;
+            const node = pool0.pop();
+            node.col = .{ .kind = kind, .id = id, .items = &.{}, .cap = 0, .inline_bucket = 1, .inline_attached = false, .data = init_data };
+            return &node.col;
         }
-        inline for (.{ .{ Block4, 4, 2, 1 }, .{ Block8, 8, 3, 2 }, .{ Block16, 16, 4, 3 } }) |spec| {
+        inline for (.{ .{ &pool4, 4, 2 }, .{ &pool8, 8, 3 }, .{ &pool16, 16, 4 } }) |spec| {
             if (want_cap <= spec[1]) {
-                const blk_ptr = popBlock(spec[0], &buckets[spec[3]]);
-                blk_ptr.col = .{ .kind = kind, .id = id, .items = blk_ptr.tail[0..need_items], .cap = spec[1], .inline_bucket = spec[2], .inline_attached = true, .data = init_data };
-                return &blk_ptr.col;
+                const node = spec[0].pop();
+                node.col = .{ .kind = kind, .id = id, .items = node.tail[0..need_items], .cap = spec[1], .inline_bucket = spec[2], .inline_attached = true, .data = init_data };
+                return &node.col;
             }
         }
         const self = allocator.create(Collection) catch @panic("out of memory");
@@ -132,19 +184,17 @@ const CollectionPool = struct {
         self.* = .{ .kind = kind, .id = id, .items = items[0..need_items], .cap = @intCast(want_cap), .inline_bucket = 0, .inline_attached = false, .data = init_data };
         return self;
     }
-
     fn release(self: *Collection) void {
         switch (self.inline_bucket) {
-            1 => pushBlock(Collection, self, &buckets[0], 2048),
-            2 => pushBlock(Block4, self, &buckets[1], 2048),
-            3 => pushBlock(Block8, self, &buckets[2], 1024),
-            4 => pushBlock(Block16, self, &buckets[3], 1024),
+            1 => pool0.push(self),
+            2 => pool4.push(self),
+            3 => pool8.push(self),
+            4 => pool16.push(self),
             else => allocator.destroy(self),
         }
     }
-
     fn cleanup() void {
-        inline for (.{ Collection, Block4, Block8, Block16 }, 0..) |B, i| drainBlock(B, &buckets[i]);
+        inline for (.{ &pool0, &pool4, &pool8, &pool16 }) |p| p.drain();
     }
 
     fn cloneNoArc(self: *Collection) V {
@@ -228,19 +278,33 @@ const ArrayExtras = struct {
 };
 
 const PropIndex = struct {
-    // Each slot stores `pair_index + 1` (where `items[pair_index * 2]` is key), or 0 for empty.
+    // Each slot packs `(hash_tag << 24) | (pair_index + 1)`, or 0 for empty.
     slots: []u32,
     count: u32,
 
     const threshold_items: usize = 24; // Build hash index once object has >= 12 properties.
+    const idx_mask: u32 = 0x00ff_ffff;
+    const tag_mask: u32 = 0xff00_0000;
 
     inline fn hashKey(key: []const u8) u32 {
-        var h: u32 = 2166136261;
-        for (key) |b| {
-            h ^= b;
+        var h: u32 = 2166136261 ^ @as(u32, @truncate(key.len));
+        var i: usize = 0;
+        while (i + 4 <= key.len) : (i += 4) {
+            const w = std.mem.readInt(u32, key[i..][0..4], .little);
+            h = (h ^ w) *% 0x85eb_ca6b;
+            h = std.math.rotl(u32, h, 13);
+        }
+        while (i < key.len) : (i += 1) {
+            h ^= key[i];
             h *%= 16777619;
         }
+        h ^= h >> 16;
+        h *%= 0x7feb_352d;
+        h ^= h >> 15;
         return h;
+    }
+    inline fn hashTag(h: u32) u32 {
+        return h & tag_mask;
     }
     fn createFor(items: []const V) *PropIndex {
         const pairs = items.len >> 1;
@@ -262,16 +326,20 @@ const PropIndex = struct {
     }
     fn insertNoGrow(self: *PropIndex, items: []const V, key: []const u8, pair_idx: u32) void {
         const mask = self.slots.len - 1;
-        var pos = @as(usize, hashKey(key)) & mask;
+        const h = hashKey(key);
+        const tag = hashTag(h);
+        var pos = @as(usize, h) & mask;
         while (true) {
             const sl = self.slots[pos];
             if (sl == 0) {
-                self.slots[pos] = pair_idx + 1;
+                self.slots[pos] = tag | (pair_idx + 1);
                 self.count += 1;
                 return;
             }
-            const existing = items[@as(usize, sl - 1) * 2].str.bytes;
-            if (existing.len == key.len and (existing.ptr == key.ptr or std.mem.eql(u8, existing, key))) return;
+            if ((sl & tag_mask) == tag) {
+                const existing = items[@as(usize, (sl & idx_mask) - 1) * 2].str.bytes;
+                if (existing.len == key.len and (existing.ptr == key.ptr or std.mem.eql(u8, existing, key))) return;
+            }
             pos = (pos + 1) & mask;
         }
     }
@@ -283,7 +351,7 @@ const PropIndex = struct {
         self.count = 0;
         for (old) |sl| {
             if (sl == 0) continue;
-            const pair_idx = sl - 1;
+            const pair_idx = (sl & idx_mask) - 1;
             self.insertNoGrow(items, items[@as(usize, pair_idx) * 2].str.bytes, pair_idx);
         }
         allocator.free(old);
@@ -294,14 +362,18 @@ const PropIndex = struct {
     }
     inline fn lookup(self: *const PropIndex, items: []V, key: []const u8) ?*V {
         const mask = self.slots.len - 1;
-        var pos = @as(usize, hashKey(key)) & mask;
+        const h = hashKey(key);
+        const tag = hashTag(h);
+        var pos = @as(usize, h) & mask;
         while (true) {
             const sl = self.slots[pos];
             if (sl == 0) return null;
-            const idx = @as(usize, sl - 1) * 2;
-            const existing = items[idx].str.bytes;
-            if (existing.len == key.len and (existing.ptr == key.ptr or std.mem.eql(u8, existing, key)))
-                return &items[idx + 1];
+            if ((sl & tag_mask) == tag) {
+                const idx = @as(usize, (sl & idx_mask) - 1) * 2;
+                const existing = items[idx].str.bytes;
+                if (existing.len == key.len and (existing.ptr == key.ptr or std.mem.eql(u8, existing, key)))
+                    return &items[idx + 1];
+            }
             pos = (pos + 1) & mask;
         }
     }
@@ -412,24 +484,36 @@ const DefineIC = struct {
     from_shape: u32 = empty,
     to_shape: u32 = 0,
     slot_idx: u32 = 0,
+    from_shape2: u32 = empty,
+    to_shape2: u32 = 0,
+    slot_idx2: u32 = 0,
 
+    inline fn tryApply(c: *Collection, from_s: u32, to_s: u32, slot_i: u32, comptime key: []const u8, value: V) bool {
+        if (to_s == from_s) {
+            if (value == .collection) CollectionOps.checkCycleNamed(c, key, value);
+            c.items[slot_i].replace(value);
+            return true;
+        }
+        if (c.items.len == slot_i and c.cap >= slot_i + 2 and c.is_extensible) {
+            if (value == .collection) CollectionOps.checkCycleNamed(c, key, value);
+            const idx: usize = slot_i;
+            c.items = c.items.ptr[0 .. idx + 2];
+            c.items[idx] = str(key);
+            c.items[idx + 1] = value;
+            c.shape_id = to_s;
+            return true;
+        }
+        return false;
+    }
     inline fn defineStr(comptime own: bool, base: V, comptime key: []const u8, value: V, ic: *DefineIC) void {
         if (base == .collection) {
             const c = base.collection;
-            if (c.shape_id == ic.from_shape and !c.is_frozen and value != .callable) {
-                if (ic.to_shape == ic.from_shape) {
-                    if (value == .collection) CollectionOps.checkCycleNamed(c, key, value);
-                    c.items[ic.slot_idx].replace(value);
-                    return;
-                }
-                if (c.items.len == ic.slot_idx and c.cap >= ic.slot_idx + 2 and c.is_extensible) {
-                    if (value == .collection) CollectionOps.checkCycleNamed(c, key, value);
-                    const idx: usize = ic.slot_idx;
-                    c.items = c.items.ptr[0 .. idx + 2];
-                    c.items[idx] = str(key);
-                    c.items[idx + 1] = value;
-                    c.shape_id = ic.to_shape;
-                    return;
+            if (!c.is_frozen and value != .callable) {
+                const s = c.shape_id;
+                if (s == ic.from_shape) {
+                    if (tryApply(c, ic.from_shape, ic.to_shape, ic.slot_idx, key, value)) return;
+                } else if (s == ic.from_shape2) {
+                    if (tryApply(c, ic.from_shape2, ic.to_shape2, ic.slot_idx2, key, value)) return;
                 }
             }
         }
@@ -439,20 +523,32 @@ const DefineIC = struct {
         var can_cache = false;
         var prev_shape: u32 = 0;
         var prev_len: usize = 0;
-        if (base == .collection and ic.from_shape == empty) {
+        if (base == .collection and (ic.from_shape == empty or ic.from_shape2 == empty)) {
             const c = base.collection;
             prev_shape = c.shape_id;
             prev_len = c.items.len;
             const cls_ok = own or (if (c.class_id) |cid| Class.canCacheSet(cid) else true);
-            can_cache = c.kind == .object and prev_shape != 0 and !c.has_accessor and !c.has_proto and prev_len + 2 < PropIndex.threshold_items and cls_ok and !ShapeTable.isUnsafeSpecialKey(key) and !std.mem.eql(u8, key, "__proto__") and !std.mem.eql(u8, key, "constructor");
+            can_cache = c.kind == .object and prev_shape != 0 and prev_shape != ic.from_shape and prev_shape != ic.from_shape2 and !c.has_accessor and !c.has_proto and prev_len + 2 < PropIndex.threshold_items and cls_ok and !ShapeTable.isUnsafeSpecialKey(key) and !std.mem.eql(u8, key, "__proto__") and !std.mem.eql(u8, key, "constructor");
         }
         if (comptime own) LangOps.defineOwn(base, str(key), value) else CollectionOps.define(base, str(key), value);
         if (pending == null and can_cache) {
             const c = base.collection;
-            if (c.items.len == prev_len + 2 and c.shape_id != 0 and c.data.prop_index == null) {
-                ic.* = .{ .from_shape = prev_shape, .to_shape = c.shape_id, .slot_idx = @intCast(prev_len) };
-            } else if (c.items.len == prev_len and c.shape_id == prev_shape and !c.is_frozen) {
-                if (c.lookupIdx(key)) |vidx| ic.* = .{ .from_shape = prev_shape, .to_shape = prev_shape, .slot_idx = @intCast(vidx) };
+            const hit: ?[2]u32 = if (c.items.len == prev_len + 2 and c.shape_id != 0 and c.data.prop_index == null)
+                .{ c.shape_id, @intCast(prev_len) }
+            else if (c.items.len == prev_len and c.shape_id == prev_shape and !c.is_frozen)
+                if (c.lookupIdx(key)) |vidx| .{ prev_shape, @intCast(vidx) } else null
+            else
+                null;
+            if (hit) |h| {
+                if (ic.from_shape == empty) {
+                    ic.from_shape = prev_shape;
+                    ic.to_shape = h[0];
+                    ic.slot_idx = h[1];
+                } else {
+                    ic.from_shape2 = prev_shape;
+                    ic.to_shape2 = h[0];
+                    ic.slot_idx2 = h[1];
+                }
             }
         }
     }

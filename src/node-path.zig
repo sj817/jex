@@ -2,7 +2,6 @@
 const NodePath = struct {
     const builtin = @import("builtin");
     const native_win = builtin.os.tag == .windows;
-
     fn isSep(c: u8, win: bool) bool {
         return c == '/' or (win and c == '\\');
     }
@@ -20,7 +19,7 @@ const NodePath = struct {
     }
     fn rootLen(p: []const u8, win: bool) usize {
         if (p.len == 0) return 0;
-        if (!win) return if (p[0] == '/') 1 else 0;
+        if (!win) return @intFromBool(p[0] == '/');
         if (isDrive(p)) return if (p.len >= 3 and isSep(p[2], true)) 3 else 2;
         if (p.len >= 2 and isSep(p[0], true) and isSep(p[1], true)) {
             var i: usize = 2;
@@ -32,25 +31,17 @@ const NodePath = struct {
             }
             return p.len;
         }
-        return if (isSep(p[0], true)) 1 else 0;
+        return @intFromBool(isSep(p[0], true));
     }
     fn isAbsSlice(p: []const u8, win: bool) bool {
-        if (p.len == 0) return false;
-        if (!win) return p[0] == '/';
-        return isSep(p[0], true) or (isDrive(p) and p.len >= 3 and isSep(p[2], true));
+        return p.len > 0 and (if (!win) p[0] == '/' else isSep(p[0], true) or (isDrive(p) and p.len >= 3 and isSep(p[2], true)));
     }
-
     fn throwArgType(msg: []const u8) V {
-        const value = Collection.make(false, &.{
-            str("name"),    str("TypeError"),
-            str("message"), str(msg),
-            str("code"),    str("ERR_INVALID_ARG_TYPE"),
-        });
-        value.collection.is_error = true;
-        pending = value;
+        const v = Collection.make(false, &.{ str("name"), str("TypeError"), str("message"), str(msg), str("code"), str("ERR_INVALID_ARG_TYPE") });
+        v.collection.is_error = true;
+        pending = v;
         return .undef;
     }
-
     fn requireStr(args: []const V, i: usize) ?[]const u8 {
         const v = Builtins.arg(args, i);
         if (v != .str) {
@@ -59,166 +50,229 @@ const NodePath = struct {
         }
         return v.str.bytes;
     }
-
-    fn normalizeBody(body: []const u8, allow_above_root: bool, win: bool) []u8 {
-        var segs: std.ArrayList([]const u8) = .empty;
-        defer segs.deinit(allocator);
-        var i: usize = 0;
-        while (i < body.len) {
-            while (i < body.len and isSep(body[i], win)) i += 1;
-            const start = i;
-            while (i < body.len and !isSep(body[i], win)) i += 1;
-            const seg = body[start..i];
-            if (seg.len == 0 or std.mem.eql(u8, seg, ".")) continue;
-            if (std.mem.eql(u8, seg, "..")) {
-                if (segs.items.len > 0 and !std.mem.eql(u8, segs.items[segs.items.len - 1], "..")) {
-                    _ = segs.pop();
-                } else if (allow_above_root) {
-                    segs.append(allocator, "..") catch @panic("out of memory");
-                }
-            } else segs.append(allocator, seg) catch @panic("out of memory");
+    const sbo_cap: usize = 512;
+    fn finishStr(s: []const u8) V {
+        if (s.len == 0) return str("");
+        if (s.len == 1 and s[0] < 128) return str(ascii_chars[s[0]..][0..1]);
+        if (comptime use_arc) {
+            const mem = String.allocInline(s.len);
+            @memcpy(mem.dst, s);
+            const flag: usize = if (Builtins.isAscii(s)) 1 else 2;
+            @as(*String.Header, @ptrFromInt(mem.owner & ~@as(usize, 1))).alloc_len = s.len | (flag << String.len_shift);
+            return .{ .str = .{ .bytes = mem.dst, .owner = mem.owner } };
         }
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(allocator);
-        const sc = sepChar(win);
-        for (segs.items, 0..) |s, idx| {
-            if (idx > 0) out.append(allocator, sc) catch @panic("out of memory");
-            out.appendSlice(allocator, s) catch @panic("out of memory");
-        }
-        return out.toOwnedSlice(allocator) catch @panic("out of memory");
+        return String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
     }
-
-    fn normalizeSlice(p: []const u8, win: bool) []u8 {
-        if (p.len == 0) return allocator.dupe(u8, ".") catch @panic("out of memory");
+    fn normalizeCore(p: []const u8, win: bool, out: []u8, seg_stack: []usize) ?usize {
+        if (p.len == 0) return if (out.len == 0) null else blk: {
+            out[0] = '.';
+            break :blk 1;
+        };
         const rlen = rootLen(p, win);
+        if (rlen > out.len) return null;
         const abs = isAbsSlice(p, win);
         const trailing = isSep(p[p.len - 1], win);
-        const norm = normalizeBody(p[rlen..], !abs, win);
-        defer allocator.free(norm);
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(allocator);
-        for (p[0..rlen]) |c| out.append(allocator, if (win and c == '/') '\\' else c) catch @panic("out of memory");
-        out.appendSlice(allocator, norm) catch @panic("out of memory");
-        if (out.items.len == 0) {
-            out.append(allocator, '.') catch @panic("out of memory");
-        } else if (trailing and !isSep(out.items[out.items.len - 1], win) and !(rlen == 2 and out.items.len == 2)) {
-            out.append(allocator, sepChar(win)) catch @panic("out of memory");
+        const sc = sepChar(win);
+        for (p[0..rlen], 0..) |c, idx| out[idx] = if (win and c == '/') '\\' else c;
+        var pos: usize = rlen;
+        var top: usize = 0;
+        var i: usize = rlen;
+        while (i < p.len) {
+            while (i < p.len and isSep(p[i], win)) i += 1;
+            const st_i = i;
+            while (i < p.len and !isSep(p[i], win)) i += 1;
+            const seg = p[st_i..i];
+            if (seg.len == 0 or (seg.len == 1 and seg[0] == '.')) continue;
+            if (seg.len == 2 and seg[0] == '.' and seg[1] == '.') {
+                if (top > 0) {
+                    const s0 = seg_stack[top - 1];
+                    if (!(pos - s0 == 2 and out[s0] == '.' and out[s0 + 1] == '.')) {
+                        top -= 1;
+                        pos = if (top == 0) rlen else s0 - 1;
+                        continue;
+                    }
+                }
+                if (abs) continue;
+            }
+            if (top >= seg_stack.len or pos + @intFromBool(top > 0) + seg.len > out.len) return null;
+            if (top > 0) {
+                out[pos] = sc;
+                pos += 1;
+            }
+            seg_stack[top] = pos;
+            top += 1;
+            @memcpy(out[pos..][0..seg.len], seg);
+            pos += seg.len;
         }
-        return out.toOwnedSlice(allocator) catch @panic("out of memory");
+        if (pos == 0) {
+            if (out.len == 0) return null;
+            out[0] = '.';
+            pos = 1;
+        }
+        const tail: ?u8 = if (win and rlen == 2 and pos == 2 and !trailing) '.' else if (trailing and !isSep(out[pos - 1], win) and !(rlen == 2 and pos == 2)) sc else null;
+        if (tail) |tc| {
+            if (pos >= out.len) return null;
+            out[pos] = tc;
+            pos += 1;
+        }
+        return pos;
     }
-
+    fn normalizeIntoBuf(p: []const u8, win: bool, out: []u8) ?usize {
+        var segs: [64]usize = undefined;
+        return normalizeCore(p, win, out, &segs);
+    }
+    fn normalizeSlice(p: []const u8, win: bool) []u8 {
+        var max_segs: usize = 1;
+        for (p) |c| {
+            max_segs += @intFromBool(isSep(c, win));
+        }
+        const segs = allocator.alloc(usize, max_segs) catch @panic("out of memory");
+        defer allocator.free(segs);
+        const buf = allocator.alloc(u8, p.len + 2) catch @panic("out of memory");
+        const n = normalizeCore(p, win, buf, segs).?;
+        if (n == buf.len) return buf;
+        defer allocator.free(buf);
+        return allocator.dupe(u8, buf[0..n]) catch @panic("out of memory");
+    }
     fn isAbsolute(args: []const V, comptime win: bool) V {
         defer Builtins.release(args);
         const p = requireStr(args, 0) orelse return .undef;
         return boolean(isAbsSlice(p, win));
     }
-
     fn normalize(args: []const V, comptime win: bool) V {
         defer Builtins.release(args);
         const p = requireStr(args, 0) orelse return .undef;
+        var buf: [sbo_cap]u8 = undefined;
+        if (normalizeIntoBuf(p, win, &buf)) |n| return finishStr(buf[0..n]);
         return String.adopt(normalizeSlice(p, win));
     }
-
     fn join(args: []const V, comptime win: bool) V {
         defer Builtins.release(args);
         if (args.len == 0) return str(".");
-        var joined: std.ArrayList(u8) = .empty;
-        defer joined.deinit(allocator);
         const sc = sepChar(win);
+        var raw: [sbo_cap]u8 = undefined;
+        var norm: [sbo_cap]u8 = undefined;
+        var rpos: usize = 0;
+        var fits = true;
         for (args) |arg| {
             if (arg != .str) return throwArgType("The \"path\" argument must be of type string");
-            if (arg.str.bytes.len == 0) continue;
-            if (joined.items.len > 0) joined.append(allocator, sc) catch @panic("out of memory");
-            joined.appendSlice(allocator, arg.str.bytes) catch @panic("out of memory");
+            const b_s = arg.str.bytes;
+            if (b_s.len == 0) continue;
+            if (fits and rpos + @intFromBool(rpos > 0) + b_s.len <= sbo_cap) {
+                if (rpos > 0) {
+                    raw[rpos] = sc;
+                    rpos += 1;
+                }
+                @memcpy(raw[rpos..][0..b_s.len], b_s);
+                rpos += b_s.len;
+            } else fits = false;
         }
-        if (joined.items.len == 0) return str(".");
-        return String.adopt(normalizeSlice(joined.items, win));
+        if (fits) return if (rpos == 0) str(".") else if (normalizeIntoBuf(raw[0..rpos], win, &norm)) |n| finishStr(norm[0..n]) else String.adopt(normalizeSlice(raw[0..rpos], win));
+        var jn: std.ArrayList(u8) = .empty;
+        defer jn.deinit(allocator);
+        for (args) |arg| if (arg.str.bytes.len > 0) {
+            if (jn.items.len > 0) jn.append(allocator, sc) catch @panic("out of memory");
+            jn.appendSlice(allocator, arg.str.bytes) catch @panic("out of memory");
+        };
+        return if (jn.items.len == 0) str(".") else String.adopt(normalizeSlice(jn.items, win));
     }
-
-    fn resolveSlice(parts: []const []const u8, win: bool) []u8 {
-        var resolved: std.ArrayList(u8) = .empty;
-        defer resolved.deinit(allocator);
+    fn pickWinDrive(parts: []const []const u8, drive: [2]u8, cbuf: *[std.Io.Dir.max_path_bytes]u8) [2]u8 {
+        if (drive[0] != 0) return drive;
+        var k: usize = parts.len;
+        while (k > 0) {
+            k -= 1;
+            if (isDrive(parts[k])) return .{ parts[k][0], ':' };
+        }
+        if (native_win) {
+            const n = std.process.currentPath(global_io, cbuf) catch 0;
+            if (n >= 2 and isDrive(cbuf[0..n])) return .{ cbuf[0], ':' };
+        }
+        return .{ 'C', ':' };
+    }
+    fn collectResolveParts(parts: []const []const u8, win: bool, keep: [][]const u8) ?struct { count: usize, abs: bool, drive: [2]u8 } {
+        var kcount: usize = 0;
         var abs = false;
         var drive: [2]u8 = .{ 0, 0 };
         var i: usize = parts.len;
         while (i > 0 and !abs) {
             i -= 1;
-            const p = parts[i];
-            if (p.len == 0) continue;
-            if (win and isDrive(p)) {
-                if (drive[0] == 0) {
-                    drive = .{ p[0], ':' };
-                } else if (std.ascii.toLower(drive[0]) != std.ascii.toLower(p[0])) continue;
+            const pt = parts[i];
+            if (pt.len == 0) continue;
+            if (win and isDrive(pt)) {
+                if (drive[0] == 0) drive = .{ pt[0], ':' } else if (std.ascii.toLower(drive[0]) != std.ascii.toLower(pt[0])) continue;
             }
-            const sc = sepChar(win);
-            if (resolved.items.len > 0) {
-                const prev = resolved.toOwnedSlice(allocator) catch @panic("out of memory");
-                defer allocator.free(prev);
-                resolved.appendSlice(allocator, p) catch @panic("out of memory");
-                resolved.append(allocator, sc) catch @panic("out of memory");
-                resolved.appendSlice(allocator, prev) catch @panic("out of memory");
-            } else resolved.appendSlice(allocator, p) catch @panic("out of memory");
-            abs = isAbsSlice(p, win);
+            if (kcount >= keep.len) return null;
+            keep[kcount] = pt;
+            kcount += 1;
+            abs = isAbsSlice(pt, win);
         }
-        if (!abs) {
-            var cbuf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-            const cwd_bytes: []const u8 = if (win == native_win) blk: {
-                const n = std.process.currentPath(global_io, &cbuf) catch 0;
-                break :blk cbuf[0..n];
-            } else if (win) "C:\\" else "/";
-            const prev = resolved.toOwnedSlice(allocator) catch @panic("out of memory");
-            defer allocator.free(prev);
-            resolved.appendSlice(allocator, cwd_bytes) catch @panic("out of memory");
-            if (prev.len > 0) {
-                resolved.append(allocator, sepChar(win)) catch @panic("out of memory");
-                resolved.appendSlice(allocator, prev) catch @panic("out of memory");
-            }
-        } else if (win and resolved.items.len > 0 and isSep(resolved.items[0], true) and !(resolved.items.len >= 2 and isSep(resolved.items[1], true))) {
-            var cbuf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-            var drv: [2]u8 = .{ 'C', ':' };
-            if (drive[0] != 0) {
-                drv = drive;
-            } else {
-                var k: usize = parts.len;
-                while (k > 0) {
-                    k -= 1;
-                    if (isDrive(parts[k])) {
-                        drv = .{ parts[k][0], ':' };
-                        break;
-                    }
-                } else if (native_win) {
-                    const n = std.process.currentPath(global_io, &cbuf) catch 0;
-                    if (n >= 2 and isDrive(cbuf[0..n])) drv = .{ cbuf[0], ':' };
-                }
-            }
-            const prev = resolved.toOwnedSlice(allocator) catch @panic("out of memory");
-            defer allocator.free(prev);
-            resolved.appendSlice(allocator, &drv) catch @panic("out of memory");
-            resolved.appendSlice(allocator, prev) catch @panic("out of memory");
-        }
-        const raw = normalizeSlice(resolved.items, win);
-        const rlen = rootLen(raw, win);
-        if (raw.len > rlen and isSep(raw[raw.len - 1], win)) {
-            const trimmed = allocator.dupe(u8, raw[0 .. raw.len - 1]) catch @panic("out of memory");
-            allocator.free(raw);
-            return trimmed;
-        }
-        return raw;
+        return .{ .count = kcount, .abs = abs, .drive = drive };
     }
-
+    fn resolveAssemble(parts: []const []const u8, win: bool, keep: []const []const u8, abs: bool, drive: [2]u8, raw: []u8) ?usize {
+        const sc = sepChar(win);
+        var rpos: usize = 0;
+        var cbuf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        if (!abs) {
+            const cwd_bytes: []const u8 = if (win == native_win) cbuf[0..(std.process.currentPath(global_io, &cbuf) catch 0)] else if (win) "C:\\" else "/";
+            if (cwd_bytes.len > raw.len) return null;
+            @memcpy(raw[0..cwd_bytes.len], cwd_bytes);
+            rpos = cwd_bytes.len;
+        } else if (win and keep.len > 0 and isSep(keep[keep.len - 1][0], true) and !(keep[keep.len - 1].len >= 2 and isSep(keep[keep.len - 1][1], true))) {
+            const drv = pickWinDrive(parts, drive, &cbuf);
+            if (raw.len < 2) return null;
+            raw[0] = drv[0];
+            raw[1] = drv[1];
+            rpos = 2;
+        }
+        var j: usize = keep.len;
+        while (j > 0) {
+            j -= 1;
+            const add_sep = rpos > 0 and !(win and rpos == 2 and isDrive(raw[0..2]) and j == keep.len - 1);
+            if (rpos + @intFromBool(add_sep) + keep[j].len > raw.len) return null;
+            if (add_sep) {
+                raw[rpos] = sc;
+                rpos += 1;
+            }
+            @memcpy(raw[rpos..][0..keep[j].len], keep[j]);
+            rpos += keep[j].len;
+        }
+        return rpos;
+    }
+    fn resolveSlice(parts: []const []const u8, win: bool) []u8 {
+        const keep_buf = allocator.alloc([]const u8, parts.len) catch @panic("out of memory");
+        defer allocator.free(keep_buf);
+        const info = collectResolveParts(parts, win, keep_buf).?;
+        const keep = keep_buf[0..info.count];
+        var cap: usize = std.Io.Dir.max_path_bytes + 4;
+        for (keep) |k| cap += k.len + 1;
+        const raw_buf = allocator.alloc(u8, cap) catch @panic("out of memory");
+        defer allocator.free(raw_buf);
+        const out = normalizeSlice(raw_buf[0..resolveAssemble(parts, win, keep, info.abs, info.drive, raw_buf).?], win);
+        const rlen = rootLen(out, win);
+        if (out.len <= rlen or !isSep(out[out.len - 1], win)) return out;
+        defer allocator.free(out);
+        return allocator.dupe(u8, out[0 .. out.len - 1]) catch @panic("out of memory");
+    }
     fn resolve(args: []const V, comptime win: bool) V {
         defer Builtins.release(args);
-        var parts = allocator.alloc([]const u8, args.len) catch @panic("out of memory");
-        defer allocator.free(parts);
+        var sp: [32][]const u8 = undefined;
+        const hp: ?[][]const u8 = if (args.len > sp.len) allocator.alloc([]const u8, args.len) catch @panic("out of memory") else null;
+        defer if (hp) |x| allocator.free(x);
+        const parts = hp orelse sp[0..args.len];
         for (args, 0..) |arg, i| {
             if (arg != .str) return throwArgType("The \"path\" argument must be of type string");
             parts[i] = arg.str.bytes;
         }
+        var keep_buf: [32][]const u8 = undefined;
+        var raw: [sbo_cap]u8 = undefined;
+        var norm: [sbo_cap]u8 = undefined;
+        if (collectResolveParts(parts, win, &keep_buf)) |info| if (resolveAssemble(parts, win, keep_buf[0..info.count], info.abs, info.drive, &raw)) |rn| if (normalizeIntoBuf(raw[0..rn], win, &norm)) |n| {
+            const rlen = rootLen(norm[0..n], win);
+            return finishStr(norm[0..(if (n > rlen and isSep(norm[n - 1], win)) n - 1 else n)]);
+        };
         return String.adopt(resolveSlice(parts, win));
     }
-
     const Parsed = struct { root: []const u8, dir: []const u8, base: []const u8, ext: []const u8, name: []const u8 };
-
     fn parseParts(p: []const u8, win: bool) Parsed {
         if (p.len == 0) return .{ .root = "", .dir = "", .base = "", .ext = "", .name = "" };
         const rlen = rootLen(p, win);
@@ -232,96 +286,61 @@ const NodePath = struct {
         var dir_end = slash;
         while (dir_end > rlen and isSep(p[dir_end - 1], win)) dir_end -= 1;
         const dir = p[0..dir_end];
-        var dot: ?usize = null;
-        if (!std.mem.eql(u8, base, ".") and !std.mem.eql(u8, base, "..")) {
-            var k: usize = base.len;
-            while (k > 0) {
-                k -= 1;
-                if (base[k] == '.') {
-                    if (k > 0) dot = k;
-                    break;
-                }
-            }
-        }
-        const ext = if (dot) |d| base[d..] else "";
-        const name = if (dot) |d| base[0..d] else base;
-        return .{ .root = root, .dir = dir, .base = base, .ext = ext, .name = name };
+        const raw_dot = std.mem.lastIndexOfScalar(u8, base, '.');
+        const dot = if (raw_dot != null and raw_dot.? > 0 and !std.mem.eql(u8, base, "..")) raw_dot else null;
+        return .{ .root = root, .dir = dir, .base = base, .ext = if (dot) |d| base[d..] else "", .name = if (dot) |d| base[0..d] else base };
     }
-
     fn dirname(args: []const V, comptime win: bool) V {
         defer Builtins.release(args);
-        const p = requireStr(args, 0) orelse return .undef;
-        const info = parseParts(p, win);
-        if (info.dir.len == 0) return str(".");
-        return String.adopt(allocator.dupe(u8, info.dir) catch @panic("out of memory"));
+        const dir = parseParts(requireStr(args, 0) orelse return .undef, win).dir;
+        return if (dir.len == 0) str(".") else finishStr(dir);
     }
-
     fn basename(args: []const V, comptime win: bool) V {
         defer Builtins.release(args);
-        const p = requireStr(args, 0) orelse return .undef;
-        var base = parseParts(p, win).base;
+        var base = parseParts(requireStr(args, 0) orelse return .undef, win).base;
         const suf_v = Builtins.arg(args, 1);
         if (suf_v != .undef) {
             if (suf_v != .str) return throwArgType("The \"suffix\" argument must be of type string");
             const suf = suf_v.str.bytes;
-            if (suf.len > 0 and suf.len <= base.len and std.mem.endsWith(u8, base, suf)) {
-                base = base[0 .. base.len - suf.len];
-            }
+            if (suf.len > 0 and suf.len <= base.len and std.mem.endsWith(u8, base, suf)) base = base[0 .. base.len - suf.len];
         }
-        return String.adopt(allocator.dupe(u8, base) catch @panic("out of memory"));
+        return finishStr(base);
     }
-
     fn extname(args: []const V, comptime win: bool) V {
         defer Builtins.release(args);
-        const p = requireStr(args, 0) orelse return .undef;
-        return String.adopt(allocator.dupe(u8, parseParts(p, win).ext) catch @panic("out of memory"));
+        return finishStr(parseParts(requireStr(args, 0) orelse return .undef, win).ext);
     }
-
     fn parse(args: []const V, comptime win: bool) V {
         defer Builtins.release(args);
-        const p = requireStr(args, 0) orelse return .undef;
-        const info = parseParts(p, win);
-        return Collection.make(false, &.{
-            str("root"), String.adopt(allocator.dupe(u8, info.root) catch @panic("out of memory")),
-            str("dir"),  String.adopt(allocator.dupe(u8, info.dir) catch @panic("out of memory")),
-            str("base"), String.adopt(allocator.dupe(u8, info.base) catch @panic("out of memory")),
-            str("ext"),  String.adopt(allocator.dupe(u8, info.ext) catch @panic("out of memory")),
-            str("name"), String.adopt(allocator.dupe(u8, info.name) catch @panic("out of memory")),
-        });
+        const info = parseParts(requireStr(args, 0) orelse return .undef, win);
+        return Collection.make(false, &.{ str("root"), finishStr(info.root), str("dir"), finishStr(info.dir), str("base"), finishStr(info.base), str("ext"), finishStr(info.ext), str("name"), finishStr(info.name) });
     }
-
     fn fieldStr(obj: V, key: []const u8) []const u8 {
         const slot = obj.collection.lookup(key) orelse return "";
         return if (slot.* == .str) slot.str.bytes else "";
     }
-
     fn format(args: []const V, comptime win: bool) V {
         defer Builtins.release(args);
         const obj = Builtins.arg(args, 0);
-        if (obj != .collection or obj.collection.kind != .object)
-            return throwArgType("The \"pathObject\" argument must be of type object");
+        if (obj != .collection or obj.collection.kind != .object) return throwArgType("The \"pathObject\" argument must be of type object");
         const dir = fieldStr(obj, "dir");
         const root = fieldStr(obj, "root");
         const base = fieldStr(obj, "base");
-        const name = fieldStr(obj, "name");
-        const ext = fieldStr(obj, "ext");
         const prefix = if (dir.len > 0) dir else root;
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
         out.appendSlice(allocator, prefix) catch @panic("out of memory");
-        if (prefix.len > 0 and !std.mem.eql(u8, prefix, root) and !isSep(prefix[prefix.len - 1], win)) {
-            out.append(allocator, sepChar(win)) catch @panic("out of memory");
-        }
+        if (prefix.len > 0 and !std.mem.eql(u8, prefix, root) and !isSep(prefix[prefix.len - 1], win)) out.append(allocator, sepChar(win)) catch @panic("out of memory");
         if (base.len > 0) {
             out.appendSlice(allocator, base) catch @panic("out of memory");
         } else {
-            out.appendSlice(allocator, name) catch @panic("out of memory");
+            const ext = fieldStr(obj, "ext");
+            out.appendSlice(allocator, fieldStr(obj, "name")) catch @panic("out of memory");
             if (ext.len > 0 and ext[0] != '.') out.append(allocator, '.') catch @panic("out of memory");
             out.appendSlice(allocator, ext) catch @panic("out of memory");
         }
-        return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
+        return finishStr(out.items);
     }
-
     fn splitSegs(p: []const u8, win: bool) [][]const u8 {
         var list: std.ArrayList([]const u8) = .empty;
         var i: usize = 0;
@@ -333,12 +352,9 @@ const NodePath = struct {
         }
         return list.toOwnedSlice(allocator) catch @panic("out of memory");
     }
-
     fn segEql(a: []const u8, b: []const u8, win: bool) bool {
-        if (!win) return std.mem.eql(u8, a, b);
-        return std.ascii.eqlIgnoreCase(a, b);
+        return if (!win) std.mem.eql(u8, a, b) else std.ascii.eqlIgnoreCase(a, b);
     }
-
     fn relative(args: []const V, comptime win: bool) V {
         defer Builtins.release(args);
         const from_raw = requireStr(args, 0) orelse return .undef;
@@ -350,8 +366,7 @@ const NodePath = struct {
         if (segEql(from, to, win)) return str("");
         const fr = rootLen(from, win);
         const tr = rootLen(to, win);
-        if (!segEql(from[0..fr], to[0..tr], win))
-            return String.adopt(allocator.dupe(u8, to) catch @panic("out of memory"));
+        if (!segEql(from[0..fr], to[0..tr], win)) return finishStr(to);
         const fsegs = splitSegs(from[fr..], win);
         defer allocator.free(fsegs);
         const tsegs = splitSegs(to[tr..], win);
@@ -365,13 +380,12 @@ const NodePath = struct {
             if (out.items.len > 0) out.append(allocator, sc) catch @panic("out of memory");
             out.appendSlice(allocator, "..") catch @panic("out of memory");
         }
-        for (tsegs[common..]) |s| {
+        for (tsegs[common..]) |sg| {
             if (out.items.len > 0) out.append(allocator, sc) catch @panic("out of memory");
-            out.appendSlice(allocator, s) catch @panic("out of memory");
+            out.appendSlice(allocator, sg) catch @panic("out of memory");
         }
-        return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
+        return finishStr(out.items);
     }
-
     fn toNamespacedPath(args: []const V, comptime win: bool) V {
         defer Builtins.release(args);
         const v = Builtins.arg(args, 0);
@@ -388,7 +402,6 @@ const NodePath = struct {
             return String.concat("\\\\?\\", resolved);
         return String.adopt(allocator.dupe(u8, resolved) catch @panic("out of memory"));
     }
-
     fn normalizeSlashes(s: []const u8) []u8 {
         const out = allocator.dupe(u8, s) catch @panic("out of memory");
         for (out) |*c| if (c.* == '\\') {
@@ -566,14 +579,11 @@ const NodePath = struct {
         const raw_p = requireStr(args, 0) orelse return .undef;
         const pat_v = Builtins.arg(args, 1);
         if (pat_v != .str) return throwArgType("The \"pattern\" argument must be of type string");
-        const raw_g = pat_v.str.bytes;
-        if (win) {
-            const norm_p = normalizeSlashes(raw_p);
-            defer allocator.free(norm_p);
-            const norm_g = normalizeSlashes(raw_g);
-            defer allocator.free(norm_g);
-            return boolean(globMatchBraces(norm_p, norm_g, true, 0));
-        }
-        return boolean(globMatchBraces(raw_p, raw_g, false, 0));
+        if (!win) return boolean(globMatchBraces(raw_p, pat_v.str.bytes, false, 0));
+        const np = normalizeSlashes(raw_p);
+        defer allocator.free(np);
+        const ng = normalizeSlashes(pat_v.str.bytes);
+        defer allocator.free(ng);
+        return boolean(globMatchBraces(np, ng, true, 0));
     }
 };

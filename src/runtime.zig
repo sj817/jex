@@ -120,6 +120,17 @@ const String = struct {
         }
         return @call(.never_inline, copy, .{sub});
     }
+    inline fn eql(a: []const u8, b: []const u8) bool {
+        const n = a.len;
+        if (n != b.len) return false;
+        if (n == 0 or a.ptr == b.ptr) return true;
+        if (n >= 8) {
+            if (std.mem.readInt(u64, a[0..8], .little) != std.mem.readInt(u64, b[0..8], .little)) return false;
+            return n == 8 or (std.mem.readInt(u64, a[n - 8 ..][0..8], .little) == std.mem.readInt(u64, b[n - 8 ..][0..8], .little) and (n <= 16 or std.mem.eql(u8, a[8 .. n - 8], b[8 .. n - 8])));
+        }
+        if (n >= 4) return ((std.mem.readInt(u32, a[0..4], .little) ^ std.mem.readInt(u32, b[0..4], .little)) | (std.mem.readInt(u32, a[n - 4 ..][0..4], .little) ^ std.mem.readInt(u32, b[n - 4 ..][0..4], .little))) == 0;
+        return ((a[0] ^ b[0]) | (a[n - 1] ^ b[n - 1]) | (a[n >> 1] ^ b[n >> 1])) == 0;
+    }
     fn dropZero(s: String) void {
         if (!use_arc) {
             trackFree(s.bytes.len);
@@ -137,9 +148,7 @@ const String = struct {
                     slab_heads[cls] = base;
                     slab_counts[cls] += 1;
                     return;
-                }
-                allocator.free(base[0 .. @sizeOf(Header) + slab_caps[cls]]);
-                return;
+                } else return allocator.free(base[0 .. @sizeOf(Header) + slab_caps[cls]]);
             }
             allocator.free(base[0 .. @sizeOf(Header) + alloc_len]);
         } else {
@@ -250,39 +259,36 @@ const V = union(enum) {
         if (v == .str and v.str.owner) String.dropZero(v.str);
     }
     fn read(v: V) V {
-        if (use_arc) {
-            switch (v) {
-                .collection => |c| c.refs += 1,
-                .str => |s| if (s.owner != 0) {
-                    @as(*usize, @ptrFromInt(s.owner & ~@as(usize, 1))).* += 1;
-                },
-                .callable => |c| if (c.env) |env| {
-                    env.refs += 1;
-                },
-                else => {},
-            }
-            return v;
+        if (comptime !use_arc) return @call(.never_inline, readNoArc, .{v});
+        if (@intFromEnum(std.meta.activeTag(v)) < @intFromEnum(std.meta.Tag(V).str)) return v;
+        switch (v) {
+            .str => |s| if (s.owner != 0) {
+                @as(*usize, @ptrFromInt(s.owner & ~@as(usize, 1))).* += 1;
+            },
+            .collection => |c| c.refs += 1,
+            .callable => |c| if (c.env) |env| {
+                env.refs += 1;
+            },
+            else => unreachable,
         }
-        return @call(.never_inline, readNoArc, .{v});
+        return v;
     }
     fn drop(v: V) void {
-        if (use_arc) {
-            switch (v) {
-                .collection => |c| c.drop(),
-                .str => |s| if (s.owner != 0) {
-                    const cnt: *usize = @ptrFromInt(s.owner & ~@as(usize, 1));
-                    cnt.* -= 1;
-                    if (cnt.* == 0) {
-                        @branchHint(.cold);
-                        @call(.never_inline, String.dropZero, .{s});
-                    }
-                },
-                .callable => |c| if (c.env) |env| env.drop(),
-                else => {},
-            }
-            return;
+        if (comptime !use_arc) return @call(.never_inline, dropNoArc, .{v});
+        if (@intFromEnum(std.meta.activeTag(v)) < @intFromEnum(std.meta.Tag(V).str)) return;
+        switch (v) {
+            .str => |s| if (s.owner != 0) {
+                const cnt: *usize = @ptrFromInt(s.owner & ~@as(usize, 1));
+                cnt.* -= 1;
+                if (cnt.* == 0) {
+                    @branchHint(.cold);
+                    @call(.never_inline, String.dropZero, .{s});
+                }
+            },
+            .collection => |c| c.drop(),
+            .callable => |c| if (c.env) |env| env.drop(),
+            else => unreachable,
         }
-        @call(.never_inline, dropNoArc, .{v});
     }
     fn stepCell(cell: V, inc: bool, prefix: bool) V {
         defer cell.drop();
@@ -349,7 +355,7 @@ const V = union(enum) {
             .nil, .undef => true,
             .num => |n| n == b.num,
             .boolean => |x| x == b.boolean,
-            .str => |s| std.mem.eql(u8, s.bytes, b.str.bytes),
+            .str => |s| String.eql(s.bytes, b.str.bytes),
             .collection => |c| blk: {
                 if (comptime feat.bigint) if (c.kind == .bigint) break :blk b.collection.kind == .bigint and c.data.bigint.?.eql(b.collection.data.bigint.?);
                 if (comptime feat.symbol) if (c.kind == .symbol) break :blk b.collection.kind == .symbol and c.data.symbol.?.id == b.collection.data.symbol.?.id;
