@@ -56,7 +56,13 @@ export function getParsedType(d: unknown): string {
   if (Array.isArray(d)) {
     return 'array'
   }
-  return d instanceof Date ? 'date' : d instanceof Map ? 'map' : d instanceof Set ? 'set' : 'object'
+  if (d instanceof Date) {
+    return 'date'
+  }
+  if (d instanceof Map) {
+    return 'map'
+  }
+  return d instanceof Set ? 'set' : 'object'
 }
 
 export const ok = <T>(data: T): ParseRes<T> => ({ ok: true, data })
@@ -81,22 +87,41 @@ export const typeFail = (p: P, expected: string, v: unknown) => {
 export const extractMsg = (m: MsgParam, fb: string) =>
   typeof m === 'string' ? m : ((m && (m.message ?? m.error)) ?? fb)
 
-export const boundEx = (sm: boolean, inc: boolean, n: number | bigint, ex: boolean) =>
-  ex
-    ? { minimum: n, maximum: n, exact: true, inclusive: true }
-    : sm
-      ? { minimum: n, inclusive: inc }
-      : { maximum: n, inclusive: inc }
+export function boundEx(sm: boolean, inc: boolean, n: number | bigint, ex: boolean) {
+  if (ex) {
+    return { minimum: n, maximum: n, exact: true, inclusive: true }
+  }
+  if (sm) {
+    return { minimum: n, inclusive: inc }
+  }
+  return { maximum: n, inclusive: inc }
+}
 
 export type SizeMode = 'min' | 'max' | 'exact'
 export function sizeIssue(p: P, k: string, md: SizeMode, l: number, n: number, m?: MsgParam) {
-  if (md === 'min' ? l >= n : md === 'max' ? l <= n : l === n) {
+  let ok = l === n
+  if (md === 'min') {
+    ok = l >= n
+  } else if (md === 'max') {
+    ok = l <= n
+  }
+  if (ok) {
     return null
   }
   const sm = md === 'min' || (md === 'exact' && l < n)
-  const u = k === 'String' ? 'character' : k === 'Array' ? 'element' : 'value'
+  let u = 'value'
+  if (k === 'String') {
+    u = 'character'
+  } else if (k === 'Array') {
+    u = 'element'
+  }
 
-  const ph = md === 'min' ? 'at least' : md === 'max' ? 'at most' : 'exactly'
+  let ph = 'exactly'
+  if (md === 'min') {
+    ph = 'at least'
+  } else if (md === 'max') {
+    ph = 'at most'
+  }
   const msg = extractMsg(m, `${k} must contain ${ph} ${n} ${u}(s)`)
   return makeIssue(p, sm ? 'too_small' : 'too_big', msg, boundEx(sm, true, n, md === 'exact'))
 }
@@ -150,7 +175,14 @@ export class ZodError extends Error {
 
 export function prettifyError(error: ZodError): string {
   const fmt = (p: P) =>
-    p.map((s, j) => (typeof s === 'number' ? `[${s}]` : j ? `.${s}` : s)).join('')
+    p
+      .map((s, j) => {
+        if (typeof s === 'number') {
+          return `[${s}]`
+        }
+        return j ? `.${s}` : s
+      })
+      .join('')
   return error.issues
     .map((i) => `✖ ${i.message}${i.path.length ? `\n  → at ${fmt(i.path)}` : ''}`)
     .join('\n')

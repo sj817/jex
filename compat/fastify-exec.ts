@@ -36,7 +36,13 @@ export function flushReplyOut(
     }
     input.injectRes.statusCode = code
     input.injectRes.headers = { ...hdrs }
-    input.injectRes.body = empty ? C.EMPTY_BUF : isStr ? Buffer.from(payload, 'utf8') : payload
+    if (empty) {
+      input.injectRes.body = C.EMPTY_BUF
+    } else if (isStr) {
+      input.injectRes.body = Buffer.from(payload, 'utf8')
+    } else {
+      input.injectRes.body = payload
+    }
     return
   }
   const res = input.rawRes as ServerResponse
@@ -56,18 +62,17 @@ export function fastOut(inp: RequestInput, m: string, r: C.FastifyReply, out: un
   if (r._hijacked) {
     return
   }
-  flushReplyOut(
-    inp,
-    m,
-    r,
-    out == null
-      ? C.EMPTY_BUF
-      : typeof out === 'string' || Buffer.isBuffer(out)
-        ? out
-        : out instanceof Uint8Array
-          ? Buffer.from(out)
-          : JSON.stringify(out),
-  )
+  let body: string | Buffer
+  if (out == null) {
+    body = C.EMPTY_BUF
+  } else if (typeof out === 'string' || Buffer.isBuffer(out)) {
+    body = out
+  } else if (out instanceof Uint8Array) {
+    body = Buffer.from(out)
+  } else {
+    body = JSON.stringify(out)
+  }
+  flushReplyOut(inp, m, r, body)
 }
 
 export async function fastErr(

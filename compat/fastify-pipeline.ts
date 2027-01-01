@@ -43,8 +43,12 @@ export function makeScope(prefix: string, parent?: C.ScopeConfig): C.ScopeConfig
   }
 }
 
-export const toHooks = (v?: C.HookInput): C.HookFn[] =>
-  !v ? [] : Array.isArray(v) ? (v as readonly C.HookFn[]).slice() : [v as C.HookFn]
+export const toHooks = (v?: C.HookInput): C.HookFn[] => {
+  if (!v) {
+    return []
+  }
+  return Array.isArray(v) ? (v as readonly C.HookFn[]).slice() : [v as C.HookFn]
+}
 
 export const isThenable = (v: unknown): v is PromiseLike<unknown> =>
   v instanceof Promise ||
@@ -180,11 +184,15 @@ export async function runRoutePipeline(
   if (reply._sent || reply._hijacked) {
     return
   }
-  req.body = Buffer.isBuffer(raw)
-    ? raw.byteLength
-      ? C.parseBody(raw, C.headerString(req.headers, 'content-type'))
-      : undefined
-    : raw
+  if (Buffer.isBuffer(raw)) {
+    if (raw.byteLength) {
+      req.body = C.parseBody(raw, C.headerString(req.headers, 'content-type'))
+    } else {
+      req.body = undefined
+    }
+  } else {
+    req.body = raw
+  }
   if (m.preValidation.length && (await runHooks(m.preValidation, req, reply, ctx))) {
     return
   }

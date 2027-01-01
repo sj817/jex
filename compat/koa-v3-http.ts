@@ -68,7 +68,10 @@ export const hdr = (req: Req, f: string): string => {
   const k = f.toLowerCase()
   const h = req.headers
   const v = k === 'referer' || k === 'referrer' ? (h.referrer ?? h.referer) : h[k]
-  return Array.isArray(v) ? v.join(', ') : typeof v === 'string' ? v : ''
+  if (Array.isArray(v)) {
+    return v.join(', ')
+  }
+  return typeof v === 'string' ? v : ''
 }
 
 export const getProto = (req: Req, p: boolean) => {
@@ -334,7 +337,13 @@ export function delegate(p: Rec, tgt: string, spec: string): void {
 
 export function putQ(out: Record<string, string | string[]>, k: string, v: string): void {
   const p = Object.hasOwn(out, k) ? out[k] : undefined
-  out[k] = p === undefined ? v : Array.isArray(p) ? [...p, v] : [p, v]
+  if (p === undefined) {
+    out[k] = v
+  } else if (Array.isArray(p)) {
+    out[k] = [...p, v]
+  } else {
+    out[k] = [p, v]
+  }
 }
 
 export function parseQs(qs: string): Record<string, string | string[]> {

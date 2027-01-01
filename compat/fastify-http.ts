@@ -13,7 +13,10 @@ import type {
 
 export function headerString(headers: HeaderMap, name: string): string {
   const v = headers[name.toLowerCase()]
-  return Array.isArray(v) ? v.join(', ') : typeof v === 'string' ? v : ''
+  if (Array.isArray(v)) {
+    return v.join(', ')
+  }
+  return typeof v === 'string' ? v : ''
 }
 
 export type ReqIdCtx = {
@@ -204,7 +207,13 @@ export class FastifyReply {
   }
   redirect(urlOrCode: string | number, urlOrCode2?: string | number): this {
     const isNum = typeof urlOrCode === 'number'
-    this._statusCode = isNum ? urlOrCode : typeof urlOrCode2 === 'number' ? urlOrCode2 : 302
+    if (isNum) {
+      this._statusCode = urlOrCode
+    } else if (typeof urlOrCode2 === 'number') {
+      this._statusCode = urlOrCode2
+    } else {
+      this._statusCode = 302
+    }
     return this.header('location', isNum ? String(urlOrCode2 ?? '/') : urlOrCode).send(undefined)
   }
   hijack(): this {

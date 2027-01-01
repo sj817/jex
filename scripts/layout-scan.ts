@@ -2,12 +2,22 @@ export const NL = String.fromCharCode(10)
 export const CR = String.fromCharCode(13)
 export const BS = String.fromCharCode(92)
 
+export const MAX_ZIG_LINE_WIDTH = Number(process.env.JEX_MAX_ZIG_WIDTH || 110)
+export const MAX_RETURN_IF_ELSE_WIDTH = 80
+export const MAX_INLINE_IF_ELSE_WIDTH = 85
+
 const LOOKS_LIKE_STMT =
   /^(?:return|throw|break|continue|if|for|while|switch|try|catch|finally|const|let|var|await|yield|delete)\b/
 const LOOKS_LIKE_TYPE_PROP = /^(?:readonly\s+)?(?:[A-Za-z_$][A-Za-z0-9_$]*\??|\[[^\]]+\])\s*:/
 const TS_TYPE_BEFORE =
   /(?:^|\b)(?:type\s+\w+(?:<[^>]*>)?\s*=|interface\s+\w+|extends|implements|as)$/
-const CHAINED_IF_RE = /\bif\s*\([^)]*\)\s*(?:\{\s*)?if\s*\(/
+const CONTROL_FLOW_RE = /\b(?:if|else|switch|for|while|return)\b/
+const ELSE_IF_RE = /\bif\b[\s\S]*\belse\s+if\b/
+const ALL_IF_RE = /\bif\b/g
+const RETURN_IF_RE = /\breturn\s+if\s*\(/
+const IF_ELSE_RE = /\bif\s*\([\s\S]*\belse\b/
+const URL_RE = /https?:\/\/\S+/g
+const BYTE_ROW_RE = /^[sA-Za-z0-9_.,{}&*;:+'-[]()=<>|!]+$/
 
 // Construct restricted term patterns dynamically to keep this script clean.
 export const FORBIDDEN_PATTERNS: Array<{
@@ -134,7 +144,7 @@ export function stripCommentsAndStrings(line: string, ext: string, state: ScanSt
       continue
     }
 
-    if (ch === '"' || ch === "'") {
+    if (ch === '"' || ch === '\x27') {
       const quote = ch
       i++
       while (i < len) {
@@ -158,16 +168,9 @@ export function stripCommentsAndStrings(line: string, ext: string, state: ScanSt
 
   return out
 }
-
 function isTsTypeBlock(before: string, inner: string): boolean {
   const b = before.trimEnd()
-  if (TS_TYPE_BEFORE.test(b)) {
-    return true
-  }
-  if (/[|&<:,]$/.test(b)) {
-    return true
-  }
-  if (/\)\s*:\s*$/.test(b)) {
+  if (TS_TYPE_BEFORE.test(b) || /[|&<:,]$/.test(b) || /\)\s*:\s*$/.test(b)) {
     return true
   }
 
@@ -211,13 +214,183 @@ function hasMultiStmtBrace(inner: string): boolean {
     }
   }
 
-  if (semis >= 2) {
+  return semis >= 2 || (semis === 1 && inner.slice(lastSemi + 1).trim().length > 0)
+}
+
+function extractLongestStringSpan(line: string): { start: number; end: number } | null {
+  let best: { start: number; end: number } | null = null
+  let i = 0
+
+  while (i < line.length) {
+    if (line[i] !== '"') {
+      i++
+      continue
+    }
+    const start = i
+    i++
+    while (i < line.length) {
+      if (line[i] === BS) {
+        i += 2
+        continue
+      }
+      if (line[i] === '"') {
+        i++
+        break
+      }
+      i++
+    }
+    if (!best || i - start > best.end - best.start) {
+      best = { start, end: i }
+    }
+  }
+
+  return best
+}
+
+function isStaticByteTableRow(clean: string): boolean {
+  const trimmed = clean.trim()
+  if (!trimmed.includes(',') || trimmed.includes(';')) {
+    return false
+  }
+  if (!BYTE_ROW_RE.test(trimmed)) {
+    return false
+  }
+  const hits = trimmed.match(/(?:0x[0-9a-fA-F]+|\b\d+\b)/g)
+  return Boolean(hits && hits.length >= 6)
+}
+
+function isExemptLongLine(rawLine: string, cleanLine: string): boolean {
+  if (CONTROL_FLOW_RE.test(cleanLine)) {
+    return false
+  }
+
+  const trimmed = rawLine.trim()
+  if (trimmed.startsWith('//') && URL_RE.test(trimmed)) {
+    if (rawLine.replace(URL_RE, '').length <= MAX_ZIG_LINE_WIDTH) {
+      return true
+    }
+  }
+
+  const strSpan = extractLongestStringSpan(rawLine)
+  if (strSpan) {
+    const inner = rawLine.slice(strSpan.start + 1, strSpan.end - 1)
+    if (!inner.includes(' ') && rawLine.length - inner.length <= MAX_ZIG_LINE_WIDTH) {
+      return true
+    }
+    if (URL_RE.test(inner) && rawLine.replace(URL_RE, '').length <= MAX_ZIG_LINE_WIDTH) {
+      return true
+    }
+  }
+
+  if (trimmed.startsWith(BS + BS)) {
+    const payload = trimmed.slice(2).trim()
+    if (!payload.includes(' ')) {
+      return true
+    }
+    if (URL_RE.test(payload) && rawLine.replace(URL_RE, '').length <= MAX_ZIG_LINE_WIDTH) {
+      return true
+    }
+  }
+
+  return isStaticByteTableRow(cleanLine)
+}
+function hasNestedCallOrLogic(clean: string): boolean {
+  const idx = clean.indexOf('return')
+  if (idx === -1) {
+    return false
+  }
+  const expr = clean.slice(idx)
+  if (/\b(?:and|or)\b/.test(expr) || expr.includes('&&') || expr.includes('||')) {
     return true
   }
 
-  return semis === 1 && inner.slice(lastSemi + 1).trim().length > 0
+  let depth = 0
+  let maxDepth = 0
+  for (let i = 0; i < expr.length; i++) {
+    if (expr[i] === '(') {
+      depth++
+      if (depth > maxDepth) {
+        maxDepth = depth
+      }
+    } else if (expr[i] === ')') {
+      depth = Math.max(0, depth - 1)
+    }
+  }
+  if (maxDepth >= 2) {
+    return true
+  }
+
+  const elseIdx = expr.indexOf('else')
+  if (elseIdx !== -1 && expr.slice(elseIdx + 4).includes('(')) {
+    return true
+  }
+
+  const ifEnd = expr.indexOf(')')
+  return ifEnd !== -1 && elseIdx > ifEnd && expr.slice(ifEnd + 1, elseIdx).includes('(')
 }
 
+function checkRawZigStringLine(file: string, lineNo: number, rawLine: string, failures: string[]) {
+  const trimmed = rawLine.trimStart()
+  if (!trimmed.startsWith(BS + BS)) {
+    return
+  }
+
+  const cleanPayload = stripCommentsAndStrings(trimmed.slice(2), '.zig', {
+    inBlockComment: false,
+    templateStack: [],
+  })
+
+  if (ELSE_IF_RE.test(cleanPayload)) {
+    failures.push(`${file}:${lineNo} [rule4-raw-zig] single-line if ... else if in raw string`)
+    return
+  }
+
+  let semis = 0
+  for (let i = 0; i < cleanPayload.length; i++) {
+    if (cleanPayload[i] === ';') {
+      semis++
+    }
+  }
+  if (cleanPayload.includes('{') && cleanPayload.includes('}') && semis >= 2) {
+    failures.push(
+      `${file}:${lineNo} [rule4-raw-zig] multi-statement brace (>=2 semicolons) in raw string`,
+    )
+  }
+}
+
+function checkZigLineRules(
+  file: string,
+  lineNo: number,
+  raw: string,
+  clean: string,
+  failures: string[],
+) {
+  if (raw.length > MAX_ZIG_LINE_WIDTH && !isExemptLongLine(raw, clean)) {
+    failures.push(
+      `${file}:${lineNo} [rule1-width] line is ${raw.length} cols (max ${MAX_ZIG_LINE_WIDTH})`,
+    )
+  }
+
+  const hasElseIf = ELSE_IF_RE.test(clean)
+  const ifMatches = clean.match(ALL_IF_RE)
+  const ifCount = ifMatches ? ifMatches.length : 0
+
+  if (hasElseIf) {
+    failures.push(`${file}:${lineNo} [rule2-else-if] single-line if ... else if`)
+  } else if (ifCount >= 2) {
+    failures.push(`${file}:${lineNo} [rule2-dual-if] ${ifCount} if keywords on one line`)
+  } else if (RETURN_IF_RE.test(clean) && IF_ELSE_RE.test(clean)) {
+    if (raw.length > MAX_RETURN_IF_ELSE_WIDTH || hasNestedCallOrLogic(clean)) {
+      failures.push(
+        `${file}:${lineNo} [rule3-return-if] crammed return if ... else (${raw.length} cols)`,
+      )
+    }
+  } else if (IF_ELSE_RE.test(clean) && raw.length > MAX_INLINE_IF_ELSE_WIDTH) {
+    failures.push(
+      `${file}:${lineNo} [rule3-if-else] single-line if ... else is ${raw.length} cols (max ${MAX_INLINE_IF_ELSE_WIDTH})`,
+    )
+  }
+}
 export function checkSingleLineBlocksAndIfs(
   file: string,
   content: string,
@@ -226,14 +399,19 @@ export function checkSingleLineBlocksAndIfs(
 ) {
   const lines = content.split(NL)
   const state: ScanState = { inBlockComment: false, templateStack: [] }
+  const isZigOrC = ext === '.zig' || ext === '.c' || ext === '.h'
+  const isCompilerZig = ext === '.zig' && file.includes('compiler/')
 
   for (let idx = 0; idx < lines.length; idx++) {
-    const clean = stripCommentsAndStrings(lines[idx], ext, state)
-    if ((ext === '.zig' || ext === '.c' || ext === '.h') && CHAINED_IF_RE.test(clean)) {
-      const withoutElseIf = clean.replace(/\belse\s+if\s*\(/g, 'else_if(')
-      if (CHAINED_IF_RE.test(withoutElseIf)) {
-        failures.push(`${file}:${idx + 1} avoid chained single-line if (...) if (...)`)
-      }
+    const raw = lines[idx]
+    const lineNo = idx + 1
+    const clean = stripCommentsAndStrings(raw, ext, state)
+
+    if (isCompilerZig) {
+      checkRawZigStringLine(file, lineNo, raw, failures)
+    }
+    if (isZigOrC) {
+      checkZigLineRules(file, lineNo, raw, clean, failures)
     }
 
     if (!clean.includes('{') || !clean.includes('}') || !clean.includes(';')) {
@@ -267,7 +445,7 @@ export function checkSingleLineBlocksAndIfs(
       }
       if (hasMultiStmtBrace(inner)) {
         failures.push(
-          `${file}:${idx + 1} avoid packing multiple statements into one line { ...; ... }`,
+          `${file}:${lineNo} avoid packing multiple statements into one line { ...; ... }`,
         )
         break
       }

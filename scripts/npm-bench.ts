@@ -408,12 +408,12 @@ function runCase(c: BenchCase, useCompat: boolean): BenchRow {
     jexRunMs: runRes.ms,
     exeKb,
     collections: colText,
-    detail:
-      outOk && memOk && colOk
-        ? useCompat
-          ? 'jex.compat.json v2 shim verified'
-          : '100% Node 24 parity, 0 leaks'
-        : `mismatch/leak: out=${outOk} mem=${memOk} col=${colOk}`,
+    detail: (() => {
+      if (!outOk || !memOk || !colOk) {
+        return `mismatch/leak: out=${outOk} mem=${memOk} col=${colOk}`
+      }
+      return useCompat ? 'jex.compat.json v2 shim verified' : '100% Node 24 parity, 0 leaks'
+    })(),
   }
 }
 

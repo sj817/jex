@@ -185,7 +185,10 @@ export const matchSetext = (line: string): number => {
   while (k < len && (line.charCodeAt(k) === 32 || line.charCodeAt(k) === 9)) {
     k++
   }
-  return k === len ? (fc === 61 ? 1 : 2) : 0
+  if (k !== len) {
+    return 0
+  }
+  return fc === 61 ? 1 : 2
 }
 
 export const matchAtx = (line: string): { depth: number; text: string } | null => {
@@ -285,7 +288,13 @@ export const splitTableRow = (line: string): string[] => {
 export const parseAlign = (c: string): M.TableAlign => {
   const t = c.trim()
   const [l, r] = [t.startsWith(':'), t.endsWith(':')]
-  return l && r ? 'center' : r ? 'right' : l ? 'left' : null
+  if (l && r) {
+    return 'center'
+  }
+  if (r) {
+    return 'right'
+  }
+  return l ? 'left' : null
 }
 
 export const isTableDelim = isTableDelimFast

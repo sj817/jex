@@ -98,18 +98,24 @@ export const skipWs = (s: string, k: number) => {
 export const escXml = (v: string, on: boolean) => (on ? v.replace(/[&><'"]/g, (c) => ESC[c]) : v)
 export const entOn = (o: X2jOptions) =>
   typeof o.processEntities === 'boolean' ? o.processEntities : o.processEntities?.enabled !== false
-export const ignoreAttr = (opt: IgnoreAttrOpt, name: string, jPath: string): boolean =>
-  typeof opt === 'boolean'
-    ? opt
-    : typeof opt === 'function'
-      ? opt(name, jPath)
-      : opt.some((x) => (typeof x === 'string' ? x === name : x.test(name)))
+export function ignoreAttr(opt: IgnoreAttrOpt, name: string, jPath: string): boolean {
+  if (typeof opt === 'boolean') {
+    return opt
+  }
+  if (typeof opt === 'function') {
+    return opt(name, jPath)
+  }
+  return opt.some((x) => (typeof x === 'string' ? x === name : x.test(name)))
+}
 export function stripNs(name: string, on: boolean): string {
   if (!on) {
     return name
   }
   const i = name.indexOf(':')
-  return i < 0 ? name : name.slice(0, i) === 'xmlns' ? '' : name.slice(i + 1)
+  if (i < 0) {
+    return name
+  }
+  return name.slice(0, i) === 'xmlns' ? '' : name.slice(i + 1)
 }
 
 export function decodeEnt(s: string, on: boolean, html: boolean, ext: ExtMap): string {
@@ -124,7 +130,10 @@ export function decodeEnt(s: string, on: boolean, html: boolean, ext: ExtMap): s
       return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
     }
     const ev = ext.get(body)
-    return ev !== undefined ? ev : Object.hasOwn(tbl, body) ? tbl[body] : full
+    if (ev !== undefined) {
+      return ev
+    }
+    return Object.hasOwn(tbl, body) ? tbl[body] : full
   })
 }
 
@@ -239,13 +248,19 @@ export function finalizeNode(d: NodeData, o: X2jOptions): unknown {
     }
   }
   if (!hasKids && !hasAttrs) {
-    return !d.text ? '' : o.alwaysCreateTextNode ? { [o.textNodeName ?? '#text']: tv } : tv
+    if (!d.text) {
+      return ''
+    }
+    return o.alwaysCreateTextNode ? { [o.textNodeName ?? '#text']: tv } : tv
   }
-  const attrEnt: Entry[] = !d.attrs
-    ? []
-    : o.attributesGroupName
-      ? [[o.attributesGroupName, d.attrs]]
-      : Object.entries(d.attrs)
+  let attrEnt: Entry[] = []
+  if (d.attrs) {
+    if (o.attributesGroupName) {
+      attrEnt = [[o.attributesGroupName, d.attrs]]
+    } else {
+      attrEnt = Object.entries(d.attrs)
+    }
+  }
   const txtEnt: Entry[] = d.text ? [[o.textNodeName ?? '#text', tv]] : []
   return Object.fromEntries([...d.children, ...txtEnt, ...attrEnt])
 }

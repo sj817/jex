@@ -82,7 +82,8 @@ function parseMem(stderr: string): MemoryCheck {
   const memOk = stderr.includes('live_bytes=0 ')
   const col = /JEX_COLLECTIONS created=(\d+) destroyed=(\d+) peak_live=(\d+)/.exec(stderr)
   const colOk = !col || col[1] === col[2]
-  const summary = col ? `${memOk ? '0B' : 'LEAK'} (${col[1]}/${col[2]})` : memOk ? '0B' : 'LEAK'
+  const memLabel = memOk ? '0B' : 'LEAK'
+  const summary = col ? `${memLabel} (${col[1]}/${col[2]})` : memLabel
   return { memOk, colOk, summary }
 }
 

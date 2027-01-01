@@ -49,7 +49,12 @@ function assertZeroLeak(stderr: string, label: string): void {
 function stripStats(stderr: string): string {
   const m = stderr.indexOf('JEX_MEMORY ')
   const c = stderr.indexOf('JEX_COLLECTIONS ')
-  const cut = m !== -1 && c !== -1 ? Math.min(m, c) : m !== -1 ? m : c
+  let cut = c
+  if (m !== -1 && c !== -1) {
+    cut = Math.min(m, c)
+  } else if (m !== -1) {
+    cut = m
+  }
   return (cut === -1 ? stderr : stderr.slice(0, cut)).trim()
 }
 

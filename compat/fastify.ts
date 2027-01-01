@@ -210,12 +210,13 @@ export class FastifyInstance {
         srv.listen(port, host, () => resolve())
       })
       const addr = srv.address()
-      const formatted =
-        typeof addr === 'string'
-          ? addr
-          : addr
-            ? `http://${addr.family === 'IPv6' ? `[${addr.address}]` : addr.address}:${addr.port}`
-            : `http://${host}:${port}`
+      let formatted = `http://${host}:${port}`
+      if (typeof addr === 'string') {
+        formatted = addr
+      } else if (addr) {
+        const ip = addr.family === 'IPv6' ? `[${addr.address}]` : addr.address
+        formatted = `http://${ip}:${addr.port}`
+      }
       callback?.(null, formatted)
       return formatted
     } catch (err) {

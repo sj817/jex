@@ -181,12 +181,12 @@ export class TestRunner implements RunnerHooks {
     let cursor = 1
     let firstError: unknown = null
     const envJobs = Number(process.env.JEX_TEST_JOBS)
-    const limit =
-      options?.jobs && Number.isInteger(options.jobs) && options.jobs > 0
-        ? options.jobs
-        : Number.isInteger(envJobs) && envJobs > 0
-          ? envJobs
-          : Math.min(Math.max(2, availableParallelism()), 10)
+    let limit = Math.min(Math.max(2, availableParallelism()), 10)
+    if (options?.jobs && Number.isInteger(options.jobs) && options.jobs > 0) {
+      limit = options.jobs
+    } else if (Number.isInteger(envJobs) && envJobs > 0) {
+      limit = envJobs
+    }
     const workers = Array.from({ length: Math.min(limit, this.tasks.length - 1) }, async () => {
       while (firstError === null && cursor < this.tasks.length) {
         const next = this.tasks[cursor++]

@@ -222,7 +222,14 @@ export class Dayjs {
     if (u === 'week') {
       return this.set('date', this.$D + Math.round(n * 7))
     }
-    const step = u === 'hour' ? MS_HOUR : u === 'minute' ? MS_MIN : u === 'second' ? MS_SEC : 1
+    let step = 1
+    if (u === 'hour') {
+      step = MS_HOUR
+    } else if (u === 'minute') {
+      step = MS_MIN
+    } else if (u === 'second') {
+      step = MS_SEC
+    }
     return new Dayjs({ date: this.valueOf() + n * step, locale: this.$L, utc: this.$u })
   }
 

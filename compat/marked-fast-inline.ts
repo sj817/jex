@@ -209,15 +209,17 @@ function emitSpecial(
     (c0 === 104 || c0 === 119) &&
     (pos === 0 || !isWord(s.charCodeAt(pos - 1)))
   ) {
-    const p =
-      c0 === 104
-        ? isHttpAt(s, pos, end)
-        : pos + 4 <= end &&
-            s.charCodeAt(pos + 1) === 119 &&
-            s.charCodeAt(pos + 2) === 119 &&
-            s.charCodeAt(pos + 3) === 46
-          ? 4
-          : 0
+    let p = 0
+    if (c0 === 104) {
+      p = isHttpAt(s, pos, end)
+    } else if (
+      pos + 4 <= end &&
+      s.charCodeAt(pos + 1) === 119 &&
+      s.charCodeAt(pos + 2) === 119 &&
+      s.charCodeAt(pos + 3) === 46
+    ) {
+      p = 4
+    }
     if (p === 0) {
       return 0
     }
@@ -296,15 +298,14 @@ export function emitInline(
     }
     const ep = re.lastIndex
     const lc = s.charCodeAt(ep - 1)
-    const hit = auto
-      ? lc === 47
-        ? s.charCodeAt(ep - 4) === 115
-          ? ep - 8
-          : ep - 7
-        : lc === 46
-          ? ep - 4
-          : ep - 1
-      : ep - 1
+    let hit = ep - 1
+    if (auto) {
+      if (lc === 47) {
+        hit = s.charCodeAt(ep - 4) === 115 ? ep - 8 : ep - 7
+      } else if (lc === 46) {
+        hit = ep - 4
+      }
+    }
     if (hit >= end) {
       break
     }
@@ -348,19 +349,21 @@ export function emitInline(
         if (i > ts) {
           out.push(s.slice(ts, i))
         }
-        out.push(
-          cp === 38
-            ? '&amp;'
-            : cp === 60
-              ? '&lt;'
-              : cp === 62
-                ? '&gt;'
-                : cp === 34
-                  ? '&quot;'
-                  : cp === 39
-                    ? '&#39;'
-                    : String.fromCodePoint(cp),
-        )
+        let rep: string
+        if (cp === 38) {
+          rep = '&amp;'
+        } else if (cp === 60) {
+          rep = '&lt;'
+        } else if (cp === 62) {
+          rep = '&gt;'
+        } else if (cp === 34) {
+          rep = '&quot;'
+        } else if (cp === 39) {
+          rep = '&#39;'
+        } else {
+          rep = String.fromCodePoint(cp)
+        }
+        out.push(rep)
         i = getEntEnd()
         ts = i
         continue

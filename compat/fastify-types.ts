@@ -201,12 +201,12 @@ export function createLogger(enabled: boolean): FastifyLogger {
       if (!enabled) {
         return
       }
-      const fn =
-        lvl === 'error' || lvl === 'fatal'
-          ? console.error
-          : lvl === 'warn'
-            ? console.warn
-            : console.log
+      let fn = console.log
+      if (lvl === 'error' || lvl === 'fatal') {
+        fn = console.error
+      } else if (lvl === 'warn') {
+        fn = console.warn
+      }
       fn(`[fastify:${lvl}]`, ...args)
     }
   const out = { child: () => createLogger(enabled) } as FastifyLogger
@@ -236,6 +236,12 @@ export function resolveOptions(opts: FastifyOptions = {}) {
 
 export function joinPrefix(prefix: string, url: string): string {
   const p = prefix ? (prefix.startsWith('/') ? prefix : `/${prefix}`).replace(/\/+$/, '') : ''
-  const u = url ? (url.startsWith('/') ? url : `/${url}`) : '/'
-  return !p ? u : u === '/' ? p : `${p}${u}`
+  let u = '/'
+  if (url) {
+    u = url.startsWith('/') ? url : `/${url}`
+  }
+  if (!p) {
+    return u
+  }
+  return u === '/' ? p : `${p}${u}`
 }

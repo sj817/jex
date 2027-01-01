@@ -99,7 +99,10 @@ export function matchSetext(s: string, a: number, b: number): number {
   while (k < b && (s.charCodeAt(k) === 32 || s.charCodeAt(k) === 9)) {
     k++
   }
-  return k === b ? (fc === 61 ? 1 : 2) : 0
+  if (k !== b) {
+    return 0
+  }
+  return fc === 61 ? 1 : 2
 }
 
 export let atxH = 0

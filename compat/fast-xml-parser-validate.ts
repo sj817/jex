@@ -61,16 +61,22 @@ function validAttrs(xml: string, s: string, base: number, allowBool: boolean) {
 }
 
 function skipSpec(xml: string, i: number): number | ValidationError {
-  const c =
-    xml[i + 1] === '?'
-      ? '?>'
-      : xml.startsWith('<!--', i)
-        ? '-->'
-        : xml.startsWith('<![CDATA[', i)
-          ? ']]>'
-          : ''
+  let c = ''
+  if (xml[i + 1] === '?') {
+    c = '?>'
+  } else if (xml.startsWith('<!--', i)) {
+    c = '-->'
+  } else if (xml.startsWith('<![CDATA[', i)) {
+    c = ']]>'
+  }
   if (c) {
-    const end = xml.indexOf(c, i + (c === '?>' ? 2 : c === '-->' ? 4 : 9))
+    let off = 9
+    if (c === '?>') {
+      off = 2
+    } else if (c === '-->') {
+      off = 4
+    }
+    const end = xml.indexOf(c, i + off)
     return end >= 0 ? end + c.length : mkErr(xml, i, 'InvalidTag', 'Unclosed special tag.')
   }
 

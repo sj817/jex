@@ -34,17 +34,24 @@ const isDt = (v: string, o?: DtOpts) => {
   const c = typeof o === 'object' ? o : undefined
   const f = c?.precision !== undefined ? `\\.\\d{${c.precision}}` : '(?:\\.\\d+)?'
 
-  const tz = c?.local ? '(?:Z|[+-]\\d{2}:\\d{2})?' : c?.offset ? '(?:Z|[+-]\\d{2}:\\d{2})' : 'Z'
+  let tz = 'Z'
+  if (c?.local) {
+    tz = '(?:Z|[+-]\\d{2}:\\d{2})?'
+  } else if (c?.offset) {
+    tz = '(?:Z|[+-]\\d{2}:\\d{2})'
+  }
   return new RegExp(`^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}${f}${tz}$`).test(v)
 }
 
 const isIp = (v: string, o?: IpOpts) => {
   const ver = typeof o === 'object' ? o.version : undefined
-  return ver === 'v4'
-    ? IPV4_RE.test(v)
-    : ver === 'v6'
-      ? IPV6_RE.test(v)
-      : IPV4_RE.test(v) || IPV6_RE.test(v)
+  if (ver === 'v4') {
+    return IPV4_RE.test(v)
+  }
+  if (ver === 'v6') {
+    return IPV6_RE.test(v)
+  }
+  return IPV4_RE.test(v) || IPV6_RE.test(v)
 }
 
 const isMult = (v: number, s: number) => {
@@ -74,7 +81,18 @@ function cmp<V extends number | bigint>(
     `${kind} must be ${sm ? 'greater' : 'less'} than${inc ? ' or equal to' : ''} ${n}`,
   )
   return (v, p) =>
-    (op === '>=' ? v >= n : op === '>' ? v > n : op === '<=' ? v <= n : v < n)
+    (() => {
+      if (op === '>=') {
+        return v >= n
+      }
+      if (op === '>') {
+        return v > n
+      }
+      if (op === '<=') {
+        return v <= n
+      }
+      return v < n
+    })()
       ? null
       : makeIssue(p, sm ? 'too_small' : 'too_big', msg, boundEx(sm, inc, n, false))
 }

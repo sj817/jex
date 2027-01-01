@@ -269,12 +269,12 @@ export class XMLParser {
     this.ext.set(key, value)
   }
   parse(xmlData: string | Uint8Array, validationOption?: ValidationOptions | boolean): unknown {
-    const xml =
-      typeof xmlData === 'string'
-        ? xmlData
-        : xmlData instanceof Uint8Array
-          ? new TextDecoder('utf-8').decode(xmlData)
-          : null
+    let xml: string | null = null
+    if (typeof xmlData === 'string') {
+      xml = xmlData
+    } else if (xmlData instanceof Uint8Array) {
+      xml = new TextDecoder('utf-8').decode(xmlData)
+    }
     if (xml === null) {
       throw new Error('XML data is accepted in String or Bytes[] form.')
     }

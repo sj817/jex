@@ -95,7 +95,13 @@ function applyOpt(c: Command, opt: Option, raw: string | null): void {
     }
     c._s.opts[attr] = v
   } else {
-    c._s.opts[attr] = opt.negate ? false : opt.isBoolean() || opt.optional ? true : ''
+    if (opt.negate) {
+      c._s.opts[attr] = false
+    } else if (opt.isBoolean() || opt.optional) {
+      c._s.opts[attr] = true
+    } else {
+      c._s.opts[attr] = ''
+    }
   }
 }
 
@@ -153,7 +159,10 @@ function scanCmd(c: Command, toks: readonly string[]) {
           break
         }
         if (opt.required || opt.optional) {
-          const inl = j + 1 < t.length ? (t[j + 1] === '=' ? t.slice(j + 2) : t.slice(j + 1)) : null
+          let inl: string | null = null
+          if (j + 1 < t.length) {
+            inl = t[j + 1] === '=' ? t.slice(j + 2) : t.slice(j + 1)
+          }
           i = takeOpt(c, opt, inl, toks, i)
           break
         }

@@ -279,10 +279,17 @@ function parseObj(
 
 const optShape = (s: ZodRawShape, m: Mask | undefined, opt: boolean): ZodRawShape =>
   Object.fromEntries(
-    Object.entries(s).map(([k, f]): [string, Z] => [
-      k,
-      m && !m[k] ? f : opt ? f.optional() : f._isOptional && f._inner ? f._inner : f,
-    ]),
+    Object.entries(s).map(([k, f]): [string, Z] => {
+      let next = f
+      if (!m || m[k]) {
+        if (opt) {
+          next = f.optional()
+        } else if (f._isOptional && f._inner) {
+          next = f._inner
+        }
+      }
+      return [k, next]
+    }),
   )
 const filterShape = (s: ZodRawShape, m: Mask, keep: boolean): ZodRawShape =>
   Object.fromEntries(Object.entries(s).filter(([k]) => Boolean(m[k]) === keep))

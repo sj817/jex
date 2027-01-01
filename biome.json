@@ -36,7 +36,8 @@
       "preset": "recommended",
       "style": {
         "useBlockStatements": "error",
-        "useConst": "error"
+        "useConst": "error",
+        "noNestedTernary": "error"
       },
       "suspicious": {
         "noExplicitAny": "error"

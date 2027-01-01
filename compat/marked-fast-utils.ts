@@ -86,7 +86,13 @@ export function decodeNumEntity(s: string, a: number, b: number): number {
     i = a + 2
     while (i < lim && i < a + 8 && isHex(s.charCodeAt(i))) {
       const d = s.charCodeAt(i)
-      cp = cp * 16 + (d <= 57 ? d - 48 : d <= 70 ? d - 55 : d - 87)
+      let nib = d - 87
+      if (d <= 57) {
+        nib = d - 48
+      } else if (d <= 70) {
+        nib = d - 55
+      }
+      cp = cp * 16 + nib
       i++
     }
     if (i === a + 2 || i >= lim || s.charCodeAt(i) !== 59) {

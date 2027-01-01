@@ -153,7 +153,13 @@ export function matchRoute(
 
 function putQs(out: Record<string, HeaderVal>, k: string, v: string): void {
   const p = Object.hasOwn(out, k) ? out[k] : undefined
-  out[k] = p === undefined ? v : Array.isArray(p) ? [...p, v] : [p, v]
+  if (p === undefined) {
+    out[k] = v
+  } else if (Array.isArray(p)) {
+    out[k] = [...p, v]
+  } else {
+    out[k] = [p, v]
+  }
 }
 
 export function parseQueryString(qs: string): Record<string, HeaderVal> {
@@ -199,7 +205,13 @@ function coercePrimitive(val: unknown, types: readonly string[]): unknown {
     }
   }
   if (types.includes('boolean')) {
-    return val === 'true' ? true : val === 'false' ? false : val
+    if (val === 'true') {
+      return true
+    }
+    if (val === 'false') {
+      return false
+    }
+    return val
   }
   return val
 }
@@ -269,7 +281,10 @@ function validateNode(
 ): unknown {
   let val = rawVal
 
-  const types = schema.type ? (Array.isArray(schema.type) ? schema.type : [schema.type]) : null
+  let types: string[] | null = null
+  if (schema.type) {
+    types = Array.isArray(schema.type) ? schema.type : [schema.type]
+  }
   if (types && coerce) {
     val = coercePrimitive(val, types)
   }
@@ -369,11 +384,13 @@ export function parseBody(buf: Buffer, contentType: string): unknown {
       throw createFastifyError(400, 'Body is not valid JSON', 'FST_ERR_CTP_INVALID_JSON_BODY')
     }
   }
-  return mime.startsWith('text/')
-    ? buf.toString('utf8')
-    : mime === 'application/x-www-form-urlencoded'
-      ? parseQueryString(buf.toString('utf8'))
-      : buf
+  if (mime.startsWith('text/')) {
+    return buf.toString('utf8')
+  }
+  if (mime === 'application/x-www-form-urlencoded') {
+    return parseQueryString(buf.toString('utf8'))
+  }
+  return buf
 }
 
 export * from './fastify-http.ts'

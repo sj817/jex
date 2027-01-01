@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs'
-import { extname, join } from 'node:path'
+import { extname, join, resolve } from 'node:path'
 import { parseSync } from 'oxc-parser'
 import {
   CR,
@@ -9,7 +9,9 @@ import {
   stripZlsBlock,
 } from './layout-scan.ts'
 
-const root = join(import.meta.dirname, '..')
+const argDir = process.argv[2]
+const scanOnly = Boolean(argDir)
+const root = argDir ? resolve(argDir) : join(import.meta.dirname, '..')
 const ignored = new Set(['.git', '.jex', '.zig-cache', 'zig-out', 'dist', 'node_modules'])
 const sourceDirs = new Set(['src', 'tests', 'scripts'])
 
@@ -32,7 +34,15 @@ function lineNumber(text: string, offset: number): number {
   return line
 }
 
-function checkTsFunctions(file: string, content: string) {
+function unwrapParens(node: unknown): Record<string, unknown> | null {
+  let cur = node as Record<string, unknown> | null | undefined
+  while (cur && typeof cur === 'object' && cur.type === 'ParenthesizedExpression') {
+    cur = cur.expression as Record<string, unknown> | null | undefined
+  }
+  return cur && typeof cur === 'object' ? cur : null
+}
+
+function checkTsAst(file: string, content: string) {
   const ast = parseSync(file, content)
 
   function walk(node: unknown) {
@@ -67,6 +77,26 @@ function checkTsFunctions(file: string, content: string) {
       }
     }
 
+    if (
+      type === 'ConditionalExpression' &&
+      typeof rec.start === 'number' &&
+      typeof rec.end === 'number'
+    ) {
+      const startLine = lineNumber(content, rec.start)
+      const endLine = lineNumber(content, rec.end)
+      const cons = unwrapParens(rec.consequent)
+      const alt = unwrapParens(rec.alternate)
+      const nested = [cons, alt].find((b) => b && b.type === 'ConditionalExpression')
+      if (nested && typeof nested.start === 'number') {
+        const nestedStartLine = lineNumber(content, nested.start)
+        if (startLine === nestedStartLine || startLine === endLine) {
+          failures.push(
+            `${file}:${startLine} [rule5-nested-ternary] single-line chained/nested ternary`,
+          )
+        }
+      }
+    }
+
     for (const value of Object.values(rec)) {
       walk(value)
     }
@@ -74,10 +104,9 @@ function checkTsFunctions(file: string, content: string) {
 
   walk(ast.program)
 }
-
 function checkZigOrCFunctions(file: string, content: string, ext: string) {
   const lines = content.split(NL)
-  const zigFnRe = /^(\s*)(?:pub\s+)?fn\s+([A-Za-z0-9_]+)\s*\(/
+  const zigFnRe = /^(\s*)(?:pub\s+)?(?:inline\s+|export\s+)?fn\s+([A-Za-z0-9_]+)\s*\(/
   const cFnRe = /^([A-Za-z_][A-Za-z0-9_\s*]*?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\([^;]*$/
   let i = 0
 
@@ -120,6 +149,14 @@ function checkZigOrCFunctions(file: string, content: string, ext: string) {
       const span = end - start + 1
       if (span > MAX_FN_LINES) {
         warnings.push(`${file}:${start + 1} fn ${name} is ${span} lines (max ${MAX_FN_LINES})`)
+      }
+      if (ext === '.zig' && end + 1 < lines.length) {
+        const nextMatch = zigFnRe.exec(lines[end + 1])
+        if (nextMatch && nextMatch[1] === indent) {
+          failures.push(
+            `${file}:${end + 2} [rule6-fn-gap] missing blank line before fn ${nextMatch[2]}`,
+          )
+        }
       }
       i = end + 1
     } else {
@@ -178,7 +215,7 @@ function checkSourceFile(file: string, ext: string) {
   checkForbiddenTerms(file, content)
 
   if (ext === '.ts' || ext === '.cjs') {
-    checkTsFunctions(file, content)
+    checkTsAst(file, content)
   } else if (ext === '.zig' || ext === '.c' || ext === '.h') {
     checkZigOrCFunctions(file, content, ext)
   }
@@ -187,7 +224,6 @@ function checkSourceFile(file: string, ext: string) {
     checkSingleLineBlocksAndIfs(file, content, ext, failures)
   }
 }
-
 function visit(dir: string) {
   for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
     const file = dir ? `${dir}/${entry.name}` : entry.name
@@ -199,6 +235,17 @@ function visit(dir: string) {
     }
 
     const ext = extname(entry.name).toLowerCase()
+    if (scanOnly) {
+      if (
+        !file.endsWith('/rt-zls-hub.zig') &&
+        !file.endsWith('/rt-embed.zig') &&
+        (ext === '.ts' || ext === '.zig' || ext === '.c' || ext === '.h')
+      ) {
+        checkSourceFile(file, ext)
+      }
+      continue
+    }
+
     const area = file.split('/')[0]
     const sample = area === 'examples' || file.startsWith('tests/fixtures/')
     const compat = area === 'compat'

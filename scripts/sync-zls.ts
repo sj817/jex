@@ -59,7 +59,8 @@ function walkRuntimeZig(dir: string, out: string[] = []): string[] {
       entry.name !== 'rt-zls-hub.zig' &&
       entry.name !== 'rt-embed.zig' &&
       entry.name !== 'value-nanbox.zig' &&
-      entry.name !== 'value-nanbox-str.zig'
+      entry.name !== 'value-nanbox-str.zig' &&
+      entry.name !== 'value-nanbox-ops.zig'
     ) {
       out.push(full)
     }
@@ -424,7 +425,8 @@ function main(): void {
         continue
       }
       const d = declByName.get(id)
-      if (!d || d.ownerRel === rel) {
+      const hasNestedConst = new RegExp(`^    (?:pub )?const ${id}[ =:]`, 'm').test(pubFixed)
+      if (!d || d.ownerRel === rel || (d.kind !== 'var' && hasNestedConst)) {
         continue
       }
       if (d.kind === 'var') {

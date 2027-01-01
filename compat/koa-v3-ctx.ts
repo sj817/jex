@@ -165,7 +165,11 @@ function setResBody(r: Rec, val: unknown): void {
   const noType = !res.hasHeader('Content-Type')
   if (typeof val === 'string' || isBuf(val)) {
     if (noType) {
-      r.type = typeof val === 'string' ? (/^\s*</.test(val) ? 'html' : 'text') : 'bin'
+      if (typeof val === 'string') {
+        r.type = /^\s*</.test(val) ? 'html' : 'text'
+      } else {
+        r.type = 'bin'
+      }
     }
     r.length = typeof val === 'string' ? bl(val) : val.byteLength
   } else if (isStream(val)) {
@@ -195,7 +199,10 @@ function bodyLen(r: Rec): number | undefined {
   if (b == null || isStream(b)) {
     return
   }
-  return typeof b === 'string' ? bl(b) : isBuf(b) ? b.byteLength : bl(JSON.stringify(b))
+  if (typeof b === 'string') {
+    return bl(b)
+  }
+  return isBuf(b) ? b.byteLength : bl(JSON.stringify(b))
 }
 
 const isW = (s: Res) => !s.writableEnded && !s.finished && (s.socket as Sock)?.writable !== false
