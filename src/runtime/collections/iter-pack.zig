@@ -350,13 +350,10 @@ pub const Pack = struct {
         }
 
         if (comptime feat.symbol) {
-            if (!c.isDense()) {
+            const sym_c: ?*Collection = if (c.isDense()) c.props else if (c.items.len == 0 and c.props != null) c.props else c;
+            if (sym_c) |smc| {
                 var si: usize = 0;
-                while (si < c.items.len) : (si += 2) {
-                    if (c.items[si].isCol() and c.items[si].asCol().kind == .symbol) {
-                        self.field(c.items[si].read(), c.items[si + 1].read());
-                    }
-                }
+                while (si < smc.items.len) : (si += 2) if (smc.items[si].isCol() and smc.items[si].asCol().kind == .symbol) self.field(smc.items[si].read(), smc.items[si + 1].read());
             }
         }
     }

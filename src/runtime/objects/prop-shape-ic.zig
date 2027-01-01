@@ -15,7 +15,7 @@ const V = _zls.V;
 // @jex-zls:end
 pub const StubCache = struct {
     const empty: u32 = std.math.maxInt(u32);
-    const absent_slot: u32 = std.math.maxInt(u32);
+    pub const absent_slot: u32 = 0xFFFF_FFFE;
     const Entry = struct { shape: u32 = empty, epoch: u32 = 0, slot: u32 = 0, can_set: bool = true, key: []const u8 = &.{}, code: ?*const fn (Frame) V = null };
     var prop_p: [1024]Entry = @splat(.{});
     var prop_s: [256]Entry = @splat(.{});
@@ -42,16 +42,12 @@ pub const StubCache = struct {
         const h = hash(shape, key);
         const e1 = prop_p[h & 1023];
         if (matchKey(e1, shape, key)) {
-            if (e1.slot == absent_slot) {
-                return if (!require_set and neg_ep != 0 and e1.epoch == neg_ep) e1 else null;
-            }
+            if (e1.slot == absent_slot) return if (!require_set and neg_ep != 0 and e1.epoch == neg_ep) e1 else null;
             if (e1.epoch == ep and (!require_set or e1.can_set)) return e1;
         }
         const e2 = prop_s[(h >> 10) & 255];
         if (matchKey(e2, shape, key)) {
-            if (e2.slot == absent_slot) {
-                return if (!require_set and neg_ep != 0 and e2.epoch == neg_ep) e2 else null;
-            }
+            if (e2.slot == absent_slot) return if (!require_set and neg_ep != 0 and e2.epoch == neg_ep) e2 else null;
             if (e2.epoch == ep and (!require_set or e2.can_set)) return e2;
         }
         return null;
@@ -94,7 +90,25 @@ pub const StubCache = struct {
 };
 pub const PropIC = struct {
     const empty: u32 = std.math.maxInt(u32);
-    const absent_slot: u32 = std.math.maxInt(u32);
+    pub const absent_slot: u32 = 0xFFFF_FFFE;
+    const InlineNode4 = struct { col: Collection, tail: [4]V, slab: *anyopaque, slot_idx: u8 };
+    const InlineNode8 = struct { col: Collection, tail: [8]V, slab: *anyopaque, slot_idx: u8 };
+    const InlineNode16 = struct { col: Collection, tail: [16]V, slab: *anyopaque, slot_idx: u8 };
+    pub const inline_tail_off: usize = @offsetOf(InlineNode4, "tail") - @offsetOf(InlineNode4, "col");
+
+    comptime {
+        if (inline_tail_off != @offsetOf(InlineNode8, "tail") - @offsetOf(InlineNode8, "col") or inline_tail_off != @offsetOf(InlineNode16, "tail") - @offsetOf(InlineNode16, "col") or (inline_tail_off % @alignOf(V)) != 0) @compileError("InlineNode tail offset mismatch");
+    }
+
+    pub inline fn slotAt(c: *const Collection, sl: u32) V {
+        if (c.inline_attached) return @as([*]const V, @ptrCast(@alignCast(@as([*]const u8, @ptrCast(c)) + inline_tail_off)))[sl];
+        return c.items[sl];
+    }
+
+    pub inline fn slotMutAt(c: *Collection, sl: u32) *V {
+        if (c.inline_attached) return &@as([*]V, @ptrCast(@alignCast(@as([*]u8, @ptrCast(c)) + inline_tail_off)))[sl];
+        return &c.items[sl];
+    }
     shapes: [8]u32 align(32) = @splat(empty),
     slots: [8]u32 = @splat(0),
     epoch: u32 = 0,
@@ -117,21 +131,16 @@ pub const PropIC = struct {
 
     fn clearPositive(self: *PropIC) void {
         inline for (0..8) |i| if (self.slots[i] != absent_slot) {
-            self.shapes[i] = empty;
-            self.slots[i] = 0;
+            self.shapes[i], self.slots[i] = .{ empty, 0 };
         };
-        self.mono_shape = 0;
-        self.mono_poly = false;
-        self.can_set_mask = 0;
+        self.mono_shape, self.mono_poly, self.can_set_mask = .{ 0, false, 0 };
     }
 
     inline fn lookupOrStub(self: *PropIC, shape: u32, key: []const u8, require_set: bool, neg_ep: u32) ?u32 {
         const ep = StubCache.curEpoch();
         if (self.lookupIdx(shape)) |i| {
             const sl = self.slots[i];
-            if (sl == absent_slot) {
-                return if (!require_set and neg_ep != 0 and self.epoch == neg_ep) absent_slot else null;
-            }
+            if (sl == absent_slot) return if (!require_set and neg_ep != 0 and self.epoch == neg_ep) absent_slot else null;
             return if (self.pos_epoch == ep and (!require_set or (self.can_set_mask & (@as(u8, 1) << @intCast(i))) != 0)) sl else null;
         }
         const e = StubCache.getPropEntry(shape, key, ep, require_set, neg_ep) orelse return null;
@@ -145,6 +154,7 @@ pub const PropIC = struct {
             return absent_slot;
         }
         if (self.pos_epoch != ep) {
+            @branchHint(.unlikely);
             self.clearPositive();
             self.pos_epoch = ep;
         }
@@ -154,8 +164,7 @@ pub const PropIC = struct {
 
     fn clearAbsent(self: *PropIC) void {
         inline for (0..8) |i| if (self.slots[i] == absent_slot) {
-            self.shapes[i] = empty;
-            self.slots[i] = 0;
+            self.shapes[i], self.slots[i] = .{ empty, 0 };
         };
     }
 
@@ -165,6 +174,7 @@ pub const PropIC = struct {
             self.clearAbsent();
             self.epoch = neg_ep;
         }
+        if (self.pos_epoch == 0) self.pos_epoch = StubCache.curEpoch();
         self.record(shape, absent_slot, false);
         StubCache.putProp(shape, key, neg_ep, absent_slot, false);
     }
@@ -179,27 +189,21 @@ pub const PropIC = struct {
     fn recordTransition(self: *PropIC, from: u32, to: u32, slot: u32, ep: u32) void {
         if (from == 0 or to == 0 or from == empty or to == empty) return;
         if (self.w_epoch != ep) {
-            self.w_from = @splat(0);
-            self.w_to = @splat(0);
-            self.w_slot = @splat(0);
-            self.w_epoch = ep;
+            self.w_from, self.w_to, self.w_slot, self.w_epoch = .{ @splat(0), @splat(0), @splat(0), ep };
         }
         inline for (0..8) |i| if (self.w_from[i] == 0 or self.w_from[i] == from) {
-            self.w_from[i] = from;
-            self.w_to[i] = to;
-            self.w_slot[i] = slot;
+            self.w_from[i], self.w_to[i], self.w_slot[i] = .{ from, to, slot };
             return;
         };
         const v: usize = self.w_next & 7;
         self.w_next +%= 1;
-        self.w_from[v] = from;
-        self.w_to[v] = to;
-        self.w_slot[v] = slot;
+        self.w_from[v], self.w_to[v], self.w_slot[v] = .{ from, to, slot };
     }
 
     fn recordKey(self: *PropIC, shape: u32, slot: u32, key: []const u8, can_set: bool) void {
         const ep = StubCache.curEpoch();
         if (self.pos_epoch != ep) {
+            @branchHint(.unlikely);
             self.clearPositive();
             self.pos_epoch = ep;
         }
@@ -208,29 +212,24 @@ pub const PropIC = struct {
     }
 
     inline fn noteMono(self: *PropIC, shape: u32, idx: usize) void {
-        if (idx == 0 and !self.mono_poly and (self.mono_shape == 0 or self.mono_shape == shape)) {
-            self.mono_shape = shape;
-        } else if (self.mono_shape != shape or idx != 0) {
-            self.mono_shape = 0;
-            self.mono_poly = true;
+        if (idx == 0 and !self.mono_poly and (self.mono_shape == 0 or self.mono_shape == shape)) self.mono_shape = shape else if (self.mono_shape != shape or idx != 0) {
+            self.mono_shape, self.mono_poly = .{ 0, true };
         }
     }
 
     fn record(self: *PropIC, shape: u32, slot: u32, can_set: bool) void {
         if (shape == 0 or shape == empty) return;
         inline for (0..8) |i| if (self.shapes[i] == empty or self.shapes[i] == shape) {
-            self.shapes[i] = shape;
-            self.slots[i] = slot;
-            if (slot != absent_slot) self.noteMono(shape, i);
+            self.shapes[i], self.slots[i] = .{ shape, slot };
+            self.noteMono(shape, i);
             const bit: u8 = @as(u8, 1) << @intCast(i);
             self.can_set_mask = if (can_set and slot != absent_slot) (self.can_set_mask | bit) else (self.can_set_mask & ~bit);
             return;
         };
         const v: usize = self.next & 7;
         self.next +%= 1;
-        self.shapes[v] = shape;
-        self.slots[v] = slot;
-        if (slot != absent_slot) self.noteMono(shape, v);
+        self.shapes[v], self.slots[v] = .{ shape, slot };
+        self.noteMono(shape, v);
         const bit: u8 = @as(u8, 1) << @intCast(v);
         self.can_set_mask = if (can_set and slot != absent_slot) (self.can_set_mask | bit) else (self.can_set_mask & ~bit);
     }
@@ -251,21 +250,32 @@ pub const PropIC = struct {
         return std.mem.eql(u8, b, lit);
     }
 
-    pub inline fn lookupPos(self: *const PropIC, shape: u32) ?u32 {
-        if (shape == 0 or shape == ShapeTable.dict_shape or self.pos_epoch != StubCache.curEpoch()) return null;
-        const v_shapes: @Vector(8, u32) = self.shapes;
-        const mask: u8 = @bitCast(v_shapes == @as(@Vector(8, u32), @splat(shape)));
+    pub inline fn lookupPosEpoch(self: *const PropIC, shape: u32, ep: u32) ?u32 {
+        if (shape == 0 or shape == ShapeTable.dict_shape or self.pos_epoch != ep) return null;
+        const mask: u8 = @bitCast(@as(@Vector(8, u32), self.shapes) == @as(@Vector(8, u32), @splat(shape)));
         if (mask == 0) return null;
         const sl = self.slots[@ctz(mask)];
         return if (sl == absent_slot) null else sl;
     }
+    pub inline fn lookupPos(self: *const PropIC, shape: u32) ?u32 {
+        return self.lookupPosEpoch(shape, StubCache.curEpoch());
+    }
 
-    pub inline fn getStrNumIC(base: V, ic: *PropIC) ?f64 {
+    pub inline fn eqlStrLitVal(comptime lit: []const u8, sv: V, lit_v: V) bool {
+        if (sv.bits == lit_v.bits) return true;
+        if (!sv.isStr()) return false;
+        if ((comptime (lit.len == 0 or lit.len == 1 or (lit.len == 2 and lit[0] < 128 and lit[1] < 128))) and sv.tag16() >= V.TAG_EMPTY_STR) return false;
+        return eqlStrLit(lit, sv.asStr().bytes);
+    }
+
+    pub inline fn getStrNumICEpoch(base: V, ic: *PropIC, ep: u32) ?f64 {
         if (!base.isCol()) return null;
         const c = base.asCol();
-        const sl = ic.lookupPos(c.shape_id) orelse return null;
-        const v = c.items[sl];
+        const v = slotAt(c, ic.lookupPosEpoch(c.shape_id, ep) orelse return null);
         return if (v.isNum()) v.asNum() else null;
+    }
+    pub inline fn getStrNumIC(base: V, ic: *PropIC) ?f64 {
+        return getStrNumICEpoch(base, ic, StubCache.curEpoch());
     }
 
     pub inline fn setStrNumIC(base: V, ic: *PropIC, num_val: f64) bool {
@@ -279,13 +289,9 @@ pub const PropIC = struct {
             const mask: u8 = @bitCast(v_shapes == @as(@Vector(8, u32), @splat(s)));
             const hit = mask & ic.can_set_mask;
             if (hit != 0) {
-                const slot = ic.slots[@ctz(hit)];
+                const dst = slotMutAt(c, ic.slots[@ctz(hit)]);
                 const nv = V.makeNum(num_val);
-                if (!use_arc or c.items[slot].isNum()) {
-                    c.items[slot] = nv;
-                } else {
-                    c.items[slot].replace(nv);
-                }
+                if (!use_arc or dst.isNum()) dst.* = nv else dst.replace(nv);
                 return true;
             }
         }
@@ -314,11 +320,43 @@ pub const PropIC = struct {
         const mask: u8 = @bitCast(v_shapes == @as(@Vector(8, u32), @splat(s)));
         if (mask != 0) {
             const sl = ic.slots[@ctz(mask)];
-            if (sl != absent_slot) return if (ic.pos_epoch == ep) V.same(c.items[sl], lit) else null;
+            if (sl != absent_slot) return if (ic.pos_epoch == ep) V.same(slotAt(c, sl), lit) else null;
             const nep = ShapeTable.negEpoch();
             return if (nep != 0 and ic.epoch == nep) false else null;
         }
         return null;
+    }
+
+    pub inline fn tryAddIfPropEqLitElse(base: V, comptime lit: []const u8, lit_static_v: V, eq_ic: *PropIC, val_ic: *PropIC, else_delta: f64, acc: *f64) bool {
+        if (!base.isCol()) return false;
+        const c = base.asCol();
+        if ((comptime Collection.use_dense_vals) and !c.isDense()) return false;
+        const s = c.shape_id;
+        const ep = StubCache.curEpoch();
+        const eq_sl = eq_ic.lookupPosEpoch(s, ep) orelse {
+            const nep = ShapeTable.negEpoch();
+            if (nep != 0 and eq_ic.epoch == nep) {
+                const idx = eq_ic.lookupIdx(s) orelse return false;
+                if (eq_ic.slots[idx] == absent_slot) {
+                    acc.* += else_delta;
+                    return true;
+                }
+            }
+            return false;
+        };
+        const sv = slotAt(c, eq_sl);
+        if (sv.isCall()) return false;
+        if (!eqlStrLitVal(lit, sv, lit_static_v)) {
+            acc.* += else_delta;
+            return true;
+        }
+        const vv = slotAt(c, val_ic.lookupPosEpoch(s, ep) orelse return false);
+        if (!vv.isNum()) return false;
+        acc.* += vv.asNum();
+        return true;
+    }
+    pub inline fn tryAddIfPropEqLit(base: V, comptime lit: []const u8, lit_static_v: V, eq_ic: *PropIC, val_ic: *PropIC, acc: *f64) bool {
+        return tryAddIfPropEqLitElse(base, lit, lit_static_v, eq_ic, val_ic, 0.0, acc);
     }
 };
 pub const MethodIC = struct {
@@ -359,18 +397,14 @@ pub const MethodIC = struct {
     }
 
     pub fn resolveBuiltinOp(comptime name: []const u8) BuiltinOp {
-        if (std.mem.eql(u8, name, "push")) return .arr_push;
-        if (std.mem.eql(u8, name, "pop")) return .arr_pop;
-        if (std.mem.eql(u8, name, "slice")) return .arr_slice;
-        if (std.mem.eql(u8, name, "substring") or std.mem.eql(u8, name, "substr")) return .str_sub;
-        if (std.mem.eql(u8, name, "charAt")) return .str_char_at;
-        if (std.mem.eql(u8, name, "charCodeAt")) return .str_char_code_at;
-        if (std.mem.eql(u8, name, "indexOf")) return .str_index_of;
-        if (std.mem.eql(u8, name, "startsWith")) return .str_starts_with;
-        if (std.mem.eql(u8, name, "endsWith")) return .str_ends_with;
-        if (std.mem.eql(u8, name, "includes")) return .str_includes;
-        if (std.mem.eql(u8, name, "split")) return .str_split;
-        if (std.mem.eql(u8, name, "trim")) return .str_trim;
+        const map = .{
+            .{ "push", BuiltinOp.arr_push },      .{ "pop", .arr_pop },           .{ "slice", .arr_slice },
+            .{ "substring", .str_sub },           .{ "substr", .str_sub },        .{ "charAt", .str_char_at },
+            .{ "charCodeAt", .str_char_code_at }, .{ "indexOf", .str_index_of },  .{ "startsWith", .str_starts_with },
+            .{ "endsWith", .str_ends_with },      .{ "includes", .str_includes }, .{ "split", .str_split },
+            .{ "trim", .str_trim },
+        };
+        inline for (map) |e| if (std.mem.eql(u8, name, e[0])) return e[1];
         return .none;
     }
 
@@ -381,20 +415,10 @@ pub const MethodIC = struct {
 
         switch (op) {
             .str_trim => return StringExtra.trimUtf8(name, base),
-            .str_char_at => {
-                if (args.len <= 1) {
-                    return StringExtra.charAtFast(base, if (args.len == 1) args[0] else V.undef);
-                }
-            },
-            .str_starts_with, .str_ends_with, .str_includes => {
-                if (args.len <= 1 or args[1].isUndef()) {
-                    return StringExtra.searchUtf8NoPos(name, base.asStr().bytes, Builtins.arg(args, 0));
-                }
-            },
-            .arr_slice, .str_slice, .str_sub, .str_char_code_at, .str_index_of => {
-                if (String.isAscii(base.asStr())) {
-                    if (StringExtra.unitMethod(u8, name, base, base.asStr().bytes, args)) |res| return res;
-                }
+            .str_char_at => if (args.len <= 1) return StringExtra.charAtFast(base, if (args.len == 1) args[0] else V.undef),
+            .str_starts_with, .str_ends_with, .str_includes => if (args.len <= 1 or args[1].isUndef()) return StringExtra.searchUtf8NoPos(name, base.asStr().bytes, Builtins.arg(args, 0)),
+            .arr_slice, .str_slice, .str_sub, .str_char_code_at, .str_index_of => if (String.isAscii(base.asStr())) {
+                if (StringExtra.unitMethod(u8, name, base, base.asStr().bytes, args)) |res| return res;
             },
             else => {},
         }
@@ -433,34 +457,24 @@ pub const MethodIC = struct {
     }
 
     inline fn noteMono(self: *MethodIC, shape: u32, idx: usize) void {
-        if (idx == 0 and !self.mono_poly and (self.mono_shape == 0 or self.mono_shape == shape)) {
-            self.mono_shape = shape;
-        } else if (self.mono_shape != shape or idx != 0) {
-            self.mono_shape = 0;
-            self.mono_poly = true;
+        if (idx == 0 and !self.mono_poly and (self.mono_shape == 0 or self.mono_shape == shape)) self.mono_shape = shape else if (self.mono_shape != shape or idx != 0) {
+            self.mono_shape, self.mono_poly = .{ 0, true };
         }
     }
 
     fn record(self: *MethodIC, shape: u32, slot_idx: u32, code: ?*const fn (Frame) V, ep: u32) void {
         if (shape == 0 or shape == empty) return;
         if (self.epoch != ep) {
-            self.shapes = @splat(empty);
-            self.mono_shape = 0;
-            self.mono_poly = false;
-            self.epoch = ep;
+            self.shapes, self.mono_shape, self.mono_poly, self.epoch = .{ @splat(empty), 0, false, ep };
         }
         inline for (0..8) |i| if (self.shapes[i] == empty or self.shapes[i] == shape) {
-            self.shapes[i] = shape;
-            self.slots[i] = slot_idx;
-            self.codes[i] = code;
+            self.shapes[i], self.slots[i], self.codes[i] = .{ shape, slot_idx, code };
             self.noteMono(shape, i);
             return;
         };
         const v: usize = self.next & 7;
         self.next +%= 1;
-        self.shapes[v] = shape;
-        self.slots[v] = slot_idx;
-        self.codes[v] = code;
+        self.shapes[v], self.slots[v], self.codes[v] = .{ shape, slot_idx, code };
         self.noteMono(shape, v);
     }
 };

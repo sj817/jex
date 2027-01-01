@@ -268,9 +268,10 @@ pub const ReflectOps = struct {
                 defer allocator.free(keys);
                 for (keys) |kv| pack.add(kv);
                 if (comptime feat.symbol) {
-                    if (!c.isDense()) {
+                    const sym_c: ?*Collection = if (c.isDense()) c.props else if (c.items.len == 0 and c.props != null) c.props else c;
+                    if (sym_c) |sc| {
                         var si: usize = 0;
-                        while (si < c.items.len) : (si += 2) if (c.items[si].isCol() and c.items[si].asCol().kind == .symbol) pack.add(c.items[si].read());
+                        while (si < sc.items.len) : (si += 2) if (sc.items[si].isCol() and sc.items[si].asCol().kind == .symbol) pack.add(sc.items[si].read());
                     }
                 }
             },

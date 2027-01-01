@@ -9,6 +9,7 @@ const Flow = _zls.Flow;
 const RegexAscii = _zls.RegexAscii;
 const RegexCache = _zls.RegexCache;
 const RegexObject = _zls.RegexObject;
+const RegexPrefilter = _zls.RegexPrefilter;
 const RegexStrMethods = _zls.RegexStrMethods;
 const RegexVm = _zls.RegexVm;
 const String = _zls.String;
@@ -260,6 +261,12 @@ pub const RegexBuiltin = struct {
         if (base.isCol() and base.asCol().kind == .regexp and input.isStr()) {
             const re = base.asCol().data.regex.?;
             if (!re.flags.isUnicode() and String.isAscii(input.asStr())) {
+                if (!re.flags.global and !re.flags.sticky) {
+                    if (RegexPrefilter.testFast(re, input.asStr().bytes)) |hit| {
+                        return boolean(hit);
+                    }
+                }
+
                 const start_idx = startIndexFor(re, input.asStr().bytes.len) orelse return boolean(false);
                 if (start_idx == 0 and !re.flags.sticky and re.capture_count <= 15) {
                     if (re.aot_fn) |afn| {
@@ -295,6 +302,12 @@ pub const RegexBuiltin = struct {
             const raw_in = Builtins.arg(args, 0);
             const bytes = Builtins.asText(raw_in, &buf);
             if (!re.flags.isUnicode() and (if (raw_in.isStr()) String.isAscii(raw_in.asStr()) else Builtins.isAscii(bytes))) {
+                if (!re.flags.global and !re.flags.sticky) {
+                    if (RegexPrefilter.testFast(re, bytes)) |hit| {
+                        return boolean(hit);
+                    }
+                }
+
                 const start_idx = startIndexFor(re, bytes.len) orelse return boolean(false);
                 if (start_idx == 0 and !re.flags.sticky and re.capture_count <= 15) {
                     if (re.aot_fn) |afn| {
@@ -337,6 +350,10 @@ pub const RegexBuiltin = struct {
             };
             const bytes = in_v.asStr().bytes;
             if (!re.flags.isUnicode() and String.isAscii(in_v.asStr())) {
+                if (!re.flags.global and !re.flags.sticky and RegexPrefilter.rejectStart(re, bytes)) {
+                    return V.nil;
+                }
+
                 const start_idx = startIndexFor(re, bytes.len) orelse return V.nil;
                 if (start_idx == 0 and !re.flags.sticky and !re.flags.has_indices and !re.has_named_groups and re.capture_count <= 15) {
                     if (re.aot_fn) |afn| {

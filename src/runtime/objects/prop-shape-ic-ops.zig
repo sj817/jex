@@ -48,7 +48,7 @@ pub const ShapeTableIcOps = struct {
 
                 if (fast_slot) |slot_idx| {
                     if (slot_idx == PropIC.absent_slot) return .undef;
-                    const slot = &c.items[slot_idx];
+                    const slot = PropIC.slotMutAt(c, slot_idx);
                     if (slot.isCall()) {
                         if (slot.asCall().env) |env| {
                             if (env.owner_slots != 0) return @call(.never_inline, CallableProps.rehydrateOwner, .{ slot.*, base });
@@ -104,11 +104,11 @@ pub const ShapeTableIcOps = struct {
                 } else value.asCall().env == null;
                 if (safe_val) {
                     if (s == ic.mono_shape and s != 0 and ic.pos_epoch == ep and (ic.can_set_mask & 1) != 0) {
-                        c.items[ic.slots[0]].replace(value);
+                        PropIC.slotMutAt(c, ic.slots[0]).replace(value);
                         return;
                     }
                     if (ic.lookupOrStub(s, key, true, 0)) |slot_idx| {
-                        c.items[slot_idx].replace(value);
+                        PropIC.slotMutAt(c, slot_idx).replace(value);
                         return;
                     }
                     if (Collection.use_dense_vals and !c.is_sealed and c.is_extensible and !c.has_proto and !c.has_accessor) {
@@ -340,7 +340,7 @@ pub const ShapeTableIcOps = struct {
                 const fast: ?u32 = if (ic.lookupOrStub(s, key, false, 0)) |sl| sl else ic.lookupOrStub(s, key, false, negEpoch());
                 if (fast) |si| {
                     if (si == PropIC.absent_slot) return false;
-                    const sl = c.items[si];
+                    const sl = PropIC.slotAt(c, si);
                     if (!sl.isCall()) return if (sl.isNum()) (sl.asNum() != 0 and !std.math.isNan(sl.asNum())) else sl.truthy();
                 }
             }
@@ -378,11 +378,9 @@ pub const ShapeTableIcOps = struct {
 
     fn fallbackOrRecordAbsent(self: *Collection, name: []const u8, ic: *PropIC) V {
         const res = fallbackProperty(self, name);
-        if (res.isUndef() and self.kind == .object and self.shape_id != dict_shape and (!Collection.use_dense_vals or self.isDense()) and !self.has_proto and !self.has_accessor and !isSpecialProtoKey(name)) {
-            if (self.class_id == null or !Class.hasDynProps(self.class_id.?)) {
-                const nep = negEpoch();
-                if (nep != 0) ic.recordAbsent(self.shape_id, name, nep);
-            }
+        if (res.isUndef() and self.kind == .object and self.shape_id != dict_shape and (!Collection.use_dense_vals or self.isDense()) and !self.has_proto and !self.has_accessor and self.class_id == null and self.props == null and !isSpecialProtoKey(name)) {
+            const nep = negEpoch();
+            if (nep != 0) ic.recordAbsent(self.shape_id, name, nep);
         }
         return res;
     }

@@ -16,6 +16,7 @@ const Ops = _zls.Ops;
 const PropIC = _zls.PropIC;
 const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
+const StubCache = _zls.StubCache;
 const V = _zls.V;
 const WeakRuntime = _zls.WeakRuntime;
 var allocator: std.mem.Allocator = undefined;
@@ -324,14 +325,12 @@ pub const Collection = struct {
 
     fn lookupSymbol(self: *Collection, sym_id: u64) ?*V {
         if (comptime !feat.symbol) return null;
-        if (self.kind != .object or self.isDense()) return null;
-        var i: usize = 0;
-        while (i < self.items.len) : (i += 2) {
-            if (self.items[i].isCol() and self.items[i].asCol().kind == .symbol and self.items[i].asCol().data.symbol.?.id == sym_id) {
-                return &self.items[i + 1];
-            }
+        if (self.kind != .object) return null;
+        if (!self.isDense()) {
+            var i: usize = 0;
+            while (i < self.items.len) : (i += 2) if (self.items[i].isCol() and self.items[i].asCol().kind == .symbol and self.items[i].asCol().data.symbol.?.id == sym_id) return &self.items[i + 1];
         }
-        return null;
+        return if (self.props) |pr| pr.lookupSymbol(sym_id) else null;
     }
 
     fn property(key: V, buf: *[64]u8) []const u8 {
@@ -360,12 +359,14 @@ pub const Collection = struct {
     }
 
     pub fn getStrBorrowedIC(base: V, key: []const u8, ic: *PropIC) V {
-        if (comptime Collection.use_dense_vals) {
-            if (base.isCol() and base.asCol().isDense()) {
-                if (ic.lookupPos(base.asCol().shape_id)) |sl| {
-                    const v = base.asCol().items[sl];
-                    if (!v.isCall()) return v.read();
-                }
+        if ((comptime Collection.use_dense_vals) and base.isCol()) {
+            const c = base.asCol();
+            const s = c.shape_id;
+            if (s == ic.mono_shape and s != 0 and c.isDense() and ic.pos_epoch == StubCache.curEpoch()) {
+                const sl = ic.slots[0];
+                if (sl == PropIC.absent_slot) return if (ic.epoch == ShapeTable.negEpoch() and ic.epoch != 0) .undef else @call(.never_inline, ShapeTable.getStrBorrowedIC, .{ base, key, ic });
+                const v = PropIC.slotAt(c, sl);
+                if (!v.isCall()) return v.read();
             }
         }
         return @call(.never_inline, ShapeTable.getStrBorrowedIC, .{ base, key, ic });
@@ -394,6 +395,7 @@ pub const Collection = struct {
     }
 
     pub const getStrNumIC = PropIC.getStrNumIC;
+    pub const getStrNumICEpoch = PropIC.getStrNumICEpoch;
 
     pub inline fn tryAddPropNumIC(acc: *V, obj: V, ic: *PropIC) bool {
         if (acc.isNum()) {
@@ -416,11 +418,13 @@ pub const Collection = struct {
 
     pub const propEqStrLitIC = PropIC.propEqStrLitIC;
 
+    pub const tryAddIfPropEqLit = PropIC.tryAddIfPropEqLit;
+    pub const tryAddIfPropEqLitElse = PropIC.tryAddIfPropEqLitElse;
     pub inline fn propEqStrLitFast(obj: V, comptime lit: []const u8, ic: *PropIC) ?bool {
         if (comptime Collection.use_dense_vals) {
             if (obj.isCol() and obj.asCol().isDense()) {
                 if (ic.lookupPos(obj.asCol().shape_id)) |sl| {
-                    const sv = obj.asCol().items[sl];
+                    const sv = PropIC.slotAt(obj.asCol(), sl);
                     if (!sv.isCall()) return if (sv.isStr()) PropIC.eqlStrLit(lit, sv.asStr().bytes) else false;
                 }
             }

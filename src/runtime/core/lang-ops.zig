@@ -146,15 +146,14 @@ pub const LangOps = struct {
 
     fn removeSymbolKey(self: *Collection, sym_id: u64) bool {
         if (comptime !feat.symbol) return false;
-        if (self.isDense()) return false;
-        var i: usize = 0;
-        while (i < self.items.len) : (i += 2) {
-            if (self.items[i].isCol() and self.items[i].asCol().kind == .symbol and self.items[i].asCol().data.symbol.?.id == sym_id) {
+        if (!self.isDense()) {
+            var i: usize = 0;
+            while (i < self.items.len) : (i += 2) if (self.items[i].isCol() and self.items[i].asCol().kind == .symbol and self.items[i].asCol().data.symbol.?.id == sym_id) {
                 self.removePairAt(i);
                 return true;
-            }
+            };
         }
-        return false;
+        return if (self.props) |pr| removeSymbolKey(pr, sym_id) else false;
     }
 
     fn removePrefixedKey(self: *Collection, prefix: []const u8, name: []const u8) bool {

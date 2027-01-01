@@ -12,6 +12,7 @@ const RegexCacheMeta = _zls.RegexCacheMeta;
 const RegexFlags = _zls.RegexFlags;
 const RegexObject = _zls.RegexObject;
 const RegexParser = _zls.RegexParser;
+const RegexPrefilter = _zls.RegexPrefilter;
 const RegexVm = _zls.RegexVm;
 const String = _zls.String;
 const V = _zls.V;
@@ -128,6 +129,7 @@ pub const RegexCache = struct {
         if (entries.get(key.slice)) |cached| return cached;
         const obj = try RegexParser.compileResult(pat, flags);
         prepare(obj);
+        RegexPrefilter.prepare(obj);
         if (aot_lookup_fn) |lu| obj.aot_fn = lu(pat, flags);
         const owned_key = allocator.dupe(u8, key.slice) catch @panic("out of memory");
         entries.put(allocator, owned_key, obj) catch @panic("out of memory");
@@ -153,6 +155,7 @@ pub const RegexCache = struct {
     fn cleanup() void {
         l1_cache = [_]L1Slot{.{}} ** 64;
         RegexCacheMeta.reset();
+        RegexPrefilter.reset();
         var it = entries.iterator();
         while (it.next()) |item| {
             allocator.free(item.key_ptr.*);
@@ -192,6 +195,10 @@ pub const RegexCache = struct {
         if (dispatchObjRegex("search", raw_recv, re, null)) |res| return res;
         var buf: [64]u8 = undefined;
         const bytes = Builtins.asText(raw_recv, &buf);
+        if (!re.flags.sticky and !re.flags.global and RegexAscii.canUse(re, bytes)) {
+            if (RegexPrefilter.testFast(re, bytes)) |hit| return boolean(hit);
+        }
+
         if (!re.flags.sticky and re.capture_count <= 15 and RegexAscii.canUse(re, bytes)) {
             if (re.aot_fn) |afn| {
                 var caps: [32]isize = undefined;

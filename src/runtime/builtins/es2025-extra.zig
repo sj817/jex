@@ -195,14 +195,13 @@ pub const Es2025Extra = struct {
         }
 
         if (comptime feat.symbol) {
-            if (!c.isDense()) {
+            const sym_c: ?*Collection = if (c.isDense()) c.props else if (c.items.len == 0 and c.props != null) c.props else c;
+            if (sym_c) |smc| {
                 var si: usize = 0;
-                while (si < c.items.len) : (si += 2) {
-                    if (c.items[si].isCol() and c.items[si].asCol().kind == .symbol) {
-                        pack.add(c.items[si].read());
-                        pack.add(makeDesc(c.items[si + 1].read(), wr, true, cfg));
-                    }
-                }
+                while (si < smc.items.len) : (si += 2) if (smc.items[si].isCol() and smc.items[si].asCol().kind == .symbol) {
+                    pack.add(smc.items[si].read());
+                    pack.add(makeDesc(smc.items[si + 1].read(), wr, true, cfg));
+                };
             }
         }
     }

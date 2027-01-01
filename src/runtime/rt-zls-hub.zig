@@ -475,6 +475,7 @@ pub const RegexObject = @import("regex/regex-parse.zig").RegexObject;
 pub const RegexParser = @import("regex/regex-parse.zig").RegexParser;
 pub const RegInst = @import("regex/regex-parse.zig").RegInst;
 pub const Shorthand = @import("regex/regex-parse.zig").Shorthand;
+pub const RegexPrefilter = @import("regex/regex-prefilter.zig").RegexPrefilter;
 pub const RegexProps = @import("regex/regex-str-methods.zig").RegexProps;
 pub const RegexStrMethods = @import("regex/regex-str-methods.zig").RegexStrMethods;
 pub const RegexSet = @import("regex/regex-unicode.zig").RegexSet;

@@ -475,14 +475,13 @@ pub const ObjectsEnum = struct {
                     }
 
                     if (comptime feat.symbol) {
-                        if (!sc.isDense()) {
+                        const sym_c: ?*Collection = if (sc.isDense()) sc.props else if (sc.items.len == 0 and sc.props != null) sc.props else sc;
+                        if (sym_c) |smc| {
                             var si: usize = 0;
-                            while (si < sc.items.len) : (si += 2) {
-                                if (sc.items[si].isCol() and sc.items[si].asCol().kind == .symbol) {
-                                    dst.assignProp(sc.items[si].read(), sc.items[si + 1].read());
-                                    if (pending != null) return .undef;
-                                }
-                            }
+                            while (si < smc.items.len) : (si += 2) if (smc.items[si].isCol() and smc.items[si].asCol().kind == .symbol) {
+                                dst.assignProp(smc.items[si].read(), smc.items[si + 1].read());
+                                if (pending != null) return .undef;
+                            };
                         }
                     }
                 },

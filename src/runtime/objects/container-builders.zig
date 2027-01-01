@@ -4,6 +4,7 @@
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const report_memory = _zls.report_memory;
+const feat = _zls.feat;
 const AbortControllerObj = _zls.AbortControllerObj;
 const AbortSignalObj = _zls.AbortSignalObj;
 const ArrayBufferObj = _zls.ArrayBufferObj;
@@ -86,6 +87,17 @@ pub const CollectionBuilders = struct {
         self.cap = @intCast(n * 2);
         self.setDense(false);
         self.shape_id = 0;
+        if (self.props) |pr| {
+            self.props = null;
+            const pitems = pr.items;
+            if (pitems.len > 0) {
+                const base_len = self.items.len;
+                self.resizeItems(base_len + pitems.len);
+                @memcpy(self.items[base_len .. base_len + pitems.len], pitems);
+                pr.items = pr.items.ptr[0..0];
+            }
+            pr.drop();
+        }
     }
 
     fn allocItems(self: *Collection, len: usize) void {
@@ -141,7 +153,24 @@ pub const CollectionBuilders = struct {
         self.items[len] = value;
     }
 
+    fn appendSymbolSide(self: *Collection, key: V, value: V) void {
+        const side = self.props orelse blk: {
+            next_id.* += 1;
+            const pr = create(.object, 0, next_id.*);
+            pr.setDense(false);
+            pr.shape_id = 0;
+            self.props = pr;
+            break :blk pr;
+        };
+        side.appendPair(key, value);
+    }
+
     fn appendPair(self: *Collection, key: V, value: V) void {
+        if ((comptime feat.symbol) and self.kind == .object and key.isCol() and key.asCol().kind == .symbol) {
+            if (self.isDense() or (Collection.use_dense_vals and self.items.len == 0 and self.shape_id != 0 and !self.has_accessor and !self.has_proto)) {
+                return appendSymbolSide(self, key, value);
+            }
+        }
         if (self.kind == .object and self.isDense()) {
             if (key.isStr() and self.items.len < ShapeTable.max_dense_props and !ShapeTable.isUnsafeSpecialKey(key.asStr().bytes)) {
                 const ns = ShapeTable.transition(self.shape_id, key.asStr().bytes);

@@ -45,14 +45,21 @@ pub const ProcessBuiltin = struct {
     var lazy_env_map: ?std.process.Environ.Map = null;
     var env_cache: ?V = null;
 
+    const env_l1_len: usize = 32;
     const EnvL1 = struct {
-        ptr: usize = 0,
-        len: usize = 0,
+        key_buf: [31]u8 = [_]u8{0} ** 31,
+        key_len: u8 = 0,
         has: bool = false,
-        found: bool = false,
+        is_miss: bool = false,
         val: []const u8 = "",
     };
-    var env_l1: [16]EnvL1 = [_]EnvL1{.{}} ** 16;
+    var env_l1: [env_l1_len]EnvL1 = [_]EnvL1{.{}} ** env_l1_len;
+
+    inline fn envSlotIdx(key: []const u8) usize {
+        var h: usize = 2166136261 ^ key.len;
+        for (key) |b| h = (h ^ b) *% 16777619;
+        return h & (env_l1_len - 1);
+    }
     var start_ns: i96 = 0;
     var custom_title: ?[]u8 = null;
 
@@ -70,7 +77,7 @@ pub const ProcessBuiltin = struct {
     }
 
     pub fn invalidateEnvCache() void {
-        env_l1 = [_]EnvL1{.{}} ** 16;
+        env_l1 = [_]EnvL1{.{}} ** env_l1_len;
         if (env_cache) |v| {
             env_cache = null;
             v.drop();
@@ -157,26 +164,27 @@ pub const ProcessBuiltin = struct {
         const raw_k = Builtins.arg(args, 0);
         var buf: [64]u8 = undefined;
         const key = Collection.property(raw_k, &buf);
-        const is_static_k = raw_k.isStr() and String.isStatic(raw_k);
-        if (is_static_k) {
-            const idx = (@intFromPtr(key.ptr) ^ (key.len *% 0x9e3779b9)) & 15;
-            const slot = env_l1[idx];
-            if (slot.has and slot.ptr == @intFromPtr(key.ptr) and slot.len == key.len) {
-                if (!slot.found) return .undef;
-                return String.adopt(allocator.dupe(u8, slot.val) catch @panic("out of memory"));
+        if (key.len <= 31) {
+            const idx = envSlotIdx(key);
+            const slot = &env_l1[idx];
+            if (slot.has and slot.key_len == key.len and std.mem.eql(u8, slot.key_buf[0..slot.key_len], key)) {
+                if (slot.is_miss) return .undef;
+                return str(slot.val);
             }
 
             const found = envMap().get(key);
-            env_l1[idx] = .{ .ptr = @intFromPtr(key.ptr), .len = key.len, .has = true, .found = found != null, .val = found orelse "" };
+            var next: EnvL1 = .{ .key_len = @intCast(key.len), .has = true, .is_miss = found == null, .val = found orelse "" };
+            @memcpy(next.key_buf[0..key.len], key);
+            env_l1[idx] = next;
             if (found) |val| {
-                return String.adopt(allocator.dupe(u8, val) catch @panic("out of memory"));
+                return str(val);
             }
 
             return .undef;
         }
 
         const found = envMap().get(key) orelse return .undef;
-        return String.adopt(allocator.dupe(u8, found) catch @panic("out of memory"));
+        return str(found);
     }
 
     fn envSet(args: []const V) V {
@@ -188,7 +196,7 @@ pub const ProcessBuiltin = struct {
         const key = Collection.property(Builtins.arg(args, 0), &kbuf);
         const val = Builtins.asText(Builtins.arg(args, 1), &vbuf);
         envMap().put(key, val) catch @panic("out of memory");
-        env_l1 = [_]EnvL1{.{}} ** 16;
+        env_l1 = [_]EnvL1{.{}} ** env_l1_len;
         const out = String.adopt(allocator.dupe(u8, val) catch @panic("out of memory"));
         if (env_cache) |cached| {
             const kv = String.adopt(allocator.dupe(u8, key) catch @panic("out of memory"));
