@@ -1,54 +1,54 @@
 # Jex npm 生态兼容性与实测基准
 
-> 测试环境：Windows x64 · Node.js v24.22.1 · Zig 0.16.0 · Jex `v0.1.0-alpha.63`
+> 测试环境：Windows x64（P-core 独占）· WSL2 Linux x64（静态 `musl` ELF）· Node.js v24.22.1 · Bun 1.5.0 · Zig 0.16.0 · Jex `0.4.0-beta.1`
 >
-> 复现命令：`node scripts/npm-bench.ts`（31 包原生矩阵；加 `--compat` 运行 `compat/` 对照）与 `node scripts/npm-bench-web.ts --fast`（8 组 Web 框架与全栈 API `--fast` 基准；所有测试包均隔离安装于 `.jex/cache/`，不会修改仓库 `package.json` 或 `node_modules/`）
+> 复现命令：`node scripts/npm-bench.ts`（31 包原生矩阵；加 `--compat` 运行 `compat/` 对照）、`node scripts/npm-bench-web.ts --fast`（8 组 Web 框架与全栈 API `--fast` 基准）与 `node jex.ts build <file> --target linux-x64 --fast`（跨平台静态 `musl` ELF 交叉编译）
 
 ## 一、31 个真实主流 npm 包实测矩阵
 
 以下数据全部来自对 npm 官方注册表未修改真实包的端到端实测（默认 `ReleaseSmall` 编译为独立 Windows x64 原生可执行文件，与 Node 24 逐字节比对 stdout，并开启 `--memory-stats` 验证 `live_bytes=0` 且 `created === destroyed`）：
 
-| 包名 | 版本 | 模式 | 结果 | 编译耗时 (ms) | 产物体积 (KB) | Node 24 (ms) | 原生 EXE (ms) | 集合分配/销毁 | 说明 |
-| --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |
-| `ms` | 2.1.3 | 零修改直编 | **PASS** | 8333 | 777 | 153.9 | 17.3 | 6/6 (peak 4) | 与 Node 24 100% 一致，0 泄漏 |
-| `nanoid` | 6.0.2 | 零修改直编 | **PASS** | 6777 | 799 | 154.9 | 15.6 | 25/25 (peak 21) | 原生调用 `node:crypto`，0 泄漏 |
-| `picocolors` | 1.1.1 | 零修改直编 | **PASS** | 5905 | 764 | 129.0 | 20.2 | 180/180 (peak 180) | CJS 零修改直编，0 泄漏 |
-| `minimist` | 1.2.8 | 零修改直编 | **PASS** | 12923 | 903 | 119.2 | 32.3 | 71/71 (peak 30) | CJS 参数解析器直编，0 泄漏 |
-| `clsx` | 2.1.1 | 零修改直编 | **PASS** | 12372 | 559 | 293.8 | 31.0 | 4/4 (peak 4) | ESM `var` / `arguments` / `for-in` 直编，0 泄漏 |
-| `kleur` | 4.1.5 | 零修改直编 | **PASS** | 17193 | 662 | 502.9 | 90.8 | 142/142 (peak 131) | 子路径 `kleur/colors` 直编，0 泄漏 |
-| `escape-html` | 1.0.3 | 零修改直编 | **PASS** | 19460 | 625 | 578.6 | 24.2 | 2/2 (peak 2) | 冷启动提速 **23.9x**，0 泄漏 |
-| `mitt` | 3.0.1 | 零修改直编 | **PASS** | 4422 | 583 | 215.2 | 14.5 | 19/19 (peak 14) | ESM 事件总线零修改直编，0 泄漏 |
-| `bytes` | 3.1.2 | 零修改直编 | **PASS** | 8127 | 685 | 171.9 | 24.1 | 9/9 (peak 8) | 函数属性 `bytes.parse` 零修改直编，0 泄漏 |
-| `pathe` | 2.0.3 | 零修改直编 | **PASS** | 11937 | 1321 | 224.2 | 22.7 | 51/51 (peak 34) | 对象字面量 `{ __proto__ }` 零修改直编，0 泄漏 |
-| `semver` | 7.8.6 | 零修改直编 | **PASS** | 29665 | 1404 | 131.1 | 77.4 | 567/567 (peak 226) | **47 模块**循环依赖 + 构造器返回覆写零修改直编，0 泄漏 |
-| `uuid` | 14.0.3 | 零修改直编 | **PASS** | 30592 | 1956 | 166.1 | 20.6 | 15/15 (peak 13) | v4/v5/validate/version 全原生直编，0 泄漏 |
-| `yaml` | 2.9.1 | 零修改直编 | **PASS** | 27899 | 3142 | 188.3 | 26.9 | 1358/1358 (peak 397) | **73 模块** `YAML.parse` + `YAML.stringify` 全零修改直编，0 泄漏 |
-| `p-limit` | 7.3.3 | 零修改直编 | **PASS** | 6180 | 828 | 121.1 | 14.8 | 128/128 (peak 77) | 异步并发限流器全零修改直编，0 泄漏 |
-| `lru-cache` | 11.6.8 | 零修改直编 | **PASS** | 11892 | 1473 | 105.9 | 41.1 | 75/75 (peak 55) | 原生 `class extends Array` + 逗号表达式 `super(e)` 零修改直编，0 泄漏 |
-| `lodash-es` | 4.18.1 | 零修改直编 | **PASS** | 19296 | 2419 | 480.5 | 23.2 | 1922/1922 (peak 1480) | **641 模块** `chunk`/`uniq`/`groupBy`/`cloneDeep` 零修改直编，提速 **20.7x**，0 泄漏 |
-| `cookie` | 2.0.2 | 零修改直编 | **PASS** | 7559 | 878 | 148.4 | 10.6 | 13/13 (peak 11) | HTTP Cookie 解析与序列化零修改直编，提速 **14.0x**，0 泄漏 |
-| `mime-types` | 3.0.2 | 零修改直编 | **PASS** | 6253 | 971 | 120.7 | 22.5 | 7486/7486 (peak 3562) | 含完整 `mime-db` JSON 数据库零修改直编，0 泄漏 |
-| `qs` | 6.17.2 | 零修改直编 | **PASS** | 19866 | 2380 | 147.8 | 20.1 | 1597/1597 (peak 302) | **55 模块**嵌套查询字符串解析器零修改直编，提速 **7.4x**，0 泄漏 |
-| `ini` | 7.0.0 | 零修改直编 | **PASS** | 6494 | 855 | 111.5 | 10.9 | 56/56 (peak 18) | INI 配置解析与序列化零修改直编，提速 **10.2x**，0 泄漏 |
-| `klona` | 2.0.6 | 零修改直编 | **PASS** | 6612 | 851 | 108.6 | 9.4 | 27/27 (peak 17) | 深拷贝（含 `Set`/嵌套对象）零修改直编，提速 **11.6x**，0 泄漏 |
-| `tiny-invariant` | 1.3.3 | 零修改直编 | **PASS** | 4751 | 671 | 135.0 | 11.3 | 2/2 (peak 2) | 断言库零修改直编，提速 **11.9x**，0 泄漏 |
-| `cors` | 2.8.6 | 零修改直编 | **PASS** | 7203 | 910 | 118.3 | 12.3 | 77/77 (peak 62) | Express/Connect CORS 预检中间件零修改直编，提速 **9.6x**，0 泄漏 |
-| `fast-xml-parser` | 5.12.2 | 内置 `compat/` | **PASS** | 7977 | 1037 | 131.4 | 10.9 | 90/90 (peak 36) | 内置无环双模式 XMLParser/Builder/Validator（`^5.0.0`，支持 ARC 与 `--no-arc`），提速 **12.1x**，0 泄漏 |
-| `jsonwebtoken` | 9.0.3 | 内置 `compat/` | **PASS** | 32975 | 3438 | 144.8 | 30.6 | 946/946 (peak 360) | **77 模块**（含 `jws`/`jwa`/`lodash.isplainobject`），仅零代码重定向 `safe-buffer -> node:buffer`，0 泄漏 |
-| `zod` | 4.6.7 | 内置 `compat/` | **PASS** | 16582 | 1369 | 267.1 | 15.8 | 158/158 (peak 120) | 内置无环 Zod v3/v4 校验引擎（`>=3.0.0 <5.0.0`，支持 ARC 与 `--no-arc`），提速 **16.9x**，0 泄漏 |
-| `marked` | 18.4.5 | 内置 `compat/` | **PASS** | 9153 | 1137 | 109.0 | 21.9 | 108/108 (peak 78) | 内置无环 CommonMark/GFM 渲染引擎（`>=12.0.0 <19.0.0`），提速 **5.0x**，0 泄漏 |
-| `dayjs` | 1.11.23 | 内置 `compat/` | **PASS** | 5695 | 829 | 110.8 | 10.2 | 28/28 (peak 20) | 内置无环不可变 Day.js v1（`^1.0.0`），提速 **10.9x**，0 泄漏 |
-| `pathe` | 2.0.3 | `jex.compat.json` | **PASS** | 2358 | 497 | 124.9 | 11.8 | 0/0 | 零代码重定向到原生 `node:path/posix`（更小更快） |
-| `dotenv` | 18.0.10 | 内置 `compat/` | **PASS** | 7886 | 913 | 110.7 | 11.9 | 3/3 (peak 2) | 内置无环 ESM 适配，0 泄漏 |
-| `commander` | 15.1.0 | 内置 `compat/` | **PASS** | 8549 | 1068 | 111.9 | 12.7 | 86/86 (peak 49) | 内置无环 CLI 命令树适配（`>=10.0.0 <16.0.0`），0 泄漏 |
-| `chalk` | 6.0.1 | 内置 `compat/` | **PASS** | 6078 | 745 | 214.3 | 13.4 | 234/234 (peak 136) | 内置无环链式 ANSI 适配，0 泄漏 |
-| `dotenv` | 18.0.10 | 零修改直编 | 编译通过 / 运行期受限 | 28983 | 1427 | 142.2 | 13.8 | - | 成环 X 光诊断：`cyclic reference: Array[0] -> Object.configDotenv -> Closure[5]` |
-| `commander` | 15.1.0 | 零修改直编 | 编译通过 / 运行期受限 | 14130 | 1591 | 118.2 | 14.0 | - | 8 模块全部编译通过；运行期命令树父子双向指针触发环检测 |
-| `chalk` | 6.0.1 | 零修改直编 | 编译通过 / 运行期受限 | 19482 | 1142 | 607.6 | 41.9 | - | 5 模块全部编译通过；`chalk.red = builder` + `builder[GENERATOR] = chalk` 双向缓存环 |
-| `zod` | 4.6.7 | 零修改直编 | 编译通过 / 运行期受限 | 69004 | 5637 | 224.1 | 49.7 | - | **96 模块**全部编译通过；成环 X 光诊断：`Array[0] -> Closure[0] -> Closure[0] -> Closure[2]` |
-| `marked` | 18.4.5 | 零修改直编 | 编译通过 / 运行期受限 | 20704 | 2338 | 141.1 | 26.1 | - | 220 条正则与解析器全部编译通过；成环 X 光诊断：`Instance.options -> Object.tokenizer` |
-| `dayjs` | 1.11.23 | 零修改直编 | 编译通过 / 运行期受限 | 8052 | 1048 | 117.4 | 16.5 | - | 全部编译通过；成环 X 光诊断：`Array[0] -> Closure.prototype -> Object.parse -> ...` |
-| `fast-xml-parser` | 5.12.2 | 零修改直编 | 编译期诊断 | 309 | - | 139.6 | - | - | 上游 `src/util.js:38` ESM 死代码引用了未定义 `exports.isExist` |
+| 包名 / 版本 | 模式与结果 | 编译 / 产物体积 | Node 24 / 原生 EXE | 集合与说明 |
+| --- | --- | --- | --- | --- |
+| `ms`@2.1.3 | 零修改直编 · **PASS** | 8333 ms / 777 KB | 153.9 / 17.3 ms | 6/6 (peak 4) · 与 Node 24 100% 一致，0 泄漏 |
+| `nanoid`@6.0.2 | 零修改直编 · **PASS** | 6777 ms / 799 KB | 154.9 / 15.6 ms | 25/25 (peak 21) · 原生调用 `node:crypto`，0 泄漏 |
+| `picocolors`@1.1.1 | 零修改直编 · **PASS** | 5905 ms / 764 KB | 129.0 / 20.2 ms | 180/180 (peak 180) · CJS 零修改直编，0 泄漏 |
+| `minimist`@1.2.8 | 零修改直编 · **PASS** | 12923 ms / 903 KB | 119.2 / 32.3 ms | 71/71 (peak 30) · CJS 参数解析器直编，0 泄漏 |
+| `clsx`@2.1.1 | 零修改直编 · **PASS** | 12372 ms / 559 KB | 293.8 / 31.0 ms | 4/4 (peak 4) · ESM `var` / `arguments` / `for-in` 直编，0 泄漏 |
+| `kleur`@4.1.5 | 零修改直编 · **PASS** | 17193 ms / 662 KB | 502.9 / 90.8 ms | 142/142 (peak 131) · 子路径 `kleur/colors` 直编，0 泄漏 |
+| `escape-html`@1.0.3 | 零修改直编 · **PASS** | 19460 ms / 625 KB | 578.6 / 24.2 ms | 2/2 (peak 2) · 冷启动提速 **23.9x**，0 泄漏 |
+| `mitt`@3.0.1 | 零修改直编 · **PASS** | 4422 ms / 583 KB | 215.2 / 14.5 ms | 19/19 (peak 14) · ESM 事件总线零修改直编，0 泄漏 |
+| `bytes`@3.1.2 | 零修改直编 · **PASS** | 8127 ms / 685 KB | 171.9 / 24.1 ms | 9/9 (peak 8) · 函数属性 `bytes.parse` 零修改直编，0 泄漏 |
+| `pathe`@2.0.3 | 零修改直编 · **PASS** | 11937 ms / 1321 KB | 224.2 / 22.7 ms | 51/51 (peak 34) · 对象字面量 `{ __proto__ }` 零修改直编，0 泄漏 |
+| `semver`@7.8.6 | 零修改直编 · **PASS** | 29665 ms / 1404 KB | 131.1 / 77.4 ms | 567/567 (peak 226) · **47 模块**循环依赖 + 构造器返回覆写零修改直编，0 泄漏 |
+| `uuid`@14.0.3 | 零修改直编 · **PASS** | 30592 ms / 1956 KB | 166.1 / 20.6 ms | 15/15 (peak 13) · v4/v5/validate/version 全原生直编，0 泄漏 |
+| `yaml`@2.9.1 | 零修改直编 · **PASS** | 27899 ms / 3142 KB | 188.3 / 26.9 ms | 1358/1358 (peak 397) · **73 模块** `YAML.parse` + `YAML.stringify` 全零修改直编，0 泄漏 |
+| `p-limit`@7.3.3 | 零修改直编 · **PASS** | 6180 ms / 828 KB | 121.1 / 14.8 ms | 128/128 (peak 77) · 异步并发限流器全零修改直编，0 泄漏 |
+| `lru-cache`@11.6.8 | 零修改直编 · **PASS** | 11892 ms / 1473 KB | 105.9 / 41.1 ms | 75/75 (peak 55) · 原生 `class extends Array` + 逗号表达式 `super(e)` 零修改直编，0 泄漏 |
+| `lodash-es`@4.18.1 | 零修改直编 · **PASS** | 19296 ms / 2419 KB | 480.5 / 23.2 ms | 1922/1922 (peak 1480) · **641 模块** `chunk`/`uniq`/`groupBy`/`cloneDeep` 零修改直编，提速 **20.7x**，0 泄漏 |
+| `cookie`@2.0.2 | 零修改直编 · **PASS** | 7559 ms / 878 KB | 148.4 / 10.6 ms | 13/13 (peak 11) · HTTP Cookie 解析与序列化零修改直编，提速 **14.0x**，0 泄漏 |
+| `mime-types`@3.0.2 | 零修改直编 · **PASS** | 6253 ms / 971 KB | 120.7 / 22.5 ms | 7486/7486 (peak 3562) · 含完整 `mime-db` JSON 数据库零修改直编，0 泄漏 |
+| `qs`@6.17.2 | 零修改直编 · **PASS** | 19866 ms / 2380 KB | 147.8 / 20.1 ms | 1597/1597 (peak 302) · **55 模块**嵌套查询字符串解析器零修改直编，提速 **7.4x**，0 泄漏 |
+| `ini`@7.0.0 | 零修改直编 · **PASS** | 6494 ms / 855 KB | 111.5 / 10.9 ms | 56/56 (peak 18) · INI 配置解析与序列化零修改直编，提速 **10.2x**，0 泄漏 |
+| `klona`@2.0.6 | 零修改直编 · **PASS** | 6612 ms / 851 KB | 108.6 / 9.4 ms | 27/27 (peak 17) · 深拷贝（含 `Set`/嵌套对象）零修改直编，提速 **11.6x**，0 泄漏 |
+| `tiny-invariant`@1.3.3 | 零修改直编 · **PASS** | 4751 ms / 671 KB | 135.0 / 11.3 ms | 2/2 (peak 2) · 断言库零修改直编，提速 **11.9x**，0 泄漏 |
+| `cors`@2.8.6 | 零修改直编 · **PASS** | 7203 ms / 910 KB | 118.3 / 12.3 ms | 77/77 (peak 62) · Express/Connect CORS 预检中间件零修改直编，提速 **9.6x**，0 泄漏 |
+| `fast-xml-parser`@5.12.2 | 内置 `compat/` · **PASS** | 7977 ms / 1037 KB | 131.4 / 10.9 ms | 90/90 (peak 36) · 内置无环双模式 XMLParser/Builder/Validator（`^5.0.0`，支持 ARC 与 `--no-arc`），提速 **12.1x**，0 泄漏 |
+| `jsonwebtoken`@9.0.3 | 内置 `compat/` · **PASS** | 32975 ms / 3438 KB | 144.8 / 30.6 ms | 946/946 (peak 360) · **77 模块**（含 `jws`/`jwa`/`lodash.isplainobject`），仅零代码重定向 `safe-buffer -> node:buffer`，0 泄漏 |
+| `zod`@4.6.7 | 内置 `compat/` · **PASS** | 16582 ms / 1369 KB | 267.1 / 15.8 ms | 158/158 (peak 120) · 内置无环 Zod v3/v4 校验引擎（`>=3.0.0 <5.0.0`，支持 ARC 与 `--no-arc`），提速 **16.9x**，0 泄漏 |
+| `marked`@18.4.5 | 内置 `compat/` · **PASS** | 9153 ms / 1137 KB | 109.0 / 21.9 ms | 108/108 (peak 78) · 内置无环 CommonMark/GFM 渲染引擎（`>=12.0.0 <19.0.0`），提速 **5.0x**，0 泄漏 |
+| `dayjs`@1.11.23 | 内置 `compat/` · **PASS** | 5695 ms / 829 KB | 110.8 / 10.2 ms | 28/28 (peak 20) · 内置无环不可变 Day.js v1（`^1.0.0`），提速 **10.9x**，0 泄漏 |
+| `pathe`@2.0.3 | `jex.compat.json` · **PASS** | 2358 ms / 497 KB | 124.9 / 11.8 ms | 0/0 · 零代码重定向到原生 `node:path/posix`（更小更快） |
+| `dotenv`@18.0.10 | 内置 `compat/` · **PASS** | 7886 ms / 913 KB | 110.7 / 11.9 ms | 3/3 (peak 2) · 内置无环 ESM 适配，0 泄漏 |
+| `commander`@15.1.0 | 内置 `compat/` · **PASS** | 8549 ms / 1068 KB | 111.9 / 12.7 ms | 86/86 (peak 49) · 内置无环 CLI 命令树适配（`>=10.0.0 <16.0.0`），0 泄漏 |
+| `chalk`@6.0.1 | 内置 `compat/` · **PASS** | 6078 ms / 745 KB | 214.3 / 13.4 ms | 234/234 (peak 136) · 内置无环链式 ANSI 适配，0 泄漏 |
+| `dotenv`@18.0.10 | 零修改直编 · 编译通过 / 运行期受限 | 28983 ms / 1427 KB | 142.2 / 13.8 ms | - · 成环 X 光诊断：`cyclic reference: Array[0] -> Object.configDotenv -> Closure[5]` |
+| `commander`@15.1.0 | 零修改直编 · 编译通过 / 运行期受限 | 14130 ms / 1591 KB | 118.2 / 14.0 ms | - · 8 模块全部编译通过；运行期命令树父子双向指针触发环检测 |
+| `chalk`@6.0.1 | 零修改直编 · 编译通过 / 运行期受限 | 19482 ms / 1142 KB | 607.6 / 41.9 ms | - · 5 模块全部编译通过；`chalk.red = builder` + `builder[GENERATOR] = chalk` 双向缓存环 |
+| `zod`@4.6.7 | 零修改直编 · 编译通过 / 运行期受限 | 69004 ms / 5637 KB | 224.1 / 49.7 ms | - · **96 模块**全部编译通过；成环 X 光诊断：`Array[0] -> Closure[0] -> Closure[0] -> Closure[2]` |
+| `marked`@18.4.5 | 零修改直编 · 编译通过 / 运行期受限 | 20704 ms / 2338 KB | 141.1 / 26.1 ms | - · 220 条正则与解析器全部编译通过；成环 X 光诊断：`Instance.options -> Object.tokenizer` |
+| `dayjs`@1.11.23 | 零修改直编 · 编译通过 / 运行期受限 | 8052 ms / 1048 KB | 117.4 / 16.5 ms | - · 全部编译通过；成环 X 光诊断：`Array[0] -> Closure.prototype -> Object.parse -> ...` |
+| `fast-xml-parser`@5.12.2 | 零修改直编 · 编译期诊断 | 309 ms / - KB | 139.6 / - ms | - · 上游 `src/util.js:38` ESM 死代码引用了未定义 `exports.isExist` |
 
 **阶段汇总（31 包矩阵）**：
 - **23/31** 主流 npm 包 **零修改直编并原生运行 100% 通过**（含 641 模块 `lodash-es@4.18.1`、73 模块 `yaml@2.9.1`、55 模块 `qs@6.17.2`、47 模块 `semver@7.8.6`、`lru-cache@11.6.8`、`cors@2.8.6`、`mime-types@3.0.2`、`cookie@2.0.2`、`ini@7.0.0`、`klona@2.0.6`、`tiny-invariant@1.3.3`、`uuid@14.0.3`、`p-limit@7.3.3` 等），全部 0 泄漏。
@@ -59,16 +59,16 @@
 
 通过 `node scripts/npm-bench-web.ts --fast` 对 7 个真实 Web 框架（含 **Express 4.21.2 / 5.3.0**、**Koa 2.16.4 / 3.3.1** 与 **Fastify 5.12.10** 多框架多版本）及零依赖原生全栈 SQLite API 进行了本地 TCP `http.createServer` + `fetch` 端到端实测（`-O ReleaseFast`，与 Node 24 逐字节比对 stdout，新增 `READY <port> <bootMs>` 内部启动计时，冷启动取 3 次中位数，另测 300 次顺序请求与 10×30 并发吞吐，开启 `--memory-stats` 验证零泄漏）：
 
-| 框架 / 应用 | 版本 | 模式 | 产物体积 | 内部 Boot (Node / Jex) | Node 冷启动 | Jex 冷启动 | 顺序 req/s (Node / Jex) | 并发 req/s (Node / Jex) | 内存/集合统计 | 验证内容 |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| **`polka`** | 0.5.2 | **零修改直编**（`--no-builtin-compat`） | 2.68 MB | 59.22 / **0.48 ms** | 198.3 ms | **26.8 ms** (7.4x) | 2687 / **2869** (1.07x) | 3618 / **4363** (1.21x) | 135/135 · `0B` | `trouter` + `@polka/url`、中间件、`GET /users/:id?role=admin`、`404` |
-| **`hono`** | 4.13.28 | **零修改直编**（`--no-builtin-compat`） | 5.07 MB | 89.76 / **1.13 ms** | 213.5 ms | **31.3 ms** (6.8x) | 2279 / **3047** (1.34x) | 4546 / **6445** (1.42x) | 761/761 · `0B` | 中间件、`GET /hello/:name?lang=zh`、`POST /echo` JSON、`404` |
-| **`fastify` 5** | 5.12.10 | **内置 `compat/` `>=4 <6` 零配置** | 3.49 MB | 321.61 / **2.02 ms** | 417.4 ms | **56.7 ms** (7.4x) | 2052 / 2028 (0.99x) | 1870 / 1667 (0.89x) | 494/494 · `0B` | 插件封装与前缀隔离（`register`）、7 阶段 Hooks、JSON Schema 校验（201/400）、`app.inject()` 与真实 TCP 服务 |
-| **`koa` 2** | 2.16.4 | **内置 `compat/` `^2.0.0` 零配置** | 3.31 MB | 128.94 / **0.92 ms** | 361.2 ms | **20.2 ms** (17.9x) | 3076 / **4311** (1.40x) | 7898 / **9278** (1.17x) | 924/924 · `0B` | 异步洋葱中间件、`GET /hello/:name?lang=zh`、`POST /echo`、`ctx.cookies`/`redirect('back')`/`ctx.throw`、`404`（另验证零修改 `@koa/router@13.1.1` 100% 通过） |
-| **`koa` 3** | 3.3.1 | **内置 `compat/` `^3.0.0` 零配置** | 3.31 MB | 114.47 / **1.85 ms** | 235.5 ms | **34.9 ms** (6.7x) | 2257 / **2994** (1.33x) | 3677 / **4294** (1.17x) | 925/925 · `0B` | 异步洋葱中间件、`ctx.origin`/`ctx.back()`/严格 `ctx.throw`/`HttpError`、`GET /hello/:name?lang=zh`、`POST /echo`、`404` |
-| **`express` 4 全栈** | 4.21.2 | **内置 `compat/` `^4.0.0` 零配置** | 10.02 MB | 129.61 / **8.57 ms** | 295.9 ms | **53.0 ms** (5.58x) | 2928 / 2923 (1.00x) | 6140 / **6795** (1.11x) | 8567/8567 · `0B` | 142 模块真实 `express/lib/router`、`express/lib/application`、`body-parser@1.20`、`raw-body@2.5`、`iconv-lite@0.4`、`destroy@1.2`、`qs`、`express.static()`、`express.Router()`、`finalhandler` |
-| **`express` 5 全栈** | 5.3.0 | **内置 `compat/` `^5.0.0` 零配置** | 11.80 MB | 125.53 / **10.98 ms** | 306.2 ms | **58.9 ms** (5.20x) | 2734 / **3508** (1.28x) | 6632 / 5948 (0.90x) | 12707/12707 · `0B` | 145 模块真实 `express/lib/*`、`router`、55 模块 `qs`、`express.json()`、`express.static()`、`express.Router()`、`finalhandler` |
-| **原生全栈 SQLite API** | - | 零依赖原生（`examples/fullstack-api-50.ts`） | 3.95 MB | - | 517.5 ms | **38.2 ms** (13.5x) | 2575 / **3507** (1.36x) | 3825 / **5741** (1.50x) | 332/332 · `0B` | `node:http` + `node:sqlite` + `node:crypto` HMAC-SHA256 Bearer 鉴权与完整 CRUD |
+| 框架 / 应用 | 模式与体积 | 内部 Boot / 冷启动 (Node / Jex) | 顺序 / 并发 req/s (Node / Jex) | 集合与验证要点 |
+| --- | --- | --- | --- | --- |
+| **`polka`**@0.5.2 | **零修改直编**（`--no-builtin-compat`） · 2.68 MB | 59.22 / **0.48 ms** · 198.3 ms / **26.8 ms** (7.4x) | 2687 / **2869** (1.07x) · 3618 / **4363** (1.21x) | 135/135 · `0B` · `trouter` + `@polka/url`、中间件、`GET /users/:id?role=admin`、`404` |
+| **`hono`**@4.13.28 | **零修改直编**（`--no-builtin-compat`） · 5.07 MB | 89.76 / **1.13 ms** · 213.5 ms / **31.3 ms** (6.8x) | 2279 / **3047** (1.34x) · 4546 / **6445** (1.42x) | 761/761 · `0B` · 中间件、`GET /hello/:name?lang=zh`、`POST /echo` JSON、`404` |
+| **`fastify` 5**@5.12.10 | **内置 `compat/` `>=4 <6` 零配置** · 3.49 MB | 321.61 / **2.02 ms** · 417.4 ms / **56.7 ms** (7.4x) | 2052 / 2028 (0.99x) · 1870 / 1667 (0.89x) | 494/494 · `0B` · 插件封装与前缀隔离（`register`）、7 阶段 Hooks、JSON Schema 校验（201/400）、`app.inject()` 与真实 TCP 服务 |
+| **`koa` 2**@2.16.4 | **内置 `compat/` `^2.0.0` 零配置** · 3.31 MB | 128.94 / **0.92 ms** · 361.2 ms / **20.2 ms** (17.9x) | 3076 / **4311** (1.40x) · 7898 / **9278** (1.17x) | 924/924 · `0B` · 异步洋葱中间件、`GET /hello/:name?lang=zh`、`POST /echo`、`ctx.cookies`/`redirect('back')`/`ctx.throw`、`404`（另验证零修改 `@koa/router@13.1.1` 100% 通过） |
+| **`koa` 3**@3.3.1 | **内置 `compat/` `^3.0.0` 零配置** · 3.31 MB | 114.47 / **1.85 ms** · 235.5 ms / **34.9 ms** (6.7x) | 2257 / **2994** (1.33x) · 3677 / **4294** (1.17x) | 925/925 · `0B` · 异步洋葱中间件、`ctx.origin`/`ctx.back()`/严格 `ctx.throw`/`HttpError`、`GET /hello/:name?lang=zh`、`POST /echo`、`404` |
+| **`express` 4 全栈**@4.21.2 | **内置 `compat/` `^4.0.0` 零配置** · 10.02 MB | 129.61 / **8.57 ms** · 295.9 ms / **53.0 ms** (5.58x) | 2928 / 2923 (1.00x) · 6140 / **6795** (1.11x) | 8567/8567 · `0B` · 142 模块真实 `express/lib/router`、`express/lib/application`、`body-parser@1.20`、`raw-body@2.5`、`iconv-lite@0.4`、`destroy@1.2`、`qs`、`express.static()`、`express.Router()`、`finalhandler` |
+| **`express` 5 全栈**@5.3.0 | **内置 `compat/` `^5.0.0` 零配置** · 11.80 MB | 125.53 / **10.98 ms** · 306.2 ms / **58.9 ms** (5.20x) | 2734 / **3508** (1.28x) · 6632 / 5948 (0.90x) | 12707/12707 · `0B` · 145 模块真实 `express/lib/*`、`router`、55 模块 `qs`、`express.json()`、`express.static()`、`express.Router()`、`finalhandler` |
+| **原生全栈 SQLite API** | 零依赖原生（`examples/fullstack-api-50.ts`） · 3.95 MB | - · 517.5 ms / **38.2 ms** (13.5x) | 2575 / **3507** (1.36x) · 3825 / **5741** (1.50x) | 332/332 · `0B` · `node:http` + `node:sqlite` + `node:crypto` HMAC-SHA256 Bearer 鉴权与完整 CRUD |
 
 > 注：`express@4.21.2` 在默认 `ReleaseSmall` 档位下体积极小（仅 **6.12 MB**），冷启动 **46.4 ms**（5.3x）、并发 **7212 vs Node 6279 req/s（1.15x）**、`0B (9720/9720)`。
 
@@ -136,23 +136,42 @@ Jex 内置多版本社区兼容注册表（位于仓库 `compat/jex.compat.json`
 - `platforms`（可选）：目标 `process.platform` 数组（如 `["win32", "linux", "darwin"]`），不匹配当前平台时自动跳过。
 - `notes`（可选）：补丁用途与限制说明。
 
-## 六、后续端到端零修改直编增补（`--no-builtin-compat`）
+## 六、11 个零修改开源大包 P-core 三方实测（`--no-builtin-compat`）
 
-以下结论来自同机 `i9-14900KF`（`Node.js v24.22.1` / `Bun 1.5.0` / `Jex --fast`）端到端实测，均不依赖内置 `compat/` 注册表：
+以下数据来自同机 Windows x64 P-core 空载独占实测（Jex `--fast` vs Node.js v24.22.1 vs Bun 1.5.0），全部 **100% 校验和对齐**，且 `--memory-stats` 验证 **`live_bytes = 0`、`created == destroyed`**：
 
-| 包名 | 版本 | 模块数 / 产物体积 | 验证要点 |
-| --- | --- | --- | --- |
-| `dotenv` | 18.0.10 | 2 模块 / 2.05 MB | 默认 ARC 零修改直编解析 `PORT=8080` 与 `HOST=localhost` |
-| `@trpc/server` | 11.37.2 | 10 模块 / 5.23 MB | Keep-Alive GET+POST `4,720 req/s`（Node `2,437` / Bun `3,774`），RSS `9.5 MB` |
-| `serve-handler` | 6.1.8 | 17 模块 / 4.87 MB | 6/6 路由含 ETag 与 Range 206，`281.9 ms`（`1,951 req/s` KA），RSS `13.0 MB` |
-| `markdown-it` | 15.3.0 | 16 模块 / 4.69 MB | `200×32KB` GFM HTML 逐字节一致，`0B` 泄漏（`75979/75979`），RSS `29.8 MB` |
-| `graphql` | 17.2.0 | 180 模块 / 11.3 MB | `class extends Map` + SDL 校验 + 查询/变更，`59.2 ms`（`2.94 ms` 计算），RSS `10.7 MB` |
-| `highlight.js` | 11.13.0 | 198 模块 / 9.44 MB | 281+ 条 AOT 正则多语言语法高亮，`hash=0x4df8df7d` |
-| `date-fns` | 4.4.0 | 305 模块裁剪 / 2.05 MB | 5,000 次 UTC 日期管线 `100.6 ms`，RSS `5.4 MB`（低 Node `87.7x` / Bun `8.7x`） |
-| `sucrase` | 3.35.1 | 66 模块 API / 82 模块 CLI | TS+JSX 编译 API 与官方 CLI 零修改直编，`0B` 泄漏 |
-| `terser` | 5.51.4 | 35 模块 API / 51 模块 CLI | 异步 `minify` API 与官方 `-V` / `-c -m` CLI 零修改直编 |
-| `acorn` | 8.19.2 | ESM 直编 | ES2022+ AST 解析器，985k 分配 `0B` 泄漏 |
-| `valibot` | 1.6.0 | 按需裁剪 / 1.64 MB | 5,000 次 Schema 校验 `28.3 ms`，RSS `4.9 MB`（低 Node `15.7x` / Bun `5.8x`） |
-| `superjson` | 2.2.7 | ESM 直编 | `Date`/`BigInt`/`Set`/`Map`/`RegExp` 深序列化，`0B` 泄漏 |
+| 包名 / 版本 | 产物体积 | Jex `--fast`（吞吐 / 耗时） | Node.js v24.22.1 · Bun 1.5.0 | Peak RSS（Jex / Node / Bun）· 哈希 |
+| --- | ---: | --- | --- | --- |
+| `@trpc/server@11.37.2` | 5.04 MB | 4,663 req/s / 85.78 ms | Node 158.47 ms (2,524 req/s) · Bun 106.75 ms (3,747 req/s) | 9.59 / 94.65 / 49.69 MB (`0xd77d1487`) |
+| `serve-handler@6.1.8` | 4.80 MB | 2,953 req/s / 169.32 ms | Node 231.09 ms (2,164 req/s) · Bun 199.13 ms (2,511 req/s) | 13.12 / 93.40 / 51.04 MB (`0xdb4a9769`) |
+| `graphql@17.2.0` | 10.90 MB | 508 ops/s / 983.41 ms（单次冷查询 `2.97 ms` / `10.82 MB`） | Node 119.39 ms (4,188 ops/s) · Bun 128.55 ms (3,890 ops/s) | 16.73 / 103.95 / 67.61 MB (`0x9df936c9`) |
+| `date-fns@4.4.0` | 2.15 MB | 58,352 ops/s / 85.69 ms | Node 50.95 ms (98,127 ops/s) · Bun 19.43 ms (257,370 ops/s) | 5.45 / 478.26 / 42.82 MB (`0x58452570`) |
+| `valibot@1.6.0` | 1.72 MB | 274,338 ops/s / 18.23 ms | Node 6.03 ms (829,641 ops/s) · Bun 13.65 ms (366,392 ops/s) | 4.99 / 77.24 / 28.91 MB (`0xdae9ee01`) |
+| `superjson@2.2.7` | 2.73 MB | 19,467 ops/s / 102.74 ms | Node 28.36 ms (70,512 ops/s) · Bun 37.41 ms (53,459 ops/s) | 7.12 / 77.87 / 48.58 MB (`0xe5b88c55`) |
+| `highlight.js@11.13.0` | 9.06 MB | 1,929 ops/s / 207.32 ms | Node 44.56 ms (8,976 ops/s) · Bun 45.96 ms (8,704 ops/s) | 34.09 / 101.54 / 55.84 MB (`0x4df8df7d`) |
+| `sucrase@3.35.1` | 5.81 MB | 971 ops/s / 206.07 ms | Node 31.23 ms (6,404 ops/s) · Bun 42.39 ms (4,718 ops/s) | 9.84 / 85.36 / 58.61 MB (`0x4d8363e5`) |
+| `terser@5.51.4` | 11.62 MB | 143 ops/s / 349.41 ms | Node 80.73 ms (619 ops/s) · Bun 94.00 ms (532 ops/s) | 14.43 / 101.08 / 83.96 MB (`0x6ae97e3d`) |
+| `acorn@8.19.2` | 4.53 MB | 157 ops/s / 1,278.00 ms | Node 91.85 ms (2,178 ops/s) · Bun 90.30 ms (2,215 ops/s) | 18.64 / 84.12 / 71.08 MB (`0xc0cf4e65`) |
+| `markdown-it@15.3.0` | 4.53 MB | 36.8 ops/s / 5,440.05 ms | Node 327.40 ms (611 ops/s) · Bun 338.44 ms (591 ops/s) | 27.93 / 110.54 / 82.67 MB (`0x9bf77a05`) |
+
+## 七、跨平台构建与 Linux 静态 `musl` ELF 实测
+
+Jex 支持 `--target windows-x64 | linux-x64 | linux-arm64 | macos-arm64`（亦支持任意原生 Zig Target Triple），Linux 默认产出零依赖静态 `musl` ELF：
+
+| `--target` 参数 | Zig Target Triple | 产出格式 | `fib` `--fast` 体积 |
+| --- | --- | --- | ---: |
+| `windows-x64` | `x86_64-windows-gnu` | Windows PE (`.exe`) | 656.5 KB |
+| `linux-x64` | `x86_64-linux-musl` | 零依赖静态 `musl` ELF | 401.7 KB |
+| `linux-arm64` | `aarch64-linux-musl` | 零依赖静态 `musl` ELF | 369.7 KB |
+| `macos-arm64` | `aarch64-macos` | macOS ARM64 Mach-O | 281.0 KB |
+
+WSL2 Linux x64 静态 `musl` ELF 实测：
+
+| 实测项 | 产物体积 | 峰值 RSS | 实测结果 | 校验 |
+| --- | ---: | ---: | --- | --- |
+| `@trpc/server@11.37.2` | 4.63 MB | 5.09 MB | **5,902 req/s**（`67.77 ms`） | `hash=0xd77d1487` |
+| `serve-handler@6.1.8` | 4.36 MB | 6.33 MB | **7,257 req/s**（`68.90 ms`） | `hash=0xdb4a9769` |
+| C 原生依赖静态交叉归档 | 3.09 MB | 3.75 MB | `sqlite + crypto + brotli` 全部通过 | `SQLITE_OK` / `SHA256` / `HMAC256` / `BROTLI_OK` |
+| `posix-full-probe` | 1.22 MB | 1.11 MB | POSIX 系统调用全探测通过 | `POSIX_PROBE_OK linux x64` |
 
 > 汇总：截至目前全仓已通过 `jex build` 端到端验证的唯一 npm 包共 **48 个唯一包 / 50 个已验证版本组合**（其中 **38 个零修改原生直编 `--no-builtin-compat`**）

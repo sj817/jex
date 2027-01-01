@@ -2,19 +2,19 @@ English | [简体中文](./README.zh-CN.md)
 
 # Jex
 
-`TypeScript / JavaScript → Zig 0.16.0 → Native x64 Executable` · **`v0.2.0-beta.1`**
+`TypeScript / JavaScript → Zig 0.16.0 → Native Executable` · **`v0.4.0-beta.1`**
 
 AOT native compiler powered by Oxc + Zig 0.16.0 — no V8, no bytecode VM, no JIT, no tracing GC
 
-- **`694 KB`** standalone binary · **`0.011 ms`** compute cold boot (Small `0.001 ms`) · **8/8** benchmarks faster than Node.js `v24.22.1` (**`2.56x–3355x`**) and Bun `1.5.0` (**`2.27x–838x`**)
-- Peak RSS **`5.8x–87.7x`** lower than Node and **`3.2x–8.7x`** lower than Bun (`date-fns@4.4.0`: `5.4 MB` vs `476.2 MB` / `47.2 MB`)
-- `hono-conduit-67` 32c throughput **`8,770 req/s`** — beats Bun `1.5.0` (`6,165 req/s`, **`1.42x`**) and Node 24 (`4,623 req/s`, **`1.90x`**)
-- Three memory modes: **ARC + intrusive Bacon-Rajan `CycleGc`** (default, `Collection` stays `96B`), **`--strict-acyclic`** (exit `2` + path diagnostic), and zero-refcount **`--no-arc`**
-- Compile-time IR feature trimming with on-demand static SQLite, Brotli, Mbed-TLS, and nghttp2
+- **`281–657 KB`** `fib --fast` cross-target binaries · **`0.010 ms`** cold boot (Small `0.002 ms`) · **8/8** benchmarks faster than Node.js `v24.22.1` (**`2.58x–3770x`**) and Bun `1.5.0` (**`1.31x–927x`**)
+- Zero-dep static `musl` ELF on Linux x64/ARM64 · **`5.1 MB`** RSS on `@trpc/server` (`5,902 req/s`) · **`6.3 MB`** RSS on `serve-handler` (`7,257 req/s`)
+- Peak RSS up to **`87.8x`** lower than Node and **`7.9x`** lower than Bun (`date-fns@4.4.0`: `5.5 MB` vs `478.3 MB` / `42.8 MB`)
+- Dense ES5 prototype shapes (`ProtoSlackIC`), 2048-slot `MegaIC`, SLUB `fastDropInline`, zero-widening ASCII & AOT `sticky`/`global` regex
+- 4-color Bacon-Rajan `CycleGc` (`96B` `Collection`), **`--strict-acyclic`** (exit `2` + path diagnostic), `24 KB` chunked init, and `--no-arc`
 
 > [!WARNING]
-> `v0.2.0-beta.1` is an active pre-release targeting Windows x64 native executables
-> Default ARC reclaims cyclic graphs via intrusive Bacon-Rajan `CycleGc` — pass `--strict-acyclic` to reject cycles with exit code `2`
+> `v0.4.0-beta.1` is an active pre-release supporting **Windows x64**, **Linux x64/ARM64** (zero-dep static `musl` ELF), and **macOS ARM64**
+> Default ARC reclaims cyclic graphs via 4-color Bacon-Rajan `CycleGc` — pass `--strict-acyclic` to reject cycles with exit code `2`
 
 ## Quick Start
 
@@ -29,6 +29,7 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 | Command | Purpose |
 | --- | --- |
 | `node jex.ts build <file> [-o out]` | Compile entry and modules to native executable |
+| `node jex.ts build <file> --target <spec>` | Cross-compile `windows-x64`, `linux-x64`, `linux-arm64`, `macos-arm64` |
 | `node jex.ts build <file> --fast` | Build with `-O ReleaseFast` maximum speed |
 | `node jex.ts build <file> --strict-acyclic` | Reject strong-reference cycles with exit code `2` |
 | `node jex.ts build <file> --no-arc` | Build with refcounting disabled |
@@ -39,17 +40,20 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 | `node jex.ts clean` | Clear `.jex/cache` generator cache |
 | `npm run check` | Run typecheck, lint, and full test suite |
 
+Linux targets default to static `musl` and cross-archive C dependencies (SQLite, Brotli, Mbed-TLS, nghttp2) via `zig cc`
+
 Exit codes: `0` ok · `1` uncaught error or rejection · `2` unsupported op or strict cycle · `3` memory mismatch
 
-## Language & Memory
+## Architecture & Language
 
-| Capability | Scope |
+| Layer | Design |
 | --- | --- |
 | Syntax & flow | TS erasure, `let`/`const`/`var`/`using`, destructuring, spread, templates, `try`/`catch`/`finally` |
-| Modules | ESM, `tsconfig` `paths`, `node_modules`, static CJS/JSON, cycles, SemVer `compat/` |
-| Classes | `class`, `extends Array`/`Map`/`Set`, `#private`, `get`/`set`, `static {}`, `new.target`, `__proto__` |
-| Functions & async | Closures, recursion, `this`/`arguments`, `Promise`, `async`/`await`, generators |
-| Memory modes | ARC + `CycleGc` (`96B` `Collection`) · `--strict-acyclic` (cycle error) · `--no-arc` (sync read-only) |
+| Modules & init | ESM, `tsconfig` `paths`, `node_modules`, static CJS/JSON, cycles, SemVer `compat/`, `24 KB` chunked init |
+| Object & dispatch | Dense ES5 prototype shapes (`ProtoSlackIC`), 2048-slot `MegaIC`, `class`, `#private`, `static {}` |
+| Strings & regex | Zero-UTF-16-widening ASCII strings, AOT regex with `sticky`/`global` flags |
+| Memory modes | 4-color Bacon-Rajan `CycleGc` + SLUB `fastDropInline` · `--strict-acyclic` · `--no-arc` |
+| Native HTTP I/O | Win32 `WSAPoll` / POSIX `eventfd` + `TCP_NODELAY`, on-demand static SQLite/Brotli/TLS/nghttp2 |
 
 ## Node.js API Compatibility
 
@@ -95,51 +99,50 @@ Exit codes: `0` ok · `1` uncaught error or rejection · `2` unsupported op or s
 
 ## Benchmarks
 
-Environment: `Windows 11 Pro for Workstations (Build 26300) · Intel Core i9-14900KF (24C/32T) · Node.js v24.22.1 · Bun 1.5.0 · Zig 0.16.0`
+Environment: `Windows 11 Pro · Intel Core i9-14900KF P-Core · Node.js v24.22.1 · Bun 1.5.0 · Zig 0.16.0`
 
-### Compute & Cold Boot (`node scripts/perf-bench.ts --bun`)
+### Compute & Cold Boot (`node scripts/perf-bench.ts --bun --no-cache`)
 
 | Benchmark | Node v24.22.1 | Bun 1.5.0 | Jex Fast | vs Node / Bun |
 | --- | ---: | ---: | ---: | ---: |
-| `cold_boot (noop)` | 36.9 ms | 9.22 ms | 0.011 ms (`694 KB` Small 0.001 ms) | 3355x / 838x |
-| `char_scan (40M)` | 115.9 ms | 77.2 ms | 20.1 ms | 5.78x / 3.85x |
-| `vec_sra (20M)` | 85.3 ms | 74.3 ms | 17.5 ms | 4.87x / 4.24x |
-| `mandelbrot (400x400)` | 10.4 ms | 9.74 ms | 2.251 ms | 4.64x / 4.33x |
-| `arr_ops (20M)` | 12.7 ms | 12.3 ms | 3.277 ms | 3.88x / 3.76x |
-| `sum_loop (50M)` | 49.6 ms | 54.6 ms | 15.1 ms | 3.29x / 3.62x |
-| `fib(38)` | 204.1 ms | 143.8 ms | 63.4 ms | 3.22x / 2.27x |
-| `bitwise (30M)` | 87.6 ms | 152.7 ms | 34.2 ms | 2.56x / 4.46x |
+| `cold_boot (noop)` | 37.7 ms | 9.272 ms | 0.010 ms (Small 0.002 ms) | 3770x / 927x |
+| `char_scan (40M)` | 117.8 ms | 79.8 ms | 19.5 ms | 6.04x / 4.09x |
+| `vec_sra (20M)` | 80.9 ms | 66.8 ms | 17.9 ms | 4.52x / 3.73x |
+| `mandelbrot (400x400)` | 9.006 ms | 10.3 ms | 2.270 ms | 3.97x / 4.54x |
+| `arr_ops (20M)` | 12.3 ms | 14.0 ms | 3.236 ms | 3.80x / 4.33x |
+| `sum_loop (50M)` | 49.6 ms | 55.5 ms | 15.3 ms | 3.24x / 3.63x |
+| `fib(38)` | 205.3 ms | 142.9 ms | 62.9 ms | 3.26x / 2.27x |
+| `bitwise (30M)` | 88.1 ms | 44.8 ms | 34.2 ms | 2.58x / 1.31x |
 
-### Zero-Mod OSS Giants (`--no-builtin-compat --fast`, `0B` leak)
+### Zero-Mod OSS Ecosystem (`--no-builtin-compat --fast`, P-Core)
 
-| Package | Latency / Throughput (N / B / J) | Peak RSS (N / B / J) | Size | Modules |
-| --- | ---: | ---: | ---: | ---: |
-| `@trpc/server@11.37.2` | 2,437 / 3,774 / 4,720 req/s (KA GET+POST) | 94.6 / 50.1 / 9.5 MB | 5.23 MB | 10 |
-| `serve-handler@6.1.8` | 440.2 / 325.5 / 281.9 ms (1,951 req/s KA) | 93.5 / 51.1 / 13.0 MB | 4.87 MB | 17 |
-| `graphql@17.2.0` | 219.9 / 112.9 / 59.2 ms (2.94 ms compute) | 79.0 / 35.7 / 10.7 MB | 11.3 MB | 180 |
-| `date-fns@4.4.0` | 986.5 / 123.7 / 100.6 ms (5,000 UTC pipes) | 476.2 / 47.2 / 5.4 MB (87.7x / 8.7x) | 2.05 MB | 305 |
-| `valibot@1.6.0` | 132.5 / 67.6 / 28.3 ms (5,000 validations) | 77.1 / 28.6 / 4.9 MB (15.7x / 5.8x) | 1.64 MB | tree-shaken |
-
-### Classic Retained Highlights (`marked@18.4.5`, `yaml@2.9.1`, `hono-conduit-67`)
-
-| Workload | Node v24.22.1 | Bun 1.5.0 | Jex Fast | Notes |
+| Package | Compute / Wall (N / B / J) | Peak RSS (N / B / J) | Size | Notes |
 | --- | ---: | ---: | ---: | --- |
-| `hono-conduit-67` (32c) | 4,623 req/s | 6,165 req/s | 8,770 req/s | 1.90x / 1.42x, 7.18 MB, 0B leak |
-| `marked 200x32 KB` | 440.5 ms (454/s) | 688.1 ms (291/s) | 255.3 ms (784/s) | 1.73x / 2.70x throughput |
-| `yaml --bench 1` | 5/184.5 ms (74.2 MB) | 8/150.3 ms (23.4 MB) | 2/52.2 ms (7.3 MB) | 10.2x / 3.2x lower RSS |
+| `@trpc/server@11.37.2` | 158.5 / 106.8 / 85.8 ms (wall 151.3 ms) | 94.7 / 49.7 / 9.6 MB | 5.04 MB | 4,663 req/s KA |
+| `serve-handler@6.1.8` | 231.1 / 199.1 / 169.3 ms (wall 202.0 ms) | 93.4 / 51.0 / 13.1 MB | 4.80 MB | 2,953 req/s KA |
+| `graphql@17.2.0` (1x) | 197.2 / 81.9 / 54.6 ms wall | 79.1 / 31.2 / 10.8 MB | 10.90 MB | 2.97 ms compute |
+| `graphql@17.2.0` (500x) | 119.4 / 128.6 / 983.4 ms | 104.0 / 67.6 / 16.7 MB | 10.90 MB | 6.2x / 4.0x RSS |
+| `date-fns@4.4.0` | 854.2 / 118.5 / 98.6 ms wall | 478.3 / 42.8 / 5.5 MB | 2.15 MB | 87.8x / 7.9x RSS |
+| `valibot@1.6.0` | 135.7 / 79.0 / 29.2 ms wall | 77.2 / 28.9 / 5.0 MB | 1.72 MB | 15.5x / 5.8x RSS |
+| `superjson@2.2.7` | 179.1 / 108.8 / 119.6 ms wall | 77.9 / 48.6 / 7.1 MB | 2.73 MB | 10.9x / 6.8x RSS |
+| `sucrase@3.35.1` | 188.5 / 135.8 / 236.3 ms wall | 85.4 / 58.6 / 9.8 MB | 5.81 MB | 8.7x / 6.0x RSS |
+| `terser@5.51.4` | 246.6 / 177.5 / 390.1 ms wall | 101.1 / 84.0 / 14.4 MB | 11.62 MB | 7.0x / 5.8x RSS |
+| `acorn@8.19.2` | 234.5 / 177.9 / 1,302 ms wall | 84.1 / 71.1 / 18.6 MB | 4.53 MB | 4.5x / 3.8x RSS |
+| `highlight.js@11.13.0` | 226.1 / 187.1 / 253.6 ms wall | 101.5 / 55.8 / 34.1 MB | 9.06 MB | 3.0x / 1.6x RSS |
+| `markdown-it@15.3.0` | 327.4 / 338.4 / 5,440 ms | 110.5 / 82.7 / 27.9 MB | 4.53 MB | 4.0x / 3.0x RSS |
 
-### Web Frameworks (Keep-Alive, `--fast`, `0B` leak)
+### Cross-Target Artifacts & WSL2 Linux Static `musl` ELF
 
-| Framework | Mode | Size | 1c req/s (N / J) | 32c req/s (N / J) |
-| --- | --- | ---: | ---: | ---: |
-| `polka@0.5.2` | unmodified | 2.71 MB | 14281 / 18753 | 34210 / 33828 |
-| `hono@4.13.28` | unmodified | 5.11 MB | 8921 / 13340 | 21613 / 30077 |
-| `fastify@5.12.10` | `compat/` | 3.71 MB | 12610 / 17549 | 32838 / 35749 |
-| `koa@2.16.4` | `compat/` | 3.38 MB | 13401 / 17193 | 29103 / 34171 |
-| `koa@3.3.1` | `compat/` | 3.38 MB | 12427 / 12654 | 26860 / 30743 |
-| `express@4.21.2` | `compat/` | 10.35 MB | 9665 / 13796 | 21033 / 26676 |
-| `express@5.3.0` | `compat/` | 12.06 MB | 10053 / 9839 | 19522 / 18272 |
-| `node:sqlite` API | zero-dep | 3.97 MB | 12430 / 17163 | 23398 / 37371 |
+| Target / Workload | Binary Size | Latency / Rate | Peak RSS | Mode |
+| --- | ---: | ---: | ---: | --- |
+| `fib.ts` (`macos-arm64`) | 281 KB | — | — | Mach-O ARM64 |
+| `fib.ts` (`linux-arm64`) | 370 KB | — | — | Static `musl` ELF |
+| `fib.ts` (`linux-x64`) | 402 KB | — | — | Static `musl` ELF |
+| `fib.ts` (`windows-x64`) | 657 KB | — | — | Native PE x64 |
+| `@trpc/server` (WSL2) | 4.63 MB | 67.8 ms / 5,902 req/s | 5.1 MB | Static `musl` ELF |
+| `serve-handler` (WSL2) | 4.36 MB | 68.9 ms / 7,257 req/s | 6.3 MB | Static `musl` ELF |
+| `sqlite+crypto+brotli` | 3.09 MB | 0.01 s wall | 3.8 MB | Static `musl` ELF |
+| POSIX syscall probe | 1.22 MB | 0.00 s wall | 1.1 MB | Static `musl` ELF |
 
 ## Verified npm Packages
 
