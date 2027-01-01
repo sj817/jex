@@ -135,3 +135,15 @@ Jex 内置多版本社区兼容注册表（位于仓库 `compat/jex.compat.json`
 - `versions`（可选）：SemVer 范围表达式，支持 `*`、`x`/`X`、通配符（`4.x`、`4.*`、`4.21.x`、`4`）、连字符范围（`4.0.0 - 4.99.99`）、`^`、`~`、`>=`/`>`/`<=`/`<`/`=`、空格交集与 `||` 并集。
 - `platforms`（可选）：目标 `process.platform` 数组（如 `["win32", "linux", "darwin"]`），不匹配当前平台时自动跳过。
 - `notes`（可选）：补丁用途与限制说明。
+
+## 六、后续端到端零修改直编增补（`--no-builtin-compat`）
+
+以下结论来自同机 `i9-14900KF`（`Node.js v24.22.1` / `Bun 1.5.0` / `Jex`）端到端实测，均不依赖内置 `compat/` 注册表：
+
+- **`dotenv@18.0.10`（已晋级零修改原生直编）**：在默认 ARC 与 `--no-builtin-compat` 下零修改编译并运行通过（`dotenv.parse("PORT=8080
+HOST=localhost")` 输出 `{"PORT":"8080","HOST":"localhost"}`，2 模块，`2.05 MB`；`--no-arc` 因属性写入限制不支持）。
+- **`@trpc/server@11.37.2`（`--no-builtin-compat --fast`，10 模块，`5.12 MB`）**：HTTP 冷启动 `59.2 ms`（vs Node `415.1 ms` **7.01x** / Bun `283.4 ms` **4.79x**），Keep-Alive RPC（`/ping`，500 reqs）`4,343 req/s`（vs Node `1,353 req/s` **3.21x** / Bun `1,829 req/s` **2.37x**），峰值 RSS `9.9 MB`（低 Node `90.8 MB` **9.2x** / Bun `48.3 MB` **4.9x**）。
+- **`serve-handler@6.1.8`（`--no-builtin-compat --fast`，17 模块，`4.87 MB`）**：6/6 路由（含目录列表、ETag、Range 206）全通，HTTP 冷启动 `35.3 ms`（vs Node `544.3 ms` **15.4x** / Bun `374.8 ms` **10.6x**），峰值 RSS `13.4 MB`（低 Node `96.5 MB` **7.2x** / Bun `46.7 MB` **3.5x**）。
+- **`markdown-it@15.3.0`（`--no-builtin-compat --fast`，16 模块，`4.69 MB`）**：`200×32KB` GFM HTML 逐字节一致，`allocated=freed=75979`（`0B` 泄漏），峰值 RSS `29.8 MB`（低 Node `118.8 MB` **4.0x** / Bun `101.5 MB` **3.4x**）。
+
+> 说明：截至目前全仓已通过 `jex build` 端到端验证的唯一 npm 包为 **40 个唯一包 / 42 个版本组合**（其中 **30 个零修改原生直编 `--no-builtin-compat`**）。`graphql`、`terser`、`sucrase` 虽已编译出 `.exe` 但运行期仍受数据环限制，未计入已通过运行验证清单。

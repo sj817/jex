@@ -1,29 +1,18 @@
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import {
+  type BenchRow,
+  type ExtraRuntime,
+  parseBenchArgs,
+  printBenchMarkdown,
+  type RunStats,
+} from './perf-bench-rt.ts'
 
 type Workload = {
   readonly id: string
   readonly label: string
   readonly source: string
-}
-
-type RunStats = {
-  readonly ok: boolean
-  readonly result: string
-  readonly computeMs: number
-  readonly wallMs: number
-  readonly memSummary: string
-  readonly error: string
-}
-
-type BenchRow = {
-  readonly label: string
-  readonly smallKb: number
-  readonly fastKb: number
-  readonly node: RunStats
-  readonly small: RunStats
-  readonly fast: RunStats | null
 }
 
 const RUNS = 3
@@ -306,7 +295,12 @@ function buildBinary(entry: string, exe: string, fast: boolean): BuildResult {
   return { ok: true, kb: Math.round(statSync(exe).size / 1024), error: '' }
 }
 
-function runWorkload(w: Workload, workDir: string, withFast: boolean): BenchRow {
+function runWorkload(
+  w: Workload,
+  workDir: string,
+  withFast: boolean,
+  extras: readonly ExtraRuntime[],
+): BenchRow {
   const entry = join(workDir, `${w.id}.ts`)
   writeFileSync(entry, w.source)
   const node = measureRuns(process.execPath, [entry], workDir, null, false)
@@ -316,10 +310,19 @@ function runWorkload(w: Workload, workDir: string, withFast: boolean): BenchRow 
       smallKb: 0,
       fastKb: 0,
       node,
+      extras: extras.map((runtime) => ({
+        runtime,
+        stats: failStats('skipped (node failed)'),
+      })),
       small: failStats('skipped (node failed)'),
       fast: withFast ? failStats('skipped (node failed)') : null,
     }
   }
+
+  const extraRuns = extras.map((runtime) => ({
+    runtime,
+    stats: measureRuns(runtime.bin, [entry], workDir, node.result, false),
+  }))
 
   const smallExe = join(workDir, `${w.id}-small${win ? '.exe' : ''}`)
   const smallBuild = buildBinary(entry, smallExe, false)
@@ -338,80 +341,17 @@ function runWorkload(w: Workload, workDir: string, withFast: boolean): BenchRow 
       : failStats(`build: ${fastBuild.error}`)
   }
 
-  return { label: w.label, smallKb: smallBuild.kb, fastKb, node, small, fast }
-}
-
-function fmtSpeedup(nodeMs: number, targetMs: number): string {
-  if (nodeMs <= 0 || targetMs <= 0) {
-    return '-'
-  }
-  return `${(nodeMs / targetMs).toFixed(2)}x`
-}
-
-function fmtComputeMs(ms: number): string {
-  return ms < 10 ? ms.toFixed(3) : ms.toFixed(1)
-}
-
-function fmtTarget(nodeMs: number, stats: RunStats | null): string {
-  if (!stats) {
-    return '-'
-  }
-  if (!stats.ok) {
-    return 'FAIL'
-  }
-  return `${fmtComputeMs(stats.computeMs)} (${fmtSpeedup(nodeMs, stats.computeMs)})`
-}
-
-function parityCell(row: BenchRow): string {
-  if (!row.node.ok) {
-    return `FAIL: node ${row.node.error}`
-  }
-  if (!row.small.ok) {
-    return `FAIL(S): ${row.small.error}`
-  }
-  if (row.fast && !row.fast.ok) {
-    return `FAIL(F): ${row.fast.error}`
-  }
-  const mem = row.fast ? row.fast.memSummary : row.small.memSummary
-  return `PASS (${mem})`
-}
-
-function printMarkdown(rows: readonly BenchRow[], withFast: boolean): boolean {
-  const wallHdr = withFast ? 'Wall Node vs Fast (ms)' : 'Wall Node vs Small (ms)'
-  console.log(
-    `\n| Benchmark | Size S/F (KB) | Node 24 Compute (ms) | Jex Small (ms / vs Node) | Jex Fast (ms / vs Node) | ${wallHdr} | Parity / Leaks |`,
-  )
-  console.log('| --- | --- | ---: | ---: | ---: | ---: | --- |')
-
-  let allOk = true
-  for (const r of rows) {
-    const rowOk = r.node.ok && r.small.ok && (!r.fast || r.fast.ok)
-    if (!rowOk) {
-      allOk = false
-    }
-    const size = `${r.smallKb > 0 ? r.smallKb : '-'} / ${r.fastKb > 0 ? r.fastKb : '-'}`
-    const nodeCompute = r.node.ok ? fmtComputeMs(r.node.computeMs) : 'FAIL'
-    const wallTarget = withFast ? r.fast : r.small
-    const wall =
-      r.node.ok && wallTarget?.ok
-        ? `${r.node.wallMs.toFixed(1)} vs ${wallTarget.wallMs.toFixed(1)}`
-        : '-'
-    console.log(
-      `| ${r.label} | ${size} | ${nodeCompute} | ${fmtTarget(r.node.computeMs, r.small)} | ${fmtTarget(r.node.computeMs, r.fast)} | ${wall} | ${parityCell(r)} |`,
-    )
-  }
-
-  const passed = rows.filter((r) => r.node.ok && r.small.ok && (!r.fast || r.fast.ok)).length
-  console.log(
-    `\nCompute summary: ${passed}/${rows.length} workloads passed (median of ${RUNS} runs, 100% Node 24 parity, 0 leaks${withFast ? ', Small + --fast' : ', Small only'}).`,
-  )
-  return allOk
+  return { label: w.label, smallKb: smallBuild.kb, fastKb, node, extras: extraRuns, small, fast }
 }
 
 function main() {
-  const args = process.argv.slice(2)
-  const withFast = !args.includes('--no-fast')
-  const filter = args.filter((a) => !a.startsWith('--'))
+  const parsed = parseBenchArgs(process.argv.slice(2))
+  if (parsed.error) {
+    console.error(parsed.error)
+    process.exitCode = 1
+    return
+  }
+  const { withFast, extras, filter } = parsed
   const knownIds = new Set(WORKLOADS.map((w) => w.id))
   const unknown = filter.filter((id) => !knownIds.has(id))
   if (unknown.length > 0) {
@@ -427,8 +367,8 @@ function main() {
   mkdirSync(tmpRoot, { recursive: true })
   const workDir = mkdtempSync(join(tmpRoot, 'perf-bench-'))
   try {
-    const rows = selected.map((w) => runWorkload(w, workDir, withFast))
-    const allOk = printMarkdown(rows, withFast)
+    const rows = selected.map((w) => runWorkload(w, workDir, withFast, extras))
+    const allOk = printBenchMarkdown(rows, withFast, extras, RUNS)
     if (!allOk) {
       process.exitCode = 1
     }

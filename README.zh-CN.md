@@ -6,8 +6,9 @@
 
 基于 Oxc + Zig 0.16.0 的 AOT 原生编译器 — 不含 V8、字节码解释器、JIT 与追踪式 GC
 
-- **`677 KB`** 独立二进制 · **`0.008 ms`** 计算冷启动 · **8/8** 计算基准全满贯快于 Node.js `v24.22.1` **`2.54x–4839x`**
-- 真实 npm 包物理内存低 **`5x–10x`**（`yaml@2.9.1`：`7.3 MB` vs `70.8 MB`）
+- **`677 KB`** 独立二进制 · **`0.014 ms`** 计算冷启动（Small `0.001 ms`）· **8/8** 计算基准同时快过 Node.js `v24.22.1`（**`2.55x–2593x`**）与 Bun `1.5.0`（**`1.48x–1026x`**）
+- 峰值内存比 Node 低 **`5.5x–10.6x`**、比 Bun 低 **`3.2x–6.0x`**（`yaml@2.9.1`：`7.3 MB` vs `74.2 MB` / `23.4 MB`）
+- `hono-conduit-67` 32 并发吞吐 **`8,770 req/s`** — 超越 Bun `1.5.0`（`6,165 req/s`，**`1.42x`**）与 Node 24（`4,623 req/s`，**`1.90x`**）
 - 双内存模式：默认确定性无环 **ARC** 与零引用计数 **`--no-arc`**
 - 编译期 IR 特性裁剪，SQLite / Brotli / Mbed-TLS / nghttp2 按需静态链接
 
@@ -94,39 +95,48 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 
 ## 实测基准
 
-实测环境：`Windows 11 Pro for Workstations (Build 26300) · Intel Core i9-14900KF (24C/32T) · Node.js v24.22.1 · Zig 0.16.0`
+实测环境：`Windows 11 Pro for Workstations (Build 26300) · Intel Core i9-14900KF (24C/32T) · Node.js v24.22.1 · Bun 1.5.0 · Zig 0.16.0`
 
-### 计算基准（`scripts/perf-bench.ts`，8/8 `0B` 泄漏）
+### 计算与冷启动基准（`node scripts/perf-bench.ts --bun`）
 
-| 基准项 | Node v24.22.1 | Jex Small | Jex Fast | 提速 |
+| Benchmark | Node v24.22.1 | Bun 1.5.0 | Jex Fast | vs Node / Bun |
 | --- | ---: | ---: | ---: | ---: |
-| `cold_boot (noop)` | 38.7 ms | 0.001 ms | 0.008 ms | 4839.6x (677/804 KB) |
-| `char_scan (40M)` | 115.4 ms | 38.3 ms | 22.6 ms | 5.11x |
-| `vec_sra (20M)` | 82.9 ms | 20.6 ms | 17.1 ms | 4.84x |
-| `mandelbrot (400x400)` | 8.73 ms | 2.29 ms | 2.25 ms | 3.87x |
-| `arr_ops (20M)` | 12.3 ms | 5.17 ms | 3.25 ms | 3.79x |
-| `sum_loop (50M)` | 49.2 ms | 15.1 ms | 15.1 ms | 3.26x |
-| `fib(38)` | 204.8 ms | 75.4 ms | 62.2 ms | 3.30x |
-| `bitwise (30M)` | 87.4 ms | 34.3 ms | 34.2 ms | 2.55x |
+| `cold_boot (noop)` | 36.3 ms | 14.4 ms | 0.014 ms (`677 KB` Small 0.001 ms) | 2592.8x / 1025.7x |
+| `char_scan (40M)` | 119.3 ms | 78.1 ms | 22.0 ms | 5.42x / 3.55x |
+| `vec_sra (20M)` | 91.6 ms | 90.7 ms | 18.2 ms | 5.03x / 4.98x |
+| `mandelbrot (400x400)` | 10.8 ms | 10.7 ms | 2.29 ms | 4.72x / 4.67x |
+| `arr_ops (20M)` | 14.8 ms | 17.7 ms | 3.25 ms | 4.57x / 5.45x |
+| `sum_loop (50M)` | 50.2 ms | 55.1 ms | 15.3 ms | 3.28x / 3.61x |
+| `bitwise (30M)` | 88.3 ms | 51.1 ms | 34.4 ms | 2.56x / 1.48x |
+| `fib(38)` | 207.7 ms | 146.6 ms | 81.3 ms | 2.55x / 1.80x |
 
-### 真实 CLI 与包基准（`marked@18.4.5` & `yaml@2.9.1`，`0B` 泄漏）
+### 真实 CLI 与包基准（`marked@18.4.5` & `yaml@2.9.1`）
 
-| 工作负载 | Node v24.22.1 | Jex v0.2.0-beta.1 | 对比 |
-| --- | ---: | ---: | ---: |
-| `marked@18.4.5 --version` | 119.8 ms | 37.8 ms | 3.17x |
-| `marked@18.4.5 4 KB CLI` | 135.5 ms | 41.8 ms | 3.24x |
-| `marked@18.4.5 128 KB CLI` | 151.9 ms (0.82 MB/s) | 44.9 ms (2.78 MB/s) | 3.38x |
-| `marked@18.4.5 200x32 KB` | 372.1 ms (537 docs/s) | 233.4 ms (857 docs/s) | 1.59x |
-| `yaml@2.9.1 --bench 1 (wall)` | 147.1 ms (70.8 MB RSS) | 25.5 ms (7.3 MB RSS) | 5.78x · 内存低 9.7x |
-| `yaml@2.9.1 --bench 50 (wall)` | 172.4 ms (77.7 MB RSS) | 39.9 ms (7.7 MB RSS) | 4.32x · 16 vs 17 ms |
-| `yaml@2.9.1 --bench 1000` | 144/295.7 ms (81.7 MB) | 299/323.3 ms (16.4 MB) | 内存低 5.0x |
-
-### 分层后端（`hono-conduit-67`，15 模块 Hono + Zod + SQLite + Crypto）
-
-| 目标 | 体积 | 冷启动 | 顺序 Keep-Alive | 32 并发 req/s |
+| Workload | Node v24.22.1 | Bun 1.5.0 | Jex Fast | vs Node / Bun |
 | --- | ---: | ---: | ---: | ---: |
-| Node 24 | - | 280.2 ms | 2203 | 2483 |
-| Jex Fast（44 模块，`0B`） | 8.13 MB | 69.4 ms | 3381 | 4648 |
+| `marked --version` | 141.2 ms | 106.0 ms | 49.3 ms | 2.86x / 2.15x |
+| `marked 4 KB CLI` | 151.1 ms | 112.5 ms | 50.9 ms | 2.97x / 2.21x |
+| `marked 128 KB CLI` | 174.0 ms (0.72 MB/s) | 141.4 ms (0.88 MB/s) | 57.8 ms (2.16 MB/s) | 3.01x / 2.45x |
+| `marked 200x32 KB` | 440.5 ms (454/s) | 688.1 ms (291/s) | 255.3 ms (784/s) | 1.73x / 2.70x |
+| `yaml --bench 1` | 5/184.5 ms (74.2 MB) | 8/150.3 ms (23.4 MB) | 2/52.2 ms (7.3 MB) | 3.53x / 2.88x wall, 10.2x / 3.2x lower RSS |
+| `yaml --bench 50` | 23/276.6 ms (81.1 MB) | 29/200.7 ms (46.0 MB) | 17/103.5 ms (7.7 MB) | 2.67x / 1.94x wall, 10.6x / 6.0x lower RSS |
+| `yaml --bench 1000` | 188/428.3 ms (85.1 MB) | 204/397.4 ms (69.9 MB) | 363/415.6 ms (15.4 MB) | 1.03x / 0.96x wall, 5.5x / 4.5x lower RSS |
+
+### 分层 Web 服务（`hono-conduit-67`）
+
+| Runtime | Cold Boot | Keep-Alive 1c | 32c req/s | Peak Leaks |
+| --- | ---: | ---: | ---: | ---: |
+| Node v24.22.1 | 295.4 ms | 2,390 req/s | 4,623 req/s | - |
+| Bun 1.5.0 | 232.5 ms | 3,335 req/s | 6,165 req/s | - |
+| Jex Fast (7.18 MB) | 86.9 ms (3.40x / 2.68x) | 4,138 req/s (1.73x / 1.24x) | 8,770 req/s (1.90x / 1.42x) | 0B (5062/5062) |
+
+### 零修改社区高星项目基准（`--no-builtin-compat --fast`）
+
+| Package | Cold Boot (N / B / J) | Throughput / Output | Peak RSS (N / B / J) | Size / Leaks |
+| --- | ---: | ---: | ---: | ---: |
+| `@trpc/server@11.37.2` | 415.1 / 283.4 / 59.2 ms (7.01x / 4.79x) | 1,353 / 1,829 / 4,343 req/s (3.21x / 2.37x) | 90.8 / 48.3 / 9.9 MB (9.2x / 4.9x lower) | 5.12 MB |
+| `serve-handler@6.1.8` | 544.3 / 374.8 / 35.3 ms (15.4x / 10.6x) | 6/6 routes (dir, ETag, Range 206) | 96.5 / 46.7 / 13.4 MB (7.2x / 3.5x lower) | 4.87 MB |
+| `markdown-it@15.3.0` | - | 200x32 KB GFM exact match | 118.8 / 101.5 / 29.8 MB (4.0x / 3.4x lower) | 4.69 MB, 0B (75979/75979) |
 
 ### Web 框架兼容（持久连接 Keep-Alive，`--fast`，`0B` 泄漏）
 
@@ -140,6 +150,18 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 | `express@4.21.2` | `compat/` | 10.35 MB | 9665 / 13796 | 21033 / 26676 |
 | `express@5.3.0` | `compat/` | 12.06 MB | 10053 / 9839 | 19522 / 18272 |
 | 原生 `node:sqlite` | 零依赖 | 3.97 MB | 12430 / 17163 | 23398 / 37371 |
+
+## 已通过 `jex build` 验证的 npm 包
+
+共 40 个唯一包（42 个已验证版本，其中 30 个零修改原生直编 `--no-builtin-compat`）
+
+| 分类 | 零修改直编 (`--no-builtin-compat`) | 内置 `compat/` 零配置 |
+| --- | --- | --- |
+| Web & HTTP | `hono@4.13.28`、`polka@0.5.2`、`@trpc/server@11.37.2`、`serve-handler@6.1.8`、`@koa/router@13.1.1`、`cookie@2.0.2`、`mime-types@3.0.2`、`cors@2.8.6`、`escape-html@1.0.3` | `express@4.21.2`、`express@5.3.0`、`fastify@5.12.10`、`koa@2.16.4`、`koa@3.3.1` |
+| CLI & Config | `picocolors@1.1.1`、`kleur@4.1.5`、`minimist@1.2.8`、`ini@7.0.0`、`pathe@2.0.3`、`dotenv@18.0.10` | `commander@15.1.0`、`chalk@6.0.1` |
+| Parsers & Rendering | `yaml@2.9.1`、`qs@6.17.2`、`markdown-it@15.3.0` | `marked@18.4.5`、`fast-xml-parser@5.12.2` |
+| Validation, Crypto & IDs | `tiny-invariant@1.3.3`、`nanoid@6.0.2`、`uuid@14.0.3` | `zod@4.6.7`、`jsonwebtoken@9.0.3` |
+| Utilities, Async & Time | `lodash-es@4.18.1`、`lru-cache@11.6.8`、`semver@7.8.6`、`p-limit@7.3.3`、`klona@2.0.6`、`clsx@2.1.1`、`mitt@3.0.1`、`ms@2.1.3`、`bytes@3.1.2` | `dayjs@1.11.23` |
 
 ## 文档
 
