@@ -282,16 +282,13 @@ export class ScopeEnv {
 
   namespace(n: MemberExpression): Binding | undefined {
     const obj = unwrapTs(n.object)
-    const ns =
-      obj.type === 'Identifier'
-        ? this.lookup(obj.name)
-          ? undefined
-          : this.unit.names.get(obj.name)
-        : obj.type === 'MemberExpression'
-          ? this.namespace(obj)
-          : undefined
-    const exports =
-      ns?.kind === 'namespace' ? ns.exports : ns?.kind === 'builtin_ctor' ? ns.exports : undefined
+    let ns: Binding | undefined
+    if (obj.type === 'Identifier') {
+      ns = this.lookup(obj.name) ? undefined : this.unit.names.get(obj.name)
+    } else if (obj.type === 'MemberExpression') {
+      ns = this.namespace(obj)
+    }
+    const exports = ns?.kind === 'namespace' || ns?.kind === 'builtin_ctor' ? ns.exports : undefined
     if (!exports) {
       return
     }
@@ -299,12 +296,12 @@ export class ScopeEnv {
       return
     }
 
-    const key =
-      !n.computed && n.property.type === 'Identifier'
-        ? n.property.name
-        : n.computed && n.property.type === 'Literal'
-          ? n.property.value
-          : null
+    let key: unknown = null
+    if (!n.computed && n.property.type === 'Identifier') {
+      key = n.property.name
+    } else if (n.computed && n.property.type === 'Literal') {
+      key = n.property.value
+    }
 
     if (typeof key !== 'string') {
       this.unit.fail(n, 'expected static namespace key')

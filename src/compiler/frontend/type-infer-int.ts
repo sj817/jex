@@ -46,7 +46,10 @@ function joinBit(a: BitKind, b: BitKind): BitKind {
   if (a === 'bad' || b === 'bad') {
     return 'bad'
   }
-  return a === 'u31' ? b : b === 'u31' ? a : 'bit32'
+  if (a === 'u31') {
+    return b
+  }
+  return b === 'u31' ? a : 'bit32'
 }
 
 function literalBitKind(v: unknown): BitKind {
@@ -56,7 +59,10 @@ function literalBitKind(v: unknown): BitKind {
   if (v >= 0 && v <= 0x7fffffff) {
     return 'u31'
   }
-  return v >= -0x80000000 && v < 0 ? 'i32' : v > 0x7fffffff && v <= 0xffffffff ? 'u32' : 'bad'
+  if (v >= -0x80000000 && v < 0) {
+    return 'i32'
+  }
+  return v > 0x7fffffff && v <= 0xffffffff ? 'u32' : 'bad'
 }
 
 function isNegIntLit(ir: IR): boolean {
@@ -170,7 +176,10 @@ function inferBitExpr(node: unknown, ctx: BitCtx): BitKind {
     return pureBit ? 'u32' : 'bad'
   }
   if (isBitMathNode(node)) {
-    return pureBit ? (node[1] === 'clz32' ? 'u31' : 'i32') : 'bad'
+    if (!pureBit) {
+      return 'bad'
+    }
+    return node[1] === 'clz32' ? 'u31' : 'i32'
   }
 
   if (op === '?:' && ctx.isPureFn && node.length === 4) {
@@ -306,14 +315,12 @@ function walkBitWrites(ir: IR, ctx: BitCtx, boundedInc: ReadonlySet<number>): vo
   const [op, s] = ir
 
   if (typeof s === 'number' && s >= 0 && s < ctx.types.length) {
-    const next =
-      op === 'init' || op === 'set'
-        ? joinBit(ctx.types[s], inferBitExpr(ir[2], ctx))
-        : op === 'stepLocal'
-          ? boundedInc.has(s)
-            ? joinBit(ctx.types[s], 'u31')
-            : 'bad'
-          : ctx.types[s]
+    let next = ctx.types[s]
+    if (op === 'init' || op === 'set') {
+      next = joinBit(ctx.types[s], inferBitExpr(ir[2], ctx))
+    } else if (op === 'stepLocal') {
+      next = boundedInc.has(s) ? joinBit(ctx.types[s], 'u31') : 'bad'
+    }
     if (next !== ctx.types[s]) {
       ctx.types[s] = next
       ctx.changed = true

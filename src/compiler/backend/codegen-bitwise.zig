@@ -19,7 +19,10 @@ fn is(a: S, b: S) bool {
 
 pub fn exactIntLiteral(v: Json, allow_neg_zero: bool) ?i64 {
     switch (v) {
-        .integer => |x| return if (x >= -2147483648 and x <= 4294967295) x else null,
+        .integer => |x| {
+            if (x >= -2147483648 and x <= 4294967295) return x;
+            return null;
+        },
         .float => |x| {
             if (!std.math.isFinite(x) or @trunc(x) != x) return null;
             if (!allow_neg_zero and x == 0.0 and std.math.signbit(x)) return null;
@@ -41,8 +44,13 @@ fn exactNegIntLiteral(args: []const Json) ?i64 {
     if (args.len != 1 or args[0] != .array or args[0].array.items.len != 2 or !is(tag(args[0]), "num")) {
         return null;
     }
+
     const k = exactIntLiteral(at(args[0], 1), false) orelse return null;
-    return if (k >= 1 and k <= 2147483648) -k else null;
+    if (k >= 1 and k <= 2147483648) {
+        return -k;
+    }
+
+    return null;
 }
 
 fn isZeroLit(n: Json) bool {
@@ -68,8 +76,14 @@ pub fn isProvablyI32(e: anytype, n: Json, pure: bool) bool {
     if (is(op, "pos")) return args.len == 1 and isProvablyI32(e, args[0], pure);
     if (isI32BitOp(op)) return true;
     if (is(op, "math") and args.len >= 1 and args[0] == .string)
-        return (is(args[0].string, "imul") and args.len == 3) or (is(args[0].string, "clz32") and args.len == 2);
-    return is(op, "?:") and args.len == 3 and isProvablyI32(e, args[1], pure) and isProvablyI32(e, args[2], pure);
+        return (is(args[0].string, "imul") and args.len == 3) or (is(
+            args[0].string,
+            "clz32",
+        ) and args.len == 2);
+    return is(op, "?:") and
+        args.len == 3 and
+        isProvablyI32(e, args[1], pure) and
+        isProvablyI32(e, args[2], pure);
 }
 
 pub fn isProvablyU32(e: anytype, n: Json, pure: bool) bool {
@@ -87,7 +101,10 @@ pub fn isProvablyU32(e: anytype, n: Json, pure: bool) bool {
     if (is(op, "math") and args.len == 2 and args[0] == .string) {
         return is(args[0].string, "clz32");
     }
-    return is(op, "?:") and args.len == 3 and isProvablyU32(e, args[1], pure) and isProvablyU32(e, args[2], pure);
+    return is(op, "?:") and
+        args.len == 3 and
+        isProvablyU32(e, args[1], pure) and
+        isProvablyU32(e, args[2], pure);
 }
 
 fn isInt32Val(e: anytype, n: Json, pure: bool) bool {
@@ -97,7 +114,11 @@ fn isInt32Val(e: anytype, n: Json, pure: bool) bool {
     const args = n.array.items[1..];
     if (is(op, "local")) return e.isBit32Slot(@intCast(args[0].integer));
     if (is(op, "pos")) return args.len == 1 and isInt32Val(e, args[0], pure);
-    return is(op, "?:") and args.len == 3 and (pure or native.isFastCond(e, args[0])) and isInt32Val(e, args[1], pure) and isInt32Val(e, args[2], pure);
+    return is(op, "?:") and
+        args.len == 3 and
+        (pure or native.isFastCond(e, args[0])) and
+        isInt32Val(e, args[1], pure) and
+        isInt32Val(e, args[2], pure);
 }
 
 fn isSmallExactInt(e: anytype, n: Json, pure: bool, depth: u8) bool {
@@ -197,7 +218,11 @@ pub fn emitI32Op(e: anytype, op: S, args: []const Json, pure: bool) WriteError!v
             return e.put(")))");
         }
     }
-    if ((is(op, "+") or is(op, "-")) and args.len == 2 and isSmallExactInt(e, args[0], pure, 8) and isSmallExactInt(e, args[1], pure, 8)) {
+    if ((is(op, "+") or is(op, "-")) and
+        args.len == 2 and
+        isSmallExactInt(e, args[0], pure, 8) and
+        isSmallExactInt(e, args[1], pure, 8))
+    {
         try e.put("(");
         try emitI32Expr(e, args[0], pure);
         try e.put(if (is(op, "+")) " +% " else " -% ");
@@ -256,7 +281,9 @@ pub fn emitU32Op(e: anytype, op: S, args: []const Json, pure: bool) WriteError!v
         try emitShiftAmt(e, args[1], pure);
         return e.put(")");
     }
-    if (isI32BitOp(op) or (is(op, "math") and args.len == 3 and args[0] == .string and is(args[0].string, "imul"))) {
+    if (isI32BitOp(op) or
+        (is(op, "math") and args.len == 3 and args[0] == .string and is(args[0].string, "imul")))
+    {
         try e.put("@as(u32, @bitCast(");
         try emitI32Op(e, op, args, pure);
         return e.put("))");
@@ -266,7 +293,11 @@ pub fn emitU32Op(e: anytype, op: S, args: []const Json, pure: bool) WriteError!v
         try emitU32Expr(e, args[1], pure);
         return e.put(")))");
     }
-    if ((is(op, "+") or is(op, "-")) and args.len == 2 and isSmallExactInt(e, args[0], pure, 8) and isSmallExactInt(e, args[1], pure, 8)) {
+    if ((is(op, "+") or is(op, "-")) and
+        args.len == 2 and
+        isSmallExactInt(e, args[0], pure, 8) and
+        isSmallExactInt(e, args[1], pure, 8))
+    {
         try e.put("(");
         try emitU32Expr(e, args[0], pure);
         try e.put(if (is(op, "+")) " +% " else " -% ");
@@ -288,13 +319,17 @@ pub fn emitU32Op(e: anytype, op: S, args: []const Json, pure: bool) WriteError!v
 }
 
 pub fn tryEmitBitwiseNum(e: anytype, op: S, args: []const Json, pure: bool) WriteError!bool {
-    if (isI32BitOp(op) or (is(op, "math") and args.len == 3 and args[0] == .string and is(args[0].string, "imul"))) {
+    if (isI32BitOp(op) or
+        (is(op, "math") and args.len == 3 and args[0] == .string and is(args[0].string, "imul")))
+    {
         try e.put("@as(f64, @floatFromInt(");
         try emitI32Op(e, op, args, pure);
         try e.put("))");
         return true;
     }
-    if (is(op, ">>>") or (is(op, "math") and args.len == 2 and args[0] == .string and is(args[0].string, "clz32"))) {
+    if (is(op, ">>>") or
+        (is(op, "math") and args.len == 2 and args[0] == .string and is(args[0].string, "clz32")))
+    {
         try e.put("@as(f64, @floatFromInt(");
         try emitU32Op(e, op, args, pure);
         try e.put("))");
@@ -324,13 +359,17 @@ pub fn tryEmitIntCmp(e: anytype, cmp: S, a: Json, b: Json, pure: bool) WriteErro
 }
 
 pub fn tryEmitIntTruth(e: anytype, op: S, args: []const Json, pure: bool) WriteError!bool {
-    if (isI32BitOp(op) or (is(op, "math") and args.len == 3 and args[0] == .string and is(args[0].string, "imul"))) {
+    if (isI32BitOp(op) or
+        (is(op, "math") and args.len == 3 and args[0] == .string and is(args[0].string, "imul")))
+    {
         try e.put("(");
         try emitI32Op(e, op, args, pure);
         try e.put(" != 0)");
         return true;
     }
-    if (is(op, ">>>") or (is(op, "math") and args.len == 2 and args[0] == .string and is(args[0].string, "clz32"))) {
+    if (is(op, ">>>") or
+        (is(op, "math") and args.len == 2 and args[0] == .string and is(args[0].string, "clz32")))
+    {
         try e.put("(");
         try emitU32Op(e, op, args, pure);
         try e.put(" != 0)");

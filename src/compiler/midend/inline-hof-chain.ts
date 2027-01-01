@@ -379,13 +379,14 @@ function buildChainLoop(input: BuildChainInput): { preStmts: IR[]; retExpr: IR }
   }
 
   const fullCond: IR = ['<', ['local', idxSlot], ['local', lenSlot]]
-  const loopCond: IR = isFind
-    ? ['lazy', '&&', fullCond, ['!', ['local', foundSlot]]]
-    : isSome
-      ? ['lazy', '&&', fullCond, ['!', ['local', resSlot]]]
-      : isEvery
-        ? ['lazy', '&&', fullCond, ['local', resSlot]]
-        : fullCond
+  let loopCond: IR = fullCond
+  if (isFind) {
+    loopCond = ['lazy', '&&', fullCond, ['!', ['local', foundSlot]]]
+  } else if (isSome) {
+    loopCond = ['lazy', '&&', fullCond, ['!', ['local', resSlot]]]
+  } else if (isEvery) {
+    loopCond = ['lazy', '&&', fullCond, ['local', resSlot]]
+  }
   const loopUpdate: IR = ['set', idxSlot, ['|', ['+', ['local', idxSlot], ['num', 1]], ['num', 0]]]
   const elemLoad: IR = ['set', elemSlot, ['get', ['local', recvSlot], ['local', idxSlot]]]
 
@@ -424,12 +425,14 @@ function buildChainLoop(input: BuildChainInput): { preStmts: IR[]; retExpr: IR }
       ['block', slowStmt],
     ])
   }
-  const initRes: IR =
-    isReduce && initArg
-      ? initArg
-      : isFind || termOp === 'forEach'
-        ? ['undefined']
-        : ['bool', isEvery]
+  let initRes: IR
+  if (isReduce && initArg) {
+    initRes = initArg
+  } else if (isFind || termOp === 'forEach') {
+    initRes = ['undefined']
+  } else {
+    initRes = ['bool', isEvery]
+  }
 
   ctx.addedNodes += totalNodes
 

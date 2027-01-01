@@ -23,6 +23,7 @@ fn is(a: S, b: S) bool {
 
 const em = @import("codegen-emitter.zig");
 const borrow = @import("codegen-borrow.zig");
+const entry_chunks = @import("codegen-entry-chunks.zig");
 
 pub const isEqOp = em.isEqOp;
 
@@ -62,7 +63,11 @@ const Emitter = struct {
             if (entry.* == ty) entry.* = null;
         }
         if (ty < self.typeof_slots.len) {
-            self.typeof_slots[ty] = if (src) |s| (if (s != ty) s else null) else null;
+            if (src) |s| {
+                self.typeof_slots[ty] = if (s != ty) s else null;
+            } else {
+                self.typeof_slots[ty] = null;
+            }
         }
     }
 
@@ -82,7 +87,10 @@ const Emitter = struct {
         if (u < self.async_stack_slots.len and self.async_stack_slots[u]) {
             return self.out.print("_t_{d}", .{u});
         }
-        const m = if (u < self.async_slot_map.len and self.async_slot_map[u] >= 0) self.async_slot_map[u] else s;
+        const m: i64 = if (u < self.async_slot_map.len and self.async_slot_map[u] >= 0)
+            self.async_slot_map[u]
+        else
+            s;
         return self.out.print("slots[{d}]", .{m});
     }
 
@@ -102,7 +110,9 @@ const Emitter = struct {
     }
 
     pub fn isBoolFn(self: *const Emitter, id: usize) bool {
-        return self.canUnboxFn(id) and !self.native_meta.hasFn("num_fns", id) and self.native_meta.hasFn("bool_fns", id);
+        return self.canUnboxFn(id) and
+            !self.native_meta.hasFn("num_fns", id) and
+            self.native_meta.hasFn("bool_fns", id);
     }
 
     pub fn isNoThrowFn(self: *const Emitter, id: usize) bool {
@@ -110,11 +120,14 @@ const Emitter = struct {
     }
 
     pub fn isDirectFn(self: *const Emitter, id: usize) bool {
-        return id != 0 and id < self.funcs.len and self.funcs[id].array.items.len < 4 and self.native_meta.hasFn("direct_fns", id);
+        return id != 0 and id < self.funcs.len and
+            self.funcs[id].array.items.len < 4 and
+            self.native_meta.hasFn("direct_fns", id);
     }
 
     pub fn fnArity(self: *const Emitter, id: usize) usize {
-        return if (id < self.funcs.len) @intCast(at(self.funcs[id], 0).integer) else 0;
+        if (id < self.funcs.len) return @intCast(at(self.funcs[id], 0).integer);
+        return 0;
     }
 
     fn hasSlot(self: *const Emitter, comptime f: S, slot: usize) bool {
@@ -134,7 +147,10 @@ const Emitter = struct {
     }
 
     pub fn isNumSlot(self: *const Emitter, s: usize) bool {
-        return self.hasSlot("num_slots", s) or self.hasSlot("i32_slots", s) or self.hasSlot("u32_slots", s) or self.hasSlot("bit32_slots", s);
+        return self.hasSlot("num_slots", s) or
+            self.hasSlot("i32_slots", s) or
+            self.hasSlot("u32_slots", s) or
+            self.hasSlot("bit32_slots", s);
     }
 
     pub fn isBoolSlot(self: *const Emitter, s: usize) bool {
@@ -160,7 +176,11 @@ const Emitter = struct {
     pub fn fnKindTag(self: *const Emitter, id: usize) S {
         if (id >= self.funcs.len or self.funcs[id].array.items.len < 4) return "normal";
         const items = self.funcs[id].array.items;
-        if (items.len >= 5) return if (is(items[4].string, "gen")) "gen_fn" else if (is(items[4].string, "async_gen")) "async_gen_fn" else "async_fn";
+        if (items.len >= 5) {
+            if (is(items[4].string, "gen")) return "gen_fn";
+            if (is(items[4].string, "async_gen")) return "async_gen_fn";
+            return "async_fn";
+        }
         return "async_fn";
     }
 
@@ -185,9 +205,16 @@ const Emitter = struct {
         self.serial += 1;
         self.zone = self.serial;
         if (self.async_mode) {
-            try self.out.print("exit{d}: {{ if(process_exiting or pending!=null or flow.kind!=.normal) break :exit{d};\n", .{ self.zone, self.zone });
+            try self.out.print(
+                "exit{d}: {{ if(process_exiting or pending!=null or flow.kind!=.normal) " ++
+                    "break :exit{d};\n",
+                .{ self.zone, self.zone },
+            );
         } else {
-            try self.out.print("exit{d}: {{ if(flow.kind!=.normal) break :exit{d};\n", .{ self.zone, self.zone });
+            try self.out.print(
+                "exit{d}: {{ if(flow.kind!=.normal) break :exit{d};\n",
+                .{ self.zone, self.zone },
+            );
         }
         return previous;
     }
@@ -204,7 +231,11 @@ const Emitter = struct {
     }
 
     pub fn propagate(self: *Emitter) WriteError!void {
-        return self.out.print("if({s}) break :exit{d};\n", .{ if (self.async_mode) "process_exiting or pending!=null or flow.kind!=.normal" else "flow.abrupt()", self.zone });
+        const cond: S = if (self.async_mode)
+            "process_exiting or pending!=null or flow.kind!=.normal"
+        else
+            "flow.abrupt()";
+        return self.out.print("if({s}) break :exit{d};\n", .{ cond, self.zone });
     }
 
     pub fn hasLoopControl(self: *const Emitter, n: Json) bool {
@@ -243,23 +274,21 @@ const Emitter = struct {
         const args = n.array.items[1..];
         if (is(op, "local")) {
             const s: usize = @intCast(args[0].integer);
-            if (self.isI32Slot(s)) {
-                return self.out.print("num(@as(f64, @floatFromInt(i_{d})))", .{s});
-            }
-            if (self.isU32Slot(s)) {
-                return self.out.print("num(@as(f64, @floatFromInt(u_{d})))", .{s});
-            }
+            if (self.isI32Slot(s)) return self.out.print("num(@as(f64, @floatFromInt(i_{d})))", .{s});
+            if (self.isU32Slot(s)) return self.out.print("num(@as(f64, @floatFromInt(u_{d})))", .{s});
             if (self.isNumSlot(s)) return self.out.print("num(n_{d})", .{s});
             if (self.isBoolSlot(s)) return self.out.print("boolean(b_{d})", .{s});
             if (self.async_mode) return self.emitAsyncSlotPtr(@intCast(s));
             return self.out.print("vars[{d}]", .{s});
         }
         if (is(op, "env")) {
-            return self.out.print("{s}[{d}]", .{ if (self.async_mode) "af.env" else "frame.env", args[0].integer });
+            const prefix: S = if (self.async_mode) "af.env" else "frame.env";
+            return self.out.print("{s}[{d}]", .{ prefix, args[0].integer });
         }
         if (is(op, "global")) return self.out.print("globalSlot({d}).*", .{args[0].integer});
         if (is(op, "receiver")) {
-            return self.put(if (self.async_mode) "af.receiver" else "frame.receiver");
+            const recv: S = if (self.async_mode) "af.receiver" else "frame.receiver";
+            return self.put(recv);
         }
         if (is(op, "typeof")) {
             try self.put("Flow.typeNameBorrowed(");
@@ -270,7 +299,10 @@ const Emitter = struct {
     }
 
     pub fn emitEqPrefix(self: *Emitter, op: S) WriteError!void {
-        try self.put(if (is(op, "===")) "V.same(" else if (is(op, "!==")) "!V.same(" else if (is(op, "==")) "LangOps.looseEqBorrowed(" else "!LangOps.looseEqBorrowed(");
+        if (is(op, "===")) return self.put("V.same(");
+        if (is(op, "!==")) return self.put("!V.same(");
+        if (is(op, "==")) return self.put("LangOps.looseEqBorrowed(");
+        return self.put("!LangOps.looseEqBorrowed(");
     }
 
     fn tryEmitBorrowedCond(self: *Emitter, cond: Json) WriteError!bool {
@@ -281,24 +313,31 @@ const Emitter = struct {
             try self.put("(!(");
             try self.emitCond(args[0]);
             try self.put("))");
-        } else if (is(op, "lazy") and args.len == 3 and (is(args[0].string, "&&") or is(args[0].string, "||"))) {
+        } else if (is(op, "lazy") and args.len == 3 and
+            (is(args[0].string, "&&") or is(args[0].string, "||")))
+        {
+            const joiner: S = if (is(args[0].string, "&&")) ") and (" else ") or (";
             try self.put("((");
             try self.emitCond(args[1]);
-            try self.put(if (is(args[0].string, "&&")) ") and (" else ") or (");
+            try self.put(joiner);
             try self.emitCond(args[2]);
             try self.put("))");
         } else if (try em.tryEmitTypeofCmp(self, op, args, false)) {
             return true;
         } else if (try borrow.tryEmitPropEqStrLit(self, op, args, self.serial, false)) {
             return true;
-        } else if (isEqOp(op) and args.len == 2 and self.isBorrowable(args[0]) and self.isBorrowable(args[1])) {
+        } else if (isEqOp(op) and args.len == 2 and
+            self.isBorrowable(args[0]) and self.isBorrowable(args[1]))
+        {
             try self.put("(");
             try self.emitEqPrefix(op);
             try self.emitBorrowed(args[0]);
             try self.put(", ");
             try self.emitBorrowed(args[1]);
             try self.put("))");
-        } else if (isEqOp(op) and args.len == 2 and (self.isHeapBorrowable(args[1]) or ops.isLiteralNode(args[1]))) {
+        } else if (isEqOp(op) and args.len == 2 and
+            (self.isHeapBorrowable(args[1]) or ops.isLiteralNode(args[1])))
+        {
             self.serial += 1;
             const eid = self.serial;
             try self.out.print("eq{d}: {{ const _e{d}: V = ", .{ eid, eid });
@@ -350,7 +389,9 @@ const Emitter = struct {
             return ops.expanded(self, op, args, id);
         }
         // Keep earlier operands owned until every operand has completed.
-        if (!num_arr_op and self.exceptions and em.isOwnedBinary(op) and self.containsThrowing(args[1..])) {
+        if (!num_arr_op and self.exceptions and em.isOwnedBinary(op) and
+            self.containsThrowing(args[1..]))
+        {
             return ops.emitOwnedBinary(self, op, args, id);
         }
         for (args) |arg| {
@@ -364,57 +405,20 @@ const Emitter = struct {
         try ops.emitExpr(self, op, args, id);
     }
 
-    fn flattenTopStmts(a: std.mem.Allocator, stmts: []const Json, out: *std.ArrayList(Json)) !void {
-        for (stmts) |st| {
-            if (st == .array and st.array.items.len > 0 and is(tag(st), "block")) {
-                try flattenTopStmts(a, st.array.items[1..], out);
-            } else try out.append(a, st);
-        }
-    }
-
-    fn emitChunkedEntry(self: *Emitter, flat: []const Json, slots: usize, a: std.mem.Allocator) WriteError!void {
-        const saved_unbox, const saved_chunk, const saved_out = .{ self.unbox_locals, self.entry_chunk_mode, self.out };
-        defer {
-            self.unbox_locals, self.entry_chunk_mode, self.out = .{ saved_unbox, saved_chunk, saved_out };
-        }
-        self.unbox_locals, self.entry_chunk_mode = .{ false, true };
-        var num_chunks: usize = 0;
-        var idx: usize = 0;
-        while (idx < flat.len) : (idx += 48) {
-            var cb = std.Io.Writer.Allocating.init(a);
-            self.out = &cb.writer;
-            const previous = if (self.control) try self.beginZone() else 0;
-            _ = try borrow.emitStmtList(self, flat[idx..@min(idx + 48, flat.len)], false);
-            if (self.control) try self.endZone(previous);
-            self.out = saved_out;
-            const body = cb.written();
-            const uv = std.mem.indexOf(u8, body, "vars[") != null or std.mem.indexOf(u8, body, "&vars") != null;
-            const uf = !self.control or std.mem.indexOf(u8, body, "flow.") != null or std.mem.indexOf(u8, body, "&flow") != null;
-            try self.out.print("\nfn jex_init_chunk_{d}({s}vars: *[{d}]V) void {{\n@branchHint(.cold);\n{s}{s}{s}}}\n", .{ num_chunks, if (self.control) "flow: *Flow, " else "", slots, if (!uv) "_ = vars;\n" else "", if (!uf) "_ = flow;\n" else "", body });
-            num_chunks += 1;
-        }
-        try self.out.print("\nfn entry() V {{\n@branchHint(.cold);\nvar vars: [{d}]V = @splat(.undef);\ndefer for (&vars) |*v| v.drop();\n", .{slots});
-        if (self.control) try self.put("var flow: Flow = .{}; _ = &flow;\n");
-        for (0..num_chunks) |k| {
-            try self.out.print("@call(.never_inline, jex_init_chunk_{d}, .{{ {s}&vars }});\n", .{ k, if (self.control) "&flow, " else "" });
-            if (self.control) try self.put("if (flow.kind != .normal) return flow.value;\n");
-        }
-        try self.put(if (self.control) "return flow.value;\n}\n" else "return .undef;\n}\n");
-    }
-
     // A function record holds its arity, total local slot count and statement list.
-    fn function(self: *Emitter, n: Json, id: usize, a: std.mem.Allocator) WriteError!void {
+    pub fn function(self: *Emitter, n: Json, id: usize, a: std.mem.Allocator) WriteError!void {
         if (n.array.items.len >= 4) return async_gen.emitAsyncFunction(self, n, id);
         self.cur_fn_id = id;
         if (id == 0 and !self.async_mode) {
             var flat: std.ArrayList(Json) = .empty;
-            flattenTopStmts(a, at(n, 2).array.items, &flat) catch @panic("oom");
-            if (flat.items.len > 64) {
+            entry_chunks.flattenTopStmts(a, at(n, 2).array.items, &flat) catch @panic("oom");
+            if (flat.items.len > 16) {
                 self.typeof_slots = @splat(null);
                 const saved_dto = self.dead_typeof_mask;
                 defer self.dead_typeof_mask = saved_dto;
                 self.dead_typeof_mask = 0;
-                return self.emitChunkedEntry(flat.items, @intCast(at(n, 1).integer), a);
+                const s0: usize = @intCast(at(n, 1).integer);
+                return entry_chunks.emitChunkedEntry(self, flat.items, s0, a);
             }
         }
         self.typeof_slots = @splat(null);
@@ -432,7 +436,10 @@ const Emitter = struct {
             try native_fn.emitFastGuard(self, arity, id, is_bool_fn);
             if (arity == 0) return self.put("}\n");
         }
-        const saved_ex, const saved_ctrl, const prev_unbox, const prev_direct = .{ self.exceptions, self.control, self.unbox_locals, self.direct_fn };
+        const saved_ex = self.exceptions;
+        const saved_ctrl = self.control;
+        const prev_unbox = self.unbox_locals;
+        const prev_direct = self.direct_fn;
         defer {
             self.exceptions = saved_ex;
             self.control = saved_ctrl;
@@ -458,7 +465,10 @@ const Emitter = struct {
         try native_fn.emitSlotDecls(self, slots);
         if (self.control) try self.put("var flow:Flow=.{}; _=&flow;\n");
         const previous = if (self.control) try self.beginZone() else 0;
-        self.dead_typeof_mask = if (self.async_mode) 0 else borrow.analyzeDeadTypeofSlots(body);
+        self.dead_typeof_mask = if (self.async_mode)
+            0
+        else
+            borrow.analyzeDeadTypeofSlots(body);
         const returned = try borrow.emitStmtList(self, body, true);
         if (self.control) {
             try self.endZone(previous);
@@ -470,31 +480,5 @@ const Emitter = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
-    const a = init.arena.allocator();
-    const args = try init.minimal.args.toSlice(a);
-    if (args.len != 5) return error.ExpectedInputOutputAndOptions;
-    const dir = std.Io.Dir.cwd();
-    const bytes = try dir.readFileAlloc(init.io, args[1], a, .limited(64 * 1024 * 1024));
-    const ir = try std.json.parseFromSliceLeaky(Json, a, bytes, .{});
-    var buffer = std.Io.Writer.Allocating.init(a);
-    var fn_buf = std.Io.Writer.Allocating.init(a);
-    const features = rt_gen.Features.fromJson(ir);
-    const funcs = ir.object.get("functions").?.array.items;
-    var emitter = Emitter{ .out = &buffer.writer, .funcs = funcs, .control = ir.object.get("control").?.bool, .exceptions = ir.object.get("exceptions").?.bool, .has_bigint = features.bigint, .has_symbol = features.symbol, .has_accessors = if (ir.object.get("hasAccessors")) |v| v.bool else false, .has_proxy = features.proxy, .native_meta = native_fn.NativeMeta.fromJson(ir), .class_cap_hints = if (ir.object.get("classCapHints")) |v| if (v == .array) v.array.items else &.{} else &.{} };
-    const has_str_extra = features.obj_extra or features.regex or aot_re.hasAnyOp(funcs, &.{ "method", "builtin" });
-    const has_class = features.obj_extra or features.json or emitter.exceptions or aot_re.hasAnyOp(funcs, &.{ "class", "classError", "classExpr", "classExprError", "instance", "target", "initialize" });
-    try rt_gen.emitRuntime(&buffer.writer, features, emitter.exceptions, has_str_extra, has_class);
-    try aot_re.emitFnMeta(&emitter, ir);
-    try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\nvar globals: [{d}]?V = @splat(null);\n", .{ is(args[3], "arc"), is(args[4], "stats"), ir.object.get("globals").?.integer });
-    try aot_re.emitLazyGlobals(&emitter, ir);
-    emitter.out = &fn_buf.writer;
-    for (funcs, 0..) |n, i| try emitter.function(n, i, a);
-    try native_fn.emitHelpers(&buffer.writer, fn_buf.written());
-    try buffer.writer.print("var prop_ics: [{d}]PropIC = @splat(.{{}});\nvar method_ics: [{d}]MethodIC = @splat(.{{}});\nvar lit_shapes: [{d}]u32 = @splat(0);\n", .{ emitter.prop_ic_count, emitter.method_ic_count, emitter.lit_shape_count });
-    if (emitter.define_ic_count > 0) {
-        try buffer.writer.print("var define_ics: [{d}]DefineIC = @splat(.{{}});\n", .{emitter.define_ic_count});
-    }
-    try aot_re.emitRegexAot(&buffer.writer, ir);
-    try buffer.writer.writeAll(fn_buf.written());
-    try dir.writeFile(init.io, .{ .sub_path = args[2], .data = buffer.written() });
+    try entry_chunks.emitProgram(init, Emitter, rt_gen, native_fn, aot_re);
 }

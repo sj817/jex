@@ -61,8 +61,24 @@ const SlotAnalysis = struct {
             return;
         }
 
-        if (is(op, "genResume") or is(op, "genResumeRaw") or is(op, "genDelInit") or is(op, "genDelStep") or is(op, "asyncResume") or is(op, "asyncIterInit") or is(op, "asyncIterNext") or is(op, "asyncFinDispatch") or is(op, "asyncForAwaitInit") or is(op, "asyncForAwaitNext") or is(op, "asyncForAwaitStep")) {
-            const pn: usize = if (is(op, "genDelStep")) 4 else if (is(op, "genResumeRaw") or is(op, "asyncIterNext")) 2 else 1;
+        if (is(op, "genResume") or
+            is(op, "genResumeRaw") or
+            is(op, "genDelInit") or
+            is(op, "genDelStep") or
+            is(op, "asyncResume") or
+            is(op, "asyncIterInit") or
+            is(op, "asyncIterNext") or
+            is(op, "asyncFinDispatch") or
+            is(op, "asyncForAwaitInit") or
+            is(op, "asyncForAwaitNext") or
+            is(op, "asyncForAwaitStep"))
+        {
+            const pn: usize = if (is(op, "genDelStep"))
+                4
+            else if (is(op, "genResumeRaw") or is(op, "asyncIterNext"))
+                2
+            else
+                1;
             for (args[0..@min(pn, args.len)]) |a| {
                 if (a == .integer) self.mark(a.integer, is_init, true);
             }
@@ -79,7 +95,12 @@ pub fn nodeUsesSlot(n: Json, target: i64) bool {
     const op = at(n, 0).string;
     const args = n.array.items[1..];
 
-    if ((is(op, "local") or is(op, "init") or is(op, "set") or is(op, "stepLocal") or is(op, "guard")) and args.len > 0 and args[0] == .integer) {
+    if ((is(op, "local") or
+        is(op, "init") or
+        is(op, "set") or
+        is(op, "stepLocal") or
+        is(op, "guard")) and args.len > 0 and args[0] == .integer)
+    {
         if (args[0].integer == target) return true;
         for (args[1..]) |ch| {
             if (nodeUsesSlot(ch, target)) return true;
@@ -156,7 +177,13 @@ fn canPromoteAcrossStates(states: []const Json, s: i64, chunk_size: usize) bool 
     return used;
 }
 
-pub fn buildSlotPlan(a: std.mem.Allocator, slots: usize, init_body: []const Json, states: []const Json, chunk_size: usize) SlotPlan {
+pub fn buildSlotPlan(
+    a: std.mem.Allocator,
+    slots: usize,
+    init_body: []const Json,
+    states: []const Json,
+    chunk_size: usize,
+) SlotPlan {
     const pinned = a.alloc(bool, slots) catch @panic("oom");
     defer a.free(pinned);
     @memset(pinned, false);

@@ -89,7 +89,8 @@ export function addDecoratedMethod(
   fnId: number,
 ): void {
   const mk = m.kind
-  const kind: DecMemberKind = mk === 'get' ? 'getter' : mk === 'set' ? 'setter' : 'method'
+  const kindMap: Record<string, DecMemberKind> = { get: 'getter', set: 'setter' }
+  const kind: DecMemberKind = kindMap[mk] ?? 'method'
   const isStatic = !!m.static
   const isPrivate = m.key.type === 'PrivateIdentifier'
 
@@ -390,7 +391,8 @@ function applyMemberDecorators(
         ['set', targetSlot, ['local', resSlot]],
       ])
     }
-    const mk = m.kind === 'getter' ? 'get' : m.kind === 'setter' ? 'set' : 'method'
+    const mkMap: Record<string, string> = { getter: 'get', setter: 'set' }
+    const mk = mkMap[m.kind] ?? 'method'
     body.push([
       'discard',
       [

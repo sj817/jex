@@ -330,7 +330,14 @@ export function collectSlotFacts(ir: IR, inSw: boolean, f: SlotFacts): void {
   } else if ((op === 'each' || op === 'guard') && validS1) {
     f.hard[s1] = f.prim[s1] = true
   } else {
-    const idx = baseDisq1.has(op) ? 1 : op === 'in' ? 2 : baseDisq3.has(op) ? 3 : 0
+    let idx = 0
+    if (baseDisq1.has(op)) {
+      idx = 1
+    } else if (op === 'in') {
+      idx = 2
+    } else if (baseDisq3.has(op)) {
+      idx = 3
+    }
     const b = idx ? ir[idx] : null
     if (isIR(b) && b[0] === 'local' && typeof b[1] === 'number' && b[1] >= 0 && b[1] < f.n) {
       f.prim[b[1]] = true

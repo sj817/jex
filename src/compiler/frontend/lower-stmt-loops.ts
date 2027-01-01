@@ -82,22 +82,23 @@ export function lowerForIn(env: ScopeEnv, n: ForInStatement): IR[] {
 
     const source: IR = ['builtin', 'forin_keys', lowerExpr(env, n.right)]
     const slot = env.allocSlot()
-    const bindKind: 'const' | 'let' | 'assign' =
-      isDecl && left.kind === 'const' ? 'const' : isDecl && left.kind === 'let' ? 'let' : 'assign'
-    const bindStmts: IR[] = isDecl
-      ? lowerBind(env, pattern, ['local', slot], bindKind)
-      : pattern.type === 'MemberExpression'
-        ? [
-            [
-              'write',
-              lowerExpr(env, pattern.object),
-              pattern.computed
-                ? lowerExpr(env, pattern.property)
-                : ['str', pattern.property.type === 'Identifier' ? pattern.property.name : ''],
-              ['local', slot],
-            ],
-          ]
-        : lowerBind(env, pattern, ['local', slot], 'assign')
+    let bindKind: 'const' | 'let' | 'assign' = 'assign'
+    if (isDecl && left.kind === 'const') {
+      bindKind = 'const'
+    } else if (isDecl && left.kind === 'let') {
+      bindKind = 'let'
+    }
+    let bindStmts: IR[]
+    if (isDecl) {
+      bindStmts = lowerBind(env, pattern, ['local', slot], bindKind)
+    } else if (pattern.type === 'MemberExpression') {
+      const keyIr: IR = pattern.computed
+        ? lowerExpr(env, pattern.property)
+        : ['str', pattern.property.type === 'Identifier' ? pattern.property.name : '']
+      bindStmts = [['write', lowerExpr(env, pattern.object), keyIr, ['local', slot]]]
+    } else {
+      bindStmts = lowerBind(env, pattern, ['local', slot], 'assign')
+    }
 
     return [
       withLabels(
@@ -250,11 +251,13 @@ export function lowerForOf(env: ScopeEnv, n: ForOfStatement): IR[] {
 export function lowerFor(env: ScopeEnv, n: ForStatement): IR[] {
   const labelIds = env.takeLoopLabels()
   return env.scoped(() => {
-    const init = !n.init
-      ? []
-      : n.init.type === 'VariableDeclaration'
-        ? lowerSequence(env, [n.init])
-        : [lowerEffect(env, n.init)]
+    let init: IR[] = []
+    if (n.init) {
+      init =
+        n.init.type === 'VariableDeclaration'
+          ? lowerSequence(env, [n.init])
+          : [lowerEffect(env, n.init)]
+    }
     const loop = lowerBlock(env, n.body)
     const update: IR = ['block']
     const updateEff = n.update ? lowerEffect(env, n.update) : null
@@ -308,12 +311,14 @@ export function lowerSyncUsing(
   const initStmts = lowerBind(env, d.id, checked, 'const')
   const valRef = env.lookup(d.id.name)
   const b = env.unit.names.get(d.id.name)
-  const valIr: IR =
-    valRef && !valRef.pending
-      ? env.load(valRef)
-      : b?.kind === 'value'
-        ? ['global', b.id]
-        : env.unit.fail(d)
+  let valIr: IR
+  if (valRef && !valRef.pending) {
+    valIr = env.load(valRef)
+  } else if (b?.kind === 'value') {
+    valIr = ['global', b.id]
+  } else {
+    env.unit.fail(d)
+  }
   const tail = lowerSyncUsing(env, decl, idx + 1, rest)
 
   return [...initStmts, ['tryDispose', valIr, ['block', ...tail]]]

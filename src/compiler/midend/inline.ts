@@ -250,7 +250,12 @@ function rwStmtToList(st: IR, ctx: InlineCtx): IR[] {
   }
 
   const isBind = (op === 'init' || op === 'set') && typeof st[1] === 'number'
-  const callIdx = isBind ? 2 : op === 'return' || op === 'discard' ? 1 : -1
+  let callIdx = -1
+  if (isBind) {
+    callIdx = 2
+  } else if (op === 'return' || op === 'discard') {
+    callIdx = 1
+  }
 
   if (op === 'discard' && isIR(st[1]) && (st[1] as IR)[0] === 'method') {
     const m = st[1] as IR

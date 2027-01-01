@@ -38,6 +38,7 @@ export function hashFileContent(filePath: string): string {
 }
 
 export type BuildCacheKeyInput = {
+  target: string
   zigVersion: string
   optMode: ZigOptMode
   strip?: boolean
@@ -52,7 +53,7 @@ export type BuildCacheKeyInput = {
 export function computeBinaryCacheKey(input: BuildCacheKeyInput): string {
   const strip = input.strip ?? input.optMode !== 'Debug'
   const h = createHash('sha256')
-  h.update(`jex-bin-v1\0${process.platform}-${process.arch}\0`)
+  h.update(`jex-bin-v2\0target:${input.target}\0host:${process.platform}-${process.arch}\0`)
   h.update(
     `zig:${input.zigVersion}\0opt:${input.optMode}\0strip:${strip ? 1 : 0}\0stats:${input.memoryStats ? 1 : 0}\0`,
   )
@@ -286,7 +287,7 @@ export function pruneBinaryCache(
     if (suffix && !item.name.endsWith(suffix)) {
       continue
     }
-    if (!/^[0-9a-f]{64}/.test(item.name)) {
+    if (!/^[0-9a-f]{64}(?:.exe)?$/.test(item.name)) {
       continue
     }
     const full = join(binDir, item.name)

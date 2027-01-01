@@ -273,8 +273,7 @@ export function lowerProcessMember(
       return wrapBuiltinFn(env, n, {
         kind: 'builtin_fn',
         op: `process_${prop}`,
-        arity:
-          prop === 'cwd' || prop === 'uptime' || prop === 'abort' ? 0 : prop === 'dlopen' ? 2 : 1,
+        arity: ({ cwd: 0, uptime: 0, abort: 0, dlopen: 2 } as Record<string, number>)[prop] ?? 1,
         throws: true,
         needsArc: prop === 'nextTick' || prop === 'dlopen',
         arcMsg: prop === 'dlopen' ? 'process.dlopen requires ARC' : undefined,
@@ -306,7 +305,8 @@ export function lowerProcessMember(
       return wrapBuiltinFn(env, n, {
         kind: 'builtin_fn',
         op: `process_${prop}`,
-        arity: prop === 'eventNames' ? 0 : prop === 'listeners' || prop === 'listenerCount' ? 1 : 2,
+        arity:
+          ({ eventNames: 0, listeners: 1, listenerCount: 1 } as Record<string, number>)[prop] ?? 2,
         throws: true,
         needsArc: true,
         arcMsg: 'process events require ARC',

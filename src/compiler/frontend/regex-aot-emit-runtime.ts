@@ -62,12 +62,12 @@ export function emitRegexAotLookup(
   entries: readonly { readonly id: number; readonly pattern: string; readonly flags: string }[],
 ): string {
   const out: string[] = []
-  out.push('pub const JexReAotFastFn = *const fn ([]const u8, *[32]isize) i32;')
+  out.push('pub const JexReAotFastFn = *const fn ([]const u8, usize, bool, *[32]isize) i32;')
 
   for (const e of entries) {
     out.push(
-      `fn jex_re_aot_${e.id}_fast(input: []const u8, caps: *[32]isize) i32 {`,
-      `    return switch (jex_re_aot_${e.id}_exec(input, 0, false, caps)) {`,
+      `fn jex_re_aot_${e.id}_fast(input: []const u8, from: usize, anchored_only: bool, caps: *[32]isize) i32 {`,
+      `    return switch (jex_re_aot_${e.id}_exec(input, from, anchored_only, caps)) {`,
       `        .matched => @intCast(caps[0]),`,
       `        .missed => -1,`,
       `        .fallback_utf8 => -2,`,

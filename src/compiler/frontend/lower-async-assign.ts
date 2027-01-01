@@ -91,17 +91,19 @@ export function lowerAsyncAssign(ctx: AsyncCtx, n: AssignmentExpression, discard
       const lhs = ref && !ref.pending ? env.load(ref) : lowerExpr(env, n.left)
       const curSlot = ctx.allocTemp()
       ctx.emit(['set', curSlot, lhs])
-      const goRhs: IR =
-        n.operator === '&&='
-          ? ['local', curSlot]
-          : n.operator === '||='
-            ? ['!', ['local', curSlot]]
-            : [
-                'lazy',
-                '||',
-                ['===', ['local', curSlot], ['null']],
-                ['===', ['local', curSlot], ['undefined']],
-              ]
+      let goRhs: IR
+      if (n.operator === '&&=') {
+        goRhs = ['local', curSlot]
+      } else if (n.operator === '||=') {
+        goRhs = ['!', ['local', curSlot]]
+      } else {
+        goRhs = [
+          'lazy',
+          '||',
+          ['===', ['local', curSlot], ['null']],
+          ['===', ['local', curSlot], ['undefined']],
+        ]
+      }
       ctx.emit(['asyncBranch', goRhs, rhsPc, joinPc])
       ctx.switchTo(rhsPc)
       ctx.emit(['set', curSlot, lowerAsyncExpr(ctx, n.right)])
@@ -240,8 +242,12 @@ export function lowerAsyncObject(
     if (p.type !== 'Property' || p.method || p.computed || p.kind !== 'init') {
       ctx.env.unit.fail(p, 'expected plain data property')
     }
-    const rawKey =
-      p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null
+    let rawKey: unknown = null
+    if (p.key.type === 'Identifier') {
+      rawKey = p.key.name
+    } else if (p.key.type === 'Literal') {
+      rawKey = p.key.value
+    }
     const key = typeof rawKey === 'number' && Number.isFinite(rawKey) ? String(rawKey) : rawKey
     if (typeof key !== 'string' || !key.isWellFormed() || key === '__proto__' || keys.has(key)) {
       ctx.env.unit.fail(p, 'expected unique string key without __proto__')
@@ -295,8 +301,12 @@ export function lowerAsyncForIn(
       iterSlot,
       labels,
     })
-    const bindKind: 'const' | 'let' | 'assign' =
-      isDecl && left.kind === 'const' ? 'const' : isDecl && left.kind === 'let' ? 'let' : 'assign'
+    let bindKind: 'const' | 'let' | 'assign' = 'assign'
+    if (isDecl && left.kind === 'const') {
+      bindKind = 'const'
+    } else if (isDecl && left.kind === 'let') {
+      bindKind = 'let'
+    }
 
     if (!isDecl && pattern.type === 'MemberExpression') {
       ctx.emit([

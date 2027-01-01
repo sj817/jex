@@ -55,7 +55,12 @@ function isSupportedImportOptions(n: Node | null | undefined): boolean {
     return false
   }
 
-  const k = p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null
+  let k: unknown = null
+  if (p.key.type === 'Identifier') {
+    k = p.key.name
+  } else if (p.key.type === 'Literal') {
+    k = p.key.value
+  }
 
   if (k !== 'with' && k !== 'assert') {
     return false
@@ -71,12 +76,12 @@ function isSupportedImportOptions(n: Node | null | undefined): boolean {
     return false
   }
 
-  const ik =
-    inner.key.type === 'Identifier'
-      ? inner.key.name
-      : inner.key.type === 'Literal'
-        ? inner.key.value
-        : null
+  let ik: unknown = null
+  if (inner.key.type === 'Identifier') {
+    ik = inner.key.name
+  } else if (inner.key.type === 'Literal') {
+    ik = inner.key.value
+  }
 
   return ik === 'type' && inner.value.type === 'Literal' && inner.value.value === 'json'
 }

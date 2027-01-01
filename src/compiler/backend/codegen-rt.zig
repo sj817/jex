@@ -1,5 +1,6 @@
 const rt_embed = @import("rt_embed");
 const std = @import("std");
+const rt_stubs = @import("codegen-rt-stubs.zig");
 const rt_table = @import("codegen-rt-table.zig");
 const Json = std.json.Value;
 const WriteError = std.Io.Writer.Error;
@@ -69,20 +70,23 @@ pub const Features = struct {
         inline for (@typeInfo(Features).@"struct".fields) |field| {
             if (obj.get(field.name)) |val| @field(f, field.name) = val.bool;
         }
+
         return f;
     }
 };
 
 fn hasNodeExtra(f: Features) bool {
-    return f.binary or f.zlib or f.v8 or f.child_proc or (f.async_rt and f.timers_obj) or f.perf_extra or f.events or f.streams or f.net or
-        f.http_web or f.http_node or f.util_web or f.crypto or f.crypto_asym or f.als_diag or
-        f.ws or f.constants or f.mc or f.tls or f.test_rt or f.mod_builtin or f.fs_core;
+    return f.binary or f.zlib or f.v8 or f.child_proc or (f.async_rt and f.timers_obj) or
+        f.perf_extra or f.events or f.streams or f.net or f.http_web or f.http_node or
+        f.util_web or f.crypto or f.crypto_asym or f.als_diag or f.ws or f.constants or
+        f.mc or f.tls or f.test_rt or f.mod_builtin or f.fs_core;
 }
 
 fn hasNodeDispatch39(f: Features) bool {
-    return f.fs_core or f.proc_more or f.process_binding or f.napi or f.util_web or (f.async_rt and f.perf_extra) or
-        f.http_node or f.net or f.mc or f.crypto or f.crypto_asym or (f.tls and f.mbedtls) or f.http2 or
-        f.test_rt or f.cp_ipc or f.intl or f.sqlite or f.brotli or f.mod_builtin or f.stack_api;
+    return f.fs_core or f.proc_more or f.process_binding or f.napi or f.util_web or
+        (f.async_rt and f.perf_extra) or f.http_node or f.net or f.mc or f.crypto or
+        f.crypto_asym or (f.tls and f.mbedtls) or f.http2 or f.test_rt or f.cp_ipc or
+        f.intl or f.sqlite or f.brotli or f.mod_builtin or f.stack_api;
 }
 
 fn hasProcessBuiltin(f: Features) bool {
@@ -105,6 +109,7 @@ fn isMinimalCore(f: Features, has_stack: bool, has_str_extra: bool, has_class: b
     inline for (@typeInfo(Features).@"struct".fields) |field| {
         if (@field(f, field.name)) return false;
     }
+
     return true;
 }
 
@@ -120,7 +125,8 @@ fn writeCompactSlice(out: *std.Io.Writer, slice: []const u8) WriteError!void {
         const is_doc = std.mem.startsWith(u8, lead, "///") or std.mem.startsWith(u8, lead, "//!");
         if (!is_doc and std.mem.startsWith(u8, lead, "//")) continue;
         const trimmed = if (is_line_lit) lead else std.mem.trimEnd(u8, lead, " \t");
-        const is_close = !is_line_lit and !is_doc and (std.mem.eql(u8, trimmed, "}") or std.mem.eql(u8, trimmed, "};"));
+        const is_close = !is_line_lit and !is_doc and
+            (std.mem.eql(u8, trimmed, "}") or std.mem.eql(u8, trimmed, "};"));
         if (is_close and can_fold_close) {
             try out.writeAll(" ");
             try out.writeAll(trimmed);
@@ -145,10 +151,17 @@ pub fn emitFragment(out: *std.Io.Writer, raw: []const u8) WriteError!void {
     try writeCompactSlice(out, raw[after..]);
 }
 
-pub fn emitRuntime(out: *std.Io.Writer, raw_f: Features, has_stack: bool, has_str_extra: bool, has_class: bool) WriteError!void {
+pub fn emitRuntime(
+    out: *std.Io.Writer,
+    raw_f: Features,
+    has_stack: bool,
+    has_str_extra: bool,
+    has_class: bool,
+) WriteError!void {
     var f = raw_f;
     if (f.http_node or f.mc or f.als_diag or f.ws or f.util_web) f.events = true;
     try emitFragment(out, rt_embed.read("core/runtime.zig"));
+    try emitFragment(out, rt_embed.read("core/rt-flow.zig"));
     try emitFragment(out, rt_embed.read("core/rt-string.zig"));
     try emitFragment(out, rt_embed.read("core/rt-string-ext.zig"));
     try emitFragment(out, rt_embed.read("core/rt-lifecycle.zig"));
@@ -158,26 +171,45 @@ pub fn emitRuntime(out: *std.Io.Writer, raw_f: Features, has_stack: bool, has_st
     const nb_e = std.mem.indexOfPos(u8, nb, nb_b, "// @jex-rt:end") orelse unreachable;
     try writeCompactSlice(out, nb[nb_b + "// @jex-rt:begin".len .. nb_e]);
     try out.writeAll("};\n");
-    if (has_stack) try emitFragment(out, rt_embed.read("core/error-stack.zig")) else try emitFragment(out, "const CallStack = struct { fn push(_: usize) void {} fn pop() void {} fn attach(_: *Collection) void {} fn cleanup() void {} fn captureStackTrace(_: []const V) V { unreachable; } fn getLimit(_: []const V) V { unreachable; } fn setLimit(_: []const V) V { unreachable; } fn getPrepareStackTrace(_: []const V) V { unreachable; } fn setPrepareStackTrace(_: []const V) V { unreachable; } fn getCallSites(_: []const V) V { unreachable; } };\n");
+    if (has_stack) {
+        try emitFragment(out, rt_embed.read("core/error-stack.zig"));
+    } else {
+        try emitFragment(out, rt_stubs.call_stack_stub);
+    }
     try out.writeAll("\nconst feat = struct {");
     inline for (@typeInfo(Features).@"struct".fields) |field| {
         try out.print(" const {s} = {};", .{ field.name, @field(f, field.name) });
     }
     try out.writeAll(" };\n");
-    try emitFragment(out, if (hasFullNodeDispatch(f)) rt_embed.read("core/rt-helpers.zig") else rt_table.rt_helpers_stub);
+    const helpers_src = if (hasFullNodeDispatch(f))
+        rt_embed.read("core/rt-helpers.zig")
+    else
+        rt_stubs.rt_helpers_stub;
+    try emitFragment(out, helpers_src);
     try emitFragment(out, rt_embed.read("core/ops.zig"));
+    try emitFragment(out, rt_embed.read("core/ops-pred.zig"));
     try emitFragment(out, rt_embed.read("objects/prop-index.zig"));
     try emitFragment(out, rt_embed.read("objects/prop-pool.zig"));
     try emitFragment(out, rt_embed.read("objects/prop-shape-ic.zig"));
+    try emitFragment(out, rt_embed.read("objects/prop-shape-method-ic.zig"));
     try emitFragment(out, rt_embed.read("objects/prop-shape-ic-ops.zig"));
+    try emitFragment(out, rt_embed.read("objects/prop-shape-ic-method.zig"));
     try emitFragment(out, rt_embed.read("objects/prop-shape.zig"));
+    try emitFragment(out, rt_embed.read("objects/prop-shape-extras.zig"));
     try emitFragment(out, rt_embed.read("objects/container.zig"));
+    try emitFragment(out, rt_embed.read("objects/container-ic-fast.zig"));
     try emitFragment(out, rt_embed.read("objects/container-builders.zig"));
     try emitFragment(out, rt_embed.read("objects/container-set.zig"));
     try emitFragment(out, rt_embed.read("objects/container-cycle.zig"));
     if (!isMinimalCore(f, has_stack, has_str_extra, has_class)) {
         try emitFragment(out, rt_embed.read("objects/cycle-gc.zig"));
-    } else try out.writeAll("const CycleGc = struct { const PURPLE_BIT: u8 = 0x20; const collecting: bool = false; inline fn clearMeta(_: *Collection) void {} inline fn isAcyclic(_: *const Collection) bool { return true; } inline fn possibleRoot(_: *Collection) void {} inline fn collectCycles() void {} inline fn drainAll() void {} inline fn cleanup() void {} };\n");
+        try emitFragment(out, rt_embed.read("objects/cycle-gc-sweep.zig"));
+        try emitFragment(out, rt_embed.read("objects/mega-ic.zig"));
+        try emitFragment(out, rt_embed.read("objects/proto-slack-ic.zig"));
+    } else {
+        try out.writeAll(rt_stubs.minimal_core_gc_ic_stub);
+    }
+
     try emitFragment(out, rt_embed.read("objects/cycle-diag.zig"));
     try emitFragment(out, rt_embed.read("objects/define-ic.zig"));
     try emitFragment(out, rt_embed.read("objects/container-ops.zig"));
@@ -185,49 +217,46 @@ pub fn emitRuntime(out: *std.Io.Writer, raw_f: Features, has_stack: bool, has_st
     try emitFragment(out, rt_embed.read("collections/iter-proxy.zig"));
     if (has_class) {
         try emitFragment(out, rt_embed.read("objects/class.zig"));
+        try emitFragment(out, rt_embed.read("objects/class-invoke.zig"));
         try emitFragment(out, rt_embed.read("objects/class-array.zig"));
         try emitFragment(out, rt_embed.read("objects/class-cache.zig"));
     } else {
         try emitFragment(out, rt_table.class_stub);
     }
     try emitFragment(out, rt_embed.read("objects/fn-props.zig"));
+    try emitFragment(out, rt_embed.read("objects/fn-props-meta.zig"));
     try emitFragment(out, rt_embed.read("objects/fn-owner-detach.zig"));
     try emitFragment(out, rt_embed.read("objects/fn-proto-lookup.zig"));
     if (f.lang_ops) {
         try emitFragment(out, rt_embed.read("core/lang-ops.zig"));
         try emitFragment(out, rt_embed.read("core/lang-priv-error.zig"));
     } else {
-        try out.writeAll(
-            "const LangOps = struct { " ++
-                "fn lookupAccessor(_: *Collection, _: []const u8, _: []const u8) ?*V { return null; } " ++
-                "fn isErrorHiddenKey(c: *const Collection, k: []const u8) bool { if (!c.is_error) return false; return std.mem.eql(u8, k, \"name\") or std.mem.eql(u8, k, \"message\") or std.mem.eql(u8, k, \"cause\") or std.mem.eql(u8, k, \"errors\") or std.mem.eql(u8, k, \"stack\"); } " ++
-                "fn builtinErrorName(_: *const Collection) ?[]const u8 { return null; } " ++
-                "fn ownKeyName(raw: []const u8) ?[]const u8 { return if (raw.len > 0 and raw[0] == 0) null else raw; } " ++
-                "fn hasOwnPublic(self: *Collection, name: []const u8) bool { return self.lookup(name) != null; } " ++
-                "fn readOwnProp(base: V, key: []const u8) ?V { return if (base.asCol().lookup(key)) |sl| sl.read() else null; } " ++
-                "fn initBuiltinError(_: []const u8, _: V, _: []const V) void { unreachable; } };\n",
-        );
+        try out.writeAll(rt_stubs.lang_ops_stub);
     }
     const minimal_core = isMinimalCore(f, has_stack, has_str_extra, has_class);
     if (minimal_core) {
         try emitFragment(out, rt_table.builtins_min_stub);
     } else {
         try emitFragment(out, rt_embed.read("builtins/builtins.zig"));
+        try emitFragment(out, rt_embed.read("builtins/builtins-dispatch.zig"));
         try emitFragment(out, rt_embed.read("builtins/builtins-math.zig"));
+        try emitFragment(out, rt_embed.read("builtins/builtins-math-call.zig"));
         try emitFragment(out, rt_embed.read("builtins/builtins-str.zig"));
     }
     try emitFragment(out, rt_embed.read("builtins/number.zig"));
     try emitFragment(out, rt_embed.read("builtins/number-conv.zig"));
     if (has_str_extra) {
         try emitFragment(out, rt_embed.read("builtins/string-extra.zig"));
+        try emitFragment(out, rt_embed.read("builtins/string-extra-fast.zig"));
         try emitFragment(out, rt_embed.read("builtins/string-case-pad.zig"));
+        try emitFragment(out, rt_embed.read("builtins/string-split-search.zig"));
     } else {
         try out.writeAll("const StringExtra = struct {}; ");
     }
     if (f.array_extra) {
         try emitFragment(out, rt_embed.read("collections/array-extra.zig"));
     } else {
-        try out.writeAll("const ArrayExtra = struct { fn method(comptime _: []const u8, _: V, _: *Collection, _: []const V) ?V { return null; } }; ");
+        try out.writeAll(rt_stubs.array_extra_stub);
     }
     if (minimal_core) {
         try emitFragment(out, rt_table.collections_min_stub);
@@ -238,13 +267,14 @@ pub fn emitRuntime(out: *std.Io.Writer, raw_f: Features, has_stack: bool, has_st
 
     if (minimal_core) try out.writeAll(rt_table.objects_min_stub) else {
         try emitFragment(out, rt_embed.read("objects/objects-enum.zig"));
+        try emitFragment(out, rt_embed.read("objects/objects-enum-assign.zig"));
         try emitFragment(out, rt_embed.read("objects/objects.zig"));
     }
 
     if (hasProcessBuiltin(f)) {
         try emitFragment(out, rt_embed.read("builtins/process.zig"));
     } else {
-        try out.writeAll("const ProcessBuiltin = struct { fn init(_: *std.process.Environ.Map) void {} fn initMinimal(_: std.process.Environ) void {} fn cleanup() void {} }; ");
+        try out.writeAll(rt_stubs.process_builtin_stub);
     }
 
     if (f.proc_more) {
@@ -254,22 +284,23 @@ pub fn emitRuntime(out: *std.Io.Writer, raw_f: Features, has_stack: bool, has_st
         try emitFragment(out, rt_embed.read("builtins/process-extra39.zig"));
         try emitFragment(out, rt_embed.read("builtins/process-sys39.zig"));
     } else {
-        try out.writeAll("const ProcessExtra = struct { var exit_code: ?u8 = null; }; const ProcessStdin = struct { fn cleanup() void {} }; const ProcessMore = struct {}; const ProcessExtra39 = struct { fn cleanup() void {} fn tryHandleUncaught(_: V) bool { return false; } }; ");
+        try out.writeAll(rt_stubs.process_more_stub);
     }
 
     try rt_table.emitOptionalModules(out, f);
     if (hasNodeDispatch39(f)) {
         try emitFragment(out, rt_embed.read("node/node-dispatch-39.zig"));
     } else {
-        try out.writeAll("const NodeDispatch39 = struct { fn call(comptime _: []const u8, _: []const V) ?V { return null; } }; ");
+        try out.writeAll(rt_stubs.node_dispatch_39_stub);
     }
 
     if (hasNodeExtra(f)) {
         try emitFragment(out, rt_embed.read("node/node-dispatch-extra.zig"));
+        try emitFragment(out, rt_embed.read("node/node-dispatch-extra-gc.zig"));
         try emitFragment(out, rt_embed.read("node/node-dispatch-extra-calls.zig"));
         try emitFragment(out, rt_embed.read("node/node-dispatch-extra-web.zig"));
     } else {
-        try out.writeAll("const NodeDispatchExtra = struct { fn call(comptime _: []const u8, _: []const V) ?V { return null; } fn readExtended(_: *Collection) ?V { return null; } fn dropExtended(_: *Collection) void { unreachable; } fn getExtendedProperty(_: *Collection, _: []const u8) ?V { return null; } fn reachesExtended(_: *Collection, _: *Collection) bool { return false; } fn extendedMethod(comptime _: []const u8, _: V, _: []const V) V { unreachable; } }; ");
+        try out.writeAll(rt_stubs.node_dispatch_extra_stub);
     }
 
     if (hasFullNodeDispatch(f)) {
@@ -279,6 +310,6 @@ pub fn emitRuntime(out: *std.Io.Writer, raw_f: Features, has_stack: bool, has_st
     } else if (hasOnlyNodePath(f)) {
         try out.writeAll(rt_table.node_path_dispatch_stub);
     } else {
-        try out.writeAll("const NodeDispatch = struct { fn call(comptime _: []const u8, _: []const V) ?V { return null; } fn readExtended(_: *Collection) ?V { return null; } fn dropExtended(_: *Collection) void { unreachable; } fn getExtendedProperty(_: *Collection, _: []const u8) ?V { return null; } fn reachesExtended(_: *Collection, _: *Collection) bool { return false; } fn extendedMethod(comptime _: []const u8, _: V, _: []const V) V { unreachable; } };\n");
+        try out.writeAll(rt_stubs.node_dispatch_stub);
     }
 }

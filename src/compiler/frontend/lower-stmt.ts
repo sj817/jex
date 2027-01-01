@@ -88,8 +88,12 @@ export function lowerBind(
       if (p.computed) {
         env.unit.fail(p, 'computed pattern key')
       }
-      const rawKey =
-        p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null
+      let rawKey: unknown = null
+      if (p.key.type === 'Identifier') {
+        rawKey = p.key.name
+      } else if (p.key.type === 'Literal') {
+        rawKey = p.key.value
+      }
       const key = typeof rawKey === 'number' && Number.isFinite(rawKey) ? String(rawKey) : rawKey
       if (typeof key !== 'string' || !key.isWellFormed()) {
         env.unit.fail(p, 'expected string key')
@@ -320,7 +324,12 @@ export function lowerSeqItems(
             (d) => d.id.type === 'Identifier' && plan.selfClosures.has(d.id.name),
           )))
     ) {
-      const bindKind = n.kind === 'const' ? 'const' : n.kind === 'var' ? 'assign' : 'let'
+      let bindKind: 'const' | 'let' | 'assign' = 'let'
+      if (n.kind === 'const') {
+        bindKind = 'const'
+      } else if (n.kind === 'var') {
+        bindKind = 'assign'
+      }
       for (const d of n.declarations) {
         if (n.kind === 'var' && !d.init) {
           continue

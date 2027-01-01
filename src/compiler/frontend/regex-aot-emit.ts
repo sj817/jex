@@ -337,14 +337,14 @@ function emitPrefixScan(compiled: RegexAotCompiled, out: string[]): void {
     )
     return
   }
-  const c =
-    p.kind === 'u32'
-      ? `(std.mem.readInt(u32, input[start..][0..4], .little) & ${fmtHexU32(p.mask)}) == ${fmtHexU32(p.val)}`
-      : p.kind === 'u16'
-        ? `(std.mem.readInt(u16, input[start..][0..2], .little) & ${fmtHexU16(p.mask)}) == ${fmtHexU16(p.val)}`
-        : p.kind === 'class'
-          ? `jex_re_aot_match_mask(input[start], ${fmtHexU128(p.mask)})`
-          : null
+  let c: string | null = null
+  if (p.kind === 'u32') {
+    c = `(std.mem.readInt(u32, input[start..][0..4], .little) & ${fmtHexU32(p.mask)}) == ${fmtHexU32(p.val)}`
+  } else if (p.kind === 'u16') {
+    c = `(std.mem.readInt(u16, input[start..][0..2], .little) & ${fmtHexU16(p.mask)}) == ${fmtHexU16(p.val)}`
+  } else if (p.kind === 'class') {
+    c = `jex_re_aot_match_mask(input[start], ${fmtHexU128(p.mask)})`
+  }
   if (c) {
     out.push(
       `        while (start <= max_start) : (start += 1) {`,
@@ -375,7 +375,7 @@ export function emitRegexAotZig(compiled: RegexAotCompiled, id: number): string 
   const testEmitter = new ZigEmitter(compiled.parsedFlags, lazyUtf8, false)
   testEmitter.emitTopAlts(compiled.alts, 1)
   const testBody = testEmitter.getLines()
-  const kw = bodyLines.length <= 100 ? 'inline fn' : 'fn'
+  const kw = 'fn'
   const emitDrv = (sig: string, call: string, atCall: string, loop: string, hasK: boolean) => {
     if (compiled.anchoredStart && !compiled.parsedFlags.multiline && !fullScan && !lazyUtf8) {
       const lenChk = compiled.minLen > 0 ? ` and input.len >= ${compiled.minLen}` : ''
@@ -439,7 +439,7 @@ export function emitRegexAotZig(compiled: RegexAotCompiled, id: number): string 
     const loop = lazyUtf8
       ? `        const r = ${at}(input, start${arg}); if (r != .missed) return r;`
       : `        if (${at}(input, start${arg})) return .matched;`
-    const drvKw = compiled.anchoredStart ? 'inline fn' : kw
+    const drvKw = 'fn'
     emitDrv(
       `pub ${drvKw} ${base}_ascii(input: []const u8, from: usize, anchored_only: bool${extra}, known_ascii: bool) RegexAotResult {`,
       call,

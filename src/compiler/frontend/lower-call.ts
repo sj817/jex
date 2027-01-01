@@ -115,12 +115,12 @@ export function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
     env.unit.fail(n, 'BigInt and Symbol are not constructors')
   }
 
-  const directCtor =
-    n.callee.type === 'Identifier' && !env.lookup(n.callee.name)
-      ? env.unit.names.get(n.callee.name)
-      : n.callee.type === 'MemberExpression'
-        ? env.namespace(n.callee)
-        : undefined
+  let directCtor: ReturnType<typeof env.namespace> | ReturnType<typeof env.unit.names.get>
+  if (n.callee.type === 'Identifier' && !env.lookup(n.callee.name)) {
+    directCtor = env.unit.names.get(n.callee.name)
+  } else if (n.callee.type === 'MemberExpression') {
+    directCtor = env.namespace(n.callee)
+  }
 
   if (
     directCtor?.kind === 'builtin_ctor' &&
@@ -347,19 +347,19 @@ export function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
     ]
   }
 
-  const fn =
-    c.type === 'MemberExpression'
-      ? ns
-      : c.type === 'Identifier' && !env.lookup(c.name)
-        ? env.unit.names.get(c.name)
-        : undefined
+  let fn: typeof ns
+  if (c.type === 'MemberExpression') {
+    fn = ns
+  } else if (c.type === 'Identifier' && !env.lookup(c.name)) {
+    fn = env.unit.names.get(c.name)
+  }
   const args = n.arguments.map((a) => lowerExpr(env, a))
-  const bfn =
-    fn?.kind === 'builtin_fn'
-      ? fn
-      : fn?.kind === 'namespace' || fn?.kind === 'builtin_ctor'
-        ? fn.call
-        : undefined
+  let bfn: Extract<NonNullable<typeof fn>, { kind: 'builtin_fn' }> | undefined
+  if (fn?.kind === 'builtin_fn') {
+    bfn = fn
+  } else if (fn?.kind === 'namespace' || fn?.kind === 'builtin_ctor') {
+    bfn = fn.call
+  }
 
   if (bfn) {
     if (bfn.needsArc && env.state.noArc) {

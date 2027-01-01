@@ -83,7 +83,12 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
         }
         const mark = ctx.temps.length
         const val = d.init ? lowerAsyncExpr(ctx, d.init) : (['undefined'] as IR)
-        const kind = n.kind === 'var' ? 'assign' : n.kind === 'const' ? 'const' : 'let'
+        let kind: 'const' | 'let' | 'assign' = 'let'
+        if (n.kind === 'var') {
+          kind = 'assign'
+        } else if (n.kind === 'const') {
+          kind = 'const'
+        }
         for (const s of lowerBind(ctx.env, d.id, val, kind)) {
           ctx.emit(s)
         }
@@ -250,21 +255,28 @@ function lowerAsyncSeqItems(
           (plan.hoistedVars.has(d.id.name) || plan.selfClosures.has(d.id.name)),
       )
     ) {
-      const bindKind = n.kind === 'const' ? 'const' : n.kind === 'var' ? 'assign' : 'let'
+      let bindKind: 'const' | 'let' | 'assign' = 'let'
+      if (n.kind === 'const') {
+        bindKind = 'const'
+      } else if (n.kind === 'var') {
+        bindKind = 'assign'
+      }
       for (const d of n.declarations) {
         if (n.kind === 'var' && !d.init) {
           continue
         }
         const mark = ctx.temps.length
-        const val: IR =
+        let val: IR = ['undefined']
+        if (
           d.id.type === 'Identifier' &&
           plan.selfClosures.has(d.id.name) &&
           d.init &&
           (d.init.type === 'ArrowFunctionExpression' || d.init.type === 'FunctionExpression')
-            ? lowerFunctionExpr(ctx.env, d.init, false, d.id.name)
-            : d.init
-              ? lowerAsyncExpr(ctx, d.init)
-              : ['undefined']
+        ) {
+          val = lowerFunctionExpr(ctx.env, d.init, false, d.id.name)
+        } else if (d.init) {
+          val = lowerAsyncExpr(ctx, d.init)
+        }
         if (d.id.type === 'Identifier' && plan.hoistedVars.has(d.id.name)) {
           ctx.emit(ctx.env.storeBinding(d.id, val))
         } else {
@@ -337,7 +349,10 @@ export function compileAsyncFunction(
     initStmts.push(...hoistFunctionVars(env, body, paramNames))
   }
 
-  const genKind: GenKind = options.isGenerator ? (options.isAsync ? 'async_gen' : 'gen') : 'async'
+  let genKind: GenKind = 'async'
+  if (options.isGenerator) {
+    genKind = options.isAsync ? 'async_gen' : 'gen'
+  }
 
   const ctx = new AsyncCtx(env, genKind, (v) => emitReturn(ctx, v))
 

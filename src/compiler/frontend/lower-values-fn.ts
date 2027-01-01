@@ -167,9 +167,15 @@ export function evalStaticTypeofGuard(env: ScopeEnv, raw: Node): boolean | null 
   if (n.type === 'LogicalExpression' && (n.operator === '&&' || n.operator === '||')) {
     const left = evalStaticTypeofGuard(env, n.left)
     if (n.operator === '&&') {
-      return left === false ? false : left === true ? evalStaticTypeofGuard(env, n.right) : null
+      if (left === false) {
+        return false
+      }
+      return left === true ? evalStaticTypeofGuard(env, n.right) : null
     }
-    return left === true ? true : left === false ? evalStaticTypeofGuard(env, n.right) : null
+    if (left === true) {
+      return true
+    }
+    return left === false ? evalStaticTypeofGuard(env, n.right) : null
   }
 
   if (n.type !== 'BinaryExpression') {
@@ -190,7 +196,10 @@ export function evalStaticTypeofGuard(env: ScopeEnv, raw: Node): boolean | null 
 
   const actual = staticTypeofIdent(env, pair[0])
 
-  return actual === null ? null : eq ? actual === pair[1] : actual !== pair[1]
+  if (actual === null) {
+    return null
+  }
+  return eq ? actual === pair[1] : actual !== pair[1]
 }
 
 export function isFalsyTypeofChain(env: ScopeEnv, raw: Node): boolean {

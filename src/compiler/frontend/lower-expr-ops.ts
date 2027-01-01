@@ -89,7 +89,12 @@ export function lowerUnaryExpr(env: ScopeEnv, n: UnaryExpression, lowerExpr: Exp
     env.unit.fail(n, `unsupported unary ${n.operator}`)
   }
 
-  const op = n.operator === '-' ? 'neg' : n.operator === '+' ? 'pos' : n.operator
+  let op: string = n.operator
+  if (n.operator === '-') {
+    op = 'neg'
+  } else if (n.operator === '+') {
+    op = 'pos'
+  }
 
   return [op, lowerExpr(env, n.argument)]
 }
@@ -246,8 +251,12 @@ export function lowerObjectExpr(env: ScopeEnv, n: ObjectExpression, lowerExpr: E
       pairs.push(lowerExpr(env, p.key), val)
       continue
     }
-    const rawKey =
-      p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null
+    let rawKey: unknown = null
+    if (p.key.type === 'Identifier') {
+      rawKey = p.key.name
+    } else if (p.key.type === 'Literal') {
+      rawKey = p.key.value
+    }
     const key = typeof rawKey === 'number' && Number.isFinite(rawKey) ? String(rawKey) : rawKey
     if (typeof key !== 'string' || !key.isWellFormed()) {
       env.unit.fail(p, 'expected unique string key')

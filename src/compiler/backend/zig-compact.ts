@@ -1,6 +1,7 @@
 const COLD_FN_PATTERNS: readonly RegExp[] = [
   /^fn entry\(\) ?V ?\{$/,
   /^fn runCleanup\(\) ?void ?\{$/,
+  /^fn jex_init_chunk_\d+\(/,
 ]
 
 const DEAD_TOP_FLOW_RE =
@@ -163,8 +164,15 @@ function compactCodeLine(line: string): string {
     if (pendingSpace) {
       const isBinKw = isWordChar(c) && BIN_OP_KW.has(peekWord(line, i))
       const isConcat = line.charCodeAt(i) === 0x2b && line.charCodeAt(i + 1) === 0x2b
+      let tokEnd = i
+      while (tokEnd < line.length && !isHorizSpace(line.charCodeAt(tokEnd))) {
+        tokEnd++
+      }
+      const tokAtEol = tokEnd === line.length
+      const isEolBinOp = tokAtEol && tokEnd - i <= 2 && '&|^+-*/%=<>!'.includes(line[i] ?? '')
       const keep: boolean =
         isConcat ||
+        isEolBinOp ||
         mirrorSpace ||
         needsTokenSpace(lastCode, c) ||
         (isBinKw &&

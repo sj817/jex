@@ -351,18 +351,18 @@ export function lowerAsyncCall(ctx: AsyncCtx, n: CallExpression, ops: AsyncCallO
     return ['builtin', 'call_computed', obj, key, ...ops.lowerArgList(ctx, n.arguments)]
   }
 
-  const fn =
-    c.type === 'MemberExpression'
-      ? ns
-      : c.type === 'Identifier' && !env.lookup(c.name)
-        ? env.unit.names.get(c.name)
-        : undefined
-  const bfn =
-    fn?.kind === 'builtin_fn'
-      ? fn
-      : fn?.kind === 'namespace' || fn?.kind === 'builtin_ctor'
-        ? fn.call
-        : undefined
+  let fn: typeof ns
+  if (c.type === 'MemberExpression') {
+    fn = ns
+  } else if (c.type === 'Identifier' && !env.lookup(c.name)) {
+    fn = env.unit.names.get(c.name)
+  }
+  let bfn: Extract<NonNullable<typeof fn>, { kind: 'builtin_fn' }> | undefined
+  if (fn?.kind === 'builtin_fn') {
+    bfn = fn
+  } else if (fn?.kind === 'namespace' || fn?.kind === 'builtin_ctor') {
+    bfn = fn.call
+  }
   if (bfn) {
     return ['builtin', bfn.op, ...ops.lowerArgList(ctx, n.arguments)]
   }
@@ -449,7 +449,12 @@ export function lowerAsyncUnary(
     ctx.env.unit.fail(n, `unsupported unary ${n.operator}`)
   }
 
-  const op = n.operator === '-' ? 'neg' : n.operator === '+' ? 'pos' : n.operator
+  let op: string = n.operator
+  if (n.operator === '-') {
+    op = 'neg'
+  } else if (n.operator === '+') {
+    op = 'pos'
+  }
 
   return [op, ops.lowerAsyncExpr(ctx, n.argument)]
 }

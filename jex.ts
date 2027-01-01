@@ -30,11 +30,12 @@ import {
   type ZigOptMode,
 } from './src/compiler/backend/build-cache.ts'
 import { ensureNativeDeps } from './src/compiler/backend/native-deps.ts'
+import { type ResolvedTarget, resolveTarget } from './src/compiler/backend/targets.ts'
 import { compactGeneratedZig } from './src/compiler/backend/zig-compact.ts'
 import { lower } from './src/compiler/frontend/frontend.ts'
 
 const root = import.meta.dirname
-const suffix = process.platform === 'win32' ? '.exe' : ''
+const hostSuffix = process.platform === 'win32' ? '.exe' : ''
 const version: string = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
 const state = join(root, '.jex')
 const cache = join(state, 'cache')
@@ -111,6 +112,7 @@ function run(exe: string, args: string[], env?: NodeJS.ProcessEnv) {
 function zigBuildExe(
   input: string,
   output: string,
+  target: ResolvedTarget,
   optMode: ZigOptMode = 'ReleaseSmall',
   extraLibs: string[] = [],
   linkFlags: string[] = [],
@@ -122,6 +124,7 @@ function zigBuildExe(
   const args = [
     'build-exe',
     input,
+    ...(target.isNative ? [] : ['-target', target.triple]),
     '-O',
     optMode,
     strip ? '-fstrip' : '-fno-strip',
@@ -132,7 +135,7 @@ function zigBuildExe(
     ...linkFlags,
   ]
 
-  if (extraLibs.length) {
+  if ((extraLibs.length || target.os !== 'windows') && !linkFlags.includes('-lc')) {
     args.push('-lc')
   }
 
@@ -155,11 +158,11 @@ function ensureGeneratorCompiler(work: string): { compiler: string; hit: boolean
   }
 
   const hash = hasher.digest('hex')
-  const compiler = join(cache, `gen-${hash.slice(0, 16)}${suffix}`)
+  const compiler = join(cache, `gen-${hash.slice(0, 16)}${hostSuffix}`)
   const hit = existsSync(compiler)
 
   if (!hit) {
-    const staged = join(work, `gen${suffix}`)
+    const staged = join(work, `gen${hostSuffix}`)
     const rtEmbed = join(srcDir, 'runtime', 'rt-embed.zig')
     run(
       'zig',
@@ -193,7 +196,7 @@ function ensureGeneratorCompiler(work: string): { compiler: string; hit: boolean
 }
 
 const HELP = [
-  'jex build <file.ts|file.js> [-o output] [--fast | --dev] [--no-arc] [--strict-acyclic] [--no-builtin-compat] [--memory-stats] [--no-cache]',
+  'jex build <file.ts|file.js> [-o output] [--target <triple>] [--fast | --dev] [--no-arc] [--strict-acyclic] [--no-builtin-compat] [--memory-stats] [--no-cache]',
   'jex check <file> [--no-arc] [--strict-acyclic] [--no-builtin-compat]',
   'jex emit-zig <file> -o output.zig [--no-arc] [--strict-acyclic] [--no-builtin-compat] [--memory-stats]',
   'jex clean',
@@ -204,22 +207,29 @@ async function buildNativeOutput(opts: {
   zig: string
   native: string
   dst: string
+  target: ResolvedTarget
   features: Parameters<typeof ensureNativeDeps>[2]
   dev: boolean
   fast: boolean
   stats: boolean
   noCache: boolean
 }): Promise<string> {
-  const { work, zig, native, dst, features, dev, fast, stats, noCache } = opts
-  const depLink = await ensureNativeDeps(cache, tmp, features)
-  const optMode: ZigOptMode = dev ? 'Debug' : fast ? 'ReleaseFast' : 'ReleaseSmall'
+  const { work, zig, native, dst, target, features, dev, fast, stats, noCache } = opts
+  const depLink = await ensureNativeDeps(cache, tmp, features, target)
+  let optMode: ZigOptMode = 'ReleaseSmall'
+  if (dev) {
+    optMode = 'Debug'
+  } else if (fast) {
+    optMode = 'ReleaseFast'
+  }
   const strip = !dev
-  const selfHosted = dev && depLink.libs.length === 0 && depLink.linkFlags.length === 0
-  const hasCrossTarget = process.argv.some((a) => a === '-target' || a.startsWith('-target='))
-  const mcpu = optMode === 'ReleaseFast' && !hasCrossTarget ? 'native' : undefined
+  const selfHosted =
+    target.isNative && dev && depLink.libs.length === 0 && depLink.linkFlags.length === 0
+  const mcpu = target.isNative && optMode === 'ReleaseFast' ? 'native' : undefined
   const compacted = compactGeneratedZig(readFileSync(zig, 'utf8'))
 
   const cacheKey = computeBinaryCacheKey({
+    target: target.triple,
     zigVersion: getZigVersion(),
     optMode,
     strip,
@@ -231,17 +241,18 @@ async function buildNativeOutput(opts: {
     zigSource: compacted,
   })
 
-  const cachedBin = getBinaryCachePath(cache, cacheKey, suffix)
+  const cachedBin = getBinaryCachePath(cache, cacheKey, target.suffix)
+  const needCrt = selfHosted && target.os === 'windows'
   const crtName = 'compiler_rt.dll'
   const nativeCrt = join(work, crtName)
   const cachedCrt = join(binCache, `${cacheKey}.${crtName}`)
   const dstCrt = join(dirname(dst), crtName)
-  const crtReady = !selfHosted || existsSync(cachedCrt)
+  const crtReady = !needCrt || existsSync(cachedCrt)
 
   if (!noCache && existsSync(cachedBin) && crtReady) {
     touchCacheEntry(cachedBin)
     materializeBinary(cachedBin, dst)
-    if (selfHosted && existsSync(cachedCrt)) {
+    if (needCrt && existsSync(cachedCrt)) {
       touchCacheEntry(cachedCrt)
       materializeBinary(cachedCrt, dstCrt)
     }
@@ -253,6 +264,7 @@ async function buildNativeOutput(opts: {
   zigBuildExe(
     compactZigPath,
     native,
+    target,
     optMode,
     depLink.libs,
     depLink.linkFlags,
@@ -265,16 +277,16 @@ async function buildNativeOutput(opts: {
   if (!noCache) {
     storeBinaryInCache(native, cachedBin)
     materializeBinary(existsSync(cachedBin) ? cachedBin : native, dst)
-    if (selfHosted && existsSync(nativeCrt)) {
+    if (needCrt && existsSync(nativeCrt)) {
       storeBinaryInCache(nativeCrt, cachedCrt)
       materializeBinary(existsSync(cachedCrt) ? cachedCrt : nativeCrt, dstCrt)
     }
-    pruneBinaryCache(cache, suffix)
+    pruneBinaryCache(cache, target.suffix)
     return ', binary cache miss'
   }
 
   copyFileSync(native, dst)
-  if (selfHosted && existsSync(nativeCrt)) {
+  if (needCrt && existsSync(nativeCrt)) {
     copyFileSync(nativeCrt, dstCrt)
   }
   return ', binary cache bypass'
@@ -301,7 +313,33 @@ async function main([cmd, file, ...options]: string[]) {
     '--no-cache',
     '--no-builtin-compat',
   ])
-  const [opt, out, ...extra] = options.filter((x) => !flags.has(x))
+  let targetSpec: string | undefined
+  const rest: string[] = []
+  for (let i = 0; i < options.length; i++) {
+    const x = options[i]
+    if (flags.has(x)) {
+      continue
+    }
+    if (x === '--target' || x.startsWith('--target=')) {
+      const val = x === '--target' ? options[++i] : x.slice('--target='.length)
+      if (!val || (x === '--target' && val.startsWith('-'))) {
+        throw Error('missing value for --target')
+      }
+      if (targetSpec !== undefined) {
+        throw Error('duplicate --target flag')
+      }
+      targetSpec = val
+      continue
+    }
+    rest.push(x)
+  }
+  const target = resolveTarget(targetSpec)
+  if (cmd === 'run' && !target.isNative) {
+    throw Error(
+      `cannot run non-native target ${target.triple}; use jex build --target ${target.raw}`,
+    )
+  }
+  const [opt, out, ...extra] = rest
   if (cmd === '--version') {
     return console.log(version)
   }
@@ -316,7 +354,7 @@ async function main([cmd, file, ...options]: string[]) {
     !file ||
     extra.length ||
     (cmd === 'check' && stats) ||
-    (cmd !== 'build' && (fast || dev || noCache)) ||
+    (cmd !== 'build' && (fast || dev || noCache || targetSpec !== undefined)) ||
     (opt !== undefined && (opt !== '-o' || !out || cmd === 'check'))
   ) {
     throw Error('invalid arguments, see --help')
@@ -342,10 +380,12 @@ async function main([cmd, file, ...options]: string[]) {
   }
 
   const emit = cmd === 'emit-zig'
-  const dst = resolve(out ?? join('dist', basename(file, extname(file)) + (emit ? '.zig' : suffix)))
+  const dst = resolve(
+    out ?? join('dist', basename(file, extname(file)) + (emit ? '.zig' : target.suffix)),
+  )
   if (
     (emit && !dst.endsWith('.zig')) ||
-    (!emit && suffix && !dst.toLowerCase().endsWith(suffix)) ||
+    (!emit && target.suffix && !dst.toLowerCase().endsWith(target.suffix)) ||
     /.[cm]?[jt]s$/i.test(dst)
   ) {
     throw Error('invalid output extension')
@@ -357,7 +397,7 @@ async function main([cmd, file, ...options]: string[]) {
   const work = slot.dir
   const input = join(work, 'ir.json')
   const zig = join(work, 'app.zig')
-  const native = join(work, `app${suffix}`)
+  const native = join(work, `app${target.suffix}`)
   try {
     const { compiler, hit } = ensureGeneratorCompiler(work)
     writeFileSync(input, JSON.stringify(ir))
@@ -372,6 +412,7 @@ async function main([cmd, file, ...options]: string[]) {
         zig,
         native,
         dst,
+        target,
         features: ir.features,
         dev,
         fast,

@@ -43,16 +43,15 @@ function emitClassHomeInits(env: ScopeEnv, code: IR[]) {
 
   const homeSlot = env.home.slot
   const keyOf = (item: { computed: boolean; key: Node }): IR =>
-    item.computed
-      ? lowerExpr(env, item.key)
-      : [
-          'str',
-          item.key.type === 'PrivateIdentifier'
-            ? privateMangle(homeSlot, item.key.name)
-            : item.key.type === 'Identifier'
-              ? item.key.name
-              : '',
-        ]
+    (() => {
+      if (item.computed) {
+        return lowerExpr(env, item.key)
+      }
+      if (item.key.type === 'PrivateIdentifier') {
+        return ['str', privateMangle(homeSlot, item.key.name)] as IR
+      }
+      return ['str', item.key.type === 'Identifier' ? item.key.name : ''] as IR
+    })()
 
   for (const f of env.home.fields ?? []) {
     code.push(['defineOwn', keyOf(f), f.value ? lowerExpr(env, f.value) : ['undefined']])

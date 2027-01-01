@@ -14,6 +14,7 @@ import {
 import { availableParallelism } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { RuntimeFeatures } from '../frontend/features.ts'
+import type { ResolvedTarget } from './targets.ts'
 
 export type NativeDepId = 'sqlite' | 'brotli' | 'mbedtls' | 'nghttp2'
 
@@ -207,21 +208,33 @@ async function compileObjectsParallel(
   objDir: string,
   cflags: string[],
   includes: string[],
+  target: ResolvedTarget,
 ): Promise<string[]> {
   const objs = sources.map((_, idx) => join(objDir, `o${idx}.o`))
   const workers = Math.max(2, Math.min(8, availableParallelism()))
+  const targetArgs = target.isNative ? [] : ['-target', target.triple]
   let cursor = 0
+
   async function worker() {
     while (cursor < sources.length) {
       const idx = cursor++
-      await runToolAsync('zig', ['cc', '-c', ...cflags, ...includes, sources[idx], '-o', objs[idx]])
+      await runToolAsync('zig', [
+        'cc',
+        '-c',
+        ...targetArgs,
+        ...cflags,
+        ...includes,
+        sources[idx],
+        '-o',
+        objs[idx],
+      ])
     }
   }
   await Promise.all(Array.from({ length: Math.min(workers, sources.length) }, worker))
   return objs
 }
 
-function depTag(spec: DepSpec): string {
+function depTag(spec: DepSpec, target: ResolvedTarget): string {
   const h = createHash('sha256')
   if (spec.shim) {
     h.update(readFileSync(join(repoRoot, spec.shim)))
@@ -240,12 +253,17 @@ function depTag(spec: DepSpec): string {
     h.update(spec.cflags.join('\0'))
   }
   const suffix = spec.shim || spec.id === 'sqlite' ? `-${h.digest('hex').slice(0, 8)}` : ''
-  return `${spec.id}-${spec.version}${suffix}-${process.platform}-${process.arch}`
+  return `${spec.id}-${spec.version}${suffix}-${target.triple}`
 }
 
-async function ensureSingleDep(cacheDir: string, tmpDir: string, spec: DepSpec): Promise<string> {
+async function ensureSingleDep(
+  cacheDir: string,
+  tmpDir: string,
+  spec: DepSpec,
+  target: ResolvedTarget,
+): Promise<string> {
   const depsRoot = join(cacheDir, 'deps')
-  const tag = depTag(spec)
+  const tag = depTag(spec, target)
   const outDir = join(depsRoot, tag)
   const libPath = join(outDir, `lib${spec.id}.a`)
   if (existsSync(libPath)) {
@@ -267,7 +285,9 @@ async function ensureSingleDep(cacheDir: string, tmpDir: string, spec: DepSpec):
       const objDir = join(work, 'obj')
       mkdirSync(extractDir, { recursive: true })
       mkdirSync(objDir, { recursive: true })
-      runTool('tar', ['-xf', archivePath, '-C', extractDir])
+      const winTar = join(process.env.SystemRoot ?? 'C:/Windows', 'System32', 'tar.exe')
+      const tarBin = process.platform === 'win32' && existsSync(winTar) ? winTar : 'tar'
+      runTool(tarBin, ['-xf', archivePath, '-C', extractDir])
       const srcRoot = findExtractedRoot(extractDir)
       const includes = spec.includeDirs.map((d) => `-I${join(srcRoot, d)}`)
       const sources = collectSources(srcRoot, spec)
@@ -277,7 +297,22 @@ async function ensureSingleDep(cacheDir: string, tmpDir: string, spec: DepSpec):
       if (!sources.length) {
         throw Error(`no C sources found for native dep ${spec.id}`)
       }
-      const objs = await compileObjectsParallel(sources, objDir, spec.cflags, includes)
+
+      const extraFlags: string[] = []
+      if (spec.id === 'sqlite' || spec.id === 'mbedtls' || spec.id === 'nghttp2') {
+        if (target.os === 'linux') {
+          extraFlags.push('-D_GNU_SOURCE')
+        } else if (target.os === 'darwin') {
+          extraFlags.push('-D_DEFAULT_SOURCE')
+        }
+      }
+      const objs = await compileObjectsParallel(
+        sources,
+        objDir,
+        [...spec.cflags, ...extraFlags],
+        includes,
+        target,
+      )
       mkdirSync(outDir, { recursive: true })
       const stagedLib = join(work, `lib${spec.id}.a`)
       runTool('zig', ['ar', 'rcs', stagedLib, ...objs])
@@ -323,23 +358,25 @@ export async function ensureNativeDeps(
   cacheDir: string,
   tmpDir: string,
   f: RuntimeFeatures,
+  target: ResolvedTarget,
 ): Promise<NativeDepLink> {
   const libs: string[] = []
   const flags = new Set<string>()
   for (const id of requiredNativeDeps(f)) {
     const spec = DEPS[id]
-    libs.push(await ensureSingleDep(cacheDir, tmpDir, spec))
-    if (process.platform === 'win32') {
+    libs.push(await ensureSingleDep(cacheDir, tmpDir, spec, target))
+    if (target.os === 'windows') {
       for (const fl of spec.winLibs ?? []) {
         flags.add(fl)
       }
     }
   }
+
+  if (target.os !== 'windows') {
+    flags.add('-lc')
+  }
   if (f.napi) {
     flags.add('-rdynamic')
-    if (process.platform !== 'win32') {
-      flags.add('-lc')
-    }
   }
   return { libs, linkFlags: [...flags] }
 }

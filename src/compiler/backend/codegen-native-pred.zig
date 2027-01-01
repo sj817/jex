@@ -49,11 +49,13 @@ pub fn unaryMathPrefix(name: S) ?S {
 pub fn binaryMathPrefix(name: S) ?S {
     if (is(name, "pow")) return "NativeMath.pow";
     if (is(name, "imul")) return "NativeMath.imul";
-    return if (is(name, "atan2")) "std.math.atan2" else null;
+    if (is(name, "atan2")) return "std.math.atan2";
+    return null;
 }
 
 pub fn binInfixOp(op: S) ?S {
-    return if (is(op, "+") or is(op, "-") or is(op, "*") or is(op, "/")) op else null;
+    if (is(op, "+") or is(op, "-") or is(op, "*") or is(op, "/")) return op;
+    return null;
 }
 
 pub fn binFnPrefix(op: S) ?S {
@@ -68,13 +70,15 @@ pub fn binFnPrefix(op: S) ?S {
 pub fn cmpInfixOp(op: S) ?S {
     if (is(op, "<") or is(op, "<=") or is(op, ">") or is(op, ">=")) return op;
     if (is(op, "===") or is(op, "==")) return "==";
-    return if (is(op, "!==") or is(op, "!=")) "!=" else null;
+    if (is(op, "!==") or is(op, "!=")) return "!=";
+    return null;
 }
 
 pub fn remConstDivisor(n: Json) ?u64 {
     if (n != .array or n.array.items.len != 2 or !is(tag(n), "num")) return null;
     const v = bitwise.exactIntLiteral(at(n, 1), false) orelse return null;
-    return if (v >= 1 and v <= 2147483647) @intCast(v) else null;
+    if (v >= 1 and v <= 2147483647) return @intCast(v);
+    return null;
 }
 
 pub fn isDirectNumCall(e: anytype, args: []const Json) bool {
@@ -109,7 +113,8 @@ pub fn isPureMath(e: anytype, args: []const Json) bool {
         return true;
     }
     if (unaryMathPrefix(name) != null) return margs.len == 1 and isProvablyNum(e, margs[0]);
-    return binaryMathPrefix(name) != null and margs.len == 2 and isProvablyNum(e, margs[0]) and isProvablyNum(e, margs[1]);
+    if (binaryMathPrefix(name) == null or margs.len != 2) return false;
+    return isProvablyNum(e, margs[0]) and isProvablyNum(e, margs[1]);
 }
 
 fn isValidBuiltinArg(e: anytype, arg: Json, pure: bool) bool {
@@ -118,7 +123,9 @@ fn isValidBuiltinArg(e: anytype, arg: Json, pure: bool) bool {
 }
 
 fn isBoolPredicateBuiltin(name: S) bool {
-    return is(name, "number_isNaN") or is(name, "global_isNaN") or is(name, "number_isFinite") or is(name, "global_isFinite") or is(name, "number_isInteger") or is(name, "number_isSafeInteger");
+    return is(name, "number_isNaN") or is(name, "global_isNaN") or
+        is(name, "number_isFinite") or is(name, "global_isFinite") or
+        is(name, "number_isInteger") or is(name, "number_isSafeInteger");
 }
 
 pub fn isPureBoolBuiltin(e: anytype, args: []const Json, pure: bool) bool {
@@ -128,7 +135,8 @@ pub fn isPureBoolBuiltin(e: anytype, args: []const Json, pure: bool) bool {
     if (is(name, "global_Boolean")) {
         return bargs.len == 0 or (bargs.len == 1 and isValidBuiltinArg(e, bargs[0], pure));
     }
-    return isBoolPredicateBuiltin(name) and ((pure and bargs.len == 0) or (bargs.len == 1 and isValidBuiltinArg(e, bargs[0], pure)));
+    if (!isBoolPredicateBuiltin(name)) return false;
+    return (pure and bargs.len == 0) or (bargs.len == 1 and isValidBuiltinArg(e, bargs[0], pure));
 }
 
 pub fn isPureNumBuiltin(e: anytype, args: []const Json, pure: bool) bool {
@@ -136,7 +144,8 @@ pub fn isPureNumBuiltin(e: anytype, args: []const Json, pure: bool) bool {
     const name = args[0].string;
     const bargs = args[1..];
     if (is(name, "date_now") or is(name, "perf_now")) return bargs.len == 0;
-    return is(name, "global_Number") and (bargs.len == 0 or (bargs.len == 1 and isValidBuiltinArg(e, bargs[0], pure)));
+    if (!is(name, "global_Number")) return false;
+    return bargs.len == 0 or (bargs.len == 1 and isValidBuiltinArg(e, bargs[0], pure));
 }
 
 const LenInfo = union(enum) { str_slot: usize, arr_slot: usize, num_arr_slot: usize, str_lit: S };
@@ -200,7 +209,9 @@ pub fn unboxedCharCodeAt(e: anytype, args: []const Json) ?CharCodeInfo {
 
 pub fn emitCharCodeAt(e: anytype, info: CharCodeInfo) WriteError!void {
     if (info.slot) |s| {
-        const idx = info.idx orelse return e.out.print("NativeMath.strCharCodeAtI32(vars[{d}], &sm_{d}, 0)", .{ s, s });
+        const idx = info.idx orelse {
+            return e.out.print("NativeMath.strCharCodeAtI32(vars[{d}], &sm_{d}, 0)", .{ s, s });
+        };
         if (isNullishLit(idx)) {
             return e.out.print("NativeMath.strCharCodeAtI32(vars[{d}], &sm_{d}, 0)", .{ s, s });
         }
@@ -222,7 +233,11 @@ pub fn emitCharCodeAt(e: anytype, info: CharCodeInfo) WriteError!void {
     try e.escaped(info.lit);
     try e.put("\"), ");
     if (info.idx) |idx| {
-        if (isNullishLit(idx)) try e.put("0.0") else try native.emitNumExpr(e, idx, false);
+        if (isNullishLit(idx)) {
+            try e.put("0.0");
+        } else {
+            try native.emitNumExpr(e, idx, false);
+        }
     } else try e.put("0.0");
     return e.put(")");
 }
@@ -231,7 +246,8 @@ pub fn knownArrSlot(e: anytype, n: Json) ?usize {
     if (e.async_mode or e.has_proxy or n != .array or n.array.items.len != 2) return null;
     if (!is(tag(n), "local") or at(n, 1) != .integer) return null;
     const s: usize = @intCast(at(n, 1).integer);
-    return if (e.isArrSlot(s)) s else null;
+    if (e.isArrSlot(s)) return s;
+    return null;
 }
 
 pub fn canBorrowArrVal(e: anytype, val: Json) bool {
@@ -242,10 +258,13 @@ pub fn canBorrowArrVal(e: anytype, val: Json) bool {
     if (val != .array or val.array.items.len == 0) return false;
     const op = tag(val);
     const a = val.array.items[1..];
-    if (is(op, "get") and !e.has_accessors and a.len == 2 and knownArrSlot(e, a[0]) != null and isProvablyNum(e, a[1])) {
+    if (is(op, "get") and !e.has_accessors and a.len == 2 and
+        knownArrSlot(e, a[0]) != null and isProvablyNum(e, a[1]))
+    {
         return true;
     }
-    return is(op, "builtin") and a.len == 2 and a[0] == .string and is(a[0].string, "string_fromCharCode") and isProvablyNum(e, a[1]);
+    if (!is(op, "builtin") or a.len != 2 or a[0] != .string) return false;
+    return is(a[0].string, "string_fromCharCode") and isProvablyNum(e, a[1]);
 }
 
 pub fn isProvablyNum(e: anytype, n: Json) bool {
@@ -262,7 +281,8 @@ pub fn isProvablyNum(e: anytype, n: Json) bool {
 pub fn numArrGetSlot(e: anytype, n: Json) ?usize {
     if (n != .array or n.array.items.len != 3 or !is(tag(n), "get")) return null;
     const s = native_fn.knownNumArrSlot(e, at(n, 1)) orelse return null;
-    return if (isProvablyNum(e, at(n, 2))) s else null;
+    if (isProvablyNum(e, at(n, 2))) return s;
+    return null;
 }
 
 pub fn isProvablyNumOp(e: anytype, op: S, args: []const Json) bool {
@@ -281,13 +301,15 @@ pub fn isProvablyNumOp(e: anytype, op: S, args: []const Json) bool {
         return unboxedCharCodeAt(e, args) != null or native_fn.isNumArrPurePush(e, args);
     }
     if (is(op, "?:")) {
-        return args.len == 3 and isFastCond(e, args[0]) and isProvablyNum(e, args[1]) and isProvablyNum(e, args[2]);
+        if (args.len != 3 or !isFastCond(e, args[0])) return false;
+        return isProvablyNum(e, args[1]) and isProvablyNum(e, args[2]);
     }
     if (is(op, "lazy") and args.len == 3) {
         if (is(args[0].string, "??") or is(args[0].string, "default")) {
             return isProvablyNum(e, args[1]);
         }
-        return (is(args[0].string, "&&") or is(args[0].string, "||")) and isProvablyNum(e, args[1]) and isProvablyNum(e, args[2]);
+        if (!is(args[0].string, "&&") and !is(args[0].string, "||")) return false;
+        return isProvablyNum(e, args[1]) and isProvablyNum(e, args[2]);
     }
     return false;
 }
@@ -310,22 +332,30 @@ pub fn isProvablyBoolOp(e: anytype, op: S, args: []const Json) bool {
     if (is(op, "<") or is(op, "<=") or is(op, ">") or is(op, ">=")) {
         return args.len == 2 and isProvablyNum(e, args[0]) and isProvablyNum(e, args[1]);
     }
-    if (is(op, "===") or is(op, "!==") or is(op, "==") or is(op, "!="))
-        return args.len == 2 and ((isProvablyNum(e, args[0]) and isProvablyNum(e, args[1])) or (isProvablyBool(e, args[0]) and isProvablyBool(e, args[1])));
+    if (is(op, "===") or is(op, "!==") or is(op, "==") or is(op, "!=")) {
+        if (args.len != 2) return false;
+        const both_num = isProvablyNum(e, args[0]) and isProvablyNum(e, args[1]);
+        const both_bool = isProvablyBool(e, args[0]) and isProvablyBool(e, args[1]);
+        return both_num or both_bool;
+    }
     if (is(op, "lazy") and args.len == 3) {
         if (is(args[0].string, "??") or is(args[0].string, "default")) {
             return isProvablyBool(e, args[1]);
         }
-        return (is(args[0].string, "&&") or is(args[0].string, "||")) and isProvablyBool(e, args[1]) and isProvablyBool(e, args[2]);
+        if (!is(args[0].string, "&&") and !is(args[0].string, "||")) return false;
+        return isProvablyBool(e, args[1]) and isProvablyBool(e, args[2]);
     }
-    return is(op, "?:") and args.len == 3 and isFastCond(e, args[0]) and isProvablyBool(e, args[1]) and isProvablyBool(e, args[2]);
+    if (!is(op, "?:") or args.len != 3 or !isFastCond(e, args[0])) return false;
+    return isProvablyBool(e, args[1]) and isProvablyBool(e, args[2]);
 }
 
 pub fn isFastCond(e: anytype, n: Json) bool {
     if (e.async_mode or n != .array or n.array.items.len == 0) return false;
     if (isProvablyBool(e, n) or isProvablyNum(e, n)) return true;
     const args = n.array.items[1..];
-    return is(tag(n), "lazy") and args.len == 3 and (is(args[0].string, "&&") or is(args[0].string, "||")) and isFastCond(e, args[1]) and isFastCond(e, args[2]);
+    if (!is(tag(n), "lazy") or args.len != 3) return false;
+    if (!is(args[0].string, "&&") and !is(args[0].string, "||")) return false;
+    return isFastCond(e, args[1]) and isFastCond(e, args[2]);
 }
 
 pub fn isPureBoolExpr(e: anytype, n: Json) bool {

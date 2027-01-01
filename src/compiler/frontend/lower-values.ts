@@ -52,14 +52,14 @@ function materializeAbortSignal(env: ScopeEnv, site: Node): IR {
 }
 function wrapGlobalCall(env: ScopeEnv, site: Node, name: string): IR {
   const isTimer = timerCalls.has(name)
-  const arcMsg =
-    name === 'queueMicrotask'
-      ? 'Promise and async require ARC'
-      : name === 'fetch'
-        ? 'fetch requires ARC'
-        : isTimer
-          ? 'timers require ARC'
-          : undefined
+  let arcMsg: string | undefined
+  if (name === 'queueMicrotask') {
+    arcMsg = 'Promise and async require ARC'
+  } else if (name === 'fetch') {
+    arcMsg = 'fetch requires ARC'
+  } else if (isTimer) {
+    arcMsg = 'timers require ARC'
+  }
 
   return wfn(
     env,

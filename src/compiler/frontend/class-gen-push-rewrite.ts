@@ -288,7 +288,10 @@ export function rewriteForOf(
 
   const v = nid(m ? '__jex_r_' : '__jex_it_')
   const prop = m ? PFX + m.name : PIPE
-  const args = m ? (consumer ? m.args.map((a) => wrapPipe(a, push)) : m.args) : []
+  let args: typeof m extends null ? never[] : NonNullable<typeof m>['args'] = []
+  if (m) {
+    args = consumer ? m.args.map((a) => wrapPipe(a, push)) : m.args
+  }
   const call = mkCall(mkMem(mkId(v, s), prop, s), [mkArrow([item], cbStmts, s), ...args], s)
   const fbR = m ? mkCall(mkMem(mkId(v, s), m.name, s), clone(m.args), s) : mkId(v, s)
   const fb = nd<Statement>('ForOfStatement', s, {

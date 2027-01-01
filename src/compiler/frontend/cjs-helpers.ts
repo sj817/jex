@@ -45,7 +45,7 @@ export const litStr = (n: Node) =>
   n.type === 'Literal' && typeof n.value === 'string' ? n.value : null
 
 export const propKey = (k: Node, computed: boolean) =>
-  computed ? litStr(k) : k.type === 'Identifier' ? k.name : litStr(k)
+  !computed && k.type === 'Identifier' ? k.name : litStr(k)
 
 export const keyLit = (k: string) => (IDENT_RE.test(k) ? k : JSON.stringify(k))
 
@@ -304,16 +304,16 @@ export function walk(
       (k === 'left' && n.type === 'AssignmentPattern') ||
       (inP && k !== 'key' && k !== 'right' && n.type !== 'MemberExpression')
     const cSh = !inP && k === 'value' && n.type === 'Property' && n.shorthand ? n : undefined
-    const cTry =
-      n.type === 'TryStatement'
-        ? k === 'block'
-          ? true
-          : inTry
-        : n.type === 'FunctionDeclaration' ||
-            n.type === 'FunctionExpression' ||
-            n.type === 'ArrowFunctionExpression'
-          ? false
-          : inTry
+    let cTry = inTry
+    if (n.type === 'TryStatement') {
+      cTry = k === 'block' ? true : inTry
+    } else if (
+      n.type === 'FunctionDeclaration' ||
+      n.type === 'FunctionExpression' ||
+      n.type === 'ArrowFunctionExpression'
+    ) {
+      cTry = false
+    }
     const cDead = inDead || (deadCons && k === 'consequent')
     const c = rec[k]
     for (const x of Array.isArray(c) ? c : [c]) {

@@ -111,13 +111,18 @@ export function lowerTaggedTemplate(
     return ['method', tag.property.name, recv, tmpl, ...evalArgs()]
   }
 
-  const fn =
-    tag.type === 'MemberExpression'
-      ? ns
-      : tag.type === 'Identifier' && !env.lookup(tag.name)
-        ? env.unit.names.get(tag.name)
-        : undefined
-  const bfn = fn?.kind === 'builtin_fn' ? fn : fn?.kind === 'namespace' ? fn.call : undefined
+  let fn: typeof ns
+  if (tag.type === 'MemberExpression') {
+    fn = ns
+  } else if (tag.type === 'Identifier' && !env.lookup(tag.name)) {
+    fn = env.unit.names.get(tag.name)
+  }
+  let bfn: Extract<NonNullable<typeof fn>, { kind: 'builtin_fn' }> | undefined
+  if (fn?.kind === 'builtin_fn') {
+    bfn = fn
+  } else if (fn?.kind === 'namespace') {
+    bfn = fn.call
+  }
 
   if (bfn) {
     if (bfn.needsArc && env.state.noArc) {

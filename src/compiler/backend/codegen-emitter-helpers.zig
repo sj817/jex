@@ -1,0 +1,212 @@
+const std = @import("std");
+const native = @import("codegen-native.zig");
+const native_fn = @import("codegen-native-fn.zig");
+const ops = @import("codegen-ops.zig");
+const Json = std.json.Value;
+const S = []const u8;
+
+fn at(n: Json, i: usize) Json {
+    return n.array.items[i];
+}
+
+fn tag(n: Json) S {
+    return at(n, 0).string;
+}
+
+fn is(a: S, b: S) bool {
+    return std.mem.eql(u8, a, b);
+}
+
+pub fn canThrow(op: S) bool {
+    return is(op, "invoke") or is(op, "method") or is(op, "call") or is(op, "builtin") or
+        is(op, "in") or is(op, "delete") or is(op, "hasPriv") or is(op, "getPriv") or
+        is(op, "stepPriv") or is(op, "callPriv") or is(op, "classExpr") or is(op, "classExprError");
+}
+
+pub fn isPackable(op: S) bool {
+    return is(op, "invoke") or is(op, "method") or is(op, "call") or is(op, "builtin") or
+        is(op, "callPriv") or is(op, "log") or is(op, "math") or
+        is(op, "isArray") or is(op, "array") or is(op, "object");
+}
+
+pub fn isArithOrRel(op: S) bool {
+    return is(op, "+") or is(op, "-") or is(op, "*") or is(op, "/") or is(op, "%") or
+        is(op, "**") or is(op, "&") or is(op, "|") or is(op, "^") or
+        is(op, "<<") or is(op, ">>") or is(op, ">>>") or
+        is(op, "<") or is(op, "<=") or is(op, ">") or is(op, ">=");
+}
+
+pub fn isEqOp(op: S) bool {
+    return is(op, "===") or is(op, "!==") or is(op, "==") or is(op, "!=");
+}
+
+pub fn isOwnedBinary(op: S) bool {
+    return isEqOp(op) or is(op, "in") or is(op, "delete") or is(op, "get") or
+        is(op, "write") or is(op, "instance") or isArithOrRel(op);
+}
+
+pub fn hasDynamicObjKey(op: S, args: []const Json) bool {
+    if (!is(op, "object")) return false;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        if (args[i] == .array and is(tag(args[i]), "spread")) continue;
+        if (args[i] != .array or !is(tag(args[i]), "str")) return true;
+        i += 1;
+    }
+    return false;
+}
+
+pub fn canThrowOp(self: anytype, op: S) bool {
+    if (canThrow(op)) return true;
+    if (self.has_accessors and (is(op, "get") or is(op, "stepField"))) return true;
+    if (self.has_proxy and (is(op, "get") or is(op, "stepField") or is(op, "isArray") or
+        is(op, "object") or is(op, "array") or is(op, "omit") or is(op, "asArray"))) return true;
+    if (self.has_bigint and (isArithOrRel(op) or is(op, "neg") or is(op, "pos") or is(op, "~"))) return true;
+    return self.has_symbol and (is(op, "+") or is(op, "object"));
+}
+
+pub fn isNoThrowCall(self: anytype, n: Json) bool {
+    if (self.async_mode or !is(tag(n), "call") or n.array.items.len < 2 or at(n, 1) != .integer) return false;
+    if (!self.isNoThrowFn(@intCast(at(n, 1).integer))) return false;
+    for (n.array.items[2..]) |a| {
+        if (a == .array and a.array.items.len > 0 and is(tag(a), "spread")) return false;
+    }
+    return true;
+}
+
+pub fn canThrowNode(self: anytype, n: Json) bool {
+    if (!self.async_mode and (native.isProvablyNum(self, n) or native.isProvablyBool(self, n))) return false;
+    return !isNoThrowCall(self, n) and canThrowOp(self, tag(n));
+}
+
+pub fn containsThrowing(self: anytype, items: []const Json) bool {
+    for (items) |item| {
+        if (item != .array) continue;
+        if (!self.async_mode and (native.isProvablyNum(self, item) or native.isProvablyBool(self, item))) {
+            continue;
+        }
+        const op = tag(item);
+        const self_throws = !isNoThrowCall(self, item) and
+            (canThrowOp(self, op) or is(op, "write") or is(op, "setPriv") or
+                is(op, "define") or is(op, "defineOwn"));
+        if (self_throws or containsThrowing(self, item.array.items[1..])) return true;
+    }
+    return false;
+}
+
+pub fn hasLoopControl(self: anytype, n: Json) bool {
+    if (n != .array or n.array.items.len == 0) return false;
+    const op = tag(n);
+    if (is(op, "stop") or is(op, "next") or is(op, "return") or
+        is(op, "throw") or is(op, "try") or is(op, "tryDispose")) return true;
+    if (self.exceptions) {
+        if (!self.async_mode and native_fn.isNumArrOp(self, op, n.array.items[1..])) {
+            const start: usize = if (is(op, "method")) 3 else 2;
+            for (n.array.items[start..]) |ch| {
+                if (hasLoopControl(self, ch)) return true;
+            }
+            return false;
+        }
+        if (canThrowNode(self, n)) return true;
+        if (is(op, "write") or is(op, "setPriv") or is(op, "define") or is(op, "defineOwn")) {
+            return true;
+        }
+    }
+    for (n.array.items[1..]) |ch| {
+        if (hasLoopControl(self, ch)) return true;
+    }
+    return false;
+}
+
+pub fn isBorrowable(self: anytype, n: Json) bool {
+    if (n != .array or n.array.items.len == 0) return false;
+    const op = tag(n);
+    if (is(op, "local")) {
+        const s: usize = @intCast(at(n, 1).integer);
+        return !self.isBit32Slot(s) and !self.isNumArrSlot(s);
+    }
+    if (is(op, "env") or is(op, "global") or is(op, "receiver") or is(op, "str") or
+        is(op, "num") or is(op, "special") or is(op, "bool") or is(op, "null") or is(op, "undefined"))
+    {
+        return true;
+    }
+    return is(op, "typeof") and n.array.items.len == 2 and isBorrowable(self, at(n, 1));
+}
+
+pub fn isHeapBorrowable(self: anytype, n: Json) bool {
+    if (n != .array or n.array.items.len == 0) return false;
+    const op = tag(n);
+    if (is(op, "local")) {
+        const s: usize = @intCast(at(n, 1).integer);
+        return !self.isNumSlot(s) and !self.isBoolSlot(s) and !self.isPrimSlot(s) and !self.isNumArrSlot(s);
+    }
+    return is(op, "env") or is(op, "global") or is(op, "receiver") or
+        (is(op, "typeof") and n.array.items.len == 2 and isBorrowable(self, at(n, 1)));
+}
+
+pub fn isBorrowableWriteBase(self: anytype, n: Json) bool {
+    if (n != .array or n.array.items.len == 0) return false;
+    const op = tag(n);
+    if (is(op, "local")) {
+        const s: usize = @intCast(at(n, 1).integer);
+        return !self.isNumSlot(s) and !self.isBoolSlot(s) and !self.isNumArrSlot(s);
+    }
+    return is(op, "env") or is(op, "receiver") or
+        (is(op, "global") and !self.has_accessors and !self.has_proxy);
+}
+
+pub fn isSimpleNonMutating(self: anytype, n: Json) bool {
+    if (isBorrowable(self, n)) return true;
+    if (n != .array or n.array.items.len == 0) return false;
+    const op = tag(n);
+    const args = n.array.items[1..];
+    if (is(op, "typeof") or is(op, "!") or is(op, "void")) {
+        return args.len == 1 and isSimpleNonMutating(self, args[0]);
+    }
+    if (is(op, "neg") or is(op, "pos") or is(op, "~"))
+        return args.len == 1 and
+            (!self.has_bigint or native.isProvablyNum(self, n)) and
+            isSimpleNonMutating(self, args[0]);
+    if (isEqOp(op)) {
+        return args.len == 2 and isSimpleNonMutating(self, args[0]) and isSimpleNonMutating(self, args[1]);
+    }
+    if (isArithOrRel(op)) {
+        const safe = (!self.has_bigint and (!self.has_symbol or !is(op, "+"))) or
+            native.isProvablyNum(self, n) or native.isProvablyBool(self, n);
+        return args.len == 2 and safe and
+            isSimpleNonMutating(self, args[0]) and isSimpleNonMutating(self, args[1]);
+    }
+    if (is(op, "?:")) {
+        return args.len == 3 and isSimpleNonMutating(self, args[0]) and
+            isSimpleNonMutating(self, args[1]) and isSimpleNonMutating(self, args[2]);
+    }
+    if (is(op, "lazy")) {
+        return args.len == 3 and isSimpleNonMutating(self, args[1]) and isSimpleNonMutating(self, args[2]);
+    }
+    if ((is(op, "closure") or is(op, "named") or is(op, "selfClosure")) and args.len >= 2) {
+        for (args[2..]) |a| {
+            if (!isSimpleNonMutating(self, a)) return false;
+        }
+        return true;
+    }
+    if (is(op, "array") and !self.has_proxy) {
+        for (args) |a| {
+            if ((a == .array and is(tag(a), "spread")) or !isSimpleNonMutating(self, a)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (is(op, "object") and !self.has_proxy and !self.has_symbol) {
+        var i: usize = 0;
+        while (i + 1 < args.len) : (i += 2) {
+            if (args[i] != .array or !is(tag(args[i]), "str")) return false;
+            const k = at(args[i], 1).string;
+            if ((k.len > 0 and k[0] == 0) or !isSimpleNonMutating(self, args[i + 1])) {
+                return false;
+            }
+        }
+        return i == args.len;
+    }
+    return false;
+}

@@ -286,8 +286,12 @@ export function lowerPatternAssign(env: ScopeEnv, n: Node, value: IR, expr: Expr
       if (p.computed) {
         env.unit.fail(p, 'computed pattern key')
       }
-      const rawKey =
-        p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null
+      let rawKey: unknown = null
+      if (p.key.type === 'Identifier') {
+        rawKey = p.key.name
+      } else if (p.key.type === 'Literal') {
+        rawKey = p.key.value
+      }
       const key = typeof rawKey === 'number' && Number.isFinite(rawKey) ? String(rawKey) : rawKey
       if (typeof key !== 'string' || !key.isWellFormed()) {
         env.unit.fail(p, 'expected string key')

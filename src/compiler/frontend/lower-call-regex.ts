@@ -63,12 +63,12 @@ export function lowerErrorCtorCall(
     }
     env.state.control = env.state.exceptions = true
     const thisArg: IR = rawArgs.length > 0 ? lowerExpr(env, rawArgs[0]) : ['undefined']
-    const rest: IR[] =
-      name === 'call'
-        ? rawArgs.slice(1).map((a) => lowerExpr(env, a))
-        : rawArgs.length > 1
-          ? [['spread', lowerExpr(env, rawArgs[1])]]
-          : []
+    let rest: IR[] = []
+    if (name === 'call') {
+      rest = rawArgs.slice(1).map((a) => lowerExpr(env, a))
+    } else if (rawArgs.length > 1) {
+      rest = [['spread', lowerExpr(env, rawArgs[1])]]
+    }
     return ['builtin', 'error_ctor_call', ['str', errName], thisArg, ...rest]
   }
   return null
@@ -152,11 +152,12 @@ function collectShadowed(node: AstRec, out: Set<string>): void {
     }
   }
   const body = t === 'SwitchStatement' ? node.cases : node.body
-  const list = Array.isArray(body)
-    ? body
-    : isAstRec(body) && Array.isArray(body.body)
-      ? body.body
-      : []
+  let list: unknown[] = []
+  if (Array.isArray(body)) {
+    list = body
+  } else if (isAstRec(body) && Array.isArray(body.body)) {
+    list = body.body
+  }
 
   for (const item of list) {
     if (!isAstRec(item)) {

@@ -153,11 +153,12 @@ function recordCallArgs(target: number, args: readonly unknown[], ctx: SlotCtx):
   const p = inter.params[target]
 
   for (let k = 0; k < p.length; k++) {
-    const incoming: ValType = hasSpread
-      ? 'any'
-      : k < argTypes.length
-        ? promoteCrossFn(argTypes[k])
-        : 'prim_other'
+    let incoming: ValType = 'prim_other'
+    if (hasSpread) {
+      incoming = 'any'
+    } else if (k < argTypes.length) {
+      incoming = promoteCrossFn(argTypes[k])
+    }
     if (incoming === 'unseen') {
       continue
     }
@@ -181,8 +182,12 @@ function inferSlotCall(ir: IR, ctx: SlotCtx): ValType {
   }
 
   const m = args.length === ctx.fns[c][0]
-  const pureRet: ValType =
-    m && ctx.pure.numFns.has(c) ? 'num' : m && ctx.pure.boolFns.has(c) ? 'bool' : 'any'
+  let pureRet: ValType = 'any'
+  if (m && ctx.pure.numFns.has(c)) {
+    pureRet = 'num'
+  } else if (m && ctx.pure.boolFns.has(c)) {
+    pureRet = 'bool'
+  }
 
   if (
     pureRet !== 'any' &&
@@ -281,11 +286,10 @@ function inferSlotSpecialExpr(ir: IR, ctx: SlotCtx): ValType {
     if (strBuiltins.has(n)) {
       return 'str'
     }
-    return numBuiltins.has(n)
-      ? 'num'
-      : boolBuiltins.has(n) || n.startsWith('util_types_')
-        ? 'bool'
-        : 'any'
+    if (numBuiltins.has(n)) {
+      return 'num'
+    }
+    return boolBuiltins.has(n) || n.startsWith('util_types_') ? 'bool' : 'any'
   }
 
   return visitAll(ir, 1, ctx)

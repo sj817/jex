@@ -122,12 +122,12 @@ function matchAtom(ver: Semver, atom: string): boolean {
       return false
     }
     const base = b.ver
-    const upper: Semver =
-      base[0] > 0 || b.parts === 1
-        ? [base[0] + 1, 0, 0]
-        : base[1] > 0 || b.parts === 2
-          ? [0, base[1] + 1, 0]
-          : [0, 0, base[2] + 1]
+    let upper: Semver = [0, 0, base[2] + 1]
+    if (base[0] > 0 || b.parts === 1) {
+      upper = [base[0] + 1, 0, 0]
+    } else if (base[1] > 0 || b.parts === 2) {
+      upper = [0, base[1] + 1, 0]
+    }
     return cmpSemver(ver, base) >= 0 && cmpSemver(ver, upper) < 0
   }
 

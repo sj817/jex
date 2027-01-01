@@ -103,12 +103,12 @@ function evalEnumConstExpr(
   if (n.type === 'MemberExpression') {
     const obj = unwrapEnumExpr(n.object)
     if (obj.type === 'Identifier' && obj.name === enumName) {
-      const key =
-        !n.computed && n.property.type === 'Identifier'
-          ? n.property.name
-          : n.computed && n.property.type === 'Literal'
-            ? String(n.property.value)
-            : null
+      let key: string | null = null
+      if (!n.computed && n.property.type === 'Identifier') {
+        key = n.property.name
+      } else if (n.computed && n.property.type === 'Literal') {
+        key = String(n.property.value)
+      }
       if (key !== null && members.has(key)) {
         return members.get(key) ?? null
       }

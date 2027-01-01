@@ -282,7 +282,12 @@ export class Parser {
     }
     if (ch === 'D' || ch === 'W' || ch === 'S') {
       this.mayCrossNonAscii = true
-      const base = ch === 'D' ? DIGIT_MASK : ch === 'W' ? WORD_MASK : SPACE_MASK
+      let base = SPACE_MASK
+      if (ch === 'D') {
+        base = DIGIT_MASK
+      } else if (ch === 'W') {
+        base = WORD_MASK
+      }
       return { kind: 'class', mask: ALL_ASCII_MASK & ~base, negated: true }
     }
     return null

@@ -259,12 +259,12 @@ export function usesRuntimeModuleFeatures(ast: Program): boolean {
     }
 
     if (n.type === 'MemberExpression') {
-      const k =
-        !n.computed && n.property.type === 'Identifier'
-          ? n.property.name
-          : n.computed
-            ? staticStr(n.property)
-            : null
+      let k: string | null = null
+      if (!n.computed && n.property.type === 'Identifier') {
+        k = n.property.name
+      } else if (n.computed) {
+        k = staticStr(n.property)
+      }
       if (k === '_extensions' || k === '_cache' || k === 'registerHooks') {
         found = true
         return

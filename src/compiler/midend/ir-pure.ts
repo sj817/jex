@@ -115,7 +115,10 @@ function inferPureBuiltin(ir: IR, ctx: PureFnCtx): PureVal | null {
     return null
   }
   const ok = n === 0 || (n === 1 && inferPureArg(ir[2], ctx) !== null)
-  return ok ? (name === 'global_Boolean' ? 'bool' : 'num') : null
+  if (!ok) {
+    return null
+  }
+  return name === 'global_Boolean' ? 'bool' : 'num'
 }
 
 function inferPureCallOrMath(ir: IR, ctx: PureFnCtx): PureVal | null {
@@ -130,7 +133,13 @@ function inferPureCallOrMath(ir: IR, ctx: PureFnCtx): PureVal | null {
     if (typeof c !== 'number') {
       return null
     }
-    ret = ctx.numFns.has(c) ? 'num' : ctx.boolFns.has(c) ? 'bool' : null
+    if (ctx.numFns.has(c)) {
+      ret = 'num'
+    } else if (ctx.boolFns.has(c)) {
+      ret = 'bool'
+    } else {
+      ret = null
+    }
     if (ret === null || ir.length - 2 !== ctx.fns[c][0]) {
       return null
     }

@@ -217,14 +217,16 @@ function lowerImportExpr(env: ScopeEnv, n: Extract<Node, { type: 'ImportExpressi
     env.unit.fail(n, 'Promise and async require ARC')
   }
   env.state.control = env.state.exceptions = true
-  const rawSpec =
-    n.source.type === 'Literal' && typeof n.source.value === 'string'
-      ? n.source.value
-      : n.source.type === 'TemplateLiteral' &&
-          n.source.expressions.length === 0 &&
-          n.source.quasis.length === 1
-        ? (n.source.quasis[0].value.cooked ?? null)
-        : null
+  let rawSpec: string | null = null
+  if (n.source.type === 'Literal' && typeof n.source.value === 'string') {
+    rawSpec = n.source.value
+  } else if (
+    n.source.type === 'TemplateLiteral' &&
+    n.source.expressions.length === 0 &&
+    n.source.quasis.length === 1
+  ) {
+    rawSpec = n.source.quasis[0].value.cooked ?? null
+  }
 
   if (rawSpec !== null) {
     const dep = env.unit.dynamicImports.get(rawSpec)

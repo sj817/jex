@@ -101,11 +101,12 @@ export function lowerAsyncTry(ctx: AsyncCtx, n: TryStatement, ops: AsyncLoopOps)
   if (finFrame) {
     ctx.fins.push(finFrame)
   }
-  const tryHandler = hasCatch
-    ? { pc: catchPc, errSlot: catchErrSlot }
-    : finFrame
-      ? { pc: finCatchPc, errSlot: finFrame.valSlot }
-      : null
+  let tryHandler: { pc: number; errSlot: number } | null = null
+  if (hasCatch) {
+    tryHandler = { pc: catchPc, errSlot: catchErrSlot }
+  } else if (finFrame) {
+    tryHandler = { pc: finCatchPc, errSlot: finFrame.valSlot }
+  }
 
   if (tryHandler) {
     ctx.handlers.push(tryHandler)
@@ -267,11 +268,12 @@ export function lowerAsyncForOf(ctx: AsyncCtx, n: ForOfStatement, ops: AsyncLoop
       if (isAssignTarget && pattern.type === 'Identifier') {
         ctx.emit(ctx.env.storeBinding(pattern, ['local', elemSlot]))
       } else {
-        const bindKind = isAssignTarget
-          ? 'assign'
-          : isDecl && left.kind === 'const'
-            ? 'const'
-            : 'let'
+        let bindKind: 'const' | 'let' | 'assign' = 'let'
+        if (isAssignTarget) {
+          bindKind = 'assign'
+        } else if (isDecl && left.kind === 'const') {
+          bindKind = 'const'
+        }
         for (const s of lowerBind(ctx.env, pattern, ['local', elemSlot], bindKind)) {
           ctx.emit(s)
         }
@@ -365,16 +367,19 @@ export function lowerAsyncJump(
 ) {
   const isBreak = n.type === 'BreakStatement'
   const lbl = n.label?.name
-  const idx = lbl
-    ? ctx.loops.findLastIndex((l) => l.labels?.includes(lbl))
-    : isBreak
-      ? ctx.loops.length - 1
-      : ctx.loops.findLastIndex((l) => l.continuePc !== null)
+  let idx: number
+  if (lbl) {
+    idx = ctx.loops.findLastIndex((l) => l.labels?.includes(lbl))
+  } else if (isBreak) {
+    idx = ctx.loops.length - 1
+  } else {
+    idx = ctx.loops.findLastIndex((l) => l.continuePc !== null)
+  }
 
   if (idx < 0) {
     ctx.env.unit.fail(
       n,
-      lbl ? `unknown label ${lbl}` : isBreak ? 'break outside loop' : 'continue outside loop',
+      lbl ? `unknown label ${lbl}` : `${isBreak ? 'break' : 'continue'} outside loop`,
     )
   }
 

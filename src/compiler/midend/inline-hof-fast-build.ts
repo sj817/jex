@@ -31,11 +31,13 @@ export function buildGuardedHofLoop(input: GuardedHofBuildInput): { preStmts: IR
     cbStmts,
     cbRet,
   } = input
+
   const isFind = opName === 'find'
   const isFilter = opName === 'filter'
   const isMap = opName === 'map'
   const isForEach = opName === 'forEach'
   const isReduce = opName === 'reduce'
+
   const loopUpdate: IR = ['set', idxSlot, ['|', ['+', ['local', idxSlot], ['num', 1]], ['num', 0]]]
   const elemLoad: IR = ['set', elemSlot, ['get', ['local', recvSlot], ['local', idxSlot]]]
   const fullCond: IR = ['<', ['local', idxSlot], ['local', lenSlot]]
@@ -113,12 +115,14 @@ export function buildGuardedHofLoop(input: GuardedHofBuildInput): { preStmts: IR
     ? ['set', resSlot, ['method', opName, ['local', recvSlot], cloneIR(cb), ['local', resSlot]]]
     : ['set', resSlot, ['method', opName, ['local', recvSlot], cloneIR(cb)]]
 
-  const initRes: IR =
-    isReduce && initArg
-      ? initArg
-      : isFind || isFilter || isMap || isForEach
-        ? ['undefined']
-        : ['bool', opName === 'every']
+  let initRes: IR
+  if (isReduce && initArg) {
+    initRes = initArg
+  } else if (isFind || isFilter || isMap || isForEach) {
+    initRes = ['undefined']
+  } else {
+    initRes = ['bool', opName === 'every']
+  }
 
   return {
     preStmts: [

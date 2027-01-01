@@ -7,6 +7,7 @@ import type {
   ForOfStatement,
   MethodDefinition,
   Node,
+  Statement,
 } from 'oxc-parser'
 import {
   clone,
@@ -240,13 +241,14 @@ function patchConsumers(
       continue
     }
     const v = node[k]
-    const rw = isNode(v)
-      ? v.type === 'CallExpression'
-        ? tryArrayFrom(v as unknown as CallExpression, push)
-        : v.type === 'ForOfStatement'
-          ? rewriteForOf(v as unknown as ForOfStatement, push, onStop, true)
-          : null
-      : null
+    let rw: Statement | Expression | null = null
+    if (isNode(v)) {
+      if (v.type === 'CallExpression') {
+        rw = tryArrayFrom(v as unknown as CallExpression, push)
+      } else if (v.type === 'ForOfStatement') {
+        rw = rewriteForOf(v as unknown as ForOfStatement, push, onStop, true)
+      }
+    }
     if (rw) {
       node[k] = rw
       stats.consumers++

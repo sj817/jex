@@ -88,8 +88,12 @@ function walkNodeForMethods(
         continue
       }
       if (p.method || maybeCallableExpr(p.value)) {
-        const key =
-          p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null
+        let key: unknown = null
+        if (p.key.type === 'Identifier') {
+          key = p.key.name
+        } else if (p.key.type === 'Literal') {
+          key = p.key.value
+        }
         if (typeof key === 'string') {
           objectMethods.add(key)
         }

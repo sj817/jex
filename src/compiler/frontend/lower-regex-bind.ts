@@ -96,11 +96,12 @@ function collectShadowed(node: AstRec, out: Set<string>): void {
   }
 
   const body = t === 'SwitchStatement' ? node.cases : node.body
-  const list = Array.isArray(body)
-    ? body
-    : isAstRec(body) && Array.isArray(body.body)
-      ? body.body
-      : []
+  let list: unknown[] = []
+  if (Array.isArray(body)) {
+    list = body
+  } else if (isAstRec(body) && Array.isArray(body.body)) {
+    list = body.body
+  }
 
   for (const item of list) {
     if (!isAstRec(item)) {

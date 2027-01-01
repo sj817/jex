@@ -183,12 +183,21 @@ fn emitStrSwarDispatch(e: anytype, cases: []const CaseInfo, default_arm: usize, 
     try e.out.print("const _sl{d}: usize = _sb{d}.len;\n", .{ id, id });
     try e.out.print("const _sk{d}: u64 = if (_sl{d} <= 7) pk{d}: {{\n", .{ id, id, id });
     try e.out.print("var _lo{d}: u64 = 0;\n", .{id});
-    try e.out.print("for (0.._sl{d}) |_k{d}| _lo{d} |= @as(u64, _sb{d}[_k{d}]) << @intCast(_k{d} * 8);\n", .{ id, id, id, id, id, id });
+    try e.out.print(
+        "for (0.._sl{d}) |_k{d}| _lo{d} |= @as(u64, _sb{d}[_k{d}]) << @intCast(_k{d} * 8);\n",
+        .{ id, id, id, id, id, id },
+    );
     try e.out.print("break :pk{d} (@as(u64, _sl{d}) << 56) | _lo{d};\n", .{ id, id, id });
     try e.out.print("}} else pk{d}: {{\n", .{id});
     try e.out.print("const _f4{d}: u64 = std.mem.readInt(u32, _sb{d}[0..4], .little);\n", .{ id, id });
-    try e.out.print("const _l4{d}: u64 = std.mem.readInt(u32, _sb{d}[_sl{d} - 4 ..][0..4], .little);\n", .{ id, id, id });
-    try e.out.print("break :pk{d} (@as(u64, _sl{d}) << 56) | (_f4{d} ^ (_l4{d} << 24));\n", .{ id, id, id, id });
+    try e.out.print(
+        "const _l4{d}: u64 = std.mem.readInt(u32, _sb{d}[_sl{d} - 4 ..][0..4], .little);\n",
+        .{ id, id, id },
+    );
+    try e.out.print(
+        "break :pk{d} (@as(u64, _sl{d}) << 56) | (_f4{d} ^ (_l4{d} << 24));\n",
+        .{ id, id, id, id },
+    );
     try e.out.print("}};\nbreak :sw{d} switch (_sk{d}) {{\n", .{ id, id });
     for (cases) |c| {
         if (c.str_val.len <= 7) {
@@ -205,7 +214,11 @@ fn emitStrSwarDispatch(e: anytype, cases: []const CaseInfo, default_arm: usize, 
 fn emitIntI32Dispatch(e: anytype, cases: []const CaseInfo, default_arm: usize, id: usize) WriteError!void {
     try e.out.print("const case{d}:usize = if (selector{d}.isNum()) sw{d}: {{\n", .{ id, id, id });
     try e.out.print("const _sf{d} = selector{d}.asNum();\n", .{ id, id });
-    try e.out.print("if (!std.math.isFinite(_sf{d}) or @trunc(_sf{d}) != _sf{d} or _sf{d} < -2147483648.0 or _sf{d} > 2147483647.0) break :sw{d} {d};\n", .{ id, id, id, id, id, id, default_arm });
+    try e.out.print(
+        "if (!std.math.isFinite(_sf{d}) or @trunc(_sf{d}) != _sf{d} " ++
+            "or _sf{d} < -2147483648.0 or _sf{d} > 2147483647.0) break :sw{d} {d};\n",
+        .{ id, id, id, id, id, id, default_arm },
+    );
     try e.out.print("const _si{d}: i32 = @intFromFloat(_sf{d});\n", .{ id, id });
     try e.out.print("break :sw{d} switch (_si{d}) {{\n", .{ id, id });
     for (cases) |c| {
@@ -216,12 +229,18 @@ fn emitIntI32Dispatch(e: anytype, cases: []const CaseInfo, default_arm: usize, i
 
 pub fn emitEach(e: anytype, args: []const Json, id: usize) WriteError!void {
     const has_lbl = args.len >= 4 and args[args.len - 1] == .array and is(tag(args[args.len - 1]), "loopLabels");
-    const labels: []const Json = if (has_lbl) args[args.len - 1].array.items[1..] else &.{};
+    const labels: []const Json = if (has_lbl)
+        args[args.len - 1].array.items[1..]
+    else
+        &.{};
     const slot = args[0].integer;
     try e.out.print("{{ const fsrc{d}:V=", .{id});
     try e.emit(args[1]);
     try e.out.print("; defer fsrc{d}.drop();\n", .{id});
-    try e.out.print("if (fsrc{d}.isCol() and fsrc{d}.asCol().kind == .array and fsrc{d}.asCol().props == null) {{\n", .{ id, id, id });
+    try e.out.print(
+        "if (fsrc{d}.isCol() and fsrc{d}.asCol().kind == .array and fsrc{d}.asCol().props == null) {{\n",
+        .{ id, id, id },
+    );
     try e.out.print("const fcol{d} = fsrc{d}.asCol();\n", .{ id, id });
     try e.out.print("var fi{d}: usize = 0;\n", .{id});
     try e.out.print("while (fi{d} < fcol{d}.items.len) : (fi{d} += 1) {{\n", .{ id, id, id });

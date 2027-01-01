@@ -243,12 +243,15 @@ function resolveDependency(
   }
 
   const inBuiltin = effBuiltin || isInsideDir(dest, state.builtinCompatDir)
-  const originDir = effBuiltin
-    ? (rec.originDir ?? dirname(rec.file))
-    : inBuiltin
-      ? rec.originDir
-      : undefined
-  const pkgDir = effBuiltin ? (effPkgDir ?? rec.pkgDir) : inBuiltin ? rec.pkgDir : undefined
+  let originDir: string | undefined
+  let pkgDir: string | undefined
+  if (effBuiltin) {
+    originDir = rec.originDir ?? dirname(rec.file)
+    pkgDir = effPkgDir ?? rec.pkgDir
+  } else if (inBuiltin) {
+    originDir = rec.originDir
+    pkgDir = rec.pkgDir
+  }
 
   return loadModule(state, dest, raw, { compatNote: effNote, originDir, pkgDir }, needed)
 }
