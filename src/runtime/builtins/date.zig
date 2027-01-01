@@ -45,8 +45,16 @@ pub const DateBuiltin = struct {
         milliseconds: u16,
     };
     const WinTz = if (builtin.os.tag == .windows) struct {
-        extern "kernel32" fn SystemTimeToTzSpecificLocalTime(?*const anyopaque, *const SystemTime, *SystemTime) callconv(.winapi) i32;
-        extern "kernel32" fn TzSpecificLocalTimeToSystemTime(?*const anyopaque, *const SystemTime, *SystemTime) callconv(.winapi) i32;
+        extern "kernel32" fn SystemTimeToTzSpecificLocalTime(
+            ?*const anyopaque,
+            *const SystemTime,
+            *SystemTime,
+        ) callconv(.winapi) i32;
+        extern "kernel32" fn TzSpecificLocalTimeToSystemTime(
+            ?*const anyopaque,
+            *const SystemTime,
+            *SystemTime,
+        ) callconv(.winapi) i32;
     } else struct {};
 
     fn nowMs() f64 {
@@ -115,7 +123,9 @@ pub const DateBuiltin = struct {
     }
 
     fn makeTime(hr: f64, min: f64, sec: f64, ms: f64) f64 {
-        if (!std.math.isFinite(hr) or !std.math.isFinite(min) or !std.math.isFinite(sec) or !std.math.isFinite(ms)) {
+        const all_fin = std.math.isFinite(hr) and std.math.isFinite(min) and
+            std.math.isFinite(sec) and std.math.isFinite(ms);
+        if (!all_fin) {
             return nan;
         }
 
@@ -151,7 +161,12 @@ pub const DateBuiltin = struct {
 
     fn systemTimeToMs(st: SystemTime) f64 {
         const d = daysFromCivil(st.year, st.month, st.day);
-        return @as(f64, @floatFromInt(d)) * ms_per_day + makeTime(@floatFromInt(st.hour), @floatFromInt(st.minute), @floatFromInt(st.second), @floatFromInt(st.milliseconds));
+        return @as(f64, @floatFromInt(d)) * ms_per_day + makeTime(
+            @floatFromInt(st.hour),
+            @floatFromInt(st.minute),
+            @floatFromInt(st.second),
+            @floatFromInt(st.milliseconds),
+        );
     }
 
     fn utcToLocal(utc_ms: f64) f64 {
@@ -260,7 +275,9 @@ pub const DateBuiltin = struct {
         if (!std.math.isFinite(ms)) return str("Invalid Date");
         const c = decompose(ms);
         const days = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
-        const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+        const months = [
+            _
+        ][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
         var buf: [48]u8 = undefined;
         const sign: []const u8 = if (c.year < 0) "-" else "";
         const abs_y: u64 = @abs(c.year);
@@ -276,7 +293,9 @@ pub const DateBuiltin = struct {
         const local_ms = utcToLocal(ms);
         const c = decompose(local_ms);
         const days = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
-        const months = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+        const months = [
+            _
+        ][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
         var buf: [64]u8 = undefined;
         const sign_y: []const u8 = if (c.year < 0) "-" else "";
         const abs_y: u64 = @abs(c.year);
@@ -297,8 +316,19 @@ pub const DateBuiltin = struct {
                 c.hour, c.minute, c.second, off_sign, oh, om,
             }) catch unreachable
         else
-            std.fmt.bufPrint(&buf, "{s} {s} {d:0>2} {s}{d:0>4} {d:0>2}:{d:0>2}:{d:0>2} GMT{c}{d:0>2}{d:0>2}", .{
-                days[c.dow], months[c.month], c.day, sign_y, abs_y, c.hour, c.minute, c.second, off_sign, oh, om,
+            std.fmt.bufPrint(&buf, "{s} {s} {d:0>2} {s}{d:0>4} " ++
+                "{d:0>2}:{d:0>2}:{d:0>2} GMT{c}{d:0>2}{d:0>2}", .{
+                days[c.dow],
+                months[c.month],
+                c.day,
+                sign_y,
+                abs_y,
+                c.hour,
+                c.minute,
+                c.second,
+                off_sign,
+                oh,
+                om,
             }) catch unreachable;
         return String.adopt(allocator.dupe(u8, s) catch @panic("out of memory"));
     }
@@ -336,7 +366,13 @@ pub const DateBuiltin = struct {
             return num(nan);
         }
 
-        const base_ms = if (std.math.isFinite(col.data.time_ms)) (if (is_utc) col.data.time_ms else utcToLocal(col.data.time_ms)) else 0.0;
+        const base_ms = if (std.math.isFinite(col.data.time_ms))
+            (if (is_utc)
+                col.data.time_ms
+            else
+                utcToLocal(col.data.time_ms))
+        else
+            0.0;
         const c = decompose(base_ms);
         var y: f64 = @floatFromInt(c.year);
         var mo: f64 = @floatFromInt(c.month);
@@ -408,7 +444,9 @@ pub const DateBuiltin = struct {
             return num((col.data.time_ms - utcToLocal(col.data.time_ms)) / 60_000.0 + 0.0);
         }
 
-        inline for (.{ "FullYear", "Month", "Date", "Day", "Hours", "Minutes", "Seconds", "Milliseconds" }) |f| {
+        inline for (.{
+            "FullYear", "Month", "Date", "Day", "Hours", "Minutes", "Seconds", "Milliseconds",
+        }) |f| {
             if (comptime eq(u8, name, "getUTC" ++ f)) {
                 return getComponent(f, col.data.time_ms, true);
             }

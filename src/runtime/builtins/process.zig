@@ -167,13 +167,21 @@ pub const ProcessBuiltin = struct {
         if (key.len <= 31) {
             const idx = envSlotIdx(key);
             const slot = &env_l1[idx];
-            if (slot.has and slot.key_len == key.len and std.mem.eql(u8, slot.key_buf[0..slot.key_len], key)) {
+            if (slot.has and
+                slot.key_len == key.len and
+                std.mem.eql(u8, slot.key_buf[0..slot.key_len], key))
+            {
                 if (slot.is_miss) return .undef;
                 return str(slot.val);
             }
 
             const found = envMap().get(key);
-            var next: EnvL1 = .{ .key_len = @intCast(key.len), .has = true, .is_miss = found == null, .val = found orelse "" };
+            var next: EnvL1 = .{
+                .key_len = @intCast(key.len),
+                .has = true,
+                .is_miss = found == null,
+                .val = found orelse "",
+            };
             @memcpy(next.key_buf[0..key.len], key);
             env_l1[idx] = next;
             if (found) |val| {
@@ -237,7 +245,11 @@ pub const ProcessBuiltin = struct {
         defer Builtins.release(args);
 
         const code_arg = Builtins.arg(args, 0);
-        const code: u8 = if (code_arg.isUndef()) (ProcessExtra.exit_code orelse 0) else @truncate(NumberBuiltin.toUint32(NumberBuiltin.toNumber(code_arg)));
+        const code: u8 =
+            if (code_arg.isUndef())
+                (ProcessExtra.exit_code orelse 0)
+            else
+                @truncate(NumberBuiltin.toUint32(NumberBuiltin.toNumber(code_arg)));
         ProcessExtra.exit_code = code;
         process_exit_code = code;
         if (!process_exit_emitted) {
@@ -293,7 +305,13 @@ pub const ProcessBuiltin = struct {
             output.flush() catch @panic("stdout");
         }
 
-        const cb = if (arg1.isCall()) arg1 else if (arg2.isCall()) arg2 else V.undef;
+        const cb =
+            if (arg1.isCall())
+                arg1
+            else if (arg2.isCall())
+                arg2
+            else
+                V.undef;
         if (cb.isCall()) {
             const fn_copy = cb.read();
             defer fn_copy.drop();
@@ -317,11 +335,19 @@ pub const ProcessBuiltin = struct {
 
     fn getExecPath() V {
         const args = ensureArgv();
-        return if (args.len > 0) str(args[0]) else str("");
+        if (args.len > 0) {
+            return str(args[0]);
+        } else {
+            return str("");
+        }
     }
 
     fn getTitle() V {
-        return if (custom_title) |t| RtHelpers.makeStr(t) else str("jex");
+        if (custom_title) |t| {
+            return RtHelpers.makeStr(t);
+        } else {
+            return str("jex");
+        }
     }
 
     fn setTitle(args: []const V) V {
@@ -354,7 +380,11 @@ pub const ProcessBuiltin = struct {
 
         const cb = Builtins.arg(args, 0);
         if (!cb.isCall())
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"callback\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"callback\" argument must be of type function",
+            );
         if (args.len <= 1) {
             Microtasks.enqueueNextTick(cb.read());
         } else {
@@ -387,9 +417,14 @@ pub const ProcessBuiltin = struct {
         if (!prev.isUndef()) {
             if (!prev.isCol() or prev.asCol().kind != .array or prev.asCol().items.len < 2 or
                 !prev.asCol().items[0].isNum() or !prev.asCol().items[1].isNum() or
-                !std.math.isFinite(prev.asCol().items[0].asNum()) or !std.math.isFinite(prev.asCol().items[1].asNum()))
+                !std.math.isFinite(prev.asCol().items[0].asNum()) or
+                !std.math.isFinite(prev.asCol().items[1].asNum()))
             {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"time\" argument must be an instance of Array");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"time\" argument must be an instance of Array",
+                );
             }
 
             const psec: i64 = @intFromFloat(@trunc(prev.asCol().items[0].asNum()));

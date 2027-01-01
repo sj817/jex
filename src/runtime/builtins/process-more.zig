@@ -72,7 +72,11 @@ pub const ProcessMore = struct {
     fn argv0(args: []const V) V {
         defer Builtins.release(args);
 
-        return if (argv.len > 0) str(argv[0]) else str("jex");
+        if (argv.len > 0) {
+            return str(argv[0]);
+        } else {
+            return str("jex");
+        }
     }
 
     fn execArgv(args: []const V) V {
@@ -137,6 +141,29 @@ pub const ProcessMore = struct {
         });
     }
 
+    fn queryLinuxAvailMem() u64 {
+        var buf: [2048]u8 = undefined;
+        if (std.Io.Dir.cwd().readFile(global_io, "/proc/meminfo", &buf)) |data| {
+            var it = std.mem.splitScalar(u8, data, '\n');
+            while (it.next()) |line| {
+                if (!std.mem.startsWith(u8, line, "MemAvailable:")) continue;
+                const rest = std.mem.trimStart(u8, line["MemAvailable:".len..], " \t");
+                var end: usize = 0;
+                while (end < rest.len and std.ascii.isDigit(rest[end])) : (end += 1) {}
+                if (end > 0) {
+                    if (std.fmt.parseInt(u64, rest[0..end], 10)) |kb| {
+                        return kb * 1024;
+                    } else |_| {}
+                }
+                break;
+            }
+        } else |_| {}
+        var si: std.os.linux.Sysinfo = undefined;
+        if (std.os.linux.syscall1(.sysinfo, @intFromPtr(&si)) != 0) return 0;
+        const unit: u64 = if (si.mem_unit > 0) @intCast(si.mem_unit) else 1;
+        return @as(u64, si.freeram) * unit;
+    }
+
     fn availableMemory(args: []const V) V {
         defer Builtins.release(args);
 
@@ -146,6 +173,8 @@ pub const ProcessMore = struct {
             if (WinProcMore.GlobalMemoryStatusEx(&ms) != 0) {
                 return num(@floatFromInt(ms.ullAvailPhys));
             }
+        } else if (comptime builtin.os.tag == .linux) {
+            return num(@floatFromInt(queryLinuxAvailMem()));
         }
 
         return num(0);
@@ -161,12 +190,15 @@ pub const ProcessMore = struct {
         defer Builtins.release(args);
 
         if (builtin.os.tag == .windows) {
-            var pmc: ProcessExtra.PROCESS_MEMORY_COUNTERS = std.mem.zeroes(ProcessExtra.PROCESS_MEMORY_COUNTERS);
+            var pmc: ProcessExtra.PROCESS_MEMORY_COUNTERS =
+                std.mem.zeroes(ProcessExtra.PROCESS_MEMORY_COUNTERS);
             pmc.cb = @sizeOf(ProcessExtra.PROCESS_MEMORY_COUNTERS);
             if (ProcessExtra.WinProcExtra.GetModuleHandleA("kernel32.dll")) |k32| {
                 if (ProcessExtra.WinProcExtra.GetProcAddress(k32, "K32GetProcessMemoryInfo")) |raw| {
                     const query_mem: ProcessExtra.WinProcExtra.GetProcMemFn = @ptrCast(@alignCast(raw));
-                    if (query_mem(ProcessExtra.WinProcExtra.GetCurrentProcess(), &pmc, @sizeOf(ProcessExtra.PROCESS_MEMORY_COUNTERS)) != 0) {
+                    const cur = ProcessExtra.WinProcExtra.GetCurrentProcess();
+                    const pmc_sz = @sizeOf(ProcessExtra.PROCESS_MEMORY_COUNTERS);
+                    if (query_mem(cur, &pmc, pmc_sz) != 0) {
                         return num(@floatFromInt(pmc.WorkingSetSize));
                     }
                 }
@@ -180,14 +212,22 @@ pub const ProcessMore = struct {
 
     fn lookupStr(obj: *Collection, key: []const u8) ?[]const u8 {
         const slot = obj.lookup(key) orelse return null;
-        return if (slot.*.isStr()) slot.asStr().bytes else null;
+        if (slot.*.isStr()) {
+            return slot.asStr().bytes;
+        } else {
+            return null;
+        }
     }
 
     fn parseWarningOptStr(obj: *Collection, key: []const u8, dst: *?[]const u8) bool {
         const slot = obj.lookup(key) orelse return true;
         if (slot.*.isUndef()) return true;
         if (!slot.*.isStr()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "Warning option property must be of type string");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "Warning option property must be of type string",
+            );
             return false;
         }
 
@@ -209,7 +249,11 @@ pub const ProcessMore = struct {
                 .detail = lookupStr(obj, "detail"),
             };
         } else {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"warning\" argument must be of type string or an instance of Error");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"warning\" argument must be of type string or an instance of Error",
+            );
             return null;
         }
 
@@ -220,7 +264,11 @@ pub const ProcessMore = struct {
             if (a2.isStr()) {
                 spec.code = a2.asStr().bytes;
             } else if (!a2.isUndef() and !a2.isNil() and !a2.isCall()) {
-                _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"code\" argument must be of type string");
+                _ = RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"code\" argument must be of type string",
+                );
                 return null;
             }
         } else if (a1.isCol() and a1.asCol().kind == .object) {
@@ -230,7 +278,11 @@ pub const ProcessMore = struct {
             if (!parseWarningOptStr(a1.asCol(), "code", &spec.code)) return null;
             if (!parseWarningOptStr(a1.asCol(), "detail", &spec.detail)) return null;
         } else if (!a1.isUndef() and !a1.isNil() and !a1.isCall()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type string or an object");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"options\" argument must be of type string or an object",
+            );
             return null;
         }
 
@@ -288,10 +340,26 @@ pub const ProcessMore = struct {
         }
 
         const obj = w.asCol();
-        const name_s = if (obj.lookup("name")) |sl| if (sl.*.isStr()) sl.asStr().bytes else "Warning" else "Warning";
-        const msg_s = if (obj.lookup("message")) |sl| if (sl.*.isStr()) sl.asStr().bytes else "" else "";
-        const code_s: ?[]const u8 = if (obj.lookup("code")) |sl| if (sl.*.isStr()) sl.asStr().bytes else null else null;
-        const det_s: ?[]const u8 = if (obj.lookup("detail")) |sl| if (sl.*.isStr()) sl.asStr().bytes else null else null;
+        const name_s =
+            if (obj.lookup("name")) |sl|
+                if (sl.*.isStr()) sl.asStr().bytes else "Warning"
+            else
+                "Warning";
+        const msg_s =
+            if (obj.lookup("message")) |sl|
+                if (sl.*.isStr()) sl.asStr().bytes else ""
+            else
+                "";
+        const code_s: ?[]const u8 =
+            if (obj.lookup("code")) |sl|
+                if (sl.*.isStr()) sl.asStr().bytes else null
+            else
+                null;
+        const det_s: ?[]const u8 =
+            if (obj.lookup("detail")) |sl|
+                if (sl.*.isStr()) sl.asStr().bytes else null
+            else
+                null;
         printWarningStderr(.{ .name = name_s, .msg = msg_s, .code = code_s, .detail = det_s });
         return .undef;
     }

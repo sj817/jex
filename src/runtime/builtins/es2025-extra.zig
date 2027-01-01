@@ -1,4 +1,5 @@
-// ES2025 runtime helpers: Error.isError, SuppressedError, Object.defineProperties, Object.getOwnPropertyDescriptors, and using/await-using disposal.
+// ES2025 runtime helpers: Error.isError, SuppressedError, Object.defineProperties,
+// Object.getOwnPropertyDescriptors, and using/await-using disposal.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -7,18 +8,15 @@ const feat = _zls.feat;
 const BigIntTypedArray = _zls.BigIntTypedArray;
 const Builtins = _zls.Builtins;
 const CallStack = _zls.CallStack;
-const Callable = _zls.Callable;
 const CallableProps = _zls.CallableProps;
 const Collection = _zls.Collection;
 const Es2025Disposable = _zls.Es2025Disposable;
+const Es2025ExtraCtor = _zls.Es2025ExtraCtor;
 const Flow = _zls.Flow;
-const Frame = _zls.Frame;
-const GlobalStatics = _zls.GlobalStatics;
 const LangOps = _zls.LangOps;
 const ObjectExtra = _zls.ObjectExtra;
 const Objects = _zls.Objects;
 const Pack = _zls.Pack;
-const SetExtra = _zls.SetExtra;
 const String = _zls.String;
 const V = _zls.V;
 const boolean = _zls.boolean;
@@ -46,7 +44,19 @@ pub const Es2025Extra = struct {
     const makeDesc = ObjectExtra.makeDescriptor;
 
     fn makeSuppressed(text: V, err_v: V, sup_v: V) V {
-        const value = Collection.make(false, &.{ str("name"), str("SuppressedError"), str("message"), text, str("error"), err_v, str("suppressed"), sup_v });
+        const value = Collection.make(
+            false,
+            &.{
+                str("name"),
+                str("SuppressedError"),
+                str("message"),
+                text,
+                str("error"),
+                err_v,
+                str("suppressed"),
+                sup_v,
+            },
+        );
         value.asCol().is_error = true;
         CallStack.attach(value.asCol());
         return value;
@@ -56,7 +66,12 @@ pub const Es2025Extra = struct {
         defer Builtins.release(args);
 
         const msg_v = Builtins.arg(args, 2);
-        const text = if (msg_v.isUndef()) str("") else if (msg_v.isStr()) msg_v.read() else plus(str(""), msg_v.read());
+        const text = if (msg_v.isUndef())
+            str("")
+        else if (msg_v.isStr())
+            msg_v.read()
+        else
+            plus(str(""), msg_v.read());
         if (pending != null) {
             text.drop();
             return .undef;
@@ -111,10 +126,16 @@ pub const Es2025Extra = struct {
         }
 
         if (!use_arc) fail("Object.defineProperties requires ARC");
-        const resolved = CallableProps.resolveMetaTarget(target, true) orelse return Flow.throwError("TypeError", "Object.defineProperties target must be a plain object");
+        const resolved = CallableProps.resolveMetaTarget(target, true) orelse return Flow.throwError(
+            "TypeError",
+            "Object.defineProperties target must be a plain object",
+        );
         if (comptime !feat.obj_extra) unreachable;
         if (props.isStr()) {
-            return if (props.asStr().bytes.len > 0) Flow.throwError("TypeError", "Property description must be an object") else target.read();
+            return if (props.asStr().bytes.len > 0)
+                Flow.throwError("TypeError", "Property description must be an object")
+            else
+                target.read();
         }
 
         if (!props.isCol()) return target.read();
@@ -131,7 +152,12 @@ pub const Es2025Extra = struct {
                     const desc_v = LangOps.readOwnProp(props, kv.asStr().bytes) orelse V.undef;
                     defer desc_v.drop();
 
-                    if (pending != null or !ObjectExtra.applyDescriptor(resolved.props, resolved.owner, kv, desc_v) or pending != null) {
+                    if (pending != null or !ObjectExtra.applyDescriptor(
+                        resolved.props,
+                        resolved.owner,
+                        kv,
+                        desc_v,
+                    ) or pending != null) {
                         return .undef;
                     }
                 }
@@ -142,7 +168,12 @@ pub const Es2025Extra = struct {
                 const kv = Objects.indexKey(i);
                 defer kv.drop();
 
-                if (!ObjectExtra.applyDescriptor(resolved.props, resolved.owner, kv, desc_v) or pending != null) {
+                if (!ObjectExtra.applyDescriptor(
+                    resolved.props,
+                    resolved.owner,
+                    kv,
+                    desc_v,
+                ) or pending != null) {
                     return .undef;
                 }
             },
@@ -195,13 +226,19 @@ pub const Es2025Extra = struct {
         }
 
         if (comptime feat.symbol) {
-            const sym_c: ?*Collection = if (c.isDense()) c.props else if (c.items.len == 0 and c.props != null) c.props else c;
+            const sym_c: ?*Collection = if (c.isDense())
+                c.props
+            else if (c.items.len == 0 and c.props != null)
+                c.props
+            else
+                c;
             if (sym_c) |smc| {
                 var si: usize = 0;
-                while (si < smc.items.len) : (si += 2) if (smc.items[si].isCol() and smc.items[si].asCol().kind == .symbol) {
-                    pack.add(smc.items[si].read());
-                    pack.add(makeDesc(smc.items[si + 1].read(), wr, true, cfg));
-                };
+                while (si < smc.items.len) : (si += 2)
+                    if (smc.items[si].isCol() and smc.items[si].asCol().kind == .symbol) {
+                        pack.add(smc.items[si].read());
+                        pack.add(makeDesc(smc.items[si + 1].read(), wr, true, cfg));
+                    };
             }
         }
     }
@@ -250,9 +287,15 @@ pub const Es2025Extra = struct {
                         pack.add(str("index"));
                         pack.add(makeDesc(Builtins.size(idx), wr, true, cfg));
                         pack.add(str("input"));
-                        pack.add(makeDesc(if (ex.match_input) |iv| iv.read() else .undef, wr, true, cfg));
+                        pack.add(makeDesc(if (ex.match_input) |iv|
+                            iv.read()
+                        else
+                            .undef, wr, true, cfg));
                         pack.add(str("groups"));
-                        pack.add(makeDesc(if (ex.match_groups) |gv| gv.read() else .undef, wr, true, cfg));
+                        pack.add(makeDesc(if (ex.match_groups) |gv|
+                            gv.read()
+                        else
+                            .undef, wr, true, cfg));
                     }
                 }
             },
@@ -269,7 +312,10 @@ pub const Es2025Extra = struct {
             .typed_array => if (comptime feat.binary) {
                 const ta = c.data.typed_array.?;
                 for (0..ta.len) |i| {
-                    const val = if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, i) else num(ta.getElem(i));
+                    const val = if (BigIntTypedArray.isBigIntKind(ta.elem_kind))
+                        BigIntTypedArray.readElemV(ta, i)
+                    else
+                        num(ta.getElem(i));
                     pack.add(Objects.indexKey(i));
                     pack.add(makeDesc(val, true, true, true));
                 }
@@ -280,143 +326,20 @@ pub const Es2025Extra = struct {
         return Collection.make(false, pack.values.items);
     }
 
-    const ta_arr_methods = "|map|forEach|every|some|filter|reduce|join|slice|indexOf|find|findIndex|includes|" ++ if (feat.array_extra) "reduceRight|lastIndexOf|flat|flatMap|" else "";
+    const ta_arr_methods = "|map|forEach|every|some|filter|reduce|join|slice|indexOf|find|" ++
+        "findIndex|includes|" ++ if (feat.array_extra)
+        "reduceRight|lastIndexOf|flat|flatMap|"
+    else
+        "";
 
-    const WeakCtor = struct {
-        proto_id: u64,
-        env: *Collection,
-        code: *const fn (Frame) V,
-        arity: u16,
-        fn_kind: Callable.FnKind,
-    };
-
-    var weak_ctors: std.ArrayList(WeakCtor) = .empty;
-
-    fn cleanupWeakCtors() void {
-        weak_ctors.deinit(allocator);
-        weak_ctors = .empty;
-    }
-
-    fn onProtoFreed(id: u64) void {
-        var i: usize = weak_ctors.items.len;
-        while (i > 0) {
-            i -= 1;
-            const e = weak_ctors.items[i];
-            if (e.proto_id == id or e.env.id == id) _ = weak_ctors.swapRemove(i);
-        }
-    }
-
-    fn registerWeakCtor(proto: *Collection, c: Callable) void {
-        const env = c.env orelse return;
-        for (weak_ctors.items) |*e| {
-            if (e.proto_id == proto.id) {
-                e.* = .{ .proto_id = proto.id, .env = env, .code = c.code, .arity = c.arity, .fn_kind = c.fn_kind };
-                proto.has_weak = true;
-                env.has_weak = true;
-                return;
-            }
-        }
-
-        weak_ctors.append(allocator, .{ .proto_id = proto.id, .env = env, .code = c.code, .arity = c.arity, .fn_kind = c.fn_kind }) catch @panic("out of memory");
-        proto.has_weak = true;
-        env.has_weak = true;
-    }
-
-    fn lookupWeakCtor(proto_id: u64) ?V {
-        for (weak_ctors.items) |e| {
-            if (e.proto_id == proto_id) {
-                return V.makeCall(.{ .code = e.code, .arity = e.arity, .named = 0, .env = e.env.read().asCol(), .fn_kind = e.fn_kind });
-            }
-        }
-
-        return null;
-    }
-
-    fn detachProtoCtor(owner_env: *Collection, value: V) bool {
-        if (!use_arc or !value.isCol() or value.asCol().kind != .object) return false;
-        const proto = value.asCol();
-        const ctor_slot = proto.lookup("constructor") orelse return false;
-        if (!ctor_slot.*.isCall()) return false;
-        const c = ctor_slot.asCall();
-        const c_env = c.env orelse return false;
-        if (c_env.id != owner_env.id) return false;
-        const saved = ctor_slot.*;
-        ctor_slot.* = .undef;
-        Collection.epoch += 1;
-        if (proto.reaches(owner_env)) {
-            ctor_slot.* = saved;
-            return false;
-        }
-
-        registerWeakCtor(proto, c);
-        if (comptime feat.lang_ops) _ = LangOps.removeRawKey(proto, "constructor");
-        saved.drop();
-        return true;
-    }
-
-    fn tryAssignWeakCtor(proto: *Collection, value: V) bool {
-        if (!use_arc or !value.isCall()) return false;
-        const c = value.asCall();
-        const p = CallableProps.getProps(c) orelse return false;
-        const ps = p.lookup("prototype") orelse return false;
-        if (!ps.*.isCol() or ps.asCol().id != proto.id) return false;
-        registerWeakCtor(proto, c);
-        value.drop();
-        return true;
-    }
-
-    fn attachBoundCtor(c: Callable, proto: V, p: *Collection) void {
-        if (!proto.isCol()) return;
-        const pid = proto.asCol().id;
-        inline for (.{ .{ 1, .arr }, .{ 2, .str_t }, .{ 3, .num_t }, .{ 7, .date } }) |m| {
-            if (Objects.proto_sentinels[m[0]]) |s| {
-                if (pid == s.id) {
-                    return GlobalStatics.attachCommon(p, m[1]);
-                }
-            }
-        }
-
-        if (Objects.proto_sentinels[8]) |s| {
-            if (pid == s.id) {
-                return CallableProps.appendRaw(p, str("groupBy"), GlobalStatics.wrapFn(SetExtra.mapGroupBy, 2, 185));
-            }
-        }
-
-        if (comptime feat.regex) {
-            if (Objects.proto_sentinels[6]) |s| {
-                if (pid == s.id) {
-                    return CallableProps.appendRaw(p, str("escape"), GlobalStatics.wrapFn(RegexEscape.escape, 1, 186));
-                }
-            }
-        }
-
-        if (Objects.proto_sentinels[0]) |s| {
-            if (pid == s.id and pending == null) {
-                const probe = c.call(&.{});
-                if (pending != null) {
-                    probe.drop();
-                    Flow.caught().drop();
-                    if (comptime feat.binary) {
-                        const b2 = c.call(&.{str("")});
-                        if (pending != null) {
-                            Flow.caught().drop();
-                        } else if (b2.isCol() and b2.asCol().kind == .bytes) GlobalStatics.attachCommon(p, .buf);
-                        b2.drop();
-                    }
-
-                    return;
-                }
-
-                defer probe.drop();
-
-                if (probe.isCol()) {
-                    if (probe.asCol().kind == .object) {
-                        GlobalStatics.attachObject(p);
-                    } else if ((comptime feat.symbol) and probe.asCol().kind == .symbol) GlobalStatics.attachCommon(p, .sym) else if ((comptime feat.binary) and probe.asCol().kind == .bytes) GlobalStatics.attachCommon(p, .u8a);
-                }
-            }
-        }
-    }
+    const WeakCtor = Es2025ExtraCtor.WeakCtor;
+    const cleanupWeakCtors = Es2025ExtraCtor.cleanupWeakCtors;
+    const onProtoFreed = Es2025ExtraCtor.onProtoFreed;
+    const registerWeakCtor = Es2025ExtraCtor.registerWeakCtor;
+    const lookupWeakCtor = Es2025ExtraCtor.lookupWeakCtor;
+    const detachProtoCtor = Es2025ExtraCtor.detachProtoCtor;
+    const tryAssignWeakCtor = Es2025ExtraCtor.tryAssignWeakCtor;
+    const attachBoundCtor = Es2025ExtraCtor.attachBoundCtor;
 };
 
 pub const RegexEscape = struct {
@@ -424,21 +347,38 @@ pub const RegexEscape = struct {
 
     fn appendHex(out: *std.ArrayList(u8), c: u21) void {
         if (c < 0x100) {
-            out.appendSlice(allocator, &.{ '\\', 'x', hex[(c >> 4) & 0xF], hex[c & 0xF] }) catch @panic("out of memory");
+            out.appendSlice(
+                allocator,
+                &.{ '\\', 'x', hex[(c >> 4) & 0xF], hex[c & 0xF] },
+            ) catch @panic("out of memory");
         } else {
-            out.appendSlice(allocator, &.{ '\\', 'u', hex[(c >> 12) & 0xF], hex[(c >> 8) & 0xF], hex[(c >> 4) & 0xF], hex[c & 0xF] }) catch @panic("out of memory");
+            out.appendSlice(
+                allocator,
+                &.{ '\\', 'u', hex[(c >> 12) & 0xF], hex[(c >> 8) & 0xF], hex[(c >> 4) & 0xF], hex[c & 0xF] },
+            ) catch @panic("out of memory");
         }
     }
 
     fn escapeChar(out: *std.ArrayList(u8), cp: u21, slice: []const u8, is_first: bool) void {
-        if (is_first and ((cp >= '0' and cp <= '9') or (cp >= 'A' and cp <= 'Z') or (cp >= 'a' and cp <= 'z'))) {
+        const is_an = (cp >= '0' and cp <= '9') or
+            (cp >= 'A' and cp <= 'Z') or (cp >= 'a' and cp <= 'z');
+        if (is_first and is_an) {
             return appendHex(out, cp);
         }
 
         switch (cp) {
-            '^', '$', '\\', '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '/' => out.appendSlice(allocator, &.{ '\\', @as(u8, @intCast(cp)) }) catch @panic("out of memory"),
-            0x09...0x0D => out.appendSlice(allocator, &.{ '\\', "tnvfr"[@as(usize, cp - 0x09)] }) catch @panic("out of memory"),
-            ',', '-', '=', '<', '>', '#', '&', '!', '%', ':', ';', '@', '~', '\'', '`', '"', 0x0020, 0x00A0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF => appendHex(out, cp),
+            '^', '$', '\\', '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '/' => out.appendSlice(
+                allocator,
+                &.{ '\\', @as(u8, @intCast(cp)) },
+            ) catch @panic("out of memory"),
+            0x09...0x0D => out.appendSlice(
+                allocator,
+                &.{ '\\', "tnvfr"[@as(usize, cp - 0x09)] },
+            ) catch @panic("out of memory"),
+            ',', '-', '=', '<', '>', '#', '&', '!', '%', ':', ';' => appendHex(out, cp),
+            '@', '~', '\'', '`', '"' => appendHex(out, cp),
+            0x0020, 0x00A0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029 => appendHex(out, cp),
+            0x202F, 0x205F, 0x3000, 0xFEFF => appendHex(out, cp),
             else => out.appendSlice(allocator, slice) catch @panic("out of memory"),
         }
     }

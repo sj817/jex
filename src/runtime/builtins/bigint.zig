@@ -46,7 +46,10 @@ pub const BigIntBuiltin = struct {
     }
 
     fn literal(s: []const u8) V {
-        const trimmed = if (s.len > 0 and s[s.len - 1] == 'n') s[0 .. s.len - 1] else s;
+        const trimmed = if (s.len > 0 and s[s.len - 1] == 'n')
+            s[0 .. s.len - 1]
+        else
+            s;
         if (std.mem.indexOfScalar(u8, trimmed, '_') == null) {
             const obj = BigIntObj.fromStringBase(trimmed) orelse fail("invalid BigInt literal");
             return make(obj);
@@ -71,10 +74,17 @@ pub const BigIntBuiltin = struct {
 
         const v = Builtins.arg(args, 0);
         if (isBigInt(v)) return v.read();
-        if (v.isBool()) return fromI64V(if (v.asBool()) 1 else 0);
+        if (v.isBool())
+            return fromI64V(if (v.asBool())
+                1
+            else
+                0);
         if (v.isNum()) {
             if (!std.math.isFinite(v.asNum()) or @trunc(v.asNum()) != v.asNum())
-                return Flow.throwError("RangeError", "The number cannot be converted to a BigInt because it is not an integer");
+                return Flow.throwError(
+                    "RangeError",
+                    "The number cannot be converted to a BigInt because it is not an integer",
+                );
             return make(BigIntObj.createManaged(BigIntObj.managedFromFiniteIntF64(v.asNum())));
         }
 
@@ -98,8 +108,14 @@ pub const BigIntBuiltin = struct {
             return null;
         }
 
-        const raw = if (v.isStr()) NumberBuiltin.stringToNumber(v.asStr().bytes) else v.numeric();
-        return if (std.math.isNan(raw)) 0.0 else @trunc(raw);
+        const raw = if (v.isStr())
+            NumberBuiltin.stringToNumber(v.asStr().bytes)
+        else
+            v.numeric();
+        return if (std.math.isNan(raw))
+            0.0
+        else
+            @trunc(raw);
     }
 
     fn toIndex(v: V) ?u64 {
@@ -151,7 +167,10 @@ pub const BigIntBuiltin = struct {
             if (!first.isUndef()) {
                 const int_r = toIntNumber(first) orelse return .undef;
                 if (!std.math.isFinite(int_r) or int_r < 2 or int_r > 36)
-                    return Flow.throwError("RangeError", "toString() radix argument must be between 2 and 36");
+                    return Flow.throwError(
+                        "RangeError",
+                        "toString() radix argument must be between 2 and 36",
+                    );
                 radix = @intFromFloat(int_r);
             }
 
@@ -164,7 +183,10 @@ pub const BigIntBuiltin = struct {
 
     fn stepOne(c: *Collection, inc: bool) V {
         var res = Big.init(allocator) catch @panic("out of memory");
-        res.addScalar(&c.data.bigint.?.val, if (inc) @as(i32, 1) else @as(i32, -1)) catch @panic("out of memory");
+        res.addScalar(&c.data.bigint.?.val, if (inc)
+            @as(i32, 1)
+        else
+            @as(i32, -1)) catch @panic("out of memory");
         return make(BigIntObj.createManaged(res));
     }
 
@@ -274,7 +296,10 @@ pub const BigIntBuiltin = struct {
             if (bv.isZero()) return fromI64V(1);
             if (av.isZero()) return fromI64V(0);
             if (av.val.bitCountAbs() == 1)
-                return fromI64V(if (av.val.isPositive() or bv.val.isEven()) 1 else -1);
+                return fromI64V(if (av.val.isPositive() or bv.val.isEven())
+                    1
+                else
+                    -1);
             const exp = bv.val.toInt(u32) catch
                 return Flow.throwError("RangeError", "Maximum BigInt size exceeded");
             const est_bits: u64 = @as(u64, av.val.bitCountAbs()) * @as(u64, exp);
@@ -297,7 +322,10 @@ pub const BigIntBuiltin = struct {
         if (av.isZero()) return fromI64V(0);
         const abs_bv = bv.val.toConst().abs();
         if (effective_right) {
-            const shift = abs_bv.toInt(usize) catch return fromI64V(if (av.val.isPositive()) 0 else -1);
+            const shift = abs_bv.toInt(usize) catch return fromI64V(if (av.val.isPositive())
+                0
+            else
+                -1);
             if (shift >= av.val.bitCountAbs()) {
                 return fromI64V(if (av.val.isPositive()) 0 else -1);
             }
@@ -464,7 +492,10 @@ pub const BigIntBuiltin = struct {
         defer Builtins.release(args);
 
         const now_ns = std.Io.Clock.awake.now(global_io).nanoseconds;
-        const diff: i128 = if (now_ns > ProcessBuiltin.start_ns) now_ns - ProcessBuiltin.start_ns else 0;
+        const diff: i128 = if (now_ns > ProcessBuiltin.start_ns)
+            now_ns - ProcessBuiltin.start_ns
+        else
+            0;
         return make(BigIntObj.fromI128(diff));
     }
 };

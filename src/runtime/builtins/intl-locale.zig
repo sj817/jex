@@ -67,19 +67,28 @@ pub const IntlLocale = struct {
             return throwErr("TypeError", "Cannot convert undefined or null to object");
         }
 
-        return if (v.isCol() and v.asCol().kind == .object) v.asCol() else null;
+        return if (v.isCol() and v.asCol().kind == .object)
+            v.asCol()
+        else
+            null;
     }
 
     fn optText(opts: ?*Collection, key: []const u8, buf: *[64]u8) Err!?[]const u8 {
         const c = opts orelse return null;
         const slot = c.lookup(key) orelse return null;
-        return if (slot.*.isUndef()) null else try textOrThrow(slot.*, buf);
+        return if (slot.*.isUndef())
+            null
+        else
+            try textOrThrow(slot.*, buf);
     }
 
     fn optBool(opts: ?*Collection, key: []const u8) ?bool {
         const c = opts orelse return null;
         const slot = c.lookup(key) orelse return null;
-        return if (slot.*.isUndef()) null else slot.truthy();
+        return if (slot.*.isUndef())
+            null
+        else
+            slot.truthy();
     }
 
     fn optEnum(opts: ?*Collection, key: []const u8, comptime vals: []const []const u8, default: u8) Err!u8 {
@@ -160,18 +169,40 @@ pub const IntlLocale = struct {
     }
 
     fn currencyDefaultDigits(code: []const u8) i32 {
-        inline for (.{ "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF" }) |z| if (eq(u8, code, z)) return 0;
+        inline for (.{
+            "BIF",
+            "CLP",
+            "DJF",
+            "GNF",
+            "ISK",
+            "JPY",
+            "KMF",
+            "KRW",
+            "PYG",
+            "RWF",
+            "UGX",
+            "VND",
+            "VUV",
+            "XAF",
+            "XOF",
+            "XPF",
+        }) |z| if (eq(u8, code, z)) return 0;
         inline for (.{ "BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND" }) |t| if (eq(u8, code, t)) return 3;
         return 2;
     }
 
-    fn stringNormalize(base: V, args: []const V) V {
+    pub fn stringNormalize(base: V, args: []const V) V {
         const form_arg = Builtins.arg(args, 0);
         var buf: [64]u8 = undefined;
         const form: IcuLoader.NormForm = if (form_arg.isUndef()) .nfc else blk: {
             const s = textOrThrow(form_arg, &buf) catch return .undef;
-            inline for (.{ .{ "NFC", .nfc }, .{ "NFD", .nfd }, .{ "NFKC", .nfkc }, .{ "NFKD", .nfkd } }) |p| if (eq(u8, s, p[0])) break :blk p[1];
-            return Flow.throwError("RangeError", "The normalization form should be one of NFC, NFD, NFKC, NFKD.");
+            inline for (.{
+                .{ "NFC", .nfc }, .{ "NFD", .nfd }, .{ "NFKC", .nfkc }, .{ "NFKD", .nfkd },
+            }) |p| if (eq(u8, s, p[0])) break :blk p[1];
+            return Flow.throwError(
+                "RangeError",
+                "The normalization form should be one of NFC, NFD, NFKC, NFKD.",
+            );
         };
         const bytes = base.asStr().bytes;
         if (bytes.len == 0) return str("");
@@ -181,20 +212,31 @@ pub const IntlLocale = struct {
             break;
         };
         if (all_ascii) return base.read();
-        return if (IcuLoader.normalizeUtf8(form, bytes)) |out| adoptOrEmpty(out) else base.read();
+        return if (IcuLoader.normalizeUtf8(form, bytes)) |out|
+            adoptOrEmpty(out)
+        else
+            base.read();
     }
 
-    fn stringLocaleCompare(base: V, args: []const V) V {
+    pub fn stringLocaleCompare(base: V, args: []const V) V {
         var buf: [64]u8 = undefined;
         const other = textOrThrow(Builtins.arg(args, 0), &buf) catch return .undef;
         const cfg = parseColCfg(Builtins.arg(args, 1), Builtins.arg(args, 2)) catch return .undef;
         defer allocator.free(cfg.locale);
 
         var loc_z_buf: [260]u8 = undefined;
-        return num(@floatFromInt(IcuLoader.strcollFullUtf8(toLocaleZ(cfg.locale, &loc_z_buf), base.asStr().bytes, other, cfg.sens_idx, cfg.numeric, cfg.ignore_punct, cfg.case_first_idx)));
+        return num(@floatFromInt(IcuLoader.strcollFullUtf8(
+            toLocaleZ(cfg.locale, &loc_z_buf),
+            base.asStr().bytes,
+            other,
+            cfg.sens_idx,
+            cfg.numeric,
+            cfg.ignore_punct,
+            cfg.case_first_idx,
+        )));
     }
 
-    fn getCanonicalLocales(args: []const V) V {
+    pub fn getCanonicalLocales(args: []const V) V {
         defer Builtins.release(args);
 
         var list = canonicalizeLocaleList(Builtins.arg(args, 0)) catch return .undef;
@@ -209,21 +251,74 @@ pub const IntlLocale = struct {
         return Collection.make(true, &items);
     }
 
-    fn supportedValuesOf(args: []const V) V {
+    pub fn supportedValuesOf(args: []const V) V {
         defer Builtins.release(args);
 
         var buf: [64]u8 = undefined;
         const key = textOrThrow(Builtins.arg(args, 0), &buf) catch return .undef;
         if (eq(u8, key, "calendar")) {
-            return strArrayV(&.{ "buddhist", "chinese", "coptic", "dangi", "ethioaa", "ethiopic", "gregory", "hebrew", "indian", "islamic-civil", "islamic-tbla", "islamic-umalqura", "iso8601", "japanese", "persian", "roc" });
+            return strArrayV(&.{
+                "buddhist",
+                "chinese",
+                "coptic",
+                "dangi",
+                "ethioaa",
+                "ethiopic",
+                "gregory",
+                "hebrew",
+                "indian",
+                "islamic-civil",
+                "islamic-tbla",
+                "islamic-umalqura",
+                "iso8601",
+                "japanese",
+                "persian",
+                "roc",
+            });
         }
 
         if (eq(u8, key, "collation")) {
-            return strArrayV(&.{ "compat", "dict", "emoji", "eor", "phonebk", "phonetic", "pinyin", "searchjl", "stroke", "trad", "unihan", "zhuyin" });
+            return strArrayV(&.{
+                "compat",
+                "dict",
+                "emoji",
+                "eor",
+                "phonebk",
+                "phonetic",
+                "pinyin",
+                "searchjl",
+                "stroke",
+                "trad",
+                "unihan",
+                "zhuyin",
+            });
         }
 
         if (eq(u8, key, "currency")) {
-            return strArrayV(&.{ "AUD", "BRL", "CAD", "CHF", "CNY", "EUR", "GBP", "HKD", "INR", "JPY", "KRW", "MXN", "NOK", "NZD", "PLN", "RUB", "SEK", "SGD", "TRY", "TWD", "USD", "ZAR" });
+            return strArrayV(&.{
+                "AUD",
+                "BRL",
+                "CAD",
+                "CHF",
+                "CNY",
+                "EUR",
+                "GBP",
+                "HKD",
+                "INR",
+                "JPY",
+                "KRW",
+                "MXN",
+                "NOK",
+                "NZD",
+                "PLN",
+                "RUB",
+                "SEK",
+                "SGD",
+                "TRY",
+                "TWD",
+                "USD",
+                "ZAR",
+            });
         }
 
         if (eq(u8, key, "numberingSystem")) {
@@ -231,11 +326,81 @@ pub const IntlLocale = struct {
         }
 
         if (eq(u8, key, "timeZone")) {
-            return strArrayV(&.{ "Africa/Cairo", "Africa/Johannesburg", "America/Chicago", "America/Denver", "America/Los_Angeles", "America/New_York", "America/Sao_Paulo", "America/Toronto", "Asia/Dubai", "Asia/Hong_Kong", "Asia/Kolkata", "Asia/Seoul", "Asia/Shanghai", "Asia/Singapore", "Asia/Tokyo", "Australia/Sydney", "Europe/Berlin", "Europe/London", "Europe/Moscow", "Europe/Paris", "Pacific/Auckland", "Pacific/Honolulu", "UTC" });
+            return strArrayV(&.{
+                "Africa/Cairo",
+                "Africa/Johannesburg",
+                "America/Chicago",
+                "America/Denver",
+                "America/Los_Angeles",
+                "America/New_York",
+                "America/Sao_Paulo",
+                "America/Toronto",
+                "Asia/Dubai",
+                "Asia/Hong_Kong",
+                "Asia/Kolkata",
+                "Asia/Seoul",
+                "Asia/Shanghai",
+                "Asia/Singapore",
+                "Asia/Tokyo",
+                "Australia/Sydney",
+                "Europe/Berlin",
+                "Europe/London",
+                "Europe/Moscow",
+                "Europe/Paris",
+                "Pacific/Auckland",
+                "Pacific/Honolulu",
+                "UTC",
+            });
         }
 
         if (eq(u8, key, "unit")) {
-            return strArrayV(&.{ "acre", "bit", "byte", "celsius", "centimeter", "day", "degree", "fahrenheit", "fluid-ounce", "foot", "gallon", "gigabit", "gigabyte", "gram", "hectare", "hour", "inch", "kilobit", "kilobyte", "kilogram", "kilometer", "liter", "megabit", "megabyte", "meter", "microsecond", "mile", "mile-scandinavian", "milliliter", "millimeter", "millisecond", "minute", "month", "nanosecond", "ounce", "percent", "petabyte", "pound", "second", "stone", "terabit", "terabyte", "week", "yard", "year" });
+            return strArrayV(&.{
+                "acre",
+                "bit",
+                "byte",
+                "celsius",
+                "centimeter",
+                "day",
+                "degree",
+                "fahrenheit",
+                "fluid-ounce",
+                "foot",
+                "gallon",
+                "gigabit",
+                "gigabyte",
+                "gram",
+                "hectare",
+                "hour",
+                "inch",
+                "kilobit",
+                "kilobyte",
+                "kilogram",
+                "kilometer",
+                "liter",
+                "megabit",
+                "megabyte",
+                "meter",
+                "microsecond",
+                "mile",
+                "mile-scandinavian",
+                "milliliter",
+                "millimeter",
+                "millisecond",
+                "minute",
+                "month",
+                "nanosecond",
+                "ounce",
+                "percent",
+                "petabyte",
+                "pound",
+                "second",
+                "stone",
+                "terabit",
+                "terabyte",
+                "week",
+                "yard",
+                "year",
+            });
         }
 
         return Flow.throwError("RangeError", "Invalid key");

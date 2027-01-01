@@ -1,4 +1,4 @@
-// Stage 11 process additions: uncaughtExceptionCaptureCallback, loadEnvFile, kill, umask, abort, activeResources, allowedEnvFlags.
+// Stage 11 process additions: uncaught callback, loadEnvFile, kill, umask, abort, resources.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -29,7 +29,11 @@ pub const ProcessExtra39 = struct {
         const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
         const STILL_ACTIVE: u32 = 259;
 
-        extern "kernel32" fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) callconv(.winapi) ?*anyopaque;
+        extern "kernel32" fn OpenProcess(
+            dwDesiredAccess: u32,
+            bInheritHandle: i32,
+            dwProcessId: u32,
+        ) callconv(.winapi) ?*anyopaque;
         extern "kernel32" fn TerminateProcess(hProcess: *anyopaque, uExitCode: u32) callconv(.winapi) i32;
         extern "kernel32" fn GetExitCodeProcess(hProcess: *anyopaque, lpExitCode: *u32) callconv(.winapi) i32;
         extern "kernel32" fn CloseHandle(hObject: *anyopaque) callconv(.winapi) i32;
@@ -188,11 +192,20 @@ pub const ProcessExtra39 = struct {
         }
 
         if (!fn_v.isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function or null");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"fn\" argument must be of type function or null",
+            );
         }
 
         if (uncaught_capture_cb.isCall()) {
-            return RtHelpers.throwCodeError("Error", "ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET", "process.setUncaughtExceptionCaptureCallback() was called while a capture callback was already active");
+            return RtHelpers.throwCodeError(
+                "Error",
+                "ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET",
+                "process.setUncaughtExceptionCaptureCallback() was called while " ++
+                    "a capture callback was already active",
+            );
         }
 
         uncaught_capture_cb.replace(fn_v.read());
@@ -222,7 +235,8 @@ pub const ProcessExtra39 = struct {
             error.IsDir => "EISDIR",
             else => "EIO",
         };
-        const msg = std.fmt.allocPrint(allocator, "{s}: open '{s}'", .{ code, path }) catch @panic("out of memory");
+        const msg = std.fmt.allocPrint(allocator, "{s}: open '{s}'", .{ code, path }) catch
+            @panic("out of memory");
         const value = Collection.make(false, &.{
             str("name"),    str("Error"),
             str("message"), String.adopt(msg),
@@ -242,7 +256,17 @@ pub const ProcessExtra39 = struct {
         while (idx < s.len) {
             if (quote == '"' and s[idx] == '\\' and idx + 1 < s.len) {
                 const next = s[idx + 1];
-                const esc: ?u8 = if (next == 'n') '\n' else if (next == 'r') '\r' else if (next == 't') '\t' else if (next == '"' or next == '\\') next else null;
+                const esc: ?u8 =
+                    if (next == 'n')
+                        '\n'
+                    else if (next == 'r')
+                        '\r'
+                    else if (next == 't')
+                        '\t'
+                    else if (next == '"' or next == '\\')
+                        next
+                    else
+                        null;
                 if (esc) |ch| {
                     out.append(allocator, ch) catch @panic("out of memory");
                 } else {
@@ -280,7 +304,11 @@ pub const ProcessExtra39 = struct {
     }
 
     fn parseEnvContentInto(s_raw: []const u8, parsed: *std.StringHashMapUnmanaged([]u8)) void {
-        const s = if (std.mem.startsWith(u8, s_raw, "\xEF\xBB\xBF")) s_raw[3..] else s_raw;
+        const s =
+            if (std.mem.startsWith(u8, s_raw, "\xEF\xBB\xBF"))
+                s_raw[3..]
+            else
+                s_raw;
         var i: usize = 0;
         while (i < s.len) {
             while (i < s.len and (s[i] == ' ' or s[i] == '\t' or s[i] == '\r' or s[i] == '\n')) i += 1;
@@ -290,7 +318,10 @@ pub const ProcessExtra39 = struct {
                 continue;
             }
 
-            if (std.mem.startsWith(u8, s[i..], "export") and i + 6 < s.len and (s[i + 6] == ' ' or s[i + 6] == '\t')) {
+            if (std.mem.startsWith(u8, s[i..], "export") and
+                i + 6 < s.len and
+                (s[i + 6] == ' ' or s[i + 6] == '\t'))
+            {
                 i += 6;
                 while (i < s.len and (s[i] == ' ' or s[i] == '\t')) i += 1;
             }
@@ -331,11 +362,16 @@ pub const ProcessExtra39 = struct {
             } else if ((comptime feat.binary) and a0.isCol() and a0.asCol().kind == .bytes) {
                 path = a0.asCol().data.bytes.?.slice();
             } else {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"path\" argument must be of type string or an instance of Buffer or URL");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"path\" argument must be of type string or an instance of Buffer or URL",
+                );
             }
         }
 
-        const bytes = std.Io.Dir.cwd().readFileAlloc(global_io, path, allocator, .limited(64 * 1024 * 1024)) catch |err|
+        const cwd = std.Io.Dir.cwd();
+        const bytes = cwd.readFileAlloc(global_io, path, allocator, .limited(64 * 1024 * 1024)) catch |err|
             return throwOpenError(err, path);
         defer allocator.free(bytes);
 

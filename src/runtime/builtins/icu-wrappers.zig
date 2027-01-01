@@ -45,13 +45,19 @@ pub const IcuWrappers = struct {
         }
 
         if (!ensureLoaded()) {
-            const lit: []const u8 = if (!is_ordinal and value == 1.0) "one" else "other";
+            const lit: []const u8 = if (!is_ordinal and value == 1.0)
+                "one"
+            else
+                "other";
             return allocator.dupe(u8, lit) catch @panic("out of memory");
         }
 
         var loc_buf: [128]u8 = undefined;
         var err: i32 = 0;
-        const pr = IcuLoader.api.uplrules_openForType.?(toIcuLocale(locale_z, &loc_buf), if (is_ordinal) 1 else 0, &err) orelse return null;
+        const pr = IcuLoader.api.uplrules_openForType.?(toIcuLocale(locale_z, &loc_buf), if (is_ordinal)
+            1
+        else
+            0, &err) orelse return null;
         defer IcuLoader.api.uplrules_close.?(pr);
 
         if (err > 0) return null;
@@ -85,7 +91,9 @@ pub const IcuWrappers = struct {
             } else if (!in_priv and sub.len == 1) {
                 if (prev_sing or pos >= tag.len) return false;
                 const lc = std.ascii.toLower(sub[0]);
-                if (lc == 'x') in_priv = true else if (lc >= 'a' and lc <= 'z') {
+                if (lc == 'x')
+                    in_priv = true
+                else if (lc >= 'a' and lc <= 'z') {
                     if (seen[lc - 'a']) return false;
                     seen[lc - 'a'] = true;
                 } else return false;
@@ -111,7 +119,9 @@ pub const IcuWrappers = struct {
             const sub = out[start..pos];
             if (idx > 0 and sub.len == 1) in_ext = true;
             for (sub) |*c| c.* = std.ascii.toLower(c.*);
-            if (idx > 0 and !in_ext and sub.len == 4 and std.ascii.isAlphabetic(sub[0])) sub[0] = std.ascii.toUpper(sub[0]) else if (idx > 0 and !in_ext and sub.len == 2 and std.ascii.isAlphabetic(sub[0])) {
+            if (idx > 0 and !in_ext and sub.len == 4 and std.ascii.isAlphabetic(sub[0]))
+                sub[0] = std.ascii.toUpper(sub[0])
+            else if (idx > 0 and !in_ext and sub.len == 2 and std.ascii.isAlphabetic(sub[0])) {
                 for (sub) |*c| c.* = std.ascii.toUpper(c.*);
             }
 
@@ -131,7 +141,13 @@ pub const IcuWrappers = struct {
         var loc_buf: [256]u8 = undefined;
         var parsed: i32 = 0;
         var err: i32 = 0;
-        const loc_len = IcuLoader.api.uloc_forLanguageTag.?(@ptrCast(&tag_z), &loc_buf, loc_buf.len - 1, &parsed, &err);
+        const loc_len = IcuLoader.api.uloc_forLanguageTag.?(
+            @ptrCast(&tag_z),
+            &loc_buf,
+            loc_buf.len - 1,
+            &parsed,
+            &err,
+        );
         if (err > 0 or loc_len < 0 or loc_len >= loc_buf.len or parsed != @as(i32, @intCast(tag.len))) {
             return null;
         }
@@ -139,7 +155,13 @@ pub const IcuWrappers = struct {
         loc_buf[@intCast(loc_len)] = 0;
         var out_buf: [256]u8 = undefined;
         err = 0;
-        const out_len = IcuLoader.api.uloc_toLanguageTag.?(@ptrCast(&loc_buf), &out_buf, out_buf.len - 1, 1, &err);
+        const out_len = IcuLoader.api.uloc_toLanguageTag.?(
+            @ptrCast(&loc_buf),
+            &out_buf,
+            out_buf.len - 1,
+            1,
+            &err,
+        );
         if (err > 0 or out_len <= 0 or out_len >= out_buf.len) return null;
         return allocator.dupe(u8, out_buf[0..@intCast(out_len)]) catch @panic("out of memory");
     }
@@ -167,7 +189,16 @@ pub const IcuWrappers = struct {
             while (u8_p < text.len) {
                 const step = @min(std.unicode.utf8ByteSequenceLength(text[u8_p]) catch 1, text.len - u8_p);
                 const u16_s: usize = if (step == 4) 2 else 1;
-                list.append(allocator, .{ .start_u16 = u16_p, .end_u16 = u16_p + u16_s, .utf8_start = u8_p, .utf8_end = u8_p + step, .is_word_like = isAlnum(text[u8_p]) }) catch @panic("out of memory");
+                list.append(
+                    allocator,
+                    .{
+                        .start_u16 = u16_p,
+                        .end_u16 = u16_p + u16_s,
+                        .utf8_start = u8_p,
+                        .utf8_end = u8_p + step,
+                        .is_word_like = isAlnum(text[u8_p]),
+                    },
+                ) catch @panic("out of memory");
                 u8_p += step;
                 u16_p += u16_s;
             }
@@ -185,7 +216,13 @@ pub const IcuWrappers = struct {
 
         var loc_buf: [128]u8 = undefined;
         var err: i32 = 0;
-        const bi = IcuLoader.api.ubrk_open.?(brk_type, toIcuLocale(locale_z, &loc_buf), u16_text.ptr, @intCast(u16_text.len), &err) orelse return null;
+        const bi = IcuLoader.api.ubrk_open.?(
+            brk_type,
+            toIcuLocale(locale_z, &loc_buf),
+            u16_text.ptr,
+            @intCast(u16_text.len),
+            &err,
+        ) orelse return null;
         defer IcuLoader.api.ubrk_close.?(bi);
 
         if (err > 0) return null;
@@ -200,19 +237,40 @@ pub const IcuWrappers = struct {
             advanceUtf8ToU16(text, &cur_u8, &cur_u16, s_u16);
             const u8_start = cur_u8;
             advanceUtf8ToU16(text, &cur_u8, &cur_u16, e_u16);
-            const status = if (granularity == 1) IcuLoader.api.ubrk_getRuleStatus.?(bi) else 0;
-            list.append(allocator, .{ .start_u16 = s_u16, .end_u16 = e_u16, .utf8_start = u8_start, .utf8_end = cur_u8, .is_word_like = granularity == 1 and status >= 100 }) catch @panic("out of memory");
+            const status = if (granularity == 1)
+                IcuLoader.api.ubrk_getRuleStatus.?(bi)
+            else
+                0;
+            list.append(
+                allocator,
+                .{
+                    .start_u16 = s_u16,
+                    .end_u16 = e_u16,
+                    .utf8_start = u8_start,
+                    .utf8_end = cur_u8,
+                    .is_word_like = granularity == 1 and status >= 100,
+                },
+            ) catch @panic("out of memory");
             prev = next;
         }
 
         return list.toOwnedSlice(allocator) catch @panic("out of memory");
     }
 
-    fn formatRelativeTimeUtf8(locale_z: [*:0]const u8, value: f64, unit: i32, style: i32, numeric_always: bool) ?[]u8 {
+    fn formatRelativeTimeUtf8(
+        locale_z: [*:0]const u8,
+        value: f64,
+        unit: i32,
+        style: i32,
+        numeric_always: bool,
+    ) ?[]u8 {
         if (!ensureLoaded()) return null;
         const open_fn = IcuLoader.api.ureldatefmt_open orelse return null;
         const close_fn = IcuLoader.api.ureldatefmt_close orelse return null;
-        const fmt_fn = (if (numeric_always) IcuLoader.api.ureldatefmt_formatNumeric else IcuLoader.api.ureldatefmt_format) orelse return null;
+        const fmt_fn = (if (numeric_always)
+            IcuLoader.api.ureldatefmt_formatNumeric
+        else
+            IcuLoader.api.ureldatefmt_format) orelse return null;
         var loc_buf: [128]u8 = undefined;
         var err: i32 = 0;
         const rtf = open_fn(toIcuLocale(locale_z, &loc_buf), null, style, 256, &err) orelse return null;
@@ -280,7 +338,13 @@ pub const IcuWrappers = struct {
             n: i32,
             ffn: @TypeOf(fmt_fn),
         };
-        return callU16ToUtf8(Ctx{ .lf = lf, .ptrs = ptrs.ptr, .lens = lens.ptr, .n = @intCast(items.len), .ffn = fmt_fn }, struct {
+        return callU16ToUtf8(Ctx{
+            .lf = lf,
+            .ptrs = ptrs.ptr,
+            .lens = lens.ptr,
+            .n = @intCast(items.len),
+            .ffn = fmt_fn,
+        }, struct {
             fn f(c: Ctx, dst: ?[*]u16, cap: i32, e: *i32) i32 {
                 return c.ffn(c.lf, c.ptrs, c.lens, c.n, dst, cap, e);
             }
@@ -294,7 +358,9 @@ pub const IcuWrappers = struct {
         if (kind == 2) {
             const gfn = IcuLoader.api.ucurr_getName orelse return null;
             if (code.len != 3) return null;
-            var cu: [4]u16 = .{ std.ascii.toUpper(code[0]), std.ascii.toUpper(code[1]), std.ascii.toUpper(code[2]), 0 };
+            var cu: [
+                4
+            ]u16 = .{ std.ascii.toUpper(code[0]), std.ascii.toUpper(code[1]), std.ascii.toUpper(code[2]), 0 };
             var is_ch: i8 = 0;
             var out_len: i32 = 0;
             var err: i32 = 0;
@@ -314,7 +380,10 @@ pub const IcuWrappers = struct {
         @memcpy(code_z[0..code.len], code);
         code_z[code.len] = 0;
         var norm_buf: [128]u8 = undefined;
-        const arg_z: [*:0]const u8 = if (kind == 0) toIcuLocale(@ptrCast(&code_z), &norm_buf) else @ptrCast(&code_z);
+        const arg_z: [*:0]const u8 = if (kind == 0)
+            toIcuLocale(@ptrCast(&code_z), &norm_buf)
+        else
+            @ptrCast(&code_z);
         var err: i32 = 0;
         const ldn = open_fn(icu_loc, 0, &err) orelse return null;
         defer close_fn(ldn);

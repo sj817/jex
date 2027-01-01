@@ -23,7 +23,9 @@ pub const NumberConv = struct {
     const inf = NumberBuiltin.inf;
     const nan = NumberBuiltin.nan;
 
-    const ws_mask: u64 = (@as(u64, 1) << 0x09) | (@as(u64, 1) << 0x0A) | (@as(u64, 1) << 0x0B) | (@as(u64, 1) << 0x0C) | (@as(u64, 1) << 0x0D) | (@as(u64, 1) << 0x20);
+    const ws_mask: u64 = (@as(u64, 1) << 0x09) | (@as(u64, 1) << 0x0A) |
+        (@as(u64, 1) << 0x0B) | (@as(u64, 1) << 0x0C) |
+        (@as(u64, 1) << 0x0D) | (@as(u64, 1) << 0x20);
 
     const dec2 = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
 
@@ -33,7 +35,11 @@ pub const NumberConv = struct {
 
     fn copyAscii(src: []const u8) V {
         if (src.len <= 1) {
-            return if (src.len == 0) str("") else str(ascii_chars[src[0]..][0..1]);
+            if (src.len == 0) {
+                return str("");
+            } else {
+                return str(ascii_chars[src[0]..][0..1]);
+            }
         }
 
         if (!use_arc) return String.copy(src);
@@ -72,7 +78,11 @@ pub const NumberConv = struct {
             const neg = n < 0;
             const mag: u64 = @intFromFloat(@abs(n));
             if (mag < 100 and !neg) {
-                return if (mag < 10) ascii_chars['0' + @as(usize, @intCast(mag)) ..][0..1] else dec2[@as(usize, @intCast(mag)) * 2 ..][0..2];
+                if (mag < 10) {
+                    return ascii_chars['0' + @as(usize, @intCast(mag)) ..][0..1];
+                } else {
+                    return dec2[@as(usize, @intCast(mag)) * 2 ..][0..2];
+                }
             }
 
             return formatUint(mag, buf[0..24], neg);
@@ -85,7 +95,11 @@ pub const NumberConv = struct {
         if (String.fromFloatInt(n)) |sv| return sv;
         if (n >= 0 and n < 100 and @trunc(n) == n) {
             const u: usize = @intFromFloat(n);
-            const s: []const u8 = if (u < 10) ascii_chars['0' + u ..][0..1] else dec2[u * 2 ..][0..2];
+            const s: []const u8 =
+                if (u < 10)
+                    ascii_chars['0' + u ..][0..1]
+                else
+                    dec2[u * 2 ..][0..2];
             return String.immShort(s) orelse str(s);
         }
 
@@ -130,7 +144,11 @@ pub const NumberConv = struct {
     fn wsLenAt(bytes: []const u8, pos: usize) usize {
         const b = bytes[pos];
         if (b < 0x80) {
-            return if (isAsciiWs(b)) 1 else 0;
+            if (isAsciiWs(b)) {
+                return 1;
+            } else {
+                return 0;
+            }
         }
 
         const len = std.unicode.utf8ByteSequenceLength(b) catch return 0;

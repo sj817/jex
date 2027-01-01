@@ -38,7 +38,11 @@ pub const ProcessSys39 = struct {
     fn parseKillSignal(sig_v: V) ?i32 {
         if (sig_v.isUndef()) return 15;
         if (sig_v.isNum()) {
-            if (!std.math.isFinite(sig_v.asNum()) or @trunc(sig_v.asNum()) != sig_v.asNum() or sig_v.asNum() < 0.0 or sig_v.asNum() > 64.0) {
+            if (!std.math.isFinite(sig_v.asNum()) or
+                @trunc(sig_v.asNum()) != sig_v.asNum() or
+                sig_v.asNum() < 0.0 or
+                sig_v.asNum() > 64.0)
+            {
                 _ = RtHelpers.throwCodeError("TypeError", "ERR_UNKNOWN_SIGNAL", "Unknown signal");
                 return null;
             }
@@ -52,7 +56,11 @@ pub const ProcessSys39 = struct {
             return null;
         }
 
-        _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"signal\" argument must be of type string or number");
+        _ = RtHelpers.throwCodeError(
+            "TypeError",
+            "ERR_INVALID_ARG_TYPE",
+            "The \"signal\" argument must be of type string or number",
+        );
         return null;
     }
 
@@ -60,14 +68,21 @@ pub const ProcessSys39 = struct {
         if (pid <= 0) return RtHelpers.throwCodeError("Error", "ESRCH", "kill ESRCH");
         const upid: u32 = @intCast(pid);
         if (sig == 0) {
-            const handle = WinProc39.OpenProcess(WinProc39.PROCESS_QUERY_LIMITED_INFORMATION, 0, upid) orelse {
-                const code = WinProc39.GetLastError();
-                return RtHelpers.throwCodeError("Error", if (code == 5) "EPERM" else "ESRCH", if (code == 5) "kill EPERM" else "kill ESRCH");
-            };
+            const handle = WinProc39.OpenProcess(WinProc39.PROCESS_QUERY_LIMITED_INFORMATION, 0, upid) orelse
+                {
+                    const code = WinProc39.GetLastError();
+                    return RtHelpers.throwCodeError(
+                        "Error",
+                        if (code == 5) "EPERM" else "ESRCH",
+                        if (code == 5) "kill EPERM" else "kill ESRCH",
+                    );
+                };
             defer _ = WinProc39.CloseHandle(handle);
 
             var exit_code: u32 = 0;
-            if (WinProc39.GetExitCodeProcess(handle, &exit_code) != 0 and exit_code != WinProc39.STILL_ACTIVE) {
+            if (WinProc39.GetExitCodeProcess(handle, &exit_code) != 0 and
+                exit_code != WinProc39.STILL_ACTIVE)
+            {
                 return RtHelpers.throwCodeError("Error", "ESRCH", "kill ESRCH");
             }
 
@@ -76,7 +91,11 @@ pub const ProcessSys39 = struct {
 
         const handle = WinProc39.OpenProcess(WinProc39.PROCESS_TERMINATE, 0, upid) orelse {
             const code = WinProc39.GetLastError();
-            return RtHelpers.throwCodeError("Error", if (code == 5) "EPERM" else "ESRCH", if (code == 5) "kill EPERM" else "kill ESRCH");
+            return RtHelpers.throwCodeError(
+                "Error",
+                if (code == 5) "EPERM" else "ESRCH",
+                if (code == 5) "kill EPERM" else "kill ESRCH",
+            );
         };
         defer _ = WinProc39.CloseHandle(handle);
 
@@ -92,11 +111,23 @@ pub const ProcessSys39 = struct {
 
         const pid_v = Builtins.arg(args, 0);
         if (!pid_v.isNum()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"pid\" argument must be of type number");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"pid\" argument must be of type number",
+            );
         }
 
-        if (!std.math.isFinite(pid_v.asNum()) or @trunc(pid_v.asNum()) != pid_v.asNum() or pid_v.asNum() < -2_147_483_648.0 or pid_v.asNum() > 2_147_483_647.0) {
-            return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"pid\" is out of range");
+        if (!std.math.isFinite(pid_v.asNum()) or
+            @trunc(pid_v.asNum()) != pid_v.asNum() or
+            pid_v.asNum() < -2_147_483_648.0 or
+            pid_v.asNum() > 2_147_483_647.0)
+        {
+            return RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "The value of \"pid\" is out of range",
+            );
         }
 
         const pid: i32 = @intFromFloat(pid_v.asNum());
@@ -125,8 +156,16 @@ pub const ProcessSys39 = struct {
 
     fn parseUmaskArg(v: V) ?u32 {
         if (v.isNum()) {
-            if (!std.math.isFinite(v.asNum()) or @trunc(v.asNum()) != v.asNum() or v.asNum() < 0.0 or v.asNum() > 4_294_967_295.0) {
-                _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"mask\" is out of range");
+            if (!std.math.isFinite(v.asNum()) or
+                @trunc(v.asNum()) != v.asNum() or
+                v.asNum() < 0.0 or
+                v.asNum() > 4_294_967_295.0)
+            {
+                _ = RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_OUT_OF_RANGE",
+                    "The value of \"mask\" is out of range",
+                );
                 return null;
             }
 
@@ -136,15 +175,29 @@ pub const ProcessSys39 = struct {
         if (v.isStr()) {
             const trimmed = NumberBuiltin.trimUtf8(v.asStr().bytes);
             if (trimmed.len > 0) {
-                const digits = if (trimmed.len > 2 and trimmed[0] == '0' and (trimmed[1] == 'o' or trimmed[1] == 'O')) trimmed[2..] else trimmed;
-                if (std.fmt.parseInt(u32, digits, 8)) |m| return m & 0o777 else |_| {}
+                const digits =
+                    if (trimmed.len > 2 and trimmed[0] == '0' and (trimmed[1] == 'o' or trimmed[1] == 'O'))
+                        trimmed[2..]
+                    else
+                        trimmed;
+                if (std.fmt.parseInt(u32, digits, 8)) |m| {
+                    return m & 0o777;
+                } else |_| {}
             }
 
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_VALUE", "The argument 'mask' is invalid");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_VALUE",
+                "The argument 'mask' is invalid",
+            );
             return null;
         }
 
-        _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"mask\" argument must be of type number or string");
+        _ = RtHelpers.throwCodeError(
+            "TypeError",
+            "ERR_INVALID_ARG_TYPE",
+            "The \"mask\" argument must be of type number or string",
+        );
         return null;
     }
 
@@ -220,14 +273,22 @@ pub const ProcessSys39 = struct {
         defer Builtins.release(args);
 
         const tty = ProcessExtra.stdIsTty(fd);
-        return if (tty.isBool() and tty.asBool()) num(80) else .undef;
+        if (tty.isBool() and tty.asBool()) {
+            return num(80);
+        } else {
+            return .undef;
+        }
     }
 
     fn stdRows(fd: i32, args: []const V) V {
         defer Builtins.release(args);
 
         const tty = ProcessExtra.stdIsTty(fd);
-        return if (tty.isBool() and tty.asBool()) num(24) else .undef;
+        if (tty.isBool() and tty.asBool()) {
+            return num(24);
+        } else {
+            return .undef;
+        }
     }
 
     fn stdHasColors(fd: i32, args: []const V) V {
@@ -265,19 +326,31 @@ pub const ProcessSys39 = struct {
             str("isTTY"),     out_tty,
             str("columns"),   stdColumns(1, &.{}),
             str("rows"),      stdRows(1, &.{}),
-            str("hasColors"), if (out_tty.isBool() and out_tty.asBool()) Callable.make(procThunk(7), 0, 0x5052_0007, &.{}) else .undef,
+            str("hasColors"),
+            if (out_tty.isBool() and out_tty.asBool())
+                Callable.make(procThunk(7), 0, 0x5052_0007, &.{})
+            else
+                .undef,
             str("write"),     Callable.make(procThunk(5), 3, 0x5052_0005, &.{}),
         });
         const stderr_obj = Collection.make(false, &.{
             str("isTTY"),     err_tty,
             str("columns"),   stdColumns(2, &.{}),
             str("rows"),      stdRows(2, &.{}),
-            str("hasColors"), if (err_tty.isBool() and err_tty.asBool()) Callable.make(procThunk(8), 0, 0x5052_0008, &.{}) else .undef,
+            str("hasColors"),
+            if (err_tty.isBool() and err_tty.asBool())
+                Callable.make(procThunk(8), 0, 0x5052_0008, &.{})
+            else
+                .undef,
             str("write"),     Callable.make(procThunk(6), 3, 0x5052_0006, &.{}),
         });
         ProcessStdin.attachStdioEvents(stdout_obj.asCol());
         ProcessStdin.attachStdioEvents(stderr_obj.asCol());
-        const stdin_obj = if (comptime use_arc) ProcessStdin.makeObject() else Collection.make(false, &.{ str("isTTY"), ProcessExtra.stdIsTty(0) });
+        const stdin_obj =
+            if (comptime use_arc)
+                ProcessStdin.makeObject()
+            else
+                Collection.make(false, &.{ str("isTTY"), ProcessExtra.stdIsTty(0) });
         const proc_obj = Collection.make(false, &.{
             str("argv"),        ProcessBuiltin.getArgv(),
             str("argv0"),       ProcessMore.argv0(&.{}),
@@ -293,7 +366,11 @@ pub const ProcessSys39 = struct {
             str("features"),    ProcessMore.features(&.{}),
             str("execPath"),    ProcessBuiltin.getExecPath(),
             str("title"),       ProcessBuiltin.getTitle(),
-            str("exitCode"),    if (ProcessExtra.exit_code) |c| num(@floatFromInt(c)) else .undef,
+            str("exitCode"),
+            if (ProcessExtra.exit_code) |c|
+                num(@floatFromInt(c))
+            else
+                .undef,
             str("stdout"),      stdout_obj,
             str("stderr"),      stderr_obj,
             str("stdin"),       stdin_obj,
@@ -333,6 +410,10 @@ pub const ProcessSys39 = struct {
             .{ "off", 2, 2 },        .{ "removeListener", 2, 2 }, .{ "removeAllListeners", 3, 1 },
             .{ "emit", 4, 64 },      .{ "listenerCount", 5, 1 },  .{ "listeners", 6, 1 },
             .{ "eventNames", 7, 0 },
-        }) |e| CollectionOps.define(proc_obj, str(e[0]), Callable.make(evThunk(e[1]), e[2], 0x5052_0010 + e[1], &.{}));
+        }) |e| CollectionOps.define(
+            proc_obj,
+            str(e[0]),
+            Callable.make(evThunk(e[1]), e[2], 0x5052_0010 + e[1], &.{}),
+        );
     }
 };

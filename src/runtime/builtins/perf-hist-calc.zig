@@ -23,7 +23,11 @@ pub const PerfHistCalc = struct {
 
     fn readEluPair(v: V, comptime arg_name: []const u8) ?struct { valid: bool, idle: f64, active: f64 } {
         if (!v.isCol() or v.asCol().kind != .object) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"" ++ arg_name ++ "\" argument must be of type object");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"" ++ arg_name ++ "\" argument must be of type object",
+            );
             return null;
         }
 
@@ -50,7 +54,11 @@ pub const PerfHistCalc = struct {
         defer Builtins.release(args);
 
         const now_ns = std.Io.Clock.awake.now(global_io).nanoseconds;
-        const elapsed_ns: i96 = if (now_ns > ProcessBuiltin.start_ns) now_ns - ProcessBuiltin.start_ns else 0;
+        const elapsed_ns: i96 =
+            if (now_ns > ProcessBuiltin.start_ns)
+                now_ns - ProcessBuiltin.start_ns
+            else
+                0;
         const cur_active: f64 = @as(f64, @floatFromInt(elapsed_ns)) / 1_000_000.0;
         const cur_idle: f64 = 0.0;
         const u1_v = Builtins.arg(args, 0);
@@ -66,7 +74,11 @@ pub const PerfHistCalc = struct {
 
     fn timerifyWrapper(frame: Frame) V {
         const start_ns = std.Io.Clock.awake.now(global_io).nanoseconds;
-        const start_ms: f64 = if (comptime feat.async_rt) PerfEntries.nowMs() else 0.0;
+        const start_ms: f64 =
+            if (comptime feat.async_rt)
+                PerfEntries.nowMs()
+            else
+                0.0;
         const res = frame.env[0].asCall().callWithReceiver(frame.receiver, frame.args);
         const end_ns = std.Io.Clock.awake.now(global_io).nanoseconds;
         const dur_ns: i96 = if (end_ns > start_ns) end_ns - start_ns else 0;
@@ -99,14 +111,22 @@ pub const PerfHistCalc = struct {
 
         const fn_v = Builtins.arg(args, 0);
         if (!fn_v.isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"fn\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"fn\" argument must be of type function",
+            );
         }
 
         var hist_id_v: V = .undef;
         const opts_v = Builtins.arg(args, 1);
         if (!opts_v.isUndef() and !opts_v.isNil()) {
             if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"options\" argument must be of type object",
+                );
             }
 
             if (opts_v.asCol().lookup("histogram")) |hs| {
@@ -120,7 +140,11 @@ pub const PerfHistCalc = struct {
                     }
 
                     if (hist_id_v.isUndef()) {
-                        return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.histogram\" property must be an instance of RecordableHistogram");
+                        return RtHelpers.throwCodeError(
+                            "TypeError",
+                            "ERR_INVALID_ARG_TYPE",
+                            "The \"options.histogram\" property must be an instance of RecordableHistogram",
+                        );
                     }
                 }
             }
@@ -131,8 +155,16 @@ pub const PerfHistCalc = struct {
 
     fn parsePositiveInt(v: V, comptime name: []const u8) ?i64 {
         if (v.isNum()) {
-            if (!std.math.isFinite(v.asNum()) or @trunc(v.asNum()) != v.asNum() or v.asNum() < 1.0 or v.asNum() > max_safe_int_f64) {
-                _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"" ++ name ++ "\" is out of range");
+            if (!std.math.isFinite(v.asNum()) or
+                @trunc(v.asNum()) != v.asNum() or
+                v.asNum() < 1.0 or
+                v.asNum() > max_safe_int_f64)
+            {
+                _ = RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_OUT_OF_RANGE",
+                    "The value of \"" ++ name ++ "\" is out of range",
+                );
                 return null;
             }
 
@@ -142,11 +174,19 @@ pub const PerfHistCalc = struct {
         if (comptime feat.bigint) {
             if (v.isCol() and v.asCol().kind == .bigint) {
                 const exact = v.asCol().data.bigint.?.toI64Exact() orelse {
-                    _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"" ++ name ++ "\" is out of range");
+                    _ = RtHelpers.throwCodeError(
+                        "RangeError",
+                        "ERR_OUT_OF_RANGE",
+                        "The value of \"" ++ name ++ "\" is out of range",
+                    );
                     return null;
                 };
                 if (exact < 1) {
-                    _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"" ++ name ++ "\" is out of range");
+                    _ = RtHelpers.throwCodeError(
+                        "RangeError",
+                        "ERR_OUT_OF_RANGE",
+                        "The value of \"" ++ name ++ "\" is out of range",
+                    );
                     return null;
                 }
 
@@ -154,7 +194,11 @@ pub const PerfHistCalc = struct {
             }
         }
 
-        _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"" ++ name ++ "\" argument must be of type number or bigint");
+        _ = RtHelpers.throwCodeError(
+            "TypeError",
+            "ERR_INVALID_ARG_TYPE",
+            "The \"" ++ name ++ "\" argument must be of type number or bigint",
+        );
         return null;
     }
 
@@ -164,11 +208,19 @@ pub const PerfHistCalc = struct {
         const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return num(0);
         const p_v = Builtins.arg(frame.args, 0);
         if (!p_v.isNum()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"percentile\" argument must be of type number");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"percentile\" argument must be of type number",
+            );
         }
 
         if (!std.math.isFinite(p_v.asNum()) or p_v.asNum() <= 0.0 or p_v.asNum() > 100.0) {
-            return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"percentile\" is out of range. It must be > 0 and <= 100");
+            return RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "The value of \"percentile\" is out of range. It must be > 0 and <= 100",
+            );
         }
 
         return num(h.percentileVal(p_v.asNum()));
@@ -194,7 +246,8 @@ pub const PerfHistCalc = struct {
     fn histMinFn(frame: Frame) V {
         defer Builtins.release(frame.args);
 
-        const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return num(@floatFromInt(std.math.maxInt(i64)));
+        const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse
+            return num(@floatFromInt(std.math.maxInt(i64)));
         if (h.samples.items.len == 0) return num(@floatFromInt(std.math.maxInt(i64)));
         h.ensureSorted();
         return num(@floatFromInt(h.samples.items[0]));

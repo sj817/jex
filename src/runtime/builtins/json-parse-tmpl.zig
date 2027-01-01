@@ -8,7 +8,8 @@ pub const JsonParseTmpl = struct {
     pub const max_keys: usize = 12;
     pub const max_buf: usize = 256;
     pub const num_slots: usize = 4;
-    pub const pow10_f64 = [_]f64{ 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15 };
+    pub const pow10_f64 =
+        [_]f64{ 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15 };
 
     pub const JsonObjTemplate = struct {
         valid: bool = false,
@@ -34,9 +35,17 @@ pub const JsonParseTmpl = struct {
     var last_hit: usize = 0;
 
     pub inline fn findMatchIdx(src_at_key: []const u8) ?usize {
-        if (slots[last_hit].valid and slots[last_hit].key_count > 0 and std.mem.startsWith(u8, src_at_key, slots[last_hit].prefix(0))) return last_hit;
+        if (slots[last_hit].valid and
+            slots[last_hit].key_count > 0 and
+            std.mem.startsWith(u8, src_at_key, slots[last_hit].prefix(0)))
+        {
+            return last_hit;
+        }
         inline for (0..num_slots) |i| {
-            if (slots[i].valid and slots[i].key_count > 0 and std.mem.startsWith(u8, src_at_key, slots[i].prefix(0))) {
+            if (slots[i].valid and
+                slots[i].key_count > 0 and
+                std.mem.startsWith(u8, src_at_key, slots[i].prefix(0)))
+            {
                 last_hit = i;
                 return i;
             }
@@ -152,7 +161,15 @@ pub const JsonParseTmpl = struct {
     pub fn hex4(s: []const u8) error{SyntaxError}!u16 {
         var v: u16 = 0;
         for (s[0..4]) |c| {
-            const d: u16 = if (c >= '0' and c <= '9') c - '0' else if (c >= 'a' and c <= 'f') c - 'a' + 10 else if (c >= 'A' and c <= 'F') c - 'A' + 10 else return error.SyntaxError;
+            const d: u16 =
+                if (c >= '0' and c <= '9')
+                    c - '0'
+                else if (c >= 'a' and c <= 'f')
+                    c - 'a' + 10
+                else if (c >= 'A' and c <= 'F')
+                    c - 'A' + 10
+                else
+                    return error.SyntaxError;
             v = (v << 4) | d;
         }
 

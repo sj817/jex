@@ -3,17 +3,13 @@
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
-const feat = _zls.feat;
 const Builtins = _zls.Builtins;
-const Collection = _zls.Collection;
 const Flow = _zls.Flow;
-const RegexBuiltin = _zls.RegexBuiltin;
 const String = _zls.String;
 const StringExtra = _zls.StringExtra;
+const StringSplitSearch = _zls.StringSplitSearch;
 const V = _zls.V;
-const boolean = _zls.boolean;
 const fail = _zls.fail;
-const num = _zls.num;
 const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
@@ -25,23 +21,36 @@ pub const StringCasePad = struct {
 
     fn changeCaseSlow(bytes: []const u8, start: usize, comptime lower: bool) V {
         const mem = if (use_arc) String.allocInline(bytes.len) else undefined;
-        const dst = if (use_arc) mem.dst else allocator.alloc(u8, bytes.len) catch @panic("out of memory");
+        const dst =
+            if (use_arc)
+                mem.dst
+            else
+                allocator.alloc(u8, bytes.len) catch @panic("out of memory");
         if (start > 0) @memcpy(dst[0..start], bytes[0..start]);
         var i = start;
         while (i + 8 <= bytes.len) : (i += 8) {
             const w = std.mem.readInt(u64, bytes[i..][0..8], .little);
             if ((w & 0x8080808080808080) != 0) fail("case conversion requires ASCII");
             const m = swarCaseMask(w, lower);
-            std.mem.writeInt(u64, dst[i..][0..8], if (lower) (w | (m >> 2)) else (w ^ (m >> 2)), .little);
+            const out_w = if (lower) (w | (m >> 2)) else (w ^ (m >> 2));
+            std.mem.writeInt(u64, dst[i..][0..8], out_w, .little);
         }
 
         while (i < bytes.len) : (i += 1) {
             const b = bytes[i];
             if (b >= 0x80) fail("case conversion requires ASCII");
-            dst[i] = if (lower) (if (b >= 'A' and b <= 'Z') b + 32 else b) else (if (b >= 'a' and b <= 'z') b - 32 else b);
+            if (lower) {
+                dst[i] = if (b >= 'A' and b <= 'Z') b + 32 else b;
+            } else {
+                dst[i] = if (b >= 'a' and b <= 'z') b - 32 else b;
+            }
         }
 
-        return if (use_arc) String.finishInline(mem, bytes.len, 1) else String.adopt(dst);
+        if (use_arc) {
+            return String.finishInline(mem, bytes.len, 1);
+        } else {
+            return String.adopt(dst);
+        }
     }
 
     fn changeCase(base: V, comptime lower: bool) V {
@@ -56,7 +65,11 @@ pub const StringCasePad = struct {
         while (i < bytes.len) : (i += 1) {
             const b = bytes[i];
             if (b >= 0x80) fail("case conversion requires ASCII");
-            if (if (lower) (b >= 'A' and b <= 'Z') else (b >= 'a' and b <= 'z')) {
+            const hit = if (lower)
+                (b >= 'A' and b <= 'Z')
+            else
+                (b >= 'a' and b <= 'z');
+            if (hit) {
                 return changeCaseSlow(bytes, i, lower);
             }
         }
@@ -73,7 +86,11 @@ pub const StringCasePad = struct {
         const target: usize = @intFromFloat(@min(raw, 64 * 1024 * 1024));
         const pad_arg = Builtins.arg(args, 1);
         var buf: [64]u8 = undefined;
-        const filler = if (pad_arg.isUndef()) Builtins.units(" ") else Builtins.units(Builtins.asText(pad_arg, &buf));
+        const filler =
+            if (pad_arg.isUndef())
+                Builtins.units(" ")
+            else
+                Builtins.units(Builtins.asText(pad_arg, &buf));
         defer allocator.free(filler);
 
         if (filler.len == 0) return Builtins.fromUnits(s);
@@ -129,7 +146,11 @@ pub const StringCasePad = struct {
         if (args.len == 1) {
             var buf: [64]u8 = undefined;
             const right = Builtins.asText(args[0], &buf);
-            return if (right.len == 0) base.read() else String.concat(bytes, right);
+            if (right.len == 0) {
+                return base.read();
+            } else {
+                return String.concat(bytes, right);
+            }
         }
 
         var out: std.ArrayList(u8) = .empty;
@@ -147,7 +168,11 @@ pub const StringCasePad = struct {
     fn utf8WsLenAt(bytes: []const u8, pos: usize) usize {
         const b0 = bytes[pos];
         if (b0 < 0x80) {
-            return if (isAsciiWs(b0)) 1 else 0;
+            if (isAsciiWs(b0)) {
+                return 1;
+            } else {
+                return 0;
+            }
         }
 
         if (b0 == 0xC2 and pos + 1 < bytes.len and bytes[pos + 1] == 0xA0) return 2;
@@ -156,7 +181,13 @@ pub const StringCasePad = struct {
         const b2 = bytes[pos + 2];
         return switch (b0) {
             0xE1 => if (b1 == 0x9A and b2 == 0x80) 3 else 0,
-            0xE2 => if (b1 == 0x80 and ((b2 >= 0x80 and b2 <= 0x8A) or b2 == 0xA8 or b2 == 0xA9 or b2 == 0xAF)) 3 else if (b1 == 0x81 and b2 == 0x9F) 3 else 0,
+            0xE2 => blk: {
+                const is_space_e2 = b2 >= 0x80 and b2 <= 0x8A;
+                const is_sep_e2 = b2 == 0xA8 or b2 == 0xA9 or b2 == 0xAF;
+                if (b1 == 0x80 and (is_space_e2 or is_sep_e2)) break :blk 3;
+                if (b1 == 0x81 and b2 == 0x9F) break :blk 3;
+                break :blk 0;
+            },
             0xE3 => if (b1 == 0x80 and b2 == 0x80) 3 else 0,
             0xEF => if (b1 == 0xBB and b2 == 0xBF) 3 else 0,
             else => 0,
@@ -166,7 +197,11 @@ pub const StringCasePad = struct {
     fn utf8WsLenEnd(bytes: []const u8, end: usize) usize {
         const last = bytes[end - 1];
         if (last < 0x80) {
-            return if (isAsciiWs(last)) 1 else 0;
+            if (isAsciiWs(last)) {
+                return 1;
+            } else {
+                return 0;
+            }
         }
 
         if (end >= 2 and bytes[end - 2] == 0xC2 and last == 0xA0) return 2;
@@ -216,203 +251,10 @@ pub const StringCasePad = struct {
         return String.sliceOf(base.asStr(), bytes[start..end]);
     }
 
-    fn fastFindPos(haystack: []const u8, start: usize, needle: []const u8) ?usize {
-        if (needle.len == 0) return @min(start, haystack.len);
-        if (start > haystack.len or needle.len > haystack.len - start) return null;
-        if (needle.len == 1) return std.mem.indexOfScalarPos(u8, haystack, start, needle[0]);
-
-        const last_idx, const max_pos = .{ needle.len - 1, haystack.len - needle.len };
-        const first_b, const last_b = .{ needle[0], needle[last_idx] };
-        const first_v: @Vector(16, u8) = @splat(first_b);
-        const last_v: @Vector(16, u8) = @splat(last_b);
-        var pos: usize = start;
-
-        while (pos + 16 <= max_pos + 1) : (pos += 16) {
-            const hv0: @Vector(16, u8) = haystack[pos..][0..16].*;
-            const hv1: @Vector(16, u8) = haystack[pos + last_idx ..][0..16].*;
-            var mask: u16 = @bitCast((hv0 == first_v) & (hv1 == last_v));
-            while (mask != 0) {
-                const hit = pos + @ctz(mask);
-                if (needle.len <= 2 or eq(u8, haystack[hit + 1 .. hit + last_idx], needle[1..last_idx])) {
-                    return hit;
-                }
-
-                mask &= mask - 1;
-            }
-        }
-
-        while (pos <= max_pos) {
-            const hit = std.mem.indexOfScalarPos(u8, haystack[0 .. max_pos + 1], pos, first_b) orelse return null;
-            if (haystack[hit + last_idx] == last_b and (needle.len <= 2 or eq(u8, haystack[hit + 1 .. hit + last_idx], needle[1..last_idx]))) {
-                return hit;
-            }
-
-            pos = hit + 1;
-        }
-
-        return null;
-    }
-
-    fn searchUtf8NoPos(comptime name: []const u8, bytes: []const u8, first: V) V {
-        if (first.isCol() and first.asCol().kind == .regexp)
-            return Flow.throwError("TypeError", "First argument must not be a regular expression");
-        var buf: [64]u8 = undefined;
-        const needle = Builtins.asText(first, &buf);
-        if (comptime eq(u8, name, "startsWith")) {
-            return boolean(std.mem.startsWith(u8, bytes, needle));
-        }
-
-        if (comptime eq(u8, name, "endsWith")) {
-            return boolean(std.mem.endsWith(u8, bytes, needle));
-        }
-
-        if (needle.len == 0) return boolean(true);
-        return boolean(fastFindPos(bytes, 0, needle) != null);
-    }
-
-    fn splitUtf8(base: V, first: V, second: V) ?V {
-        if (comptime feat.regex) {
-            if (first.isCol() and first.asCol().kind == .regexp) {
-                return null;
-            }
-        }
-
-        const raw = if (second.isUndef()) 4294967295.0 else Builtins.integer(second);
-        const limit: usize = if (std.math.isFinite(raw)) @intFromFloat(@mod(raw, 4294967296.0)) else 0;
-        if (limit == 0) return Collection.make(true, &.{});
-        if (first.isUndef()) return Collection.make(true, &.{base.read()});
-        var sbuf: [64]u8 = undefined;
-        const sep = Builtins.asText(first, &sbuf);
-        if (sep.len == 0) return null;
-        return splitSeq(u8, base, base.asStr().bytes, sep, limit);
-    }
-
-    fn splitSeq(comptime T: type, base: V, data: []const T, sep: []const T, limit: usize) V {
-        if (sep.len == 0) {
-            const n = @min(data.len, limit);
-            Collection.next_id += 1;
-            const col = Collection.create(.array, n, Collection.next_id);
-            for (0..n) |i| col.items[i] = if (T == u8) V.mk(V.TAG_CHAR1_STR, data[i]) else Builtins.fromUnits(data[i..][0..1]);
-            return V.makeCol(col);
-        }
-
-        if (sep.len == 1) {
-            const ch = sep[0];
-            var n: usize = 1;
-            if (limit > 1) {
-                for (data) |c| if (c == ch) {
-                    n += 1;
-                    if (n == limit) break;
-                };
-            }
-
-            Collection.next_id += 1;
-            const col = Collection.create(.array, n, Collection.next_id);
-            if (n == 1) {
-                const end = if (limit == 1) (std.mem.indexOfScalar(T, data, ch) orelse data.len) else data.len;
-                col.items[0] = if (end == data.len) base.read() else sliceValue(T, base, data[0..end]);
-                return V.makeCol(col);
-            }
-
-            var pos: usize = 0;
-            for (0..n) |i| {
-                const end = std.mem.indexOfScalarPos(T, data, pos, ch) orelse data.len;
-                col.items[i] = sliceValue(T, base, data[pos..end]);
-                pos = end + 1;
-            }
-
-            return V.makeCol(col);
-        }
-
-        var fields: std.ArrayList(V) = .empty;
-        defer fields.deinit(allocator);
-
-        if (comptime T == u8) {
-            var pos: usize = 0;
-            while (true) {
-                const end = fastFindPos(data, pos, sep) orelse data.len;
-                fields.append(allocator, if (pos == 0 and end == data.len) base.read() else sliceValue(u8, base, data[pos..end])) catch @panic("out of memory");
-                if (end == data.len or fields.items.len == limit) break;
-                pos = end + sep.len;
-            }
-
-            return Collection.make(true, fields.items);
-        }
-
-        var iter = std.mem.splitSequence(T, data, sep);
-        while (iter.next()) |field| {
-            fields.append(allocator, if (field.len == data.len) base.read() else sliceValue(T, base, field)) catch @panic("out of memory");
-            if (fields.items.len == limit) break;
-        }
-
-        return Collection.make(true, fields.items);
-    }
-
-    fn splitImpl(comptime T: type, base: V, data: []const T, first: V, second: V) ?V {
-        if (comptime T == u8 and feat.regex) {
-            if (first.isCol() and first.asCol().kind == .regexp) {
-                return null;
-            }
-        }
-
-        const raw = if (second.isUndef()) 4294967295.0 else Builtins.integer(second);
-        const limit: usize = if (std.math.isFinite(raw)) @intFromFloat(@mod(raw, 4294967296.0)) else 0;
-        if (limit == 0) return Collection.make(true, &.{});
-        if (first.isUndef()) return Collection.make(true, &.{base.read()});
-        if (comptime T == u16 and feat.regex) {
-            if (first.isCol() and first.asCol().kind == .regexp) {
-                return RegexBuiltin.stringSplit(data, first.asCol().data.regex.?, limit);
-            }
-        }
-        var sbuf: [64]u8 = undefined;
-        const sep_bytes = Builtins.asText(first, &sbuf);
-        if (T == u8) {
-            return if (if (first.isStr()) String.isAscii(first.asStr()) else Builtins.isAscii(sep_bytes)) splitSeq(u8, base, data, sep_bytes, limit) else null;
-        }
-
-        const sep = Builtins.units(sep_bytes);
-        defer allocator.free(sep);
-
-        return splitSeq(u16, base, data, sep, limit);
-    }
-
-    fn searchImpl(comptime T: type, comptime name: []const u8, data: []const T, first: V, second: V) V {
-        if (comptime eq(u8, name, "startsWith") or eq(u8, name, "endsWith") or eq(u8, name, "includes")) {
-            if (first.isCol() and first.asCol().kind == .regexp)
-                return Flow.throwError("TypeError", "First argument must not be a regular expression");
-        }
-
-        var buf: [64]u8 = undefined;
-        const raw_needle = Builtins.asText(first, &buf);
-        const needle_u16: []const u16 = if (T == u16) Builtins.units(raw_needle) else &.{};
-        defer if (T == u16) allocator.free(needle_u16);
-
-        const needle: []const T = if (T == u8) raw_needle else needle_u16;
-        if (comptime eq(u8, name, "lastIndexOf")) {
-            const limit = lastIndexLimit(second, data.len);
-            if (T == u8 and !(if (first.isStr()) String.isAscii(first.asStr()) else Builtins.isAscii(raw_needle))) {
-                return num(-1);
-            }
-
-            if (needle.len == 0) return Builtins.size(@min(limit, data.len));
-            if (needle.len > data.len) return num(-1);
-            return if (std.mem.findLast(T, data[0 .. @min(limit, data.len - needle.len) + needle.len], needle)) |i| Builtins.size(i) else num(-1);
-        }
-
-        const pos = Builtins.position(second, data.len, if (comptime eq(u8, name, "endsWith")) data.len else 0, false);
-        if (T == u8 and !(if (first.isStr()) String.isAscii(first.asStr()) else Builtins.isAscii(raw_needle))) {
-            return if (comptime eq(u8, name, "indexOf")) num(-1) else boolean(false);
-        }
-
-        if (comptime eq(u8, name, "startsWith")) {
-            return boolean(std.mem.startsWith(T, data[pos..], needle));
-        }
-
-        if (comptime eq(u8, name, "endsWith")) {
-            return boolean(std.mem.endsWith(T, data[0..pos], needle));
-        }
-
-        const found = if (comptime T == u8) fastFindPos(data, pos, needle) else if (needle.len == 0) pos else if (needle.len == 1) std.mem.indexOfScalarPos(T, data, pos, needle[0]) else std.mem.findPos(T, data, pos, needle);
-        return if (comptime eq(u8, name, "includes")) boolean(found != null) else if (found) |i| Builtins.size(i) else num(-1);
-    }
+    const fastFindPos = StringSplitSearch.fastFindPos;
+    const searchUtf8NoPos = StringSplitSearch.searchUtf8NoPos;
+    const splitUtf8 = StringSplitSearch.splitUtf8;
+    const splitSeq = StringSplitSearch.splitSeq;
+    const splitImpl = StringSplitSearch.splitImpl;
+    const searchImpl = StringSplitSearch.searchImpl;
 };

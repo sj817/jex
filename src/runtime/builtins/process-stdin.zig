@@ -74,7 +74,10 @@ pub const ProcessStdin = struct {
             return true;
         }
 
-        if (arg0.isStr() and (std.ascii.eqlIgnoreCase(arg0.asStr().bytes, "utf8") or std.ascii.eqlIgnoreCase(arg0.asStr().bytes, "utf-8"))) {
+        if (arg0.isStr() and
+            (std.ascii.eqlIgnoreCase(arg0.asStr().bytes, "utf8") or
+                std.ascii.eqlIgnoreCase(arg0.asStr().bytes, "utf-8")))
+        {
             enc = 0;
             return true;
         }
@@ -105,7 +108,11 @@ pub const ProcessStdin = struct {
 
         for (snap.items) |cb| {
             if (pending == null) {
-                (if (payload) |p| cb.asCall().call(&.{p.read()}) else cb.asCall().call(&.{})).drop();
+                const ret = if (payload) |p|
+                    cb.asCall().call(&.{p.read()})
+                else
+                    cb.asCall().call(&.{});
+                ret.drop();
             }
 
             cb.drop();
@@ -260,7 +267,9 @@ pub const ProcessStdin = struct {
         const chain_1: V = V.makeCall(.{ .code = noopChainThunk, .arity = 1, .named = 0, .env = null });
         const emit_fn: V = V.makeCall(.{ .code = noopEmitThunk, .arity = 2, .named = 0, .env = null });
         defer chain_fn.drop();
-        inline for (.{ "on", "addListener", "once", "off", "removeListener" }) |k| CollectionOps.define(self_v, str(k), chain_fn.read());
+        inline for (.{ "on", "addListener", "once", "off", "removeListener" }) |k| {
+            CollectionOps.define(self_v, str(k), chain_fn.read());
+        }
         CollectionOps.define(self_v, str("removeAllListeners"), chain_1);
         CollectionOps.define(self_v, str("emit"), emit_fn);
     }

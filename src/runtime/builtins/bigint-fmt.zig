@@ -150,7 +150,10 @@ pub const BigIntObj = struct {
             const hi: u64 = if (c.limbs.len > 1) c.limbs[1] else 0;
             break :blk lo | (hi << 32);
         };
-        return if (c.positive) mag else 0 -% mag;
+        return if (c.positive)
+            mag
+        else
+            0 -% mag;
     }
 
     fn toI64Wrap(self: *const BigIntObj) i64 {
@@ -168,18 +171,27 @@ pub const BigIntObj = struct {
     fn toF64(self: *const BigIntObj) f64 {
         if (self.isZero()) return 0.0;
         if (self.val.bitCountAbs() > 1024)
-            return if (self.val.isPositive()) std.math.inf(f64) else -std.math.inf(f64);
+            return if (self.val.isPositive())
+                std.math.inf(f64)
+            else
+                -std.math.inf(f64);
         return self.val.toFloat(f64, .nearest_even)[0];
     }
 
     fn cmpNumber(self: *const BigIntObj, n: f64) ?std.math.Order {
         if (std.math.isNan(n)) return null;
         if (std.math.isInf(n)) {
-            return if (n > 0) .lt else .gt;
+            return if (n > 0)
+                .lt
+            else
+                .gt;
         }
 
         if (self.val.bitCountAbs() > 1025) {
-            return if (self.val.isPositive()) .gt else .lt;
+            return if (self.val.isPositive())
+                .gt
+            else
+                .lt;
         }
 
         const int_part = @trunc(n);

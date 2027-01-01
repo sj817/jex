@@ -61,7 +61,11 @@ pub const PerfHist = struct {
             self.ensureSorted();
             const n_f: f64 = @floatFromInt(self.samples.items.len);
             const rank_f = @ceil((p / 100.0) * n_f);
-            const rank: usize = if (rank_f <= 1.0) 1 else @min(self.samples.items.len, @as(usize, @intFromFloat(rank_f)));
+            const rank: usize =
+                if (rank_f <= 1.0)
+                    1
+                else
+                    @min(self.samples.items.len, @as(usize, @intFromFloat(rank_f)));
             return @floatFromInt(self.samples.items[rank - 1]);
         }
 
@@ -131,14 +135,26 @@ pub const PerfHist = struct {
         const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return .undef;
         const other_v = Builtins.arg(frame.args, 0);
         if (!other_v.isCol() or other_v.asCol().kind != .object) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"other\" argument must be an instance of Histogram");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"other\" argument must be an instance of Histogram",
+            );
         }
 
         const id_sl = other_v.asCol().lookup("\x00hist_id") orelse {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"other\" argument must be an instance of Histogram");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"other\" argument must be an instance of Histogram",
+            );
         };
         if (!id_sl.*.isNum()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"other\" argument must be an instance of Histogram");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"other\" argument must be an instance of Histogram",
+            );
         }
 
         const other_id: u64 = @intFromFloat(id_sl.asNum());
@@ -174,7 +190,11 @@ pub const PerfHist = struct {
         const h = findHist(@intFromFloat(frame.env[0].asNum())) orelse return .undef;
         if (!h.enabled) return .undef;
         const now_ns = std.Io.Clock.awake.now(global_io).nanoseconds;
-        const delay_ns: i96 = if (now_ns > h.expected_ns) now_ns - h.expected_ns else 0;
+        const delay_ns: i96 =
+            if (now_ns > h.expected_ns)
+                now_ns - h.expected_ns
+            else
+                0;
         const sample: i64 = @intCast(@min(@max(delay_ns, 1), std.math.maxInt(i64)));
         h.recordVal(sample);
         h.expected_ns = now_ns + @as(i96, @intFromFloat(h.resolution_ms)) * std.time.ns_per_ms;
@@ -222,7 +242,8 @@ pub const PerfHist = struct {
         var pack: Pack = .{};
         defer pack.free();
 
-        pack.field(str("\x00tag"), str(if (is_eld) "IntervalHistogram" else "RecordableHistogram"));
+        const tag_name = if (is_eld) "IntervalHistogram" else "RecordableHistogram";
+        pack.field(str("\x00tag"), str(tag_name));
         pack.field(str("\x00hist_id"), id_v);
         pack.field(str("record"), Callable.make(histRecordFn, 1, 0, &.{id_v}));
         pack.field(str("recordDelta"), Callable.make(histRecordDeltaFn, 0, 0, &.{id_v}));
@@ -253,7 +274,11 @@ pub const PerfHist = struct {
         const opts_v = Builtins.arg(args, 0);
         if (!opts_v.isUndef() and !opts_v.isNil()) {
             if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"options\" argument must be of type object",
+                );
             }
 
             if (opts_v.asCol().lookup("lowest")) |sl| {
@@ -271,11 +296,23 @@ pub const PerfHist = struct {
             if (opts_v.asCol().lookup("figures")) |sl| {
                 if (!sl.*.isUndef()) {
                     if (!sl.*.isNum()) {
-                        return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.figures\" property must be of type number");
+                        return RtHelpers.throwCodeError(
+                            "TypeError",
+                            "ERR_INVALID_ARG_TYPE",
+                            "The \"options.figures\" property must be of type number",
+                        );
                     }
 
-                    if (!std.math.isFinite(sl.asNum()) or @trunc(sl.asNum()) != sl.asNum() or sl.asNum() < 1.0 or sl.asNum() > 5.0) {
-                        return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"options.figures\" is out of range");
+                    if (!std.math.isFinite(sl.asNum()) or
+                        @trunc(sl.asNum()) != sl.asNum() or
+                        sl.asNum() < 1.0 or
+                        sl.asNum() > 5.0)
+                    {
+                        return RtHelpers.throwCodeError(
+                            "RangeError",
+                            "ERR_OUT_OF_RANGE",
+                            "The value of \"options.figures\" is out of range",
+                        );
                     }
 
                     figures = @intFromFloat(sl.asNum());
@@ -283,13 +320,21 @@ pub const PerfHist = struct {
             }
 
             if (@as(i128, highest) < @as(i128, lowest) * 2) {
-                return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"options.highest\" is out of range");
+                return RtHelpers.throwCodeError(
+                    "RangeError",
+                    "ERR_OUT_OF_RANGE",
+                    "The value of \"options.highest\" is out of range",
+                );
             }
         }
 
         const id = next_id;
         next_id += 1;
-        histograms.append(allocator, .{ .id = id, .lowest = lowest, .highest = highest, .figures = figures }) catch @panic("out of memory");
+        histograms.append(
+            allocator,
+            .{ .id = id, .lowest = lowest, .highest = highest, .figures = figures },
+        ) catch
+            @panic("out of memory");
         return makeHistObj(id, false);
     }
 
@@ -300,17 +345,33 @@ pub const PerfHist = struct {
         const opts_v = Builtins.arg(args, 0);
         if (!opts_v.isUndef() and !opts_v.isNil()) {
             if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"options\" argument must be of type object",
+                );
             }
 
             if (opts_v.asCol().lookup("resolution")) |sl| {
                 if (!sl.*.isUndef()) {
                     if (!sl.*.isNum()) {
-                        return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options.resolution\" property must be of type number");
+                        return RtHelpers.throwCodeError(
+                            "TypeError",
+                            "ERR_INVALID_ARG_TYPE",
+                            "The \"options.resolution\" property must be of type number",
+                        );
                     }
 
-                    if (!std.math.isFinite(sl.asNum()) or @trunc(sl.asNum()) != sl.asNum() or sl.asNum() < 1.0 or sl.asNum() > 2_147_483_647.0) {
-                        return RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"options.resolution\" is out of range");
+                    if (!std.math.isFinite(sl.asNum()) or
+                        @trunc(sl.asNum()) != sl.asNum() or
+                        sl.asNum() < 1.0 or
+                        sl.asNum() > 2_147_483_647.0)
+                    {
+                        return RtHelpers.throwCodeError(
+                            "RangeError",
+                            "ERR_OUT_OF_RANGE",
+                            "The value of \"options.resolution\" is out of range",
+                        );
                     }
 
                     res_ms = sl.asNum();

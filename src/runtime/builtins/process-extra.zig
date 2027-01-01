@@ -35,9 +35,18 @@ pub const ProcessExtra = struct {
     const WinProcExtra = if (builtin.os.tag == .windows) struct {
         const GetProcMemFn = *const fn (*anyopaque, *PROCESS_MEMORY_COUNTERS, u32) callconv(.winapi) i32;
         extern "kernel32" fn GetCurrentProcess() callconv(.winapi) *anyopaque;
-        extern "kernel32" fn GetProcessTimes(hProcess: *anyopaque, lpCreationTime: *FILETIME, lpExitTime: *FILETIME, lpKernelTime: *FILETIME, lpUserTime: *FILETIME) callconv(.winapi) i32;
+        extern "kernel32" fn GetProcessTimes(
+            hProcess: *anyopaque,
+            lpCreationTime: *FILETIME,
+            lpExitTime: *FILETIME,
+            lpKernelTime: *FILETIME,
+            lpUserTime: *FILETIME,
+        ) callconv(.winapi) i32;
         extern "kernel32" fn GetModuleHandleA(lpModuleName: ?[*:0]const u8) callconv(.winapi) ?*anyopaque;
-        extern "kernel32" fn GetProcAddress(hModule: *anyopaque, lpProcName: [*:0]const u8) callconv(.winapi) ?*anyopaque;
+        extern "kernel32" fn GetProcAddress(
+            hModule: *anyopaque,
+            lpProcName: [*:0]const u8,
+        ) callconv(.winapi) ?*anyopaque;
         extern "kernel32" fn GetStdHandle(nStdHandle: u32) callconv(.winapi) ?*anyopaque;
         extern "kernel32" fn GetConsoleMode(hConsoleHandle: *anyopaque, lpMode: *u32) callconv(.winapi) i32;
     } else struct {};
@@ -48,7 +57,11 @@ pub const ProcessExtra = struct {
     var exit_code: ?u8 = null;
 
     fn getExitCode() V {
-        return if (exit_code) |c| num(@floatFromInt(c)) else .undef;
+        if (exit_code) |c| {
+            return num(@floatFromInt(c));
+        } else {
+            return .undef;
+        }
     }
 
     fn setExitCode(args: []const V) V {
@@ -61,7 +74,11 @@ pub const ProcessExtra = struct {
         }
 
         if (!v.isNum() and !v.isStr() and !v.isBool()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"code\" argument must be of type number");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"code\" argument must be of type number",
+            );
         }
 
         const c: u8 = @truncate(NumberBuiltin.toUint32(NumberBuiltin.toNumber(v)));
@@ -75,8 +92,16 @@ pub const ProcessExtra = struct {
     }
 
     fn tvToUs(tv: anytype) u64 {
-        const sec = if (comptime @hasField(@TypeOf(tv), "sec")) tv.sec else tv.tv_sec;
-        const usec = if (comptime @hasField(@TypeOf(tv), "usec")) tv.usec else tv.tv_usec;
+        const sec =
+            if (comptime @hasField(@TypeOf(tv), "sec"))
+                tv.sec
+            else
+                tv.tv_sec;
+        const usec =
+            if (comptime @hasField(@TypeOf(tv), "usec"))
+                tv.usec
+            else
+                tv.tv_usec;
         return @as(u64, @intCast(@max(sec, 0))) * 1_000_000 + @as(u64, @intCast(@max(usec, 0)));
     }
 
@@ -86,14 +111,18 @@ pub const ProcessExtra = struct {
             var exit_t: FILETIME = .{ .dwLowDateTime = 0, .dwHighDateTime = 0 };
             var kernel: FILETIME = .{ .dwLowDateTime = 0, .dwHighDateTime = 0 };
             var user: FILETIME = .{ .dwLowDateTime = 0, .dwHighDateTime = 0 };
-            if (WinProcExtra.GetProcessTimes(WinProcExtra.GetCurrentProcess(), &creation, &exit_t, &kernel, &user) != 0) {
+            const cur = WinProcExtra.GetCurrentProcess();
+            if (WinProcExtra.GetProcessTimes(cur, &creation, &exit_t, &kernel, &user) != 0) {
                 return .{ .user_us = filetimeToUs(user), .sys_us = filetimeToUs(kernel) };
             }
 
             return .{};
         }
 
-        if (comptime @hasDecl(std.c, "getrusage") and @hasDecl(std.c, "rusage") and @hasDecl(std.c, "RUSAGE")) {
+        if (comptime @hasDecl(std.c, "getrusage") and
+            @hasDecl(std.c, "rusage") and
+            @hasDecl(std.c, "RUSAGE"))
+        {
             var ru: std.c.rusage = std.mem.zeroes(std.c.rusage);
             if (std.c.getrusage(std.c.RUSAGE.SELF, &ru) == 0) {
                 return .{ .user_us = tvToUs(ru.utime), .sys_us = tvToUs(ru.stime) };
@@ -110,7 +139,8 @@ pub const ProcessExtra = struct {
             if (WinProcExtra.GetModuleHandleA("kernel32.dll")) |k32| {
                 if (WinProcExtra.GetProcAddress(k32, "K32GetProcessMemoryInfo")) |raw| {
                     const query_mem: WinProcExtra.GetProcMemFn = @ptrCast(@alignCast(raw));
-                    if (query_mem(WinProcExtra.GetCurrentProcess(), &pmc, @sizeOf(PROCESS_MEMORY_COUNTERS)) != 0) {
+                    const cur = WinProcExtra.GetCurrentProcess();
+                    if (query_mem(cur, &pmc, @sizeOf(PROCESS_MEMORY_COUNTERS)) != 0) {
                         return .{
                             .max_rss_kb = @as(u64, @intCast(pmc.PeakWorkingSetSize)) / 1024,
                             .minor_pf = pmc.PageFaultCount,
@@ -122,11 +152,18 @@ pub const ProcessExtra = struct {
             return .{};
         }
 
-        if (comptime @hasDecl(std.c, "getrusage") and @hasDecl(std.c, "rusage") and @hasDecl(std.c, "RUSAGE")) {
+        if (comptime @hasDecl(std.c, "getrusage") and
+            @hasDecl(std.c, "rusage") and
+            @hasDecl(std.c, "RUSAGE"))
+        {
             var ru: std.c.rusage = std.mem.zeroes(std.c.rusage);
             if (std.c.getrusage(std.c.RUSAGE.SELF, &ru) == 0) {
                 const raw_rss: u64 = @intCast(@max(ru.maxrss, 0));
-                const rss_kb: u64 = if (builtin.os.tag == .macos) raw_rss / 1024 else raw_rss;
+                const rss_kb: u64 =
+                    if (builtin.os.tag == .macos)
+                        raw_rss / 1024
+                    else
+                        raw_rss;
                 return .{ .max_rss_kb = rss_kb, .minor_pf = @intCast(@max(ru.minflt, 0)) };
             }
         }
@@ -136,16 +173,28 @@ pub const ProcessExtra = struct {
 
     fn readPrevField(obj: *Collection, key: []const u8) ?f64 {
         const slot = obj.lookup(key) orelse {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"previousValue\" property must be of type number");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"previousValue\" property must be of type number",
+            );
             return null;
         };
         if (!slot.*.isNum()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"previousValue\" property must be of type number");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"previousValue\" property must be of type number",
+            );
             return null;
         }
 
         if (!std.math.isFinite(slot.asNum()) or slot.asNum() < 0.0) {
-            _ = RtHelpers.throwCodeError("RangeError", "ERR_INVALID_ARG_VALUE", "The \"previousValue\" property is invalid");
+            _ = RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_INVALID_ARG_VALUE",
+                "The \"previousValue\" property is invalid",
+            );
             return null;
         }
 
@@ -161,7 +210,11 @@ pub const ProcessExtra = struct {
         const prev = Builtins.arg(args, 0);
         if (!prev.isUndef()) {
             if (!prev.isCol() or prev.asCol().kind != .object) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"previousValue\" argument must be of type object");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"previousValue\" argument must be of type object",
+                );
             }
 
             const pu = readPrevField(prev.asCol(), "user") orelse return .undef;
@@ -213,9 +266,17 @@ pub const ProcessExtra = struct {
             const invalid: *anyopaque = @ptrFromInt(@as(usize, @bitCast(@as(isize, -1))));
             if (handle == invalid) return .undef;
             var mode: u32 = 0;
-            return if (WinProcExtra.GetConsoleMode(handle, &mode) != 0) boolean(true) else .undef;
+            if (WinProcExtra.GetConsoleMode(handle, &mode) != 0) {
+                return boolean(true);
+            } else {
+                return .undef;
+            }
         }
 
-        return if (std.c.isatty(@intCast(fd)) != 0) boolean(true) else .undef;
+        if (std.c.isatty(@intCast(fd)) != 0) {
+            return boolean(true);
+        } else {
+            return .undef;
+        }
     }
 };

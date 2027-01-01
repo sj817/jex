@@ -43,11 +43,19 @@ pub const ProcessEvents = struct {
         defer Builtins.release(args);
 
         if (args.len < 2 or !args[0].isStr()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"event\" argument must be of type string");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"event\" argument must be of type string",
+            );
         }
 
         if (!args[1].isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"listener\" argument must be of type function",
+            );
         }
 
         const ev_name = args[0].asStr().bytes;
@@ -75,11 +83,19 @@ pub const ProcessEvents = struct {
         defer Builtins.release(args);
 
         if (args.len < 2 or !args[0].isStr()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"event\" argument must be of type string");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"event\" argument must be of type string",
+            );
         }
 
         if (!args[1].isCall()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"listener\" argument must be of type function");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"listener\" argument must be of type function",
+            );
         }
 
         const ev_name = args[0].asStr().bytes;
@@ -158,7 +174,11 @@ pub const ProcessEvents = struct {
         defer Builtins.release(args);
 
         if (args.len < 1 or !args[0].isStr()) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"event\" argument must be of type string");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"event\" argument must be of type string",
+            );
         }
 
         const had = emitSlice(args[0].asStr().bytes, args[1..]);
@@ -170,7 +190,11 @@ pub const ProcessEvents = struct {
 
         if (args.len < 1 or !args[0].isStr()) return num(0);
         const target = args[0].asStr().bytes;
-        const filter_cb: ?V = if (args.len > 1 and args[1].isCall()) args[1] else null;
+        const filter_cb: ?V =
+            if (args.len > 1 and args[1].isCall())
+                args[1]
+            else
+                null;
         var count: usize = 0;
         for (list.items) |item| {
             if (eq(u8, item.event, target) and (filter_cb == null or V.same(item.cb, filter_cb.?))) {

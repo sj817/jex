@@ -70,7 +70,7 @@ pub const TextCodecBuiltin = struct {
         return null;
     }
 
-    // WHATWG UTF-8 decoder with streaming incomplete-sequence buffering and maximal subpart U+FFFD replacement.
+    // WHATWG UTF-8 decoder with streaming buffering and maximal subpart U+FFFD replacement.
     fn decodeUtf8(bytes: []const u8, fatal: bool) ?[]u8 {
         var tmp: [4]u8 = undefined;
         var tmp_len: u8 = 0;
@@ -262,7 +262,11 @@ pub const TextCodecBuiltin = struct {
             );
         }
 
-        const owned: ?[]u8 = if (src_v.isUndef()) null else RtHelpers.toWebString(src_v);
+        const owned: ?[]u8 =
+            if (src_v.isUndef())
+                null
+            else
+                RtHelpers.toWebString(src_v);
         defer if (owned) |s| allocator.free(s);
 
         const src: []const u8 = owned orelse "";
@@ -290,7 +294,11 @@ pub const TextCodecBuiltin = struct {
         var stream = false;
         if (!opt.isUndef() and !opt.isNil()) {
             if (!opt.isCol() or opt.asCol().kind != .object) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"options\" argument must be of type object",
+                );
             }
 
             if (opt.asCol().lookup("stream")) |slot| stream = slot.truthy();
@@ -298,11 +306,14 @@ pub const TextCodecBuiltin = struct {
 
         if (stream and !use_arc) fail("TextDecoder stream mode requires ARC");
         const src = Builtins.arg(args, 0);
-        const in_bytes: []const u8 = if (src.isUndef()) &.{} else (BinaryViews.extractBytes(src) orelse return RtHelpers.throwCodeError(
-            "TypeError",
-            "ERR_INVALID_ARG_TYPE",
-            "The \"input\" argument must be an instance of ArrayBuffer or ArrayBufferView",
-        ));
+        const in_bytes: []const u8 = if (src.isUndef())
+            &.{}
+        else
+            (BinaryViews.extractBytes(src) orelse return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"input\" argument must be an instance of ArrayBuffer or ArrayBufferView",
+            ));
         var owned_comb: ?[]u8 = null;
         defer if (owned_comb) |b| allocator.free(b);
 
@@ -323,7 +334,11 @@ pub const TextCodecBuiltin = struct {
         }
 
         if (!tc.ignore_bom and !tc.bom_seen) {
-            if (stream and bytes.len > 0 and bytes.len < 3 and std.mem.startsWith(u8, "\xEF\xBB\xBF", bytes)) {
+            if (stream and
+                bytes.len > 0 and
+                bytes.len < 3 and
+                std.mem.startsWith(u8, "\xEF\xBB\xBF", bytes))
+            {
                 @memcpy(tc.pending_buf[0..bytes.len], bytes);
                 tc.pending_len = @intCast(bytes.len);
                 return str("");
@@ -349,7 +364,11 @@ pub const TextCodecBuiltin = struct {
                 tc.bom_seen = false;
             }
 
-            return RtHelpers.throwCodeError("TypeError", "ERR_ENCODING_INVALID_ENCODED_DATA", "The encoded data was not valid for encoding utf-8");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_ENCODING_INVALID_ENCODED_DATA",
+                "The encoded data was not valid for encoding utf-8",
+            );
         };
         if (!stream) {
             tc.pending_len = 0;
@@ -365,7 +384,10 @@ pub const TextCodecBuiltin = struct {
             if (comptime eq(u8, name, "encode")) {
                 const src = Builtins.arg(args, 0);
                 if (src.isUndef()) {
-                    return BufferBuiltin.makeFromRaw(allocator.alloc(u8, 0) catch @panic("out of memory"), false);
+                    return BufferBuiltin.makeFromRaw(
+                        allocator.alloc(u8, 0) catch @panic("out of memory"),
+                        false,
+                    );
                 }
 
                 return BufferBuiltin.makeFromRaw(RtHelpers.toWebString(src), false);

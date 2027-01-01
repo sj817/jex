@@ -22,7 +22,12 @@ var allocator: std.mem.Allocator = undefined;
 pub const ByteStorage = struct {
     data: []u8,
     detached: bool = false,
-    refs: if (use_arc) usize else void = if (use_arc) 1 else {},
+    refs: if (use_arc)
+        usize
+    else
+        void = if (use_arc)
+        1
+    else {},
 
     fn alloc(len: usize) *ByteStorage {
         const st = allocator.create(ByteStorage) catch @panic("out of memory");
@@ -66,7 +71,9 @@ pub const ByteView = struct {
     is_buffer: bool,
 
     fn slice(self: *const ByteView) []u8 {
-        if (self.storage.detached or self.offset > self.storage.data.len or self.len > self.storage.data.len - self.offset) {
+        const out_of_bounds = self.offset > self.storage.data.len or
+            self.len > self.storage.data.len - self.offset;
+        if (self.storage.detached or out_of_bounds) {
             return &.{};
         }
 
@@ -138,7 +145,11 @@ pub const BufferBuiltin = struct {
         if (eq(u8, low, "hex")) return .hex;
         if (eq(u8, low, "base64")) return .base64;
         if (eq(u8, low, "base64url")) return .base64url;
-        if (eq(u8, low, "utf16le") or eq(u8, low, "utf-16le") or eq(u8, low, "ucs2") or eq(u8, low, "ucs-2")) {
+        if (eq(u8, low, "utf16le") or eq(
+            u8,
+            low,
+            "utf-16le",
+        ) or eq(u8, low, "ucs2") or eq(u8, low, "ucs-2")) {
             return .utf16le;
         }
 
@@ -148,7 +159,10 @@ pub const BufferBuiltin = struct {
     pub inline fn hexNibble(c: u8) ?u8 {
         const v = hex_lut[c];
 
-        return if (v < 16) v else null;
+        return if (v < 16)
+            v
+        else
+            null;
     }
 
     inline fn isAscii64(bytes: []const u8) bool {
@@ -173,19 +187,37 @@ pub const BufferBuiltin = struct {
 
     fn makeFromRaw(bytes: []u8, is_buffer: bool) V {
         const view = allocator.create(ByteView) catch @panic("out of memory");
-        view.* = .{ .storage = ByteStorage.adopt(bytes), .offset = 0, .len = bytes.len, .is_buffer = is_buffer };
+        view.* = .{
+            .storage = ByteStorage.adopt(bytes),
+            .offset = 0,
+            .len = bytes.len,
+            .is_buffer = is_buffer,
+        };
         return Collection.makeBytes(view);
     }
 
     fn viewFromArrayBuffer(ab: *ArrayBufferObj, args: []const V, is_buffer: bool) V {
         const total = ab.storage.data.len;
-        const off = BinaryViews.parseOptInt(Builtins.arg(args, 1), total, "Start offset is outside the bounds of the buffer") orelse return .undef;
+        const off = BinaryViews.parseOptInt(
+            Builtins.arg(args, 1),
+            total,
+            "Start offset is outside the bounds of the buffer",
+        ) orelse return .undef;
         const rem = total - off;
         const len_arg = Builtins.arg(args, 2);
-        const count = if (len_arg.isUndef()) rem else BinaryViews.parseNonNegInt(len_arg, rem, "Invalid typed array length") orelse return .undef;
+        const count = if (len_arg.isUndef())
+            rem
+        else
+            BinaryViews.parseNonNegInt(len_arg, rem, "Invalid typed array length") orelse return .undef;
         const vs = BinaryViews.viewStorage(ab, off, count);
         const view = allocator.create(ByteView) catch @panic("out of memory");
-        view.* = .{ .storage = vs.st, .offset = vs.off, .logical_offset = off, .len = count, .is_buffer = is_buffer };
+        view.* = .{
+            .storage = vs.st,
+            .offset = vs.off,
+            .logical_offset = off,
+            .len = count,
+            .is_buffer = is_buffer,
+        };
         return Collection.makeBytes(view);
     }
 
@@ -200,7 +232,10 @@ pub const BufferBuiltin = struct {
         if (first.isCol() and first.asCol().kind == .array_buffer)
             return viewFromArrayBuffer(first.asCol().data.array_buffer.?, args, false);
         if (first.isCol() and first.asCol().kind == .bytes) {
-            return makeFromRaw(allocator.dupe(u8, first.asCol().data.bytes.?.slice()) catch @panic("out of memory"), false);
+            return makeFromRaw(
+                allocator.dupe(u8, first.asCol().data.bytes.?.slice()) catch @panic("out of memory"),
+                false,
+            );
         }
 
         if (Iterator.canIterate(first) and !first.isStr()) {
@@ -267,7 +302,10 @@ pub const BufferBuiltin = struct {
         if (first.isCol() and first.asCol().kind == .array_buffer)
             return viewFromArrayBuffer(first.asCol().data.array_buffer.?, args, true);
         if (first.isCol() and first.asCol().kind == .bytes) {
-            return makeFromRaw(allocator.dupe(u8, first.asCol().data.bytes.?.slice()) catch @panic("out of memory"), true);
+            return makeFromRaw(
+                allocator.dupe(u8, first.asCol().data.bytes.?.slice()) catch @panic("out of memory"),
+                true,
+            );
         }
 
         if (Iterator.canIterate(first)) {
@@ -286,7 +324,10 @@ pub const BufferBuiltin = struct {
             return makeFromRaw(out.toOwnedSlice(allocator) catch @panic("out of memory"), true);
         }
 
-        return Flow.throwError("TypeError", "First argument must be a string, Buffer, Uint8Array, or iterable");
+        return Flow.throwError(
+            "TypeError",
+            "First argument must be a string, Buffer, Uint8Array, or iterable",
+        );
     }
 
     fn toJson(view: *const ByteView) V {
@@ -303,7 +344,10 @@ pub const BufferBuiltin = struct {
         }
 
         if (eq(u8, name, "byteOffset")) {
-            return Builtins.size(if (view.storage.detached) 0 else view.logical_offset);
+            return Builtins.size(if (view.storage.detached)
+                0
+            else
+                view.logical_offset);
         }
 
         if (eq(u8, name, "BYTES_PER_ELEMENT")) return num(1);
@@ -313,7 +357,10 @@ pub const BufferBuiltin = struct {
 
         if (Objects.arrayIndex(name)) |idx| {
             const s = view.slice();
-            return if (idx < s.len) num(@floatFromInt(s[idx])) else .undef;
+            return if (idx < s.len)
+                num(@floatFromInt(s[idx]))
+            else
+                .undef;
         }
 
         const members = [_][]const u8{

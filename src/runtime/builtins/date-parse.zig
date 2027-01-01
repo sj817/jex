@@ -97,8 +97,17 @@ pub const DateParse = struct {
             } else return null;
         }
 
-        const day_num = DateBuiltin.makeDay(@floatFromInt(year), @floatFromInt(month - 1), @floatFromInt(day));
-        const time_num = DateBuiltin.makeTime(@floatFromInt(hour), @floatFromInt(minute), @floatFromInt(second), @floatFromInt(ms));
+        const day_num = DateBuiltin.makeDay(
+            @floatFromInt(year),
+            @floatFromInt(month - 1),
+            @floatFromInt(day),
+        );
+        const time_num = DateBuiltin.makeTime(
+            @floatFromInt(hour),
+            @floatFromInt(minute),
+            @floatFromInt(second),
+            @floatFromInt(ms),
+        );
         const combined = day_num * DateBuiltin.ms_per_day + time_num;
         if (has_tz) return DateBuiltin.timeClip(combined - tz_offset_ms);
         return DateBuiltin.timeClip(DateBuiltin.localToUtc(combined));
@@ -119,7 +128,9 @@ pub const DateParse = struct {
     }
 
     fn parseMonthName(s: []const u8) ?i64 {
-        const names = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+        const names = [
+            _
+        ][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
         if (s.len < 3) return null;
         for (names, 0..) |name, idx| {
             if (std.ascii.eqlIgnoreCase(s[0..3], name)) return @intCast(idx);
@@ -147,7 +158,10 @@ pub const DateParse = struct {
         const day = parseDigits(day_s) orelse return null;
         const month = parseMonthName(mon_s) orelse return null;
         const year_neg = year_s.len > 0 and year_s[0] == '-';
-        const year_abs = parseDigits(if (year_neg) year_s[1..] else year_s) orelse return null;
+        const year_abs = parseDigits(if (year_neg)
+            year_s[1..]
+        else
+            year_s) orelse return null;
         const year: i64 = if (year_neg) -year_abs else year_abs;
 
         if (time_s.len != 8 or time_s[2] != ':' or time_s[5] != ':') return null;
@@ -157,9 +171,17 @@ pub const DateParse = struct {
         if (day < 1 or day > 31 or hour > 23 or minute > 59 or second > 59) return null;
 
         const day_num = DateBuiltin.makeDay(@floatFromInt(year), @floatFromInt(month), @floatFromInt(day));
-        const combined = day_num * DateBuiltin.ms_per_day + DateBuiltin.makeTime(@floatFromInt(hour), @floatFromInt(minute), @floatFromInt(second), 0);
+        const combined = day_num * DateBuiltin.ms_per_day + DateBuiltin.makeTime(
+            @floatFromInt(hour),
+            @floatFromInt(minute),
+            @floatFromInt(second),
+            0,
+        );
         if (tz_s) |tz| {
-            if (std.ascii.eqlIgnoreCase(tz, "GMT") or std.ascii.eqlIgnoreCase(tz, "UTC") or std.ascii.eqlIgnoreCase(tz, "Z"))
+            if (std.ascii.eqlIgnoreCase(
+                tz,
+                "GMT",
+            ) or std.ascii.eqlIgnoreCase(tz, "UTC") or std.ascii.eqlIgnoreCase(tz, "Z"))
                 return DateBuiltin.timeClip(combined);
             if (tz.len >= 5 and (tz[0] == '+' or tz[0] == '-')) {
                 const sign: f64 = if (tz[0] == '-') -1.0 else 1.0;

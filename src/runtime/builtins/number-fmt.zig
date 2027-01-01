@@ -20,7 +20,11 @@ pub const NumberFmt = struct {
 
     fn toIntOrInf(v: V) f64 {
         const x = NumberBuiltin.toNumber(v);
-        return if (std.math.isNan(x)) 0.0 else @trunc(x);
+        if (std.math.isNan(x)) {
+            return 0.0;
+        } else {
+            return @trunc(x);
+        }
     }
 
     fn powSmall(base_val: u32, exp: usize) Big {
@@ -36,7 +40,11 @@ pub const NumberFmt = struct {
         const bits: u64 = @bitCast(mag);
         const raw_exp: u11 = @truncate(bits >> 52);
         const raw_mant: u64 = bits & 0x000FFFFFFFFFFFFF;
-        const mant: u64 = if (raw_exp == 0) raw_mant else (@as(u64, 1) << 52) | raw_mant;
+        const mant: u64 =
+            if (raw_exp == 0)
+                raw_mant
+            else
+                (@as(u64, 1) << 52) | raw_mant;
         const bin_exp: i32 = if (raw_exp == 0) -1074 else @as(i32, raw_exp) - 1075;
 
         var e: i32 = @intFromFloat(@floor(@log10(mag)));
@@ -126,7 +134,8 @@ pub const NumberFmt = struct {
         }
 
         out.append(allocator, 'e') catch @panic("out of memory");
-        out.append(allocator, if (exp10 >= 0) '+' else '-') catch @panic("out of memory");
+        const sign_ch: u8 = if (exp10 >= 0) '+' else '-';
+        out.append(allocator, sign_ch) catch @panic("out of memory");
         var ebuf: [16]u8 = undefined;
         const abs_e: u32 = @abs(exp10);
         const es = std.fmt.bufPrint(&ebuf, "{d}", .{abs_e}) catch unreachable;
@@ -158,7 +167,9 @@ pub const NumberFmt = struct {
         const has_digits = args.len > 0 and !args[0].isUndef();
         const raw_f = if (has_digits) toIntOrInf(args[0]) else 0.0;
         if (std.math.isNan(n)) return str("NaN");
-        if (std.math.isInf(n)) return str(if (n < 0) "-Infinity" else "Infinity");
+        if (std.math.isInf(n)) {
+            return str(if (n < 0) "-Infinity" else "Infinity");
+        }
         if (has_digits and (!std.math.isFinite(raw_f) or raw_f < 0 or raw_f > 100))
             return Flow.throwError("RangeError", "toExponential() argument must be between 0 and 100");
         if (n == 0) {
@@ -196,7 +207,9 @@ pub const NumberFmt = struct {
 
         const raw_p = toIntOrInf(args[0]);
         if (std.math.isNan(n)) return str("NaN");
-        if (std.math.isInf(n)) return str(if (n < 0) "-Infinity" else "Infinity");
+        if (std.math.isInf(n)) {
+            return str(if (n < 0) "-Infinity" else "Infinity");
+        }
         if (!std.math.isFinite(raw_p) or raw_p < 1 or raw_p > 100)
             return Flow.throwError("RangeError", "toPrecision() argument must be between 1 and 100");
         const p: usize = @intFromFloat(raw_p);
@@ -245,7 +258,11 @@ pub const NumberFmt = struct {
     fn substr(s: []const u16, args: []const V) V {
         const limit: f64 = @floatFromInt(s.len);
         const start_arg = Builtins.arg(args, 0);
-        const raw_s = if (start_arg.isUndef()) 0.0 else NumberBuiltin.toNumber(start_arg);
+        const raw_s =
+            if (start_arg.isUndef())
+                0.0
+            else
+                NumberBuiltin.toNumber(start_arg);
         var start_f: f64 = if (std.math.isNan(raw_s)) 0.0 else @trunc(raw_s);
         if (start_f < 0) {
             start_f += limit;
@@ -333,9 +350,19 @@ pub const NumberFmt = struct {
             defer len_v.drop();
 
             if (pending != null) return .undef;
-            const raw_len = if (len_v.isUndef()) 0.0 else NumberBuiltin.toNumber(len_v);
+            const raw_len =
+                if (len_v.isUndef())
+                    0.0
+                else
+                    NumberBuiltin.toNumber(len_v);
             const int_len = if (std.math.isNan(raw_len)) 0.0 else @trunc(raw_len);
-            const count: usize = if (int_len <= 0) 0 else if (!std.math.isFinite(int_len)) 4294967295 else @intFromFloat(@min(int_len, 4294967295.0));
+            const count: usize =
+                if (int_len <= 0)
+                    0
+                else if (!std.math.isFinite(int_len))
+                    4294967295
+                else
+                    @intFromFloat(@min(int_len, 4294967295.0));
             for (0..count) |k| {
                 const seg = Collection.getBorrowed(raw_val, Builtins.size(k));
                 defer seg.drop();

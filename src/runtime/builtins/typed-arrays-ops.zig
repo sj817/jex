@@ -3,16 +3,14 @@
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
-const ArrayBufferObj = _zls.ArrayBufferObj;
 const BigIntTypedArray = _zls.BigIntTypedArray;
 const BinaryViews = _zls.BinaryViews;
 const BufferEs2025 = _zls.BufferEs2025;
-const BufferExtra = _zls.BufferExtra;
 const Builtins = _zls.Builtins;
 const ByteStorage = _zls.ByteStorage;
 const Callable = _zls.Callable;
 const Collection = _zls.Collection;
-const DataViewObj = _zls.DataViewObj;
+const DataViewOps = _zls.DataViewOps;
 const Flow = _zls.Flow;
 const NumberBuiltin = _zls.NumberBuiltin;
 const RtHelpers = _zls.RtHelpers;
@@ -36,7 +34,11 @@ pub const BinaryViewsOps = struct {
     const viewStorage = BinaryViews.viewStorage;
 
     fn taJoin(ta: *const TypedArrayObj, sep_arg: V) V {
-        const owned: ?[]u8 = if (sep_arg.isUndef()) null else RtHelpers.toWebString(sep_arg);
+        const owned: ?[]u8 =
+            if (sep_arg.isUndef())
+                null
+            else
+                RtHelpers.toWebString(sep_arg);
         defer if (owned) |s| allocator.free(s);
 
         var out: std.ArrayList(u8) = .empty;
@@ -48,24 +50,37 @@ pub const BinaryViewsOps = struct {
             }
 
             var nbuf: [64]u8 = undefined;
-            out.appendSlice(allocator, Builtins.asText(num(ta.getElem(i)), &nbuf)) catch @panic("out of memory");
+            out.appendSlice(allocator, Builtins.asText(num(ta.getElem(i)), &nbuf)) catch
+                @panic("out of memory");
         }
 
-        return if (out.items.len == 0) str("") else String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
+        if (out.items.len == 0) {
+            return str("");
+        } else {
+            return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
+        }
     }
 
     fn taSearch(comptime name: []const u8, ta: *const TypedArrayObj, args: []const V) V {
         const needle = Builtins.arg(args, 0);
         const is_inc = comptime eq(u8, name, "includes");
         if (!needle.isNum() or ta.len == 0) {
-            return if (is_inc) boolean(false) else num(-1);
+            if (is_inc) {
+                return boolean(false);
+            } else {
+                return num(-1);
+            }
         }
 
         const target = needle.asNum();
         if (comptime eq(u8, name, "lastIndexOf")) {
             if (std.math.isNan(target)) return num(-1);
             const lim: f64 = @floatFromInt(ta.len);
-            const raw = if (args.len < 2) lim - 1.0 else NumberBuiltin.toNumber(args[1]);
+            const raw =
+                if (args.len < 2)
+                    lim - 1.0
+                else
+                    NumberBuiltin.toNumber(args[1]);
             var from = if (std.math.isNan(raw)) 0.0 else @trunc(raw);
             if (from < 0) from += lim;
             if (from < 0) return num(-1);
@@ -80,18 +95,28 @@ pub const BinaryViewsOps = struct {
         if (target_nan and !is_inc) return num(-1);
         for (Builtins.position(Builtins.arg(args, 1), ta.len, 0, true)..ta.len) |i| {
             const x = ta.getElem(i);
-            if (if (target_nan) std.math.isNan(x) else x == target) {
-                return if (is_inc) boolean(true) else Builtins.size(i);
+            const matched = if (target_nan) std.math.isNan(x) else x == target;
+            if (matched) {
+                if (is_inc) {
+                    return boolean(true);
+                } else {
+                    return Builtins.size(i);
+                }
             }
         }
 
-        return if (is_inc) boolean(false) else num(-1);
+        if (is_inc) {
+            return boolean(false);
+        } else {
+            return num(-1);
+        }
     }
 
     fn taSet(ta: *TypedArrayObj, args: []const V) V {
         if (!use_arc) fail("TypedArray mutation requires ARC");
         const src = Builtins.arg(args, 0);
-        const off = parseOptInt(Builtins.arg(args, 1), ta.len, "Offset is out of bounds") orelse return .undef;
+        const off = parseOptInt(Builtins.arg(args, 1), ta.len, "Offset is out of bounds") orelse
+            return .undef;
         if (!src.isCol()) {
             return Flow.throwError("TypeError", "set source must be an array or TypedArray");
         }
@@ -114,7 +139,11 @@ pub const BinaryViewsOps = struct {
         if (c.kind == .bytes) {
             const sb = c.data.bytes.?.slice();
             if (sb.len > cap) return Flow.throwError("RangeError", "Offset is out of bounds");
-            const tmp: ?[]u8 = if (c.data.bytes.?.storage == ta.storage) allocator.dupe(u8, sb) catch @panic("out of memory") else null;
+            const tmp: ?[]u8 =
+                if (c.data.bytes.?.storage == ta.storage)
+                    allocator.dupe(u8, sb) catch @panic("out of memory")
+                else
+                    null;
             defer if (tmp) |buf| allocator.free(buf);
 
             for (tmp orelse sb, 0..) |b, i| ta.writeNumber(off + i, @floatFromInt(b));
@@ -175,7 +204,9 @@ pub const BinaryViewsOps = struct {
                 return .undef;
             }
 
-            if (comptime eq(u8, name, "forEach")) res.drop() else if (comptime eq(u8, name, "map")) {
+            if (comptime eq(u8, name, "forEach")) {
+                res.drop();
+            } else if (comptime eq(u8, name, "map")) {
                 defer res.drop();
 
                 kept.append(allocator, NumberBuiltin.toNumber(res)) catch @panic("out of memory");
@@ -186,7 +217,11 @@ pub const BinaryViewsOps = struct {
                     if (res.truthy()) kept.append(allocator, x) catch @panic("out of memory");
                 } else if (comptime eq(u8, name, "every")) {
                     if (!res.truthy()) return boolean(false);
-                } else if (res.truthy()) return if (comptime eq(u8, name, "some")) boolean(true) else if (comptime eq(u8, name, "find")) num(x) else Builtins.size(i);
+                } else if (res.truthy()) {
+                    if (comptime eq(u8, name, "some")) return boolean(true);
+                    if (comptime eq(u8, name, "find")) return num(x);
+                    return Builtins.size(i);
+                }
             }
         }
 
@@ -196,7 +231,10 @@ pub const BinaryViewsOps = struct {
             return Collection.makeTypedArray(out);
         }
 
-        return if (comptime eq(u8, name, "some")) boolean(false) else if (comptime eq(u8, name, "every")) boolean(true) else if (comptime eq(u8, name, "findIndex")) num(-1) else .undef;
+        if (comptime eq(u8, name, "some")) return boolean(false);
+        if (comptime eq(u8, name, "every")) return boolean(true);
+        if (comptime eq(u8, name, "findIndex")) return num(-1);
+        return .undef;
     }
 
     fn compareNum(x: f64, y: f64, cmp: ?Callable) ?i8 {
@@ -206,25 +244,35 @@ pub const BinaryViewsOps = struct {
 
             if (pending != null) return null;
             const n = NumberBuiltin.toNumber(res);
-            return if (n < 0) -1 else if (n > 0) 1 else 0;
+            if (n < 0) return -1;
+            if (n > 0) return 1;
+            return 0;
         }
 
         const xn = std.math.isNan(x);
         const yn = std.math.isNan(y);
         if (xn or yn) {
-            return if (xn and yn) 0 else if (xn) 1 else -1;
+            if (xn and yn) return 0;
+            if (xn) return 1;
+            return -1;
         }
         if (x != y) {
             return if (x < y) -1 else 1;
         }
 
-        return if (x == 0 and std.math.signbit(x) != std.math.signbit(y)) (if (std.math.signbit(x)) -1 else 1) else 0;
+        if (x == 0 and std.math.signbit(x) != std.math.signbit(y)) {
+            return (if (std.math.signbit(x)) -1 else 1);
+        } else {
+            return 0;
+        }
     }
 
     fn mergeSortNums(items: []f64, tmp: []f64, cmp: ?Callable) bool {
         if (items.len <= 1) return true;
         const mid = items.len / 2;
-        if (!mergeSortNums(items[0..mid], tmp[0..mid], cmp) or !mergeSortNums(items[mid..], tmp[mid..], cmp)) {
+        if (!mergeSortNums(items[0..mid], tmp[0..mid], cmp) or
+            !mergeSortNums(items[mid..], tmp[mid..], cmp))
+        {
             return false;
         }
 
@@ -248,16 +296,33 @@ pub const BinaryViewsOps = struct {
     fn taSort(base: V, ta: *TypedArrayObj, args: []const V, in_place: bool) V {
         if (in_place and !use_arc) fail("TypedArray mutation requires ARC");
         const cmp_arg = Builtins.arg(args, 0);
-        const cmp: ?Callable = if (cmp_arg.isUndef()) null else if (cmp_arg.isCall()) cmp_arg.asCall() else return Flow.throwError("TypeError", "The comparison function must be either a function or undefined");
+        const cmp: ?Callable =
+            if (cmp_arg.isUndef())
+                null
+            else if (cmp_arg.isCall())
+                cmp_arg.asCall()
+            else
+                return Flow.throwError(
+                    "TypeError",
+                    "The comparison function must be either a function or undefined",
+                );
         const buf = allocator.alloc(f64, ta.len * 2) catch @panic("out of memory");
         defer allocator.free(buf);
 
         const vals = buf[0..ta.len];
         for (0..ta.len) |i| vals[i] = ta.getElem(i);
         if (!mergeSortNums(vals, buf[ta.len..], cmp)) return .undef;
-        const dst = if (in_place) ta else TypedArrayObj.createZero(ta.elem_kind, ta.len);
+        const dst =
+            if (in_place)
+                ta
+            else
+                TypedArrayObj.createZero(ta.elem_kind, ta.len);
         for (vals, 0..) |x, i| dst.writeNumber(i, x);
-        return if (in_place) base.read() else Collection.makeTypedArray(dst);
+        if (in_place) {
+            return base.read();
+        } else {
+            return Collection.makeTypedArray(dst);
+        }
     }
 
     fn taReverse(base: V, ta: *TypedArrayObj, in_place: bool) V {
@@ -275,7 +340,11 @@ pub const BinaryViewsOps = struct {
             @memcpy(s[j * es ..][0..es], tmp[0..es]);
         }
 
-        return if (in_place) base.read() else Collection.makeTypedArray(dst);
+        if (in_place) {
+            return base.read();
+        } else {
+            return Collection.makeTypedArray(dst);
+        }
     }
 
     fn taMethod(comptime name: []const u8, base: V, args: []const V) V {
@@ -285,7 +354,11 @@ pub const BinaryViewsOps = struct {
         }
 
         if (comptime eq(u8, name, "at")) {
-            return if (Builtins.at(Builtins.arg(args, 0), ta.len)) |idx| num(ta.getElem(idx)) else .undef;
+            if (Builtins.at(Builtins.arg(args, 0), ta.len)) |idx| {
+                return num(ta.getElem(idx));
+            } else {
+                return .undef;
+            }
         }
 
         if (comptime eq(u8, name, "subarray") or eq(u8, name, "slice")) {
@@ -298,8 +371,13 @@ pub const BinaryViewsOps = struct {
             const count = end -| start;
             const es = TypedArrayObj.elemSize(ta.elem_kind);
             const bs = ta.byteSlice();
-            const raw = if (bs.len >= (start + count) * es) allocator.dupe(u8, bs[start * es ..][0 .. count * es]) catch @panic("out of memory") else allocator.alloc(u8, 0) catch @panic("out of memory");
-            return Collection.makeTypedArray(TypedArrayObj.initObj(ByteStorage.adopt(raw), 0, 0, raw.len / es, ta.elem_kind));
+            const raw =
+                if (bs.len >= (start + count) * es)
+                    allocator.dupe(u8, bs[start * es ..][0 .. count * es]) catch @panic("out of memory")
+                else
+                    allocator.alloc(u8, 0) catch @panic("out of memory");
+            const st = ByteStorage.adopt(raw);
+            return Collection.makeTypedArray(TypedArrayObj.initObj(st, 0, 0, raw.len / es, ta.elem_kind));
         }
 
         if (comptime eq(u8, name, "set")) return taSet(ta, args);
@@ -321,11 +399,23 @@ pub const BinaryViewsOps = struct {
         }
 
         if (comptime eq(u8, name, "join") or eq(u8, name, "toString")) {
-            return taJoin(ta, if (comptime eq(u8, name, "join")) Builtins.arg(args, 0) else .undef);
+            const sep: V = if (comptime eq(u8, name, "join"))
+                Builtins.arg(args, 0)
+            else
+                .undef;
+            return taJoin(ta, sep);
         }
 
         if (comptime eq(u8, name, "keys") or eq(u8, name, "values") or eq(u8, name, "entries"))
-            return taMakeIter(ta, if (comptime eq(u8, name, "keys")) .keys else if (comptime eq(u8, name, "values")) .values else .entries);
+            return taMakeIter(
+                ta,
+                if (comptime eq(u8, name, "keys"))
+                    .keys
+                else if (comptime eq(u8, name, "values"))
+                    .values
+                else
+                    .entries,
+            );
         if (comptime eq(u8, name, "reverse") or eq(u8, name, "toReversed")) {
             return taReverse(base, ta, comptime eq(u8, name, "reverse"));
         }
@@ -335,70 +425,13 @@ pub const BinaryViewsOps = struct {
         }
 
         if (comptime eq(u8, name, "reduce")) return taReduce(base, ta, args);
-        inline for (.{ "forEach", "map", "filter", "some", "every", "find", "findIndex" }) |m| if (comptime eq(u8, name, m)) return taIterate(name, base, ta, args);
+        inline for (.{ "forEach", "map", "filter", "some", "every", "find", "findIndex" }) |m| {
+            if (comptime eq(u8, name, m)) return taIterate(name, base, ta, args);
+        }
         fail("unsupported TypedArray method");
     }
 
-    fn dataViewNew(args: []const V) V {
-        defer Builtins.release(args);
-
-        const first = Builtins.arg(args, 0);
-        if (!first.isCol() or first.asCol().kind != .array_buffer)
-            return Flow.throwError("TypeError", "First argument to DataView constructor must be an ArrayBuffer");
-        const ab = first.asCol().data.array_buffer.?;
-        const total = ab.storage.data.len;
-        const byte_off = parseOptInt(Builtins.arg(args, 1), total, "Start offset is outside the bounds of the buffer") orelse return .undef;
-        const len_arg = Builtins.arg(args, 2);
-        const byte_len = if (len_arg.isUndef()) total - byte_off else parseNonNegInt(len_arg, total - byte_off, "Invalid DataView length") orelse return .undef;
-        const vs = viewStorage(ab, byte_off, byte_len);
-        return Collection.makeDataView(DataViewObj.initObj(vs.st, vs.off, byte_off, byte_len));
-    }
-
-    fn dvGetProperty(dv: *const DataViewObj, name: []const u8) V {
-        const det = dv.storage.detached;
-        if (eq(u8, name, "buffer")) {
-            return Collection.makeArrayBuffer(ArrayBufferObj.fromStorage(dv.storage));
-        }
-
-        if (eq(u8, name, "byteLength")) return Builtins.size(if (det) 0 else dv.byte_len);
-        if (eq(u8, name, "byteOffset")) {
-            return Builtins.size(if (det) 0 else dv.logical_offset);
-        }
-
-        if (name.len > 3 and (eq(u8, name[0..3], "get") or eq(u8, name[0..3], "set"))) {
-            for (dv_suffixes) |suf| if (eq(u8, name[3..], suf)) fail("DataView methods require direct calls");
-            if (eq(u8, name[3..], "BigInt64") or eq(u8, name[3..], "BigUint64")) {
-                fail("DataView methods require direct calls");
-            }
-        }
-
-        return .undef;
-    }
-
-    fn dvMethod(comptime name: []const u8, base: V, args: []const V) V {
-        if (BufferExtra.dvBigIntMethod(name, base, args)) |res| return res;
-        inline for (dv_suffixes, dv_kinds) |suf, kind| {
-            if (comptime eq(u8, name, "get" ++ suf) or eq(u8, name, "set" ++ suf)) {
-                const s = base.asCol().data.data_view.?.slice();
-                const width = TypedArrayObj.elemSize(kind);
-                if (s.len < width) {
-                    return Flow.throwError("RangeError", "Offset is outside the bounds of the DataView");
-                }
-
-                const off = parseOptInt(Builtins.arg(args, 0), s.len - width, "Offset is outside the bounds of the DataView") orelse return .undef;
-                if (comptime name[0] == 'g') {
-                    const end: std.builtin.Endian = if (width > 1 and Builtins.arg(args, 1).truthy()) .little else .big;
-                    return num(TypedArrayObj.readAt(kind, s, off, end));
-                }
-
-                if (!use_arc) fail("DataView mutation requires ARC");
-                const wkind: TypedArrayObj.ElemKind = if (kind == .uint8_clamped) .int8 else kind;
-                const end: std.builtin.Endian = if (width > 1 and Builtins.arg(args, 2).truthy()) .little else .big;
-                TypedArrayObj.writeAt(wkind, s, off, NumberBuiltin.toNumber(Builtins.arg(args, 1)), end);
-                return .undef;
-            }
-        }
-
-        fail("unsupported DataView method");
-    }
+    const dataViewNew = DataViewOps.dataViewNew;
+    const dvGetProperty = DataViewOps.dvGetProperty;
+    const dvMethod = DataViewOps.dvMethod;
 };

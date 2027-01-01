@@ -92,7 +92,11 @@ pub const PerfEntries = struct {
         defer Builtins.release(args);
 
         if (args.len < 1) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"name\" argument must be specified");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_MISSING_ARGS",
+                "The \"name\" argument must be specified",
+            );
         }
 
         var start_time = nowMs();
@@ -100,7 +104,11 @@ pub const PerfEntries = struct {
         const opts_v = Builtins.arg(args, 1);
         if (!opts_v.isUndef() and !opts_v.isNil()) {
             if (!opts_v.isCol() or opts_v.asCol().kind != .object) {
-                return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"options\" argument must be of type object");
+                return RtHelpers.throwCodeError(
+                    "TypeError",
+                    "ERR_INVALID_ARG_TYPE",
+                    "The \"options\" argument must be of type object",
+                );
             }
 
             if (opts_v.asCol().lookup("startTime")) |st_slot| {
@@ -111,7 +119,10 @@ pub const PerfEntries = struct {
 
                     const n = NumberBuiltin.toNumber(st_slot.*);
                     if (!std.math.isFinite(n) or n < 0.0) {
-                        return Flow.throwError("TypeError", "The startTime must be a non-negative finite number");
+                        return Flow.throwError(
+                            "TypeError",
+                            "The startTime must be a non-negative finite number",
+                        );
                     }
 
                     start_time = n;
@@ -125,7 +136,13 @@ pub const PerfEntries = struct {
             }
         }
 
-        const rec = Entry{ .name = RtHelpers.toWebString(args[0]), .is_measure = false, .start_time = start_time, .duration = 0.0, .detail = detail_v };
+        const rec = Entry{
+            .name = RtHelpers.toWebString(args[0]),
+            .is_measure = false,
+            .start_time = start_time,
+            .duration = 0.0,
+            .detail = detail_v,
+        };
         entries.append(allocator, rec) catch @panic("out of memory");
         const entry_v = makeEntryObj(rec);
         PerfObserverOps.notify(entry_v);
@@ -144,8 +161,16 @@ pub const PerfEntries = struct {
             return null;
         }
 
-        const s_val: f64 = if (has_s) resolveMarkOrNumber(s_slot.?.*) orelse return null else 0.0;
-        const e_val: f64 = if (has_e) resolveMarkOrNumber(e_slot.?.*) orelse return null else 0.0;
+        const s_val: f64 =
+            if (has_s)
+                resolveMarkOrNumber(s_slot.?.*) orelse return null
+            else
+                0.0;
+        const e_val: f64 =
+            if (has_e)
+                resolveMarkOrNumber(e_slot.?.*) orelse return null
+            else
+                0.0;
         var d_val: f64 = 0.0;
         if (has_d) {
             const dv = d_slot.?.*;
@@ -161,8 +186,24 @@ pub const PerfEntries = struct {
             }
         }
 
-        const final_start: f64 = if (has_s) s_val else if (has_e and has_d) e_val - d_val else 0.0;
-        const final_dur: f64 = if (has_d) d_val else if (has_s and has_e) e_val - s_val else if (has_s) nowMs() - s_val else if (has_e) e_val else nowMs();
+        const final_start: f64 =
+            if (has_s)
+                s_val
+            else if (has_e and has_d)
+                e_val - d_val
+            else
+                0.0;
+        const final_dur: f64 =
+            if (has_d)
+                d_val
+            else if (has_s and has_e)
+                e_val - s_val
+            else if (has_s)
+                nowMs() - s_val
+            else if (has_e)
+                e_val
+            else
+                nowMs();
         var detail_v: V = .nil;
         if (obj.lookup("detail")) |det_slot| {
             if (!det_slot.*.isUndef()) {
@@ -177,7 +218,11 @@ pub const PerfEntries = struct {
         defer Builtins.release(args);
 
         if (args.len < 1) {
-            return RtHelpers.throwCodeError("TypeError", "ERR_MISSING_ARGS", "The \"name\" argument must be specified");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_MISSING_ARGS",
+                "The \"name\" argument must be specified",
+            );
         }
 
         const a1 = Builtins.arg(args, 1);
@@ -189,11 +234,25 @@ pub const PerfEntries = struct {
 
             break :blk parseMeasureOptions(a1.asCol()) orelse return .undef;
         } else blk: {
-            const start_t: f64 = if (a1.isUndef() or a1.isNil()) 0.0 else resolveMarkName(a1) orelse return .undef;
-            const end_t: f64 = if (a2.isUndef() or a2.isNil()) nowMs() else resolveMarkName(a2) orelse return .undef;
+            const start_t: f64 =
+                if (a1.isUndef() or a1.isNil())
+                    0.0
+                else
+                    resolveMarkName(a1) orelse return .undef;
+            const end_t: f64 =
+                if (a2.isUndef() or a2.isNil())
+                    nowMs()
+                else
+                    resolveMarkName(a2) orelse return .undef;
             break :blk .{ .start = start_t, .duration = end_t - start_t, .detail = .nil };
         };
-        const rec = Entry{ .name = RtHelpers.toWebString(args[0]), .is_measure = true, .start_time = spec.start, .duration = spec.duration, .detail = spec.detail };
+        const rec = Entry{
+            .name = RtHelpers.toWebString(args[0]),
+            .is_measure = true,
+            .start_time = spec.start,
+            .duration = spec.duration,
+            .detail = spec.detail,
+        };
         entries.append(allocator, rec) catch @panic("out of memory");
         const entry_v = makeEntryObj(rec);
         PerfObserverOps.notify(entry_v);
@@ -206,7 +265,8 @@ pub const PerfEntries = struct {
 
         for (entries.items, 0..) |rec, idx| {
             if (type_filter) |tf| {
-                if (!eq(u8, if (rec.is_measure) "measure" else "mark", tf)) {
+                const rec_type = if (rec.is_measure) "measure" else "mark";
+                if (!eq(u8, rec_type, tf)) {
                     continue;
                 }
             }
@@ -225,14 +285,16 @@ pub const PerfEntries = struct {
             const cur = idxs.items[i];
             const cur_t = entries.items[cur].start_time;
             var j = i;
-            while (j > 0 and entries.items[idxs.items[j - 1]].start_time > cur_t) : (j -= 1) idxs.items[j] = idxs.items[j - 1];
+            while (j > 0 and entries.items[idxs.items[j - 1]].start_time > cur_t) : (j -= 1) idxs.items[j] =
+                idxs.items[j - 1];
             idxs.items[j] = cur;
         }
 
         var out: std.ArrayList(V) = .empty;
         defer out.deinit(allocator);
 
-        for (idxs.items) |idx| out.append(allocator, makeEntryObj(entries.items[idx])) catch @panic("out of memory");
+        for (idxs.items) |idx| out.append(allocator, makeEntryObj(entries.items[idx])) catch
+            @panic("out of memory");
         return Collection.make(true, out.items);
     }
 
@@ -269,7 +331,11 @@ pub const PerfEntries = struct {
         defer Builtins.release(args);
 
         const name_v = Builtins.arg(args, 0);
-        const filter: ?[]u8 = if (name_v.isUndef()) null else RtHelpers.toWebString(name_v);
+        const filter: ?[]u8 =
+            if (name_v.isUndef())
+                null
+            else
+                RtHelpers.toWebString(name_v);
         defer if (filter) |f| allocator.free(f);
 
         var i: usize = 0;

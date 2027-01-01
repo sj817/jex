@@ -39,33 +39,61 @@ pub const BufferVarInt = struct {
         }
 
         const x = v.asNum();
-        if (!std.math.isFinite(x) or @trunc(x) != x or x < @as(f64, @floatFromInt(lo)) or x > @as(f64, @floatFromInt(hi))) {
+        if (!std.math.isFinite(x) or @trunc(x) != x or x < @as(
+            f64,
+            @floatFromInt(lo),
+        ) or x > @as(f64, @floatFromInt(hi))) {
             _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", msg);
             return null;
         }
 
-        return if (x == 0.0) 0 else @as(i64, @intFromFloat(x));
+        return if (x == 0.0)
+            0
+        else
+            @as(i64, @intFromFloat(x));
     }
 
     fn checkVarBounds(off_v: V, len_v: V, buf_len: usize) ?struct { off: usize, width: usize } {
-        const width_i = checkIntInRange(len_v, 1, 6, "The value of \"byteLength\" is out of range") orelse return null;
+        const width_i = checkIntInRange(
+            len_v,
+            1,
+            6,
+            "The value of \"byteLength\" is out of range",
+        ) orelse return null;
         const width: usize = @intCast(width_i);
         if (!off_v.isNum()) {
-            _ = RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"offset\" argument must be of type number");
+            _ = RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"offset\" argument must be of type number",
+            );
             return null;
         }
 
         if (width > buf_len) {
-            _ = RtHelpers.throwCodeError("RangeError", "ERR_OUT_OF_RANGE", "The value of \"offset\" is out of range");
+            _ = RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_OUT_OF_RANGE",
+                "The value of \"offset\" is out of range",
+            );
             return null;
         }
 
-        const off_i = checkIntInRange(off_v, 0, @intCast(buf_len - width), "The value of \"offset\" is out of range") orelse return null;
+        const off_i = checkIntInRange(
+            off_v,
+            0,
+            @intCast(buf_len - width),
+            "The value of \"offset\" is out of range",
+        ) orelse return null;
         return .{ .off = @intCast(off_i), .width = width };
     }
 
     fn readVarInt(comptime is_signed: bool, comptime is_be: bool, slice: []u8, args: []const V) V {
-        const b = checkVarBounds(Builtins.arg(args, 0), Builtins.arg(args, 1), slice.len) orelse return .undef;
+        const b = checkVarBounds(
+            Builtins.arg(args, 0),
+            Builtins.arg(args, 1),
+            slice.len,
+        ) orelse return .undef;
         var raw: u64 = 0;
         if (comptime is_be) {
             for (0..b.width) |i| raw = (raw << 8) | @as(u64, slice[b.off + i]);
@@ -84,11 +112,23 @@ pub const BufferVarInt = struct {
 
     fn writeVarInt(comptime is_signed: bool, comptime is_be: bool, slice: []u8, args: []const V) V {
         if (!use_arc) fail("buffer mutation requires ARC");
-        const b = checkVarBounds(Builtins.arg(args, 1), Builtins.arg(args, 2), slice.len) orelse return .undef;
+        const b = checkVarBounds(
+            Builtins.arg(args, 1),
+            Builtins.arg(args, 2),
+            slice.len,
+        ) orelse return .undef;
         const bits: u6 = @intCast(b.width * 8);
         const lo: i64 = if (comptime is_signed) -(@as(i64, 1) << (bits - 1)) else 0;
-        const hi: i64 = if (comptime is_signed) (@as(i64, 1) << (bits - 1)) - 1 else (@as(i64, 1) << bits) - 1;
-        const val = checkIntInRange(Builtins.arg(args, 0), lo, hi, "The value of \"value\" is out of range") orelse return .undef;
+        const hi: i64 = if (comptime is_signed)
+            (@as(i64, 1) << (bits - 1)) - 1
+        else
+            (@as(i64, 1) << bits) - 1;
+        const val = checkIntInRange(
+            Builtins.arg(args, 0),
+            lo,
+            hi,
+            "The value of \"value\" is out of range",
+        ) orelse return .undef;
         const raw: u64 = @bitCast(val);
         if (comptime is_be) {
             for (0..b.width) |i| {

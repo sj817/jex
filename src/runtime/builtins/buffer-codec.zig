@@ -29,7 +29,11 @@ pub const BufferExtra = struct {
         defer Builtins.release(args);
 
         const raw = BinaryViews.extractBytes(Builtins.arg(args, 0)) orelse
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"input\" argument must be an instance of ArrayBuffer or ArrayBufferView");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"input\" argument must be an instance of ArrayBuffer or ArrayBufferView",
+            );
         return boolean(BufferBuiltin.isAscii64(raw));
     }
 
@@ -37,14 +41,22 @@ pub const BufferExtra = struct {
         defer Builtins.release(args);
 
         const raw = BinaryViews.extractBytes(Builtins.arg(args, 0)) orelse
-            return RtHelpers.throwCodeError("TypeError", "ERR_INVALID_ARG_TYPE", "The \"input\" argument must be an instance of ArrayBuffer or ArrayBufferView");
+            return RtHelpers.throwCodeError(
+                "TypeError",
+                "ERR_INVALID_ARG_TYPE",
+                "The \"input\" argument must be an instance of ArrayBuffer or ArrayBufferView",
+            );
         return boolean(std.unicode.utf8ValidateSlice(raw));
     }
 
     fn swapMethod(comptime width: usize, base: V, slice: []u8) V {
         if (!use_arc) fail("buffer mutation requires ARC");
         if (slice.len % width != 0)
-            return RtHelpers.throwCodeError("RangeError", "ERR_INVALID_BUFFER_SIZE", "Buffer size must be a multiple of element width");
+            return RtHelpers.throwCodeError(
+                "RangeError",
+                "ERR_INVALID_BUFFER_SIZE",
+                "Buffer size must be a multiple of element width",
+            );
         var pos: usize = 0;
         while (pos < slice.len) : (pos += width) {
             for (0..width / 2) |k| {
@@ -70,7 +82,10 @@ pub const BufferExtra = struct {
             single[0] = BufferBuiltin.toByte(needle_v);
             break :blk &single;
         } else if (needle_v.isStr()) blk: {
-            const enc = BufferBuiltin.parseEncoding(enc_arg) orelse return Flow.throwError("TypeError", "Unknown encoding");
+            const enc = BufferBuiltin.parseEncoding(enc_arg) orelse return Flow.throwError(
+                "TypeError",
+                "Unknown encoding",
+            );
             owned_pat = BufferBuiltin.encodeString(needle_v.asStr().bytes, enc);
             break :blk owned_pat.?;
         } else if (needle_v.isCol() and needle_v.asCol().kind == .bytes)
@@ -87,7 +102,10 @@ pub const BufferExtra = struct {
 
         if (off_f < 0) off_f += @as(f64, @floatFromInt(hay.len));
         if (off_f < 0) return num(-1);
-        const off: usize = if (off_f >= @as(f64, @floatFromInt(hay.len))) hay.len else @intFromFloat(off_f);
+        const off: usize = if (off_f >= @as(f64, @floatFromInt(hay.len)))
+            hay.len
+        else
+            @intFromFloat(off_f);
         if (pat.len == 0) return Builtins.size(@min(off, hay.len));
         if (pat.len > hay.len) return num(-1);
         var idx: usize = @min(off, hay.len - pat.len);
@@ -107,7 +125,10 @@ pub const BufferExtra = struct {
 
         const raw = NumberBuiltin.toNumber(raw_off);
         const off_f = if (std.math.isNan(raw)) raw else @trunc(raw);
-        if (!std.math.isFinite(off_f) or off_f < 0 or off_f + @as(f64, @floatFromInt(width)) > @as(f64, @floatFromInt(len))) {
+        if (!std.math.isFinite(off_f) or off_f < 0 or off_f + @as(
+            f64,
+            @floatFromInt(width),
+        ) > @as(f64, @floatFromInt(len))) {
             _ = Flow.throwError("RangeError", "Index out of range");
             return null;
         }
@@ -128,9 +149,19 @@ pub const BufferExtra = struct {
     }
 
     fn readNum(comptime name: []const u8, slice: []u8, args: []const V) ?V {
-        const width: usize = if (comptime eq(u8, name, "readInt16BE") or eq(u8, name, "readInt16LE")) 2 else if (comptime eq(u8, name, "readFloatBE") or eq(u8, name, "readFloatLE")) 4 else if (comptime eq(u8, name, "readDoubleBE") or eq(u8, name, "readDoubleLE")) 8 else return null;
+        const width: usize = if (comptime eq(u8, name, "readInt16BE") or eq(u8, name, "readInt16LE"))
+            2
+        else if (comptime eq(u8, name, "readFloatBE") or eq(u8, name, "readFloatLE"))
+            4
+        else if (comptime eq(u8, name, "readDoubleBE") or eq(u8, name, "readDoubleLE"))
+            8
+        else
+            return null;
         const off = checkOffset(Builtins.arg(args, 0), width, slice.len) orelse return .undef;
-        const end: std.builtin.Endian = if (comptime std.mem.endsWith(u8, name, "BE")) .big else .little;
+        const end: std.builtin.Endian = if (comptime std.mem.endsWith(u8, name, "BE"))
+            .big
+        else
+            .little;
         if (comptime width == 2) {
             return num(@floatFromInt(std.mem.readInt(i16, slice[off..][0..2], end)));
         }
@@ -148,20 +179,47 @@ pub const BufferExtra = struct {
         const is_i32 = comptime eq(u8, name, "writeInt32BE") or eq(u8, name, "writeInt32LE");
         const is_f32 = comptime eq(u8, name, "writeFloatBE") or eq(u8, name, "writeFloatLE");
         const is_f64 = comptime eq(u8, name, "writeDoubleBE") or eq(u8, name, "writeDoubleLE");
-        const width: usize = if (is_i8) 1 else if (is_i16) 2 else if (is_i32 or is_f32) 4 else if (is_f64) 8 else return null;
+        const width: usize = if (is_i8)
+            1
+        else if (is_i16)
+            2
+        else if (is_i32 or is_f32)
+            4
+        else if (is_f64)
+            8
+        else
+            return null;
         if (!use_arc) fail("buffer mutation requires ARC");
         const off = checkOffset(Builtins.arg(args, 1), width, slice.len) orelse return .undef;
         const val_v = Builtins.arg(args, 0);
         if (comptime is_i8) {
             slice[off] = @bitCast(checkSignedInt(i8, val_v) orelse return .undef);
         } else {
-            const end: std.builtin.Endian = if (comptime std.mem.endsWith(u8, name, "BE")) .big else .little;
+            const end: std.builtin.Endian = if (comptime std.mem.endsWith(u8, name, "BE"))
+                .big
+            else
+                .little;
             if (comptime is_i16) {
-                std.mem.writeInt(i16, slice[off..][0..2], checkSignedInt(i16, val_v) orelse return .undef, end);
+                std.mem.writeInt(
+                    i16,
+                    slice[off..][0..2],
+                    checkSignedInt(i16, val_v) orelse return .undef,
+                    end,
+                );
             } else if (comptime is_i32) {
-                std.mem.writeInt(i32, slice[off..][0..4], checkSignedInt(i32, val_v) orelse return .undef, end);
+                std.mem.writeInt(
+                    i32,
+                    slice[off..][0..4],
+                    checkSignedInt(i32, val_v) orelse return .undef,
+                    end,
+                );
             } else if (comptime is_f32) {
-                std.mem.writeInt(u32, slice[off..][0..4], @bitCast(@as(f32, @floatCast(NumberBuiltin.toNumber(val_v)))), end);
+                std.mem.writeInt(
+                    u32,
+                    slice[off..][0..4],
+                    @bitCast(@as(f32, @floatCast(NumberBuiltin.toNumber(val_v)))),
+                    end,
+                );
             } else {
                 std.mem.writeInt(u64, slice[off..][0..8], @bitCast(NumberBuiltin.toNumber(val_v)), end);
             }
@@ -170,7 +228,12 @@ pub const BufferExtra = struct {
         return Builtins.size(off + width);
     }
 
-    fn readBigInt(comptime is_signed: bool, comptime endian: std.builtin.Endian, slice: []u8, args: []const V) V {
+    fn readBigInt(
+        comptime is_signed: bool,
+        comptime endian: std.builtin.Endian,
+        slice: []u8,
+        args: []const V,
+    ) V {
         if (comptime !feat.bigint) unreachable;
         const off = checkOffset(Builtins.arg(args, 0), 8, slice.len) orelse return .undef;
         if (comptime is_signed) {
@@ -180,7 +243,12 @@ pub const BufferExtra = struct {
         return BigIntBuiltin.fromU64V(std.mem.readInt(u64, slice[off..][0..8], endian));
     }
 
-    fn writeBigInt(comptime is_signed: bool, comptime endian: std.builtin.Endian, slice: []u8, args: []const V) V {
+    fn writeBigInt(
+        comptime is_signed: bool,
+        comptime endian: std.builtin.Endian,
+        slice: []u8,
+        args: []const V,
+    ) V {
         if (comptime !feat.bigint) unreachable;
         if (!use_arc) fail("buffer mutation requires ARC");
         const val_v = Builtins.arg(args, 0);
@@ -189,10 +257,16 @@ pub const BufferExtra = struct {
         const off = checkOffset(Builtins.arg(args, 1), 8, slice.len) orelse return .undef;
         const obj = val_v.asCol().data.bigint.?;
         if (comptime is_signed) {
-            const val = obj.toI64Exact() orelse return Flow.throwError("RangeError", "The value is out of range for BigInt64");
+            const val = obj.toI64Exact() orelse return Flow.throwError(
+                "RangeError",
+                "The value is out of range for BigInt64",
+            );
             std.mem.writeInt(i64, slice[off..][0..8], val, endian);
         } else {
-            const val = obj.toU64Exact() orelse return Flow.throwError("RangeError", "The value is out of range for BigUInt64");
+            const val = obj.toU64Exact() orelse return Flow.throwError(
+                "RangeError",
+                "The value is out of range for BigUInt64",
+            );
             std.mem.writeInt(u64, slice[off..][0..8], val, endian);
         }
 
@@ -253,9 +327,16 @@ pub const BufferExtra = struct {
             return Flow.throwError("RangeError", "Offset is outside the bounds of the DataView");
         }
 
-        const off = BinaryViews.parseOptInt(Builtins.arg(args, 0), s.len - 8, "Offset is outside the bounds of the DataView") orelse return .undef;
+        const off = BinaryViews.parseOptInt(
+            Builtins.arg(args, 0),
+            s.len - 8,
+            "Offset is outside the bounds of the DataView",
+        ) orelse return .undef;
         if (comptime is_get_i or is_get_u) {
-            const end: std.builtin.Endian = if (Builtins.arg(args, 1).truthy()) .little else .big;
+            const end: std.builtin.Endian = if (Builtins.arg(args, 1).truthy())
+                .little
+            else
+                .big;
             if (comptime is_get_i) {
                 return BigIntBuiltin.fromI64V(std.mem.readInt(i64, s[off..][0..8], end));
             }
@@ -267,7 +348,10 @@ pub const BufferExtra = struct {
         const val_v = Builtins.arg(args, 1);
         if (!val_v.isCol() or val_v.asCol().kind != .bigint)
             return Flow.throwError("TypeError", "Cannot convert value to a BigInt");
-        const end: std.builtin.Endian = if (Builtins.arg(args, 2).truthy()) .little else .big;
+        const end: std.builtin.Endian = if (Builtins.arg(args, 2).truthy())
+            .little
+        else
+            .big;
         const obj = val_v.asCol().data.bigint.?;
         if (comptime is_set_i) {
             std.mem.writeInt(i64, s[off..][0..8], obj.toI64Wrap(), end);
@@ -309,22 +393,42 @@ pub const BigIntTypedArraySort = struct {
             }
 
             const n = NumberBuiltin.toNumber(res);
-            return if (n < 0) -1 else if (n > 0) 1 else 0;
+            return if (n < 0)
+                -1
+            else if (n > 0)
+                1
+            else
+                0;
         }
 
         if (kind == .bigint64) {
             const a: i64 = @bitCast(x);
             const b: i64 = @bitCast(y);
-            return if (a < b) -1 else if (a > b) 1 else 0;
+            return if (a < b)
+                -1
+            else if (a > b)
+                1
+            else
+                0;
         }
 
-        return if (x < y) -1 else if (x > y) 1 else 0;
+        return if (x < y)
+            -1
+        else if (x > y)
+            1
+        else
+            0;
     }
 
     fn mergeSortRaw(kind: TypedArrayObj.ElemKind, items: []u64, tmp: []u64, cmp: ?Callable) bool {
         if (items.len <= 1) return true;
         const mid = items.len / 2;
-        if (!mergeSortRaw(kind, items[0..mid], tmp[0..mid], cmp) or !mergeSortRaw(kind, items[mid..], tmp[mid..], cmp)) {
+        if (!mergeSortRaw(
+            kind,
+            items[0..mid],
+            tmp[0..mid],
+            cmp,
+        ) or !mergeSortRaw(kind, items[mid..], tmp[mid..], cmp)) {
             return false;
         }
 
@@ -348,15 +452,29 @@ pub const BigIntTypedArraySort = struct {
     fn taSort(base: V, ta: *TypedArrayObj, args: []const V, in_place: bool) V {
         if (in_place and !use_arc) fail("TypedArray mutation requires ARC");
         const cmp_arg = Builtins.arg(args, 0);
-        const cmp: ?Callable = if (cmp_arg.isUndef()) null else if (cmp_arg.isCall()) cmp_arg.asCall() else return Flow.throwError("TypeError", "The comparison function must be either a function or undefined");
+        const cmp: ?Callable = if (cmp_arg.isUndef())
+            null
+        else if (cmp_arg.isCall())
+            cmp_arg.asCall()
+        else
+            return Flow.throwError(
+                "TypeError",
+                "The comparison function must be either a function or undefined",
+            );
         const buf = allocator.alloc(u64, ta.len * 2) catch @panic("out of memory");
         defer allocator.free(buf);
 
         const vals = buf[0..ta.len];
         for (0..ta.len) |i| vals[i] = readRaw(ta, i);
         if (!mergeSortRaw(ta.elem_kind, vals, buf[ta.len..], cmp)) return .undef;
-        const dst = if (in_place) ta else TypedArrayObj.createZero(ta.elem_kind, ta.len);
+        const dst = if (in_place)
+            ta
+        else
+            TypedArrayObj.createZero(ta.elem_kind, ta.len);
         for (vals, 0..) |raw, i| writeRaw(dst, i, raw);
-        return if (in_place) base.read() else Collection.makeTypedArray(dst);
+        return if (in_place)
+            base.read()
+        else
+            Collection.makeTypedArray(dst);
     }
 };
