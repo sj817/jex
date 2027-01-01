@@ -251,7 +251,7 @@ fn emitChainFromLeaves(e: anytype, leaves: []const Json) WriteError!void {
 }
 
 pub fn tryEmitFusedConcatPair(e: anytype, stmts: []const Json, idx: usize) WriteError!bool {
-    if (e.async_mode or e.has_symbol or idx + 1 >= stmts.len) return false;
+    if (e.async_mode or e.entry_chunk_mode or e.has_symbol or idx + 1 >= stmts.len) return false;
     const s0 = stmts[idx];
     const s1 = stmts[idx + 1];
     if (s0 != .array or s0.array.items.len != 3 or !is(tag(s0), "init")) return false;

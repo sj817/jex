@@ -95,8 +95,10 @@ export function emitRegexAotPayload(): string {
     parts.push(emitRegexAotZig(e.compiled, e.id))
   }
 
+  const quota = Math.max(100_000, compiled.length * 1000)
   parts.push(
     'pub fn jex_re_aot_dispatch(id: usize, input: []const u8, from: usize, anchored_only: bool, caps: []isize) RegexAotResult {',
+    `    @setEvalBranchQuota(${quota});`,
     '    return switch (id) {',
   )
 

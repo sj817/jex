@@ -38,6 +38,7 @@ const Emitter = struct {
     has_proxy: bool = false,
     async_mode: bool = false,
     chunk_mode: bool = false,
+    entry_chunk_mode: bool = false,
     async_states: []const Json = &.{},
     async_slot_map: []const i32 = &.{},
     async_stack_slots: []const bool = &.{},
@@ -363,10 +364,59 @@ const Emitter = struct {
         try ops.emitExpr(self, op, args, id);
     }
 
+    fn flattenTopStmts(a: std.mem.Allocator, stmts: []const Json, out: *std.ArrayList(Json)) !void {
+        for (stmts) |st| {
+            if (st == .array and st.array.items.len > 0 and is(tag(st), "block")) {
+                try flattenTopStmts(a, st.array.items[1..], out);
+            } else try out.append(a, st);
+        }
+    }
+
+    fn emitChunkedEntry(self: *Emitter, flat: []const Json, slots: usize, a: std.mem.Allocator) WriteError!void {
+        const saved_unbox, const saved_chunk, const saved_out = .{ self.unbox_locals, self.entry_chunk_mode, self.out };
+        defer {
+            self.unbox_locals, self.entry_chunk_mode, self.out = .{ saved_unbox, saved_chunk, saved_out };
+        }
+        self.unbox_locals, self.entry_chunk_mode = .{ false, true };
+        var num_chunks: usize = 0;
+        var idx: usize = 0;
+        while (idx < flat.len) : (idx += 48) {
+            var cb = std.Io.Writer.Allocating.init(a);
+            self.out = &cb.writer;
+            const previous = if (self.control) try self.beginZone() else 0;
+            _ = try borrow.emitStmtList(self, flat[idx..@min(idx + 48, flat.len)], false);
+            if (self.control) try self.endZone(previous);
+            self.out = saved_out;
+            const body = cb.written();
+            const uv = std.mem.indexOf(u8, body, "vars[") != null or std.mem.indexOf(u8, body, "&vars") != null;
+            const uf = !self.control or std.mem.indexOf(u8, body, "flow.") != null or std.mem.indexOf(u8, body, "&flow") != null;
+            try self.out.print("\nfn jex_init_chunk_{d}({s}vars: *[{d}]V) void {{\n@branchHint(.cold);\n{s}{s}{s}}}\n", .{ num_chunks, if (self.control) "flow: *Flow, " else "", slots, if (!uv) "_ = vars;\n" else "", if (!uf) "_ = flow;\n" else "", body });
+            num_chunks += 1;
+        }
+        try self.out.print("\nfn entry() V {{\n@branchHint(.cold);\nvar vars: [{d}]V = @splat(.undef);\ndefer for (&vars) |*v| v.drop();\n", .{slots});
+        if (self.control) try self.put("var flow: Flow = .{}; _ = &flow;\n");
+        for (0..num_chunks) |k| {
+            try self.out.print("@call(.never_inline, jex_init_chunk_{d}, .{{ {s}&vars }});\n", .{ k, if (self.control) "&flow, " else "" });
+            if (self.control) try self.put("if (flow.kind != .normal) return flow.value;\n");
+        }
+        try self.put(if (self.control) "return flow.value;\n}\n" else "return .undef;\n}\n");
+    }
+
     // A function record holds its arity, total local slot count and statement list.
-    fn function(self: *Emitter, n: Json, id: usize) WriteError!void {
+    fn function(self: *Emitter, n: Json, id: usize, a: std.mem.Allocator) WriteError!void {
         if (n.array.items.len >= 4) return async_gen.emitAsyncFunction(self, n, id);
         self.cur_fn_id = id;
+        if (id == 0 and !self.async_mode) {
+            var flat: std.ArrayList(Json) = .empty;
+            flattenTopStmts(a, at(n, 2).array.items, &flat) catch @panic("oom");
+            if (flat.items.len > 64) {
+                self.typeof_slots = @splat(null);
+                const saved_dto = self.dead_typeof_mask;
+                defer self.dead_typeof_mask = saved_dto;
+                self.dead_typeof_mask = 0;
+                return self.emitChunkedEntry(flat.items, @intCast(at(n, 1).integer), a);
+            }
+        }
         self.typeof_slots = @splat(null);
         const saved_dto = self.dead_typeof_mask;
         defer self.dead_typeof_mask = saved_dto;
@@ -438,7 +488,7 @@ pub fn main(init: std.process.Init) !void {
     try emitter.out.print("\nconst use_arc = {};\nconst report_memory = {};\nvar globals: [{d}]?V = @splat(null);\n", .{ is(args[3], "arc"), is(args[4], "stats"), ir.object.get("globals").?.integer });
     try aot_re.emitLazyGlobals(&emitter, ir);
     emitter.out = &fn_buf.writer;
-    for (funcs, 0..) |n, i| try emitter.function(n, i);
+    for (funcs, 0..) |n, i| try emitter.function(n, i, a);
     try native_fn.emitHelpers(&buffer.writer, fn_buf.written());
     try buffer.writer.print("var prop_ics: [{d}]PropIC = @splat(.{{}});\nvar method_ics: [{d}]MethodIC = @splat(.{{}});\nvar lit_shapes: [{d}]u32 = @splat(0);\n", .{ emitter.prop_ic_count, emitter.method_ic_count, emitter.lit_shape_count });
     if (emitter.define_ic_count > 0) {

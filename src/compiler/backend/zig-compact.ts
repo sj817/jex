@@ -270,13 +270,19 @@ function hoistFnMetaFiles(zigSrc: string): string {
   )
 }
 
+const EXIT_REF_RE = /:exit(\d+)(?![0-9])/g
+
 function stripDeadTopFlow(zigSrc: string): string {
+  const exitRefCounts = new Map<string, number>()
+  for (const m of zigSrc.matchAll(EXIT_REF_RE)) {
+    if (m[1] !== undefined) {
+      exitRefCounts.set(m[1], (exitRefCounts.get(m[1]) ?? 0) + 1)
+    }
+  }
   return zigSrc.replace(
     DEAD_TOP_FLOW_RE,
-    (match: string, prefix: string, labelNum: string, offset: number, full: string): string => {
-      const rest = full.slice(offset + match.length)
-      return new RegExp(`:exit${labelNum}(?![0-9])`).test(rest) ? prefix : match
-    },
+    (match: string, prefix: string, labelNum: string): string =>
+      (exitRefCounts.get(labelNum) ?? 0) > 1 ? prefix : match,
   )
 }
 

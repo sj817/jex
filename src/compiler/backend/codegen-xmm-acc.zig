@@ -75,12 +75,12 @@ fn canEmitAccumAdd(e: anytype, acc: usize, add_rhs: Json, depth: u8) bool {
     if (is(op, "get") and add_rhs.array.items.len == 3 and isStrLit(at(add_rhs, 2))) {
         const base = at(add_rhs, 1);
         const key_n = at(add_rhs, 2);
-        if (ops.isBorrowableGetBase(e, base, key_n) and !(is(tag(base), "local") and at(base, 1).integer == @as(i64, @intCast(acc)))) return true;
+        if (ops.isBorrowableGetBase(e, base, key_n) and !isNumArrLocal(e, base) and !(is(tag(base), "local") and at(base, 1).integer == @as(i64, @intCast(acc)))) return true;
     }
     if (is(op, "get") and add_rhs.array.items.len == 3 and isStrLit(at(add_rhs, 2)) and isNestedBorrowableBase(e, acc, at(add_rhs, 1))) return true;
     if (is(op, "get") and add_rhs.array.items.len == 3 and !isStrLit(at(add_rhs, 2)) and isNumIdxExpr(e, acc, at(add_rhs, 2))) {
         const base = at(add_rhs, 1);
-        if ((ops.isBorrowableGetBase(e, base, at(add_rhs, 2)) and !isAccLocal(base, acc)) or isNestedBorrowableBase(e, acc, base)) return true;
+        if ((ops.isBorrowableGetBase(e, base, at(add_rhs, 2)) and !isNumArrLocal(e, base) and !isAccLocal(base, acc)) or isNestedBorrowableBase(e, acc, base)) return true;
     }
     if (is(op, "+") and add_rhs.array.items.len == 3) return canEmitAccumAdd(e, acc, at(add_rhs, 1), depth + 1) and canEmitAccumAdd(e, acc, at(add_rhs, 2), depth + 1);
     return false;
@@ -209,7 +209,7 @@ pub fn tryEmitAccumAdd(e: anytype, acc: usize, add_rhs: Json) WriteError!bool {
     if (is(op, "get") and add_rhs.array.items.len == 3 and isStrLit(at(add_rhs, 2)) and is(at(at(add_rhs, 2), 1).string, "length")) {
         const base = at(add_rhs, 1);
         const key_n = at(add_rhs, 2);
-        if (ops.isBorrowableGetBase(e, base, key_n) and !(is(tag(base), "local") and at(base, 1).integer == @as(i64, @intCast(acc)))) {
+        if (ops.isBorrowableGetBase(e, base, key_n) and !isNumArrLocal(e, base) and !(is(tag(base), "local") and at(base, 1).integer == @as(i64, @intCast(acc)))) {
             try e.out.print("const _lb{d}: V = ", .{id});
             try e.emitBorrowed(base);
             try e.out.print(";\nif (comptime @hasDecl(Collection, \"getLengthNumBorrowed\")) {{\nif (_fok) {{\nif (Collection.getLengthNumBorrowed(_lb{d})) |_fl{d}| {{\n_facc += _fl{d};\n}} else {{\n", .{ id, id, id });
@@ -234,7 +234,7 @@ pub fn tryEmitAccumAdd(e: anytype, acc: usize, add_rhs: Json) WriteError!bool {
         const base = at(add_rhs, 1);
         const key_n = at(add_rhs, 2);
         const prop = at(key_n, 1).string;
-        if (!is(prop, "length") and ops.isBorrowableGetBase(e, base, key_n) and !(is(tag(base), "local") and at(base, 1).integer == @as(i64, @intCast(acc)))) {
+        if (!is(prop, "length") and ops.isBorrowableGetBase(e, base, key_n) and !isNumArrLocal(e, base) and !(is(tag(base), "local") and at(base, 1).integer == @as(i64, @intCast(acc)))) {
             const ic = e.nextIC("prop_ic_count");
             try e.out.print("const _pb{d}: V = ", .{id});
             try e.emitBorrowed(base);
@@ -313,7 +313,7 @@ pub fn tryEmitAccumAdd(e: anytype, acc: usize, add_rhs: Json) WriteError!bool {
         const base = at(add_rhs, 1);
         const idx_n = at(add_rhs, 2);
         const nested = isNestedBorrowableBase(e, acc, base);
-        if (nested or (ops.isBorrowableGetBase(e, base, idx_n) and !isAccLocal(base, acc))) {
+        if (nested or (ops.isBorrowableGetBase(e, base, idx_n) and !isNumArrLocal(e, base) and !isAccLocal(base, acc))) {
             if (nested) {
                 const ic_a = e.nextIC("prop_ic_count");
                 try e.out.print("{{ const _ab{d}: V = Collection.getStrBorrowedIC(", .{id});
@@ -395,6 +395,10 @@ pub fn emitNotExpr(e: anytype, arg: Json) WriteError!void {
     try e.put(")");
 }
 
+fn isNumArrLocal(e: anytype, n: Json) bool {
+    return n == .array and n.array.items.len == 2 and is(tag(n), "local") and at(n, 1) == .integer and e.isNumArrSlot(@intCast(at(n, 1).integer));
+}
+
 fn isAccLocal(n: Json, acc: usize) bool {
     return n == .array and n.array.items.len == 2 and is(tag(n), "local") and at(n, 1) == .integer and at(n, 1).integer == @as(i64, @intCast(acc));
 }
@@ -402,7 +406,7 @@ fn isAccLocal(n: Json, acc: usize) bool {
 fn isNestedBorrowableBase(e: anytype, acc: usize, n: Json) bool {
     if (n != .array or n.array.items.len != 3 or !is(tag(n), "get") or !isStrLit(at(n, 2))) return false;
     const outer = at(n, 1);
-    return !is(at(at(n, 2), 1).string, "length") and ops.isBorrowableGetBase(e, outer, at(n, 2)) and !isAccLocal(outer, acc);
+    return !is(at(at(n, 2), 1).string, "length") and ops.isBorrowableGetBase(e, outer, at(n, 2)) and !isNumArrLocal(e, outer) and !isAccLocal(outer, acc);
 }
 
 fn isNumIdxExpr(e: anytype, acc: usize, n: Json) bool {

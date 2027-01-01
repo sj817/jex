@@ -92,7 +92,7 @@ export function parseStaticObjLit(raw: IR): ObjLitInfo | null {
 
 export function parseStaticArrLit(raw: IR): IR[] | null {
   const ir = raw[0] === 'asArray' && raw.length === 2 && isIR(raw[1]) ? raw[1] : raw
-  if (ir[0] !== 'array' || ir.length - 1 > 12) {
+  if (ir[0] !== 'array' || ir.length < 2 || ir.length - 1 > 12) {
     return null
   }
   const elems: IR[] = []

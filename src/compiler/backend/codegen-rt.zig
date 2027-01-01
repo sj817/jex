@@ -61,6 +61,7 @@ pub const Features = struct {
     process_binding: bool = false,
     napi: bool = false,
     stack_api: bool = false,
+    strict_acyclic: bool = false,
 
     pub fn fromJson(ir: Json) Features {
         var f = Features{};
@@ -174,6 +175,9 @@ pub fn emitRuntime(out: *std.Io.Writer, raw_f: Features, has_stack: bool, has_st
     try emitFragment(out, rt_embed.read("objects/container-builders.zig"));
     try emitFragment(out, rt_embed.read("objects/container-set.zig"));
     try emitFragment(out, rt_embed.read("objects/container-cycle.zig"));
+    if (!isMinimalCore(f, has_stack, has_str_extra, has_class)) {
+        try emitFragment(out, rt_embed.read("objects/cycle-gc.zig"));
+    } else try out.writeAll("const CycleGc = struct { const PURPLE_BIT: u8 = 0x20; const collecting: bool = false; inline fn clearMeta(_: *Collection) void {} inline fn isAcyclic(_: *const Collection) bool { return true; } inline fn possibleRoot(_: *Collection) void {} inline fn collectCycles() void {} inline fn drainAll() void {} inline fn cleanup() void {} };\n");
     try emitFragment(out, rt_embed.read("objects/cycle-diag.zig"));
     try emitFragment(out, rt_embed.read("objects/define-ic.zig"));
     try emitFragment(out, rt_embed.read("objects/container-ops.zig"));

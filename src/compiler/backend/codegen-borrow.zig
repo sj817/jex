@@ -41,17 +41,13 @@ pub fn tryEmitPropEqStrLit(e: anytype, op: S, args: []const Json, id: usize, wra
     const ic = e.nextIC("prop_ic_count");
     if (wrap_bool) try e.put("boolean(");
     if (is_neg) try e.put("(!");
-    inline for (.{ "propEqStrLitFast", "propEqStrLitIC" }, .{ false, true }) |fn_name, wrap| {
-        try e.out.print("(if (comptime @hasDecl(Collection, \"{s}\")) (Collection.{s}(", .{ fn_name, fn_name });
-        try e.emitBorrowed(base);
-        try e.put(if (wrap) ", strLit(\"" else ", \"");
-        try e.escaped(lit);
-        try e.out.print(if (wrap) "\"), &prop_ics[{d}]) orelse " else "\", &prop_ics[{d}]) orelse ", .{ic});
-        try emitPropEqFallback(e, base, key, lit, ic, id);
-        try e.put(") else ");
-    }
+    try e.put("(Collection.propEqStrLitFast(");
+    try e.emitBorrowed(base);
+    try e.put(", \"");
+    try e.escaped(lit);
+    try e.out.print("\", &prop_ics[{d}]) orelse ", .{ic});
     try emitPropEqFallback(e, base, key, lit, ic, id);
-    try e.put("))");
+    try e.put(")");
     try e.put(if (is_neg and wrap_bool) "))" else if (is_neg or wrap_bool) ")" else "");
     return true;
 }
@@ -166,7 +162,7 @@ fn nodeEscapesSlot(n: Json, slot: usize, safe_ctx: bool) bool {
 }
 
 pub fn canBorrowArrElemInit(e: anytype, stmts: []const Json, idx: usize) bool {
-    if (e.async_mode or e.has_proxy or e.has_accessors) return false;
+    if (e.async_mode or e.entry_chunk_mode or e.has_proxy or e.has_accessors) return false;
     const st = stmts[idx];
     if (st != .array or st.array.items.len != 3 or !is(tag(st), "init")) return false;
     const slot: usize = @intCast(at(st, 1).integer);
@@ -403,7 +399,7 @@ pub fn emitStmtList(e: anytype, stmts: []const Json, stop_on_return: bool) Write
             i += 2;
             continue;
         }
-        if (try @import("codegen-str-chain.zig").tryEmitFusedConcatPair(e, stmts, i) or try @import("codegen-str-chain.zig").tryEmitSliceLenFold(e, stmts, i)) {
+        if (!e.entry_chunk_mode and (try @import("codegen-str-chain.zig").tryEmitFusedConcatPair(e, stmts, i) or try @import("codegen-str-chain.zig").tryEmitSliceLenFold(e, stmts, i))) {
             i += 2;
         } else if (canBorrowArrElemInit(e, stmts, i)) {
             if (try tryEmitHoistBorrowTail(e, stmts[i..], false)) break;

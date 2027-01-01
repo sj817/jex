@@ -47,7 +47,7 @@ pub fn emitNetStreamModules(out: *std.Io.Writer, f: Features) WriteError!void {
         try emitFragment(out, rt_embed.read("node/node-http-agent-dispatch.zig"));
     } else try out.writeAll(
         "const HttpServer = opaque {}; const HttpIncoming = opaque {}; const HttpServerRes = opaque {}; const HttpClientReq = opaque {}; " ++
-            "const NodeHttpServer = struct {}; const HttpServerRuntime = struct {}; const NodeHttpClient = struct {}; const HttpClientRuntime = struct {}; const NodeHttpAgent = struct { fn isHttpClassInstance(_: []const u8, _: V) bool { return false; } fn cleanup() void {} };\n",
+            "const HttpNbIo = struct {}; const NodeHttpServer = struct {}; const HttpServerRuntime = struct {}; const NodeHttpClient = struct {}; const HttpClientRuntime = struct {}; const NodeHttpAgent = struct { fn isHttpClassInstance(_: []const u8, _: V) bool { return false; } fn cleanup() void {} };\n",
     );
     if (f.http_node or f.mod_builtin) try emitFragment(out, rt_embed.read("node/node-https-mod.zig")) else try emitFragment(out, "const NodeHttpsMod = struct {}; ");
     if (f.mod_builtin) {

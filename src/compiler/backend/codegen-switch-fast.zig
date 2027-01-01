@@ -226,14 +226,14 @@ pub fn emitEach(e: anytype, args: []const Json, id: usize) WriteError!void {
     try e.out.print("var fi{d}: usize = 0;\n", .{id});
     try e.out.print("while (fi{d} < fcol{d}.items.len) : (fi{d} += 1) {{\n", .{ id, id, id });
     try e.out.print("vars[{d}] = fcol{d}.items[fi{d}].read();\n", .{ slot, id, id });
-    try e.out.print("defer vars[{d}].drop();\n", .{slot});
+    try e.out.print("defer V.replace(&vars[{d}], .undef);\n", .{slot});
     try e.loopBody(args[2], labels);
     try e.put("}\n} else {\n");
-    try e.out.print("var iter{d} = Iterator.init(fsrc{d}.read());\n", .{ id, id });
+    try e.out.print("var iter{d} = Iterator.initBorrowed(fsrc{d});\n", .{ id, id });
     try e.out.print("defer iter{d}.deinit();\n", .{id});
     try e.out.print("while (iter{d}.next()) |element{d}| {{\n", .{ id, id });
     try e.out.print("vars[{d}] = element{d};\n", .{ slot, id });
-    try e.out.print("defer vars[{d}].drop();\n", .{slot});
+    try e.out.print("defer V.replace(&vars[{d}], .undef);\n", .{slot});
     try e.loopBody(args[2], labels);
     try e.put("}\n}\n}\n");
     if (e.control) try e.propagate();

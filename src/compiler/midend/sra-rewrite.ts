@@ -129,7 +129,7 @@ function rwStmtToList(st: IR, ctx: RewriteCtx): IR[] {
         }
       } else {
         const elems = parseStaticArrLit(st[2])
-        if (elems) {
+        if (elems && elems.length > 0) {
           return elems.map((el, i): IR => ['init', p.elemSlots[i], rwExpr(el, ctx)])
         }
       }

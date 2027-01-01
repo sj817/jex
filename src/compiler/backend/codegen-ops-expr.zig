@@ -222,9 +222,9 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
     } else if (is(op, "global")) {
         try e.out.print("globalSlot({d}).read()", .{args[0].integer});
     } else if (is(op, "globalInit")) {
-        try e.out.print("globals[{d}] = ", .{args[0].integer});
+        try e.put("{ const _nv = ");
         try e.emit(args[1]);
-        try e.put(";\n");
+        try e.out.print("; if (globals[{d}]) |_old| _old.drop(); globals[{d}] = _nv; }}\n", .{ args[0].integer, args[0].integer });
     } else if (is(op, "globalSet")) {
         try e.out.print("V.replace(globalSlot({d}), ", .{args[0].integer});
         try e.emit(args[1]);
@@ -264,10 +264,16 @@ fn emitSlotAndLiteral(e: anytype, op: S, args: []const Json) WriteError!bool {
                 }
             }
             e.serial += 1;
-            try e.out.print("vars[{d}] = ", .{s});
-            if (!try @import("codegen-fast-methods.zig").tryEmitNumPropLocal(e, args[1], e.serial, .boxed_val)) try e.emit(args[1]);
-            if (e.isStrSlot(su)) try e.out.print("; sm_{d}.valid = false; sm_{d}.fast_ascii = false", .{ s, s });
-            try e.out.print(";\ndefer vars[{d}].drop();\n", .{s});
+            if (e.entry_chunk_mode) {
+                try e.out.print("V.replace(&vars[{d}], ", .{s});
+                if (!try @import("codegen-fast-methods.zig").tryEmitNumPropLocal(e, args[1], e.serial, .boxed_val)) try e.emit(args[1]);
+                try e.put(");\n");
+            } else {
+                try e.out.print("vars[{d}] = ", .{s});
+                if (!try @import("codegen-fast-methods.zig").tryEmitNumPropLocal(e, args[1], e.serial, .boxed_val)) try e.emit(args[1]);
+                if (e.isStrSlot(su)) try e.out.print("; sm_{d}.valid = false; sm_{d}.fast_ascii = false", .{ s, s });
+                try e.out.print(";\ndefer vars[{d}].drop();\n", .{s});
+            }
             e.invalidateTypeofSlot(su);
             if (args[1] == .array and args[1].array.items.len == 2 and is(tag(args[1]), "typeof")) {
                 const tsrc = at(args[1], 1);
@@ -354,9 +360,9 @@ pub fn emitExpr(e: anytype, op: S, args: []const Json, id: usize) WriteError!voi
             try e.emitAsyncSlotPtr(slot);
             try e.out.print(", V.undef); break :guard{d} gres{d}; }}", .{ id, id });
         } else {
-            try e.out.print("guard{d}: {{ vars[{d}]=", .{ id, slot });
+            try e.out.print("guard{d}: {{ V.replace(&vars[{d}], ", .{ id, slot });
             try e.emit(args[1]);
-            try e.out.print("; defer vars[{d}].drop(); if(vars[{d}].isNil() or vars[{d}].isUndef()) break :guard{d} V.undef; break :guard{d} ", .{ slot, slot, slot, id, id });
+            try e.out.print("); defer V.replace(&vars[{d}], .undef); if(vars[{d}].isNil() or vars[{d}].isUndef()) break :guard{d} V.undef; break :guard{d} ", .{ slot, slot, slot, id, id });
             try e.emit(args[2]);
             try e.put("; }");
         }
@@ -466,8 +472,7 @@ pub fn tryEmitShapedObjLit(e: anytype, args: []const Json, id: usize) WriteError
         try e.out.print("_osent{d} = true;\n", .{id});
     }
 
-    try e.out.print("const _S{d} = struct {{ var sid: u32 = 0; }};\n", .{id});
-    try e.put("if (comptime @hasDecl(ShapeTable, \"makeShapedObj\")) {\n");
+    const sic = e.nextIC("lit_shape_count");
     try e.out.print("break :obj{d} ShapeTable.makeShapedObj({d}, .{{ ", .{ id, count });
     for (0..count) |i| {
         if (i != 0) try e.put(", ");
@@ -480,15 +485,6 @@ pub fn tryEmitShapedObjLit(e: anytype, args: []const Json, id: usize) WriteError
         if (i != 0) try e.put(", ");
         if (need_temps) try e.out.print("_ov{d}_{d}", .{ id, i }) else try e.emit(args[i * 2 + 1]);
     }
-    try e.out.print(" }}, &_S{d}.sid);\n}} else {{\n", .{id});
-    try e.out.print("break :obj{d} ShapeTable.makeObjCached(&.{{ ", .{id});
-    for (0..count) |i| {
-        if (i != 0) try e.put(", ");
-        try e.put("strLit(\"");
-        try e.escaped(at(args[i * 2], 1).string);
-        try e.put("\"), ");
-        if (need_temps) try e.out.print("_ov{d}_{d}", .{ id, i }) else try e.emit(args[i * 2 + 1]);
-    }
-    try e.out.print(" }}, &_S{d}.sid);\n}} }}", .{id});
+    try e.out.print(" }}, &lit_shapes[{d}]); }}", .{sic});
     return true;
 }

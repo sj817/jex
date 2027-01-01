@@ -91,7 +91,8 @@ pub const class_stub =
     "fn findAccessor(_: usize, _: bool, _: bool, _: []const u8) ?Method { return null; } " ++
     "fn hasDynProps(_: usize) bool { return false; } fn canCacheSet(_: usize) bool { return false; } " ++
     "fn lookupSymbol(_: *Collection, _: u64, _: V) ?V { return null; } " ++
-    "fn lookupDynProp(_: *Collection, _: []const u8, _: V) ?V { return null; } };\n";
+    "fn lookupDynProp(_: *Collection, _: []const u8, _: V) ?V { return null; } };\n" ++
+    "const ClassCache = struct { fn cleanupParentCalls() void {} };\n";
 
 fn emitObjExtraModules(out: *std.Io.Writer, f: Features) WriteError!void {
     if (f.obj_core) {
@@ -106,7 +107,7 @@ fn emitObjExtraModules(out: *std.Io.Writer, f: Features) WriteError!void {
     } else if (f.obj_extra) {
         try out.writeAll(
             "const ErrorExtra = struct {}; const ObjectExtra = struct { fn getPrototypeOf(args: []const V) V { Builtins.release(args); return .nil; } }; const SetExtra = struct { fn setMethodExtra(comptime _: []const u8, _: V, _: []const V) ?V { return null; } }; const RegexEscape = struct {}; " ++
-                "const Es2025Extra = struct { fn objCtor(_: Frame) V { unreachable; } fn isObjectInstance(_: V) bool { return false; } fn populateProto(comptime _: usize, _: *Collection) void {} fn cleanupWeakCtors() void {} fn onProtoFreed(_: u64) void {} fn lookupWeakCtor(_: u64) ?V { return null; } fn detachProtoCtor(_: *Collection, _: V) bool { return false; } fn tryAssignWeakCtor(_: *Collection, _: V) bool { return false; } }; " ++
+                "const Es2025Extra = struct { fn objCtor(_: Frame) V { unreachable; } fn isObjectInstance(_: V) bool { return false; } fn populateProto(comptime _: usize, _: *Collection) void {} fn cleanupWeakCtors() void {} fn onProtoFreed(_: u64) void {} fn lookupWeakCtor(_: u64) ?V { return null; } fn detachProtoCtor(_: *Collection, _: V) bool { return false; } fn tryAssignWeakCtor(_: *Collection, _: V) bool { return false; } fn registerWeakCtor(_: *Collection, _: Callable) void {} }; " ++
                 "const Es2025Disposable = struct {}; const ReflectOps = struct {}; const FuncProtoOps = struct { fn method(comptime _: []const u8, _: V, _: []const V) V { return str(\"function () { [native code] }\"); } }; const ObjectProtoOps = struct { fn toStringCall(args: []const V) V { Builtins.release(args); return str(\"[object Object]\"); } }; const LegacyGlobals = struct {}; const NavigatorOps = struct {};\n",
         );
     } else try out.writeAll("const ErrorExtra = struct {}; const ObjectExtra = struct {}; const SetExtra = struct {}; const RegexEscape = struct {}; const Es2025Extra = struct {}; const Es2025Disposable = struct {}; const ReflectOps = struct {}; const FuncProtoOps = struct {}; const ObjectProtoOps = struct {}; const LegacyGlobals = struct {}; const NavigatorOps = struct {}; ");
