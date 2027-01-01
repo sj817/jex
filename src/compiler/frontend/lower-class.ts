@@ -7,6 +7,12 @@ import {
 } from './class-shape-aot.ts'
 import { inlineClassGenMethods } from './inline-class-gen.ts'
 import {
+  type ClassCaptureCtx,
+  makeClassCaptureCtx,
+  scheduleClassCaptureRewrite,
+  wrapClassWithCaptures,
+} from './lower-class-capture.ts'
+import {
   addDecoratedField,
   type DecoratorPlan,
   emitDecoratorApplyIR,
@@ -89,6 +95,7 @@ function lowerClassBody(
   derived: boolean,
   definition: IR,
   classSelfs: Map<string, number>,
+  capCtx?: ClassCaptureCtx | null,
 ): DecoratorPlan | null {
   const privates = registerPrivateMembers(env, n, slot)
   const plan = makeDecoratorPlan(env, n)
@@ -137,7 +144,7 @@ function lowerClassBody(
           }
         }
       } else if (m.type === 'MethodDefinition') {
-        const cm = lowerComputedMethod(env, m, slot, derived, privates, classSelfs, plan)
+        const cm = lowerComputedMethod(env, m, slot, derived, privates, classSelfs, plan, capCtx)
         if (cm) {
           computedMembers.push(cm)
         }
@@ -194,6 +201,7 @@ function lowerClassBody(
         plan,
         force,
         bodyOverride,
+        capCtx,
       )
       if (mem) {
         definition.push(mem)
@@ -204,10 +212,14 @@ function lowerClassBody(
   if (needsFieldsMember(fields.length, computedMembers, plan)) {
     const id = ++env.state.nextId
     const compiled = env.state.compile(env.unit, [], [], {
+      outer: capCtx?.outer,
+      captures: capCtx?.captures,
+      sharedCaptured: capCtx?.sharedCaptured,
       home: { slot, derived, kind: 'fields', fields, privates },
       privates,
       classSelfs,
     })
+    scheduleClassCaptureRewrite(env, capCtx, compiled[2])
     patchFieldsCompiled(env, compiled, computedMembers, plan)
     env.state.all[id] = compiled
     definition.push(['member', 'fields', ['str', ''], ['named', id, 0]])
@@ -216,11 +228,15 @@ function lowerClassBody(
   if (needsStaticsMember(staticItems.length, computedMembers.length, plan)) {
     const id = ++env.state.nextId
     const compiled = env.state.compile(env.unit, [], [], {
+      outer: capCtx?.outer,
+      captures: capCtx?.captures,
+      sharedCaptured: capCtx?.sharedCaptured,
       home: { slot, derived, kind: 'static_block', staticItems, computedMembers, privates },
       privates,
       classSelfs,
       noReturn: true,
     })
+    scheduleClassCaptureRewrite(env, capCtx, compiled[2])
     patchStaticsCompiled(env, compiled, plan)
     env.state.all[id] = compiled
     definition.push(['member', 'statics', ['str', ''], ['named', id, 0]])
@@ -310,7 +326,8 @@ export function lowerClassExpression(env: ScopeEnv, n: Class, superOverride?: IR
   const definition: IR = errBase
     ? ['classExprError', slot, named, ['str', errBase]]
     : ['classExpr', slot, named, superIr, derived]
-  const plan = lowerClassBody(env, n, slot, derived, definition, childSelfs)
+  const capCtx = makeClassCaptureCtx(env)
+  const plan = lowerClassBody(env, n, slot, derived, definition, childSelfs, capCtx)
 
   if (plan) {
     const exprDef: IR = errBase
@@ -327,5 +344,5 @@ export function lowerClassExpression(env: ScopeEnv, n: Class, superOverride?: IR
     return ['invoke', ['named', wrapId, 0]]
   }
 
-  return definition
+  return wrapClassWithCaptures(env, capCtx, definition, env.unit.lineOf(n.start))
 }

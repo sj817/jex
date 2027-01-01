@@ -302,6 +302,16 @@ export function lowerProcessMember(
     ) {
       return ['builtin', `process_${prop}`]
     }
+    if (procEvents.has(prop)) {
+      return wrapBuiltinFn(env, n, {
+        kind: 'builtin_fn',
+        op: `process_${prop}`,
+        arity: prop === 'eventNames' ? 0 : prop === 'listeners' || prop === 'listenerCount' ? 1 : 2,
+        throws: true,
+        needsArc: true,
+        arcMsg: 'process events require ARC',
+      })
+    }
     env.unit.fail(n, `unsupported process.${prop}`)
   }
 

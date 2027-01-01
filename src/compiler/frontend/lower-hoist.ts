@@ -139,12 +139,15 @@ export function emitNestedFnBucket(
     return []
   }
 
-  if (plan.fnSiblingBuckets.has(absIdx)) {
+  if (
+    plan.fnSiblingBuckets.has(absIdx) &&
+    !pendingFns.some((f) => f.id && plan.mutated.has(f.id.name))
+  ) {
     const items: SiblingClosureItem[] = pendingFns.map((fn) => {
       if (!fn.id) {
         env.unit.fail(fn, 'expected named function declaration')
       }
-      return { id: fn.id, fn, isConst: true }
+      return { id: fn.id, fn, isConst: !plan.mutated.has(fn.id.name) }
     })
     return lowerSiblingClosures(env, { count: 0, isArrow: false, items }, bind)
   }
@@ -172,11 +175,16 @@ export function emitNestedFnDecl(
   if (!id) {
     env.unit.fail(fn, 'expected named function declaration')
   }
+  if (plan.mutated.has(id.name)) {
+    const preInit = plan.predeclared.has(id.name) ? [] : emitInit(id, ['undefined'], false)
+    const val = lowerFunctionExpr(env, { ...fn, id: null }, true)
+    return [...preInit, env.storeBinding(id, val)]
+  }
   const val = lowerFunctionExpr(env, fn, true)
   if (plan.predeclared.has(id.name)) {
     return [env.storeBinding(id, val)]
   }
-  return emitInit(id, val, !plan.mutated.has(id.name))
+  return emitInit(id, val, true)
 }
 
 export function prepareNestedFunctions(
@@ -284,6 +292,7 @@ export function collectVarDeclNames(nodes: readonly Node[]): string[] {
     }
 
     if (n.type === 'ForOfStatement') {
+      visit(n.left)
       visit(n.body)
       return
     }

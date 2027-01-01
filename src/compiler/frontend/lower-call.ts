@@ -81,7 +81,34 @@ export function lowerNewExpr(env: ScopeEnv, n: NewExpression): IR {
   }
 
   if (env.builtin(n.callee, 'Buffer')) {
-    env.unit.fail(n, 'use Buffer.from or Buffer.alloc instead of new Buffer')
+    if (!/[\\/]node_modules[\\/]/.test(env.unit.file)) {
+      env.unit.fail(n, 'use Buffer.from or Buffer.alloc instead of new Buffer')
+    }
+    env.state.control = env.state.exceptions = true
+    if (args.length === 0) {
+      return ['builtin', 'buffer_alloc', ['num', 0]]
+    }
+    if (args.length >= 2) {
+      return ['builtin', 'buffer_from', ...args]
+    }
+    const arg = args[0]
+    if (arg[0] === 'num') {
+      return ['builtin', 'buffer_alloc', arg]
+    }
+    if (arg[0] === 'str') {
+      return ['builtin', 'buffer_from', arg]
+    }
+    const tmp = env.allocSlot()
+    return [
+      'seq',
+      ['init', tmp, arg],
+      [
+        'if',
+        ['===', ['typeof', ['local', tmp]], ['str', 'number']],
+        ['builtin', 'buffer_alloc', ['local', tmp]],
+        ['builtin', 'buffer_from', ['local', tmp]],
+      ],
+    ]
   }
 
   if (env.builtin(n.callee, 'BigInt') || env.builtin(n.callee, 'Symbol')) {
@@ -345,6 +372,16 @@ export function lowerCallExpr(env: ScopeEnv, n: CallExpression): IR {
       if (c.name === 'addEventListener' || c.name === 'removeEventListener') {
         env.state.control = env.state.exceptions = true
         return ['builtin', 'global_addEventListener_stub', ...args]
+      }
+      if (c.name === 'require' && env.unit.file.includes('node_modules')) {
+        env.state.control = env.state.exceptions = true
+        let id = env.state.builtinWrappers.get('esm_require_missing')
+        if (id === undefined) {
+          id = ++env.state.nextId
+          env.state.all[id] = [0, 0, [['throw', ['str', 'require is not defined in ESM']]]]
+          env.state.builtinWrappers.set('esm_require_missing', id)
+        }
+        return ['call', id]
       }
       if (c.name === 'Function' && /[\\/]node_modules[\\/]/.test(env.unit.file)) {
         env.state.control = env.state.exceptions = true

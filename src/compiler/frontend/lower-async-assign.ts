@@ -43,7 +43,23 @@ export function lowerAsyncNew(ctx: AsyncCtx, n: NewExpression): IR {
   }
 
   if (env.builtin(n.callee, 'Buffer')) {
-    env.unit.fail(n, 'use Buffer.from or Buffer.alloc instead of new Buffer')
+    if (!/[\\/]node_modules[\\/]/.test(env.unit.file)) {
+      env.unit.fail(n, 'use Buffer.from or Buffer.alloc instead of new Buffer')
+    }
+    const args = lowerArgList(ctx, n.arguments)
+    if (args.length === 0) {
+      return ['builtin', 'buffer_alloc', ['num', 0]]
+    }
+    if (args.length >= 2) {
+      return ['builtin', 'buffer_from', ...args]
+    }
+    const tmp = spill(ctx, args[0])
+    return [
+      'if',
+      ['===', ['typeof', tmp], ['str', 'number']],
+      ['builtin', 'buffer_alloc', tmp],
+      ['builtin', 'buffer_from', tmp],
+    ]
   }
 
   const rawC = lowerAsyncExpr(ctx, n.callee)

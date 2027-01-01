@@ -17,6 +17,7 @@ import {
   isReqCall,
   isShadowed,
   keyLit,
+  litStr,
   propKey,
   reqSpec,
   reqSpecOrFail,
@@ -384,6 +385,33 @@ function rewriteBody(ast: Program, st: TxCtx) {
           const m = `import.meta.${n.name.slice(2)}`
           const t = sh ?? n
           st.edits.push({ start: t.start, end: t.end, text: sh ? `${n.name}: ${m}` : m })
+        }
+      } else if (
+        n.type === 'CallExpression' &&
+        !n.optional &&
+        n.arguments.length === 3 &&
+        n.callee.type === 'MemberExpression' &&
+        !n.callee.optional &&
+        n.callee.object.type === 'Identifier' &&
+        n.callee.object.name === 'Object' &&
+        propKey(n.callee.property, n.callee.computed) === 'defineProperty'
+      ) {
+        const [obj, keyArg] = n.arguments
+        const prop = litStr(keyArg)
+        const isExp =
+          obj.type === 'Identifier' && obj.name === 'exports' && !isShadowed(sc, 'exports')
+        const isModE = isModExp(obj) && !isShadowed(sc, 'module')
+        if (isModE) {
+          usedModule = true
+        }
+        if (
+          (isExp || isModE) &&
+          prop &&
+          prop !== '__esModule' &&
+          prop !== 'default' &&
+          !staticKeys.includes(prop)
+        ) {
+          staticKeys.push(prop)
         }
       } else if (n.type === 'AssignmentExpression' && n.operator === '=') {
         const hit = expProp(n.left)

@@ -97,7 +97,7 @@ export function materializePerformance(env: ScopeEnv, site: Node): IR {
 }
 
 const staticTypeofObjects = new Set(
-  'Math JSON console process performance crypto Reflect Intl navigator globalThis global'.split(
+  'Math JSON console process performance crypto AbortSignal Reflect Intl navigator globalThis global'.split(
     ' ',
   ),
 )
@@ -232,7 +232,9 @@ export function lowerSiblingClosures(
     ids.push(id)
     arities.push(arity)
     env.state.fnMeta[id] = [item.id.name, env.unit.file, env.unit.lineOf(item.fn.start)]
-    selfFns.set(item.id.name, { name: item.id.name, id, arity })
+    if (item.isConst) {
+      selfFns.set(item.id.name, { name: item.id.name, id, arity })
+    }
   }
 
   const sharedCaptures: IR[] = []

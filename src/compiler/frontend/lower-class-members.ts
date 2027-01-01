@@ -6,6 +6,7 @@ import {
   type PrivateInfo,
   type PrivateScope,
 } from '../midend/ir.ts'
+import { type ClassCaptureCtx, scheduleClassCaptureRewrite } from './lower-class-capture.ts'
 import { addDecoratedMethod, type DecoratorPlan } from './lower-class-ext.ts'
 import { isMethodOverload } from './lower-class-methods.ts'
 import type { ScopeEnv } from './scope.ts'
@@ -102,6 +103,7 @@ export function lowerMethodMember(
       ? S
       : never
     : never,
+  capCtx?: ClassCaptureCtx | null,
 ): IR | null {
   const isPriv = m.key.type === 'PrivateIdentifier'
   const rawName =
@@ -158,7 +160,10 @@ export function lowerMethodMember(
 
   const id = ++env.state.nextId
   env.state.fnMeta[id] = [rawName, env.unit.file, env.unit.lineOf(m.start)]
-  env.state.all[id] = env.state.compile(env.unit, fn.params, bodyOverride ?? fn.body.body, {
+  const compiled = env.state.compile(env.unit, fn.params, bodyOverride ?? fn.body.body, {
+    outer: capCtx?.outer,
+    captures: capCtx?.captures,
+    sharedCaptured: capCtx?.sharedCaptured,
     home: { slot, derived, kind: ctor ? 'ctor' : 'method', privates },
     privates,
     classSelfs,
@@ -166,6 +171,8 @@ export function lowerMethodMember(
     isAsync: fn.async,
     isGenerator: fn.generator,
   })
+  scheduleClassCaptureRewrite(env, capCtx, compiled[2])
+  env.state.all[id] = compiled
 
   if (plan && (m.decorators?.length || forceProps)) {
     addDecoratedMethod(plan, m, key, rawName, id)
@@ -188,6 +195,7 @@ export function lowerComputedMethod(
   privates: PrivateScope | undefined,
   classSelfs: Map<string, number>,
   plan: DecoratorPlan | null,
+  capCtx?: ClassCaptureCtx | null,
 ): ComputedMember | null {
   const mk = m.kind
 
@@ -216,7 +224,10 @@ export function lowerComputedMethod(
   env.state.control = env.state.exceptions = true
   const id = ++env.state.nextId
   env.state.fnMeta[id] = ['[computed]', env.unit.file, env.unit.lineOf(m.start)]
-  env.state.all[id] = env.state.compile(env.unit, fn.params, fn.body.body, {
+  const compiled = env.state.compile(env.unit, fn.params, fn.body.body, {
+    outer: capCtx?.outer,
+    captures: capCtx?.captures,
+    sharedCaptured: capCtx?.sharedCaptured,
     home: { slot, derived, kind: 'method', privates },
     privates,
     classSelfs,
@@ -224,6 +235,8 @@ export function lowerComputedMethod(
     isAsync: fn.async,
     isGenerator: fn.generator,
   })
+  scheduleClassCaptureRewrite(env, capCtx, compiled[2])
+  env.state.all[id] = compiled
 
   if (plan && m.decorators?.length) {
     addDecoratedMethod(plan, m, '[computed]', '[computed]', id)

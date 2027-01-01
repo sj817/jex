@@ -319,7 +319,17 @@ async function main([cmd, file, ...options]: string[]) {
   ) {
     throw Error('invalid arguments, see --help')
   }
-  if (!/.[cm]?[jt]s$/i.test(file)) {
+  const isShebangEntry = (p: string): boolean => {
+    if (extname(p) !== '' || !existsSync(p)) {
+      return false
+    }
+    const st = statSync(p)
+    if (!st.isFile()) {
+      return false
+    }
+    return readFileSync(p, 'utf8').startsWith('#!')
+  }
+  if (!/.[cm]?[jt]s$/i.test(file) && !isShebangEntry(file)) {
     throw Error('expected a JS or TS file')
   }
 

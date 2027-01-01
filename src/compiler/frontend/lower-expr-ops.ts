@@ -57,6 +57,7 @@ export function lowerUnaryExpr(env: ScopeEnv, n: UnaryExpression, lowerExpr: Exp
             'process',
             'performance',
             'crypto',
+            'AbortSignal',
             'Reflect',
             'Intl',
             'navigator',

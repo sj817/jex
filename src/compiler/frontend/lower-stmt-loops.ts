@@ -159,25 +159,49 @@ export function lowerForOf(env: ScopeEnv, n: ForOfStatement): IR[] {
   return env.scoped(() => {
     const left = n.left
 
+    if (n.await) {
+      env.unit.fail(n, 'expected for-of with let, const or using')
+    }
+
+    const isDecl = left.type === 'VariableDeclaration'
+    const isAssignTarget = !isDecl || left.kind === 'var'
+
     if (
-      n.await ||
-      left.type !== 'VariableDeclaration' ||
-      (left.kind !== 'const' && left.kind !== 'let' && left.kind !== 'using')
+      isDecl &&
+      left.kind !== 'const' &&
+      left.kind !== 'let' &&
+      left.kind !== 'using' &&
+      left.kind !== 'var'
     ) {
       env.unit.fail(n, 'expected for-of with let, const or using')
     }
 
-    if (labelIds.length === 0 && (left.kind === 'const' || left.kind === 'let')) {
+    if (isDecl && labelIds.length === 0 && (left.kind === 'const' || left.kind === 'let')) {
       const fused = tryFuseSyncGenForOf(env, n, left)
       if (fused) {
         return fused
       }
     }
 
-    const pattern = left.declarations[0].id
-    env.reserve(pattern)
+    const pattern = isDecl ? left.declarations[0].id : left
+    if (!isAssignTarget) {
+      env.reserve(pattern)
+    }
     const source = lowerExpr(env, n.right)
     const slot = env.allocSlot()
+
+    if (isAssignTarget) {
+      const assignStmts: IR[] =
+        pattern.type === 'Identifier'
+          ? [env.storeBinding(pattern, ['local', slot])]
+          : lowerBind(env, pattern, ['local', slot], 'assign')
+      return [
+        withLabels(
+          ['each', slot, source, ['block', ...assignStmts, lowerBlock(env, n.body)]],
+          labelIds,
+        ),
+      ]
+    }
 
     if (left.kind === 'using') {
       if (pattern.type !== 'Identifier') {
@@ -213,7 +237,7 @@ export function lowerForOf(env: ScopeEnv, n: ForOfStatement): IR[] {
           source,
           [
             'block',
-            ...lowerBind(env, pattern, ['local', slot], left.kind),
+            ...lowerBind(env, pattern, ['local', slot], left.kind === 'const' ? 'const' : 'let'),
             lowerBlock(env, n.body),
           ],
         ],

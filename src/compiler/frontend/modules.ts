@@ -33,6 +33,7 @@ import {
 import { scanDynamicImports } from './modules-link.ts'
 import { isBuiltinSpecifier, resolveBuiltinModule } from './node-builtins.ts'
 import { findEnclosingPackage, formatModuleError, isPackageMainEntry } from './pkg-diag.ts'
+import { rewriteReassignedTopFns } from './reassigned-top-fns.ts'
 import {
   type BarrelInfo,
   getRequestedExports,
@@ -318,6 +319,8 @@ export function loadModule(
 
   state.records.set(file, rec)
   state.path.push(file)
+
+  rewriteReassignedTopFns(ast.program.body)
 
   // Pass 1a: register local declarations so circular importers immediately see export slots.
   for (const n of ast.program.body) {

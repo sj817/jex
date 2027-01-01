@@ -1,5 +1,6 @@
 import type { Node } from 'oxc-parser'
 import {
+  abortSignalCalls,
   arrayCalls,
   bufferCalls,
   consoleCalls,
@@ -31,6 +32,24 @@ import {
 import { wrapBuiltinFn } from './node-builtins.ts'
 import type { ScopeEnv } from './scope.ts'
 
+function materializeAbortSignal(env: ScopeEnv, site: Node): IR {
+  const pairs: IR[] = []
+  for (const m of abortSignalCalls) {
+    env.state.objectMethods.add(m)
+    pairs.push(
+      ['str', m],
+      wrapBuiltinFn(env, site, {
+        kind: 'builtin_fn',
+        op: `abortsignal_${m}`,
+        arity: 1,
+        throws: true,
+        needsArc: m !== 'abort',
+        arcMsg: m !== 'abort' ? 'AbortSignal requires ARC' : undefined,
+      }),
+    )
+  }
+  return ['object', ...pairs]
+}
 function wrapGlobalCall(env: ScopeEnv, site: Node, name: string): IR {
   const isTimer = timerCalls.has(name)
   const arcMsg =
@@ -110,6 +129,9 @@ export function lowerGlobalIdentValue(
   }
   if (n.name === 'crypto') {
     return materializeCrypto(env, n)
+  }
+  if (n.name === 'AbortSignal') {
+    return materializeAbortSignal(env, n)
   }
   if (
     (n.name === 'Function' || n.name === 'eval') &&
@@ -259,6 +281,9 @@ export function lowerGlobalThisProp(env: ScopeEnv, n: Node, prop: string): IR {
   if (prop === 'crypto') {
     return materializeCrypto(env, n)
   }
+  if (prop === 'AbortSignal') {
+    return materializeAbortSignal(env, n)
+  }
   if (globalCalls.has(prop)) {
     return wrapGlobalCall(env, n, prop)
   }
@@ -320,6 +345,19 @@ export function lowerBuiltinStaticFnValue(
     return ['named', id, 1]
   }
 
+  if (env.builtin(obj, 'AbortSignal') && abortSignalCalls.has(prop)) {
+    if (env.state.noArc && prop !== 'abort') {
+      env.unit.fail(site, 'AbortSignal requires ARC')
+    }
+    return wrapBuiltinFn(env, site, {
+      kind: 'builtin_fn',
+      op: `abortsignal_${prop}`,
+      arity: 1,
+      throws: true,
+      needsArc: prop !== 'abort',
+      arcMsg: prop !== 'abort' ? 'AbortSignal requires ARC' : undefined,
+    })
+  }
   if (env.builtin(obj, 'Array')) {
     if (prop === 'isArray') {
       let id = env.state.builtinWrappers.get('array_isArray')

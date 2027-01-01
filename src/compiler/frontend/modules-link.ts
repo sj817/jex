@@ -222,7 +222,9 @@ export function linkGraph(order: ModuleRecord[]): void {
           } else if (
             s.type === 'ImportDefaultSpecifier' &&
             !dep.has('default') &&
-            (s.local.name.startsWith('__jex_req') || s.local.name.startsWith('__jex_cr_'))
+            (s.local.name.startsWith('__jex_req') ||
+              s.local.name.startsWith('__jex_cr_') ||
+              rec.unit.cjsExports !== undefined)
           ) {
             b = { kind: 'namespace', exports: dep }
           } else {

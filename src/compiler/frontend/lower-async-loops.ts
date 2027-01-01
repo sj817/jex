@@ -219,15 +219,17 @@ export function lowerAsyncForOf(ctx: AsyncCtx, n: ForOfStatement, ops: AsyncLoop
   ctx.env.scoped(() => {
     const left = n.left
 
-    if (
-      left.type !== 'VariableDeclaration' ||
-      !['const', 'let', 'using', 'await using'].includes(left.kind)
-    ) {
+    const isDecl = left.type === 'VariableDeclaration'
+    const isAssignTarget = !isDecl || left.kind === 'var'
+
+    if (isDecl && !['const', 'let', 'using', 'await using', 'var'].includes(left.kind)) {
       ctx.env.unit.fail(n, 'expected for-of with let, const or using')
     }
 
-    const pattern = left.declarations[0].id
-    ctx.env.reserve(pattern)
+    const pattern = isDecl ? left.declarations[0].id : left
+    if (!isAssignTarget) {
+      ctx.env.reserve(pattern)
+    }
     const mark = ctx.temps.length
     const src = lowerAsyncExpr(ctx, n.right)
     const iterSlot = ctx.env.allocSlot()
@@ -249,7 +251,7 @@ export function lowerAsyncForOf(ctx: AsyncCtx, n: ForOfStatement, ops: AsyncLoop
       labels,
     })
 
-    if (left.kind === 'using' || left.kind === 'await using') {
+    if (isDecl && (left.kind === 'using' || left.kind === 'await using')) {
       lowerAsyncUsing(
         ctx,
         left,
@@ -262,9 +264,17 @@ export function lowerAsyncForOf(ctx: AsyncCtx, n: ForOfStatement, ops: AsyncLoop
       )
       ctx.emit(['asyncClear', elemSlot])
     } else {
-      const bindKind = left.kind === 'const' ? 'const' : 'let'
-      for (const s of lowerBind(ctx.env, pattern, ['local', elemSlot], bindKind)) {
-        ctx.emit(s)
+      if (isAssignTarget && pattern.type === 'Identifier') {
+        ctx.emit(ctx.env.storeBinding(pattern, ['local', elemSlot]))
+      } else {
+        const bindKind = isAssignTarget
+          ? 'assign'
+          : isDecl && left.kind === 'const'
+            ? 'const'
+            : 'let'
+        for (const s of lowerBind(ctx.env, pattern, ['local', elemSlot], bindKind)) {
+          ctx.emit(s)
+        }
       }
       ctx.emit(['asyncClear', elemSlot])
       ops.lowerAsyncBlock(ctx, n.body)

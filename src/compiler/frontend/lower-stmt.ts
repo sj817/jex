@@ -88,8 +88,9 @@ export function lowerBind(
       if (p.computed) {
         env.unit.fail(p, 'computed pattern key')
       }
-      const key =
+      const rawKey =
         p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null
+      const key = typeof rawKey === 'number' && Number.isFinite(rawKey) ? String(rawKey) : rawKey
       if (typeof key !== 'string' || !key.isWellFormed()) {
         env.unit.fail(p, 'expected string key')
       }
