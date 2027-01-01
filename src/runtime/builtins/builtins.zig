@@ -10,6 +10,7 @@ const CallableProps = _zls.CallableProps;
 const Class = _zls.Class;
 const Collections = _zls.Collections;
 const Flow = _zls.Flow;
+const FnOwnerDetach = _zls.FnOwnerDetach;
 const FuncProtoOps = _zls.FuncProtoOps;
 const IntlBuiltin = _zls.IntlBuiltin;
 const LangOps = _zls.LangOps;
@@ -217,6 +218,35 @@ pub const Builtins = struct {
             }
         }
 
+        if (!c.is_class) {
+            if (c.lookup(name)) |sl| {
+                if (sl.isCall()) return CallableProps.invokeSlot(sl, base, args);
+            }
+
+            if (eq(u8, name, "hasOwnProperty") or eq(u8, name, "propertyIsEnumerable")) {
+                defer base.drop();
+                defer release(args);
+                return Objects.objectHasOwn(&.{ base.read(), arg(args, 0).read() });
+            }
+
+            if (eq(u8, name, "toString")) {
+                defer base.drop();
+                defer release(args);
+                return str("[object Object]");
+            }
+
+            if (eq(u8, name, "valueOf")) {
+                defer release(args);
+                return base;
+            }
+
+            if (eq(u8, name, "isPrototypeOf")) {
+                defer base.drop();
+                defer release(args);
+                return V.makeBool(false);
+            }
+        }
+
         base.drop();
         release(args);
         fail("unknown class method");
@@ -270,7 +300,7 @@ pub const Builtins = struct {
             }
 
             if (comptime @hasDecl(Class, "tryCallArrayMethod")) {
-                if (c.kind == .array and c.class_id != null) {
+                if ((c.kind == .array or c.kind == .map or c.kind == .set) and c.class_id != null) {
                     if (Class.tryCallArrayMethod(name, base, args)) |res| {
                         return res;
                     }
@@ -278,6 +308,16 @@ pub const Builtins = struct {
             }
         } else if (base.isCall()) {
             if (CallableProps.lookupCallableMethodVal(base, name)) |fv| {
+                if (fv.isUndef()) {
+                    if (CallableProps.getProps(base.asCall())) |p| {
+                        if (p.has_weak) {
+                            if (FnOwnerDetach.lookupWeakFnProp(p.id, name)) |wf| {
+                                fv.drop();
+                                return CallableProps.invokeVal(wf, base, args);
+                            }
+                        }
+                    }
+                }
                 return CallableProps.invokeVal(fv, base, args);
             }
         }
@@ -287,6 +327,11 @@ pub const Builtins = struct {
 
     fn dispatchUserMethod(name: []const u8, base: V, args: []const V) V {
         if (dispatchDynamicMethod(name, base, args)) |res| return res;
+        if (base.isCol() and base.asCol().kind == .object) {
+            defer base.drop();
+            defer release(args);
+            return Flow.throwError("TypeError", "Property is not a function");
+        }
         CallableProps.failMethod(name, base);
     }
 
@@ -353,14 +398,20 @@ pub const Builtins = struct {
     const array = BuiltinArray.array;
 
     inline fn charCodeAtFast(base: V, idx: V, comptime own_idx: bool) V {
-        if (base.isStr() and idx.isNum() and String.isAscii(base.asStr())) {
+        if (base.isStr() and idx.isNum()) {
             const n = if (std.math.isNan(idx.asNum())) 0.0 else @trunc(idx.asNum());
 
-            if (n < 0.0 or n >= @as(f64, @floatFromInt(base.asStr().bytes.len))) {
+            if (n < 0.0 or !std.math.isFinite(n) or n >= @as(f64, @floatFromInt(base.asStr().bytes.len))) {
                 return num(nan);
             }
 
-            return size(base.asStr().bytes[@intFromFloat(n)]);
+            if (comptime @hasDecl(String, "charCodeAtUsize")) {
+                return if (String.charCodeAtUsize(base.asStr(), @intFromFloat(n))) |cu| size(cu) else num(nan);
+            }
+
+            if (String.isAscii(base.asStr())) {
+                return size(base.asStr().bytes[@intFromFloat(n)]);
+            }
         }
 
         return method("charCodeAt", base.read(), &.{if (own_idx) idx else idx.read()});

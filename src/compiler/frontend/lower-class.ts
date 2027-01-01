@@ -79,6 +79,12 @@ function findBuiltinErrorBase(env: ScopeEnv, superClass: Node | null | undefined
   if (env.builtin(superClass, 'Array')) {
     return 'Array'
   }
+  if (env.builtin(superClass, 'Map')) {
+    return 'Map'
+  }
+  if (env.builtin(superClass, 'Set')) {
+    return 'Set'
+  }
   if (env.importedCtor(superClass, 'EventEmitter')) {
     return 'EventEmitter'
   }

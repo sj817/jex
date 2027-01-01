@@ -242,15 +242,17 @@ pub const MapTable = struct {
     }
 
     fn set(self: *MapTable, owner: *Collection, key: V, value: V, is_set: bool) void {
-        if (key.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(owner)) fail("cyclic reference");
-        }
-
-        if (!is_set) {
-            if (value.storage()) |node| {
+        if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+            if (key.storage()) |node| {
                 Collection.epoch += 1;
                 if (node.reaches(owner)) fail("cyclic reference");
+            }
+
+            if (!is_set) {
+                if (value.storage()) |node| {
+                    Collection.epoch += 1;
+                    if (node.reaches(owner)) fail("cyclic reference");
+                }
             }
         }
 

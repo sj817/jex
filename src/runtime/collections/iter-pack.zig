@@ -8,6 +8,7 @@ const feat = _zls.feat;
 const BigIntTypedArray = _zls.BigIntTypedArray;
 const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
+const Class = _zls.Class;
 const Collection = _zls.Collection;
 const Flow = _zls.Flow;
 const GeneratorOps = _zls.GeneratorOps;
@@ -36,7 +37,14 @@ pub const Iterator = struct {
         if (!v.isCol()) return false;
         if (comptime feat.symbol) {
             if (v.asCol().kind == .object) {
-                if (v.asCol().lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| return slot.isCall();
+                const c = v.asCol();
+                if (c.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| return slot.isCall();
+                if (c.class_id != null) {
+                    if (Class.lookupSymbol(c, SymbolRuntime.ITERATOR_ID, v)) |fn_v| {
+                        defer fn_v.drop();
+                        return fn_v.isCall();
+                    }
+                }
                 return false;
             }
         }
@@ -115,9 +123,12 @@ pub const Iterator = struct {
 
         if (comptime feat.symbol) {
             if (source.isCol() and source.asCol().kind == .object) {
-                if (source.asCol().lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| {
-                    if (slot.isCall()) {
-                        const iter_obj = slot.asCall().callWithReceiver(source, &.{});
+                const c = source.asCol();
+                const it_fn: ?V = if (c.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| slot.read() else if (c.class_id != null) Class.lookupSymbol(c, SymbolRuntime.ITERATOR_ID, source) else null;
+                if (it_fn) |fn_v| {
+                    defer fn_v.drop();
+                    if (fn_v.isCall()) {
+                        const iter_obj = fn_v.asCall().callWithReceiver(source, &.{});
                         if (owned) source.drop();
                         if (pending != null) {
                             iter_obj.drop();

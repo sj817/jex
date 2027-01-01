@@ -32,6 +32,7 @@ pub const ObjectExtra = struct {
     const eq = std.mem.eql;
 
     fn isCyclic(v: V, target: *Collection) bool {
+        if (comptime !(@hasDecl(feat, "strict_acyclic") and feat.strict_acyclic)) return false;
         const node = v.storage() orelse return false;
         Collection.epoch += 1;
         return node.reaches(target);

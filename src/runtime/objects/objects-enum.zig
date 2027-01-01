@@ -41,6 +41,10 @@ pub const ObjectsEnum = struct {
         return a.index < b.index;
     }
 
+    inline fn isPlainKey(kb: []const u8) bool {
+        return kb.len > 0 and kb[0] != 0 and (kb[0] < '0' or kb[0] > '9' or arrayIndex(kb) == null);
+    }
+
     inline fn isPureShapeNoIndex(c: *const Collection) bool {
         if (c.shape_id == 0 or c.is_error or c.has_accessor or c.has_proto) return false;
         if (c.isDense()) {
@@ -49,20 +53,14 @@ pub const ObjectsEnum = struct {
                 return false;
             }
             for (kbuf[0..c.items.len]) |kv| {
-                const kb = kv.asStr().bytes;
-                if (kb.len == 0 or kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and arrayIndex(kb) != null)) {
-                    return false;
-                }
+                if (!isPlainKey(kv.asStr().bytes)) return false;
             }
             return true;
         }
         var i: usize = 0;
         while (i < c.items.len) : (i += 2) {
             if (!c.items[i].isStr()) return false;
-            const kb = c.items[i].asStr().bytes;
-            if (kb.len == 0 or kb[0] == 0 or (kb[0] >= '0' and kb[0] <= '9' and arrayIndex(kb) != null)) {
-                return false;
-            }
+            if (!isPlainKey(c.items[i].asStr().bytes)) return false;
         }
         return true;
     }
@@ -80,6 +78,19 @@ pub const ObjectsEnum = struct {
         }
         dst.assignProp(key, val);
         return pending == null;
+    }
+
+    fn assignTargetProp(target: V, dst: *Collection, dst_owner: ?*Collection, expando_kind: u8, key: V, val: V) bool {
+        if (expando_kind != 0 and key.isStr()) {
+            const kb = key.asStr().bytes;
+            const special = (expando_kind == 1 and (eq(u8, kb, "length") or arrayIndex(kb) != null)) or
+                (expando_kind == 2 and eq(u8, kb, "lastIndex"));
+            if (special) {
+                Collection.setBorrowed(target, key, val);
+                return pending == null;
+            }
+        }
+        return assignChecked(dst, dst_owner, key, val);
     }
     // ECMA-262 OrdinaryOwnPropertyKeys (string keys only): array indices ascending, then insertion order.
     fn ownVisibleKeys(c: *const Collection, skip_error_hidden: bool) []V {
@@ -158,37 +169,28 @@ pub const ObjectsEnum = struct {
             if (arrayIndex(items[i].asStr().bytes) != null) numeric_count += 1;
         }
         const order = allocator.alloc(usize, str_count) catch @panic("out of memory");
-        if (numeric_count == 0) {
-            var k: usize = 0;
-            i = 0;
-            while (i < items.len) : (i += 2) {
-                if (!items[i].isStr()) continue;
-                if (items[i].asStr().bytes.len > 0 and items[i].asStr().bytes[0] == 0) {
-                    continue;
-                }
-                order[k] = i;
-                k += 1;
-            }
-            return order;
-        }
-        const indices = allocator.alloc(IndexPair, numeric_count) catch @panic("out of memory");
-        defer allocator.free(indices);
+        const indices: []IndexPair = if (numeric_count > 0) allocator.alloc(IndexPair, numeric_count) catch @panic("out of memory") else &.{};
+        defer if (numeric_count > 0) allocator.free(indices);
         var ni: usize = 0;
         var si: usize = numeric_count;
         i = 0;
         while (i < items.len) : (i += 2) {
             if (!items[i].isStr()) continue;
             if (items[i].asStr().bytes.len > 0 and items[i].asStr().bytes[0] == 0) continue;
-            if (arrayIndex(items[i].asStr().bytes)) |idx| {
-                indices[ni] = .{ .index = idx, .pos = i };
-                ni += 1;
-            } else {
-                order[si] = i;
-                si += 1;
+            if (numeric_count > 0) {
+                if (arrayIndex(items[i].asStr().bytes)) |idx| {
+                    indices[ni] = .{ .index = idx, .pos = i };
+                    ni += 1;
+                    continue;
+                }
             }
+            order[si] = i;
+            si += 1;
         }
-        std.mem.sort(IndexPair, indices, {}, lessIndex);
-        for (indices, 0..) |pair, k| order[k] = pair.pos;
+        if (numeric_count > 0) {
+            std.mem.sort(IndexPair, indices, {}, lessIndex);
+            for (indices, 0..) |pair, k| order[k] = pair.pos;
+        }
         return order;
     }
 
@@ -214,16 +216,15 @@ pub const ObjectsEnum = struct {
         out.append(allocator, item) catch @panic("out of memory");
     }
 
-    fn enumCallable(comptime mode: IterMode, c: Callable, out_items: *std.ArrayList(V)) bool {
-        const p = CallableProps.getProps(c) orelse return true;
-        const keys = ownVisibleKeys(p, false);
+    fn enumKeys(comptime mode: IterMode, owner: V, c: *const Collection, skip_proto: bool, skip_err: bool, out_items: *std.ArrayList(V)) bool {
+        const keys = ownVisibleKeys(c, skip_err);
         defer freeKeys(keys);
         for (keys) |kv| {
-            if (eq(u8, kv.asStr().bytes, "prototype")) continue;
+            if (skip_proto and eq(u8, kv.asStr().bytes, "prototype")) continue;
             if (comptime mode == .keys) {
                 out_items.append(allocator, kv.read()) catch @panic("out of memory");
             } else {
-                const val = LangOps.readOwnProp(V.makeCol(p), kv.asStr().bytes) orelse V.undef;
+                const val = LangOps.readOwnProp(owner, kv.asStr().bytes) orelse V.undef;
                 if (pending != null) {
                     val.drop();
                     Builtins.release(out_items.items);
@@ -250,7 +251,8 @@ pub const ObjectsEnum = struct {
             return Collection.make(true, out_items.items);
         }
         if (obj.isCall()) {
-            return if (enumCallable(mode, obj.asCall(), &out_items)) Collection.make(true, out_items.items) else .undef;
+            const p = CallableProps.getProps(obj.asCall()) orelse return Collection.make(true, &.{});
+            return if (enumKeys(mode, V.makeCol(p), p, true, false, &out_items)) Collection.make(true, out_items.items) else .undef;
         }
         if (!obj.isCol()) return Collection.make(true, &.{});
         const c = obj.asCol();
@@ -302,23 +304,7 @@ pub const ObjectsEnum = struct {
                     return arr;
                 }
 
-                const keys = ownVisibleKeys(c, c.is_error);
-                defer freeKeys(keys);
-                for (keys) |kv| {
-                    if (comptime mode == .keys) {
-                        out_items.append(allocator, kv.read()) catch @panic("out of memory");
-                    } else {
-                        const val = LangOps.readOwnProp(obj, kv.asStr().bytes) orelse V.undef;
-                        if (pending != null) {
-                            val.drop();
-                            Builtins.release(out_items.items);
-                            return .undef;
-                        }
-
-                        const item: V = if (comptime mode == .values) val else Collection.make(true, &.{ kv.read(), val });
-                        out_items.append(allocator, item) catch @panic("out of memory");
-                    }
-                }
+                if (!enumKeys(mode, obj, c, false, c.is_error, &out_items)) return .undef;
             },
             .bytes => if (comptime feat.binary) {
                 for (c.data.bytes.?.slice(), 0..) |b, i| pushEnum(mode, &out_items, if (mode == .values) .undef else indexKey(i), if (mode == .keys) .undef else num(@floatFromInt(b)));
@@ -391,10 +377,12 @@ pub const ObjectsEnum = struct {
         const target = Builtins.arg(args, 0);
         if (target.isNil() or target.isUndef())
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+        const is_col_expando = target.isCol() and target.asCol().kind != .object and (!(comptime feat.proxy) or target.asCol().kind != .proxy);
+        const expando_kind: u8 = if (!is_col_expando) 0 else if (target.asCol().kind == .array) 1 else if ((comptime feat.regex) and target.asCol().kind == .regexp) 2 else 3;
         const dst: *Collection = if (target.isCall())
             CallableProps.ensureProps(target.asCall())
-        else if (target.isCol() and (target.asCol().kind == .object or ((comptime feat.proxy) and target.asCol().kind == .proxy)))
-            target.asCol()
+        else if (target.isCol())
+            (if (is_col_expando) CallableProps.ensureExpando(target.asCol()) else target.asCol())
         else
             fail("Object.assign target must be a plain object or instance");
         const dst_owner: ?*Collection = if (target.isCall()) target.asCall().env else target.asCol();
@@ -413,7 +401,7 @@ pub const ObjectsEnum = struct {
                         return .undef;
                     }
 
-                    if (!assignChecked(dst, dst_owner, kv.read(), val)) return .undef;
+                    if (!assignTargetProp(target, dst, dst_owner, expando_kind, kv.read(), val)) return .undef;
                 }
                 continue;
             }
@@ -422,8 +410,7 @@ pub const ObjectsEnum = struct {
                 const s = Builtins.units(src.asStr().bytes);
                 defer allocator.free(s);
                 for (0..s.len) |i| {
-                    dst.assignProp(indexKey(i), Builtins.fromUnits(s[i..][0..1]));
-                    if (pending != null) return .undef;
+                    if (!assignTargetProp(target, dst, dst_owner, expando_kind, indexKey(i), Builtins.fromUnits(s[i..][0..1]))) return .undef;
                 }
                 continue;
             }
@@ -433,18 +420,14 @@ pub const ObjectsEnum = struct {
             switch (sc.kind) {
                 .array => {
                     for (sc.items, 0..) |item, i| {
-                        dst.assignProp(indexKey(i), item.read());
-                        if (pending != null) return .undef;
+                        if (!assignTargetProp(target, dst, dst_owner, expando_kind, indexKey(i), item.read())) return .undef;
                     }
 
                     if (sc.arrayExtras()) |ex| {
                         if (ex.match_index) |idx| {
-                            dst.assignProp(str("index"), num(@floatFromInt(idx)));
-                            if (pending != null) return .undef;
-                            dst.assignProp(str("input"), if (ex.match_input) |iv| iv.read() else .undef);
-                            if (pending != null) return .undef;
-                            dst.assignProp(str("groups"), if (ex.match_groups) |gv| gv.read() else .undef);
-                            if (pending != null) return .undef;
+                            if (!assignTargetProp(target, dst, dst_owner, expando_kind, str("index"), num(@floatFromInt(idx)))) return .undef;
+                            if (!assignTargetProp(target, dst, dst_owner, expando_kind, str("input"), if (ex.match_input) |iv| iv.read() else .undef)) return .undef;
+                            if (!assignTargetProp(target, dst, dst_owner, expando_kind, str("groups"), if (ex.match_groups) |gv| gv.read() else .undef)) return .undef;
                         }
                     }
                 },
@@ -454,10 +437,10 @@ pub const ObjectsEnum = struct {
                         if (sc.isDense()) {
                             var kbuf: [ShapeTable.max_dense_props]V = undefined;
                             _ = ShapeTable.fillKeys(sc.shape_id, kbuf[0..sc.items.len]);
-                            for (sc.items, 0..) |val, k| if (!assignChecked(dst, dst_owner, kbuf[k].read(), val.read())) return .undef;
+                            for (sc.items, 0..) |val, k| if (!assignTargetProp(target, dst, dst_owner, expando_kind, kbuf[k].read(), val.read())) return .undef;
                         } else {
                             var i: usize = 0;
-                            while (i < sc.items.len) : (i += 2) if (!assignChecked(dst, dst_owner, sc.items[i].read(), sc.items[i + 1].read())) return .undef;
+                            while (i < sc.items.len) : (i += 2) if (!assignTargetProp(target, dst, dst_owner, expando_kind, sc.items[i].read(), sc.items[i + 1].read())) return .undef;
                         }
                         continue;
                     }
@@ -471,7 +454,7 @@ pub const ObjectsEnum = struct {
                             return .undef;
                         }
 
-                        if (!assignChecked(dst, dst_owner, kv.read(), val)) return .undef;
+                        if (!assignTargetProp(target, dst, dst_owner, expando_kind, kv.read(), val)) return .undef;
                     }
 
                     if (comptime feat.symbol) {
@@ -479,24 +462,21 @@ pub const ObjectsEnum = struct {
                         if (sym_c) |smc| {
                             var si: usize = 0;
                             while (si < smc.items.len) : (si += 2) if (smc.items[si].isCol() and smc.items[si].asCol().kind == .symbol) {
-                                dst.assignProp(smc.items[si].read(), smc.items[si + 1].read());
-                                if (pending != null) return .undef;
+                                if (!assignTargetProp(target, dst, dst_owner, expando_kind, smc.items[si].read(), smc.items[si + 1].read())) return .undef;
                             };
                         }
                     }
                 },
                 .bytes => if (comptime feat.binary) {
                     for (sc.data.bytes.?.slice(), 0..) |b, i| {
-                        dst.assignProp(indexKey(i), num(@floatFromInt(b)));
-                        if (pending != null) return .undef;
+                        if (!assignTargetProp(target, dst, dst_owner, expando_kind, indexKey(i), num(@floatFromInt(b)))) return .undef;
                     }
                 },
                 .typed_array => if (comptime feat.binary) {
                     const ta = sc.data.typed_array.?;
                     for (0..ta.len) |i| {
                         const elem = if (BigIntTypedArray.isBigIntKind(ta.elem_kind)) BigIntTypedArray.readElemV(ta, i) else num(ta.getElem(i));
-                        dst.assignProp(indexKey(i), elem);
-                        if (pending != null) return .undef;
+                        if (!assignTargetProp(target, dst, dst_owner, expando_kind, indexKey(i), elem)) return .undef;
                     }
                 },
                 .proxy => {

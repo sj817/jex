@@ -252,6 +252,46 @@ export function placeFnDecls(
     placedIdx.set(f.name, target)
   }
 
+  // Pull transitively referenced FunctionDeclarations earlier so hoisted callers
+  // never execute while a nested callee declaration is still undefined.
+  const fnIdxByName = new Map<string, number>()
+
+  for (const f of fnDecls) {
+    fnIdxByName.set(f.name, f.idx)
+  }
+
+  let pulled = true
+
+  while (pulled) {
+    pulled = false
+    for (const f of fnDecls) {
+      const pf = placedIdx.get(f.name) ?? f.idx
+      for (const r of fnRefs.get(f.name) ?? []) {
+        if (r === f.name || !fnNames.has(r)) {
+          continue
+        }
+        const pr = placedIdx.get(r) ?? 0
+        if (pr <= pf) {
+          continue
+        }
+        const rDeclIdx = fnIdxByName.get(r) ?? 0
+        let depIdx = -1
+        for (const d of stmtRefs[rDeclIdx]) {
+          const vd = varDeclIdx.get(d)
+          if (vd && vd.idx < pr) {
+            depIdx = Math.max(depIdx, vd.idx)
+          }
+        }
+        const next = Math.max(pf, depIdx + 1)
+        if (next < pr) {
+          placedIdx.set(r, next)
+          extFirstUse.set(r, Math.min(extFirstUse.get(r) ?? next, next))
+          pulled = true
+        }
+      }
+    }
+  }
+
   // Co-locate mutually referencing FunctionDeclarations at the latest safe target
   // so they can share one acyclic sibling closure environment.
   let changed = true

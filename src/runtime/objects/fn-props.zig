@@ -51,7 +51,7 @@ pub const CallableProps = struct {
         ShapeTable.cleanup();
     }
 
-    fn getEnvProto(c: Callable) ?V {
+    pub fn getEnvProto(c: Callable) ?V {
         return if (c.env) |env| env_protos.get(.{ .code = @intFromPtr(c.code), .env_id = env.id }) else null;
     }
 
@@ -155,7 +155,12 @@ pub const CallableProps = struct {
     }
 
     fn lookupMethodVal(receiver: V, obj: *Collection, name: []const u8) ?V {
-        if (obj.lookup(name)) |sl| return rehydrateOwner(sl.*, receiver);
+        if (obj.lookup(name)) |sl| {
+            if (!sl.isUndef() or !obj.has_weak) return rehydrateOwner(sl.*, receiver);
+        }
+        if (obj.has_weak) {
+            if (FnOwnerDetach.lookupWeakFnProp(obj.id, name)) |wf| return wf;
+        }
         if (LangOps.lookupAccessor(obj, "\x00g:", name)) |g| return callGetterVal(receiver, g);
         return lookupProtoProp(receiver, obj, name);
     }
@@ -215,12 +220,10 @@ pub const CallableProps = struct {
             if (key.isCol() and key.asCol().kind == .symbol) {
                 if (owner) |o| {
                     if (detachClosureFor(o, val)) |d| val = d;
-                    if (val.storage()) |node| {
+                    if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) if (val.storage()) |node| {
                         Collection.epoch += 1;
-                        if (node.reaches(o)) {
-                            @call(.never_inline, CycleDiag.failCycleFrom, .{ if (receiver.isCall()) "Function" else CycleDiag.kindLabel(o), "[symbol]", o, node });
-                        }
-                    }
+                        if (node.reaches(o)) @call(.never_inline, CycleDiag.failCycleFrom, .{ if (receiver.isCall()) "Function" else CycleDiag.kindLabel(o), "[symbol]", o, node });
+                    };
                 }
                 CollectionOps.define(V.makeCol(p), key.read(), val);
                 return;
@@ -247,10 +250,11 @@ pub const CallableProps = struct {
 
             if (receiver.isCall() and val.isCall()) {
                 if (val.asCall().env) |te| {
-                    const is_wk = FnOwnerDetach.isWeakParentKey(name) or blk: {
-                        Collection.epoch += 1;
-                        break :blk te.reaches(o);
-                    };
+                    const is_wk = FnOwnerDetach.isWeakParentKey(name) or
+                        ((comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) and te.refs > 1 and blk: {
+                            Collection.epoch += 1;
+                            break :blk te.reaches(o);
+                        });
                     if (is_wk and FnOwnerDetach.registerWeakFnProp(p, name, val.asCall())) {
                         if (p.lookup(name)) |dest| dest.replace(.undef);
                         val.drop();
@@ -259,12 +263,10 @@ pub const CallableProps = struct {
                 }
             }
             if (detachClosureFor(o, val)) |d| val = d;
-            if (val.storage()) |node| {
+            if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) if (val.storage()) |node| {
                 Collection.epoch += 1;
-                if (node.reaches(o)) {
-                    @call(.never_inline, CycleDiag.failCycleFrom, .{ if (receiver.isCall()) "Function" else CycleDiag.kindLabel(o), name, o, node });
-                }
-            }
+                if (node.reaches(o)) @call(.never_inline, CycleDiag.failCycleFrom, .{ if (receiver.isCall()) "Function" else CycleDiag.kindLabel(o), name, o, node });
+            };
         }
         CollectionOps.define(V.makeCol(p), key.read(), val);
     }
@@ -274,12 +276,10 @@ pub const CallableProps = struct {
         var buf: [64]u8 = undefined;
         if (c.env) |env| {
             if (eq(u8, Collection.property(key, &buf), "prototype")) {
-                if (value.storage()) |node| {
+                if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) if (value.storage()) |node| {
                     Collection.epoch += 1;
-                    if (node.reaches(env)) {
-                        @call(.never_inline, CycleDiag.failCycleFrom, .{ "Function", "prototype", env, node });
-                    }
-                }
+                    if (node.reaches(env)) @call(.never_inline, CycleDiag.failCycleFrom, .{ "Function", "prototype", env, node });
+                };
                 const k = ProtoKey{ .code = @intFromPtr(c.code), .env_id = env.id };
                 if (env_protos.getPtr(k)) |sl| {
                     sl.replace(value);

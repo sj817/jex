@@ -3,6 +3,7 @@
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
+const feat = _zls.feat;
 const ArrayExtra = _zls.ArrayExtra;
 const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
@@ -43,7 +44,9 @@ pub const BuiltinArray = struct {
         const n = @min(fn_value.arity, borrowed.len);
         var buf: [3]V = undefined;
         for (borrowed[0..n], 0..) |v, j| buf[j] = v.read();
-        return fn_value.callWithReceiver(this_arg.read(), buf[0..n]);
+        const recv = this_arg.read();
+        defer recv.drop();
+        return fn_value.callWithReceiver(recv, buf[0..n]);
     }
 
     // Capture the initial length, never a backing slice. A callback can
@@ -355,7 +358,9 @@ pub const BuiltinArray = struct {
                 return Flow.throwError("TypeError", "Cannot add property, object is not extensible");
             }
 
-            for (args) |v| CollectionOps.checkCycle(a, v);
+            if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+                for (args) |v| CollectionOps.checkCycle(a, v);
+            }
             const old_len = a.items.len;
             a.resizeItems(old_len + args.len);
             for (args, old_len..) |v, i| a.items[i] = v.read();

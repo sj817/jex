@@ -3,6 +3,7 @@
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
+const feat = _zls.feat;
 const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
 const Collection = _zls.Collection;
@@ -24,7 +25,9 @@ pub const ArrayExtra = struct {
         const n = @min(fn_value.arity, borrowed.len);
         var buf: [3]V = undefined;
         for (borrowed[0..n], 0..) |v, j| buf[j] = v.read();
-        return fn_value.callWithReceiver(this_arg.read(), buf[0..n]);
+        const recv = this_arg.read();
+        defer recv.drop();
+        return fn_value.callWithReceiver(recv, buf[0..n]);
     }
 
     fn concat(a: *Collection, args: []const V) V {
@@ -307,11 +310,15 @@ pub const ArrayExtra = struct {
     fn splice(a: *Collection, args: []const V, in_place: bool) V {
         if (in_place and !use_arc) fail("array mutation requires ARC");
         const p = spliceParams(a.items.len, args);
-        if (in_place) {
-            for (p.ins) |v| if (v.storage()) |node| {
-                Collection.epoch += 1;
-                if (node.reaches(a)) fail("cyclic reference");
-            };
+        if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+            if (in_place) {
+                for (p.ins) |v| {
+                    if (v.storage()) |node| {
+                        Collection.epoch += 1;
+                        if (node.reaches(a)) fail("cyclic reference");
+                    }
+                }
+            }
         }
 
         const new_len = a.items.len - p.del + p.ins.len;
@@ -363,7 +370,9 @@ pub const ArrayExtra = struct {
 
     fn unshift(a: *Collection, args: []const V) V {
         if (!use_arc) fail("array mutation requires ARC");
-        for (args) |v| CollectionOps.checkCycle(a, v);
+        if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+            for (args) |v| CollectionOps.checkCycle(a, v);
+        }
         const next = allocator.alloc(V, a.items.len + args.len) catch @panic("out of memory");
         for (args, 0..) |v, i| next[i] = v.read();
         @memcpy(next[args.len..], a.items);
@@ -377,9 +386,11 @@ pub const ArrayExtra = struct {
         const start = Builtins.position(Builtins.arg(args, 1), a.items.len, 0, true);
         const end = Builtins.position(Builtins.arg(args, 2), a.items.len, a.items.len, true);
         if (start < end) {
-            if (val.storage()) |node| {
-                Collection.epoch += 1;
-                if (node.reaches(a)) fail("cyclic reference");
+            if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+                if (val.storage()) |node| {
+                    Collection.epoch += 1;
+                    if (node.reaches(a)) fail("cyclic reference");
+                }
             }
 
             for (start..end) |i| a.items[i].replace(val.read());

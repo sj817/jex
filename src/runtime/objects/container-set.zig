@@ -6,13 +6,16 @@ const feat = _zls.feat;
 const BinaryViews = _zls.BinaryViews;
 const BroadcastChannelBuiltin = _zls.BroadcastChannelBuiltin;
 const BufferBuiltin = _zls.BufferBuiltin;
+const Builtins = _zls.Builtins;
 const CallableProps = _zls.CallableProps;
 const Class = _zls.Class;
+const ClassArray = _zls.ClassArray;
 const Collection = _zls.Collection;
 const ContainerCycle = _zls.ContainerCycle;
 const Es2025Extra = _zls.Es2025Extra;
 const Flow = _zls.Flow;
 const IterState = _zls.IterState;
+const Iterator = _zls.Iterator;
 const LangOps = _zls.LangOps;
 const MessageChannelBuiltin = _zls.MessageChannelBuiltin;
 const MimeParamsObj = _zls.MimeParamsObj;
@@ -28,6 +31,7 @@ const UrlBuiltin = _zls.UrlBuiltin;
 const V = _zls.V;
 const WebSocketBuiltin = _zls.WebSocketBuiltin;
 const fail = _zls.fail;
+const num = _zls.num;
 const str = _zls.str;
 var allocator: std.mem.Allocator = undefined;
 var pending: ?V = null;
@@ -296,6 +300,56 @@ pub const ContainerSet = struct {
         checkCycleNamed(self, if (is_sym) "[symbol]" else key.asStr().bytes, value);
         if (existing) |dest| return dest.replace(value);
         self.appendPair(key.read(), value);
+    }
+
+    pub fn unwrapCallParent(parent: V, pv: V) ?usize {
+        if (pv.asCol().class_id) |cid| return cid;
+        const env = parent.asCall().env orelse return null;
+        for (env.items) |it| {
+            if (it.isCol() and it.asCol().is_class) return it.asCol().class_id;
+        }
+        return null;
+    }
+
+    pub fn initBuiltinBase(err_name: []const u8, receiver: V, args: []const V) void {
+        if (std.mem.eql(u8, err_name, "Array")) {
+            ClassArray.initBuiltinArray(receiver, args);
+            return;
+        }
+
+        if (std.mem.eql(u8, err_name, "Map") or std.mem.eql(u8, err_name, "Set")) {
+            defer Builtins.release(args);
+            const src = Builtins.arg(args, 0);
+            if (src.isUndef() or src.isNil()) return;
+            const is_map = std.mem.eql(u8, err_name, "Map");
+            if (!Iterator.canIterate(src)) {
+                _ = Flow.throwError("TypeError", if (is_map) "Map input is not iterable" else "Set input is not iterable");
+                return;
+            }
+            var iter = Iterator.initBorrowed(src);
+            defer iter.deinit();
+            const col = receiver.asCol();
+            const tbl = col.data.table.?;
+            while (iter.next()) |item| {
+                defer item.drop();
+                if (!is_map) {
+                    tbl.set(col, item, .undef, true);
+                    continue;
+                }
+                if (!item.isCol() or (item.asCol().kind != .array and item.asCol().kind != .object)) {
+                    _ = Flow.throwError("TypeError", "Iterator value is not an entry object");
+                    return;
+                }
+                const k = Collection.getBorrowed(item, num(0));
+                defer k.drop();
+                const v = Collection.getBorrowed(item, num(1));
+                defer v.drop();
+                tbl.set(col, k, v, false);
+            }
+            return;
+        }
+
+        LangOps.initBuiltinError(err_name, receiver, args);
     }
 
     fn makeForOf(src: V) V {

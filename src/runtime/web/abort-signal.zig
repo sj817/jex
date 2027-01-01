@@ -3,6 +3,7 @@
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
+const feat = _zls.feat;
 const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
 const Collection = _zls.Collection;
@@ -81,9 +82,11 @@ pub const AbortSignalObj = struct {
             }
         }
 
-        if (listener.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(owner)) fail("cyclic reference");
+        if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+            if (listener.storage()) |node| {
+                Collection.epoch += 1;
+                if (node.reaches(owner)) fail("cyclic reference");
+            }
         }
 
         self.listeners.append(allocator, .{
@@ -123,11 +126,13 @@ pub const AbortSignalObj = struct {
             return;
         }
 
-        if (reason_val.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(sig_col)) {
-                reason_val.drop();
-                fail("cyclic reference");
+        if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+            if (reason_val.storage()) |node| {
+                Collection.epoch += 1;
+                if (node.reaches(sig_col)) {
+                    reason_val.drop();
+                    fail("cyclic reference");
+                }
             }
         }
 

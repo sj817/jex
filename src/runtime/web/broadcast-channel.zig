@@ -3,6 +3,7 @@
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
+const feat = _zls.feat;
 const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
 const Collection = _zls.Collection;
@@ -158,10 +159,12 @@ pub const BroadcastChannelBuiltin = struct {
         const bc = col.data.broadcast_channel.?;
         const is_msg = eq(u8, name, "onmessage");
         if (!is_msg and !eq(u8, name, "onmessageerror")) return;
-        if (value.isCall()) {
-            if (value.storage()) |node| {
-                Collection.epoch += 1;
-                if (node.reaches(col)) fail("cyclic reference");
+        if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+            if (value.isCall()) {
+                if (value.storage()) |node| {
+                    Collection.epoch += 1;
+                    if (node.reaches(col)) fail("cyclic reference");
+                }
             }
         }
 
@@ -295,9 +298,11 @@ pub const BroadcastChannelBuiltin = struct {
                 if (it.is_error == is_err and V.same(it.cb, args[1])) return .undef;
             }
 
-            if (args[1].storage()) |node| {
-                Collection.epoch += 1;
-                if (node.reaches(base.asCol())) fail("cyclic reference");
+            if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+                if (args[1].storage()) |node| {
+                    Collection.epoch += 1;
+                    if (node.reaches(base.asCol())) fail("cyclic reference");
+                }
             }
 
             bc.listeners.append(allocator, .{

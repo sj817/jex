@@ -175,6 +175,10 @@ function lowerMemberCall(env: ScopeEnv, n: CallExpression, c: MemberExpression, 
     if (c.optional) {
       return ['invoke', lowerExpr(env, c), ...args]
     }
+    if (c.object.type === 'MemberExpression') {
+      env.state.control = env.state.exceptions = true
+      return ['method', name, lowerExpr(env, c.object), ...args]
+    }
     env.unit.fail(n, `unsupported method .${name}`)
   }
 

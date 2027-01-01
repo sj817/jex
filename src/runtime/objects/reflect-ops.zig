@@ -140,9 +140,11 @@ pub const ReflectOps = struct {
         }
         var buf: [64]u8 = undefined;
         const idx = Objects.arrayIndex(Collection.property(prop, &buf)) orelse return boolean(false);
-        if (val.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(c)) fail("cyclic reference");
+        if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+            if (val.storage()) |node| {
+                Collection.epoch += 1;
+                if (node.reaches(c)) fail("cyclic reference");
+            }
         }
         if (idx < c.items.len) {
             c.items[idx].replace(val.read());

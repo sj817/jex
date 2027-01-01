@@ -10,8 +10,8 @@ const CallableProps = _zls.CallableProps;
 const ClassArray = _zls.ClassArray;
 const ClassCache = _zls.ClassCache;
 const Collection = _zls.Collection;
+const ContainerSet = _zls.ContainerSet;
 const Frame = _zls.Frame;
-const LangOps = _zls.LangOps;
 const NodeEvents = _zls.NodeEvents;
 const PropIndex = _zls.PropIndex;
 const ProxyOps = _zls.ProxyOps;
@@ -49,6 +49,8 @@ pub const Class = struct {
     has_accessors: bool = false,
     chain_has_accessors: bool = false,
     is_array: bool = false,
+    is_map: bool = false,
+    is_set: bool = false,
     method_const: bool = true,
     chain_method_const: bool = true,
     inst_cap_hint: u8 = 0xFF,
@@ -96,9 +98,9 @@ pub const Class = struct {
             if (table[id].has_accessors) has_acc = true;
             if (!table[id].method_const) m_const = false;
             if (table[id].builtin_error) |bn| {
-                if (std.mem.eql(u8, bn, "Array")) {
-                    is_arr = true;
-                }
+                if (std.mem.eql(u8, bn, "Array")) is_arr = true;
+                if (std.mem.eql(u8, bn, "Map")) table[slot].is_map = true;
+                if (std.mem.eql(u8, bn, "Set")) table[slot].is_set = true;
             }
         }
         table[slot].chain_has_accessors = has_acc;
@@ -155,6 +157,8 @@ pub const Class = struct {
             .has_accessors = meta.has_acc,
             .chain_has_accessors = meta.has_acc or (if (next_parent) |p| table[p].chain_has_accessors else false),
             .is_array = if (err_name) |en| std.mem.eql(u8, en, "Array") else if (next_parent) |p| isArrayBase(p) else false,
+            .is_map = if (err_name) |en| std.mem.eql(u8, en, "Map") else if (next_parent) |p| table[p].is_map else false,
+            .is_set = if (err_name) |en| std.mem.eql(u8, en, "Set") else if (next_parent) |p| table[p].is_set else false,
             .method_const = true,
             .chain_method_const = if (next_parent) |p| table[p].chain_method_const else true,
             .inst_cap_hint = cap_seed,
@@ -179,7 +183,10 @@ pub const Class = struct {
                 ClassCache.setParentCall(slot, parent);
                 const pv = CallableProps.ensurePrototype(parent.asCall());
                 defer pv.drop();
-                if (pv.isCol() and pv.asCol().kind == .object) p_proto = pv.asCol().id;
+                if (pv.isCol() and pv.asCol().kind == .object) {
+                    p_proto = pv.asCol().id;
+                    next_parent = ContainerSet.unwrapCallParent(parent, pv);
+                }
             } else next_parent = idOf(parent);
         }
         const prev = table[slot];
@@ -266,12 +273,8 @@ pub const Class = struct {
         if (!table[start].chain_method_const) return true;
         var cursor: ?usize = start;
         while (cursor) |id| : (cursor = table[id].parent) {
-            if (comptime globals.len > 0) {
-                if (id < globals.len) {
-                    if (globals[id]) |gv| {
-                        if (gv.isCol() and gv.asCol().props != null) return true;
-                    }
-                }
+            if ((comptime globals.len > 0) and id < globals.len) {
+                if (globals[id]) |gv| if (gv.isCol() and gv.asCol().props != null) return true;
             }
         }
         return false;
@@ -284,12 +287,8 @@ pub const Class = struct {
         var cursor: ?usize = start;
         while (cursor) |id| : (cursor = table[id].parent) {
             if (any_computed_accessor and table[id].has_accessors) return false;
-            if (comptime globals.len > 0) {
-                if (id < globals.len) {
-                    if (globals[id]) |gv| {
-                        if (gv.isCol() and gv.asCol().props != null) return false;
-                    }
-                }
+            if ((comptime globals.len > 0) and id < globals.len) {
+                if (globals[id]) |gv| if (gv.isCol() and gv.asCol().props != null) return false;
             }
         }
         return true;
@@ -313,7 +312,6 @@ pub const Class = struct {
     }
 
     const isArrayBase = ClassArray.isArrayBase;
-    const initBuiltinArray = ClassArray.initBuiltinArray;
     const getArrayClassProp = ClassArray.getArrayClassProp;
     const tryCallArrayMethod = ClassArray.tryCallArrayMethod;
     const callArraySuperMethod = ClassArray.callArraySuperMethod;
@@ -361,13 +359,16 @@ pub const Class = struct {
                 fields(slot, over orelse receiver, .fields);
                 return over;
             }
+        } else if (table[slot].parent_is_call) {
+            if (ctor == null) {
+                ClassCache.callParentBase(slot, receiver, args);
+                if (pending != null) return null;
+                fields(slot, receiver, .fields);
+                return null;
+            }
         } else if (table[slot].builtin_error) |err_name| {
             if (ctor == null) {
-                if (std.mem.eql(u8, err_name, "Array")) {
-                    initBuiltinArray(receiver, args);
-                } else {
-                    LangOps.initBuiltinError(err_name, receiver, args);
-                }
+                ContainerSet.initBuiltinBase(err_name, receiver, args);
                 if (pending != null) return null;
                 fields(slot, receiver, .fields);
                 return null;
@@ -437,7 +438,7 @@ pub const Class = struct {
                 const slot = idOf(target.base);
                 const cls = &table[slot];
                 const is_arr = if (cls.valid_epoch == proto_epoch) cls.is_array else isArrayBase(slot);
-                const receiver: V = if (is_arr) Collection.make(true, &.{}) else blk: {
+                const receiver: V = if (is_arr) Collection.make(true, &.{}) else if (cls.is_map) Collection.makeTable(.map) else if (cls.is_set) Collection.makeTable(.set) else blk: {
                     const hint = cls.inst_cap_hint;
                     const cap: usize = if (hint == 0xFF) 8 else @min(@as(usize, hint), 16);
                     Collection.next_id += 1;
@@ -455,7 +456,7 @@ pub const Class = struct {
                     receiver.drop();
                     return .undef;
                 }
-                if (!is_arr) {
+                if (!is_arr and !cls.is_map and !cls.is_set) {
                     const n = receiver.asCol().items.len;
                     const hint = cls.inst_cap_hint;
                     if (hint == 0xFF or (n <= 16 and n > hint)) {
@@ -467,13 +468,11 @@ pub const Class = struct {
             .base => {
                 if (table[target.slot].parent) |parent| {
                     if (run(parent, target.base, args)) |ov| ov.drop();
+                } else if (table[target.slot].parent_is_call) {
+                    ClassCache.callParentBase(target.slot, target.base, args);
                 } else if (table[target.slot].builtin_error) |err_name| {
-                    if (std.mem.eql(u8, err_name, "Array")) {
-                        initBuiltinArray(target.base, args);
-                    } else {
-                        LangOps.initBuiltinError(err_name, target.base, args);
-                    }
-                } else if (table[target.slot].parent_is_call) ClassCache.callParentBase(target.slot, target.base, args) else unreachable;
+                    ContainerSet.initBuiltinBase(err_name, target.base, args);
+                } else unreachable;
                 if (pending != null) return .undef;
                 fields(target.slot, target.base, .fields);
                 return target.base.read();

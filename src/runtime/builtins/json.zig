@@ -57,7 +57,7 @@ pub const JsonBuiltin = struct {
 
     fn setObjectKey(c: *Collection, key_v: V, val_v: V) void {
         if (c.is_frozen) return val_v.drop();
-        if (use_arc) CollectionOps.checkCycle(c, val_v);
+        if (comptime use_arc and @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) CollectionOps.checkCycle(c, val_v);
         if (c.lookup(key_v.asStr().bytes)) |slot| return slot.replace(val_v);
         if (c.is_extensible) c.appendPair(key_v.read(), val_v) else val_v.drop();
     }
@@ -67,7 +67,7 @@ pub const JsonBuiltin = struct {
             return val_v.drop();
         }
 
-        if (use_arc) CollectionOps.checkCycle(c, val_v);
+        if (comptime use_arc and @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) CollectionOps.checkCycle(c, val_v);
         if (idx < c.items.len) return c.items[idx].replace(val_v);
         const old_len = c.items.len;
         c.resizeItems(idx + 1);

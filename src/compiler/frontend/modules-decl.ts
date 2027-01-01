@@ -75,15 +75,24 @@ export function isInsideDir(filePath: string, dirPath: string): boolean {
 
 export type ResolveCtx = { file: string; originDir?: string; pkgDir?: string }
 
-export function resolveSpec(state: LinkerState, rec: ResolveCtx, spec: string) {
+function resolveWith(resolver: LinkerState['resolver'], rec: ResolveCtx, spec: string) {
   if (rec.originDir && isBareSpecifier(spec)) {
-    const primary = state.resolver.sync(rec.originDir, spec)
+    const primary = resolver.sync(rec.originDir, spec)
     if (primary.path || primary.builtin || !rec.pkgDir) {
       return primary
     }
-    return state.resolver.sync(rec.pkgDir, spec)
+    return resolver.sync(rec.pkgDir, spec)
   }
-  return state.resolver.resolveFileSync(rec.file, spec)
+  return resolver.resolveFileSync(rec.file, spec)
+}
+
+export function resolveSpec(state: LinkerState, rec: ResolveCtx, spec: string) {
+  const esm = resolveWith(state.resolver, rec, spec)
+  if (esm.path || esm.builtin) {
+    return esm
+  }
+  const cjs = resolveWith(state.cjsResolver, rec, spec)
+  return cjs.path || cjs.builtin ? cjs : esm
 }
 
 export function probeInstalledPackage(state: LinkerState, rec: ResolveCtx, spec: string) {

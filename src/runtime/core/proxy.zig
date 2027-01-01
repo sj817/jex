@@ -289,9 +289,11 @@ pub const ProxyOps = struct {
         if (isProxy(ctx.target)) return trapSet(ctx.target, key_v, val_v, receiver_v);
         if (!ctx.target.isCol()) return false;
         const c = ctx.target.asCol();
-        if (val_v.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(c)) fail("cyclic reference");
+        if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+            if (val_v.storage()) |node| {
+                Collection.epoch += 1;
+                if (node.reaches(c)) fail("cyclic reference");
+            }
         }
         if (comptime feat.obj_extra) {
             return consumeBool(ReflectOps.set(&.{ ctx.target.read(), key_v.read(), val_v.read(), receiver_v.read() }));

@@ -224,6 +224,12 @@ function lowerAsyncMemberCall(
         : rawCallee
       return ['invoke', callee, ...ops.lowerArgList(ctx, n.arguments)]
     }
+    if (c.object.type === 'MemberExpression') {
+      env.state.control = env.state.exceptions = true
+      const rawObj = ops.lowerAsyncExpr(ctx, c.object)
+      const obj = n.arguments.some((a) => ops.containsAwait(a)) ? ops.spill(ctx, rawObj) : rawObj
+      return ['method', name, obj, ...ops.lowerArgList(ctx, n.arguments)]
+    }
     env.unit.fail(n, `unsupported method .${name}`)
   }
 

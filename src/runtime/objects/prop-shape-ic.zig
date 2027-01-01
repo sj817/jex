@@ -377,6 +377,7 @@ pub const MethodIC = struct {
         str_split = 12,
         str_trim = 13,
         str_char_at = 14,
+        str_at = 15,
     };
     shapes: [8]u32 align(32) = @splat(empty),
     slots: [8]u32 = @splat(0),
@@ -398,11 +399,11 @@ pub const MethodIC = struct {
 
     pub fn resolveBuiltinOp(comptime name: []const u8) BuiltinOp {
         const map = .{
-            .{ "push", BuiltinOp.arr_push },      .{ "pop", .arr_pop },           .{ "slice", .arr_slice },
-            .{ "substring", .str_sub },           .{ "substr", .str_sub },        .{ "charAt", .str_char_at },
-            .{ "charCodeAt", .str_char_code_at }, .{ "indexOf", .str_index_of },  .{ "startsWith", .str_starts_with },
-            .{ "endsWith", .str_ends_with },      .{ "includes", .str_includes }, .{ "split", .str_split },
-            .{ "trim", .str_trim },
+            .{ "push", BuiltinOp.arr_push },     .{ "pop", .arr_pop },                 .{ "slice", .arr_slice },
+            .{ "substring", .str_sub },          .{ "substr", .str_sub },              .{ "charAt", .str_char_at },
+            .{ "at", .str_at },                  .{ "charCodeAt", .str_char_code_at }, .{ "indexOf", .str_index_of },
+            .{ "startsWith", .str_starts_with }, .{ "endsWith", .str_ends_with },      .{ "includes", .str_includes },
+            .{ "split", .str_split },            .{ "trim", .str_trim },
         };
         inline for (map) |e| if (std.mem.eql(u8, name, e[0])) return e[1];
         return .none;
@@ -416,6 +417,7 @@ pub const MethodIC = struct {
         switch (op) {
             .str_trim => return StringExtra.trimUtf8(name, base),
             .str_char_at => if (args.len <= 1) return StringExtra.charAtFast(base, if (args.len == 1) args[0] else V.undef),
+            .str_at => if (args.len <= 1) return StringExtra.atFast(base, if (args.len == 1) args[0] else V.undef),
             .str_starts_with, .str_ends_with, .str_includes => if (args.len <= 1 or args[1].isUndef()) return StringExtra.searchUtf8NoPos(name, base.asStr().bytes, Builtins.arg(args, 0)),
             .arr_slice, .str_slice, .str_sub, .str_char_code_at, .str_index_of => if (String.isAscii(base.asStr())) {
                 if (StringExtra.unitMethod(u8, name, base, base.asStr().bytes, args)) |res| return res;

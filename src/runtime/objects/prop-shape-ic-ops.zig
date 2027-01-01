@@ -26,7 +26,6 @@ const String = _zls.String;
 const StubCache = _zls.StubCache;
 const SymbolRuntime = _zls.SymbolRuntime;
 const V = _zls.V;
-const ascii_chars = _zls.ascii_chars;
 const fail = _zls.fail;
 const num = _zls.num;
 const str = _zls.str;
@@ -163,7 +162,7 @@ pub const ShapeTableIcOps = struct {
             }
         }
         if (value.isCol() and value.asCol().kind == .object and c.items.len == 1) return false;
-        CollectionOps.checkCycleIdx(c, idx, value);
+        if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) CollectionOps.checkCycleIdx(c, idx, value);
         c.items[idx].replace(value);
         return true;
     }
@@ -178,7 +177,7 @@ pub const ShapeTableIcOps = struct {
         } else if (base.isStr() and idx_f >= 0.0 and idx_f < 4294967295.0 and @trunc(idx_f) == idx_f and String.isAscii(base.asStr())) {
             const bytes = base.asStr().bytes;
             const idx: usize = @intFromFloat(idx_f);
-            return if (idx < bytes.len) str(ascii_chars[bytes[idx]..][0..1]) else .undef;
+            return if (idx < bytes.len) V.mk(V.TAG_CHAR1_STR, bytes[idx]) else .undef;
         }
         return @call(.never_inline, getNumSlow, .{ base, idx_f });
     }
@@ -197,7 +196,7 @@ pub const ShapeTableIcOps = struct {
             const bytes = base.asStr().bytes;
             if (idx_f >= 0.0 and @trunc(idx_f) == idx_f and idx_f < @as(f64, @floatFromInt(bytes.len))) {
                 const idx: usize = @intFromFloat(idx_f);
-                if (String.isAscii(base.asStr())) return str(ascii_chars[bytes[idx]..][0..1]);
+                if (String.isAscii(base.asStr())) return V.mk(V.TAG_CHAR1_STR, bytes[idx]);
                 const s = Builtins.units(bytes);
                 defer allocator.free(s);
                 return if (idx < s.len) Builtins.fromUnits(s[idx..][0..1]) else .undef;
@@ -227,7 +226,7 @@ pub const ShapeTableIcOps = struct {
             if (c.kind == .array and !c.is_frozen and c.is_extensible and idx_f >= 0.0 and @trunc(idx_f) == idx_f and idx_f < 1_048_576.0) {
                 const idx: usize = @intFromFloat(idx_f);
                 if (idx >= c.items.len) {
-                    CollectionOps.checkCycleIdx(c, idx, value);
+                    if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) CollectionOps.checkCycleIdx(c, idx, value);
                     const old_len = c.items.len;
                     c.resizeItems(idx + 1);
                     if (idx > old_len) @memset(c.items[old_len..idx], .undef);
@@ -368,6 +367,20 @@ pub const ShapeTableIcOps = struct {
                 if ((gm == .sync_gen and sid == SymbolRuntime.ITERATOR_ID) or (gm == .async_gen and sid == SymbolRuntime.ASYNC_ITERATOR_ID)) {
                     return Callable.make(GeneratorOps.selfIterThunk, 0, 0, &.{base.read()});
                 }
+            }
+        }
+        if (sid == SymbolRuntime.ITERATOR_ID) {
+            const is_builtin_iter = base.isStr() or (base.isCol() and switch (base.asCol().kind) {
+                .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers, .form_data, .mime_params => true,
+                else => false,
+            });
+            if (is_builtin_iter) {
+                return V.makeCall(.{ .code = struct {
+                    fn f(fr: Frame) V {
+                        defer Builtins.release(fr.args);
+                        return Collection.makeForOf(fr.receiver.read());
+                    }
+                }.f, .arity = 0, .named = 0, .env = null });
             }
         }
         return .undef;

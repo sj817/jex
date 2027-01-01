@@ -103,6 +103,7 @@ export type ModuleRecord = {
 
 export type LinkerState = {
   resolver: ResolverFactory
+  cjsResolver: ResolverFactory
   compat: CompatOverrideMap | null
   builtinCompatDir: string
   records: Map<string, ModuleRecord>
