@@ -1,4 +1,4 @@
-// Lightweight zero-GC call-frame stack for Error.prototype.stack, Error.captureStackTrace, Error.prepareStackTrace, and util.getCallSites.
+// Lightweight zero-GC call-frame stack for Error stack traces and util.getCallSites.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -54,7 +54,10 @@ pub const CallStack = struct {
     }
 
     fn metaAt(id: usize) Meta {
-        return if (id < fn_meta.len) fn_meta[id] else .{ .name = "", .file = "<native>", .line = 1 };
+        if (id < fn_meta.len) {
+            return fn_meta[id];
+        }
+        return .{ .name = "", .file = "<native>", .line = 1 };
     }
 
     fn resolveAvail(skip_fn_id: ?usize) usize {
@@ -78,7 +81,8 @@ pub const CallStack = struct {
         out.appendSlice(allocator, m.file) catch @panic("out of memory");
         out.append(allocator, ':') catch @panic("out of memory");
         out.appendSlice(allocator, line_s) catch @panic("out of memory");
-        out.appendSlice(allocator, if (m.name.len > 0) ":1)" else ":1") catch @panic("out of memory");
+        const suffix = if (m.name.len > 0) ":1)" else ":1";
+        out.appendSlice(allocator, suffix) catch @panic("out of memory");
     }
 
     fn formatAt(skip_fn_id: ?usize, err_name: []const u8, err_msg: []const u8) V {
@@ -201,7 +205,10 @@ pub const CallStack = struct {
         const n_v = if (col.lookup("name")) |s| s.* else V.undef;
         const m_v = if (col.lookup("message")) |s| s.* else V.undef;
         return .{
-            .name = if (n_v.isStr()) n_v.asStr().bytes else (LangOps.builtinErrorName(col) orelse "Error"),
+            .name = if (n_v.isStr())
+                n_v.asStr().bytes
+            else
+                LangOps.builtinErrorName(col) orelse "Error",
             .msg = if (m_v.isStr()) m_v.asStr().bytes else "",
         };
     }
@@ -224,7 +231,10 @@ pub const CallStack = struct {
             return Flow.throwError("TypeError", "Cannot assign to read only property 'stack'");
         }
         const ctor_v = Builtins.arg(args, 1);
-        const skip_id: ?usize = if (ctor_v.isCall() and ctor_v.asCall().named != 0) ctor_v.asCall().named else null;
+        const skip_id: ?usize = if (ctor_v.isCall() and ctor_v.asCall().named != 0)
+            ctor_v.asCall().named
+        else
+            null;
         const hdr = readErrHeader(col);
         const stack_v = buildStackValue(target, skip_id, hdr.name, hdr.msg);
         if (pending != null) {

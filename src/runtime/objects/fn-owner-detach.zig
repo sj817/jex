@@ -43,7 +43,14 @@ pub const FnOwnerDetach = struct {
     fn registerWeakFnProp(props: *Collection, name: []const u8, c: Callable) bool {
         if (!use_arc or name.len > 16) return false;
         const env = c.env orelse return false;
-        var weak_item = WeakFnProp{ .props_id = props.id, .key_len = @intCast(name.len), .env = env, .code = c.code, .arity = c.arity, .fn_kind = c.fn_kind };
+        var weak_item = WeakFnProp{
+            .props_id = props.id,
+            .key_len = @intCast(name.len),
+            .env = env,
+            .code = c.code,
+            .arity = c.arity,
+            .fn_kind = c.fn_kind,
+        };
         @memcpy(weak_item.key_buf[0..name.len], name);
         for (weak_fn_props.items) |*e| {
             if (e.props_id == props.id and e.key_len == name.len and eq(u8, e.key_buf[0..e.key_len], name)) {
@@ -63,7 +70,13 @@ pub const FnOwnerDetach = struct {
         if (name.len > 16) return null;
         for (weak_fn_props.items) |e| {
             if (e.props_id == props_id and e.key_len == name.len and eq(u8, e.key_buf[0..e.key_len], name)) {
-                return V.makeCall(.{ .code = e.code, .arity = e.arity, .named = 0, .env = e.env.read().asCol(), .fn_kind = e.fn_kind });
+                return V.makeCall(.{
+                    .code = e.code,
+                    .arity = e.arity,
+                    .named = 0,
+                    .env = e.env.read().asCol(),
+                    .fn_kind = e.fn_kind,
+                });
             }
         }
         return null;
@@ -103,7 +116,12 @@ pub const FnOwnerDetach = struct {
     }
 
     inline fn ownerMaskBit(i: usize) u64 {
-        return if (i < 32) ((@as(u64, 1) << @as(u6, @intCast(i))) | (@as(u64, 1) << @as(u6, @intCast(i + 32)))) else 0;
+        if (i < 32) {
+            const sh_lo: u6 = @intCast(i);
+            const sh_hi: u6 = @intCast(i + 32);
+            return (@as(u64, 1) << sh_lo) | (@as(u64, 1) << sh_hi);
+        }
+        return 0;
     }
 
     fn detachClosureFor(owner: *Collection, value: V) ?V {
@@ -145,19 +163,32 @@ pub const FnOwnerDetach = struct {
 
         const copy = Collection.make(true, &.{});
         copy.asCol().allocItems(env.items.len);
-        for (env.items, 0..) |it, i| copy.asCol().items[i] = if ((mask & ownerMaskBit(i)) != 0) .undef else it.read();
+        for (env.items, 0..) |it, i| {
+            const cleared = (mask & ownerMaskBit(i)) != 0;
+            copy.asCol().items[i] = if (cleared) .undef else it.read();
+        }
         if (env.props) |p| copy.asCol().props = p.read().asCol();
         copy.asCol().owner_slots = env.owner_slots | mask;
+
         const old = value.asCall();
         value.drop();
-        return V.makeCall(.{ .code = old.code, .arity = old.arity, .named = 0, .env = copy.asCol(), .fn_kind = old.fn_kind });
+        return V.makeCall(.{
+            .code = old.code,
+            .arity = old.arity,
+            .named = 0,
+            .env = copy.asCol(),
+            .fn_kind = old.fn_kind,
+        });
     }
 
     fn detachOwnerClosure(self: *Collection, value: V) ?V {
         if (!use_arc) return null;
-        if (self.kind == .array and self.items.len == 1 and value.isCol() and value.asCol().kind == .object)
-            return if (detachBoxedOwner(self, value.asCol())) value else null;
-        return if (self.kind == .object) detachClosureFor(self, value) else null;
+        if (self.kind == .array and self.items.len == 1 and value.isCol() and value.asCol().kind == .object) {
+            if (detachBoxedOwner(self, value.asCol())) return value;
+            return null;
+        }
+        if (self.kind == .object) return detachClosureFor(self, value);
+        return null;
     }
 
     fn rehydrateOwner(val: V, owner: V) V {
@@ -167,13 +198,32 @@ pub const FnOwnerDetach = struct {
                     const copy = Collection.make(true, &.{});
                     copy.asCol().allocItems(env.items.len);
                     for (env.items, 0..) |it, i| {
-                        const d_bit: u64 = if (i < 32) (@as(u64, 1) << @as(u6, @intCast(i))) else 0;
-                        const b_bit: u64 = if (i < 32) (@as(u64, 1) << @as(u6, @intCast(i + 32))) else 0;
-                        copy.asCol().items[i] = if ((env.owner_slots & d_bit) != 0) owner.read() else if ((env.owner_slots & b_bit) != 0) Collection.make(true, &.{owner.read()}) else it.read();
+                        const d_bit: u64 = if (i < 32)
+                            @as(u64, 1) << @as(u6, @intCast(i))
+                        else
+                            0;
+                        const b_bit: u64 = if (i < 32)
+                            @as(u64, 1) << @as(u6, @intCast(i + 32))
+                        else
+                            0;
+                        if ((env.owner_slots & d_bit) != 0) {
+                            copy.asCol().items[i] = owner.read();
+                        } else if ((env.owner_slots & b_bit) != 0) {
+                            copy.asCol().items[i] = Collection.make(true, &.{owner.read()});
+                        } else {
+                            copy.asCol().items[i] = it.read();
+                        }
                     }
 
                     if (env.props) |p| copy.asCol().props = p.read().asCol();
-                    return V.makeCall(.{ .code = val.asCall().code, .arity = val.asCall().arity, .named = 0, .env = copy.asCol(), .fn_kind = val.asCall().fn_kind });
+                    const old_c = val.asCall();
+                    return V.makeCall(.{
+                        .code = old_c.code,
+                        .arity = old_c.arity,
+                        .named = 0,
+                        .env = copy.asCol(),
+                        .fn_kind = old_c.fn_kind,
+                    });
                 }
             }
         }

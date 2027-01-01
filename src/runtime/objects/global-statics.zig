@@ -42,7 +42,12 @@ pub const ErrorExtra = struct {
     fn finishError(err_name: []const u8, msg_v: V, errs: ?V, opt: V) V {
         var pack: Pack = .{};
         defer pack.free();
-        const text = if (msg_v.isUndef()) str("") else if (msg_v.isStr()) msg_v.read() else plus(str(""), msg_v.read());
+        const text = if (msg_v.isUndef())
+            str("")
+        else if (msg_v.isStr())
+            msg_v.read()
+        else
+            plus(str(""), msg_v.read());
         for ([_]V{ str("name"), str(err_name), str("message"), text }) |v| pack.add(v);
         if (errs) |arr| for ([_]V{ str("errors"), arr }) |v| pack.add(v);
         if (extractCause(opt)) |c| for ([_]V{ str("cause"), c }) |v| pack.add(v);
@@ -68,7 +73,13 @@ pub const ErrorExtra = struct {
         var iter = Iterator.initBorrowed(errors_src);
         defer iter.deinit();
         while (iter.next()) |item| pack.add(item);
-        return finishError("AggregateError", Builtins.arg(args, 1), Collection.make(true, pack.values.items), Builtins.arg(args, 2));
+
+        return finishError(
+            "AggregateError",
+            Builtins.arg(args, 1),
+            Collection.make(true, pack.values.items),
+            Builtins.arg(args, 2),
+        );
     }
 
     fn isErrorNamed(comptime err_name: []const u8, value: V) V {
@@ -108,7 +119,10 @@ pub const GlobalStatics = struct {
     fn wrapTag(comptime f: anytype, comptime tag: anytype, comptime id: u32) V {
         const S = struct {
             fn run(frame: Frame) V {
-                return if (@TypeOf(tag) == IterMode) f(tag, frame.args) else f(frame.args, tag);
+                if (@TypeOf(tag) == IterMode) {
+                    return f(tag, frame.args);
+                }
+                return f(frame.args, tag);
             }
         };
 
@@ -147,7 +161,10 @@ pub const GlobalStatics = struct {
         }
     }
 
-    fn attachCommon(p: *Collection, comptime kind: enum { arr, str_t, num_t, sym, date, buf, u8a, prom }) void {
+    fn attachCommon(
+        p: *Collection,
+        comptime kind: enum { arr, str_t, num_t, sym, date, buf, u8a, prom },
+    ) void {
         const put = CallableProps.appendRaw;
         switch (comptime kind) {
             .arr => inline for (.{

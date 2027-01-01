@@ -1,4 +1,4 @@
-// Optional Proxy integration hooks for Iterator, Pack, Objects, CollectionOps, and Builtins (pruned when !feat.proxy).
+// Optional Proxy hooks for Iterator, Pack, Objects, CollectionOps, and Builtins.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -140,7 +140,10 @@ pub const ProxyHooks = struct {
         defer len_v.drop();
         if (pending != null) return null;
         const raw = if (len_v.isUndef()) 0.0 else Builtins.integer(len_v);
-        const len: usize = if (raw <= 0 or !std.math.isFinite(raw)) 0 else @intFromFloat(@min(raw, 4294967295.0));
+        const len: usize = if (raw <= 0 or !std.math.isFinite(raw))
+            0
+        else
+            @intFromFloat(@min(raw, 4294967295.0));
         if (self.index >= len) return null;
         const idx = self.index;
         self.index += 1;
@@ -163,7 +166,10 @@ pub const ProxyHooks = struct {
         if (cur.isCol()) {
             if (cur.asCol().kind == .array and eq(u8, key, "length")) return true;
             if (cur.asCol().kind == .regexp and eq(u8, key, "lastIndex")) return true;
-            if (cur.asCol().kind == .object and cur.asCol().is_error and LangOps.isErrorHiddenKey(cur.asCol(), key)) {
+            if (cur.asCol().kind == .object and
+                cur.asCol().is_error and
+                LangOps.isErrorHiddenKey(cur.asCol(), key))
+            {
                 return true;
             }
         }
@@ -205,7 +211,10 @@ pub const ProxyHooks = struct {
                     Builtins.release(out_items.items);
                     return false;
                 }
-                const item: V = if (comptime mode == .values) val else Collection.make(true, &.{ kv.read(), val });
+                const item: V = if (comptime mode == .values)
+                    val
+                else
+                    Collection.make(true, &.{ kv.read(), val });
                 out_items.append(allocator, item) catch @panic("out of memory");
             }
         }
@@ -267,7 +276,10 @@ pub const ProxyHooks = struct {
         }
 
         if (pending != null) return .undef;
-        return if (prefix) next_v else num(old_n);
+        if (prefix) {
+            return next_v;
+        }
+        return num(old_n);
     }
 
     fn defineProxy(base: V, key: V, value: V) void {

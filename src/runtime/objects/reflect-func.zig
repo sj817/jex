@@ -1,4 +1,5 @@
-// Native ES2015 Reflect.*, Function.prototype.{call,apply,bind}, Object.prototype.{toString,hasOwnProperty}, Annex B escape/unescape, and global navigator.
+// Native ES2015 Reflect.*, Function/Object prototype methods,
+// Annex B escape/unescape, and global navigator.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -67,7 +68,8 @@ pub const FuncProtoOps = struct {
             const rest = if (args.len > 1) args[1..] else &.{};
             const copied = copySlice(rest);
             defer allocator.free(copied);
-            return Callable.make(boundThunk, base.asCall().arity -| rest.len, 0, &.{ base.read(), this_arg, Collection.make(true, copied) });
+            const env_vals = &.{ base.read(), this_arg, Collection.make(true, copied) };
+            return Callable.make(boundThunk, base.asCall().arity -| rest.len, 0, env_vals);
         }
         if (comptime eq(u8, name, "toString")) return str("function () { [native code] }");
         fail("unsupported Function.prototype method");
@@ -81,9 +83,16 @@ pub const ObjectProtoOps = struct {
     };
 
     const ws_names = [_][]const u8{
-        "ReadableStream",                  "WritableStream",                   "TransformStream",             "CompressionStream",
-        "DecompressionStream",             "ReadableStreamDefaultReader",      "WritableStreamDefaultWriter", "ReadableStreamDefaultController",
-        "WritableStreamDefaultController", "TransformStreamDefaultController",
+        "ReadableStream",
+        "WritableStream",
+        "TransformStream",
+        "CompressionStream",
+        "DecompressionStream",
+        "ReadableStreamDefaultReader",
+        "WritableStreamDefaultWriter",
+        "ReadableStreamDefaultController",
+        "WritableStreamDefaultController",
+        "TransformStreamDefaultController",
     };
 
     fn collectionTag(c: *Collection) []const u8 {
@@ -113,30 +122,57 @@ pub const ObjectProtoOps = struct {
             .date => "Date",
             .regexp => "RegExp",
             .promise => "Promise",
-            .async_frame => if (comptime feat.async_rt) (if (c.data.async_frame.?.gen_mode == .async_gen) "AsyncGenerator" else "Generator") else "Object",
+
+            .async_frame => af_blk: {
+                if (comptime !feat.async_rt) break :af_blk "Object";
+                if (c.data.async_frame.?.gen_mode == .async_gen) break :af_blk "AsyncGenerator";
+                break :af_blk "Generator";
+            },
             .bytes => "Uint8Array",
             .array_buffer => "ArrayBuffer",
             .data_view => "DataView",
-            .typed_array => if (comptime feat.binary) ta_names[@intFromEnum(c.data.typed_array.?.elem_kind)] else "Object",
+
+            .typed_array => ta_blk: {
+                if (comptime !feat.binary) break :ta_blk "Object";
+                break :ta_blk ta_names[@intFromEnum(c.data.typed_array.?.elem_kind)];
+            },
             .url => "URL",
             .search_params => "URLSearchParams",
-            .text_codec => if (comptime feat.binary) (if (c.data.text_codec.?.mode == .encoder) "TextEncoder" else "TextDecoder") else "Object",
+            .text_codec => tc_blk: {
+                if (comptime !feat.binary) break :tc_blk "Object";
+                if (c.data.text_codec.?.mode == .encoder) break :tc_blk "TextEncoder";
+                break :tc_blk "TextDecoder";
+            },
             .headers => "Headers",
             .http_request => "Request",
             .http_response => "Response",
             .form_data => "FormData",
-            .blob => if (comptime feat.binary) (if (c.data.blob.?.is_file) "File" else "Blob") else "Object",
-            .web_event => if (comptime feat.events) (if (c.data.web_event.?.is_custom) "CustomEvent" else "Event") else "Object",
+            .blob => bl_blk: {
+                if (comptime !feat.binary) break :bl_blk "Object";
+                break :bl_blk if (c.data.blob.?.is_file) "File" else "Blob";
+            },
+            .web_event => we_blk: {
+                if (comptime !feat.events) break :we_blk "Object";
+                if (c.data.web_event.?.is_custom) break :we_blk "CustomEvent";
+                break :we_blk "Event";
+            },
             .event_target => "EventTarget",
             .abort_signal => "AbortSignal",
             .abort_controller => "AbortController",
-            .web_stream => if (comptime feat.streams) ws_names[@intFromEnum(c.data.web_stream.?.kind)] else "Object",
+            .web_stream => ws_blk: {
+                if (comptime !feat.streams) break :ws_blk "Object";
+                break :ws_blk ws_names[@intFromEnum(c.data.web_stream.?.kind)];
+            },
             .web_socket => "WebSocket",
             .message_channel => "MessageChannel",
             .message_port => "MessagePort",
             .broadcast_channel => "BroadcastChannel",
             .crypto_key => "CryptoKey",
-            .proxy => if (comptime feat.proxy) (if (c.data.proxy.?.is_callable) "Function" else "Object") else "Object",
+            .proxy => px_blk: {
+                if (comptime !feat.proxy) break :px_blk "Object";
+                if (c.data.proxy.?.is_callable) break :px_blk "Function";
+                break :px_blk "Object";
+            },
             else => "Object",
         };
     }
@@ -145,7 +181,12 @@ pub const ObjectProtoOps = struct {
         if (comptime feat.proxy) {
             const is_arr = ProxyOps.isArray(v);
             if (pending != null) return .undef;
-            const fallback: []const u8 = if (is_arr.truthy()) "Array" else if (v.asCol().data.proxy.?.is_callable) "Function" else "Object";
+            const fallback: []const u8 = if (is_arr.truthy())
+                "Array"
+            else if (v.asCol().data.proxy.?.is_callable)
+                "Function"
+            else
+                "Object";
             if (comptime feat.symbol) {
                 const sym = SymbolRuntime.makeWellKnown(SymbolRuntime.TO_STRING_TAG_ID, "Symbol.toStringTag");
                 defer sym.drop();
@@ -153,11 +194,13 @@ pub const ObjectProtoOps = struct {
                 defer tag_v.drop();
                 if (pending != null) return .undef;
                 if (tag_v.isStr()) {
-                    return String.adopt(std.mem.concat(allocator, u8, &.{ "[object ", tag_v.asStr().bytes, "]" }) catch @panic("out of memory"));
+                    const parts = &.{ "[object ", tag_v.asStr().bytes, "]" };
+                    return String.adopt(std.mem.concat(allocator, u8, parts) catch @panic("out of memory"));
                 }
             }
 
-            return String.adopt(std.mem.concat(allocator, u8, &.{ "[object ", fallback, "]" }) catch @panic("out of memory"));
+            const parts = &.{ "[object ", fallback, "]" };
+            return String.adopt(std.mem.concat(allocator, u8, parts) catch @panic("out of memory"));
         } else unreachable;
     }
 
@@ -180,7 +223,8 @@ pub const ObjectProtoOps = struct {
                 if (comptime feat.proxy) {
                     if (c.kind == .proxy) break :blk proxyToString(arg0);
                 }
-                break :blk String.adopt(std.mem.concat(allocator, u8, &.{ "[object ", collectionTag(c), "]" }) catch @panic("out of memory"));
+                const parts = &.{ "[object ", collectionTag(c), "]" };
+                break :blk String.adopt(std.mem.concat(allocator, u8, parts) catch @panic("out of memory"));
             },
         };
     }

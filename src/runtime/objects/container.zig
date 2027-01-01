@@ -7,6 +7,7 @@ const report_memory = _zls.report_memory;
 const feat = _zls.feat;
 const ArrayExtras = _zls.ArrayExtras;
 const CollectionBuilders = _zls.CollectionBuilders;
+const CollectionIcFast = _zls.CollectionIcFast;
 const CollectionKind = _zls.CollectionKind;
 const CollectionOps = _zls.CollectionOps;
 const CollectionPayload = _zls.CollectionPayload;
@@ -14,11 +15,9 @@ const CollectionPool = _zls.CollectionPool;
 const CycleGc = _zls.CycleGc;
 const Es2025Extra = _zls.Es2025Extra;
 const FnOwnerDetach = _zls.FnOwnerDetach;
-const Ops = _zls.Ops;
 const PropIC = _zls.PropIC;
 const ShapeTable = _zls.ShapeTable;
-const String = _zls.String;
-const StubCache = _zls.StubCache;
+const ShapeTableIcMethod = _zls.ShapeTableIcMethod;
 const V = _zls.V;
 const WeakRuntime = _zls.WeakRuntime;
 var allocator: std.mem.Allocator = undefined;
@@ -34,7 +33,8 @@ pub const Collection = struct {
     props: ?*Collection = null,
     owner_slots: u64 = 0,
     data: Payload = .{ .none = {} },
-    refs: if (use_arc) u32 else void = if (use_arc) 1 else {},
+    refs: if (use_arc) u32 else void =
+        if (use_arc) 1 else {},
     cap: u32 = 0,
     shape_id: u32 = 0,
     kind: Kind,
@@ -56,11 +56,16 @@ pub const Collection = struct {
     }
 
     inline fn setDense(self: *Collection, v: bool) void {
-        self.inline_bucket = if (v) (self.inline_bucket | 0x80) else (self.inline_bucket & 0x7f);
+        if (v) {
+            self.inline_bucket |= 0x80;
+        } else {
+            self.inline_bucket &= 0x7f;
+        }
     }
 
     comptime {
-        if ((@import("builtin").mode == .ReleaseSmall or @import("builtin").mode == .ReleaseFast) and @sizeOf(Collection) > 96)
+        const mode = @import("builtin").mode;
+        if ((mode == .ReleaseSmall or mode == .ReleaseFast) and @sizeOf(Collection) > 96)
             @compileError("Collection struct exceeded compact 96-byte budget");
     }
 
@@ -83,7 +88,10 @@ pub const Collection = struct {
     }
 
     fn createWithCap(kind: Kind, len: usize, min_cap: usize, id: u64) *Collection {
-        const want_cap: usize = if (kind == .array or kind == .object) @max(len, min_cap) else 0;
+        const want_cap: usize = if (kind == .array or kind == .object)
+            @max(len, min_cap)
+        else
+            0;
         const self = if (want_cap > 16) blk: {
             const p = if (shell_head) |h| p_blk: {
                 shell_head = h.props;
@@ -91,7 +99,15 @@ pub const Collection = struct {
                 break :p_blk h;
             } else allocator.create(Collection) catch @panic("out of memory");
             const items = allocator.alloc(V, want_cap) catch @panic("out of memory");
-            p.* = .{ .kind = kind, .id = id, .items = items[0..len], .cap = @intCast(want_cap), .inline_bucket = 0, .inline_attached = false, .data = CollectionPool.initPayload(kind) };
+            p.* = .{
+                .kind = kind,
+                .id = id,
+                .items = items[0..len],
+                .cap = @intCast(want_cap),
+                .inline_bucket = 0,
+                .inline_attached = false,
+                .data = CollectionPool.initPayload(kind),
+            };
             break :blk p;
         } else CollectionPool.allocCap(kind, len, min_cap, id);
         if (report_memory) {
@@ -123,7 +139,11 @@ pub const Collection = struct {
             self.cap = 0;
             return;
         }
-        if (self.cap > 0) allocator.free(self.items.ptr[0..self.cap]) else if (self.items.len > 0) allocator.free(self.items);
+        if (self.cap > 0) {
+            allocator.free(self.items.ptr[0..self.cap]);
+        } else if (self.items.len > 0) {
+            allocator.free(self.items);
+        }
         self.items = &.{};
         self.cap = 0;
     }
@@ -228,12 +248,14 @@ pub const Collection = struct {
         if (use_arc) {
             self.refs -= 1;
             if (self.refs == 0) {
-                @branchHint(.cold);
-                CycleGc.clearMeta(self);
+                if (CollectionPool.fastDropInline(self)) {
+                    if (report_memory) destroyed += 1;
+                    return;
+                }
                 @call(.never_inline, dropZero, .{self});
                 return;
             }
-            if (!CycleGc.collecting and (self.inline_bucket & CycleGc.PURPLE_BIT) == 0 and !CycleGc.isAcyclic(self)) {
+            if ((self.inline_bucket & CycleGc.PURPLE_BIT) == 0 and !CycleGc.isAcyclic(self)) {
                 @branchHint(.cold);
                 CycleGc.possibleRoot(self);
             }
@@ -246,7 +268,10 @@ pub const Collection = struct {
         CycleGc.clearMeta(self);
         const k = self.kind;
         if ((k == .object or k == .array) and self.props == null and !self.has_weak) {
-            const has_extra = if (k == .object) (self.data.prop_index != null) else (self.data.array_extra != null);
+            const has_extra = if (k == .object)
+                self.data.prop_index != null
+            else
+                self.data.array_extra != null;
             if (!has_extra) {
                 const items = self.items;
                 for (items) |v| if (v.tag16() >= V.TAG_SLICE_STR and v.tag16() <= V.TAG_CALL) v.drop();
@@ -256,7 +281,11 @@ pub const Collection = struct {
                     self.cap = 0;
                     CollectionPool.release(self);
                 } else {
-                    if (self.cap > 0) allocator.free(items.ptr[0..self.cap]) else if (items.len > 0) allocator.free(items);
+                    if (self.cap > 0) {
+                        allocator.free(items.ptr[0..self.cap]);
+                    } else if (items.len > 0) {
+                        allocator.free(items);
+                    }
                     self.items = &.{};
                     self.cap = 0;
                     if ((self.inline_bucket & 0x7f) == 0 and shell_count < max_shell_mag) {
@@ -304,13 +333,18 @@ pub const Collection = struct {
 
     fn lookup(self: *Collection, key: []const u8) ?*V {
         if (self.kind == .object) {
-            if (self.isDense()) return if (ShapeTable.findKeySlot(self.shape_id, key, self.items.len)) |idx| &self.items[idx] else null;
+            if (self.isDense()) {
+                const idx = ShapeTable.findKeySlot(self.shape_id, key, self.items.len) orelse return null;
+                return &self.items[idx];
+            }
             if (self.data.prop_index) |pi| return pi.lookup(self.items, key);
             var i: usize = 0;
             while (i < self.items.len) : (i += 2) {
                 if (self.items[i].isStr()) {
                     const kb = self.items[i].asStr().bytes;
-                    if (kb.len == key.len and (kb.ptr == key.ptr or std.mem.eql(u8, kb, key))) return &self.items[i + 1];
+                    if (kb.len == key.len and (kb.ptr == key.ptr or std.mem.eql(u8, kb, key))) {
+                        return &self.items[i + 1];
+                    }
                 }
             }
             return null;
@@ -338,9 +372,15 @@ pub const Collection = struct {
         if (self.kind != .object) return null;
         if (!self.isDense()) {
             var i: usize = 0;
-            while (i < self.items.len) : (i += 2) if (self.items[i].isCol() and self.items[i].asCol().kind == .symbol and self.items[i].asCol().data.symbol.?.id == sym_id) return &self.items[i + 1];
+            while (i < self.items.len) : (i += 2) {
+                const k = self.items[i];
+                if (k.isCol() and k.asCol().kind == .symbol and k.asCol().data.symbol.?.id == sym_id) {
+                    return &self.items[i + 1];
+                }
+            }
         }
-        return if (self.props) |pr| pr.lookupSymbol(sym_id) else null;
+        if (self.props) |pr| return pr.lookupSymbol(sym_id);
+        return null;
     }
 
     fn property(key: V, buf: *[64]u8) []const u8 {
@@ -355,94 +395,16 @@ pub const Collection = struct {
     }
 
     const getBorrowed = CollectionOps.getBorrowed;
-
-    pub fn getLengthBorrowed(base: V) V {
-        if (base.fastAsciiLen()) |al| return V.makeNum(@floatFromInt(al));
-        if (base.isStr() and String.isAscii(base.asStr())) return V.makeNum(@floatFromInt(base.asStr().bytes.len));
-        if (base.isCol() and base.asCol().kind == .array and base.asCol().props == null) return V.makeNum(@floatFromInt(base.asCol().items.len));
-        return @call(.never_inline, CollectionOps.getStrSlow, .{ base, "length", null });
-    }
-
-    pub fn getLength(base: V) V {
-        defer base.drop();
-        return getLengthBorrowed(base);
-    }
-
-    pub fn getStrBorrowedIC(base: V, key: []const u8, ic: *PropIC) V {
-        if ((comptime Collection.use_dense_vals) and base.isCol()) {
-            const c = base.asCol();
-            const s = c.shape_id;
-            if (s == ic.mono_shape and s != 0 and c.isDense() and ic.pos_epoch == StubCache.curEpoch()) {
-                const sl = ic.slots[0];
-                if (sl == PropIC.absent_slot) return if (c.class_id == null and ic.epoch == ShapeTable.negEpoch() and ic.epoch != 0) .undef else @call(.never_inline, ShapeTable.getStrBorrowedIC, .{ base, key, ic });
-                const v = PropIC.slotAt(c, sl);
-                if (!v.isCall()) return v.read();
-            }
-        }
-        return @call(.never_inline, ShapeTable.getStrBorrowedIC, .{ base, key, ic });
-    }
-
-    pub const propTruthIC = ShapeTable.propTruthIC;
-
-    pub fn getStrIC(base: V, key: []const u8, ic: *PropIC) V {
-        defer base.drop();
-        return getStrBorrowedIC(base, key, ic);
-    }
-
-    pub fn getLengthNumBorrowed(base: V) ?f64 {
-        if (base.fastAsciiLen()) |al| return @floatFromInt(al);
-        if (base.isStr() and String.isAscii(base.asStr())) return @floatFromInt(base.asStr().bytes.len);
-        if (base.isCol() and base.asCol().kind == .array and base.asCol().props == null) return @floatFromInt(base.asCol().items.len);
-        return null;
-    }
-
-    pub inline fn tryAddPropNumF64(acc: *f64, obj: V, ic: *PropIC) bool {
-        if (PropIC.getStrNumIC(obj, ic)) |f| {
-            acc.* += f;
-            return true;
-        }
-        return false;
-    }
-
-    pub const getStrNumIC = PropIC.getStrNumIC;
-    pub const getStrNumICEpoch = PropIC.getStrNumICEpoch;
-
-    pub inline fn tryAddPropNumIC(acc: *V, obj: V, ic: *PropIC) bool {
-        if (acc.isNum()) {
-            if (PropIC.getStrNumIC(obj, ic)) |f| {
-                acc.* = V.makeNum(acc.asNum() + f);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    pub fn addPropNumICSlow(acc: *V, obj: V, key: []const u8, ic: *PropIC) void {
-        const rhs = Collection.getStrBorrowedIC(obj, key, ic);
-        Ops.addInPlace(acc, rhs);
-    }
-    pub inline fn addPropNumIC(acc: *V, obj: V, key: []const u8, ic: *PropIC) void {
-        if (tryAddPropNumIC(acc, obj, ic)) return;
-        addPropNumICSlow(acc, obj, key, ic);
-    }
-
-    pub const propEqStrLitIC = PropIC.propEqStrLitIC;
-
-    pub const tryAddIfPropEqLit = PropIC.tryAddIfPropEqLit;
-    pub const tryAddIfPropEqLitElse = PropIC.tryAddIfPropEqLitElse;
-    pub inline fn propEqStrLitFast(obj: V, comptime lit: []const u8, ic: *PropIC) ?bool {
-        if (comptime Collection.use_dense_vals) {
-            if (obj.isCol() and obj.asCol().isDense()) {
-                if (ic.lookupPos(obj.asCol().shape_id)) |sl| {
-                    const sv = PropIC.slotAt(obj.asCol(), sl);
-                    if (!sv.isCall()) return if (sv.isStr()) PropIC.eqlStrLit(lit, sv.asStr().bytes) else false;
-                }
-            }
-        }
-        return null;
-    }
-
-    pub const makeShapedObj = ShapeTable.makeShapedObj;
+    pub const getLengthBorrowed = CollectionIcFast.getLengthBorrowed;
+    pub const getLength = CollectionIcFast.getLength;
+    pub const getStrBorrowedIC = CollectionIcFast.getStrBorrowedIC;
+    pub const getStrIC = CollectionIcFast.getStrIC;
+    pub const getLengthNumBorrowed = CollectionIcFast.getLengthNumBorrowed;
+    pub const tryAddPropNumF64 = CollectionIcFast.tryAddPropNumF64;
+    pub const tryAddPropNumIC = CollectionIcFast.tryAddPropNumIC;
+    pub const addPropNumICSlow = CollectionIcFast.addPropNumICSlow;
+    pub const addPropNumIC = CollectionIcFast.addPropNumIC;
+    pub const propEqStrLitFast = CollectionIcFast.propEqStrLitFast;
 
     fn getNum(base: V, idx_f: f64) V {
         defer base.drop();
@@ -482,6 +444,7 @@ pub const Collection = struct {
         defer base.drop();
         ShapeTable.setNumBorrowed(base, idx_f, value);
     }
+
     fn setNumBorrowed(base: V, idx_f: f64, value: V) void {
         if (!use_arc) @compileError("property writes require ARC");
         ShapeTable.setNumBorrowed(base, idx_f, value);
@@ -493,4 +456,8 @@ pub const Collection = struct {
     }
 
     pub const initEmbeddedAsyncFrame = CollectionBuilders.initEmbeddedAsyncFrame;
+    pub const getStrNumIC = PropIC.getStrNumIC;
+    pub const getStrNumICEpoch = PropIC.getStrNumICEpoch;
+    pub const propTruthIC = ShapeTableIcMethod.propTruthIC;
+    pub const tryAddIfPropEqLitElse = PropIC.tryAddIfPropEqLitElse;
 };

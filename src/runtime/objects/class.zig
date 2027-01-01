@@ -3,24 +3,19 @@
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
-const feat = _zls.feat;
 const globals = _zls.globals;
-const Builtins = _zls.Builtins;
 const CallableProps = _zls.CallableProps;
 const ClassArray = _zls.ClassArray;
 const ClassCache = _zls.ClassCache;
+const ClassInvoke = _zls.ClassInvoke;
 const Collection = _zls.Collection;
 const ContainerSet = _zls.ContainerSet;
 const Frame = _zls.Frame;
-const NodeEvents = _zls.NodeEvents;
 const PropIndex = _zls.PropIndex;
-const ProxyOps = _zls.ProxyOps;
 const ShapeTable = _zls.ShapeTable;
 const V = _zls.V;
-const boolean = _zls.boolean;
 const fail = _zls.fail;
 const globalSlot = _zls.globalSlot;
-var pending: ?V = null;
 // @jex-zls:end
 pub const Class = struct {
     const Kind = enum {
@@ -35,7 +30,12 @@ pub const Class = struct {
         statics,
     };
     const Method = struct { kind: Kind, name: []const u8, code: *const fn (Frame) V };
-    const Target = struct { kind: enum { construct, base, parent_method }, slot: usize, base: V, key: []const u8 };
+    const Target = struct {
+        kind: enum { construct, base, parent_method },
+        slot: usize,
+        base: V,
+        key: []const u8,
+    };
     parent: ?usize = null,
     parent_proto_id: u64 = 0,
     parent_is_call: bool = false,
@@ -58,11 +58,20 @@ pub const Class = struct {
     var table: [@max(1, globals.len)]Class = @splat(.{});
     var proto_epoch: u32 = 1;
     var any_computed_accessor: bool = false;
-    const FindCache = struct { slot: usize = 0, kind: Kind = .ctor, name: []const u8 = &.{}, method: ?Method = null, valid: bool = false };
+    const FindCache = struct {
+        slot: usize = 0,
+        kind: Kind = .ctor,
+        name: []const u8 = &.{},
+        method: ?Method = null,
+        valid: bool = false,
+    };
     var find_cache: [256]FindCache = @splat(.{});
 
     inline fn findCacheIdx(slot: usize, kind: Kind, name: []const u8) usize {
-        return ((slot *% 2654435761) ^ (@as(usize, @intFromEnum(kind)) *% 40503) ^ PropIndex.hashKey(name)) & 255;
+        const h = (slot *% 2654435761) ^
+            (@as(usize, @intFromEnum(kind)) *% 40503) ^
+            PropIndex.hashKey(name);
+        return h & 255;
     }
 
     fn resetFindCache() void {
@@ -109,7 +118,12 @@ pub const Class = struct {
         table[slot].valid_epoch = proto_epoch;
     }
 
-    const Meta = struct { ctor: ?*const fn (Frame) V = null, fields: ?*const fn (Frame) V = null, statics: ?*const fn (Frame) V = null, has_acc: bool = false };
+    const Meta = struct {
+        ctor: ?*const fn (Frame) V = null,
+        fields: ?*const fn (Frame) V = null,
+        statics: ?*const fn (Frame) V = null,
+        has_acc: bool = false,
+    };
 
     fn scanMethods(methods: []const Method) Meta {
         var out: Meta = .{};
@@ -138,13 +152,23 @@ pub const Class = struct {
         return value.asCol().class_id.?;
     }
 
-    fn register(slot: usize, next_parent: ?usize, err_name: ?[]const u8, methods: []const Method, reuse: bool) V {
+    fn register(
+        slot: usize,
+        next_parent: ?usize,
+        err_name: ?[]const u8,
+        methods: []const Method,
+        reuse: bool,
+    ) V {
         const prev = table[slot];
         if (prev.cls_shape != 0 and prev.parent != next_parent) bumpProtoEpoch();
         const cls_s = if (reuse) prev.cls_shape else ShapeTable.allocRoot();
         const inst_s = if (reuse) prev.inst_shape else ShapeTable.allocRoot();
         const meta = scanMethods(methods);
-        const cap_seed: u8 = if (reuse) prev.inst_cap_hint else if (next_parent) |p| table[p].inst_cap_hint else 0xFF;
+        const cap_seed: u8 = cap_blk: {
+            if (reuse) break :cap_blk prev.inst_cap_hint;
+            if (next_parent) |p| break :cap_blk table[p].inst_cap_hint;
+            break :cap_blk 0xFF;
+        };
         table[slot] = .{
             .parent = next_parent,
             .builtin_error = err_name,
@@ -155,12 +179,30 @@ pub const Class = struct {
             .inst_shape = inst_s,
             .cls_shape = cls_s,
             .has_accessors = meta.has_acc,
-            .chain_has_accessors = meta.has_acc or (if (next_parent) |p| table[p].chain_has_accessors else false),
-            .is_array = if (err_name) |en| std.mem.eql(u8, en, "Array") else if (next_parent) |p| isArrayBase(p) else false,
-            .is_map = if (err_name) |en| std.mem.eql(u8, en, "Map") else if (next_parent) |p| table[p].is_map else false,
-            .is_set = if (err_name) |en| std.mem.eql(u8, en, "Set") else if (next_parent) |p| table[p].is_set else false,
+            .chain_has_accessors = meta.has_acc or acc_blk: {
+                if (next_parent) |p| break :acc_blk table[p].chain_has_accessors;
+                break :acc_blk false;
+            },
+            .is_array = arr_blk: {
+                if (err_name) |en| break :arr_blk std.mem.eql(u8, en, "Array");
+                if (next_parent) |p| break :arr_blk isArrayBase(p);
+                break :arr_blk false;
+            },
+            .is_map = map_blk: {
+                if (err_name) |en| break :map_blk std.mem.eql(u8, en, "Map");
+                if (next_parent) |p| break :map_blk table[p].is_map;
+                break :map_blk false;
+            },
+            .is_set = set_blk: {
+                if (err_name) |en| break :set_blk std.mem.eql(u8, en, "Set");
+                if (next_parent) |p| break :set_blk table[p].is_set;
+                break :set_blk false;
+            },
             .method_const = true,
-            .chain_method_const = if (next_parent) |p| table[p].chain_method_const else true,
+            .chain_method_const = if (next_parent) |p|
+                table[p].chain_method_const
+            else
+                true,
             .inst_cap_hint = cap_seed,
             .valid_epoch = proto_epoch,
         };
@@ -190,7 +232,8 @@ pub const Class = struct {
             } else next_parent = idOf(parent);
         }
         const prev = table[slot];
-        const reuse = prev.cls_shape != 0 and prev.parent == next_parent and prev.parent_is_call == p_call and prev.builtin_error == null;
+        const reuse = prev.cls_shape != 0 and prev.parent == next_parent and
+            prev.parent_is_call == p_call and prev.builtin_error == null;
         const cls = register(slot, next_parent, null, methods, reuse);
         table[slot].parent_proto_id = p_proto;
         table[slot].parent_is_call = p_call;
@@ -199,7 +242,8 @@ pub const Class = struct {
 
     fn createBuiltinError(slot: usize, err_name: []const u8, methods: []const Method) V {
         const prev = table[slot];
-        const reuse = prev.cls_shape != 0 and prev.parent == null and prev.builtin_error != null and std.mem.eql(u8, prev.builtin_error.?, err_name);
+        const reuse = prev.cls_shape != 0 and prev.parent == null and
+            prev.builtin_error != null and std.mem.eql(u8, prev.builtin_error.?, err_name);
         return register(slot, null, err_name, methods, reuse);
     }
 
@@ -234,7 +278,9 @@ pub const Class = struct {
         if (methods.len == 0) return null;
         const ci = findCacheIdx(slot, kind, name);
         const e = find_cache[ci];
-        if (e.valid and e.slot == slot and e.kind == kind and e.name.len == name.len and (e.name.ptr == name.ptr or std.mem.eql(u8, e.name, name))) {
+        if (e.valid and e.slot == slot and e.kind == kind and e.name.len == name.len and
+            (e.name.ptr == name.ptr or std.mem.eql(u8, e.name, name)))
+        {
             return e.method;
         }
         var found: ?Method = null;
@@ -251,7 +297,12 @@ pub const Class = struct {
     fn findAccessor(start: usize, is_static: bool, is_setter: bool, name: []const u8) ?Method {
         ensureEpoch(start);
         if (!any_computed_accessor and !table[start].chain_has_accessors) return null;
-        const want: Kind = if (is_static) (if (is_setter) .static_setter else .static_getter) else (if (is_setter) .setter else .getter);
+        const want: Kind = want_blk: {
+            if (is_static) {
+                break :want_blk if (is_setter) .static_setter else .static_getter;
+            }
+            break :want_blk if (is_setter) .setter else .getter;
+        };
         var cursor: ?usize = start;
         while (cursor) |id| : (cursor = table[id].parent) {
             if (find(id, want, name)) |m| return m;
@@ -274,7 +325,9 @@ pub const Class = struct {
         var cursor: ?usize = start;
         while (cursor) |id| : (cursor = table[id].parent) {
             if ((comptime globals.len > 0) and id < globals.len) {
-                if (globals[id]) |gv| if (gv.isCol() and gv.asCol().props != null) return true;
+                if (globals[id]) |gv| {
+                    if (gv.isCol() and gv.asCol().props != null) return true;
+                }
             }
         }
         return false;
@@ -288,211 +341,42 @@ pub const Class = struct {
         while (cursor) |id| : (cursor = table[id].parent) {
             if (any_computed_accessor and table[id].has_accessors) return false;
             if ((comptime globals.len > 0) and id < globals.len) {
-                if (globals[id]) |gv| if (gv.isCol() and gv.asCol().props != null) return false;
+                if (globals[id]) |gv| {
+                    if (gv.isCol() and gv.asCol().props != null) return false;
+                }
             }
         }
         return true;
     }
 
     fn fields(slot: usize, receiver: V, kind: Kind) void {
-        const code = if (kind == .fields) table[slot].fields_code else table[slot].statics_code;
+        const code = if (kind == .fields)
+            table[slot].fields_code
+        else
+            table[slot].statics_code;
         if (code) |f| f(.{ .receiver = receiver, .args = &.{} }).drop();
     }
 
     fn initialize(slot: usize) void {
         fields(slot, globalSlot(slot).*, .statics);
     }
-
-    fn isCtorOverride(v: V) bool {
-        if (v.isCall()) return true;
-        if (!v.isCol()) return false;
-        if ((comptime feat.bigint) and v.asCol().kind == .bigint) return false;
-        if ((comptime feat.symbol) and v.asCol().kind == .symbol) return false;
-        return true;
-    }
-
     const isArrayBase = ClassArray.isArrayBase;
     const getArrayClassProp = ClassArray.getArrayClassProp;
     const tryCallArrayMethod = ClassArray.tryCallArrayMethod;
-    const callArraySuperMethod = ClassArray.callArraySuperMethod;
-    const defineComputed = ClassCache.defineComputed;
-    const lookupSymbol = ClassCache.lookupSymbol;
-    const ensurePrototype = ClassCache.ensurePrototype;
-    const protoOf = ClassCache.protoOf;
-    const lookupDynProp = ClassCache.lookupDynProp;
-
-    fn callParentMethod(slot: usize, receiver: V, name: []const u8, args: []const V) V {
-        const kind: Kind = if (receiver.asCol().is_class) .static_method else .method;
-        var cursor = table[slot].parent;
-        while (cursor) |id| : (cursor = table[id].parent) {
-            if (!receiver.asCol().is_class and !table[id].method_const) {
-                if (globalSlot(id).asCol().props) |p| {
-                    if (p.lookup(name)) |sl| return CallableProps.invokeSlot(sl, receiver, args);
-                }
-            }
-            if (find(id, kind, name)) |m| {
-                defer receiver.drop();
-                return m.code(.{ .receiver = receiver, .args = args });
-            }
-        }
-        if (!receiver.asCol().is_class and receiver.asCol().kind == .array and isArrayBase(slot)) {
-            defer receiver.drop();
-            defer Builtins.release(args);
-            return callArraySuperMethod(name, receiver, receiver.asCol(), args);
-        }
-        receiver.drop();
-        Builtins.release(args);
-        fail("unknown class method");
-    }
-
-    fn run(slot: usize, receiver: V, args: []const V) ?V {
-        const ctor = table[slot].ctor_code;
-        // Explicit derived constructors run the field initializers after
-        // their super call. Implicit constructors forward the original args.
-        if (table[slot].parent) |parent| {
-            if (ctor == null) {
-                const over = run(parent, receiver, args);
-                if (pending != null) {
-                    if (over) |ov| ov.drop();
-                    return null;
-                }
-                fields(slot, over orelse receiver, .fields);
-                return over;
-            }
-        } else if (table[slot].parent_is_call) {
-            if (ctor == null) {
-                ClassCache.callParentBase(slot, receiver, args);
-                if (pending != null) return null;
-                fields(slot, receiver, .fields);
-                return null;
-            }
-        } else if (table[slot].builtin_error) |err_name| {
-            if (ctor == null) {
-                ContainerSet.initBuiltinBase(err_name, receiver, args);
-                if (pending != null) return null;
-                fields(slot, receiver, .fields);
-                return null;
-            }
-        } else {
-            fields(slot, receiver, .fields);
-            if (pending != null) {
-                Builtins.release(args);
-                return null;
-            }
-        }
-        if (ctor) |f| {
-            const ret = f(.{ .receiver = receiver, .args = args });
-            if (pending == null and isCtorOverride(ret)) return ret;
-            ret.drop();
-        } else Builtins.release(args);
-        return null;
-    }
-
-    fn tryCall(comptime name: []const u8, start: usize, receiver: V, args: []const V) ?V {
-        const kind: Kind = if (receiver.asCol().is_class) .static_method else .method;
-        var cursor: ?usize = start;
-        while (cursor) |slot| : (cursor = table[slot].parent) {
-            if (!receiver.asCol().is_class and !table[slot].method_const) {
-                if (globalSlot(slot).asCol().props) |p| {
-                    if (p.lookup(name)) |sl| return CallableProps.invokeSlot(sl, receiver, args);
-                }
-            }
-            if (find(slot, kind, name)) |m| {
-                defer receiver.drop();
-                return m.code(.{ .receiver = receiver, .args = args });
-            }
-        }
-        if (comptime feat.events) {
-            if (!receiver.asCol().is_class) {
-                if (receiver.asCol().lookup("\x00ee")) |ee_sl| {
-                    defer receiver.drop();
-                    defer Builtins.release(args);
-                    return NodeEvents.emitterSubMethod(name, receiver, ee_sl.*, args);
-                }
-            }
-        }
-        return null;
-    }
-
-    fn call(comptime name: []const u8, start: usize, receiver: V, args: []const V) V {
-        if (tryCall(name, start, receiver, args)) |res| return res;
-        defer receiver.drop();
-        defer Builtins.release(args);
-        fail("unknown class method");
-    }
-
-    const callDyn = ClassCache.callDyn;
-
-    fn invoke(target: Target, args: []const V) V {
-        switch (target.kind) {
-            .construct => {
-                defer target.base.drop();
-                if (comptime feat.proxy) {
-                    if (ProxyOps.isProxy(target.base)) {
-                        return ProxyOps.trapConstruct(target.base, args, target.base);
-                    }
-                }
-                if (target.base.isCall()) {
-                    return CallableProps.construct(target.base.asCall(), args);
-                }
-                const slot = idOf(target.base);
-                const cls = &table[slot];
-                const is_arr = if (cls.valid_epoch == proto_epoch) cls.is_array else isArrayBase(slot);
-                const receiver: V = if (is_arr) Collection.make(true, &.{}) else if (cls.is_map) Collection.makeTable(.map) else if (cls.is_set) Collection.makeTable(.set) else blk: {
-                    const hint = cls.inst_cap_hint;
-                    const cap: usize = if (hint == 0xFF) 8 else @min(@as(usize, hint), 16);
-                    Collection.next_id += 1;
-                    const c = Collection.createWithCap(.object, 0, cap, Collection.next_id);
-                    c.shape_id = cls.inst_shape;
-                    if (Collection.use_dense_vals and c.shape_id != 0) c.setDense(true);
-                    break :blk V.makeCol(c);
-                };
-                receiver.asCol().class_id = slot;
-                if (run(slot, receiver, args)) |override| {
-                    receiver.drop();
-                    return override;
-                }
-                if (pending != null) {
-                    receiver.drop();
-                    return .undef;
-                }
-                if (!is_arr and !cls.is_map and !cls.is_set) {
-                    const n = receiver.asCol().items.len;
-                    const hint = cls.inst_cap_hint;
-                    if (hint == 0xFF or (n <= 16 and n > hint)) {
-                        cls.inst_cap_hint = @intCast(@min(n, 16));
-                    }
-                }
-                return receiver;
-            },
-            .base => {
-                if (table[target.slot].parent) |parent| {
-                    if (run(parent, target.base, args)) |ov| ov.drop();
-                } else if (table[target.slot].parent_is_call) {
-                    ClassCache.callParentBase(target.slot, target.base, args);
-                } else if (table[target.slot].builtin_error) |err_name| {
-                    ContainerSet.initBuiltinBase(err_name, target.base, args);
-                } else unreachable;
-                if (pending != null) return .undef;
-                fields(target.slot, target.base, .fields);
-                return target.base.read();
-            },
-            .parent_method => return callParentMethod(target.slot, target.base, target.key, args),
-        }
-    }
-
-    fn instance(value: V, constructor: V) V {
-        defer value.drop();
-        defer constructor.drop();
-        if (constructor.isCall()) {
-            return boolean(CallableProps.isInstanceOf(value, constructor.asCall()));
-        }
-        const expected = idOf(constructor);
-        if (!value.isCol() or value.asCol().is_class) return boolean(false);
-        var cursor = value.asCol().class_id;
-        while (cursor) |slot| : (cursor = table[slot].parent) {
-            if (slot == expected) return boolean(true);
-        }
-        return boolean(false);
-    }
+    pub const cleanupParentCalls = ClassCache.cleanupParentCalls;
+    pub const setParentCall = ClassCache.setParentCall;
+    pub const callParentBase = ClassCache.callParentBase;
+    pub const defineComputed = ClassCache.defineComputed;
+    pub const lookupSymbol = ClassCache.lookupSymbol;
+    pub const ensurePrototype = ClassCache.ensurePrototype;
+    pub const protoOf = ClassCache.protoOf;
+    pub const lookupDynProp = ClassCache.lookupDynProp;
+    pub const callDyn = ClassCache.callDyn;
+    pub const isCtorOverride = ClassInvoke.isCtorOverride;
+    pub const callParentMethod = ClassInvoke.callParentMethod;
+    pub const run = ClassInvoke.run;
+    pub const tryCall = ClassInvoke.tryCall;
+    pub const call = ClassInvoke.call;
+    pub const invoke = ClassInvoke.invoke;
+    pub const instance = ClassInvoke.instance;
 };

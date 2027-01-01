@@ -1,4 +1,5 @@
-// Native ES2015 Reflect.*, Function.prototype.{call,apply,bind}, Object.prototype.{toString,hasOwnProperty}, Annex B escape/unescape, and global navigator.
+// Native ES2015 Reflect.*, Function/Object prototype methods,
+// Annex B escape/unescape, and global navigator.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -52,7 +53,8 @@ pub const ReflectOps = struct {
         defer len_v.drop();
         if (pending != null) return null;
         const raw = if (len_v.isUndef()) 0.0 else Builtins.integer(len_v);
-        const len: usize = if (raw <= 0 or !std.math.isFinite(raw)) 0 else @intFromFloat(@min(raw, 65536.0));
+        var len: usize = 0;
+        if (raw > 0 and std.math.isFinite(raw)) len = @intFromFloat(@min(raw, 65536.0));
         const out = allocator.alloc(V, len) catch @panic("out of memory");
         for (0..len) |i| {
             out[i] = CollectionOps.getBorrowed(list_v, Builtins.size(i));
@@ -74,10 +76,15 @@ pub const ReflectOps = struct {
         const prop = Builtins.arg(args, 1);
         if (comptime feat.proxy) {
             if (ProxyOps.isProxy(target)) {
-                return ProxyOps.trapGet(target, prop, if (args.len >= 3) args[2] else target);
+                const recv = if (args.len >= 3) args[2] else target;
+                return ProxyOps.trapGet(target, prop, recv);
             }
         }
-        const is_sym = if (comptime feat.symbol) prop.isCol() and prop.asCol().kind == .symbol else false;
+
+        const is_sym = if (comptime feat.symbol)
+            prop.isCol() and prop.asCol().kind == .symbol
+        else
+            false;
         if (target.isCall()) return CallableProps.getProp(target, prop);
         if (args.len >= 3 and !is_sym and target.asCol().kind == .object) {
             var buf: [64]u8 = undefined;
@@ -85,7 +92,8 @@ pub const ReflectOps = struct {
             const c = target.asCol();
             if ((name.len == 0 or name[0] != 0) and c.lookup(name) == null) {
                 if (LangOps.lookupAccessor(c, "\x00g:", name)) |g| {
-                    return if (g.*.isCall()) g.asCall().callWithReceiver(args[2], &.{}) else .undef;
+                    if (g.*.isCall()) return g.asCall().callWithReceiver(args[2], &.{});
+                    return .undef;
                 }
                 if (c.class_id) |cid| {
                     if (Class.findAccessor(cid, c.is_class, false, name)) |m| {
@@ -101,11 +109,13 @@ pub const ReflectOps = struct {
         const c = target.asCol();
         if (comptime feat.symbol) {
             if (prop.isCol() and prop.asCol().kind == .symbol) {
-                if (c.is_frozen or (c.lookupSymbol(prop.asCol().data.symbol.?.id) == null and !c.is_extensible)) {
+                const sym_id = prop.asCol().data.symbol.?.id;
+                if (c.is_frozen or (c.lookupSymbol(sym_id) == null and !c.is_extensible)) {
                     return boolean(false);
                 }
                 CollectionOps.define(target, prop.read(), val.read());
-                return if (pending != null) .undef else boolean(true);
+                if (pending != null) return .undef;
+                return boolean(true);
             }
         }
         var buf: [64]u8 = undefined;
@@ -113,13 +123,15 @@ pub const ReflectOps = struct {
         if (name.len == 0 or name[0] != 0) {
             if (LangOps.lookupAccessor(c, "\x00s:", name)) |s| {
                 if (s.*.isCall()) s.asCall().callWithReceiver(recv, &.{val.read()}).drop();
-                return if (pending != null) .undef else boolean(true);
+                if (pending != null) return .undef;
+                return boolean(true);
             }
             if (LangOps.lookupAccessor(c, "\x00g:", name) != null) return boolean(false);
             if (c.class_id) |cid| {
                 if (Class.findAccessor(cid, c.is_class, true, name)) |m| {
                     m.code(.{ .receiver = recv, .args = &.{val.read()} }).drop();
-                    return if (pending != null) .undef else boolean(true);
+                    if (pending != null) return .undef;
+                    return boolean(true);
                 }
                 if (Class.findAccessor(cid, c.is_class, false, name) != null) {
                     return boolean(false);
@@ -130,7 +142,9 @@ pub const ReflectOps = struct {
             return boolean(false);
         }
         CollectionOps.define(target, prop.read(), val.read());
-        return if (pending != null) .undef else boolean(true);
+
+        if (pending != null) return .undef;
+        return boolean(true);
     }
 
     fn setArray(c: *Collection, prop: V, val: V) V {
@@ -169,18 +183,22 @@ pub const ReflectOps = struct {
         const val = Builtins.arg(args, 2);
         if (comptime feat.proxy) {
             if (ProxyOps.isProxy(target)) {
-                const ok = ProxyOps.trapSet(target, prop, val, if (args.len >= 4) args[3] else target);
-                return if (pending != null) .undef else boolean(ok);
+                const recv = if (args.len >= 4) args[3] else target;
+                const ok = ProxyOps.trapSet(target, prop, val, recv);
+                if (pending != null) return .undef;
+                return boolean(ok);
             }
         }
         if (target.isCall()) {
             const p = CallableProps.ensureProps(target.asCall());
             if (p.is_frozen) return boolean(false);
             CallableProps.setProp(target, prop, val.read());
-            return if (pending != null) .undef else boolean(true);
+            if (pending != null) return .undef;
+            return boolean(true);
         }
         if (target.asCol().kind == .object) {
-            return setObject(target, prop, val, if (args.len >= 4) args[3] else target);
+            const recv = if (args.len >= 4) args[3] else target;
+            return setObject(target, prop, val, recv);
         }
         if (target.asCol().kind == .array) return setArray(target.asCol(), prop, val);
         if (target.asCol().is_frozen) return boolean(false);
@@ -188,7 +206,8 @@ pub const ReflectOps = struct {
             if (prop.isCol() and prop.asCol().kind == .symbol) return boolean(false);
         }
         CollectionOps.define(target, prop.read(), val.read());
-        return if (pending != null) .undef else boolean(true);
+        if (pending != null) return .undef;
+        return boolean(true);
     }
 
     fn has(args: []const V) V {
@@ -201,22 +220,30 @@ pub const ReflectOps = struct {
         if (comptime feat.proxy) {
             if (ProxyOps.isProxy(target)) {
                 const ok = ProxyOps.trapHas(target, prop);
-                return if (pending != null) .undef else boolean(ok);
+                if (pending != null) return .undef;
+                return boolean(ok);
             }
         }
         if (comptime feat.lang_ops) return LangOps.hasProp(prop.read(), target.read());
         if (comptime feat.symbol) {
             if (prop.isCol() and prop.asCol().kind == .symbol) {
-                return boolean(target.isCol() and target.asCol().kind == .object and target.asCol().lookupSymbol(prop.asCol().data.symbol.?.id) != null);
+                const sym_id = prop.asCol().data.symbol.?.id;
+                const found = target.isCol() and target.asCol().kind == .object and
+                    target.asCol().lookupSymbol(sym_id) != null;
+                return boolean(found);
             }
         }
         var buf: [64]u8 = undefined;
         const k = Collection.property(prop, &buf);
         if (target.isCall()) {
-            return boolean(eq(u8, k, "length") or eq(u8, k, "name") or eq(u8, k, "call") or eq(u8, k, "apply") or eq(u8, k, "bind"));
+            const is_fn_prop = eq(u8, k, "length") or eq(u8, k, "name") or
+                eq(u8, k, "call") or eq(u8, k, "apply") or eq(u8, k, "bind");
+            return boolean(is_fn_prop);
         }
         const c = target.asCol();
-        return boolean(if (c.kind == .object) LangOps.hasOwnPublic(c, k) else if (c.kind == .array) (eq(u8, k, "length") or c.lookup(k) != null) else false);
+        if (c.kind == .object) return boolean(LangOps.hasOwnPublic(c, k));
+        if (c.kind == .array) return boolean(eq(u8, k, "length") or c.lookup(k) != null);
+        return boolean(false);
     }
 
     fn deleteProperty(args: []const V) V {
@@ -229,11 +256,15 @@ pub const ReflectOps = struct {
         if (comptime feat.proxy) {
             if (ProxyOps.isProxy(target)) {
                 const ok = ProxyOps.trapDeleteProperty(target, Builtins.arg(args, 1));
-                return if (pending != null) .undef else boolean(ok);
+                if (pending != null) return .undef;
+                return boolean(ok);
             }
         }
         if (comptime !feat.lang_ops) {
-            return boolean(if (target.isCol()) (!target.asCol().is_frozen and !target.asCol().is_sealed) else true);
+            if (target.isCol()) {
+                return boolean(!target.asCol().is_frozen and !target.asCol().is_sealed);
+            }
+            return boolean(true);
         }
         const res = LangOps.deleteProp(target.read(), Builtins.arg(args, 1).read());
         if (pending != null) {
@@ -270,10 +301,18 @@ pub const ReflectOps = struct {
                 defer allocator.free(keys);
                 for (keys) |kv| pack.add(kv);
                 if (comptime feat.symbol) {
-                    const sym_c: ?*Collection = if (c.isDense()) c.props else if (c.items.len == 0 and c.props != null) c.props else c;
+                    const sym_c: ?*Collection = sym_blk: {
+                        if (c.isDense()) break :sym_blk c.props;
+                        if (c.items.len == 0 and c.props != null) break :sym_blk c.props;
+                        break :sym_blk c;
+                    };
                     if (sym_c) |sc| {
                         var si: usize = 0;
-                        while (si < sc.items.len) : (si += 2) if (sc.items[si].isCol() and sc.items[si].asCol().kind == .symbol) pack.add(sc.items[si].read());
+                        while (si < sc.items.len) : (si += 2) {
+                            if (sc.items[si].isCol() and sc.items[si].asCol().kind == .symbol) {
+                                pack.add(sc.items[si].read());
+                            }
+                        }
                     }
                 }
             },
@@ -288,7 +327,9 @@ pub const ReflectOps = struct {
             },
             .regexp => pack.add(str("lastIndex")),
             .bytes => if (comptime feat.binary) for (0..c.data.bytes.?.len) |i| pack.add(Objects.indexKey(i)),
-            .typed_array => if (comptime feat.binary) for (0..c.data.typed_array.?.len) |i| pack.add(Objects.indexKey(i)),
+            .typed_array => if (comptime feat.binary) {
+                for (0..c.data.typed_array.?.len) |i| pack.add(Objects.indexKey(i));
+            },
             else => {},
         }
         return Collection.make(true, pack.values.items);
@@ -298,12 +339,18 @@ pub const ReflectOps = struct {
         defer Builtins.release(args);
         const target = Builtins.arg(args, 0);
         const is_proxy = (comptime feat.proxy) and ProxyOps.isProxy(target);
-        if (if (is_proxy) !target.asCol().data.proxy.?.is_callable else !target.isCall()) {
+
+        const not_callable = if (is_proxy)
+            !target.asCol().data.proxy.?.is_callable
+        else
+            !target.isCall();
+        if (not_callable) {
             return Flow.throwError("TypeError", "Reflect.apply target is not callable");
         }
         const owned = createListFromArrayLike(Builtins.arg(args, 2)) orelse return .undef;
         defer allocator.free(owned);
-        return if (is_proxy) ProxyOps.trapApply(target, Builtins.arg(args, 1), owned) else target.asCall().callWithReceiver(Builtins.arg(args, 1), owned);
+        if (is_proxy) return ProxyOps.trapApply(target, Builtins.arg(args, 1), owned);
+        return target.asCall().callWithReceiver(Builtins.arg(args, 1), owned);
     }
 
     fn construct(args: []const V) V {
@@ -335,7 +382,8 @@ pub const ReflectOps = struct {
         const c = target.asCol();
         if (existing and val_slot == null) return boolean(!c.is_frozen);
         if (c.is_frozen or (!existing and !c.is_extensible)) return boolean(false);
-        CollectionOps.define(target, key.read(), if (val_slot) |s| s.read() else .undef);
+        const v: V = if (val_slot) |s| s.read() else .undef;
+        CollectionOps.define(target, key.read(), v);
         return boolean(pending == null);
     }
 
@@ -356,7 +404,9 @@ pub const ReflectOps = struct {
         const val_slot = desc.asCol().lookup("value");
         if (comptime feat.symbol) {
             if (key_v.isCol() and key_v.asCol().kind == .symbol) {
-                return definePlain(V.makeCol(c), key_v, c.lookupSymbol(key_v.asCol().data.symbol.?.id) != null, val_slot);
+                const sym_id = key_v.asCol().data.symbol.?.id;
+                const exists = c.lookupSymbol(sym_id) != null;
+                return definePlain(V.makeCol(c), key_v, exists, val_slot);
             }
         }
         const key = Objects.keyString(key_v);
@@ -380,8 +430,16 @@ pub const ReflectOps = struct {
         const key_v = Builtins.arg(args, 1);
         if (comptime feat.symbol) {
             if (key_v.isCol() and key_v.asCol().kind == .symbol) {
-                const p = if (target.isCall()) (CallableProps.getProps(target.asCall()) orelse return .undef) else if (target.asCol().kind == .object) target.asCol() else return .undef;
-                return if (p.lookupSymbol(key_v.asCol().data.symbol.?.id)) |s| makeDesc(s.read(), !p.is_frozen, true, !p.is_sealed and !p.is_frozen) else .undef;
+                const p = p_blk: {
+                    if (target.isCall()) {
+                        break :p_blk CallableProps.getProps(target.asCall()) orelse return .undef;
+                    }
+                    if (target.asCol().kind == .object) break :p_blk target.asCol();
+                    return .undef;
+                };
+                const sym_id = key_v.asCol().data.symbol.?.id;
+                const s = p.lookupSymbol(sym_id) orelse return .undef;
+                return makeDesc(s.read(), !p.is_frozen, true, !p.is_sealed and !p.is_frozen);
             }
         }
 
@@ -436,7 +494,8 @@ pub const ReflectOps = struct {
                 if (ProxyOps.isProxy(target)) {
                     defer Builtins.release(args);
                     const ok = ProxyOps.trapSetPrototypeOf(target, proto);
-                    return if (pending != null) .undef else boolean(ok);
+                    if (pending != null) return .undef;
+                    return boolean(ok);
                 }
             }
             ObjectExtra.setPrototypeOf(args).drop();
@@ -451,7 +510,8 @@ pub const ReflectOps = struct {
         if (comptime eq(u8, name, "isExtensible") or eq(u8, name, "preventExtensions")) {
             defer Builtins.release(args);
             if (comptime eq(u8, name, "isExtensible")) {
-                return boolean(if (target.isCol()) target.asCol().is_extensible else true);
+                if (target.isCol()) return boolean(target.asCol().is_extensible);
+                return boolean(true);
             }
 
             if (target.isCol()) target.asCol().is_extensible = false;

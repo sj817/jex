@@ -5,11 +5,13 @@ const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
 const feat = _zls.feat;
+const CallableProps = _zls.CallableProps;
 const Class = _zls.Class;
 const Collection = _zls.Collection;
 const CollectionOps = _zls.CollectionOps;
 const LangOps = _zls.LangOps;
 const PropIndex = _zls.PropIndex;
+const ProtoSlackIC = _zls.ProtoSlackIC;
 const ShapeTable = _zls.ShapeTable;
 const V = _zls.V;
 const str = _zls.str;
@@ -23,11 +25,17 @@ pub const DefineIC = struct {
     from_shape2: u32 = empty,
     to_shape2: u32 = 0,
     slot_idx2: u32 = 0,
-    const Mega = struct { from: u32 = empty, to: u32 = 0, slot: u32 = 0, own: bool = false, key: []const u8 = &.{} };
-    var mega: [256]Mega = @splat(.{});
+    const Mega = struct {
+        from: u32 = empty,
+        to: u32 = 0,
+        slot: u32 = 0,
+        own: bool = false,
+        key: []const u8 = &.{},
+    };
+    var mega: [1024]Mega = @splat(.{});
 
     inline fn megaIdx(s: u32, key: []const u8) usize {
-        return ((s *% 2654435761) ^ PropIndex.hashKey(key)) & 255;
+        return ((s *% 2654435761) ^ PropIndex.hashKey(key)) & 1023;
     }
 
     inline fn checkFast(c: *Collection, comptime key: []const u8, value: V) void {
@@ -38,7 +46,14 @@ pub const DefineIC = struct {
         }
     }
 
-    inline fn tryApply(c: *Collection, from_s: u32, to_s: u32, slot_i: u32, comptime key: []const u8, value: V) bool {
+    inline fn tryApply(
+        c: *Collection,
+        from_s: u32,
+        to_s: u32,
+        slot_i: u32,
+        comptime key: []const u8,
+        value: V,
+    ) bool {
         @setEvalBranchQuota(100_000);
         if (to_s == from_s) {
             checkFast(c, key, value);
@@ -77,7 +92,9 @@ pub const DefineIC = struct {
             if (!c.is_frozen and !value.isCall()) {
                 const s = c.shape_id;
                 if (s == ic.from_shape) {
-                    if (Collection.use_dense_vals and use_arc and !value.isCol() and c.isDense() and c.refs == 1) {
+                    if (Collection.use_dense_vals and use_arc and !value.isCol() and
+                        c.isDense() and c.refs == 1)
+                    {
                         const slot_i = ic.slot_idx;
                         if (ic.to_shape == s) {
                             c.items[slot_i].replace(value);
@@ -100,7 +117,10 @@ pub const DefineIC = struct {
                     }
                 } else if (s != 0) {
                     const m = mega[megaIdx(s, key)];
-                    if (m.from == s and m.own == own and m.key.len == key.len and (m.key.ptr == key.ptr or std.mem.eql(u8, m.key, key))) {
+
+                    if (m.from == s and m.own == own and m.key.len == key.len and
+                        (m.key.ptr == key.ptr or std.mem.eql(u8, m.key, key)))
+                    {
                         if (tryApply(c, m.from, m.to, m.slot, key, value)) return;
                     }
                 }
@@ -113,12 +133,32 @@ pub const DefineIC = struct {
         var can_cache = false;
         var prev_shape: u32 = 0;
         var prev_len: usize = 0;
+
         if (base.isCol()) {
             const c = base.asCol();
             prev_shape = c.shape_id;
             prev_len = c.items.len;
-            const cls_ok = own or (if (c.class_id) |cid| Class.canCacheSet(cid) else true);
-            can_cache = c.kind == .object and prev_shape != 0 and (!Collection.use_dense_vals or c.isDense() or prev_len == 0) and prev_shape != ic.from_shape and prev_shape != ic.from_shape2 and !c.has_accessor and !c.has_proto and prev_len + 2 < (if (Collection.use_dense_vals) ShapeTable.max_dense_props + 2 else PropIndex.threshold_items) and cls_ok and !ShapeTable.isUnsafeSpecialKey(key) and !std.mem.eql(u8, key, "__proto__") and !std.mem.eql(u8, key, "constructor");
+            const cls_ok = own or cls_blk: {
+                if (c.class_id) |cid| break :cls_blk Class.canCacheSet(cid);
+                break :cls_blk true;
+            };
+            const no_proto_set = if (comptime @hasDecl(CallableProps, "hasProtoSetter"))
+                !CallableProps.hasProtoSetter(c, key)
+            else
+                true;
+            const dense_proto_ok = !c.has_proto or
+                (ProtoSlackIC.hasProtoRoot(prev_shape) and no_proto_set);
+            const max_len: usize = if (Collection.use_dense_vals)
+                ShapeTable.max_dense_props + 2
+            else
+                PropIndex.threshold_items;
+            can_cache = c.kind == .object and prev_shape != 0 and
+                (!Collection.use_dense_vals or c.isDense() or prev_len == 0) and
+                prev_shape != ic.from_shape and prev_shape != ic.from_shape2 and
+                !c.has_accessor and dense_proto_ok and prev_len + 2 < max_len and
+                cls_ok and !ShapeTable.isUnsafeSpecialKey(key) and
+                !std.mem.eql(u8, key, "__proto__") and
+                !std.mem.eql(u8, key, "constructor");
         }
 
         if (comptime own) {
@@ -129,13 +169,18 @@ pub const DefineIC = struct {
 
         if (pending == null and can_cache) {
             const c = base.asCol();
-            const step_n: usize = if (Collection.use_dense_vals and c.isDense()) 1 else 2;
-            const hit: ?[2]u32 = if (c.items.len == prev_len + step_n and c.shape_id != 0 and c.data.prop_index == null)
-                .{ c.shape_id, @intCast(prev_len) }
-            else if (c.items.len == prev_len and c.shape_id == prev_shape and !c.is_frozen)
-                if (c.lookupIdx(key)) |vidx| .{ prev_shape, @intCast(vidx) } else null
+            const step_n: usize = if (Collection.use_dense_vals and c.isDense())
+                1
             else
-                null;
+                2;
+            const can_hit = c.items.len == prev_len + step_n and c.shape_id != 0 and
+                c.data.prop_index == null;
+            const hit: ?[2]u32 = if (can_hit)
+                .{ c.shape_id, @intCast(prev_len) }
+            else if (c.items.len == prev_len and c.shape_id == prev_shape and !c.is_frozen) idx_blk: {
+                const vidx = c.lookupIdx(key) orelse break :idx_blk null;
+                break :idx_blk .{ prev_shape, @intCast(vidx) };
+            } else null;
             if (hit) |h| {
                 if (ic.from_shape == empty) {
                     ic.from_shape = prev_shape;
@@ -146,7 +191,13 @@ pub const DefineIC = struct {
                     ic.to_shape2 = h[0];
                     ic.slot_idx2 = h[1];
                 } else {
-                    mega[megaIdx(prev_shape, key)] = .{ .from = prev_shape, .to = h[0], .slot = h[1], .own = own, .key = key };
+                    mega[megaIdx(prev_shape, key)] = .{
+                        .from = prev_shape,
+                        .to = h[0],
+                        .slot = h[1],
+                        .own = own,
+                        .key = key,
+                    };
                 }
             }
         }

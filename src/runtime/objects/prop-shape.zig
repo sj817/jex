@@ -3,13 +3,14 @@ const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
 const feat = _zls.feat;
-const ArrayExtras = _zls.ArrayExtras;
 const Class = _zls.Class;
 const Collection = _zls.Collection;
 const DefineIC = _zls.DefineIC;
 const Objects = _zls.Objects;
 const PropIC = _zls.PropIC;
 const PropIndex = _zls.PropIndex;
+const ProtoSlackIC = _zls.ProtoSlackIC;
+const ShapeTableExtras = _zls.ShapeTableExtras;
 const ShapeTableIcOps = _zls.ShapeTableIcOps;
 const String = _zls.String;
 const StubCache = _zls.StubCache;
@@ -44,9 +45,10 @@ pub const ShapeTable = struct {
         edge_count = 0;
         next_shape = 2;
         StubCache.cleanup();
+        ProtoSlackIC.cleanup();
     }
 
-    fn allocRoot() u32 {
+    pub fn allocRoot() u32 {
         if (next_shape >= max_shapes) return dict_shape;
         const id = next_shape;
         next_shape += 1;
@@ -84,7 +86,9 @@ pub const ShapeTable = struct {
         const child = next_shape;
         next_shape += 1;
         if (child >= nodes.len) {
-            const next = allocator.alloc(Node, @min(@as(usize, max_shapes), if (nodes.len == 0) 64 else nodes.len * 2)) catch @panic("out of memory");
+            const grow_cap = if (nodes.len == 0) 64 else nodes.len * 2;
+            const new_cap = @min(@as(usize, max_shapes), grow_cap);
+            const next = allocator.alloc(Node, new_cap) catch @panic("out of memory");
             @memset(next, Node{});
             if (nodes.len > 0) {
                 @memcpy(next[0..nodes.len], nodes);
@@ -98,13 +102,16 @@ pub const ShapeTable = struct {
         while (edges[pos].child != 0) pos = (pos + 1) & mask;
         edges[pos] = .{ .parent = parent, .hash = h, .child = child };
         edge_count += 1;
+        ProtoSlackIC.inheritShape(parent, child);
         return child;
     }
 
     inline fn isUnsafeSpecialKey(key: []const u8) bool {
         if (key.len == 0 or key[0] != 0) return false;
         if (key.len >= 3 and (key[1] == 'g' or key[1] == 's') and key[2] == ':') return true;
-        if (key.len >= 4 and key[1] == 's' and (key[2] == 'g' or key[2] == 's') and key[3] == ':') return true;
+        if (key.len >= 4 and key[1] == 's' and (key[2] == 'g' or key[2] == 's') and key[3] == ':') {
+            return true;
+        }
         return std.mem.eql(u8, key, "\x00proto") or std.mem.eql(u8, key, "\x00ee");
     }
 
@@ -138,21 +145,28 @@ pub const ShapeTable = struct {
         const n = nodes[pred_child];
         if (n.parent != parent or n.key.isUndef()) return null;
         const kb = n.key.asStr().bytes;
-        return if (kb.len == raw_key.len and (kb.ptr == raw_key.ptr or std.mem.eql(u8, kb, raw_key))) n.key.read() else null;
+        if (kb.len == raw_key.len and (kb.ptr == raw_key.ptr or std.mem.eql(u8, kb, raw_key))) {
+            return n.key.read();
+        }
+        return null;
     }
 
     fn transition(parent: u32, key: []const u8) u32 {
-        if (parent == dict_shape or key.len == 0 or key.len > 65535 or isUnsafeSpecialKey(key)) return dict_shape;
+        if (parent == dict_shape or key.len == 0 or key.len > 65535 or isUnsafeSpecialKey(key)) {
+            return dict_shape;
+        }
         const h = hashEdge(parent, PropIndex.hashKey(key));
         if (edges.len > 0) {
             const mask = edges.len - 1;
             var pos: usize = @as(usize, h) & mask;
             while (edges[pos].child != 0) : (pos = (pos + 1) & mask) {
                 const e = edges[pos];
-                if (e.hash == h and e.parent == parent and std.mem.eql(u8, nodes[e.child].key.asStr().bytes, key)) return e.child;
+                if (e.hash == h and e.parent == parent and
+                    std.mem.eql(u8, nodes[e.child].key.asStr().bytes, key)) return e.child;
             }
         }
-        return if (next_shape >= max_shapes) dict_shape else insertTransition(parent, key, h);
+        if (next_shape >= max_shapes) return dict_shape;
+        return insertTransition(parent, key, h);
     }
 
     fn fillKeys(shape_id: u32, out: []V) usize {
@@ -183,7 +197,12 @@ pub const ShapeTable = struct {
 
     fn transitionRaw(parent: u32, key: []const u8, comptime static_in: bool) RawTrans {
         const child = transition(parent, key);
-        return .{ .child = child, .key = if (use_arc and child != dict_shape and child < nodes.len) nodes[child].key.read() else if (static_in) str(key) else String.copy(key) };
+        const kv = blk: {
+            if (use_arc and child != dict_shape and child < nodes.len) break :blk nodes[child].key.read();
+            if (static_in) break :blk str(key);
+            break :blk String.copy(key);
+        };
+        return .{ .child = child, .key = kv };
     }
 
     pub fn makeShapedObj(comptime N: usize, comptime keys: [N][]const u8, vals: [N]V, cache: *u32) V {
@@ -221,7 +240,11 @@ pub const ShapeTable = struct {
                         for (keys) |k| {
                             sid = transition(sid, k);
                         }
-                        cached = if (sid != dict_shape) sid else std.math.maxInt(u32);
+                        if (sid != dict_shape) {
+                            cached = sid;
+                        } else {
+                            cached = std.math.maxInt(u32);
+                        }
                     } else {
                         cached = std.math.maxInt(u32);
                     }
@@ -268,7 +291,9 @@ pub const ShapeTable = struct {
         const v = Collection.make(false, items);
         if (cached == 0) {
             const c = v.asCol();
-            cache.* = if (c.shape_id != 0 and !c.has_accessor and !c.has_proto and items.len < PropIndex.threshold_items) c.shape_id else std.math.maxInt(u32);
+            const ok = c.shape_id != 0 and !c.has_accessor and !c.has_proto and
+                items.len < PropIndex.threshold_items;
+            cache.* = if (ok) c.shape_id else std.math.maxInt(u32);
         }
         return v;
     }
@@ -309,7 +334,9 @@ pub const ShapeTable = struct {
             if (pi.count != (items.len >> 1)) shape = dict_shape;
         }
         self.shape_id = shape;
-        if (Collection.use_dense_vals and shape != dict_shape and !self.has_accessor and !self.has_proto and items.len <= max_dense_props * 2) {
+        const can_dense = Collection.use_dense_vals and shape != dict_shape and
+            !self.has_accessor and !self.has_proto and items.len <= max_dense_props * 2;
+        if (can_dense) {
             const n = items.len >> 1;
             for (0..n) |k| {
                 items[k << 1].drop();
@@ -320,48 +347,17 @@ pub const ShapeTable = struct {
         }
     }
 
-    const max_ae_free: usize = 128;
-    var ae_free: ?*ArrayExtras = null;
-    var ae_free_count: usize = 0;
-
-    fn cleanupArrayExtras() void {
-        while (ae_free) |ex| {
-            ae_free = @as(*?*ArrayExtras, @ptrCast(@alignCast(ex))).*;
-            allocator.destroy(ex);
-        }
-        ae_free_count = 0;
-    }
-
-    fn acquireArrayExtras() *ArrayExtras {
-        if (ae_free) |ex| {
-            ae_free = @as(*?*ArrayExtras, @ptrCast(@alignCast(ex))).*;
-            ae_free_count -= 1;
-            ex.* = .{};
-            return ex;
-        }
-        const ex = allocator.create(ArrayExtras) catch @panic("out of memory");
-        ex.* = .{};
-        return ex;
-    }
-
-    fn releaseArrayExtras(ex: *ArrayExtras) void {
-        if (ex.match_input) |v| v.drop();
-        if (ex.match_groups) |v| v.drop();
-        if (ex.template_raw) |v| v.drop();
-        if (ae_free_count < max_ae_free) {
-            @as(*?*ArrayExtras, @ptrCast(@alignCast(ex))).* = ae_free;
-            ae_free = ex;
-            ae_free_count += 1;
-            return;
-        }
-        allocator.destroy(ex);
-    }
+    const cleanupArrayExtras = ShapeTableExtras.cleanupArrayExtras;
+    const acquireArrayExtras = ShapeTableExtras.acquireArrayExtras;
+    const releaseArrayExtras = ShapeTableExtras.releaseArrayExtras;
 
     inline fn denseWritableSlot(obj: V, ic: *PropIC) ?struct { c: *Collection, slot: u32 } {
         if (!obj.isCol()) return null;
         const c = obj.asCol();
         const sh = c.shape_id;
-        if (c.kind != .object or sh == 0 or sh == dict_shape or c.is_frozen or (Collection.use_dense_vals and !c.isDense()) or ic.pos_epoch != StubCache.curEpoch()) return null;
+        const dense_bad = Collection.use_dense_vals and !c.isDense();
+        if (c.kind != .object or sh == 0 or sh == dict_shape or c.is_frozen or dense_bad) return null;
+        if (ic.pos_epoch != StubCache.curEpoch()) return null;
         const idx = ic.lookupIdx(sh) orelse return null;
         const si = ic.slots[idx];
         if (si == PropIC.absent_slot or (ic.can_set_mask & (@as(u8, 1) << @intCast(idx))) == 0) return null;
@@ -436,7 +432,13 @@ pub const ShapeTable = struct {
 
     inline fn negEpoch() u32 {
         const pe = StubCache.curEpoch();
-        const op: u32 = if (Objects.proto_sentinels[0]) |p| (if (p.shape_id == dict_shape) return 0 else p.shape_id) else 1;
+        const op: u32 = blk: {
+            if (Objects.proto_sentinels[0]) |p| {
+                if (p.shape_id == dict_shape) return 0;
+                break :blk p.shape_id;
+            }
+            break :blk 1;
+        };
         return (pe ^ (op *% 2654435761)) | 1;
     }
 
@@ -461,16 +463,37 @@ pub const ShapeTable = struct {
             .promise, .async_frame => fail("Promise and async require ARC"),
             .crypto_hash => fail("stateful crypto Hash/Hmac requires ARC"),
             .proxy => fail("Proxy requires ARC"),
-            .url => if (comptime feat.url) makePtrId(.url, "url", self.data.url.?.clone(), self.id) else unreachable,
-            .search_params => if (comptime feat.url) makePtrId(.search_params, "search_params", self.data.search_params.?.clone(), self.id) else unreachable,
-            .text_codec => if (comptime feat.binary) makePtrId(.text_codec, "text_codec", self.data.text_codec.?.clone(), self.id) else unreachable,
-            .bytes => if (comptime feat.binary) makePtrId(.bytes, "bytes", self.data.bytes.?.cloneCopy(), self.id) else unreachable,
+            .url => if (comptime feat.url)
+                makePtrId(.url, "url", self.data.url.?.clone(), self.id)
+            else
+                unreachable,
+            .search_params => if (comptime feat.url)
+                makePtrId(.search_params, "search_params", self.data.search_params.?.clone(), self.id)
+            else
+                unreachable,
+            .text_codec => if (comptime feat.binary)
+                makePtrId(.text_codec, "text_codec", self.data.text_codec.?.clone(), self.id)
+            else
+                unreachable,
+            .bytes => if (comptime feat.binary)
+                makePtrId(.bytes, "bytes", self.data.bytes.?.cloneCopy(), self.id)
+            else
+                unreachable,
             .date => makePtrId(.date, "time_ms", self.data.time_ms, self.id),
-            .regexp => if (comptime feat.regex) makePtrId(.regexp, "regex", self.data.regex.?.clone(), self.id) else unreachable,
+            .regexp => if (comptime feat.regex)
+                makePtrId(.regexp, "regex", self.data.regex.?.clone(), self.id)
+            else
+                unreachable,
             .map => makePtrId(.map, "table", self.data.table.?.clone(), self.id),
             .set => makePtrId(.set, "table", self.data.table.?.clone(), self.id),
-            .bigint => if (comptime feat.bigint) makePtrId(.bigint, "bigint", self.data.bigint.?.clone(), self.id) else unreachable,
-            .symbol => if (comptime feat.symbol) makePtrId(.symbol, "symbol", self.data.symbol.?.clone(), self.id) else unreachable,
+            .bigint => if (comptime feat.bigint)
+                makePtrId(.bigint, "bigint", self.data.bigint.?.clone(), self.id)
+            else
+                unreachable,
+            .symbol => if (comptime feat.symbol)
+                makePtrId(.symbol, "symbol", self.data.symbol.?.clone(), self.id)
+            else
+                unreachable,
             else => null,
         };
     }

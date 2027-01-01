@@ -53,7 +53,10 @@ pub const Objects = struct {
                     const p = CallableProps.getProps(obj.asCall()) orelse return boolean(false);
                     return boolean(p.lookupSymbol(key_v.asCol().data.symbol.?.id) != null);
                 }
-                return boolean(obj.isCol() and obj.asCol().kind == .object and obj.asCol().lookupSymbol(key_v.asCol().data.symbol.?.id) != null);
+                const sym_id = key_v.asCol().data.symbol.?.id;
+                const found = obj.isCol() and obj.asCol().kind == .object and
+                    obj.asCol().lookupSymbol(sym_id) != null;
+                return boolean(found);
             }
         }
         var buf: [64]u8 = undefined;
@@ -73,12 +76,95 @@ pub const Objects = struct {
         }
         if (!obj.isCol()) return boolean(false);
         return switch (obj.asCol().kind) {
-            .array => boolean(eq(u8, key, "length") or obj.asCol().lookup(key) != null or ((if (obj.asCol().arrayExtras()) |ex| ex.match_index != null else false) and (eq(u8, key, "index") or eq(u8, key, "input") or eq(u8, key, "groups")))),
+            .array => blk: {
+                if (eq(u8, key, "length") or obj.asCol().lookup(key) != null) {
+                    break :blk boolean(true);
+                }
+                const ex = obj.asCol().arrayExtras() orelse break :blk boolean(false);
+                if (ex.match_index == null) break :blk boolean(false);
+                break :blk boolean(
+                    eq(u8, key, "index") or eq(u8, key, "input") or eq(u8, key, "groups"),
+                );
+            },
             .object => boolean(LangOps.hasOwnPublic(obj.asCol(), key)),
+
             .regexp => boolean(eq(u8, key, "lastIndex")),
-            .bytes => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.asCol().data.bytes.?.len else false) else boolean(false),
-            .typed_array => if (comptime feat.binary) boolean(if (arrayIndex(key)) |idx| idx < obj.asCol().data.typed_array.?.len else false) else boolean(false),
-            .map, .set, .weak_map, .weak_set, .bigint, .symbol, .iterator, .date, .promise, .async_frame, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params, .proxy, .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data => boolean(false),
+
+            .bytes => blk: {
+                if (comptime !feat.binary) break :blk boolean(false);
+                const idx = arrayIndex(key) orelse break :blk boolean(false);
+                break :blk boolean(idx < obj.asCol().data.bytes.?.len);
+            },
+
+            .typed_array => blk: {
+                if (comptime !feat.binary) break :blk boolean(false);
+                const idx = arrayIndex(key) orelse break :blk boolean(false);
+                break :blk boolean(idx < obj.asCol().data.typed_array.?.len);
+            },
+
+            .map,
+            .set,
+            .weak_map,
+            .weak_set,
+            .bigint,
+            .symbol,
+            .iterator,
+            .date,
+            .promise,
+            .async_frame,
+            .url,
+            .search_params,
+            .text_codec,
+            .crypto_hash,
+            .crypto_cipher,
+            .console_obj,
+            .crypto_key,
+            .crypto_sign,
+            .crypto_ecdh,
+            .crypto_dh,
+            .x509_cert,
+            .diag_channel,
+            .async_local,
+            .web_socket,
+            .message_channel,
+            .message_port,
+            .broadcast_channel,
+            .tls_socket,
+            .test_ctx,
+            .test_mock,
+            .fs_dir,
+            .fs_handle,
+            .mime_type,
+            .mime_params,
+            .proxy,
+            .headers,
+            .http_request,
+            .http_response,
+            .http_server,
+            .http_incoming,
+            .http_server_res,
+            .http_client_req,
+            .event_emitter,
+            .web_event,
+            .event_target,
+            .abort_signal,
+            .abort_controller,
+            .array_buffer,
+            .data_view,
+            .blob,
+            .string_decoder,
+            .child_process,
+            .child_stream,
+            .node_stream,
+            .net_server,
+            .net_socket,
+            .net_blocklist,
+            .net_sockaddr,
+            .dgram_socket,
+            .readline,
+            .web_stream,
+            .form_data,
+            => boolean(false),
         };
     }
 
@@ -116,8 +202,11 @@ pub const Objects = struct {
         const src = Builtins.arg(args, 0);
         if (src.isNil() or src.isUndef())
             return Flow.throwError("TypeError", "Cannot convert undefined or null to object");
+
         const map_arg = Builtins.arg(args, 1);
-        const map_fn: ?Callable = if (map_arg.isUndef()) null else if (map_arg.isCall())
+        const map_fn: ?Callable = if (map_arg.isUndef())
+            null
+        else if (map_arg.isCall())
             map_arg.asCall()
         else
             return Flow.throwError("TypeError", "Array.from mapFn must be a function");
@@ -137,12 +226,18 @@ pub const Objects = struct {
             }
         } else if (pending != null) {
             return .undef;
-        } else if (src.isCol() and (src.asCol().kind == .object or ((comptime feat.proxy) and src.asCol().kind == .proxy))) {
+        } else if (src.isCol() and
+            (src.asCol().kind == .object or
+                ((comptime feat.proxy) and src.asCol().kind == .proxy)))
+        {
             const len_v = Collection.getBorrowed(src, str("length"));
             defer len_v.drop();
             if (pending != null) return .undef;
             const raw = if (len_v.isUndef()) 0.0 else Builtins.integer(len_v);
-            const len: usize = if (raw <= 0 or !std.math.isFinite(raw)) 0 else @intFromFloat(@min(raw, 4294967295.0));
+            const len: usize = if (raw <= 0 or !std.math.isFinite(raw))
+                0
+            else
+                @intFromFloat(@min(raw, 4294967295.0));
             for (0..len) |i| {
                 const item = Collection.getBorrowed(src, Builtins.size(i));
                 if (pending != null) {

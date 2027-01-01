@@ -52,7 +52,8 @@ pub const ClassCache = struct {
         }
         Builtins.release(args);
     }
-    fn defineComputed(args: []const V) V {
+
+    pub fn defineComputed(args: []const V) V {
         defer Builtins.release(args);
         const slot: usize = @intFromFloat(Builtins.arg(args, 0).asNum());
         const is_static = Builtins.arg(args, 1).truthy();
@@ -78,8 +79,15 @@ pub const ClassCache = struct {
                     }
                     return .undef;
                 }
-                const prefix = if (std.mem.eql(u8, kind, "get")) "\x00sg:" else "\x00ss:";
-                const mk = std.fmt.allocPrint(allocator, "{s}{d}", .{ prefix, sid }) catch @panic("out of memory");
+                const prefix = if (std.mem.eql(u8, kind, "get"))
+                    "\x00sg:"
+                else
+                    "\x00ss:";
+                const mk = std.fmt.allocPrint(
+                    allocator,
+                    "{s}{d}",
+                    .{ prefix, sid },
+                ) catch @panic("out of memory");
                 if (dst.lookup(mk)) |sl| {
                     allocator.free(mk);
                     sl.replace(fn_v.read());
@@ -143,13 +151,19 @@ pub const ClassCache = struct {
         if (cid >= globals.len) return null;
         if (c.is_class) {
             const pid = table[cid].parent orelse return null;
-            return if (pid < globals.len and globals[pid] != null) globals[pid].?.read() else null;
+            if (pid < globals.len and globals[pid] != null) {
+                return globals[pid].?.read();
+            }
+            return null;
         }
 
         const cls_v = globals[cid] orelse return null;
         if (cls_v.asCol().props != null and cls_v.asCol().props.?.id == c.id) {
             const pid = table[cid].parent orelse return null;
-            return if (pid < globals.len and globals[pid] != null) ensurePrototype(globals[pid].?.asCol()) else null;
+            if (pid < globals.len and globals[pid] != null) {
+                return ensurePrototype(globals[pid].?.asCol());
+            }
+            return null;
         }
 
         return ensurePrototype(cls_v.asCol());
@@ -178,7 +192,10 @@ pub const ClassCache = struct {
 
     fn callDyn(start: usize, receiver: V, name: []const u8, args: []const V) V {
         defer receiver.drop();
-        const kind: Kind = if (receiver.asCol().is_class) .static_method else .method;
+        const kind: Kind = if (receiver.asCol().is_class)
+            .static_method
+        else
+            .method;
         var cursor: ?usize = start;
         while (cursor) |slot| : (cursor = table[slot].parent) {
             if (find(slot, kind, name)) |m| {

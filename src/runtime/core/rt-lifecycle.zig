@@ -83,7 +83,10 @@ fn freeArgv() void {
 
 fn argument(i: usize) V {
     const a = ensureArgv();
-    return if (i < a.len) str(a[i]) else V.undef;
+    if (i < a.len) {
+        return str(a[i]);
+    }
+    return V.undef;
 }
 
 const CycleGcCleanup = struct {
@@ -95,14 +98,53 @@ const CycleGcCleanup = struct {
 
 fn runCleanup() void {
     dropGlobals();
-    inline for (.{ .{ feat.proc_more, ProcessExtra39 }, .{ feat.process_binding, NodeProcessBinding }, .{ feat.napi, NodeNapi }, .{ feat.async_rt, PerfHist }, .{ feat.http_node, NodeHttpAgent }, .{ feat.net or feat.mc, NodeNetWt39 }, .{ feat.sqlite, NodeSqlite }, .{ feat.brotli, NodeZlibBrotli }, .{ feat.events, ProcessEvents }, .{ feat.binary, ObjectUrlRegistry }, .{ feat.fs_os, NodeFs37 }, .{ feat.fs_os, FsFdTable }, .{ feat.regex, RegexCache }, .{ feat.proxy, ProxyOps }, .{ feat.weak, WeakRuntime }, .{ feat.symbol, SymbolRuntime }, .{ feat.util_web, ConsoleExtra }, .{ feat.util_web, NodeTtyStreams }, .{ feat.als_diag, AsyncHooksRuntime }, .{ feat.mod_builtin, NodeModuleHooks }, .{ @hasDecl(ProcessBuiltin, "cleanup"), ProcessBuiltin }, .{ true, CallStack }, .{ true, Objects }, .{ true, CallableProps }, .{ use_arc, CycleGcCleanup }, .{ true, CollectionPool }, .{ true, Collection }, .{ true, SlicePool }, .{ true, CallablePool }, .{ @hasDecl(JsonBuiltin, "cleanup"), JsonBuiltin }, .{ true, String } }) |e| if (comptime e[0]) e[1].cleanup();
+    inline for (.{
+        .{ feat.proc_more, ProcessExtra39 },
+        .{ feat.process_binding, NodeProcessBinding },
+        .{ feat.napi, NodeNapi },
+        .{ feat.async_rt, PerfHist },
+        .{ feat.http_node, NodeHttpAgent },
+        .{ feat.net or feat.mc, NodeNetWt39 },
+        .{ feat.sqlite, NodeSqlite },
+        .{ feat.brotli, NodeZlibBrotli },
+        .{ feat.events, ProcessEvents },
+        .{ feat.binary, ObjectUrlRegistry },
+        .{ feat.fs_os, NodeFs37 },
+        .{ feat.fs_os, FsFdTable },
+        .{ feat.regex, RegexCache },
+        .{ feat.proxy, ProxyOps },
+        .{ feat.weak, WeakRuntime },
+        .{ feat.symbol, SymbolRuntime },
+        .{ feat.util_web, ConsoleExtra },
+        .{ feat.util_web, NodeTtyStreams },
+        .{ feat.als_diag, AsyncHooksRuntime },
+        .{ feat.mod_builtin, NodeModuleHooks },
+        .{ @hasDecl(ProcessBuiltin, "cleanup"), ProcessBuiltin },
+        .{ true, CallStack },
+        .{ true, Objects },
+        .{ true, CallableProps },
+        .{ use_arc, CycleGcCleanup },
+        .{ true, CollectionPool },
+        .{ true, Collection },
+        .{ true, SlicePool },
+        .{ true, CallablePool },
+        .{ @hasDecl(JsonBuiltin, "cleanup"), JsonBuiltin },
+        .{ true, String },
+    }) |e| {
+        if (comptime e[0]) e[1].cleanup();
+    }
 }
 
 pub fn main(init: std.process.Init.Minimal) !void {
     allocator, raw_args = .{ std.heap.smp_allocator, init.args };
 
-    const needs_io = feat.async_rt or feat.http_node or feat.net or feat.fetch or feat.http_web or feat.child_proc or feat.cp_ipc or feat.mc or feat.fs_os or feat.crypto or feat.crypto_asym or feat.tls or feat.ws or feat.http2 or feat.sqlite;
-    var threaded_io: std.Io.Threaded = if (comptime needs_io) .init(allocator, .{ .environ = init.environ }) else .init_single_threaded;
+    const needs_io = feat.async_rt or feat.http_node or feat.net or feat.fetch or
+        feat.http_web or feat.child_proc or feat.cp_ipc or feat.mc or feat.fs_os or
+        feat.crypto or feat.crypto_asym or feat.tls or feat.ws or feat.http2 or feat.sqlite;
+    var threaded_io: std.Io.Threaded = if (comptime needs_io)
+        .init(allocator, .{ .environ = init.environ })
+    else
+        .init_single_threaded;
     global_io = threaded_io.io();
     if (comptime @hasDecl(ProcessBuiltin, "initMinimal")) ProcessBuiltin.initMinimal(init.environ);
     if (comptime feat.mc) WorkerBuiltin.initWorkerSide();
@@ -110,7 +152,9 @@ pub fn main(init: std.process.Init.Minimal) !void {
         EventLoop.initClock();
         PerfHooks.init();
     }
-    if (comptime (feat.net or feat.mc or feat.test_rt or feat.util_web or feat.cp_ipc or feat.proc_more)) _ = ensureArgv();
+    if (comptime (feat.net or feat.mc or feat.test_rt or feat.util_web or feat.cp_ipc or feat.proc_more)) {
+        _ = ensureArgv();
+    }
 
     var buf: [4096]u8 = undefined;
     var file = std.Io.File.Writer.init(.stdout(), global_io, &buf);
@@ -133,26 +177,66 @@ pub fn main(init: std.process.Init.Minimal) !void {
     if (comptime feat.events)
         if (pending == null and !process_exit_emitted) ProcessEvents.emitExit(blk: {
             process_exit_emitted = true;
-            break :blk if (process_exiting) process_exit_code else ProcessExtra.exit_code orelse 0;
+            if (process_exiting) {
+                break :blk process_exit_code;
+            }
+            break :blk ProcessExtra.exit_code orelse 0;
         });
 
     const failed = !process_exiting and pending != null;
     if (failed)
-        if (comptime feat.mc) (if (WorkerBuiltin.isMainThread()) Flow.report(Flow.caught()) else Flow.caught().drop()) else Flow.report(Flow.caught())
+        if (comptime feat.mc) {
+            if (WorkerBuiltin.isMainThread()) {
+                Flow.report(Flow.caught());
+            } else {
+                Flow.caught().drop();
+            }
+        } else {
+            Flow.report(Flow.caught());
+        }
     else if (pending != null) Flow.caught().drop();
     if (comptime report_memory) runCleanup();
-    const exit_fail = failed or (!process_exiting and (if (comptime feat.test_rt) TestRuntime.hasFailure() else false));
+    const test_fail = if (comptime feat.test_rt) TestRuntime.hasFailure() else false;
+    const exit_fail = failed or (!process_exiting and test_fail);
     output.flush() catch {};
 
-    if (comptime !report_memory) std.process.exit(if (process_exiting) process_exit_code else if (exit_fail) 1 else ProcessExtra.exit_code orelse 0);
+    if (comptime !report_memory) {
+        const code: u8 = if (process_exiting)
+            process_exit_code
+        else if (exit_fail)
+            1
+        else
+            ProcessExtra.exit_code orelse 0;
+        std.process.exit(code);
+    }
     freeArgv();
     if (comptime needs_io) threaded_io.deinit();
-    std.debug.print("JEX_MEMORY mode={s} allocated={d} freed={d} live_bytes={d} peak_bytes={d}\n", .{ if (use_arc) "arc" else "no-arc", allocated, freed, live_bytes, peak_bytes });
-    if (Collection.created > 0) std.debug.print("JEX_COLLECTIONS created={d} destroyed={d} peak_live={d}\n", .{ Collection.created, Collection.destroyed, Collection.peak });
-    if (allocated != freed or live_bytes != 0 or Collection.created != Collection.destroyed) std.process.exit(3);
-    if (process_exiting) return if (process_exit_code != 0) std.process.exit(process_exit_code) else {};
+    const mode = if (use_arc) "arc" else "no-arc";
+    std.debug.print(
+        "JEX_MEMORY mode={s} allocated={d} freed={d} live_bytes={d} peak_bytes={d}\n",
+        .{ mode, allocated, freed, live_bytes, peak_bytes },
+    );
+    if (Collection.created > 0) {
+        std.debug.print(
+            "JEX_COLLECTIONS created={d} destroyed={d} peak_live={d}\n",
+            .{ Collection.created, Collection.destroyed, Collection.peak },
+        );
+    }
+    if (allocated != freed or live_bytes != 0 or Collection.created != Collection.destroyed) {
+        std.process.exit(3);
+    }
+    if (process_exiting) {
+        if (process_exit_code != 0) {
+            std.process.exit(process_exit_code);
+        }
+        return;
+    }
     if (exit_fail) std.process.exit(1);
-    if (ProcessExtra.exit_code) |code| if (code != 0) std.process.exit(code);
+    if (ProcessExtra.exit_code) |code| {
+        if (code != 0) {
+            std.process.exit(code);
+        }
+    }
 }
 
 pub fn fail(msg: []const u8) noreturn {
@@ -177,10 +261,13 @@ pub fn str(s: []const u8) V {
 
     return String.copy(s);
 }
+
 pub inline fn strLit(comptime s: []const u8) V {
     if (comptime s.len == 0) return V.empty_str;
     if (comptime s.len == 1) return V.mk(V.TAG_CHAR1_STR, s[0]);
-    if (comptime s.len == 2 and s[0] < 128 and s[1] < 128) return V.mk(V.TAG_CHAR2_STR, (@as(u64, s[0]) << 7) | s[1]);
+    if (comptime s.len == 2 and s[0] < 128 and s[1] < 128) {
+        return V.mk(V.TAG_CHAR2_STR, (@as(u64, s[0]) << 7) | s[1]);
+    }
     const ab: usize = @as(usize, 1) << (@bitSizeOf(usize) - 1);
     const is_ascii = comptime blk: {
         @setEvalBranchQuota(@max(10_000_000, s.len * 4 + 64));
@@ -188,7 +275,8 @@ pub inline fn strLit(comptime s: []const u8) V {
         break :blk true;
     };
     const H = struct {
-        const ss: StaticStr = .{ .ptr = s.ptr, .len = s.len | (if (is_ascii) ab else 0) };
+        const ascii_flag: usize = if (is_ascii) ab else 0;
+        const ss: StaticStr = .{ .ptr = s.ptr, .len = s.len | ascii_flag };
     };
 
     return V.mk(V.TAG_STATIC_STR, @intFromPtr(&H.ss));

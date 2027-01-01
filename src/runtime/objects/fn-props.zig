@@ -5,7 +5,7 @@ const std = _zls.std;
 const feat = _zls.feat;
 const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
-const Class = _zls.Class;
+const CallablePropsMeta = _zls.CallablePropsMeta;
 const ClassCache = _zls.ClassCache;
 const Collection = _zls.Collection;
 const CollectionOps = _zls.CollectionOps;
@@ -14,17 +14,12 @@ const Es2025Extra = _zls.Es2025Extra;
 const Flow = _zls.Flow;
 const FnOwnerDetach = _zls.FnOwnerDetach;
 const FnProtoLookup = _zls.FnProtoLookup;
-const Frame = _zls.Frame;
 const LangOps = _zls.LangOps;
-const NodeHttpServer = _zls.NodeHttpServer;
 const NodeTestMock = _zls.NodeTestMock;
 const NodeUtilMore = _zls.NodeUtilMore;
-const Objects = _zls.Objects;
+const ProtoSlackIC = _zls.ProtoSlackIC;
 const ProxyOps = _zls.ProxyOps;
-const RequestBuiltin = _zls.RequestBuiltin;
-const ResponseBuiltin = _zls.ResponseBuiltin;
 const ShapeTable = _zls.ShapeTable;
-const SymbolRuntime = _zls.SymbolRuntime;
 const V = _zls.V;
 const fail = _zls.fail;
 const str = _zls.str;
@@ -52,12 +47,14 @@ pub const CallableProps = struct {
     }
 
     pub fn getEnvProto(c: Callable) ?V {
-        return if (c.env) |env| env_protos.get(.{ .code = @intFromPtr(c.code), .env_id = env.id }) else null;
+        const env = c.env orelse return null;
+        return env_protos.get(.{ .code = @intFromPtr(c.code), .env_id = env.id });
     }
 
     fn getProps(c: Callable) ?*Collection {
         if (c.env) |env| return env.props;
-        return if (c.named != 0) named_props.get(c.named) else null;
+        if (c.named != 0) return named_props.get(c.named);
+        return null;
     }
 
     fn ensureProps(c: Callable) *Collection {
@@ -72,7 +69,8 @@ pub const CallableProps = struct {
     }
 
     fn canHaveExpando(k: Collection.Kind) bool {
-        return k == .http_incoming or k == .http_server_res or k == .http_server or k == .event_emitter or k == .regexp;
+        return k == .http_incoming or k == .http_server_res or k == .http_server or
+            k == .event_emitter or k == .regexp;
     }
 
     fn ensureExpando(self: *Collection) *Collection {
@@ -102,9 +100,13 @@ pub const CallableProps = struct {
     }
 
     fn failMethod(name: []const u8, base: V) noreturn {
-        const tag: []const u8 = if (base.isCol()) @tagName(base.asCol().kind) else @tagName(base.view());
+        const tag: []const u8 = if (base.isCol())
+            @tagName(base.asCol().kind)
+        else
+            @tagName(base.view());
         var buf: [192]u8 = undefined;
-        const prefix = "method requires string, array, Map, Set, Date, RegExp, Promise, Buffer or class instance";
+        const prefix = "method requires string, array, Map, Set, Date, " ++
+            "RegExp, Promise, Buffer or class instance";
         fail(std.fmt.bufPrint(&buf, "{s} (.{s} on {s})", .{ prefix, name, tag }) catch prefix);
     }
 
@@ -151,7 +153,8 @@ pub const CallableProps = struct {
     fn callGetterVal(base: V, g: *const V) V {
         const gf = rehydrateOwner(g.*, base);
         defer gf.drop();
-        return if (gf.isCall()) gf.asCall().callWithReceiver(base, &.{}) else .undef;
+        if (gf.isCall()) return gf.asCall().callWithReceiver(base, &.{});
+        return .undef;
     }
 
     fn lookupMethodVal(receiver: V, obj: *Collection, name: []const u8) ?V {
@@ -220,10 +223,18 @@ pub const CallableProps = struct {
             if (key.isCol() and key.asCol().kind == .symbol) {
                 if (owner) |o| {
                     if (detachClosureFor(o, val)) |d| val = d;
-                    if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) if (val.storage()) |node| {
-                        Collection.epoch += 1;
-                        if (node.reaches(o)) @call(.never_inline, CycleDiag.failCycleFrom, .{ if (receiver.isCall()) "Function" else CycleDiag.kindLabel(o), "[symbol]", o, node });
-                    };
+                    if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+                        if (val.storage()) |node| {
+                            Collection.epoch += 1;
+                            if (node.reaches(o)) {
+                                const lbl = if (receiver.isCall())
+                                    "Function"
+                                else
+                                    CycleDiag.kindLabel(o);
+                                @call(.never_inline, CycleDiag.failCycleFrom, .{ lbl, "[symbol]", o, node });
+                            }
+                        }
+                    }
                 }
                 CollectionOps.define(V.makeCol(p), key.read(), val);
                 return;
@@ -263,10 +274,18 @@ pub const CallableProps = struct {
                 }
             }
             if (detachClosureFor(o, val)) |d| val = d;
-            if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) if (val.storage()) |node| {
-                Collection.epoch += 1;
-                if (node.reaches(o)) @call(.never_inline, CycleDiag.failCycleFrom, .{ if (receiver.isCall()) "Function" else CycleDiag.kindLabel(o), name, o, node });
-            };
+            if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+                if (val.storage()) |node| {
+                    Collection.epoch += 1;
+                    if (node.reaches(o)) {
+                        const lbl = if (receiver.isCall())
+                            "Function"
+                        else
+                            CycleDiag.kindLabel(o);
+                        @call(.never_inline, CycleDiag.failCycleFrom, .{ lbl, name, o, node });
+                    }
+                }
+            }
         }
         CollectionOps.define(V.makeCol(p), key.read(), val);
     }
@@ -276,16 +295,21 @@ pub const CallableProps = struct {
         var buf: [64]u8 = undefined;
         if (c.env) |env| {
             if (eq(u8, Collection.property(key, &buf), "prototype")) {
-                if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) if (value.storage()) |node| {
-                    Collection.epoch += 1;
-                    if (node.reaches(env)) @call(.never_inline, CycleDiag.failCycleFrom, .{ "Function", "prototype", env, node });
-                };
+                if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+                    if (value.storage()) |node| {
+                        Collection.epoch += 1;
+                        if (node.reaches(env)) {
+                            @call(.never_inline, CycleDiag.failCycleFrom, .{ "Function", "prototype", env, node });
+                        }
+                    }
+                }
                 const k = ProtoKey{ .code = @intFromPtr(c.code), .env_id = env.id };
                 if (env_protos.getPtr(k)) |sl| {
                     sl.replace(value);
                 } else {
                     env_protos.put(allocator, k, value) catch @panic("out of memory");
                 }
+                ProtoSlackIC.bumpProtoEpoch();
                 return key.drop();
             }
         }
@@ -298,12 +322,9 @@ pub const CallableProps = struct {
     }
 
     fn construct(c: Callable, args: []const V) V {
-        const receiver = Collection.make(false, &.{});
         const proto = ensurePrototype(c);
         defer proto.drop();
-        if ((proto.isCol() and proto.asCol().kind == .object) or proto.isCall()) {
-            appendRaw(receiver.asCol(), str("\x00proto"), proto.read());
-        }
+        const receiver = ProtoSlackIC.constructObj(c, proto);
         const ret = c.callWithReceiver(receiver, args);
         if (pending != null) {
             ret.drop();
@@ -318,178 +339,14 @@ pub const CallableProps = struct {
             return ret;
         }
         ret.drop();
+        ProtoSlackIC.recordCtorObj(c, receiver);
         return receiver;
     }
 
-    fn isInstanceOf(value: V, c: Callable) bool {
-        if (comptime feat.obj_extra) {
-            if (c.code == Es2025Extra.objCtor) return Es2025Extra.isObjectInstance(value);
-        }
-        const target_proto = blk: {
-            const pv = getEnvProto(c) orelse (if (getProps(c)) |p| (if (p.lookup("prototype")) |sl| sl.* else null) else null) orelse return false;
-            const sl = &pv;
-            if (sl.*.isCol() and sl.asCol().kind == .object) break :blk sl.asCol().id;
-            if (sl.*.isCall()) {
-                const cp = getProps(sl.asCall()) orelse return false;
-                break :blk cp.id;
-            }
-            return false;
-        };
-        if (comptime feat.obj_extra) {
-            if (Objects.proto_sentinels[0]) |op| {
-                if (target_proto == op.id) return Es2025Extra.isObjectInstance(value);
-            }
-        }
-        if (value.isCol() and value.asCol().kind == .object) {
-            var cc = value.asCol().class_id;
-            while (cc) |cid| : (cc = Class.table[cid].parent) {
-                if (Class.table[cid].parent_proto_id == target_proto) return true;
-            }
-        }
-
-        const start: ?*Collection = if (value.isCall()) getProps(value.asCall()) else if (value.isCol()) (if (value.asCol().kind == .object) value.asCol() else value.asCol().props) else return false;
-        var cur = if (start) |s| nextProto(s) else null;
-        var depth: usize = 0;
-        while (cur) |proto| : (depth += 1) {
-            if (depth >= 32) return false;
-            if (proto.id == target_proto) return true;
-            cur = nextProto(proto);
-        }
-        return false;
-    }
-
-    fn resolveMetaTarget(obj: V, create_if_missing: bool) ?struct { props: *Collection, owner: ?*Collection } {
-        if (obj.isCall()) {
-            return .{ .props = (if (create_if_missing) ensureProps(obj.asCall()) else (getProps(obj.asCall()) orelse return null)), .owner = obj.asCall().env };
-        }
-        if (obj.isCol()) {
-            if (obj.asCol().kind == .object) {
-                return .{ .props = obj.asCol(), .owner = obj.asCol() };
-            }
-            if (canHaveExpando(obj.asCol().kind)) {
-                const p = if (create_if_missing) ensureExpando(obj.asCol()) else (obj.asCol().props orelse return null);
-                return .{ .props = p, .owner = obj.asCol() };
-            }
-        }
-        return null;
-    }
-
-    fn httpListenThunk(frame: Frame) V {
-        defer Builtins.release(frame.args);
-        if (comptime !feat.http_node) unreachable;
-        if (!frame.receiver.isCol() or frame.receiver.asCol().kind != .http_server) {
-            return Flow.throwError("TypeError", "Server.listen called on incompatible receiver");
-        }
-        return NodeHttpServer.serverListen(frame.receiver, frame.args);
-    }
-
-    fn arraySliceThunk(frame: Frame) V {
-        defer Builtins.release(frame.args);
-        if (frame.receiver.isCol()) {
-            const k = frame.receiver.asCol().kind;
-            if (k == .array) {
-                return Builtins.array("slice", frame.receiver, frame.receiver.asCol(), frame.args);
-            }
-            if (comptime feat.binary) {
-                if (k == .typed_array or k == .bytes) {
-                    const arr = Objects.arrayFrom(&.{frame.receiver.read()});
-                    defer arr.drop();
-                    return Builtins.array("slice", arr, arr.asCol(), frame.args);
-                }
-            }
-        }
-        return Flow.throwError("TypeError", "Array.prototype.slice called on non-array");
-    }
-
-    fn callComputed(args: []const V) V {
-        if (args.len < 2) {
-            Builtins.release(args);
-            return Flow.throwError("TypeError", "Computed call requires target and key");
-        }
-        const base = args[0];
-        const key = args[1];
-        const rest = args[2..];
-        defer key.drop();
-        if (comptime feat.symbol) {
-            if (key.isCol() and key.asCol().kind == .symbol and key.asCol().data.symbol.?.id == SymbolRuntime.ITERATOR_ID) {
-                const is_builtin_iter = base.isStr() or (base.isCol() and switch (base.asCol().kind) {
-                    .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers, .form_data, .mime_params => true,
-                    else => false,
-                });
-                if (is_builtin_iter) {
-                    Builtins.release(rest);
-                    return CollectionOps.makeForOf(base);
-                }
-            }
-        }
-        var buf: [64]u8 = undefined;
-        const name = Collection.property(key, &buf);
-        if (comptime feat.http_web) {
-            if (base.isCol()) {
-                if (base.asCol().kind == .http_request) {
-                    defer base.drop();
-                    defer Builtins.release(rest);
-                    inline for (.{ "text", "json", "bytes", "arrayBuffer", "blob", "formData", "clone" }) |m| {
-                        if (eq(u8, name, m)) return RequestBuiltin.method(m, base, rest);
-                    }
-                } else if (base.asCol().kind == .http_response) {
-                    defer base.drop();
-                    defer Builtins.release(rest);
-                    inline for (.{ "text", "json", "bytes", "arrayBuffer", "blob", "formData", "clone" }) |m| {
-                        if (eq(u8, name, m)) return ResponseBuiltin.method(m, base, rest);
-                    }
-                }
-            }
-        }
-        if (base.isCol() and base.asCol().kind == .object and base.asCol().class_id != null) {
-            const c = base.asCol();
-            if (c.lookup(name)) |sl| return invokeSlot(sl, base, rest);
-            const kind: Class.Kind = if (c.is_class) .static_method else .method;
-            var cur = c.class_id;
-            while (cur) |id| : (cur = Class.table[id].parent) {
-                if (Class.find(id, kind, name)) |m| {
-                    defer base.drop();
-                    return m.code(.{ .receiver = base, .args = rest });
-                }
-            }
-        }
-        const fv = CollectionOps.getBorrowed(base, key.read());
-        return invokeVal(fv, base, rest);
-    }
-
-    fn getCallableMember(args: []const V) V {
-        defer Builtins.release(args);
-        const base = Builtins.arg(args, 0);
-        const key = Builtins.arg(args, 1);
-        var buf: [64]u8 = undefined;
-        const name = Collection.property(key, &buf);
-        if (base.isCol()) {
-            const c = base.asCol();
-            if (c.kind == .object and c.class_id != null) {
-                if (c.lookup(name)) |sl| return rehydrateOwner(sl.*, base);
-                const kind: Class.Kind = if (c.is_class) .static_method else .method;
-                var cur = c.class_id;
-                while (cur) |id| : (cur = Class.table[id].parent) {
-                    if (Class.find(id, kind, name)) |m| {
-                        return Callable.make(m.code, 64, 0, &.{});
-                    }
-                }
-            }
-            if (comptime feat.http_node) {
-                if (c.kind == .http_server and eq(u8, name, "listen")) {
-                    return Callable.make(httpListenThunk, 64, 0, &.{});
-                }
-            }
-
-            if (c.kind == .object and eq(u8, name, "slice")) {
-                if (Objects.proto_sentinels[1]) |ap| {
-                    if (c.id == ap.id) {
-                        return Callable.make(arraySliceThunk, 2, 0, &.{});
-                    }
-                }
-            }
-        }
-
-        return CollectionOps.getBorrowed(base, key.read());
-    }
+    const isInstanceOf = CallablePropsMeta.isInstanceOf;
+    const resolveMetaTarget = CallablePropsMeta.resolveMetaTarget;
+    const httpListenThunk = CallablePropsMeta.httpListenThunk;
+    const arraySliceThunk = CallablePropsMeta.arraySliceThunk;
+    const callComputed = CallablePropsMeta.callComputed;
+    const getCallableMember = CallablePropsMeta.getCallableMember;
 };

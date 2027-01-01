@@ -36,11 +36,15 @@ pub const ProxyInvariants = struct {
     }
 
     fn isCallableTarget(v: V) bool {
-        return v.isCall() or (v.isCol() and v.asCol().is_class) or (isProxy(v) and v.asCol().data.proxy.?.is_callable);
+        return v.isCall() or
+            (v.isCol() and v.asCol().is_class) or
+            (isProxy(v) and v.asCol().data.proxy.?.is_callable);
     }
 
     fn isConstructibleTarget(v: V) bool {
-        return (v.isCol() and v.asCol().is_class) or (v.isCall() and v.asCall().fn_kind == .normal) or (isProxy(v) and v.asCol().data.proxy.?.is_constructible);
+        return (v.isCol() and v.asCol().is_class) or
+            (v.isCall() and v.asCall().fn_kind == .normal) or
+            (isProxy(v) and v.asCol().data.proxy.?.is_constructible);
     }
 
     fn normalizeKey(key_v: V) V {
@@ -67,12 +71,18 @@ pub const ProxyInvariants = struct {
     fn ownDataSlot(c: *Collection, key_v: V) ?*V {
         if (comptime feat.symbol) {
             if (key_v.isCol() and key_v.asCol().kind == .symbol) {
-                return if (c.kind == .object) c.lookupSymbol(key_v.asCol().data.symbol.?.id) else null;
+                if (c.kind == .object) {
+                    return c.lookupSymbol(key_v.asCol().data.symbol.?.id);
+                }
+                return null;
             }
         }
         var buf: [64]u8 = undefined;
         const name = Collection.property(key_v, &buf);
-        return if (name.len > 0 and name[0] == 0) null else c.lookup(name);
+        if (name.len > 0 and name[0] == 0) {
+            return null;
+        }
+        return c.lookup(name);
     }
 
     fn targetHasOwn(c: *Collection, key_v: V) bool {
@@ -98,7 +108,10 @@ pub const ProxyInvariants = struct {
 
     fn isFrozenDiff(target: V, key_v: V, val_v: V) bool {
         if (!target.isCol() or isProxy(target) or !target.asCol().is_frozen) return false;
-        return if (ownDataSlot(target.asCol(), key_v)) |slot| !val_v.sameValue(slot.*) else false;
+        if (ownDataSlot(target.asCol(), key_v)) |slot| {
+            return !val_v.sameValue(slot.*);
+        }
+        return false;
     }
 
     fn protoBlocked(target: V, proto_v: V) bool {
@@ -106,6 +119,7 @@ pub const ProxyInvariants = struct {
         const c = target.asCol();
         if (c.kind != .object) return proto_v.isNil();
         if (c.lookup("\x00proto")) |sl| return !proto_v.same(sl.*);
+
         if (c.class_id) |cid| {
             const tid: ?usize = if (c.is_class) Class.table[cid].parent else cid;
             if (comptime globals.len > 0) {
@@ -138,7 +152,9 @@ pub const ProxyInvariants = struct {
         }
         var out: std.ArrayList(V) = .empty;
         if (target.isCol() and target.asCol().kind == .array) {
-            for (0..target.asCol().items.len) |i| out.append(allocator, Objects.indexKey(i)) catch @panic("out of memory");
+            for (0..target.asCol().items.len) |i| {
+                out.append(allocator, Objects.indexKey(i)) catch @panic("out of memory");
+            }
             out.append(allocator, str("length")) catch @panic("out of memory");
         }
         return out.toOwnedSlice(allocator) catch @panic("out of memory");
@@ -169,11 +185,16 @@ pub const ProxyInvariants = struct {
         }
         var out: std.ArrayList(V) = .empty;
         if (list_v.isCol() and list_v.asCol().kind == .array) {
-            for (list_v.asCol().items) |item| if (!appendCheckedKey(&out, item.read())) return abortKeyList(&out);
+            for (list_v.asCol().items) |item| {
+                if (!appendCheckedKey(&out, item.read())) return abortKeyList(&out);
+            }
             return out.toOwnedSlice(allocator) catch @panic("out of memory");
         }
         if (isProxy(list_v) or (list_v.isCol() and list_v.asCol().kind == .object)) {
-            const len_v = if (isProxy(list_v)) trapGet(list_v, str("length"), list_v) else CollectionOps.getBorrowed(list_v, str("length"));
+            const len_v = if (isProxy(list_v))
+                trapGet(list_v, str("length"), list_v)
+            else
+                CollectionOps.getBorrowed(list_v, str("length"));
             defer len_v.drop();
             if (pending != null) return abortKeyList(&out);
             if (len_v.isCol() and !isObjectLike(len_v)) {
@@ -181,10 +202,19 @@ pub const ProxyInvariants = struct {
                 return abortKeyList(&out);
             }
             if (!(len_v.isUndef() and Iterator.canIterate(list_v))) {
-                const raw: f64 = if (len_v.isNum() or len_v.isBool() or len_v.isStr()) NumberBuiltin.toNumber(len_v) else 0.0;
-                const len: usize = if (raw <= 0 or !std.math.isFinite(raw)) 0 else @intFromFloat(@min(@trunc(raw), 65536.0));
+                const raw: f64 = if (len_v.isNum() or len_v.isBool() or len_v.isStr())
+                    NumberBuiltin.toNumber(len_v)
+                else
+                    0.0;
+                const len: usize = if (raw <= 0 or !std.math.isFinite(raw))
+                    0
+                else
+                    @intFromFloat(@min(@trunc(raw), 65536.0));
                 for (0..len) |i| {
-                    const elem = if (isProxy(list_v)) trapGet(list_v, Builtins.size(i), list_v) else CollectionOps.getBorrowed(list_v, Builtins.size(i));
+                    const elem = if (isProxy(list_v))
+                        trapGet(list_v, Builtins.size(i), list_v)
+                    else
+                        CollectionOps.getBorrowed(list_v, Builtins.size(i));
                     if (!appendCheckedKey(&out, elem)) return abortKeyList(&out);
                 }
                 return out.toOwnedSlice(allocator) catch @panic("out of memory");
@@ -211,24 +241,43 @@ pub const ProxyInvariants = struct {
             Builtins.release(target_keys);
             allocator.free(target_keys);
         }
-        for (target_keys) |tk| if (!hasKeyInList(keys, tk)) return failType("'ownKeys' on proxy: trap result did not include non-configurable or non-extensible target key");
+        for (target_keys) |tk| {
+            if (!hasKeyInList(keys, tk)) {
+                return failType(
+                    "'ownKeys' on proxy: trap result did not include " ++
+                        "non-configurable or non-extensible target key",
+                );
+            }
+        }
         if (!c.is_extensible) {
-            for (keys) |kv| if (!hasKeyInList(target_keys, kv)) return failType("'ownKeys' on proxy: trap returned extra keys but proxy target is non-extensible");
+            for (keys) |kv| {
+                if (!hasKeyInList(target_keys, kv)) {
+                    return failType(
+                        "'ownKeys' on proxy: trap returned extra keys but " ++
+                            "proxy target is non-extensible",
+                    );
+                }
+            }
         }
         return true;
     }
-    // Borrows proxy_v; returns owned slice of owned keys (caller releases elements and frees slice) or null on throw.
+    // Borrows proxy_v; returns owned slice of keys (caller frees) or null on throw.
 
     fn readHandlerProp(cur: V, recv: V, trap_name: []const u8, depth: u8) V {
         if (depth >= 32) {
             return Flow.throwError("RangeError", "Maximum call stack size exceeded");
         }
         if (isProxy(cur)) return trapGet(cur, str(trap_name), recv);
+
         if (!cur.isCol() or cur.asCol().kind != .object) return .undef;
+
         const c = cur.asCol();
         if (c.lookup(trap_name)) |slot| return slot.read();
         if (LangOps.lookupAccessor(c, "\x00g:", trap_name)) |g| {
-            return if (g.isCall()) g.asCall().callWithReceiver(recv, &.{}) else .undef;
+            if (g.isCall()) {
+                return g.asCall().callWithReceiver(recv, &.{});
+            }
+            return .undef;
         }
         if (LangOps.lookupAccessor(c, "\x00s:", trap_name) != null) return .undef;
         if (c.class_id) |cid| {
@@ -241,18 +290,27 @@ pub const ProxyInvariants = struct {
                         }
                     }
                 }
-                if (Class.find(id, if (c.is_class) .static_getter else .getter, trap_name)) |m| {
+                const gkind: Class.Kind =
+                    if (c.is_class) .static_getter else .getter;
+                if (Class.find(id, gkind, trap_name)) |m| {
                     return m.code(.{ .receiver = recv, .args = &.{} });
                 }
-                if (Class.find(id, if (c.is_class) .static_setter else .setter, trap_name) != null) {
+                const skind: Class.Kind =
+                    if (c.is_class) .static_setter else .setter;
+                if (Class.find(id, skind, trap_name) != null) {
                     return .undef;
                 }
-                if (Class.find(id, if (c.is_class) .static_method else .method, trap_name)) |m| {
+                const mkind: Class.Kind =
+                    if (c.is_class) .static_method else .method;
+                if (Class.find(id, mkind, trap_name)) |m| {
                     return Callable.make(m.code, 0, @intFromPtr(m.code), &.{});
                 }
             }
         }
-        return if (c.lookup("\x00proto")) |ps| readHandlerProp(ps.*, recv, trap_name, depth + 1) else .undef;
+        if (c.lookup("\x00proto")) |ps| {
+            return readHandlerProp(ps.*, recv, trap_name, depth + 1);
+        }
+        return .undef;
     }
 
     fn getTrapFrom(handler: V, trap_name: []const u8) ?V {

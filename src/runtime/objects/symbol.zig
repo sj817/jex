@@ -181,7 +181,15 @@ pub const SymbolRuntime = struct {
         else
             null;
         const c = target_c orelse return Collection.make(true, &.{});
-        const sym_c: *Collection = if (c.isDense()) (c.props orelse return Collection.make(true, &.{})) else if (c.items.len == 0 and c.props != null) c.props.? else c;
+        const sym_c: *Collection = sym_blk: {
+            if (c.isDense()) {
+                break :sym_blk c.props orelse return Collection.make(true, &.{});
+            }
+            if (c.items.len == 0 and c.props != null) {
+                break :sym_blk c.props.?;
+            }
+            break :sym_blk c;
+        };
         var out_items: std.ArrayList(V) = .empty;
         defer out_items.deinit(allocator);
         const items = sym_c.items;

@@ -50,11 +50,46 @@ pub const ContainerCycle = struct {
                     if (!has_child) return null;
                 }
             },
-            .date, .bigint, .symbol, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .net_blocklist, .net_sockaddr, .async_local, .test_ctx, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .fs_dir, .fs_handle, .mime_params => return null,
+
+            .date,
+            .bigint,
+            .symbol,
+            .regexp,
+            .bytes,
+            .url,
+            .search_params,
+            .text_codec,
+            .crypto_hash,
+            .crypto_cipher,
+            .crypto_key,
+            .crypto_sign,
+            .crypto_ecdh,
+            .crypto_dh,
+            .x509_cert,
+            .net_blocklist,
+            .net_sockaddr,
+            .async_local,
+            .test_ctx,
+            .headers,
+            .http_server_res,
+            .array_buffer,
+            .typed_array,
+            .data_view,
+            .blob,
+            .string_decoder,
+            .fs_dir,
+            .fs_handle,
+            .mime_params,
+            => return null,
+
             else => {},
         };
         Collection.epoch += 1;
-        return if (node.reaches(self)) node else null;
+
+        if (node.reaches(self)) {
+            return node;
+        }
+        return null;
     }
 
     fn checkCycleNamed(self: *Collection, edge: []const u8, value: V) void {
@@ -97,14 +132,27 @@ pub const ContainerCycle = struct {
                         }
                     }
                 }
-                for (self.items) |child| if (child.storage()) |n| if (n.reaches(target)) return true;
+                for (self.items) |child| {
+                    if (child.storage()) |n| {
+                        if (n.reaches(target)) return true;
+                    }
+                }
             },
             .object => {
                 if (self.isDense()) {
-                    for (self.items) |it| if (it.storage()) |n| if (n.reaches(target)) return true;
+                    for (self.items) |it| {
+                        if (it.storage()) |n| {
+                            if (n.reaches(target)) return true;
+                        }
+                    }
                 } else {
                     var i: usize = 1;
-                    while (i < self.items.len) : (i += 2) if (self.items[i].storage()) |n| if (n.reaches(target)) return true;
+
+                    while (i < self.items.len) : (i += 2) {
+                        if (self.items[i].storage()) |n| {
+                            if (n.reaches(target)) return true;
+                        }
+                    }
                 }
             },
             .map, .set => for (self.data.table.?.entries.items) |row| if (row.active) {
@@ -144,8 +192,66 @@ pub const ContainerCycle = struct {
                     }
                 }
             },
-            .date, .bigint, .symbol, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .net_blocklist, .net_sockaddr, .async_local, .test_ctx, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .fs_dir, .fs_handle, .mime_params => {},
-            .http_request, .http_response, .http_server, .http_incoming, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .dgram_socket, .readline, .web_stream, .form_data, .console_obj, .diag_channel, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_mock, .mime_type => if (NodeDispatch.reachesExtended(self, target)) return true,
+            .date,
+            .bigint,
+            .symbol,
+            .regexp,
+            .bytes,
+            .url,
+            .search_params,
+            .text_codec,
+            .crypto_hash,
+            .crypto_cipher,
+            .crypto_key,
+            .crypto_sign,
+            .crypto_ecdh,
+            .crypto_dh,
+            .x509_cert,
+            .net_blocklist,
+            .net_sockaddr,
+            .async_local,
+            .test_ctx,
+            .headers,
+            .http_server_res,
+            .array_buffer,
+            .typed_array,
+            .data_view,
+            .blob,
+            .string_decoder,
+            .fs_dir,
+            .fs_handle,
+            .mime_params,
+            => {},
+
+            .http_request,
+            .http_response,
+            .http_server,
+            .http_incoming,
+            .http_client_req,
+            .event_emitter,
+            .web_event,
+            .event_target,
+            .abort_signal,
+            .abort_controller,
+            .child_process,
+            .child_stream,
+            .node_stream,
+            .net_server,
+            .net_socket,
+            .dgram_socket,
+            .readline,
+            .web_stream,
+            .form_data,
+            .console_obj,
+            .diag_channel,
+            .web_socket,
+            .message_channel,
+            .message_port,
+            .broadcast_channel,
+            .tls_socket,
+            .test_mock,
+            .mime_type,
+            => if (NodeDispatch.reachesExtended(self, target)) return true,
             .promise => if (comptime feat.async_rt)
                 if (self.data.promise) |ps| {
                     if (ps.value.storage()) |n| {
@@ -174,8 +280,17 @@ pub const ContainerCycle = struct {
                 },
             .async_frame => if (comptime feat.async_rt)
                 if (self.data.async_frame) |af| {
-                    for (af.slots) |v| if (v.storage()) |n| if (n.reaches(target)) return true;
-                    for (af.env) |v| if (v.storage()) |n| if (n.reaches(target)) return true;
+                    for (af.slots) |v| {
+                        if (v.storage()) |n| {
+                            if (n.reaches(target)) return true;
+                        }
+                    }
+
+                    for (af.env) |v| {
+                        if (v.storage()) |n| {
+                            if (n.reaches(target)) return true;
+                        }
+                    }
                     if (af.receiver.storage()) |n| {
                         if (n.reaches(target)) return true;
                     }

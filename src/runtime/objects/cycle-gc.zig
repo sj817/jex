@@ -5,6 +5,7 @@ const std = _zls.std;
 const feat = _zls.feat;
 const CallableObj = _zls.CallableObj;
 const Collection = _zls.Collection;
+const CycleGcSweep = _zls.CycleGcSweep;
 const V = _zls.V;
 var allocator: std.mem.Allocator = undefined;
 // @jex-zls:end
@@ -49,7 +50,11 @@ pub const CycleGc = struct {
     }
 
     pub inline fn setInPurple(c: *Collection, v: bool) void {
-        c.inline_bucket = if (v) (c.inline_bucket | PURPLE_BIT) else (c.inline_bucket & ~PURPLE_BIT);
+        if (v) {
+            c.inline_bucket |= PURPLE_BIT;
+        } else {
+            c.inline_bucket &= ~PURPLE_BIT;
+        }
     }
 
     pub inline fn clearMeta(c: *Collection) void {
@@ -59,7 +64,36 @@ pub const CycleGc = struct {
     pub fn isAcyclic(c: *const Collection) bool {
         if (c.props != null) return false;
         return switch (c.kind) {
-            .date, .bigint, .symbol, .regexp, .bytes, .url, .search_params, .text_codec, .crypto_hash, .crypto_cipher, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .net_blocklist, .net_sockaddr, .async_local, .test_ctx, .headers, .http_server_res, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .fs_dir, .fs_handle, .mime_params => true,
+            .date,
+            .bigint,
+            .symbol,
+            .regexp,
+            .bytes,
+            .url,
+            .search_params,
+            .text_codec,
+            .crypto_hash,
+            .crypto_cipher,
+            .crypto_key,
+            .crypto_sign,
+            .crypto_ecdh,
+            .crypto_dh,
+            .x509_cert,
+            .net_blocklist,
+            .net_sockaddr,
+            .async_local,
+            .test_ctx,
+            .headers,
+            .http_server_res,
+            .array_buffer,
+            .typed_array,
+            .data_view,
+            .blob,
+            .string_decoder,
+            .fs_dir,
+            .fs_handle,
+            .mime_params,
+            => true,
             .array => c.data.array_extra == null and c.items.len == 0,
             .object => c.items.len == 0,
             else => false,
@@ -67,7 +101,18 @@ pub const CycleGc = struct {
     }
 
     pub fn possibleRoot(c: *Collection) void {
-        if (collecting) return;
+        if (collecting) {
+            if (color(c) == WHITE or inPurple(c)) return;
+            setColor(c, PURPLE);
+            setInPurple(c, true);
+            if (purple_len < static_cap) {
+                purple_buf[purple_len] = c;
+                purple_len += 1;
+            } else {
+                purple_dyn.append(allocator, c) catch @panic("out of memory");
+            }
+            return;
+        }
         if (color(c) == PURPLE and inPurple(c)) return;
 
         setColor(c, PURPLE);
@@ -175,7 +220,11 @@ pub const CycleGc = struct {
         }
     }
 
-    fn visitChildren(self: *Collection, comptime cb_col: fn (*Collection) void, comptime cb_val: fn (V) void) void {
+    fn visitChildren(
+        self: *Collection,
+        comptime cb_col: fn (*Collection) void,
+        comptime cb_val: fn (V) void,
+    ) void {
         if (self.props) |p| cb_col(p);
 
         switch (self.kind) {
@@ -301,188 +350,15 @@ pub const CycleGc = struct {
         visitChildren(c, collectWhite, collectWhiteVal);
     }
 
-    inline fn dropOpt(comptime T: type, slot: *?T) void {
-        if (slot.*) |x| {
-            slot.* = null;
-            x.drop();
-        }
-    }
-
-    inline fn dropSlot(slot: *V) void {
-        const old = slot.*;
-        slot.* = .undef;
-        old.drop();
-    }
-
-    fn breakEdges(self: *Collection) void {
-        dropOpt(*Collection, &self.props);
-
-        switch (self.kind) {
-            .array => {
-                if (self.data.array_extra) |ex| {
-                    dropOpt(V, &ex.match_groups);
-                    dropOpt(V, &ex.template_raw);
-                }
-                for (self.items) |*slot| dropSlot(slot);
-            },
-            .object => {
-                if (self.isDense()) {
-                    for (self.items) |*slot| dropSlot(slot);
-                } else {
-                    var i: usize = 1;
-                    while (i < self.items.len) : (i += 2) dropSlot(&self.items[i]);
-                }
-            },
-            .map, .set => if (self.data.table) |tbl| {
-                for (tbl.entries.items) |*row| if (row.active) {
-                    row.active = false;
-                    dropSlot(&row.key);
-                    dropSlot(&row.value);
-                };
-            },
-            .proxy => if (comptime feat.proxy) {
-                if (self.data.proxy) |p| p.revoke();
-            },
-            .iterator => if (self.data.iter) |st| {
-                if (st.target) |t| {
-                    st.target = null;
-                    st.done = true;
-                    t.drop();
-                }
-            },
-            .promise => if (comptime feat.async_rt) {
-                if (self.data.promise) |ps| {
-                    dropSlot(&ps.value);
-                    for (ps.reactions.items) |*r| {
-                        dropOpt(V, &r.on_fulfilled);
-                        dropOpt(V, &r.on_rejected);
-                        dropOpt(*Collection, &r.child);
-                        dropOpt(*Collection, &r.async_frame);
-                    }
-                }
-            },
-            .async_frame => if (comptime feat.async_rt) {
-                if (self.data.async_frame) |af| {
-                    for (af.slots) |*slot| dropSlot(slot);
-                    for (af.env) |*slot| dropSlot(slot);
-                    dropSlot(&af.receiver);
-                    dropSlot(&af.resume_val);
-                    dropSlot(&af.yield_val);
-                    dropOpt(*Collection, &af.out);
-                    for (af.gen_queue.items) |*req| dropSlot(&req.arg);
-                }
-            },
-            .http_request => if (comptime feat.http_web) {
-                if (self.data.http_request) |r| dropOpt(*Collection, &r.signal_col);
-            },
-            .abort_signal => if (comptime feat.events) {
-                if (self.data.abort_signal) |sig| {
-                    dropSlot(&sig.reason);
-                    for (sig.listeners.items) |*item| dropSlot(&item.listener);
-                    for (sig.dependents.items) |dep| dep.drop();
-                    sig.dependents.clearRetainingCapacity();
-                }
-            },
-            .event_emitter => if (comptime feat.events) {
-                if (self.data.event_emitter) |ee| {
-                    for (ee.listeners.items) |*item| dropSlot(&item.fn_val);
-                }
-            },
-            .event_target => if (comptime feat.events) {
-                if (self.data.event_target) |et| {
-                    for (et.entries.items) |*item| dropSlot(&item.listener);
-                }
-            },
-            .web_event => if (comptime feat.events) {
-                if (self.data.web_event) |ev| {
-                    dropSlot(&ev.detail);
-                    if (!ev.target_borrowed) dropSlot(&ev.target);
-                    if (!ev.current_borrowed) dropSlot(&ev.current_target);
-                }
-            },
-
-            else => {},
-        }
-    }
-
     pub fn collectCycles() void {
-        if (collecting) return;
-
-        const n_static = purple_len;
-        const n_dyn = purple_dyn.items.len;
-        if (n_static == 0 and n_dyn == 0) return;
-
-        collecting = true;
-        defer collecting = false;
-
-        var roots: std.ArrayListUnmanaged(*Collection) = .empty;
-        defer roots.deinit(allocator);
-
-        roots.ensureTotalCapacity(allocator, n_static + n_dyn) catch @panic("out of memory");
-        for (purple_buf[0..n_static]) |c| roots.appendAssumeCapacity(c);
-        for (purple_dyn.items) |c| roots.appendAssumeCapacity(c);
-        purple_len = 0;
-        purple_dyn.clearRetainingCapacity();
-
-        trial_rc.clearRetainingCapacity();
-        call_touched.clearRetainingCapacity();
-        white_buf.clearRetainingCapacity();
-
-        var gray_roots: std.ArrayListUnmanaged(*Collection) = .empty;
-        defer gray_roots.deinit(allocator);
-
-        for (roots.items) |c| {
-            if (inPurple(c) and color(c) == PURPLE and c.refs > 0) {
-                markGrayRoot(c);
-                gray_roots.append(allocator, c) catch @panic("out of memory");
-            } else {
-                setInPurple(c, false);
-            }
-        }
-
-        for (gray_roots.items) |c| scan(c);
-
-        var g_it = trial_rc.keyIterator();
-        while (g_it.next()) |kp| {
-            const c = kp.*;
-            if (color(c) == GRAY) scanBlack(c);
-        }
-
-        for (roots.items) |c| setInPurple(c, false);
-        for (gray_roots.items) |c| {
-            if (color(c) == WHITE) collectWhite(c);
-        }
-
-        for (call_touched.items) |o| o.pad = 0;
-        call_touched.clearRetainingCapacity();
-        trial_rc.clearRetainingCapacity();
-
-        for (white_buf.items) |w| w.refs += 1;
-        for (white_buf.items) |w| breakEdges(w);
-        for (white_buf.items) |w| {
-            clearMeta(w);
-            w.drop();
-        }
-        white_buf.clearRetainingCapacity();
+        CycleGcSweep.collectCycles();
     }
 
     pub fn drainAll() void {
-        var pass: usize = 0;
-        while ((purple_len > 0 or purple_dyn.items.len > 0) and pass < 32) : (pass += 1) {
-            collectCycles();
-        }
+        CycleGcSweep.drainAll();
     }
 
     pub fn cleanup() void {
-        purple_dyn.deinit(allocator);
-        purple_dyn = .empty;
-        trial_rc.deinit(allocator);
-        trial_rc = .empty;
-        call_touched.deinit(allocator);
-        call_touched = .empty;
-        white_buf.deinit(allocator);
-        white_buf = .empty;
-        purple_len = 0;
-        collecting = false;
+        CycleGcSweep.cleanup();
     }
 };

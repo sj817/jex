@@ -1,4 +1,4 @@
-// Core JS language runtime operations: loose equality, in, delete, for..in, accessors, private members, and Error subclassing.
+// Core JS language ops: loose equality, in, delete, for..in, accessors, Error subclassing.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -50,8 +50,16 @@ pub const LangOps = struct {
     fn looseEqBorrowed(a: V, b: V) bool {
         if (std.meta.activeTag(a.view()) == std.meta.activeTag(b.view())) return V.same(a, b);
         if ((a.isNil() and b.isUndef()) or (a.isUndef() and b.isNil())) return true;
-        if (a.isBool()) return looseEqBorrowed(num(if (a.asBool()) 1 else 0), b);
-        if (b.isBool()) return looseEqBorrowed(a, num(if (b.asBool()) 1 else 0));
+
+        if (a.isBool()) {
+            const an: f64 = if (a.asBool()) 1 else 0;
+            return looseEqBorrowed(num(an), b);
+        }
+
+        if (b.isBool()) {
+            const bn: f64 = if (b.asBool()) 1 else 0;
+            return looseEqBorrowed(a, num(bn));
+        }
         if (a.isNum() and b.isStr()) return a.asNum() == NumberBuiltin.toNumber(b);
         if (a.isStr() and b.isNum()) return NumberBuiltin.toNumber(a) == b.asNum();
         if (comptime feat.bigint) {
@@ -79,7 +87,10 @@ pub const LangOps = struct {
         while (i < self.items.len) : (i += 2) {
             if (!self.items[i].isStr()) continue;
             const s = self.items[i].asStr().bytes;
-            if (s.len == prefix.len + name.len and std.mem.startsWith(u8, s, prefix) and eq(u8, s[prefix.len..], name)) {
+            if (s.len == prefix.len + name.len and
+                std.mem.startsWith(u8, s, prefix) and
+                eq(u8, s[prefix.len..], name))
+            {
                 return &self.items[i + 1];
             }
         }
@@ -112,7 +123,10 @@ pub const LangOps = struct {
 
     fn hasOwnPublic(self: *Collection, name: []const u8) bool {
         if (name.len > 0 and name[0] == 0) return false;
-        return self.lookup(name) != null or lookupAccessor(self, "\x00g:", name) != null or lookupAccessor(self, "\x00s:", name) != null;
+
+        return self.lookup(name) != null or
+            lookupAccessor(self, "\x00g:", name) != null or
+            lookupAccessor(self, "\x00s:", name) != null;
     }
 
     fn readOwnProp(base: V, key: []const u8) ?V {
@@ -148,12 +162,22 @@ pub const LangOps = struct {
         if (comptime !feat.symbol) return false;
         if (!self.isDense()) {
             var i: usize = 0;
-            while (i < self.items.len) : (i += 2) if (self.items[i].isCol() and self.items[i].asCol().kind == .symbol and self.items[i].asCol().data.symbol.?.id == sym_id) {
-                self.removePairAt(i);
-                return true;
-            };
+            while (i < self.items.len) : (i += 2) {
+                const k = self.items[i];
+                if (k.isCol() and
+                    k.asCol().kind == .symbol and
+                    k.asCol().data.symbol.?.id == sym_id)
+                {
+                    self.removePairAt(i);
+                    return true;
+                }
+            }
         }
-        return if (self.props) |pr| removeSymbolKey(pr, sym_id) else false;
+
+        if (self.props) |pr| {
+            return removeSymbolKey(pr, sym_id);
+        }
+        return false;
     }
 
     fn removePrefixedKey(self: *Collection, prefix: []const u8, name: []const u8) bool {
@@ -162,7 +186,10 @@ pub const LangOps = struct {
         while (i < self.items.len) : (i += 2) {
             if (!self.items[i].isStr()) continue;
             const s = self.items[i].asStr().bytes;
-            if (s.len == prefix.len + name.len and std.mem.startsWith(u8, s, prefix) and eq(u8, s[prefix.len..], name)) {
+            if (s.len == prefix.len + name.len and
+                std.mem.startsWith(u8, s, prefix) and
+                eq(u8, s[prefix.len..], name))
+            {
                 self.removePairAt(i);
                 return true;
             }
@@ -200,7 +227,13 @@ pub const LangOps = struct {
         if (comptime feat.proxy) {
             if (self.kind == .proxy) {
                 if (!ProxyOps.trapDeleteProperty(base, key)) {
-                    return if (pending != null) .undef else Flow.throwError("TypeError", "'deleteProperty' on proxy: trap returned falsish");
+                    if (pending != null) {
+                        return .undef;
+                    }
+                    return Flow.throwError(
+                        "TypeError",
+                        "'deleteProperty' on proxy: trap returned falsish",
+                    );
                 }
                 return boolean(true);
             }
@@ -254,7 +287,10 @@ pub const LangOps = struct {
         if (comptime feat.proxy) {
             if (ProxyOps.isProxy(base)) {
                 const found = ProxyOps.trapHas(base, key);
-                return if (pending != null) .undef else boolean(found);
+                if (pending != null) {
+                    return .undef;
+                }
+                return boolean(found);
             }
         }
         if (base.isCol()) {
@@ -271,16 +307,32 @@ pub const LangOps = struct {
                 const sid = key.asCol().data.symbol.?.id;
                 if (base.isCall()) {
                     const p = CallableProps.getProps(base.asCall()) orelse return boolean(false);
-                    return boolean(p.lookupSymbol(sid) != null or CallableProps.lookupProtoSymbol(p, sid) != null);
+                    return boolean(
+                        p.lookupSymbol(sid) != null or
+                            CallableProps.lookupProtoSymbol(p, sid) != null,
+                    );
                 }
                 if (base.isCol()) {
                     const c = base.asCol();
                     if (sid == SymbolRuntime.ITERATOR_ID and switch (c.kind) {
-                        .array, .map, .set, .iterator, .bytes, .typed_array, .search_params, .headers, .form_data, .mime_params => true,
+                        .array,
+                        .map,
+                        .set,
+                        .iterator,
+                        .bytes,
+                        .typed_array,
+                        .search_params,
+                        .headers,
+                        .form_data,
+                        .mime_params,
+                        => true,
                         else => false,
                     }) return boolean(true);
                     if (c.kind == .object) {
-                        return boolean(c.lookupSymbol(sid) != null or CallableProps.lookupProtoSymbol(c, sid) != null);
+                        return boolean(
+                            c.lookupSymbol(sid) != null or
+                                CallableProps.lookupProtoSymbol(c, sid) != null,
+                        );
                     }
                     if (c.props) |pr| return boolean(pr.lookupSymbol(sid) != null);
                 }
@@ -300,7 +352,17 @@ pub const LangOps = struct {
         }
         const c = base.asCol();
         return switch (c.kind) {
-            .array => boolean(eq(u8, prop, "length") or c.lookup(prop) != null or (if (c.props) |p| hasOwnPublic(p, prop) else false) or ((if (c.arrayExtras()) |ex| ex.match_index != null else false) and (eq(u8, prop, "index") or eq(u8, prop, "input") or eq(u8, prop, "groups")))),
+            .array => blk: {
+                if (eq(u8, prop, "length") or c.lookup(prop) != null) break :blk boolean(true);
+                if (c.props) |p| {
+                    if (hasOwnPublic(p, prop)) break :blk boolean(true);
+                }
+                if (c.arrayExtras()) |ex| {
+                    const is_m = eq(u8, prop, "index") or eq(u8, prop, "input") or eq(u8, prop, "groups");
+                    if (ex.match_index != null and is_m) break :blk boolean(true);
+                }
+                break :blk boolean(false);
+            },
             .object => blk: {
                 if (hasOwnPublic(c, prop)) break :blk boolean(true);
                 if (c.class_id) |cid| {
@@ -315,11 +377,17 @@ pub const LangOps = struct {
                             break :blk boolean(true);
                         }
                         if (c.is_class) {
-                            if (Class.find(id, .static_method, prop) != null or Class.find(id, .static_getter, prop) != null or Class.find(id, .static_setter, prop) != null) {
+                            const found = Class.find(id, .static_method, prop) != null or
+                                Class.find(id, .static_getter, prop) != null or
+                                Class.find(id, .static_setter, prop) != null;
+                            if (found) {
                                 break :blk boolean(true);
                             }
                         } else {
-                            if (Class.find(id, .method, prop) != null or Class.find(id, .getter, prop) != null or Class.find(id, .setter, prop) != null) {
+                            const found = Class.find(id, .method, prop) != null or
+                                Class.find(id, .getter, prop) != null or
+                                Class.find(id, .setter, prop) != null;
+                            if (found) {
                                 break :blk boolean(true);
                             }
                         }
@@ -330,9 +398,29 @@ pub const LangOps = struct {
                 break :blk boolean(false);
             },
             .map, .set => boolean(eq(u8, prop, "size")),
-            .regexp => boolean(eq(u8, prop, "lastIndex") or eq(u8, prop, "source") or eq(u8, prop, "flags") or (if (c.props) |p| hasOwnPublic(p, prop) else false)),
-            .bytes => if (comptime feat.binary) boolean(eq(u8, prop, "length") or eq(u8, prop, "byteLength") or eq(u8, prop, "byteOffset") or eq(u8, prop, "buffer") or (if (Objects.arrayIndex(prop)) |idx| idx < c.data.bytes.?.len else false)) else boolean(false),
-            .typed_array => if (comptime feat.binary) boolean(eq(u8, prop, "length") or eq(u8, prop, "byteLength") or eq(u8, prop, "byteOffset") or eq(u8, prop, "buffer") or (if (Objects.arrayIndex(prop)) |idx| idx < c.data.typed_array.?.len else false)) else boolean(false),
+            .regexp => blk: {
+                if (eq(u8, prop, "lastIndex") or eq(u8, prop, "source") or eq(u8, prop, "flags")) {
+                    break :blk boolean(true);
+                }
+                if (c.props) |p| break :blk boolean(hasOwnPublic(p, prop));
+                break :blk boolean(false);
+            },
+            .bytes => blk: {
+                if (comptime !feat.binary) break :blk boolean(false);
+                const is_m = eq(u8, prop, "length") or eq(u8, prop, "byteLength") or
+                    eq(u8, prop, "byteOffset") or eq(u8, prop, "buffer");
+                if (is_m) break :blk boolean(true);
+                if (Objects.arrayIndex(prop)) |idx| break :blk boolean(idx < c.data.bytes.?.len);
+                break :blk boolean(false);
+            },
+            .typed_array => blk: {
+                if (comptime !feat.binary) break :blk boolean(false);
+                const is_m = eq(u8, prop, "length") or eq(u8, prop, "byteLength") or
+                    eq(u8, prop, "byteOffset") or eq(u8, prop, "buffer");
+                if (is_m) break :blk boolean(true);
+                if (Objects.arrayIndex(prop)) |idx| break :blk boolean(idx < c.data.typed_array.?.len);
+                break :blk boolean(false);
+            },
             else => boolean(false),
         };
     }

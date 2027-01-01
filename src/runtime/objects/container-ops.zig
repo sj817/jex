@@ -7,6 +7,7 @@ const BufferBuiltin = _zls.BufferBuiltin;
 const Builtins = _zls.Builtins;
 const CallableProps = _zls.CallableProps;
 const Class = _zls.Class;
+const ClassCache = _zls.ClassCache;
 const Collection = _zls.Collection;
 const ContainerCycle = _zls.ContainerCycle;
 const ContainerSet = _zls.ContainerSet;
@@ -47,10 +48,12 @@ pub const CollectionOps = struct {
             if (ex.match_index) |idx| {
                 if (std.mem.eql(u8, name, "index")) return num(@floatFromInt(idx));
                 if (std.mem.eql(u8, name, "input")) {
-                    return if (ex.match_input) |inp| inp.read() else .undef;
+                    if (ex.match_input) |inp| return inp.read();
+                    return .undef;
                 }
                 if (std.mem.eql(u8, name, "groups")) {
-                    return if (ex.match_groups) |grp| grp.read() else .undef;
+                    if (ex.match_groups) |grp| return grp.read();
+                    return .undef;
                 }
             }
         }
@@ -67,12 +70,19 @@ pub const CollectionOps = struct {
                 if (self.shape_id != 0 and (!Collection.use_dense_vals or self.isDense())) {
                     const idx = self.slotIndex(slot);
                     if (idx < std.math.maxInt(u32)) {
-                        cache.recordKey(self.shape_id, @intCast(idx), name, if (self.class_id) |cid| Class.canCacheSet(cid) else true);
+                        const can_set = if (self.class_id) |cid|
+                            Class.canCacheSet(cid)
+                        else
+                            true;
+                        cache.recordKey(self.shape_id, @intCast(idx), name, can_set);
                     }
                 }
             }
-            if (slot.isCall()) if (slot.asCall().env) |env| if (env.owner_slots != 0)
-                return CallableProps.rehydrateOwner(slot.*, base);
+            if (slot.isCall()) {
+                if (slot.asCall().env) |env| {
+                    if (env.owner_slots != 0) return CallableProps.rehydrateOwner(slot.*, base);
+                }
+            }
             return slot.read();
         }
         if (comptime feat.obj_extra) {
@@ -80,10 +90,12 @@ pub const CollectionOps = struct {
                 if (Es2025Extra.lookupWeakCtor(self.id)) |wc| return wc;
             }
         }
+
         if (self.has_accessor) {
             if (LangOps.lookupAccessor(self, "\x00g:", name)) |g| return callGetter(base, g);
             if (LangOps.lookupAccessor(self, "\x00s:", name) != null) return .undef;
         }
+
         if (self.has_proto) {
             if (CallableProps.lookupProtoProp(base, self, name)) |pv| return pv;
             return ShapeTable.fallbackProperty(self, name);
@@ -94,17 +106,28 @@ pub const CollectionOps = struct {
                 if (self.is_class and id != self.class_id.?) {
                     if (globalSlot(id).asCol().lookup(name)) |slot| return slot.read();
                 }
-                const gk: Class.Kind = if (self.is_class) .static_getter else .getter;
+                const gk: Class.Kind = if (self.is_class)
+                    .static_getter
+                else
+                    .getter;
                 if (Class.find(id, gk, name)) |m| {
                     const guard = base.read();
                     defer guard.drop();
                     return m.code(.{ .receiver = base, .args = &.{} });
                 }
-                const sk: Class.Kind = if (self.is_class) .static_setter else .setter;
+                const sk: Class.Kind = if (self.is_class)
+                    .static_setter
+                else
+                    .setter;
                 if (Class.find(id, sk, name) != null) return .undef;
-                if (Class.find(id, if (self.is_class) .static_method else .method, name)) |m|
+                const mk: Class.Kind = if (self.is_class)
+                    .static_method
+                else
+                    .method;
+                if (Class.find(id, mk, name)) |m|
                     return V.makeCall(.{ .code = m.code, .arity = 64, .named = 0, .env = null });
-                if (!self.is_class and Class.table[id].builtin_error != null and std.mem.eql(u8, name, "name"))
+                if (!self.is_class and Class.table[id].builtin_error != null and
+                    std.mem.eql(u8, name, "name"))
                     return str(Class.table[id].builtin_error.?);
             }
 
@@ -116,9 +139,10 @@ pub const CollectionOps = struct {
                     return Class.ensurePrototype(self);
                 }
             }
-            if (Class.lookupDynProp(self, name, base)) |dv| return dv;
+            if (ClassCache.lookupDynProp(self, name, base)) |dv| return dv;
         }
-        return if (ic) |cache| ShapeTable.fallbackOrRecordAbsent(self, name, cache) else ShapeTable.fallbackProperty(self, name);
+        if (ic) |cache| return ShapeTable.fallbackOrRecordAbsent(self, name, cache);
+        return ShapeTable.fallbackProperty(self, name);
     }
 
     fn getCollectionProp(base: V, self: *Collection, name: []const u8, ic: ?*PropIC) V {
@@ -128,8 +152,13 @@ pub const CollectionOps = struct {
                 if (getArrayProp(self, name)) |v| break :blk v;
                 if (name.len > 0 and name[0] == 0) break :blk .undef;
                 if (self.lookup(name)) |slot| {
-                    if (slot.isCall()) if (slot.asCall().env) |env| if (env.owner_slots != 0)
-                        break :blk CallableProps.rehydrateOwner(slot.*, base);
+                    if (slot.isCall()) {
+                        if (slot.asCall().env) |env| {
+                            if (env.owner_slots != 0) {
+                                break :blk CallableProps.rehydrateOwner(slot.*, base);
+                            }
+                        }
+                    }
                     break :blk slot.read();
                 }
                 if (comptime @hasDecl(Class, "getArrayClassProp")) {
@@ -139,8 +168,15 @@ pub const CollectionOps = struct {
                 }
                 break :blk ShapeTable.fallbackProperty(self, name);
             },
-            .proxy => if (comptime feat.proxy) ProxyOps.trapGet(base, str(name), base) else unreachable,
-            .symbol => if (comptime feat.symbol) SymbolRuntime.getProperty(self.data.symbol.?, name) else unreachable,
+
+            .proxy => blk: {
+                if (comptime feat.proxy) break :blk ProxyOps.trapGet(base, str(name), base);
+                unreachable;
+            },
+            .symbol => blk: {
+                if (comptime feat.symbol) break :blk SymbolRuntime.getProperty(self.data.symbol.?, name);
+                unreachable;
+            },
             .bigint => if (comptime feat.bigint) blk: {
                 if (std.mem.eql(u8, name, "toString") or std.mem.eql(u8, name, "valueOf")) {
                     fail("BigInt methods require direct calls");
@@ -156,17 +192,46 @@ pub const CollectionOps = struct {
                 break :blk rv;
             } else unreachable,
             .promise => blk: {
-                if (std.mem.eql(u8, name, "then") or std.mem.eql(u8, name, "catch") or std.mem.eql(u8, name, "finally"))
+                if (std.mem.eql(u8, name, "then") or
+                    std.mem.eql(u8, name, "catch") or
+                    std.mem.eql(u8, name, "finally"))
                     fail("promise methods require direct calls");
                 break :blk .undef;
             },
-            .bytes => if (comptime feat.binary) BufferBuiltin.getProperty(self.data.bytes.?, name) else unreachable,
-            .url => if (comptime feat.url) UrlBuiltin.getProperty(self.data.url.?, name) else unreachable,
-            .search_params => if (comptime feat.url) UrlParamsBuiltin.getProperty(self.data.search_params.?, name) else unreachable,
-            .text_codec => if (comptime feat.binary) TextCodecBuiltin.getProperty(self.data.text_codec.?, name) else unreachable,
-            .crypto_hash => if (comptime feat.crypto) NodeCrypto.getProperty(self.data.crypto_hash.?, name) else unreachable,
-            .weak_map, .weak_set => if (comptime feat.weak) WeakCollections.getProperty(name) else unreachable,
-            .map, .set => if (std.mem.eql(u8, name, "size")) num(@floatFromInt(self.data.table.?.count)) else ShapeTable.fallbackProperty(self, name),
+            .bytes => blk: {
+                if (comptime feat.binary) break :blk BufferBuiltin.getProperty(self.data.bytes.?, name);
+                unreachable;
+            },
+            .url => blk: {
+                if (comptime feat.url) break :blk UrlBuiltin.getProperty(self.data.url.?, name);
+                unreachable;
+            },
+            .search_params => blk: {
+                if (comptime feat.url) {
+                    break :blk UrlParamsBuiltin.getProperty(self.data.search_params.?, name);
+                }
+                unreachable;
+            },
+            .text_codec => blk: {
+                if (comptime feat.binary) {
+                    break :blk TextCodecBuiltin.getProperty(self.data.text_codec.?, name);
+                }
+                unreachable;
+            },
+            .crypto_hash => blk: {
+                if (comptime feat.crypto) break :blk NodeCrypto.getProperty(self.data.crypto_hash.?, name);
+                unreachable;
+            },
+            .weak_map, .weak_set => blk: {
+                if (comptime feat.weak) break :blk WeakCollections.getProperty(name);
+                unreachable;
+            },
+            .map, .set => blk: {
+                if (std.mem.eql(u8, name, "size")) {
+                    break :blk num(@floatFromInt(self.data.table.?.count));
+                }
+                break :blk ShapeTable.fallbackProperty(self, name);
+            },
             .iterator, .date, .async_frame => ShapeTable.fallbackProperty(self, name),
             else => blk: {
                 if (NodeDispatch.getExtendedProperty(self, name)) |res| {
@@ -188,10 +253,15 @@ pub const CollectionOps = struct {
             if (!sv.isUndef() or (comptime !feat.obj_extra)) return sv;
             const sp = Objects.protoSentinel(2, &.{});
             defer sp.drop();
-            return if (sp.asCol().lookup(name)) |sl| sl.read() else .undef;
+            if (sp.asCol().lookup(name)) |sl| return sl.read();
+            return .undef;
         }
         if (base.isNil() or base.isUndef()) {
-            return Flow.throwError("TypeError", if (base.isNil()) "Cannot read properties of null" else "Cannot read properties of undefined");
+            const msg = if (base.isNil())
+                "Cannot read properties of null"
+            else
+                "Cannot read properties of undefined";
+            return Flow.throwError("TypeError", msg);
         }
         if (base.isNum() or base.isBool()) {
             if (comptime feat.obj_extra) {
@@ -221,7 +291,8 @@ pub const CollectionOps = struct {
                 return base.asCol().items[idx].read();
             }
 
-            if (key.asNum() >= 0.0 and key.asNum() < 4294967295.0 and @trunc(key.asNum()) == key.asNum() and base.asCol().props == null) {
+            const kn = key.asNum();
+            if (kn >= 0.0 and kn < 4294967295.0 and @trunc(kn) == kn and base.asCol().props == null) {
                 return .undef;
             }
         } else if (key.isNum() and base.isStr()) return ShapeTable.getNumBorrowed(base, key.asNum());
@@ -260,7 +331,9 @@ pub const CollectionOps = struct {
         }
 
         if (comptime feat.regex) {
-            if (base.isCol() and base.asCol().kind == .regexp and std.mem.eql(u8, key.asStr().bytes, "lastIndex")) {
+            if (base.isCol() and base.asCol().kind == .regexp and
+                std.mem.eql(u8, key.asStr().bytes, "lastIndex"))
+            {
                 const old = base.asCol().data.regex.?.last_index;
                 const next = if (inc) old + 1 else old - 1;
                 base.asCol().data.regex.?.last_index = next;
@@ -286,8 +359,15 @@ pub const CollectionOps = struct {
         const self = base.asCol();
         var pbuf: [64]u8 = undefined;
         const prop = Collection.property(key, &pbuf);
-        const has_acc = (self.kind == .object and (LangOps.lookupAccessor(self, "\x00g:", prop) != null or LangOps.lookupAccessor(self, "\x00s:", prop) != null)) or
-            (if (self.class_id) |cid| (Class.findAccessor(cid, self.is_class, false, prop) != null or Class.findAccessor(cid, self.is_class, true, prop) != null) else false);
+        const has_obj_acc = self.kind == .object and
+            (LangOps.lookupAccessor(self, "\x00g:", prop) != null or
+                LangOps.lookupAccessor(self, "\x00s:", prop) != null);
+        const has_acc = has_obj_acc or
+            acc_blk: {
+                const cid = self.class_id orelse break :acc_blk false;
+                break :acc_blk Class.findAccessor(cid, self.is_class, false, prop) != null or
+                    Class.findAccessor(cid, self.is_class, true, prop) != null;
+            };
         if (has_acc) {
             const cur = getBorrowed(base, key.read());
             if (pending != null) {
@@ -299,14 +379,20 @@ pub const CollectionOps = struct {
             const next_v = num(if (inc) old_n + 1 else old_n - 1);
             define(base, key.read(), next_v);
             if (pending != null) return .undef;
-            return if (prefix) next_v else num(old_n);
+            if (prefix) return next_v;
+            return num(old_n);
         }
 
         if (self.is_frozen) {
             return Flow.throwError("TypeError", "Cannot assign to read only property of object");
         }
 
-        const slot = self.lookup(prop) orelse (if (self.kind == .array and self.props != null) self.props.?.lookup(prop) else null) orelse fail("expected existing field");
+        const slot = self.lookup(prop) orelse arr_blk: {
+            if (self.kind == .array and self.props != null) {
+                break :arr_blk self.props.?.lookup(prop);
+            }
+            break :arr_blk null;
+        } orelse fail("expected existing field");
         return V.step(slot, inc, prefix);
     }
 };

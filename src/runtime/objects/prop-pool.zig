@@ -5,6 +5,7 @@ const feat = _zls.feat;
 const Collection = _zls.Collection;
 const CollectionKind = _zls.CollectionKind;
 const CollectionPayload = _zls.CollectionPayload;
+const CycleGc = _zls.CycleGc;
 const NodeDispatch = _zls.NodeDispatch;
 const PropIndex = _zls.PropIndex;
 const ShapeTable = _zls.ShapeTable;
@@ -15,8 +16,17 @@ pub const CollectionPool = struct {
     fn SlabClass(comptime tail_len: usize, comptime max_mag: usize) type {
         return struct {
             const Self = @This();
-            const Node = if (tail_len == 0) struct { col: Collection, slab: *Slab, slot_idx: u8 } else struct { col: Collection, tail: [tail_len]V, slab: *Slab, slot_idx: u8 };
-            const Slab = struct { free_mask: u64 = ~@as(u64, 0), bump: u8 = 0, partial_next: ?*Slab = null, all_next: ?*Slab = null, slots: [64]Node = undefined };
+            const Node = if (tail_len == 0)
+                struct { col: Collection, slab: *Slab, slot_idx: u8 }
+            else
+                struct { col: Collection, tail: [tail_len]V, slab: *Slab, slot_idx: u8 };
+            const Slab = struct {
+                free_mask: u64 = ~@as(u64, 0),
+                bump: u8 = 0,
+                partial_next: ?*Slab = null,
+                all_next: ?*Slab = null,
+                slots: [64]Node = undefined,
+            };
             head: ?*Collection = null,
             count: usize = 0,
             bump_slab: ?*Slab = null,
@@ -29,16 +39,19 @@ pub const CollectionPool = struct {
                 node.slot_idx = idx;
                 return node;
             }
+
             inline fn activateBump(self: *Self, s: *Slab) *Node {
                 s.bump = 1;
                 s.free_mask = ~@as(u64, 1);
                 self.bump_slab = s;
                 return initSlot(s, 0);
             }
+
             inline fn unlinkPartial(self: *Self, s: *Slab) void {
                 self.partial = s.partial_next;
                 s.partial_next = null;
             }
+
             inline fn pop(self: *Self) *Node {
                 if (self.head) |c| {
                     self.head = c.props;
@@ -81,6 +94,7 @@ pub const CollectionPool = struct {
                 self.all_slabs = s;
                 return self.activateBump(s);
             }
+
             inline fn push(self: *Self, col: *Collection) void {
                 const node: *Node = @fieldParentPtr("col", col);
                 const s = node.slab;
@@ -124,7 +138,10 @@ pub const CollectionPool = struct {
     var pool16: SlabClass(16, 4096) = .{};
 
     inline fn initPayload(kind: CollectionKind) CollectionPayload {
-        return if (kind == .object) .{ .prop_index = null } else if (kind == .array) .{ .array_extra = null } else if (kind == .date) .{ .time_ms = std.math.nan(f64) } else .{ .none = {} };
+        if (kind == .object) return .{ .prop_index = null };
+        if (kind == .array) return .{ .array_extra = null };
+        if (kind == .date) return .{ .time_ms = std.math.nan(f64) };
+        return .{ .none = {} };
     }
 
     fn allocCap(kind: CollectionKind, len: usize, min_cap: usize, id: u64) *Collection {
@@ -134,25 +151,77 @@ pub const CollectionPool = struct {
         const init_data = initPayload(kind);
         if (want_cap == 0) {
             const node = pool0.pop();
-            node.col = .{ .kind = kind, .id = id, .items = &.{}, .cap = 0, .inline_bucket = 1, .inline_attached = false, .data = init_data };
+            node.col = .{
+                .kind = kind,
+                .id = id,
+                .items = &.{},
+                .cap = 0,
+                .inline_bucket = 1,
+                .inline_attached = false,
+                .data = init_data,
+            };
             return &node.col;
         }
+        const seq_data: CollectionPayload = if (kind == .object)
+            .{ .prop_index = null }
+        else
+            .{ .array_extra = null };
         inline for (.{ .{ &pool4, 4, 2 }, .{ &pool8, 8, 3 }, .{ &pool16, 16, 4 } }) |spec| {
             if (want_cap <= spec[1]) {
                 const node = spec[0].pop();
-                node.col = .{ .kind = kind, .id = id, .items = node.tail[0..need_items], .cap = spec[1], .inline_bucket = spec[2], .inline_attached = true, .data = init_data };
+                node.col = .{
+                    .kind = kind,
+                    .id = id,
+                    .items = node.tail[0..need_items],
+                    .cap = spec[1],
+                    .inline_bucket = spec[2],
+                    .inline_attached = true,
+                    .data = seq_data,
+                };
                 return &node.col;
             }
         }
 
         const self = allocator.create(Collection) catch @panic("out of memory");
         const items = allocator.alloc(V, want_cap) catch @panic("out of memory");
-        self.* = .{ .kind = kind, .id = id, .items = items[0..need_items], .cap = @intCast(want_cap), .inline_bucket = 0, .inline_attached = false, .data = init_data };
+        self.* = .{
+            .kind = kind,
+            .id = id,
+            .items = items[0..need_items],
+            .cap = @intCast(want_cap),
+            .inline_bucket = 0,
+            .inline_attached = false,
+            .data = init_data,
+        };
         return self;
     }
 
+    pub const bucket_mask: u8 = 0x07;
+
+    // Fast path for pure inline pool4/pool8 objects & arrays whose refs hit 0.
+    // Skips dropZero dispatch, Weak/FnOwner/ArrayExtras checks, and dead field resets
+    // since allocCap overwrites the entire Collection header on the next pop().
+    pub inline fn fastDropInline(self: *Collection) bool {
+        const b = self.inline_bucket & bucket_mask;
+        if ((b != 2 and b != 3) or !self.inline_attached or self.props != null or self.has_weak) return false;
+        const k = self.kind;
+        if (k == .object) {
+            if (self.data.prop_index != null) return false;
+        } else if (k == .array) {
+            if (self.data.array_extra != null) return false;
+        } else return false;
+
+        CycleGc.clearMeta(self);
+        for (self.items) |v| {
+            const tag = v.tag16();
+            if (tag >= V.TAG_SLICE_STR and tag <= V.TAG_CALL) v.drop();
+        }
+        if (b == 2) pool4.push(self) else pool8.push(self);
+        return true;
+    }
+
     fn release(self: *Collection) void {
-        switch (self.inline_bucket & 0x7f) {
+        switch (self.inline_bucket & bucket_mask) {
             1 => pool0.push(self),
             2 => pool4.push(self),
             3 => pool8.push(self),
@@ -295,7 +364,55 @@ pub const CollectionPool = struct {
                     }
                 }
             },
-            .headers, .http_request, .http_response, .http_server, .http_incoming, .http_server_res, .http_client_req, .event_emitter, .web_event, .event_target, .abort_signal, .abort_controller, .array_buffer, .typed_array, .data_view, .blob, .string_decoder, .child_process, .child_stream, .node_stream, .net_server, .net_socket, .net_blocklist, .net_sockaddr, .dgram_socket, .readline, .web_stream, .form_data, .crypto_cipher, .console_obj, .crypto_key, .crypto_sign, .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel, .async_local, .web_socket, .message_channel, .message_port, .broadcast_channel, .tls_socket, .test_ctx, .test_mock, .fs_dir, .fs_handle, .mime_type, .mime_params => NodeDispatch.dropExtended(self),
+            .headers,
+            .http_request,
+            .http_response,
+            .http_server,
+            .http_incoming,
+            .http_server_res,
+            .http_client_req,
+            .event_emitter,
+            .web_event,
+            .event_target,
+            .abort_signal,
+            .abort_controller,
+            .array_buffer,
+            .typed_array,
+            .data_view,
+            .blob,
+            .string_decoder,
+            .child_process,
+            .child_stream,
+            .node_stream,
+            .net_server,
+            .net_socket,
+            .net_blocklist,
+            .net_sockaddr,
+            .dgram_socket,
+            .readline,
+            .web_stream,
+            .form_data,
+            .crypto_cipher,
+            .console_obj,
+            .crypto_key,
+            .crypto_sign,
+            .crypto_ecdh,
+            .crypto_dh,
+            .x509_cert,
+            .diag_channel,
+            .async_local,
+            .web_socket,
+            .message_channel,
+            .message_port,
+            .broadcast_channel,
+            .tls_socket,
+            .test_ctx,
+            .test_mock,
+            .fs_dir,
+            .fs_handle,
+            .mime_type,
+            .mime_params,
+            => NodeDispatch.dropExtended(self),
         }
     }
 };

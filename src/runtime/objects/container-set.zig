@@ -10,6 +10,7 @@ const Builtins = _zls.Builtins;
 const CallableProps = _zls.CallableProps;
 const Class = _zls.Class;
 const ClassArray = _zls.ClassArray;
+const ClassCache = _zls.ClassCache;
 const Collection = _zls.Collection;
 const ContainerCycle = _zls.ContainerCycle;
 const Es2025Extra = _zls.Es2025Extra;
@@ -44,7 +45,8 @@ pub const ContainerSet = struct {
     const checkCycle = ContainerCycle.checkCycle;
 
     fn trySetAccessor(base: V, self: *Collection, prop_name: []const u8, value: V) bool {
-        if ((self.kind != .object and (self.kind != .array or self.class_id == null)) or (prop_name.len > 0 and prop_name[0] == 0)) {
+        const is_bad_kind = self.kind != .object and (self.kind != .array or self.class_id == null);
+        if (is_bad_kind or (prop_name.len > 0 and prop_name[0] == 0)) {
             return false;
         }
         if (!self.has_accessor and self.class_id == null and !self.has_proto) return false;
@@ -119,13 +121,15 @@ pub const ContainerSet = struct {
                 return true;
             },
             .http_server_res => if (comptime feat.http_node) {
-                if (NodeHttpServer.resSetProperty(c.data.http_server_res.?, Collection.property(key, &buf), value)) {
+                const prop = Collection.property(key, &buf);
+                if (NodeHttpServer.resSetProperty(c.data.http_server_res.?, prop, value)) {
                     value.drop();
                 } else CallableProps.defineExpando(c, key, value);
                 return true;
             },
             .http_incoming => if (comptime feat.http_node) {
-                if (NodeHttpServer.incomingSetProperty(c.data.http_incoming.?, Collection.property(key, &buf), value)) {
+                const prop = Collection.property(key, &buf);
+                if (NodeHttpServer.incomingSetProperty(c.data.http_incoming.?, prop, value)) {
                     value.drop();
                 } else CallableProps.defineExpando(c, key, value);
                 return true;
@@ -164,7 +168,8 @@ pub const ContainerSet = struct {
     }
 
     fn cacheSetSlot(self: *Collection, prop_name: []const u8, idx: usize, ic: *PropIC) void {
-        if (self.kind != .object or self.shape_id == 0 or self.is_frozen or (Collection.use_dense_vals and !self.isDense())) {
+        const bad_dense = Collection.use_dense_vals and !self.isDense();
+        if (self.kind != .object or self.shape_id == 0 or self.is_frozen or bad_dense) {
             return;
         }
         if (std.mem.eql(u8, prop_name, "constructor") or idx >= std.math.maxInt(u32)) return;
@@ -223,7 +228,8 @@ pub const ContainerSet = struct {
         const old_shape = self.shape_id;
         const prev_len = self.items.len;
         const was_dense = self.isDense();
-        self.appendPair(if (key) |kv| Objects.keyString(kv) else str(prop_name), stored);
+        const k_v = if (key) |kv| Objects.keyString(kv) else str(prop_name);
+        self.appendPair(k_v, stored);
         if (ic) |cache| {
             cacheSetSlot(self, prop_name, self.items.len - 1, cache);
             if (was_dense and self.items.len == prev_len + 1) {
@@ -288,8 +294,14 @@ pub const ContainerSet = struct {
             fail("Object.assign target must be a plain object or instance");
         }
 
-        const is_sym = if (comptime feat.symbol) key.isCol() and key.asCol().kind == .symbol else false;
-        const existing = if (is_sym) self.lookupSymbol(key.asCol().data.symbol.?.id) else self.lookup(key.asStr().bytes);
+        const is_sym = if (comptime feat.symbol)
+            key.isCol() and key.asCol().kind == .symbol
+        else
+            false;
+        const existing = if (is_sym)
+            self.lookupSymbol(key.asCol().data.symbol.?.id)
+        else
+            self.lookup(key.asStr().bytes);
         if (self.is_frozen) {
             return dropTypeErr(value, "Cannot assign to read only property of object");
         }
@@ -323,7 +335,11 @@ pub const ContainerSet = struct {
             if (src.isUndef() or src.isNil()) return;
             const is_map = std.mem.eql(u8, err_name, "Map");
             if (!Iterator.canIterate(src)) {
-                _ = Flow.throwError("TypeError", if (is_map) "Map input is not iterable" else "Set input is not iterable");
+                const msg = if (is_map)
+                    "Map input is not iterable"
+                else
+                    "Set input is not iterable";
+                _ = Flow.throwError("TypeError", msg);
                 return;
             }
             var iter = Iterator.initBorrowed(src);
@@ -405,7 +421,15 @@ pub const ContainerSet = struct {
                 return MimeParamsObj.method("entries", src, &.{});
             },
             .object => if (comptime feat.symbol) {
-                const it_fn: ?V = if (c.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| slot.read() else if (c.class_id != null) Class.lookupSymbol(c, SymbolRuntime.ITERATOR_ID, src) else null;
+                const it_fn: ?V = it_blk: {
+                    if (c.lookupSymbol(SymbolRuntime.ITERATOR_ID)) |slot| {
+                        break :it_blk slot.read();
+                    }
+                    if (c.class_id != null) {
+                        break :it_blk ClassCache.lookupSymbol(c, SymbolRuntime.ITERATOR_ID, src);
+                    }
+                    break :it_blk null;
+                };
                 if (it_fn) |fn_v| {
                     defer fn_v.drop();
                     if (fn_v.isCall()) {

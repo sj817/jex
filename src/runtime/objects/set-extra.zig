@@ -24,6 +24,7 @@ pub const SetExtra = struct {
             _ = Flow.throwError("TypeError", msg);
             return null;
         }
+
         fn parse(other: V) ?SetLike {
             if (!other.isCol()) return typeErr("Argument must be a Set or Set-like object");
             const c = other.asCol();
@@ -49,6 +50,7 @@ pub const SetExtra = struct {
             }
             return .{ .size = sz, .has_fn = hs.asCall(), .keys_fn = ks.asCall() };
         }
+
         fn has(self: SetLike, val: V) ?bool {
             if (self.table) |t| return t.has(val);
             const res = self.has_fn.?.callback(&.{val});
@@ -84,6 +86,7 @@ pub const SetExtra = struct {
             _ = Flow.throwError("TypeError", "Set-like keys() did not return an iterator");
             return null;
         }
+
         fn deinit(self: *SetLikeIter) void {
             if (self.table) |t| {
                 t.iterators -= 1;
@@ -93,12 +96,15 @@ pub const SetExtra = struct {
             self.iter_v.drop();
             self.iter_v = .undef;
         }
+
         fn next(self: *SetLikeIter) ?V {
             if (self.table) |t| {
-                while (self.cursor < t.entries.items.len) : (self.cursor += 1) if (t.entries.items[self.cursor].active) {
-                    self.cursor += 1;
-                    return t.entries.items[self.cursor - 1].key.read();
-                };
+                while (self.cursor < t.entries.items.len) : (self.cursor += 1) {
+                    if (t.entries.items[self.cursor].active) {
+                        self.cursor += 1;
+                        return t.entries.items[self.cursor - 1].key.read();
+                    }
+                }
                 return null;
             }
             if (self.next_fn) |nf| {
@@ -112,7 +118,8 @@ pub const SetExtra = struct {
                 if (step.asCol().lookup("done")) |d| {
                     if (d.truthy()) return null;
                 }
-                return if (step.asCol().lookup("value")) |v| v.read() else .undef;
+                if (step.asCol().lookup("value")) |v| return v.read();
+                return .undef;
             }
             return self.iter_v.asCol().data.iter.?.step();
         }
@@ -129,11 +136,17 @@ pub const SetExtra = struct {
 
     fn cloneSet(src: *MapTable) V {
         const res = Collection.makeTable(.set);
-        for (src.entries.items) |row| if (row.active) res.asCol().data.table.?.set(res.asCol(), row.key, .undef, true);
+        for (src.entries.items) |row| {
+            if (row.active) res.asCol().data.table.?.set(res.asCol(), row.key, .undef, true);
+        }
         return res;
     }
 
-    fn scanSrcWithOther(src: *MapTable, rec: SetLike, comptime mode: enum { inter, diff, subset, disjoint }) V {
+    fn scanSrcWithOther(
+        src: *MapTable,
+        rec: SetLike,
+        comptime mode: enum { inter, diff, subset, disjoint },
+    ) V {
         const builds_set = comptime mode == .inter or mode == .diff;
         const expect = comptime mode == .inter or mode == .subset;
         const res: V = if (builds_set) Collection.makeTable(.set) else .undef;
@@ -146,7 +159,10 @@ pub const SetExtra = struct {
             if (!row.active) continue;
             const k = row.key.read();
             defer k.drop();
-            const found = rec.has(k) orelse return if (builds_set) abortSet(res) else .undef;
+            const found = rec.has(k) orelse {
+                if (builds_set) return abortSet(res);
+                return .undef;
+            };
             if (builds_set) {
                 if (found == expect) {
                     res.asCol().data.table.?.set(res.asCol(), k, .undef, true);
@@ -154,7 +170,8 @@ pub const SetExtra = struct {
             } else if (found != expect) return boolean(false);
         }
 
-        return if (builds_set) res else boolean(true);
+        if (builds_set) return res;
+        return boolean(true);
     }
 
     fn allOtherInSrc(src: *MapTable, rec: SetLike, expect: bool) V {
@@ -165,33 +182,53 @@ pub const SetExtra = struct {
             if (src.has(item) != expect) return boolean(false);
         }
 
-        return if (pending != null) .undef else boolean(true);
+        if (pending != null) return .undef;
+        return boolean(true);
     }
 
     fn setCombine(src: *MapTable, rec: SetLike, comptime op: enum { uni, inter, diff, sym }) V {
         const this_size: f64 = @floatFromInt(src.count);
         if (comptime op == .inter or op == .diff) {
             if (this_size <= rec.size) {
-                return scanSrcWithOther(src, rec, if (comptime op == .inter) .inter else .diff);
+                const scan_mode = if (comptime op == .inter) .inter else .diff;
+                return scanSrcWithOther(src, rec, scan_mode);
             }
         }
 
         var it = SetLikeIter.open(rec) orelse return .undef;
         defer it.deinit();
-        const res = if (comptime op == .inter) Collection.makeTable(.set) else cloneSet(src);
+        const res = if (comptime op == .inter)
+            Collection.makeTable(.set)
+        else
+            cloneSet(src);
         while (it.next()) |item| {
             defer item.drop();
             const rt = res.asCol().data.table.?;
-            if (comptime op == .uni) rt.set(res.asCol(), item, .undef, true) else if (comptime op == .inter) {
+            if (comptime op == .uni) {
+                rt.set(res.asCol(), item, .undef, true);
+            } else if (comptime op == .inter) {
                 if (src.has(item)) rt.set(res.asCol(), item, .undef, true);
-            } else if (comptime op == .diff) _ = rt.delete(item) else if (src.has(item)) _ = rt.delete(item) else rt.set(res.asCol(), item, .undef, true);
+            } else if (comptime op == .diff) {
+                _ = rt.delete(item);
+            } else if (src.has(item)) {
+                _ = rt.delete(item);
+            } else {
+                rt.set(res.asCol(), item, .undef, true);
+            }
         }
 
-        return if (pending != null) abortSet(res) else res;
+        if (pending != null) return abortSet(res);
+        return res;
     }
 
     fn setMethodExtra(comptime name: []const u8, base: V, args: []const V) ?V {
-        const is_op = comptime eq(u8, name, "union") or eq(u8, name, "intersection") or eq(u8, name, "difference") or eq(u8, name, "symmetricDifference") or eq(u8, name, "isSubsetOf") or eq(u8, name, "isSupersetOf") or eq(u8, name, "isDisjointFrom");
+        const is_op = comptime eq(u8, name, "union") or
+            eq(u8, name, "intersection") or
+            eq(u8, name, "difference") or
+            eq(u8, name, "symmetricDifference") or
+            eq(u8, name, "isSubsetOf") or
+            eq(u8, name, "isSupersetOf") or
+            eq(u8, name, "isDisjointFrom");
         if (comptime !is_op) return null;
         const rec = SetLike.parse(Builtins.arg(args, 0)) orelse return .undef;
         const src = base.asCol().data.table.?;
@@ -201,13 +238,16 @@ pub const SetExtra = struct {
         if (comptime eq(u8, name, "difference")) return setCombine(src, rec, .diff);
         if (comptime eq(u8, name, "symmetricDifference")) return setCombine(src, rec, .sym);
         if (comptime eq(u8, name, "isSubsetOf")) {
-            return if (this_size > rec.size) boolean(false) else scanSrcWithOther(src, rec, .subset);
+            if (this_size > rec.size) return boolean(false);
+            return scanSrcWithOther(src, rec, .subset);
         }
 
         if (comptime eq(u8, name, "isSupersetOf")) {
-            return if (this_size < rec.size) boolean(false) else allOtherInSrc(src, rec, true);
+            if (this_size < rec.size) return boolean(false);
+            return allOtherInSrc(src, rec, true);
         }
 
-        return if (this_size <= rec.size) scanSrcWithOther(src, rec, .disjoint) else allOtherInSrc(src, rec, false);
+        if (this_size <= rec.size) return scanSrcWithOther(src, rec, .disjoint);
+        return allOtherInSrc(src, rec, false);
     }
 };

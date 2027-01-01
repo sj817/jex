@@ -1,4 +1,5 @@
-// Native ES2015 Reflect.*, Function.prototype.{call,apply,bind}, Object.prototype.{toString,hasOwnProperty}, Annex B escape/unescape, and global navigator.
+// Native ES2015 Reflect.*, Function/Object prototype methods,
+// Annex B escape/unescape, and global navigator.
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
@@ -35,11 +36,17 @@ pub const LegacyGlobals = struct {
     const hex_upper = "0123456789ABCDEF";
 
     fn isEscapeSafe(u: u16) bool {
-        return (u >= 'A' and u <= 'Z') or (u >= 'a' and u <= 'z') or (u >= '0' and u <= '9') or u == '@' or u == '*' or u == '_' or u == '+' or u == '-' or u == '.' or u == '/';
+        return (u >= 'A' and u <= 'Z') or
+            (u >= 'a' and u <= 'z') or
+            (u >= '0' and u <= '9') or
+            u == '@' or u == '*' or u == '_' or u == '+' or u == '-' or u == '.' or u == '/';
     }
 
     fn hexVal(u: u16) ?u16 {
-        return if (u >= '0' and u <= '9') u - '0' else if (u >= 'a' and u <= 'f') u - 'a' + 10 else if (u >= 'A' and u <= 'F') u - 'A' + 10 else null;
+        if (u >= '0' and u <= '9') return u - '0';
+        if (u >= 'a' and u <= 'f') return u - 'a' + 10;
+        if (u >= 'A' and u <= 'F') return u - 'A' + 10;
+        return null;
     }
 
     fn toStringArg(v: V) ?V {
@@ -64,9 +71,19 @@ pub const LegacyGlobals = struct {
             if (isEscapeSafe(u)) {
                 out.append(allocator, @intCast(u)) catch @panic("out of memory");
             } else if (u < 0x100) {
-                out.appendSlice(allocator, &.{ '%', hex_upper[(u >> 4) & 0xF], hex_upper[u & 0xF] }) catch @panic("out of memory");
+                out.appendSlice(
+                    allocator,
+                    &.{ '%', hex_upper[(u >> 4) & 0xF], hex_upper[u & 0xF] },
+                ) catch @panic("out of memory");
             } else {
-                out.appendSlice(allocator, &.{ '%', 'u', hex_upper[(u >> 12) & 0xF], hex_upper[(u >> 8) & 0xF], hex_upper[(u >> 4) & 0xF], hex_upper[u & 0xF] }) catch @panic("out of memory");
+                out.appendSlice(allocator, &.{
+                    '%',
+                    'u',
+                    hex_upper[(u >> 12) & 0xF],
+                    hex_upper[(u >> 8) & 0xF],
+                    hex_upper[(u >> 4) & 0xF],
+                    hex_upper[u & 0xF],
+                }) catch @panic("out of memory");
             }
         }
         return String.adopt(out.toOwnedSlice(allocator) catch @panic("out of memory"));
@@ -88,7 +105,8 @@ pub const LegacyGlobals = struct {
                         if (hexVal(units[i + 3])) |h1| {
                             if (hexVal(units[i + 4])) |h2| {
                                 if (hexVal(units[i + 5])) |h3| {
-                                    out.append(allocator, (h0 << 12) | (h1 << 8) | (h2 << 4) | h3) catch @panic("out of memory");
+                                    const code_u16 = (h0 << 12) | (h1 << 8) | (h2 << 4) | h3;
+                                    out.append(allocator, code_u16) catch @panic("out of memory");
                                     i += 6;
                                     continue;
                                 }
@@ -121,7 +139,13 @@ pub const NavigatorOps = struct {
             return num(@floatFromInt(std.Thread.getCpuCount() catch 1));
         }
         if (comptime eq(u8, prop, "platform")) {
-            return str(if (os_tag == .windows) "Win32" else if (os_tag == .macos) "MacIntel" else "Linux x86_64");
+            const plat = if (os_tag == .windows)
+                "Win32"
+            else if (os_tag == .macos)
+                "MacIntel"
+            else
+                "Linux x86_64";
+            return str(plat);
         }
         if (comptime eq(u8, prop, "userAgent")) return str("Node.js/24");
         if (comptime eq(u8, prop, "language")) return str("en-US");
@@ -136,7 +160,8 @@ pub const GlobalThisOps = struct {
     fn wrapNamed(comptime is_math: bool, comptime name: []const u8, comptime id: u32) V {
         const S = struct {
             fn run(frame: Frame) V {
-                return if (comptime is_math) Builtins.math(name, frame.args) else ErrorExtra.makeSpecificError(name, frame.args);
+                if (comptime is_math) return Builtins.math(name, frame.args);
+                return ErrorExtra.makeSpecificError(name, frame.args);
             }
         };
         return V.makeCall(.{ .code = S.run, .arity = 1, .named = BASE_ID + id, .env = null });
@@ -178,14 +203,23 @@ pub const GlobalThisOps = struct {
             .{ "escape", LegacyGlobals.escape, 1, 24 },
             .{ "unescape", LegacyGlobals.unescape, 1, 25 },
         }) |f| put(col, str(f[0]), wrapFn(f[1], f[2], f[3]));
-        GlobalStatics.attachObject(addCtor(col, "Object", V.makeCall(.{ .code = Es2025Extra.objCtor, .arity = 1, .named = GlobalStatics.OBJ_ID, .env = null }), 0));
+        const obj_ctor = V.makeCall(.{
+            .code = Es2025Extra.objCtor,
+            .arity = 1,
+            .named = GlobalStatics.OBJ_ID,
+            .env = null,
+        });
+
+        GlobalStatics.attachObject(addCtor(col, "Object", obj_ctor, 0));
         inline for (.{
             .{ "Array", Objects.arrayNew, 1, 2, 1, .arr },
             .{ "String", NumberBuiltin.stringCall, 1, 3, 2, .str_t },
             .{ "Number", NumberBuiltin.numberCall, 1, 4, 3, .num_t },
         }) |c| GlobalStatics.attachCommon(addCtor(col, c[0], wrapFn(c[1], c[2], c[3]), c[4]), c[5]);
         _ = addCtor(col, "Boolean", wrapFn(NumberBuiltin.booleanCall, 1, 5), 0);
-        put(addCtor(col, "Map", wrapFn(Collections.mapNew, 0, 6), 8), str("groupBy"), wrapFn(SetExtra.mapGroupBy, 2, 185));
+
+        const map_ctor = addCtor(col, "Map", wrapFn(Collections.mapNew, 0, 6), 8);
+        put(map_ctor, str("groupBy"), wrapFn(SetExtra.mapGroupBy, 2, 185));
         _ = addCtor(col, "Set", wrapFn(Collections.setNew, 0, 7), 9);
         inline for (.{
             "Error",
@@ -209,7 +243,13 @@ pub const GlobalThisOps = struct {
         }
 
         if (comptime feat.regex) {
-            put(addCtor(col, "RegExp", V.makeCall(.{ .code = regexCtor, .arity = 2, .named = BASE_ID + 10, .env = null }), 6), str("escape"), wrapFn(RegexEscape.escape, 1, 186));
+            const re_fn = V.makeCall(.{
+                .code = regexCtor,
+                .arity = 2,
+                .named = BASE_ID + 10,
+                .env = null,
+            });
+            put(addCtor(col, "RegExp", re_fn, 6), str("escape"), wrapFn(RegexEscape.escape, 1, 186));
         }
 
         if ((comptime feat.weak) and use_arc) {
@@ -219,7 +259,8 @@ pub const GlobalThisOps = struct {
 
         if (comptime feat.binary) {
             GlobalStatics.attachCommon(addCtor(col, "Uint8Array", wrapFn(BufferBuiltin.uint8New, 1, 13), 0), .u8a);
-            put(addCtor(col, "ArrayBuffer", wrapFn(BinaryViews.arrayBufferNew, 1, 14), 0), str("isView"), wrapFn(BinaryViews.isView, 1, 187));
+            const ab_ctor = addCtor(col, "ArrayBuffer", wrapFn(BinaryViews.arrayBufferNew, 1, 14), 0);
+            put(ab_ctor, str("isView"), wrapFn(BinaryViews.isView, 1, 187));
             _ = addCtor(col, "DataView", wrapFn(BinaryViews.dataViewNew, 1, 15), 0);
             GlobalStatics.attachCommon(addCtor(col, "Buffer", wrapFn(BufferBuiltin.bufferFrom, 1, 16), 0), .buf);
         }

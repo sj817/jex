@@ -105,6 +105,7 @@ pub const ProxyOps = struct {
             }
             return .{ .target = target, .handler = handler, .trap = trap };
         }
+
         fn invoke(self: TrapCtx, tv: V, args: []const V) ?V {
             const res = callTrap(tv, self.handler, args);
             if (pending != null) {
@@ -113,6 +114,7 @@ pub const ProxyOps = struct {
             }
             return res;
         }
+
         fn deinit(self: TrapCtx) void {
             if (self.trap) |tv| tv.drop();
             self.handler.drop();
@@ -186,7 +188,10 @@ pub const ProxyOps = struct {
         if (!p.checkRevoked()) return .undef;
         const target = p.target.read();
         defer target.drop();
-        return if (isProxy(target)) isArray(target) else boolean(target.isCol() and target.asCol().kind == .array);
+        if (isProxy(target)) {
+            return isArray(target);
+        }
+        return boolean(target.isCol() and target.asCol().kind == .array);
     }
 
     fn cleanup() void {
@@ -257,9 +262,16 @@ pub const ProxyOps = struct {
         const ctx = TrapCtx.open(proxy_v, "get") orelse return .undef;
         defer ctx.deinit();
         if (ctx.trap) |tv| {
-            const res = ctx.invoke(tv, &.{ ctx.target.read(), normalizeKey(key_v), receiver_v.read() }) orelse return .undef;
+            const res = ctx.invoke(
+                tv,
+                &.{ ctx.target.read(), normalizeKey(key_v), receiver_v.read() },
+            ) orelse return .undef;
             if (isFrozenDiff(ctx.target, key_v, res)) {
-                return dropTypeErr(res, "'get' on proxy: property is read-only and non-configurable but proxy did not return its actual value");
+                return dropTypeErr(
+                    res,
+                    "'get' on proxy: property is read-only and non-configurable " ++
+                        "but proxy did not return its actual value",
+                );
             }
             return res;
         }
@@ -273,18 +285,33 @@ pub const ProxyOps = struct {
             }
             var buf: [64]u8 = undefined;
             const k = Collection.property(key_v, &buf);
-            return if (eq(u8, k, "length")) Builtins.size(ctx.target.asCall().arity) else if (eq(u8, k, "name")) str("") else .undef;
+            if (eq(u8, k, "length")) {
+                return Builtins.size(ctx.target.asCall().arity);
+            }
+            if (eq(u8, k, "name")) {
+                return str("");
+            }
+            return .undef;
         }
         return CollectionOps.getBorrowed(ctx.target, key_v.read());
     }
-    // Borrows proxy_v, key_v, val_v, receiver_v; returns boolean success (false with pending != null on throw).
+    // Borrows proxy_v, key_v, val_v, receiver_v; returns bool (false + pending on throw).
     fn trapSet(proxy_v: V, key_v: V, val_v: V, receiver_v: V) bool {
         const ctx = TrapCtx.open(proxy_v, "set") orelse return false;
         defer ctx.deinit();
         if (ctx.trap) |tv| {
-            const res = ctx.invoke(tv, &.{ ctx.target.read(), normalizeKey(key_v), val_v.read(), receiver_v.read() }) orelse return false;
+            const res = ctx.invoke(
+                tv,
+                &.{ ctx.target.read(), normalizeKey(key_v), val_v.read(), receiver_v.read() },
+            ) orelse return false;
             if (!res.truth()) return false;
-            return if (isFrozenDiff(ctx.target, key_v, val_v)) failType("'set' on proxy: trap returned truish for read-only non-configurable property with different value") else true;
+            if (isFrozenDiff(ctx.target, key_v, val_v)) {
+                return failType(
+                    "'set' on proxy: trap returned truish for read-only " ++
+                        "non-configurable property with different value",
+                );
+            }
+            return true;
         }
         if (isProxy(ctx.target)) return trapSet(ctx.target, key_v, val_v, receiver_v);
         if (!ctx.target.isCol()) return false;
@@ -296,7 +323,12 @@ pub const ProxyOps = struct {
             }
         }
         if (comptime feat.obj_extra) {
-            return consumeBool(ReflectOps.set(&.{ ctx.target.read(), key_v.read(), val_v.read(), receiver_v.read() }));
+            return consumeBool(ReflectOps.set(&.{
+                ctx.target.read(),
+                key_v.read(),
+                val_v.read(),
+                receiver_v.read(),
+            }));
         }
         if (c.is_frozen or (c.kind == .object and !c.is_extensible and !targetHasOwn(c, key_v))) {
             return false;
@@ -312,7 +344,10 @@ pub const ProxyOps = struct {
             const res = ctx.invoke(tv, &.{ ctx.target.read(), normalizeKey(key_v) }) orelse return false;
             const found = res.truth();
             if (!found and isLockedOwn(ctx.target, key_v)) {
-                return failType("'has' on proxy: trap returned falsish for non-configurable or non-extensible target property");
+                return failType(
+                    "'has' on proxy: trap returned falsish for non-configurable " ++
+                        "or non-extensible target property",
+                );
             }
             return found;
         }
@@ -330,7 +365,10 @@ pub const ProxyOps = struct {
             const res = ctx.invoke(tv, &.{ ctx.target.read(), normalizeKey(key_v) }) orelse return false;
             if (!res.truth()) return false;
             if (isLockedOwn(ctx.target, key_v)) {
-                return failType("'deleteProperty' on proxy: trap returned truish for non-configurable or non-extensible target property");
+                return failType(
+                    "'deleteProperty' on proxy: trap returned truish for non-configurable " ++
+                        "or non-extensible target property",
+                );
             }
             return true;
         }
@@ -355,7 +393,10 @@ pub const ProxyOps = struct {
             }
             return keys;
         }
-        return if (isProxy(ctx.target)) trapOwnKeys(ctx.target) else collectTargetOwnKeys(ctx.target);
+        if (isProxy(ctx.target)) {
+            return trapOwnKeys(ctx.target);
+        }
+        return collectTargetOwnKeys(ctx.target);
     }
 
     // Borrows proxy_v and this_v; CONSUMES elements of args; returns owned V.
@@ -369,7 +410,11 @@ pub const ProxyOps = struct {
         };
         defer ctx.deinit();
         if (ctx.trap) |tv| {
-            return callTrap(tv, ctx.handler, &.{ ctx.target.read(), this_v.read(), Collection.make(true, args) });
+            return callTrap(
+                tv,
+                ctx.handler,
+                &.{ ctx.target.read(), this_v.read(), Collection.make(true, args) },
+            );
         }
         if (isProxy(ctx.target)) return trapApply(ctx.target, this_v, args);
         if (ctx.target.isCall()) return ctx.target.asCall().callWithReceiver(this_v, args);
@@ -386,12 +431,21 @@ pub const ProxyOps = struct {
         };
         defer ctx.deinit();
         if (ctx.trap) |tv| {
-            const res = ctx.invoke(tv, &.{ ctx.target.read(), Collection.make(true, args), new_target.read() }) orelse return .undef;
-            return if (isObjectLike(res)) res else dropTypeErr(res, "'construct' on proxy: trap returned non-object");
+            const res = ctx.invoke(
+                tv,
+                &.{ ctx.target.read(), Collection.make(true, args), new_target.read() },
+            ) orelse return .undef;
+            if (isObjectLike(res)) {
+                return res;
+            }
+            return dropTypeErr(res, "'construct' on proxy: trap returned non-object");
         }
         if (isProxy(ctx.target)) return trapConstruct(ctx.target, args, new_target);
         if (ctx.target.isCol() and ctx.target.asCol().is_class) {
-            return Class.invoke(.{ .kind = .construct, .slot = 0, .base = ctx.target.read(), .key = "" }, args);
+            return Class.invoke(
+                .{ .kind = .construct, .slot = 0, .base = ctx.target.read(), .key = "" },
+                args,
+            );
         }
         if (ctx.target.isCall() and ctx.target.asCall().fn_kind == .normal) {
             const inst = Collection.make(false, &.{});
@@ -421,7 +475,11 @@ pub const ProxyOps = struct {
                 return dropTypeErr(res, "'getPrototypeOf' on proxy: trap returned neither object nor null");
             }
             if (protoBlocked(ctx.target, res)) {
-                return dropTypeErr(res, "'getPrototypeOf' on proxy: proxy target is non-extensible but trap did not return its actual prototype");
+                return dropTypeErr(
+                    res,
+                    "'getPrototypeOf' on proxy: proxy target is non-extensible " ++
+                        "but trap did not return its actual prototype",
+                );
             }
             return res;
         }
@@ -442,7 +500,13 @@ pub const ProxyOps = struct {
         if (ctx.trap) |tv| {
             const res = ctx.invoke(tv, &.{ ctx.target.read(), proto_v.read() }) orelse return false;
             if (!res.truth()) return false;
-            return if (protoBlocked(ctx.target, proto_v)) failType("'setPrototypeOf' on proxy: trap returned truish for setting a new prototype on non-extensible target") else true;
+            if (protoBlocked(ctx.target, proto_v)) {
+                return failType(
+                    "'setPrototypeOf' on proxy: trap returned truish for setting " ++
+                        "a new prototype on non-extensible target",
+                );
+            }
+            return true;
         }
         if (isProxy(ctx.target)) return trapSetPrototypeOf(ctx.target, proto_v);
         if (comptime feat.obj_extra) {

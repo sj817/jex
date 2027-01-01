@@ -30,10 +30,12 @@ pub const CallableObj = struct {
     pub inline fn isStatic(self: *const CallableObj) bool {
         return self.refs == STATIC_IMMORTAL;
     }
+
     pub inline fn retain(self: *CallableObj) *CallableObj {
         if (self.refs != STATIC_IMMORTAL) self.refs += 1;
         return self;
     }
+
     pub inline fn call(self: *const CallableObj, recv: NanValue, args: []const NanValue) NanValue {
         return self.code(self.env, recv, args.ptr, @intCast(args.len));
     }
@@ -43,13 +45,29 @@ pub const CallablePool = struct {
     const max_mag: usize = 256;
     var free_head: ?*anyopaque = null;
     var free_count: usize = 0;
-    pub fn alloc(allocator: std.mem.Allocator, code: FlatCallFn, arity: u16, named: u32, env: ?*anyopaque, fn_kind: u8) !*CallableObj {
+    pub fn alloc(
+        allocator: std.mem.Allocator,
+        code: FlatCallFn,
+        arity: u16,
+        named: u32,
+        env: ?*anyopaque,
+        fn_kind: u8,
+    ) !*CallableObj {
         const obj: *CallableObj = if (free_head) |h| blk: {
             free_head = @as(*?*anyopaque, @ptrCast(@alignCast(h))).*;
             free_count -= 1;
             break :blk @ptrCast(@alignCast(h));
         } else try allocator.create(CallableObj);
-        obj.* = .{ .code = code, .env = env, .refs = 1, .named = named, .arity = arity, .fn_kind = fn_kind, .flags = 0, .reserved = 0 };
+        obj.* = .{
+            .code = code,
+            .env = env,
+            .refs = 1,
+            .named = named,
+            .arity = arity,
+            .fn_kind = fn_kind,
+            .flags = 0,
+            .reserved = 0,
+        };
         return obj;
     }
 
@@ -86,10 +104,12 @@ pub const HeapCallable = struct {
         hc.* = .{ .refs = 1, .arity = arity, .flags = 0, .code = code, .env = env };
         return hc;
     }
+
     pub inline fn retain(self: *HeapCallable) *HeapCallable {
         self.refs += 1;
         return self;
     }
+
     pub inline fn call(self: *const HeapCallable, recv: NanValue, args: []const NanValue) NanValue {
         return self.code(self.env, recv, args.ptr, @intCast(args.len));
     }
@@ -120,7 +140,8 @@ test "NanValue size, constants, and float edge cases" {
     try std.testing.expect(NanValue.sameValue(qnan1, qnan2) and std.math.isNan(qnan1.asNum()));
 }
 test "NanValue Smi arithmetic, overflow promotion, and short ASCII strings" {
-    const max_i, const min_i = .{ NanValue.fromSmi(std.math.maxInt(i32)), NanValue.fromSmi(std.math.minInt(i32)) };
+    const max_i = NanValue.fromSmi(std.math.maxInt(i32));
+    const min_i = NanValue.fromSmi(std.math.minInt(i32));
     try std.testing.expect(max_i.isSmi() and max_i.isNum() and max_i.asSmi() == std.math.maxInt(i32));
     try std.testing.expect(min_i.isSmi() and min_i.asSmi() == std.math.minInt(i32));
     const sum_ov = NanValue.add(max_i, NanValue.fromSmi(1));
@@ -131,7 +152,8 @@ test "NanValue Smi arithmetic, overflow promotion, and short ASCII strings" {
     try std.testing.expect(sub_ov.isFloat() and sub_ov.asNum() == -2147483649.0);
     try std.testing.expect(mul_ov.isFloat() and mul_ov.asNum() == 4294967294.0);
     try std.testing.expect(neg_z.isFloat() and std.math.signbit(neg_z.asNum()));
-    try std.testing.expectEqual(@as(i32, 42), NanValue.add(NanValue.fromSmi(19), NanValue.fromSmi(23)).asSmi());
+    const sum = NanValue.add(NanValue.fromSmi(19), NanValue.fromSmi(23));
+    try std.testing.expectEqual(@as(i32, 42), sum.asSmi());
     const samples = [_][]const u8{ "", "a", "hi", "jex", "code", "hello" };
     var buf: [SBO_MAX_LEN]u8 = undefined;
     for (samples) |s| {
@@ -157,7 +179,9 @@ test "NanValue 48-bit heap pointers, FlatCallFn, and ARC" {
     const col = try Collection.create(alloc, 7, 1);
     var bias: i32 = 10;
     const hc = try HeapCallable.create(alloc, flatAdder, 2, &bias);
-    const v_str, const v_col, const v_call = .{ NanValue.fromHeapStr(hs), NanValue.fromCol(col), NanValue.fromCall(hc) };
+    const v_str = NanValue.fromHeapStr(hs);
+    const v_col = NanValue.fromCol(col);
+    const v_call = NanValue.fromCall(hc);
     defer v_str.release(alloc);
     defer v_col.release(alloc);
     defer v_call.release(alloc);
@@ -203,7 +227,9 @@ test "SlicePool 32B slab and immediate 0/1/2-byte string tables" {
     const e: NanValue = .{ .bits = TAG_EMPTY_STR_FULL };
     const c1: NanValue = .{ .bits = TAG_CHAR1_STR_FULL | 'x' };
     const c2: NanValue = .{ .bits = TAG_CHAR2_STR_FULL | ((@as(u64, 'a') << 7) | 'b') };
-    try std.testing.expect(e.isStr() and !e.isNum() and c1.isStr() and !c1.isNum() and c2.isStr() and !c2.isNum());
+    try std.testing.expect(e.isStr() and !e.isNum());
+    try std.testing.expect(c1.isStr() and !c1.isNum());
+    try std.testing.expect(c2.isStr() and !c2.isNum());
 }
 
 test "internStatic caches static slices with zero heap allocation" {

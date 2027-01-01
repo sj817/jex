@@ -14,6 +14,7 @@ const FnOwnerDetach = _zls.FnOwnerDetach;
 const LangOps = _zls.LangOps;
 const Objects = _zls.Objects;
 const Pack = _zls.Pack;
+const ProtoSlackIC = _zls.ProtoSlackIC;
 const V = _zls.V;
 const boolean = _zls.boolean;
 const str = _zls.str;
@@ -28,7 +29,7 @@ pub const FnProtoLookup = struct {
 
     fn nextProto(cur: *Collection) ?*Collection {
         if (!cur.has_proto) return null;
-        const pslot = cur.lookup("\x00proto") orelse return null;
+        const pslot = cur.lookup("\x00proto") orelse return ProtoSlackIC.getProto(cur);
         if (pslot.*.isCol() and pslot.asCol().kind == .object) return pslot.asCol();
         if (pslot.*.isCall()) return getProps(pslot.asCall());
         return null;
@@ -43,6 +44,7 @@ pub const FnProtoLookup = struct {
             if (p.lookup(key)) |sl| return sl;
             cur = nextProto(p);
         }
+
         return null;
     }
 
@@ -54,16 +56,24 @@ pub const FnProtoLookup = struct {
             if (p.lookupSymbol(sym_id)) |sl| return sl;
             cur = nextProto(p);
         }
+
         return null;
     }
 
     fn lookupProtoProp(receiver: V, obj: *Collection, key: []const u8) ?V {
         if (key.len > 0 and key[0] == 0) return null;
         var cur = nextProto(obj);
+        const first = cur orelse return null;
+        if (ProtoSlackIC.lookupProtoHit(first.id, key)) |hv| return hv;
+
         var depth: usize = 0;
         while (cur) |p| : (depth += 1) {
             if (depth >= 32) return null;
-            if (p.lookup(key)) |sl| return sl.read();
+            if (p.lookup(key)) |sl| {
+                ProtoSlackIC.recordProtoHit(first.id, key, p, p.slotIndex(sl));
+                return sl.read();
+            }
+
             if (comptime feat.obj_extra) {
                 if (p.has_weak and eq(u8, key, "constructor")) {
                     if (Es2025Extra.lookupWeakCtor(p.id)) |wc| return wc;
@@ -195,27 +205,68 @@ pub const FnProtoLookup = struct {
             const cfg = !p.is_sealed and !p.is_frozen;
             if (p.lookup(key)) |sl| {
                 const is_enum = !eq(u8, key, "prototype");
-                return Collection.make(false, &.{ str("value"), rehydrateOwner(sl.*, V.makeCall(c)), str("writable"), boolean(wr), str("enumerable"), boolean(is_enum), str("configurable"), boolean(cfg) });
+                const v = rehydrateOwner(sl.*, V.makeCall(c));
+                return Collection.make(false, &.{
+                    str("value"),
+                    v,
+                    str("writable"),
+                    boolean(wr),
+                    str("enumerable"),
+                    boolean(is_enum),
+                    str("configurable"),
+                    boolean(cfg),
+                });
             }
             const g = LangOps.lookupAccessor(p, "\x00g:", key);
             const s = LangOps.lookupAccessor(p, "\x00s:", key);
             if (g != null or s != null) {
                 return Collection.make(false, &.{
-                    str("get"),          if (g) |gv| rehydrateOwner(gv.*, V.makeCall(c)) else .undef,
-                    str("set"),          if (s) |sv| rehydrateOwner(sv.*, V.makeCall(c)) else .undef,
-                    str("enumerable"),   boolean(true),
-                    str("configurable"), boolean(cfg),
+                    str("get"),
+                    if (g) |gv| rehydrateOwner(gv.*, V.makeCall(c)) else .undef,
+                    str("set"),
+                    if (s) |sv| rehydrateOwner(sv.*, V.makeCall(c)) else .undef,
+                    str("enumerable"),
+                    boolean(true),
+                    str("configurable"),
+                    boolean(cfg),
                 });
             }
         }
         if (eq(u8, key, "length")) {
-            return Collection.make(false, &.{ str("value"), Builtins.size(c.arity), str("writable"), boolean(false), str("enumerable"), boolean(false), str("configurable"), boolean(true) });
+            return Collection.make(false, &.{
+                str("value"),
+                Builtins.size(c.arity),
+                str("writable"),
+                boolean(false),
+                str("enumerable"),
+                boolean(false),
+                str("configurable"),
+                boolean(true),
+            });
         }
         if (eq(u8, key, "name")) {
-            return Collection.make(false, &.{ str("value"), str(""), str("writable"), boolean(false), str("enumerable"), boolean(false), str("configurable"), boolean(true) });
+            return Collection.make(false, &.{
+                str("value"),
+                str(""),
+                str("writable"),
+                boolean(false),
+                str("enumerable"),
+                boolean(false),
+                str("configurable"),
+                boolean(true),
+            });
         }
         if (eq(u8, key, "prototype")) {
-            return Collection.make(false, &.{ str("value"), ensurePrototype(c), str("writable"), boolean(true), str("enumerable"), boolean(false), str("configurable"), boolean(false) });
+            return Collection.make(false, &.{
+                str("value"),
+                ensurePrototype(c),
+                str("writable"),
+                boolean(true),
+                str("enumerable"),
+                boolean(false),
+                str("configurable"),
+                boolean(false),
+            });
         }
         return .undef;
     }

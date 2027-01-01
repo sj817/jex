@@ -45,6 +45,7 @@ const NetSocketObj = _zls.NetSocketObj;
 const NodeStreamObj = _zls.NodeStreamObj;
 const PromiseState = _zls.PromiseState;
 const PropIndex = _zls.PropIndex;
+const ProtoSlackIC = _zls.ProtoSlackIC;
 const ProxyObj = _zls.ProxyObj;
 const ReadlineObj = _zls.ReadlineObj;
 const RegexObject = _zls.RegexObject;
@@ -82,6 +83,7 @@ pub const CollectionBuilders = struct {
             buf[i * 2] = kbuf[i].read();
             buf[i * 2 + 1] = self.items[i];
         }
+        const old_shape = self.shape_id;
         self.freeItems();
         self.items = buf;
         self.cap = @intCast(n * 2);
@@ -98,6 +100,7 @@ pub const CollectionBuilders = struct {
             }
             pr.drop();
         }
+        ProtoSlackIC.materializeOnDeopt(self, old_shape);
     }
 
     fn allocItems(self: *Collection, len: usize) void {
@@ -123,7 +126,10 @@ pub const CollectionBuilders = struct {
     fn reserveItems(self: *Collection, need: usize) void {
         const cur_cap: usize = if (self.cap > 0) self.cap else self.items.len;
         if (need <= cur_cap) return;
-        var next_cap: usize = if (cur_cap == 0) (if (self.kind == .object) @as(usize, 8) else @as(usize, 4)) else cur_cap * 2;
+        var next_cap: usize = if (cur_cap == 0) cap_blk: {
+            if (self.kind == .object) break :cap_blk @as(usize, 8);
+            break :cap_blk @as(usize, 4);
+        } else cur_cap * 2;
         while (next_cap < need) next_cap *= 2;
         if (self.inline_attached) {
             const buf = allocator.alloc(V, next_cap) catch @panic("out of memory");
@@ -167,12 +173,16 @@ pub const CollectionBuilders = struct {
 
     fn appendPair(self: *Collection, key: V, value: V) void {
         if ((comptime feat.symbol) and self.kind == .object and key.isCol() and key.asCol().kind == .symbol) {
-            if (self.isDense() or (Collection.use_dense_vals and self.items.len == 0 and self.shape_id != 0 and !self.has_accessor and !self.has_proto)) {
+            const is_empty_dense = Collection.use_dense_vals and self.items.len == 0 and
+                self.shape_id != 0 and !self.has_accessor and !self.has_proto;
+            if (self.isDense() or is_empty_dense) {
                 return appendSymbolSide(self, key, value);
             }
         }
         if (self.kind == .object and self.isDense()) {
-            if (key.isStr() and self.items.len < ShapeTable.max_dense_props and !ShapeTable.isUnsafeSpecialKey(key.asStr().bytes)) {
+            if (key.isStr() and self.items.len < ShapeTable.max_dense_props and
+                !ShapeTable.isUnsafeSpecialKey(key.asStr().bytes))
+            {
                 const ns = ShapeTable.transition(self.shape_id, key.asStr().bytes);
                 if (ns != ShapeTable.dict_shape) {
                     key.drop();
@@ -182,7 +192,9 @@ pub const CollectionBuilders = struct {
                 }
             }
             self.ensurePairs();
-        } else if (Collection.use_dense_vals and self.kind == .object and self.items.len == 0 and self.shape_id != 0 and !self.has_accessor and !self.has_proto) {
+        } else if (Collection.use_dense_vals and self.kind == .object and self.items.len == 0 and
+            self.shape_id != 0 and !self.has_accessor and !self.has_proto)
+        {
             if (key.isStr() and !ShapeTable.isUnsafeSpecialKey(key.asStr().bytes)) {
                 const ns = ShapeTable.transition(self.shape_id, key.asStr().bytes);
                 if (ns != ShapeTable.dict_shape) {
@@ -201,16 +213,24 @@ pub const CollectionBuilders = struct {
         if (self.kind == .object) {
             if (key.isStr()) {
                 const kb = key.asStr().bytes;
+                const prev_shape = self.shape_id;
                 self.noteSpecialKey(kb);
                 if (self.shape_id != 0) {
                     self.shape_id = ShapeTable.transition(self.shape_id, kb);
+                }
+                if (prev_shape != 0 and self.shape_id == 0 and !std.mem.eql(u8, kb, "\x00proto")) {
+                    ProtoSlackIC.materializeOnDeopt(self, prev_shape);
                 }
                 if (self.data.prop_index) |pi| {
                     pi.put(self.items, kb, @intCast(len >> 1));
                 } else if (self.items.len >= PropIndex.threshold_items) {
                     self.data.prop_index = PropIndex.createFor(self.items);
                 }
-            } else self.shape_id = 0;
+            } else {
+                const prev_shape = self.shape_id;
+                self.shape_id = 0;
+                ProtoSlackIC.materializeOnDeopt(self, prev_shape);
+            }
         }
     }
 
@@ -223,8 +243,10 @@ pub const CollectionBuilders = struct {
             std.mem.copyForwards(V, self.items[idx .. idx + tail], self.items[idx + 2 ..]);
         }
         self.items = self.items.ptr[0 .. self.items.len - 2];
+        const prev_shape = self.shape_id;
         self.invalidateIndex();
         self.shape_id = 0;
+        ProtoSlackIC.materializeOnDeopt(self, prev_shape);
     }
 
     fn make(array: bool, items: []const V) V {
@@ -270,7 +292,12 @@ pub const CollectionBuilders = struct {
         next_id.* += 1;
         const self = create(.iterator, 0, next_id.*);
         const state = allocator.create(IterState) catch @panic("out of memory");
-        state.* = .{ .regex = re, .input_v = input_v.read(), .input_u16 = Builtins.units(input_v.asStr().bytes), .cursor = start_pos };
+        state.* = .{
+            .regex = re,
+            .input_v = input_v.read(),
+            .input_u16 = Builtins.units(input_v.asStr().bytes),
+            .cursor = start_pos,
+        };
         self.data = .{ .iter = state };
         return V.makeCol(self);
     }
@@ -294,7 +321,12 @@ pub const CollectionBuilders = struct {
         return V.makeCol(&af.shell);
     }
 
-    fn makeAsyncFrame(slot_count: usize, frame: Frame, out: ?*Collection, step_fn: *const fn (*Collection) void) V {
+    fn makeAsyncFrame(
+        slot_count: usize,
+        frame: Frame,
+        out: ?*Collection,
+        step_fn: *const fn (*Collection) void,
+    ) V {
         return initEmbeddedAsyncFrame(AsyncFrame.alloc(slot_count, frame, out, step_fn));
     }
 

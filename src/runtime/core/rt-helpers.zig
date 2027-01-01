@@ -26,7 +26,11 @@ pub const RtHelpers = struct {
     var pending_callbacks: std.ArrayList(PendingCall) = .empty;
 
     fn scheduleCallback(cb: V, arg_v: ?V) void {
-        pending_callbacks.append(allocator, .{ .cb = cb.read(), .arg = if (arg_v) |a| a.read() else null }) catch @panic("out of memory");
+        const arg_copy = if (arg_v) |a| a.read() else null;
+        pending_callbacks.append(
+            allocator,
+            .{ .cb = cb.read(), .arg = arg_copy },
+        ) catch @panic("out of memory");
     }
 
     fn hasPendingCalls() bool {
@@ -62,7 +66,10 @@ pub const RtHelpers = struct {
     }
 
     fn dupeBytes(alloc: std.mem.Allocator, s: []const u8) []u8 {
-        return if (s.len == 0) &.{} else alloc.dupe(u8, s) catch @panic("out of memory");
+        if (s.len == 0) {
+            return &.{};
+        }
+        return alloc.dupe(u8, s) catch @panic("out of memory");
     }
 
     fn freeBytes(alloc: std.mem.Allocator, s: []u8) void {
@@ -102,7 +109,13 @@ pub const RtHelpers = struct {
     }
 
     fn reachesLists(lists: anytype, target: *Collection) bool {
-        inline for (lists) |items| for (items) |v| if (v.storage()) |n| if (n.reaches(target)) return true;
+        inline for (lists) |items| {
+            for (items) |v| {
+                if (v.storage()) |n| {
+                    if (n.reaches(target)) return true;
+                }
+            }
+        }
         return false;
     }
 
@@ -142,15 +155,33 @@ pub const RtHelpers = struct {
         return Callable.makeKind(code, arity, 0, vals, kind);
     }
 
-    fn selfClosure(code: *const fn (Frame) V, arity: usize, self_env: ?*Collection, env_slice: []const V, kind: Callable.FnKind) V {
+    fn selfClosure(
+        code: *const fn (Frame) V,
+        arity: usize,
+        self_env: ?*Collection,
+        env_slice: []const V,
+        kind: Callable.FnKind,
+    ) V {
         if (self_env) |e| {
-            return V.makeCall(.{ .code = code, .arity = @intCast(@min(arity, 65535)), .named = 0, .env = e.read().asCol(), .fn_kind = kind });
+            return V.makeCall(.{
+                .code = code,
+                .arity = @intCast(@min(arity, 65535)),
+                .named = 0,
+                .env = e.read().asCol(),
+                .fn_kind = kind,
+            });
         }
         return cloneClosure(code, arity, env_slice, kind);
     }
 
     fn bindClosure(code: *const fn (Frame) V, arity: usize, env_v: V, kind: Callable.FnKind) V {
-        return V.makeCall(.{ .code = code, .arity = @intCast(@min(arity, 65535)), .named = 0, .env = env_v.asCol(), .fn_kind = kind });
+        return V.makeCall(.{
+            .code = code,
+            .arity = @intCast(@min(arity, 65535)),
+            .named = 0,
+            .env = env_v.asCol(),
+            .fn_kind = kind,
+        });
     }
 
     fn throwCodeError(name: []const u8, code: []const u8, msg: []const u8) V {
@@ -284,7 +315,10 @@ pub const RtHelpers = struct {
                 return true;
             }
         }
-        _ = Flow.throwError("TypeError", "The \"chunk\" argument must be of type string or an instance of Buffer or Uint8Array");
+        _ = Flow.throwError(
+            "TypeError",
+            "The \"chunk\" argument must be of type string or an instance of Buffer or Uint8Array",
+        );
         return false;
     }
 
@@ -320,7 +354,11 @@ pub const NetEventList = struct {
     }
 
     fn reaches(self: *const NetEventList, target: *Collection) bool {
-        for (self.items.items) |it| if (it.cb.storage()) |n| if (n.reaches(target)) return true;
+        for (self.items.items) |it| {
+            if (it.cb.storage()) |n| {
+                if (n.reaches(target)) return true;
+            }
+        }
         return false;
     }
 
@@ -412,7 +450,11 @@ pub const NetEventList = struct {
 
     fn addEntry(self: *NetEventList, cb: V, once_flag: bool, prepend: bool) void {
         if (prepend) {
-            self.items.insert(allocator, 0, .{ .cb = cb.read(), .once = once_flag }) catch @panic("out of memory");
+            self.items.insert(
+                allocator,
+                0,
+                .{ .cb = cb.read(), .once = once_flag },
+            ) catch @panic("out of memory");
         } else {
             self.add(cb, once_flag);
         }
@@ -427,7 +469,13 @@ pub const NetEventList = struct {
         return false;
     }
 
-    fn applyMethod(comptime op: []const u8, base: V, args: []const V, names: []const []const u8, lists: []NetEventList) V {
+    fn applyMethod(
+        comptime op: []const u8,
+        base: V,
+        args: []const V,
+        names: []const []const u8,
+        lists: []NetEventList,
+    ) V {
         const ev = Builtins.arg(args, 0);
         const cb = Builtins.arg(args, 1);
         if (!ev.isStr() or !cb.isCall()) {
