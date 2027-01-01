@@ -12,6 +12,7 @@ import {
 import { decomposeStructArrays } from '../midend/soa.ts'
 import { scalarReplaceAggregates } from '../midend/sra.ts'
 import { pruneUnreachableFunctions, treeShake } from '../midend/tree-shake.ts'
+import { applyClassGenPush } from './class-gen-push.ts'
 import { collectFeatures } from './features.ts'
 import { compileAsyncFunction, compileTopLevelAsync } from './lower-async.ts'
 import {
@@ -340,6 +341,7 @@ export function lower(
   })
   setRegexAotEmitterEnabled(true)
   const graph = link(file, source, { builtinCompat })
+  applyClassGenPush(graph)
   const declared = collectDeclaredMethods(graph.units)
   const state: CompilerState = {
     noArc,
