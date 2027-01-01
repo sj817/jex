@@ -148,7 +148,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 }
 
 pub fn fail(msg: []const u8) noreturn {
-    std.debug.print("Jex 0.1 unsupported: {s}\n", .{msg});
+    std.debug.print("Jex 0.2 unsupported: {s}\n", .{msg});
     std.process.exit(2);
 }
 
