@@ -193,9 +193,9 @@ function ensureGeneratorCompiler(work: string): { compiler: string; hit: boolean
 }
 
 const HELP = [
-  'jex build <file.ts|file.js> [-o output] [--fast | --dev] [--no-arc] [--no-builtin-compat] [--memory-stats] [--no-cache]',
-  'jex check <file> [--no-arc] [--no-builtin-compat]',
-  'jex emit-zig <file> -o output.zig [--no-arc] [--no-builtin-compat] [--memory-stats]',
+  'jex build <file.ts|file.js> [-o output] [--fast | --dev] [--no-arc] [--strict-acyclic] [--no-builtin-compat] [--memory-stats] [--no-cache]',
+  'jex check <file> [--no-arc] [--strict-acyclic] [--no-builtin-compat]',
+  'jex emit-zig <file> -o output.zig [--no-arc] [--strict-acyclic] [--no-builtin-compat] [--memory-stats]',
   'jex clean',
 ].join(String.fromCharCode(10))
 
@@ -286,6 +286,7 @@ async function main([cmd, file, ...options]: string[]) {
     return clean()
   }
   const noArc = options.includes('--no-arc')
+  const strictAcyclic = options.includes('--strict-acyclic')
   const stats = options.includes('--memory-stats')
   const fast = options.includes('--fast')
   const dev = options.includes('--dev')
@@ -293,6 +294,7 @@ async function main([cmd, file, ...options]: string[]) {
   const builtinCompat = !options.includes('--no-builtin-compat')
   const flags = new Set([
     '--no-arc',
+    '--strict-acyclic',
     '--memory-stats',
     '--fast',
     '--dev',
@@ -333,7 +335,7 @@ async function main([cmd, file, ...options]: string[]) {
     throw Error('expected a JS or TS file')
   }
 
-  const ir = lower(file, undefined, { noArc, builtinCompat })
+  const ir = lower(file, undefined, { noArc, builtinCompat, strictAcyclic })
   const summary = `${ir.modules} modules, ${ir.removed} unused functions removed`
   if (cmd === 'check') {
     return console.log(`Jex subset check passed: ${summary}`)

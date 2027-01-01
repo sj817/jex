@@ -3,6 +3,7 @@
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
+const feat = _zls.feat;
 const Builtins = _zls.Builtins;
 const Collection = _zls.Collection;
 const Flow = _zls.Flow;
@@ -125,9 +126,11 @@ pub const EventTargetObj = struct {
 
     fn addEntry(self: *EventTargetObj, owner: *Collection, ev_type: []const u8, listener: V, once_flag: bool) void {
         for (self.entries.items) |item| if (std.mem.eql(u8, item.ev_type, ev_type) and V.same(item.listener, listener)) return;
-        if (listener.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(owner)) fail("cyclic reference");
+        if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+            if (listener.storage()) |node| {
+                Collection.epoch += 1;
+                if (node.reaches(owner)) fail("cyclic reference");
+            }
         }
         self.entries.append(allocator, .{ .ev_type = allocator.dupe(u8, ev_type) catch @panic("out of memory"), .listener = listener.read(), .once = once_flag }) catch @panic("out of memory");
     }

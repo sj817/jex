@@ -58,18 +58,21 @@ pub const ContainerCycle = struct {
     }
 
     fn checkCycleNamed(self: *Collection, edge: []const u8, value: V) void {
+        if (comptime !(@hasDecl(feat, "strict_acyclic") and feat.strict_acyclic)) return;
         if (findCycleNode(self, value)) |node| {
             @call(.never_inline, failCycleImpl, .{ kindLabel(self), edge, self, node, value.isCall() });
         }
     }
 
     fn checkCycleIdx(self: *Collection, idx: usize, value: V) void {
+        if (comptime !(@hasDecl(feat, "strict_acyclic") and feat.strict_acyclic)) return;
         if (findCycleNode(self, value)) |node| {
             @call(.never_inline, failCycleIdx, .{ self, idx, node, value.isCall() });
         }
     }
 
     fn checkCycle(self: *Collection, value: V) void {
+        if (comptime !(@hasDecl(feat, "strict_acyclic") and feat.strict_acyclic)) return;
         checkCycleNamed(self, "", value);
     }
 

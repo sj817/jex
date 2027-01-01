@@ -3,6 +3,7 @@
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
+const feat = _zls.feat;
 const AlsHooksMod = _zls.AlsHooksMod;
 const ArrayBufferObj = _zls.ArrayBufferObj;
 const BinaryViews = _zls.BinaryViews;
@@ -314,9 +315,11 @@ pub const NodeDiagChannel = struct {
 
     fn addSubscriber(col: *Collection, on_msg: V) V {
         if (!requireSub(on_msg)) return .undef;
-        if (on_msg.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(col)) fail("cyclic reference");
+        if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+            if (on_msg.storage()) |node| {
+                Collection.epoch += 1;
+                if (node.reaches(col)) fail("cyclic reference");
+            }
         }
         col.data.diag_channel.?.subscribers.append(allocator, on_msg.read()) catch @panic("out of memory");
         return .undef;

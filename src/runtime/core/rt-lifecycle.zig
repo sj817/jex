@@ -12,6 +12,7 @@ const CallableProps = _zls.CallableProps;
 const Collection = _zls.Collection;
 const CollectionPool = _zls.CollectionPool;
 const ConsoleExtra = _zls.ConsoleExtra;
+const CycleGc = _zls.CycleGc;
 const EventLoop = _zls.EventLoop;
 const Flow = _zls.Flow;
 const FsFdTable = _zls.FsFdTable;
@@ -85,9 +86,16 @@ fn argument(i: usize) V {
     return if (i < a.len) str(a[i]) else V.undef;
 }
 
+const CycleGcCleanup = struct {
+    fn cleanup() void {
+        CycleGc.drainAll();
+        CycleGc.cleanup();
+    }
+};
+
 fn runCleanup() void {
     dropGlobals();
-    inline for (.{ .{ feat.proc_more, ProcessExtra39 }, .{ feat.process_binding, NodeProcessBinding }, .{ feat.napi, NodeNapi }, .{ feat.async_rt, PerfHist }, .{ feat.http_node, NodeHttpAgent }, .{ feat.net or feat.mc, NodeNetWt39 }, .{ feat.sqlite, NodeSqlite }, .{ feat.brotli, NodeZlibBrotli }, .{ feat.events, ProcessEvents }, .{ feat.binary, ObjectUrlRegistry }, .{ feat.fs_os, NodeFs37 }, .{ feat.fs_os, FsFdTable }, .{ feat.regex, RegexCache }, .{ feat.proxy, ProxyOps }, .{ feat.weak, WeakRuntime }, .{ feat.symbol, SymbolRuntime }, .{ feat.util_web, ConsoleExtra }, .{ feat.util_web, NodeTtyStreams }, .{ feat.als_diag, AsyncHooksRuntime }, .{ feat.mod_builtin, NodeModuleHooks }, .{ @hasDecl(ProcessBuiltin, "cleanup"), ProcessBuiltin }, .{ true, CallStack }, .{ true, Objects }, .{ true, CallableProps }, .{ true, CollectionPool }, .{ true, Collection }, .{ true, SlicePool }, .{ true, CallablePool }, .{ @hasDecl(JsonBuiltin, "cleanup"), JsonBuiltin }, .{ true, String } }) |e| if (comptime e[0]) e[1].cleanup();
+    inline for (.{ .{ feat.proc_more, ProcessExtra39 }, .{ feat.process_binding, NodeProcessBinding }, .{ feat.napi, NodeNapi }, .{ feat.async_rt, PerfHist }, .{ feat.http_node, NodeHttpAgent }, .{ feat.net or feat.mc, NodeNetWt39 }, .{ feat.sqlite, NodeSqlite }, .{ feat.brotli, NodeZlibBrotli }, .{ feat.events, ProcessEvents }, .{ feat.binary, ObjectUrlRegistry }, .{ feat.fs_os, NodeFs37 }, .{ feat.fs_os, FsFdTable }, .{ feat.regex, RegexCache }, .{ feat.proxy, ProxyOps }, .{ feat.weak, WeakRuntime }, .{ feat.symbol, SymbolRuntime }, .{ feat.util_web, ConsoleExtra }, .{ feat.util_web, NodeTtyStreams }, .{ feat.als_diag, AsyncHooksRuntime }, .{ feat.mod_builtin, NodeModuleHooks }, .{ @hasDecl(ProcessBuiltin, "cleanup"), ProcessBuiltin }, .{ true, CallStack }, .{ true, Objects }, .{ true, CallableProps }, .{ use_arc, CycleGcCleanup }, .{ true, CollectionPool }, .{ true, Collection }, .{ true, SlicePool }, .{ true, CallablePool }, .{ @hasDecl(JsonBuiltin, "cleanup"), JsonBuiltin }, .{ true, String } }) |e| if (comptime e[0]) e[1].cleanup();
 }
 
 pub fn main(init: std.process.Init.Minimal) !void {

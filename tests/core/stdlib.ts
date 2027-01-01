@@ -54,11 +54,16 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
     })
   }
 
-  checkCollections('tests/fixtures/array-extra-write.ts', [], [[], ['long']], async (arrWrite) => {
-    for (const arg of ['unshift-cycle', 'splice-cycle', 'fill-cycle']) {
-      await rejectCall(arrWrite, arg, /cyclic reference/)
-    }
-  })
+  checkCollections(
+    'tests/fixtures/array-extra-write.ts',
+    ['--strict-acyclic'],
+    [[], ['long']],
+    async (arrWrite) => {
+      for (const arg of ['unshift-cycle', 'splice-cycle', 'fill-cycle']) {
+        await rejectCall(arrWrite, arg, /cyclic reference/)
+      }
+    },
+  )
   for (const call of [
     'a.reverse()',
     'a.sort()',
@@ -92,9 +97,14 @@ export function stdlibExtraTests(hooks: RunnerHooks) {
     })
   }
 
-  checkCollections('tests/fixtures/assign-date-write.ts', [], [[], ['long']], async (dateWrite) => {
-    await rejectCall(dateWrite, 'assign-cycle', /cyclic reference/)
-  })
+  checkCollections(
+    'tests/fixtures/assign-date-write.ts',
+    ['--strict-acyclic'],
+    [[], ['long']],
+    async (dateWrite) => {
+      await rejectCall(dateWrite, 'assign-cycle', /cyclic reference/)
+    },
+  )
   for (const call of ['d.setTime(0)', 'd.setUTCFullYear(2025)', 'd.setHours(1)']) {
     assert.throws(
       () => lower('noarc-date.ts', `const d = new Date(0); ${call}`, { noArc: true }),
@@ -168,12 +178,17 @@ function perfPhase3Tests({ checkCollections }: RunnerHooks) {
 
 function perfPhase4Tests({ compare, checkCollections, rejectCall }: RunnerHooks) {
   compare('examples/unboxed-compat-57.ts')
-  checkCollections('tests/fixtures/perf-phase4-57.ts', [], [[], ['long']], async (bin) => {
-    await rejectCall(bin, 'xray-obj', /cyclic reference: Object\.res -> Object\.req/)
-    await rejectCall(bin, 'xray-self', /cyclic reference: Object\.self -> self/)
-    await rejectCall(bin, 'xray-fn', /cyclic reference: Function\.back -> self/)
-    await rejectCall(bin, 'xray-arr', /cyclic reference: Array\[0\] -> self/)
-  })
+  checkCollections(
+    'tests/fixtures/perf-phase4-57.ts',
+    ['--strict-acyclic'],
+    [[], ['long']],
+    async (bin) => {
+      await rejectCall(bin, 'xray-obj', /cyclic reference: Object\.res -> Object\.req/)
+      await rejectCall(bin, 'xray-self', /cyclic reference: Object\.self -> self/)
+      await rejectCall(bin, 'xray-fn', /cyclic reference: Function\.back -> self/)
+      await rejectCall(bin, 'xray-arr', /cyclic reference: Array\[0\] -> self/)
+    },
+  )
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/perf-phase4-57-noarc.ts', flags, [[], ['long']])
   }
@@ -210,10 +225,12 @@ function asyncTests({ compare, checkCollections, rejectCall, checkUncaught }: Ru
   compare('examples/async.ts', [], ['Zoe'])
   checkCollections('tests/fixtures/promise.ts', [], [[], ['long']], async (binary) => {
     await rejectCall(binary, 'unbound', /promise methods require direct calls/)
-    await rejectCall(binary, 'self-await', /cyclic reference/)
     await checkUncaught(binary, 'uncaught-reject', /Uncaught Error: unhandled-boom/)
     await checkUncaught(binary, 'uncaught-async', /Uncaught Error: async-boom/)
     await checkUncaught(binary, 'uncaught-mt', /Uncaught Error: mt-boom/)
+  })
+  checkCollections('tests/fixtures/promise.ts', ['--strict-acyclic'], [[]], async (binary) => {
+    await rejectCall(binary, 'self-await', /cyclic reference/)
   })
   for (const code of [
     'new Promise(() => {})',

@@ -120,7 +120,7 @@ export function stage34CSraSoaDefineIc64Tests({
   rejectCall,
 }: RunnerHooks) {
   compare('examples/c-sra-soa-defineic-64.ts', [])
-  checkCollections('tests/fixtures/c-sra-soa-64.ts', [], [[]], async (binary) => {
+  checkCollections('tests/fixtures/c-sra-soa-64.ts', ['--strict-acyclic'], [[]], async (binary) => {
     await rejectCall(binary, 'self-cycle', /cyclic reference/)
     await rejectCall(binary, 'indirect-cycle', /cyclic reference/)
   })

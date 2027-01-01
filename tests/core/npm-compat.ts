@@ -247,10 +247,17 @@ export function stage20FnPropsProtoTests({
     checkCollections('tests/fixtures/fn-props-proto-48-noarc.ts', flags, [[], ['long']])
   }
   checkCollections('tests/fixtures/fn-props-proto-48.ts', [], [[], ['long']], async (bin) => {
-    await rejectCall(bin, 'fn-cycle', /cyclic reference/)
-    await rejectCall(bin, 'assign-cycle', /cyclic reference/)
     await checkUncaught(bin, 'proto-cycle', /Uncaught TypeError: Cyclic __proto__/)
   })
+  checkCollections(
+    'tests/fixtures/fn-props-proto-48.ts',
+    ['--strict-acyclic'],
+    [[]],
+    async (bin) => {
+      await rejectCall(bin, 'fn-cycle', /cyclic reference/)
+      await rejectCall(bin, 'assign-cycle', /cyclic reference/)
+    },
+  )
 }
 
 export function stage21WebIdiomsTests({ compare, checkCollections, rejectCall }: RunnerHooks) {
@@ -258,10 +265,15 @@ export function stage21WebIdiomsTests({ compare, checkCollections, rejectCall }:
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/web-idioms-49-noarc.ts', flags, [[], ['long']])
   }
-  checkCollections('tests/fixtures/web-idioms-49.ts', [], [[], ['long']], async (bin) => {
-    await rejectCall(bin, 'class-self', /cyclic reference/)
-    await rejectCall(bin, 'self-fn-cycle', /cyclic reference/)
-  })
+  checkCollections(
+    'tests/fixtures/web-idioms-49.ts',
+    ['--strict-acyclic'],
+    [[], ['long']],
+    async (bin) => {
+      await rejectCall(bin, 'class-self', /cyclic reference/)
+      await rejectCall(bin, 'self-fn-cycle', /cyclic reference/)
+    },
+  )
 }
 
 export function stage22RouteATests({ tmp, add, pass, compare, checkCollections }: RunnerHooks) {

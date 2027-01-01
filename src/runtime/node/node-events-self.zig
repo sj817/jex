@@ -2,6 +2,7 @@
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const use_arc = _zls.use_arc;
+const feat = _zls.feat;
 const Collection = _zls.Collection;
 const EventEmitterObj = _zls.EventEmitterObj;
 const EventKey = _zls.EventKey;
@@ -100,8 +101,11 @@ pub const NodeEventsSelf = struct {
                 } else det.drop();
             }
             if (!item.detached) {
-                item.key.deinit();
-                fail("cyclic reference");
+                if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+                    item.key.deinit();
+                    fail("cyclic reference");
+                }
+                item.fn_val = fn_val.read();
             }
         } else item.fn_val = fn_val.read();
         if (prepend) self.listeners.insert(allocator, 0, item) catch @panic("out of memory") else self.listeners.append(allocator, item) catch @panic("out of memory");

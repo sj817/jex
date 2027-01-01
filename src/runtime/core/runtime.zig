@@ -7,6 +7,7 @@ const BigIntBuiltin = _zls.BigIntBuiltin;
 const Builtins = _zls.Builtins;
 const CallablePool = _zls.CallablePool;
 const Collection = _zls.Collection;
+const CycleGc = _zls.CycleGc;
 const NumberBuiltin = _zls.NumberBuiltin;
 const Ops = _zls.Ops;
 const ProxyOps = _zls.ProxyOps;
@@ -37,7 +38,7 @@ const two_ascii = &ValueNanbox.TWO_ASCII;
 
 pub const StaticStr = ValueNanbox.StaticStr;
 pub const SliceObj = ValueNanbox.SliceObj;
-pub const CallableObj = struct { refs: u32 = 1, pad: u32 = 0, c: Callable };
+pub const CallableObj = struct { refs: u32 = 1, pad: u32 = 0, c: Callable }; // pad doubles as CycleGc trial refcount
 pub var allocated: usize = 0;
 pub var freed: usize = 0;
 pub var live_bytes: usize = 0;
@@ -270,6 +271,11 @@ pub const V = extern struct {
                 if (o.refs == 0) {
                     if (o.c.env) |e| e.drop();
                     CallablePool.recycle(o);
+                } else if (o.c.env) |e| {
+                    if (!CycleGc.collecting and (e.inline_bucket & CycleGc.PURPLE_BIT) == 0 and !CycleGc.isAcyclic(e)) {
+                        @branchHint(.cold);
+                        CycleGc.possibleRoot(e);
+                    }
                 }
             },
             else => {},
@@ -486,7 +492,6 @@ pub const Flow = struct {
 };
 
 pub var allocator: std.mem.Allocator = undefined;
-
 pub var global_io: std.Io = undefined;
 pub var output: *std.Io.Writer = undefined;
 

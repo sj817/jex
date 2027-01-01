@@ -193,14 +193,27 @@ async function verifyRaw16ModuleBuild(root: string, pass: (label: string) => voi
     assert.equal(ver.stdout, '18.4.5\n')
     assertZeroLeak(ver.stderr, 'marked raw 16-module --version')
 
-    const cyc = spawnSync(exe, ['-s', '# cycle'], {
+    const exeStrict = join(workDir, `marked-raw-strict${win ? '.exe' : ''}`)
+    await runOk(process.execPath, [
+      cli,
+      'build',
+      join(workDir, 'bin', 'marked.js'),
+      '--no-builtin-compat',
+      '--strict-acyclic',
+      '--memory-stats',
+      '-o',
+      exeStrict,
+    ])
+    const cyc = spawnSync(exeStrict, ['-s', '# cycle'], {
       cwd: workDir,
       encoding: 'utf8',
       timeout: 60000,
     })
     assert.notEqual(cyc.status, 0)
     assert.match(cyc.stderr, /cyclic reference/)
-    pass('marked@18.4.5 raw 16-module --no-builtin-compat build, exit(0) 0-leak & cycle guard')
+    pass(
+      'marked@18.4.5 raw 16-module --no-builtin-compat build, exit(0) 0-leak & strict cycle guard',
+    )
   } finally {
     rmSync(workDir, { recursive: true, force: true })
   }

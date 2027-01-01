@@ -325,13 +325,14 @@ function collectReferencedGlobals(functions: Compiled[]): Set<number> {
 export type LowerOptions = {
   readonly noArc?: boolean
   readonly builtinCompat?: boolean
+  readonly strictAcyclic?: boolean
 }
 
 // This bridge only handles syntax and names. Source identifiers never become Zig text.
 export function lower(
   file: string,
   source?: string,
-  { noArc = false, builtinCompat = true }: LowerOptions = {},
+  { noArc = false, builtinCompat = true, strictAcyclic = false }: LowerOptions = {},
 ) {
   resetRegexAotRegistry()
   resetClassCapHints()
@@ -448,7 +449,7 @@ export function lower(
   return {
     functions,
     fnMeta,
-    features,
+    features: { ...features, strict_acyclic: strictAcyclic },
     nativeMeta,
     lazyJson,
     control: state.control || needsEx,

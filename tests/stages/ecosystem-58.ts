@@ -174,6 +174,8 @@ export function stage28Ecosystem58Tests({
   compare('examples/ecosystem-58.ts')
   checkCollections('tests/fixtures/ecosystem-58.ts', [], [[], ['long']], async (bin) => {
     await rejectCall(bin, 'method-xray', /\(\.resolve on undef\)/)
+  })
+  checkCollections('tests/fixtures/ecosystem-58.ts', ['--strict-acyclic'], [[]], async (bin) => {
     await rejectCall(bin, 'array-cycle', /cyclic reference/)
   })
   for (const flags of [[], ['--no-arc']]) {

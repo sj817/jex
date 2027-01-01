@@ -4,6 +4,7 @@
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
+const feat = _zls.feat;
 const Class = _zls.Class;
 const Collection = _zls.Collection;
 const CollectionOps = _zls.CollectionOps;
@@ -30,6 +31,7 @@ pub const DefineIC = struct {
     }
 
     inline fn checkFast(c: *Collection, comptime key: []const u8, value: V) void {
+        if (comptime !(@hasDecl(feat, "strict_acyclic") and feat.strict_acyclic)) return;
         @setEvalBranchQuota(100_000);
         if (value.isCol() and !(use_arc and c.refs == 1 and !c.has_weak and value.asCol().id != c.id)) {
             CollectionOps.checkCycleNamed(c, key, value);

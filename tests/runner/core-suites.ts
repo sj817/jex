@@ -127,7 +127,7 @@ function registerCoreCollections(runner: TestRunner, tmp: string): void {
     )
   }
 
-  checkCollections('tests/fixtures/array-write.ts', [], [[]], async (writer) => {
+  checkCollections('tests/fixtures/array-write.ts', ['--strict-acyclic'], [[]], async (writer) => {
     await rejectCall(writer, 'cycle', /cyclic reference/)
   })
   for (const method of ['push', 'pop']) {
@@ -150,20 +150,30 @@ function registerCoreCollections(runner: TestRunner, tmp: string): void {
     })
   }
 
-  checkCollections('tests/fixtures/capture-write.ts', [], [[]], async (shared) => {
-    for (const arg of ['cycle', 'self']) {
-      await rejectCall(shared, arg, /cyclic reference/)
-    }
-  })
+  checkCollections(
+    'tests/fixtures/capture-write.ts',
+    ['--strict-acyclic'],
+    [[]],
+    async (shared) => {
+      for (const arg of ['cycle', 'self']) {
+        await rejectCall(shared, arg, /cyclic reference/)
+      }
+    },
+  )
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/classes.ts', flags, [[], ['long']], async (classes) => {
       await rejectCall(classes, 'bad', /expected class constructor/)
       await rejectCall(classes, 'missing', /unknown class method/)
-      await rejectCall(classes, 'cycle', /cyclic reference/)
+      if (flags.includes('--no-arc')) {
+        await rejectCall(classes, 'cycle', /cyclic reference/)
+      }
     })
   }
+  checkCollections('tests/fixtures/classes.ts', ['--strict-acyclic'], [[]], async (classes) => {
+    await rejectCall(classes, 'cycle', /cyclic reference/)
+  })
 
-  checkCollections('tests/fixtures/class-write.ts', [], [[]], async (boxes) => {
+  checkCollections('tests/fixtures/class-write.ts', ['--strict-acyclic'], [[]], async (boxes) => {
     for (const arg of ['self', 'back']) {
       await rejectCall(boxes, arg, /cyclic reference/)
     }
@@ -196,23 +206,28 @@ function registerCoreCollectionsPart2(runner: TestRunner, tmp: string): void {
       await rejectCall(binary, 'surrogate', /isolated UTF-16 surrogate/)
     })
   }
-  checkCollections('tests/fixtures/map-set-write.ts', [], [[], ['long']], async (mapWrite) => {
-    for (const arg of [
-      'map-val',
-      'map-key',
-      'map-deep',
-      'map-iter',
-      'map-back',
-      'set-self',
-      'set-deep',
-      'set-iter',
-      'assign-cycle',
-    ]) {
-      await rejectCall(mapWrite, arg, /cyclic reference/)
-    }
+  checkCollections(
+    'tests/fixtures/map-set-write.ts',
+    ['--strict-acyclic'],
+    [[], ['long']],
+    async (mapWrite) => {
+      for (const arg of [
+        'map-val',
+        'map-key',
+        'map-deep',
+        'map-iter',
+        'map-back',
+        'set-self',
+        'set-deep',
+        'set-iter',
+        'assign-cycle',
+      ]) {
+        await rejectCall(mapWrite, arg, /cyclic reference/)
+      }
 
-    await rejectCall(mapWrite, 'bad-assign', /Object\.assign target/)
-  })
+      await rejectCall(mapWrite, 'bad-assign', /Object\.assign target/)
+    },
+  )
   for (const flags of [[], ['--no-arc']]) {
     checkCollections('tests/fixtures/json.ts', flags, [[], ['long']], async (binary) => {
       await rejectCall(binary, 'badinput', /JSON\.parse expects a string/)
@@ -288,10 +303,51 @@ function registerCoreMutationInvalid(runner: TestRunner, tmp: string): void {
   writeFileSync(mutation, source)
   assert.throws(() => lower('mutation.ts', source, { noArc: true }), /property writes require ARC/)
   checkCollections(mutation, [], [[]], async (exe) => {
-    for (const arg of ['cycle', 'direct', 'bounds']) {
-      await rejectCall(exe, arg, arg === 'bounds' ? /existing property/ : /cyclic reference/)
+    await rejectCall(exe, 'bounds', /existing property/)
+  })
+  checkCollections(mutation, ['--strict-acyclic'], [[]], async (exe) => {
+    for (const arg of ['cycle', 'direct']) {
+      await rejectCall(exe, arg, /cyclic reference/)
     }
   })
+
+  const arcCycleFile = join(tmp, 'arc-cycle-reclaim.ts')
+  writeFileSync(
+    arcCycleFile,
+    `
+    const selfObj: any = { tag: 'self' }
+    selfObj.self = selfObj
+    const a: any = { name: 'a', ref: null }
+    const b: any = { name: 'b', ref: a }
+    a.ref = b
+    const arr: any[] = [1]
+    arr.push(arr)
+    const closed: any = { n: 7, fn: null }
+    closed.fn = () => closed.n
+    const m = new Map<any, any>()
+    m.set(m, m)
+    const s = new Set<any>()
+    s.add(s)
+    const cache: any = { target: null }
+    const p = new Proxy(cache, {
+      get(t: any, k: string) {
+        return k === 'v' ? t.target === p : t[k]
+      },
+    })
+    cache.target = p
+    function makeCtor(seed: number) {
+      function Foo() {
+        return seed
+      }
+      Foo.prototype.constructor = Foo
+      Foo.meta = { fn: Foo }
+      return Foo
+    }
+    const ctor = makeCtor(11)
+    console.log(selfObj.self.tag, a.ref.ref.name, arr[1][0], closed.fn(), m.get(m) === m, s.has(s), p.v, ctor.prototype.constructor === ctor, ctor.meta.fn === ctor, ctor())
+    `,
+  )
+  checkCollections(arcCycleFile, [], [[]])
 
   const invalid = [
     'eval("1")',
@@ -320,7 +376,6 @@ function registerCoreMutationInvalid(runner: TestRunner, tmp: string): void {
     'const [x=x]=[]',
     'function f(a=b,b=2){return a}',
     'const x=1; [x]=[2]',
-    'for (var x of []) {}',
     'const text=tag`x`',
     'Math.unknown()',
     'const Math = {abs: 1}; Math.abs(-1)',

@@ -3,6 +3,7 @@
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
 const use_arc = _zls.use_arc;
+const feat = _zls.feat;
 const Builtins = _zls.Builtins;
 const Callable = _zls.Callable;
 const Collection = _zls.Collection;
@@ -126,11 +127,13 @@ pub const IteratorComb = struct {
             defer mapped.drop();
 
             const inner_iter = IteratorHelpers.toIterator(mapped, false, "Iterator.flatMap mapper must return an iterable or iterator") orelse return IteratorHelpers.finishSrc(st);
-            if (inner_iter.storage()) |node| {
-                Collection.epoch += 1;
-                if (node.reaches(st)) {
-                    inner_iter.drop();
-                    fail("cyclic reference");
+            if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+                if (inner_iter.storage()) |node| {
+                    Collection.epoch += 1;
+                    if (node.reaches(st)) {
+                        inner_iter.drop();
+                        fail("cyclic reference");
+                    }
                 }
             }
 

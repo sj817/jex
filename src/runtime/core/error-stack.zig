@@ -2,6 +2,7 @@
 // @jex-zls:begin
 const _zls = @import("../rt-zls-hub.zig");
 const std = _zls.std;
+const feat = _zls.feat;
 const fn_meta = _zls.fn_meta;
 const Builtins = _zls.Builtins;
 const Collection = _zls.Collection;
@@ -183,11 +184,13 @@ pub const CallStack = struct {
     }
 
     fn setOwnField(col: *Collection, key: []const u8, val: V) void {
-        if (val.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(col)) {
-                val.drop();
-                fail("cyclic reference");
+        if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+            if (val.storage()) |node| {
+                Collection.epoch += 1;
+                if (node.reaches(col)) {
+                    val.drop();
+                    fail("cyclic reference");
+                }
             }
         }
         if (col.lookup(key)) |slot| return slot.replace(val);

@@ -21,11 +21,13 @@ var pending: ?V = null;
 // @jex-zls:end
 pub const DisposableStackOps = struct {
     fn appendEntry(arr: *Collection, item: V) void {
-        if (item.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(arr)) {
-                item.drop();
-                fail("cyclic reference");
+        if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+            if (item.storage()) |node| {
+                Collection.epoch += 1;
+                if (node.reaches(arr)) {
+                    item.drop();
+                    fail("cyclic reference");
+                }
             }
         }
 
@@ -215,11 +217,13 @@ pub const DisposableStackOps = struct {
         const de = Builtins.arg(frame.args, 0);
         const ctx_v = frame.env[0];
         const ctx = ctx_v.asCol();
-        if (de.storage()) |node| {
-            Collection.epoch += 1;
-            if (node.reaches(ctx)) {
-                de.drop();
-                fail("cyclic reference");
+        if (comptime @hasDecl(feat, "strict_acyclic") and feat.strict_acyclic) {
+            if (de.storage()) |node| {
+                Collection.epoch += 1;
+                if (node.reaches(ctx)) {
+                    de.drop();
+                    fail("cyclic reference");
+                }
             }
         }
 

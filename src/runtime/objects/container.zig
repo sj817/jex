@@ -11,6 +11,7 @@ const CollectionKind = _zls.CollectionKind;
 const CollectionOps = _zls.CollectionOps;
 const CollectionPayload = _zls.CollectionPayload;
 const CollectionPool = _zls.CollectionPool;
+const CycleGc = _zls.CycleGc;
 const Es2025Extra = _zls.Es2025Extra;
 const FnOwnerDetach = _zls.FnOwnerDetach;
 const Ops = _zls.Ops;
@@ -228,7 +229,13 @@ pub const Collection = struct {
             self.refs -= 1;
             if (self.refs == 0) {
                 @branchHint(.cold);
+                CycleGc.clearMeta(self);
                 @call(.never_inline, dropZero, .{self});
+                return;
+            }
+            if (!CycleGc.collecting and (self.inline_bucket & CycleGc.PURPLE_BIT) == 0 and !CycleGc.isAcyclic(self)) {
+                @branchHint(.cold);
+                CycleGc.possibleRoot(self);
             }
             return;
         }
@@ -236,6 +243,7 @@ pub const Collection = struct {
     }
 
     fn dropZero(self: *Collection) void {
+        CycleGc.clearMeta(self);
         const k = self.kind;
         if ((k == .object or k == .array) and self.props == null and !self.has_weak) {
             const has_extra = if (k == .object) (self.data.prop_index != null) else (self.data.array_extra != null);
