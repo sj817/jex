@@ -1,6 +1,19 @@
 # 变更日志（Changelog）
 
-本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.1.0-alpha.67`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+本文档记录 Jex 自首个发布标签 **`v0.1.0-alpha.2`** 至 **`v0.2.0-beta.1`** 的全部真实版本演进（仓库无 `v0.1.0-alpha.1` 标签）。版本按时间倒序排列，并按开发阶段归档。
+
+---
+
+## 阶段七 · 8B NanValue、模块化与性能跃升（`v0.2.0-beta.1`）
+
+### `v0.2.0-beta.1` — 2027-01-01
+
+- **8B `NanValue` 运行时、全仓库 500 行模块化与后端/正则/内存池全面提速**：
+  - **运行时与模块化**：`V` 值切换为 8B `NanValue` 并引入静态字符串驻留池、扩展对象/异步对象池，修复 `--no-arc` 下 `CallSite` 别名问题；完成 Node 运行时、C 垫片、`compat/` 与测试套件的 500 行模块上限拆分与格式锁定。
+  - **编译期与热路径优化**：新增 SWAR `switch` 跳转表、数组快速 `for-of`、配对 Shape GVN、借用分析 / 字符串链 / XMM / SIMD 代码生成 Pass、POD 类 SRA、同步生成器内联及类方法 push-generator transducer；接入 HOF 链融合、CJS 去虚化与箭头函数提升。
+  - **内建 API 与正则引擎**：新增正则 AOT、占有式量词编译、正则预过滤器、JSON 模板快速解析、负/字节偏移 `PropIC`、`StrMeta` `fast_ascii`、`StrNumIC`、密集 Symbol 侧属性与环境缓存。
+  - **实测基准（`Windows 11 Pro 26300 · i9-14900KF · Node.js v24.22.1 · Zig 0.16.0`）**：计算基准 `scripts/perf-bench.ts` **8/8** 全满贯超越 Node.js `v24.22.1`（**`2.55x–4839.6x`**，`cold_boot` `0.008 ms` / `677 KB` Small），`marked@18.4.5` 与 `yaml@2.9.1` CLI 全链路 **`0B`** 泄漏且物理内存低 **`5x–10x`**。
+- **双语文档发布**：`README.md` 升级为英文默认主文档并新增 `README.zh-CN.md` 简体中文版本。
 
 ---
 

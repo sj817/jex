@@ -1,16 +1,23 @@
+English | [简体中文](./README.zh-CN.md)
+
 # Jex
 
-`JavaScript → Executable` · **`v0.1.0-alpha.67`** · Windows x64
+`TypeScript / JavaScript → Zig 0.16.0 → Native x64 Executable` · **`v0.2.0-beta.1`**
 
-将 TypeScript / JavaScript 提前编译（AOT）为独立原生机器码可执行文件
+AOT native compiler powered by Oxc + Zig 0.16.0 — no V8, no bytecode VM, no JIT, no tracing GC
 
-- 基于 Oxc + Zig 0.16.0，产物不含 V8、JS 引擎、字节码解释器或 JIT
-- 无追踪式 GC，支持默认 ARC 与 `--no-arc` 双内存模式
-- 编译期按 IR 特性裁剪运行时，SQLite / Brotli / Mbed-TLS / nghttp2 按需静态链接
+- **`677 KB`** standalone binary · **`0.008 ms`** compute cold boot · **8/8** benchmarks **`2.54x–4839x`** faster than Node.js `v24.22.1`
+- **`5x–10x`** lower RSS on real npm packages (`yaml@2.9.1`: `7.3 MB` vs `70.8 MB`)
+- Dual memory modes: deterministic acyclic **ARC** (default) and zero-refcount **`--no-arc`**
+- Compile-time IR feature trimming with on-demand static SQLite, Brotli, Mbed-TLS, and nghttp2
 
-## 快速开始
+> [!WARNING]
+> `v0.2.0-beta.1` is an active pre-release targeting Windows x64 native executables
+> Default ARC is acyclic — cyclic strong-reference object graphs exit with code `2` and a path diagnostic
 
-环境要求：Node.js 22.18+（推荐 24）与 Zig 0.16.0
+## Quick Start
+
+Requirements: Node.js 22.18+ (24 recommended) and Zig 0.16.0
 
 ```bash
 npm ci --ignore-scripts
@@ -18,141 +25,122 @@ node jex.ts build examples/fib.ts -o dist/fib.exe
 ./dist/fib.exe
 ```
 
-| 命令 | 用途 |
+| Command | Purpose |
 | --- | --- |
-| `node jex.ts build <file> [-o out]` | 编译入口及依赖模块为原生可执行文件 |
-| `node jex.ts build <file> --fast` | 启用 `-O ReleaseFast` 最高性能编译档位 |
-| `node jex.ts build <file> --no-arc` | 禁用引用计数的无 ARC 模式编译 |
-| `node jex.ts build <file> --no-builtin-compat` | 禁用内置 `compat/` 社区兼容注册表 |
-| `node jex.ts build <file> --memory-stats` | 启用退出时内存与容器零泄漏统计 |
-| `node jex.ts check <file>` | 仅做前端语法与绑定检查 |
-| `node jex.ts emit-zig <file> -o out.zig` | 导出生成的 Zig 源码与裁剪后运行时 |
-| `node jex.ts clean` | 清理 `.jex/cache` 生成器缓存 |
-| `npm run check` | 运行类型检查、格式与全量回归测试 |
+| `node jex.ts build <file> [-o out]` | Compile entry and modules to native executable |
+| `node jex.ts build <file> --fast` | Build with `-O ReleaseFast` maximum speed |
+| `node jex.ts build <file> --no-arc` | Build with refcounting disabled |
+| `node jex.ts build <file> --no-builtin-compat` | Disable built-in `compat/` registry |
+| `node jex.ts build <file> --memory-stats` | Print exit leak and container stats |
+| `node jex.ts check <file>` | Run frontend syntax and binding checks |
+| `node jex.ts emit-zig <file> -o out.zig` | Export generated Zig and trimmed runtime |
+| `node jex.ts clean` | Clear `.jex/cache` generator cache |
+| `npm run check` | Run typecheck, lint, and full test suite |
 
-退出码：`1` 未捕获异常或未处理拒绝，`2` 不支持操作或 ARC 环检测，`3` 内存计数不平衡
+Exit codes: `0` ok · `1` uncaught error or rejection · `2` unsupported op or ARC cycle · `3` memory mismatch
 
-## 语言与内存
+## Language & Memory
 
-| 能力 | 范围 |
+| Capability | Scope |
 | --- | --- |
-| 语法与控制流 | TS 擦除、`let`/`const`/`var`/`using`、解构与解构赋值、展开、模板字面量、`typeof` 静态折叠、`try`/`catch`/`finally` |
-| 模块与依赖 | ESM、`tsconfig` `paths`、`node_modules`、静态 CJS/JSON、循环导入、内置多版本 SemVer `compat/` 与 `jex.compat.json` |
-| 类与原型 | `class`、`class extends Array`、`#private`、`get`/`set`、`static {}`、`new.target`、`Cls.prototype`/`inst.constructor`、一等类方法、ES5 构造、`{ __proto__ }` |
-| 函数与异步 | 词法闭包、自引用与互递归、`this`/`arguments`、`Promise`、`async`/`await`、生成器 |
-| 内存模式 | 默认 ARC 支持共享可变与环检测，`--no-arc` 禁用引用计数并限制同步只读子集 |
+| Syntax & flow | TS erasure, `let`/`const`/`var`/`using`, destructuring, spread, templates, `try`/`catch`/`finally` |
+| Modules | ESM, `tsconfig` `paths`, `node_modules`, static CJS/JSON, cycles, SemVer `compat/` |
+| Classes | `class`, `extends Array`, `#private`, `get`/`set`, `static {}`, `new.target`, `__proto__` |
+| Functions & async | Closures, recursion, `this`/`arguments`, `Promise`, `async`/`await`, generators |
+| Memory modes | Default ARC (mutable + cycle check) · `--no-arc` (zero refcount, sync read-only) |
 
-## Node.js API 兼容
+## Node.js API Compatibility
 
-### 内置模块
+### Built-in Modules
 
-| 模块 | 兼容情况 | 备注 |
+| Module | Status | Notes |
 | --- | :---: | --- |
 | `node:path` / `posix` / `win32` | ✅ | |
-| `node:os` | ✅ | |
-| `node:buffer` | ✅ | |
-| `node:string_decoder` | ✅ | |
-| `node:zlib` | ✅ | |
-| `node:url` | ✅ | |
-| `node:querystring` | ✅ | |
-| `node:punycode` | ✅ | |
-| `node:dns` / `promises` | ✅ | |
-| `node:tls` | ✅ | |
-| `node:https` | ✅ | |
-| `node:readline` / `promises` | ✅ | |
-| `node:stream/promises` / `consumers` | ✅ | |
-| `node:timers/promises` | ✅ | |
-| `node:assert` / `strict` | ✅ | |
-| `node:util` / `types` / `sys` | ✅ | |
-| `node:console` | ✅ | |
-| `node:constants` | ✅ | |
-| `node:perf_hooks` | ✅ | |
-| `node:diagnostics_channel` | ✅ | |
-| `node:v8` | ✅ | |
-| `node:events` | ✅ | |
-| `node:dgram` | ✅ | |
-| `node:timers` | ✅ | |
-| `node:async_hooks` | ✅ | |
-| `node:net` | ✅ | |
-| `node:sqlite` | ✅ | |
-| `node:tty` | ✅ | |
-| `node:stream` / `web` | ✅ | |
-| `node:http` | ✅ | |
-| `node:http2` | ✅ | |
-| `node:crypto` | ✅ | |
-| `node:test` / `reporters` | ✅ | |
-| `node:fs` / `promises` | ✅ | |
-| `node:process` | ✅ | |
-| `node:child_process` | ✅ | |
-| `node:worker_threads` | ✅ | |
-| `node:module` | ✅ | |
-| `node:cluster` | ❌ | 依赖多进程句柄共享，与单进程原生 AOT 模型冲突 |
-| `node:vm` | ❌ | 依赖运行期动态执行，Jex 不嵌入 JS 引擎 |
-| `node:inspector` | ❌ | 依赖 V8 调试协议，Jex 不依赖 V8 |
-| `node:repl` | ❌ | 依赖运行期解释求值，Jex 为静态 AOT 编译 |
-| `node:domain` | ❌ | Node.js 官方已废弃，请改用 `node:async_hooks` |
-| `node:trace_events` | ❌ | 依赖 V8 内部追踪管线 |
-| `node:wasi` | ❌ | 依赖 WebAssembly 引擎，暂未接入 WASM 运行时 |
+| `node:os`, `node:buffer`, `node:string_decoder` | ✅ | |
+| `node:zlib`, `node:url`, `node:querystring`, `node:punycode` | ✅ | |
+| `node:dns` / `promises`, `node:tls`, `node:https` | ✅ | |
+| `node:readline`, `node:stream/promises`, `node:timers/promises` | ✅ | |
+| `node:assert`, `node:util`, `node:console`, `node:constants` | ✅ | |
+| `node:perf_hooks`, `node:diagnostics_channel`, `node:v8` | ✅ | |
+| `node:events`, `node:dgram`, `node:timers`, `node:async_hooks` | ✅ | |
+| `node:net`, `node:sqlite`, `node:tty`, `node:stream` / `web` | ✅ | |
+| `node:http`, `node:http2`, `node:crypto`, `node:test` | ✅ | |
+| `node:fs` / `promises`, `node:process`, `node:child_process` | ✅ | |
+| `node:worker_threads`, `node:module` | ✅ | |
+| `node:cluster` | ❌ | Multi-process handle sharing conflicts with AOT |
+| `node:vm`, `node:repl` | ❌ | Dynamic runtime evaluation — no JS engine embedded |
+| `node:inspector`, `node:trace_events` | ❌ | Depends on V8 debug and trace pipelines |
+| `node:domain` | ❌ | Deprecated by Node.js — use `node:async_hooks` |
+| `node:wasi` | ❌ | Requires WebAssembly runtime |
 
-### 全局与 Web API
+### Globals & Web APIs
 
-| API | 兼容情况 | 备注 |
+| API | Status | Notes |
 | --- | :---: | --- |
-| `Object`、`Array`、`String`、`Number`、`Math`、`BigInt`、`Symbol`、`Date`、`JSON`、`RegExp` | ✅ | |
-| `Map`、`Set`、`WeakMap`、`WeakSet`、`Proxy`、`Reflect`、`Iterator`、`DisposableStack` | ✅ | |
-| `ArrayBuffer`、`DataView`、12 种 `TypedArray`、`Buffer`、`TextEncoder`/`TextDecoder`、`atob`/`btoa` | ✅ | |
-| `fetch`、`Headers`/`Request`/`Response`、`FormData`、`Blob`/`File`、`URL`/`URLPattern`、`WebSocket`、Web Streams | ✅ | |
-| `Promise`、`queueMicrotask`、定时器、`Event`/`EventTarget`、`AbortController`、`MessageChannel`/`BroadcastChannel` | ✅ | |
-| `Intl`、`crypto.subtle`、`performance`、`console`、`process`、`structuredClone`、`globalThis`、`navigator` | ✅ | |
-| `Error`（9 种标准子类、`Error.prepareStackTrace` `CallSite`） | ✅ | |
-| `eval` / `new Function` | ❌ | 依赖运行期动态编译，Jex 不嵌入 JS 引擎 |
-| 动态 JS 执行式 `require()` / `import()` | ❌ | 静态 AOT 编译不嵌入 JS 引擎，运行时 `createRequire` 支持内置/JSON/自定义扩展与 N-API `.node` |
-| V8 C++ 原生插件 | ❌ | 依赖 V8 内部 C++ ABI，原生插件请使用 N-API `.node`（`process.dlopen` 已支持） |
-| `SharedArrayBuffer` / `Atomics` | ❌ | 依赖多线程共享内存，当前为单线程运行时 |
-| `WeakRef` / `FinalizationRegistry` | ❌ | 依赖追踪式 GC 终结语义，Jex 不使用追踪式 GC |
-| ARC 强引用闭环 | ❌ | 无追踪式 GC，触发成环属性路径诊断拒绝，可用 `jex.compat.json` 多版本规则解环 |
-| 装饰器 / TS 参数属性 / 自定义 thenable | ❌ | 暂未实现对应语法或动态协议 |
+| `Object`, `Array`, `String`, `Number`, `Math`, `BigInt`, `Symbol`, `Date`, `JSON`, `RegExp` | ✅ | |
+| `Map`, `Set`, `WeakMap`, `WeakSet`, `Proxy`, `Reflect`, `Iterator`, `DisposableStack` | ✅ | |
+| `ArrayBuffer`, `DataView`, 12 `TypedArray`, `Buffer`, `TextEncoder`/`TextDecoder`, `atob`/`btoa` | ✅ | |
+| `fetch`, `Headers`/`Request`/`Response`, `FormData`, `Blob`/`File`, `URL`/`URLPattern`, `WebSocket` | ✅ | |
+| `Promise`, `queueMicrotask`, timers, `EventTarget`, `AbortController`, channels | ✅ | |
+| `Intl`, `crypto.subtle`, `performance`, `structuredClone`, `globalThis`, `navigator` | ✅ | |
+| `Error` (9 standard subclasses, `Error.prepareStackTrace` `CallSite`) | ✅ | |
+| `eval` / `new Function` | ❌ | Requires runtime compiler — no JS engine |
+| Dynamic `require()` / `import()` | ❌ | Static AOT only — N-API `.node` supported |
+| V8 C++ native addons | ❌ | Use N-API `.node` via `process.dlopen` |
+| `SharedArrayBuffer` / `Atomics` | ❌ | Single-threaded runtime today |
+| `WeakRef` / `FinalizationRegistry` | ❌ | Requires tracing GC finalization |
+| Strong-reference ARC cycles | ❌ | Rejected with path diagnostic (code `2`) |
+| Decorators / param props / custom thenables | ❌ | Not yet implemented |
 
-## 实测基准
+## Benchmarks
 
-> 当前已完成非阻塞 `WSAPoll`/`poll` HTTP/1.1 引擎、HTTP 对象与缓冲池化、`pollWait` 栈缓冲、状态行常量快路径、Express 4/5 零正则路由及 Koa/Fastify 热路径精简，结合 IR 小函数内联、SRA/SoA、16 槽位内联对象池、`DefineIC` 与直接 C 寄存器传参 ABI；Web 基准表为持久连接 Keep-Alive 顺序与 32 并发 `req/s`（含 `--memory-stats`），以下数据基于当前空载宿主实测，不代表最终性能
+Environment: `Windows 11 Pro for Workstations (Build 26300) · Intel Core i9-14900KF (24C/32T) · Node.js v24.22.1 · Zig 0.16.0`
 
-31 包基准：**23/31** 零修改直编通过（含 641 模块 `lodash-es`、73 模块 `yaml`、55 模块 `qs`、`cors`、`lru-cache`、`p-limit`），配合内置 `compat/` 全量 **31/31** 0 泄漏；全量回归 **454** 项测试用例 + **249** 项无效源码 / **273** 项 no-ARC 写入 / **87** 项运行期拒绝 / **10** 项未捕获异常全部 0 泄漏通过（`FIB_ZIG_LINES = 5980`）
+### Compute (`scripts/perf-bench.ts`, 8/8 `0B` leak)
 
-多模块 TS/CLI 端到端基准（`marked@18.4.5`）：16 模块原生 TS 源码 `--no-builtin-compat` 直编 `53.67s` / `4.63 MB`；默认无环桥接 CLI `42.99s` / `3.76 MB`，`128 KB` GFM 校验 `PASS (0B 167/167)`
-
-| 多模块 CLI（`marked@18.4.5`, `--fast`） | `--version` (ms) | `4 KB` CLI (ms) | `128 KB` CLI (ms / MB/s) | 批处理 `200×32KB` (ms / MB/s / docs/s) |
+| Benchmark | Node v24.22.1 | Jex Small | Jex Fast | Speedup |
 | --- | ---: | ---: | ---: | ---: |
-| Node 24 | 112.6 | 125.0 | 156.2 (0.80 MB/s) | 439.4 (14.22 MB/s, 455 docs/s) |
-| Jex Native (`--fast`) | 35.7 | 36.6 | 38.5 (3.25 MB/s) | 357.2 (17.50 MB/s, 560 docs/s) |
+| `cold_boot (noop)` | 38.7 ms | 0.001 ms | 0.008 ms | 4839.6x (677/804 KB) |
+| `char_scan (40M)` | 115.4 ms | 38.3 ms | 22.6 ms | 5.11x |
+| `vec_sra (20M)` | 82.9 ms | 20.6 ms | 17.1 ms | 4.84x |
+| `mandelbrot (400x400)` | 8.73 ms | 2.29 ms | 2.25 ms | 3.87x |
+| `arr_ops (20M)` | 12.3 ms | 5.17 ms | 3.25 ms | 3.79x |
+| `sum_loop (50M)` | 49.2 ms | 15.1 ms | 15.1 ms | 3.26x |
+| `fib(38)` | 204.8 ms | 75.4 ms | 62.2 ms | 3.30x |
+| `bitwise (30M)` | 87.4 ms | 34.3 ms | 34.2 ms | 2.55x |
 
-| 分层后端（`hono-conduit-67`, 15 模块 Hono + Zod + SQLite + Crypto） | 体积 | 冷启动 (ms) | Keep-Alive 顺序 req/s | 32 并发 req/s |
+### Real CLI & Packages (`marked@18.4.5` & `yaml@2.9.1`, `0B` leak)
+
+| Workload | Node v24.22.1 | Jex v0.2.0-beta.1 | Comparison |
+| --- | ---: | ---: | ---: |
+| `marked@18.4.5 --version` | 119.8 ms | 37.8 ms | 3.17x faster |
+| `marked@18.4.5 4 KB CLI` | 135.5 ms | 41.8 ms | 3.24x faster |
+| `marked@18.4.5 128 KB CLI` | 151.9 ms (0.82 MB/s) | 44.9 ms (2.78 MB/s) | 3.38x faster |
+| `marked@18.4.5 200x32 KB` | 372.1 ms (537 docs/s) | 233.4 ms (857 docs/s) | 1.59x faster |
+| `yaml@2.9.1 --bench 1 (wall)` | 147.1 ms (70.8 MB RSS) | 25.5 ms (7.3 MB RSS) | 5.78x · 9.7x lower RSS |
+| `yaml@2.9.1 --bench 50 (wall)` | 172.4 ms (77.7 MB RSS) | 39.9 ms (7.7 MB RSS) | 4.32x · 16 vs 17 ms proc |
+| `yaml@2.9.1 --bench 1000` | 144/295.7 ms (81.7 MB) | 299/323.3 ms (16.4 MB) | 5.0x lower RSS |
+
+### Layered Backend (`hono-conduit-67`, 15 modules Hono + Zod + SQLite + Crypto)
+
+| Target | Size | Cold Boot | Keep-Alive 1c | 32c req/s |
 | --- | ---: | ---: | ---: | ---: |
-| Node 24 | - | 280.2 | 2203 | 2483 |
-| Jex Native (`--fast`, 44 模块, `0B 5710/5710`) | 8.13 MB | 69.4 | 3381 | 4648 |
+| Node 24 | - | 280.2 ms | 2203 | 2483 |
+| Jex Fast (44 modules, `0B`) | 8.13 MB | 69.4 ms | 3381 | 4648 |
 
-| 计算基准（`--fast`） | Node 24 计算 | Jex 计算 | 提速 | 端到端（Node / Jex） |
-| --- | ---: | ---: | ---: | ---: |
-| `cold_boot (noop)` | 37.5 ms | 0.005 ms | 7496.60x | 118.8 ms / 13.8 ms |
-| `fib(38)` | 211.1 ms | 119.5 ms | 1.77x | 350.9 ms / 129.9 ms |
-| `mandelbrot (400×400)` | 10.3 ms | 6.457 ms | 1.59x | 147.9 ms / 15.6 ms |
-| `sum_loop (50M)` | 50.6 ms | 36.6 ms | 1.38x | 174.7 ms / 46.6 ms |
-| `bitwise (30M)` | 91.3 ms | 35.0 ms | 2.61x | 211.7 ms / 54.5 ms |
-| `char_scan (40M)` | 119.8 ms | 49.7 ms | 2.41x | 250.6 ms / 58.4 ms |
-| `arr_ops (20M)` | 13.1 ms | 10.1 ms | 1.30x | 155.3 ms / 19.3 ms |
-| `vec_sra (20M)` | 83.0 ms | 17.7 ms | 4.68x | 201.8 ms / 33.6 ms |
+### Web Frameworks (Keep-Alive, `--fast`, `0B` leak)
 
-| Web 框架 / 应用 | 模式 | 体积 | 内部 Boot（Node / Jex） | 冷启动（Node / Jex） | Keep-Alive 顺序 req/s（Node / Jex） | 32 并发 req/s（Node / Jex） |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `polka@0.5.2` | 零修改 `--fast` | 2.71 MB | 62.80 ms / 2.06 ms | 209.9 ms / 47.6 ms | 14281 / 18753 | 34210 / 33828 |
-| `hono@4.13.28` | 零修改 `--fast` | 5.11 MB | 91.91 ms / 2.57 ms | 225.9 ms / 48.6 ms | 8921 / 13340 | 21613 / 30077 |
-| `fastify@5.12.10` | 内置 `compat/` `--fast` | 3.71 MB | 237.80 ms / 3.27 ms | 412.8 ms / 50.2 ms | 12610 / 17549 | 32838 / 35749 |
-| `koa@2.16.4` | 内置 `compat/` `--fast` | 3.38 MB | 118.76 ms / 3.31 ms | 272.2 ms / 76.0 ms | 13401 / 17193 | 29103 / 34171 |
-| `koa@3.3.1` | 内置 `compat/` `--fast` | 3.38 MB | 116.36 ms / 2.86 ms | 248.4 ms / 47.7 ms | 12427 / 12654 | 26860 / 30743 |
-| `express@4.21.2` 全栈 | 内置 `compat/` `--fast` | 10.35 MB | 144.37 ms / 11.10 ms | 289.1 ms / 83.8 ms | 9665 / 13796 | 21033 / 26676 |
-| `express@5.3.0` 全栈 | 内置 `compat/` `--fast` | 12.06 MB | 140.68 ms / 16.64 ms | 301.2 ms / 93.6 ms | 10053 / 9839 | 19522 / 18272 |
-| 原生 SQLite API | 零依赖 `--fast` | 3.97 MB | - | 229.1 ms / 179.2 ms | 12430 / 17163 | 23398 / 37371 |
+| Framework | Mode | Size | 1c req/s (N / J) | 32c req/s (N / J) |
+| --- | --- | ---: | ---: | ---: |
+| `polka@0.5.2` | unmodified | 2.71 MB | 14281 / 18753 | 34210 / 33828 |
+| `hono@4.13.28` | unmodified | 5.11 MB | 8921 / 13340 | 21613 / 30077 |
+| `fastify@5.12.10` | `compat/` | 3.71 MB | 12610 / 17549 | 32838 / 35749 |
+| `koa@2.16.4` | `compat/` | 3.38 MB | 13401 / 17193 | 29103 / 34171 |
+| `koa@3.3.1` | `compat/` | 3.38 MB | 12427 / 12654 | 26860 / 30743 |
+| `express@4.21.2` | `compat/` | 10.35 MB | 9665 / 13796 | 21033 / 26676 |
+| `express@5.3.0` | `compat/` | 12.06 MB | 10053 / 9839 | 19522 / 18272 |
+| `node:sqlite` API | zero-dep | 3.97 MB | 12430 / 17163 | 23398 / 37371 |
 
-## 文档
+## Docs
 
-[变更日志](CHANGELOG.md) · [npm 兼容性与基准](docs/npm-compatibility.md) · [路线图](ROADMAP.md) · [开发规范](AGENTS.md) · [贡献指南](CONTRIBUTING.md) · [组件清单](COMPONENTS.md)
+[Changelog](CHANGELOG.md) · [npm Compatibility](docs/npm-compatibility.md) · [Roadmap](ROADMAP.md) · [AGENTS](AGENTS.md) · [Contributing](CONTRIBUTING.md) · [Components](COMPONENTS.md)
