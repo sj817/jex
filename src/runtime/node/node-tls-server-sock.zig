@@ -81,8 +81,6 @@ pub const TlsServerSock = struct {
                         }
                     }
                     return .nil;
-                } else {
-                    .nil;
                 }
                 if (comptime op == .addr) {
                     if (co) |c| return Bio.addrObj(c.srv.bound_addr);
@@ -105,10 +103,12 @@ pub const TlsServerSock = struct {
                 } else if (comptime op == .set_enc) {
                     if (comptime feat.binary) {
                         const a0 = Builtins.arg(frame.args, 0);
-                        c.encoding = if (a0.isUndef() or a0.isNil()) null;
-                    } else {
-                        BufferBuiltin.parseEncoding(frame.args[0]) orelse
-                            return Flow.throwError("TypeError", "Unknown encoding");
+                        if (a0.isUndef() or a0.isNil()) {
+                            c.encoding = null;
+                        } else {
+                            c.encoding = BufferBuiltin.parseEncoding(frame.args[0]) orelse
+                                return Flow.throwError("TypeError", "Unknown encoding");
+                        }
                     }
                 } else {
                     const out = Bio.applyEvOp(

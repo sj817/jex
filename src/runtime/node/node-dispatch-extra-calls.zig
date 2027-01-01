@@ -228,167 +228,177 @@ pub const NodeDispatchExtraCalls = struct {
         return null;
     }
 
+    fn callStreamsCore(comptime name: []const u8, args: []const V) ?V {
+        if (comptime eq(u8, name, "stream_readable_new")) {
+            return NodeStream.create(.readable, args);
+        }
+        if (comptime eq(u8, name, "stream_writable_new")) {
+            return NodeStream.create(.writable, args);
+        }
+        if (comptime eq(u8, name, "stream_duplex_new")) {
+            return NodeStream.create(.duplex, args);
+        }
+        if (comptime eq(u8, name, "stream_transform_new")) {
+            return NodeStream.create(.transform, args);
+        }
+        if (comptime eq(u8, name, "stream_passthrough_new")) {
+            return NodeStream.create(.passthrough, args);
+        }
+        if (comptime eq(u8, name, "stream_readable_from")) {
+            return NodeStream.readableFrom(args);
+        }
+        if (comptime eq(u8, name, "stream_readable_toWeb")) {
+            return StreamWebInterop.readableToWeb(args);
+        }
+        if (comptime eq(u8, name, "stream_readable_fromWeb")) {
+            return StreamWebInterop.readableFromWeb(args);
+        }
+        if (comptime eq(u8, name, "stream_writable_toWeb")) {
+            return StreamWebInterop.writableToWeb(args);
+        }
+        if (comptime eq(u8, name, "stream_writable_fromWeb")) {
+            return StreamWebInterop.writableFromWeb(args);
+        }
+        if (comptime eq(u8, name, "stream_duplex_from")) {
+            return StreamWebInterop.duplexFrom(args);
+        }
+        if (comptime eq(u8, name, "stream_duplex_toWeb")) {
+            return StreamWebInterop.duplexToWeb(args);
+        }
+        if (comptime eq(u8, name, "stream_duplex_fromWeb")) {
+            return StreamWebInterop.duplexFromWeb(args);
+        }
+        if (comptime eq(u8, name, "stream_isErrored")) {
+            return StreamWebInterop.isErrored(args);
+        }
+        if (comptime eq(u8, name, "stream_isReadable")) {
+            return StreamWebInterop.isReadable(args);
+        }
+        if (comptime eq(u8, name, "stream_isWritable")) {
+            return StreamWebInterop.isWritable(args);
+        }
+        if (comptime eq(u8, name, "stream_isDestroyed")) {
+            return StreamWebInterop.isDestroyed(args);
+        }
+        if (comptime eq(u8, name, "stream_isDisturbed")) {
+            return StreamWebInterop.isDisturbed(args);
+        }
+        if (comptime eq(u8, name, "stream_pipeline")) {
+            return StreamPipeline.pipeline(args, false);
+        }
+        if (comptime eq(u8, name, "stream_pipeline_promise")) {
+            return StreamPipeline.pipeline(args, true);
+        }
+        if (comptime eq(u8, name, "stream_finished")) {
+            return StreamPipeline.finished(args, false);
+        }
+        if (comptime eq(u8, name, "stream_finished_promise")) {
+            return StreamPipeline.finished(args, true);
+        }
+        if (comptime eq(u8, name, "stream_compose")) return NodeStreamExtra.compose(args);
+        if (comptime eq(u8, name, "stream_addAbortSignal")) {
+            return NodeStreamExtra.addAbortSignal(args);
+        }
+        if (comptime eq(u8, name, "stream_duplexPair")) {
+            return NodeStreamExtra.duplexPair(args);
+        }
+        if (comptime eq(u8, name, "stream_destroy")) {
+            return NodeStreamExtra.destroyStream(args);
+        }
+        if (comptime eq(u8, name, "stream_getDefaultHwm")) {
+            return NodeStreamExtra.getDefaultHighWaterMark(args);
+        }
+        if (comptime eq(u8, name, "stream_setDefaultHwm")) {
+            return NodeStreamExtra.setDefaultHighWaterMark(args);
+        }
+        if (comptime feat.fs_os) {
+            if (comptime eq(u8, name, "fs_createReadStream")) {
+                return NodeStreamIo.fsCreateReadStream(args);
+            }
+            if (comptime eq(u8, name, "fs_createWriteStream")) {
+                return NodeStreamIo.fsCreateWriteStream(args);
+            }
+        }
+        if (comptime feat.zlib) {
+            if (comptime eq(u8, name, "zlib_createGzip")) {
+                return NodeStreamIo.zlibCreateStream(args, .gzip);
+            }
+            if (comptime eq(u8, name, "zlib_createGunzip")) {
+                return NodeStreamIo.zlibCreateStream(args, .gunzip);
+            }
+            if (comptime eq(u8, name, "zlib_createDeflate")) {
+                return NodeStreamIo.zlibCreateStream(args, .deflate);
+            }
+            if (comptime eq(u8, name, "zlib_createInflate")) {
+                return NodeStreamIo.zlibCreateStream(args, .inflate);
+            }
+            if (comptime eq(u8, name, "zlib_createDeflateRaw")) {
+                return NodeStreamIo.zlibCreateStream(args, .deflate_raw);
+            }
+            if (comptime eq(u8, name, "zlib_createInflateRaw")) {
+                return NodeStreamIo.zlibCreateStream(args, .inflate_raw);
+            }
+            if (comptime eq(u8, name, "zlib_createUnzip")) {
+                return NodeStreamIo.zlibCreateStream(args, .unzip);
+            }
+            if (comptime eq(u8, name, "zlib_createZstdCompress")) {
+                return NodeStreamIo.zlibCreateStream(args, .zstd_compress);
+            }
+            if (comptime eq(u8, name, "zlib_createZstdDecompress")) {
+                return NodeStreamIo.zlibCreateStream(args, .zstd_decompress);
+            }
+        }
+        return null;
+    }
+
+    fn callReadlineWebStreams(comptime name: []const u8, args: []const V) ?V {
+        if (comptime eq(u8, name, "rl_createInterface")) {
+            return NodeReadline.createInterface(args, false);
+        }
+        if (comptime eq(u8, name, "rl_createInterface_promises")) {
+            return NodeReadline.createInterface(args, true);
+        }
+
+        if (comptime eq(u8, name, "rl_clearLine")) {
+            return NodeReadlineExtra.clearLine(args);
+        }
+
+        if (comptime eq(u8, name, "rl_clearScreenDown")) {
+            return NodeReadlineExtra.clearScreenDown(args);
+        }
+
+        if (comptime eq(u8, name, "rl_cursorTo")) return NodeReadlineExtra.cursorTo(args);
+        if (comptime eq(u8, name, "rl_moveCursor")) {
+            return NodeReadlineExtra.moveCursor(args);
+        }
+
+        if (comptime eq(u8, name, "rl_emitKeypressEvents")) {
+            return NodeReadlineExtra.emitKeypressEvents(args);
+        }
+
+        if (comptime eq(u8, name, "web_rstream_new")) return WebStreams.readableNew(args);
+        if (comptime eq(u8, name, "web_wstream_new")) return WebStreams.writableNew(args);
+        if (comptime eq(u8, name, "web_tstream_new")) return WebStreams.transformNew(args);
+        if (comptime eq(u8, name, "web_tenc_stream_new")) {
+            return WebExtras.textEncoderStreamNew(args);
+        }
+
+        if (comptime eq(u8, name, "web_tdec_stream_new")) {
+            return WebExtras.textDecoderStreamNew(args);
+        }
+
+        if (comptime eq(u8, name, "qs_bytelength_new")) {
+            return WebExtras.byteLengthStrategyNew(args);
+        }
+
+        if (comptime eq(u8, name, "qs_count_new")) return WebExtras.countStrategyNew(args);
+        return null;
+    }
+
     pub fn callStreamNetDns(comptime name: []const u8, args: []const V) ?V {
         if (comptime feat.streams) {
-            if (comptime eq(u8, name, "stream_readable_new")) {
-                return NodeStream.create(.readable, args);
-            }
-            if (comptime eq(u8, name, "stream_writable_new")) {
-                return NodeStream.create(.writable, args);
-            }
-            if (comptime eq(u8, name, "stream_duplex_new")) {
-                return NodeStream.create(.duplex, args);
-            }
-            if (comptime eq(u8, name, "stream_transform_new")) {
-                return NodeStream.create(.transform, args);
-            }
-            if (comptime eq(u8, name, "stream_passthrough_new")) {
-                return NodeStream.create(.passthrough, args);
-            }
-            if (comptime eq(u8, name, "stream_readable_from")) {
-                return NodeStream.readableFrom(args);
-            }
-            if (comptime eq(u8, name, "stream_readable_toWeb")) {
-                return StreamWebInterop.readableToWeb(args);
-            }
-            if (comptime eq(u8, name, "stream_readable_fromWeb")) {
-                return StreamWebInterop.readableFromWeb(args);
-            }
-            if (comptime eq(u8, name, "stream_writable_toWeb")) {
-                return StreamWebInterop.writableToWeb(args);
-            }
-            if (comptime eq(u8, name, "stream_writable_fromWeb")) {
-                return StreamWebInterop.writableFromWeb(args);
-            }
-            if (comptime eq(u8, name, "stream_duplex_from")) {
-                return StreamWebInterop.duplexFrom(args);
-            }
-            if (comptime eq(u8, name, "stream_duplex_toWeb")) {
-                return StreamWebInterop.duplexToWeb(args);
-            }
-            if (comptime eq(u8, name, "stream_duplex_fromWeb")) {
-                return StreamWebInterop.duplexFromWeb(args);
-            }
-            if (comptime eq(u8, name, "stream_isErrored")) {
-                return StreamWebInterop.isErrored(args);
-            }
-            if (comptime eq(u8, name, "stream_isReadable")) {
-                return StreamWebInterop.isReadable(args);
-            }
-            if (comptime eq(u8, name, "stream_isWritable")) {
-                return StreamWebInterop.isWritable(args);
-            }
-            if (comptime eq(u8, name, "stream_isDestroyed")) {
-                return StreamWebInterop.isDestroyed(args);
-            }
-            if (comptime eq(u8, name, "stream_isDisturbed")) {
-                return StreamWebInterop.isDisturbed(args);
-            }
-            if (comptime eq(u8, name, "stream_pipeline")) {
-                return StreamPipeline.pipeline(args, false);
-            }
-            if (comptime eq(u8, name, "stream_pipeline_promise")) {
-                return StreamPipeline.pipeline(args, true);
-            }
-            if (comptime eq(u8, name, "stream_finished")) {
-                return StreamPipeline.finished(args, false);
-            }
-            if (comptime eq(u8, name, "stream_finished_promise")) {
-                return StreamPipeline.finished(args, true);
-            }
-            if (comptime eq(u8, name, "stream_compose")) return NodeStreamExtra.compose(args);
-            if (comptime eq(u8, name, "stream_addAbortSignal")) {
-                return NodeStreamExtra.addAbortSignal(args);
-            }
-            if (comptime eq(u8, name, "stream_duplexPair")) {
-                return NodeStreamExtra.duplexPair(args);
-            }
-            if (comptime eq(u8, name, "stream_destroy")) {
-                return NodeStreamExtra.destroyStream(args);
-            }
-            if (comptime eq(u8, name, "stream_getDefaultHwm")) {
-                return NodeStreamExtra.getDefaultHighWaterMark(args);
-            }
-            if (comptime eq(u8, name, "stream_setDefaultHwm")) {
-                return NodeStreamExtra.setDefaultHighWaterMark(args);
-            }
-            if (comptime feat.fs_os) {
-                if (comptime eq(u8, name, "fs_createReadStream")) {
-                    return NodeStreamIo.fsCreateReadStream(args);
-                }
-                if (comptime eq(u8, name, "fs_createWriteStream")) {
-                    return NodeStreamIo.fsCreateWriteStream(args);
-                }
-            }
-            if (comptime feat.zlib) {
-                if (comptime eq(u8, name, "zlib_createGzip")) {
-                    return NodeStreamIo.zlibCreateStream(args, .gzip);
-                }
-                if (comptime eq(u8, name, "zlib_createGunzip")) {
-                    return NodeStreamIo.zlibCreateStream(args, .gunzip);
-                }
-                if (comptime eq(u8, name, "zlib_createDeflate")) {
-                    return NodeStreamIo.zlibCreateStream(args, .deflate);
-                }
-                if (comptime eq(u8, name, "zlib_createInflate")) {
-                    return NodeStreamIo.zlibCreateStream(args, .inflate);
-                }
-                if (comptime eq(u8, name, "zlib_createDeflateRaw")) {
-                    return NodeStreamIo.zlibCreateStream(args, .deflate_raw);
-                }
-                if (comptime eq(u8, name, "zlib_createInflateRaw")) {
-                    return NodeStreamIo.zlibCreateStream(args, .inflate_raw);
-                }
-                if (comptime eq(u8, name, "zlib_createUnzip")) {
-                    return NodeStreamIo.zlibCreateStream(args, .unzip);
-                }
-                if (comptime eq(u8, name, "zlib_createZstdCompress")) {
-                    return NodeStreamIo.zlibCreateStream(args, .zstd_compress);
-                }
-                if (comptime eq(u8, name, "zlib_createZstdDecompress")) {
-                    return NodeStreamIo.zlibCreateStream(args, .zstd_decompress);
-                }
-            }
-            if (comptime eq(u8, name, "rl_createInterface")) {
-                return NodeReadline.createInterface(args, false);
-            }
-            if (comptime eq(u8, name, "rl_createInterface_promises")) {
-                return NodeReadline.createInterface(args, true);
-            }
-
-            if (comptime eq(u8, name, "rl_clearLine")) {
-                return NodeReadlineExtra.clearLine(args);
-            }
-
-            if (comptime eq(u8, name, "rl_clearScreenDown")) {
-                return NodeReadlineExtra.clearScreenDown(args);
-            }
-
-            if (comptime eq(u8, name, "rl_cursorTo")) return NodeReadlineExtra.cursorTo(args);
-            if (comptime eq(u8, name, "rl_moveCursor")) {
-                return NodeReadlineExtra.moveCursor(args);
-            }
-
-            if (comptime eq(u8, name, "rl_emitKeypressEvents")) {
-                return NodeReadlineExtra.emitKeypressEvents(args);
-            }
-
-            if (comptime eq(u8, name, "web_rstream_new")) return WebStreams.readableNew(args);
-            if (comptime eq(u8, name, "web_wstream_new")) return WebStreams.writableNew(args);
-            if (comptime eq(u8, name, "web_tstream_new")) return WebStreams.transformNew(args);
-            if (comptime eq(u8, name, "web_tenc_stream_new")) {
-                return WebExtras.textEncoderStreamNew(args);
-            }
-
-            if (comptime eq(u8, name, "web_tdec_stream_new")) {
-                return WebExtras.textDecoderStreamNew(args);
-            }
-
-            if (comptime eq(u8, name, "qs_bytelength_new")) {
-                return WebExtras.byteLengthStrategyNew(args);
-            }
-
-            if (comptime eq(u8, name, "qs_count_new")) return WebExtras.countStrategyNew(args);
+            if (callStreamsCore(name, args)) |res| return res;
+            if (callReadlineWebStreams(name, args)) |res| return res;
         }
 
         if (comptime feat.net) {

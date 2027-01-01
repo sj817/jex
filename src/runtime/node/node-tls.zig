@@ -33,6 +33,7 @@ pub const TlsStream = struct {
     stream_writer: std.Io.net.Stream.Writer,
     ca_bundle: std.crypto.Certificate.Bundle,
     ca_lock: std.Io.RwLock,
+    has_custom_ca: bool,
     client: std.crypto.tls.Client,
     remote_addr: std.Io.net.IpAddress,
     authorized: bool,
@@ -89,36 +90,66 @@ pub const TlsStream = struct {
             .stream_writer = tcp.writer(global_io, raw[io_buf_len .. io_buf_len * 2]),
             .ca_bundle = .empty,
             .ca_lock = .init,
+            .has_custom_ca = false,
             .client = undefined,
             .remote_addr = addr,
             .authorized = reject_unauthorized,
         };
-        errdefer self.ca_bundle.deinit(work_alloc);
+        errdefer if (self.has_custom_ca) self.ca_bundle.deinit(work_alloc);
         const now = std.Io.Clock.real.now(global_io);
         if (reject_unauthorized) {
             if (ca_pem) |pem| {
                 try addPemToBundle(&self.ca_bundle, pem, now.toSeconds());
+                self.has_custom_ca = true;
             } else {
-                try self.ca_bundle.rescan(work_alloc, global_io, now);
+                TlsRuntime.ensureRootBundle();
             }
         }
+
         var entropy: [std.crypto.tls.Client.Options.entropy_len]u8 = undefined;
         NodeCrypto.fillRandom(&entropy);
-        const host_cfg: std.crypto.tls.Client.Host = if (reject_unauthorized and servername.len > 0)
-            .{ .explicit = servername }
+
+        const verify_host = if (servername.len > 0) servername else host;
+        const is_ip_lit = blk: {
+            const trimmed = if (verify_host.len >= 2 and verify_host[0] == '[' and
+                verify_host[verify_host.len - 1] == ']')
+                verify_host[1 .. verify_host.len - 1]
+            else
+                verify_host;
+            if (std.Io.net.IpAddress.parseIp4(trimmed, 0)) |_| {
+                break :blk true;
+            } else |_| {}
+            if (std.Io.net.IpAddress.parseIp6(trimmed, 0)) |_| {
+                break :blk true;
+            } else |_| {}
+            break :blk false;
+        };
+        const host_cfg: @FieldType(std.crypto.tls.Client.Options, "host") =
+            if (reject_unauthorized and !is_ip_lit)
+                .{ .explicit = verify_host }
+            else
+                .no_verification;
+        const ca_cfg: @FieldType(std.crypto.tls.Client.Options, "ca") = if (reject_unauthorized)
+            if (self.has_custom_ca)
+                .{ .bundle = .{
+                    .gpa = work_alloc,
+                    .io = global_io,
+                    .lock = &self.ca_lock,
+                    .bundle = &self.ca_bundle,
+                } }
+            else
+                .{ .bundle = .{
+                    .gpa = work_alloc,
+                    .io = global_io,
+                    .lock = &TlsRuntime.cached_bundle_lock,
+                    .bundle = &TlsRuntime.cached_bundle,
+                } }
         else
             .no_verification;
-        const ca_cfg: std.crypto.tls.Client.CaBundle = if (reject_unauthorized)
-            .{ .bundle = .{
-                .gpa = work_alloc,
-                .io = global_io,
-                .lock = &self.ca_lock,
-                .bundle = &self.ca_bundle,
-            } }
-        else
-            .no_verification;
+
         const rdr = &self.stream_reader.interface;
         const wr = &self.stream_writer.interface;
+
         self.client = std.crypto.tls.Client.init(rdr, wr, .{
             .host = host_cfg,
             .ca = ca_cfg,
@@ -126,7 +157,7 @@ pub const TlsStream = struct {
             .write_buffer = self.tls_write_buf,
             .entropy = &entropy,
             .realtime_now = now,
-            .allow_truncation_attacks = true,
+            .allow_truncation_attacks = false,
         }) catch |err| switch (err) {
             error.WriteFailed => return self.stream_writer.err orelse error.ConnectionResetByPeer,
             error.ReadFailed => return self.stream_reader.err orelse error.ConnectionResetByPeer,
@@ -169,7 +200,7 @@ pub const TlsStream = struct {
 
     fn closeAndDeinit(self: *TlsStream) void {
         self.tcp.close(global_io);
-        self.ca_bundle.deinit(work_alloc);
+        if (self.has_custom_ca) self.ca_bundle.deinit(work_alloc);
         const slab: []u8 = self.in_buf.ptr[0 .. io_buf_len * 3 + write_buf_len];
         work_alloc.free(slab);
         work_alloc.destroy(self);

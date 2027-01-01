@@ -173,7 +173,7 @@ pub const AsyncResourceOpsMod = struct {
             this_arg.read(),
         });
         CallableProps.appendRaw(
-            CallableProps.ensureProps(bound.asCall()),
+            CallableProps.ensurePropsFor(bound),
             str("asyncResource"),
             res_v.read(),
         );

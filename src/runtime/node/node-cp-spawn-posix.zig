@@ -95,9 +95,8 @@ pub const CpSpawnPosix = struct {
 
         if (devnull >= @as(isize, @intCast(stdio_len))) closeFd(@intCast(devnull));
         if (cwd_z) |cz| {
-            if (std.posix.errno(std.posix.system.chdir(cz.ptr)) != .SUCCESS) {
-                posixChildBail(err_fd, .NOENT);
-            }
+            const ce = std.posix.errno(std.posix.system.chdir(cz.ptr));
+            if (ce != .SUCCESS) posixChildBail(err_fd, ce);
         }
 
         if (std.mem.indexOfScalar(u8, prog, '/') != null) {
@@ -168,7 +167,7 @@ pub const CpSpawnPosix = struct {
             _ = std.posix.system.fcntl(p_fds[i], std.posix.F.SETFD, @as(u32, std.posix.FD_CLOEXEC));
         };
 
-        const path_env = ProcessBuiltin.envMap().get("PATH") orelse "/usr/local/bin:/usr/bin:/bin";
+        const path_env = env_ptr.get("PATH") orelse ProcessBuiltin.envMap().get("PATH") orelse "/usr/local/bin:/usr/bin:/bin";
         const frc = std.posix.system.fork();
 
         if (std.posix.errno(frc) != .SUCCESS) return error.SystemResources;
@@ -196,10 +195,17 @@ pub const CpSpawnPosix = struct {
         }
 
         var ebuf: [4]u8 = undefined;
-        const rn = std.posix.system.read(err_pipe[0], &ebuf, 4);
+        var epos: usize = 0;
+        while (epos < ebuf.len) {
+            const rn = std.posix.system.read(err_pipe[0], ebuf[epos..].ptr, ebuf.len - epos);
+            const rerr = std.posix.errno(rn);
+            if (rerr == .INTR) continue;
+            if (rerr != .SUCCESS or rn == 0) break;
+            epos += @intCast(rn);
+        }
         closeFd(err_pipe[0]);
 
-        if (std.posix.errno(rn) == .SUCCESS and rn == 4) {
+        if (epos == 4) {
             for (0..stdio_len) |i| closeFd(p_fds[i]);
             var ch = std.process.Child{
                 .id = pid,

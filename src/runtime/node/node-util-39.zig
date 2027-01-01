@@ -65,7 +65,7 @@ pub const NodeUtil39 = struct {
             );
         }
         if (use_arc and ctor.isCall()) {
-            const cp = CallableProps.ensureProps(ctor.asCall());
+            const cp = CallableProps.ensurePropsFor(ctor);
             var forms_cycle = false;
 
             if (super_ctor.storage()) |node| {

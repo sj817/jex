@@ -43,7 +43,7 @@ const num = _zls.num;
 pub const NodeDispatchExtraWeb = struct {
     const eq = std.mem.eql;
 
-    pub fn callWebTtyConsolePuny(comptime name: []const u8, args: []const V) ?V {
+    fn callWebUtilCrypto(comptime name: []const u8, args: []const V) ?V {
         if (comptime feat.zlib and feat.streams) {
             if (comptime eq(u8, name, "web_cstream_new")) {
                 return WebCompression.create(args, false);
@@ -113,6 +113,10 @@ pub const NodeDispatchExtraWeb = struct {
             }
         }
 
+        return null;
+    }
+
+    fn callAlsDiagWsConst(comptime name: []const u8, args: []const V) ?V {
         if (comptime feat.als_diag) {
             if (comptime feat.streams and feat.json) {
                 if (comptime eq(u8, name, "sc_text")) {
@@ -193,6 +197,10 @@ pub const NodeDispatchExtraWeb = struct {
             }
         }
 
+        return null;
+    }
+
+    fn callMcTlsTest(comptime name: []const u8, args: []const V) ?V {
         if (comptime feat.mc) {
             if (comptime eq(u8, name, "mc_new")) {
                 return MessageChannelBuiltin.createChannel(args);
@@ -259,6 +267,12 @@ pub const NodeDispatchExtraWeb = struct {
         }
 
         return null;
+    }
+
+    pub fn callWebTtyConsolePuny(comptime name: []const u8, args: []const V) ?V {
+        if (callWebUtilCrypto(name, args)) |res| return res;
+        if (callAlsDiagWsConst(name, args)) |res| return res;
+        return callMcTlsTest(name, args);
     }
 
     pub fn callNetDns(comptime name: []const u8, args: []const V) ?V {

@@ -20,6 +20,8 @@ var allocator: std.mem.Allocator = undefined;
 
 pub const NodeHttpClient = struct {
     const eq = std.mem.eql;
+    var last_timeout_ms: u64 = 0;
+    var last_signal_col: ?*Collection = null;
     const TargetSpec =
         struct {
             protocol: []u8,
@@ -30,6 +32,7 @@ pub const NodeHttpClient = struct {
             reject_unauth: bool = true,
             ca_pem: []u8 = &.{},
             servername: []u8 = &.{},
+            timeout_ms: u64 = 0,
             agent_mode: enum { default, disabled, custom } = .default,
             agent_obj: ?*Collection = null,
         };
@@ -391,7 +394,33 @@ pub const NodeHttpClient = struct {
         return out;
     }
 
+    fn applyTlsFields(spec: *TargetSpec, obj: *Collection, has_ca: *bool, has_rej: *bool) void {
+        if (!has_rej.*) {
+            if (obj.lookup("rejectUnauthorized")) |rs| {
+                if (rs.*.isBool()) {
+                    spec.reject_unauth = rs.asBool();
+                    has_rej.* = true;
+                }
+            }
+        }
+        if (has_ca.*) return;
+        if (NodeHttpAgent.optStr(obj, "ca")) |ca| {
+            RtHelpers.replaceStr(&spec.ca_pem, ca);
+            has_ca.* = true;
+        } else if (obj.lookup("ca")) |cs| {
+            if (BinaryViews.extractBytes(cs.*)) |b| {
+                if (b.len > 0) {
+                    RtHelpers.replaceStr(&spec.ca_pem, b);
+                    has_ca.* = true;
+                }
+            }
+        }
+    }
+
     fn applyOptions(spec: *TargetSpec, headers: *std.ArrayList(HttpHeaderPair), opts: *Collection) bool {
+        last_timeout_ms = 0;
+        if (last_signal_col) |sc| sc.drop();
+        last_signal_col = null;
         const optStr = NodeHttpAgent.optStr;
         if (optStr(opts, "protocol")) |p| RtHelpers.adoptStr(
             &spec.protocol,
@@ -437,25 +466,36 @@ pub const NodeHttpClient = struct {
             }
         }
 
-        if (opts.lookup("rejectUnauthorized")) |s| {
-            if (s.*.isBool()) {
-                spec.reject_unauth = s.asBool();
-            }
-        }
+        var has_ca = false;
+        var has_rej = false;
+        applyTlsFields(spec, opts, &has_ca, &has_rej);
         if (optStr(opts, "servername")) |sn| RtHelpers.replaceStr(&spec.servername, sn);
 
-        if (optStr(opts, "ca")) |ca| {
-            RtHelpers.replaceStr(&spec.ca_pem, ca);
-        } else if (opts.lookup("ca")) |s|
-            if (BinaryViews.extractBytes(s.*)) |b|
-                if (b.len > 0) RtHelpers.replaceStr(&spec.ca_pem, b);
-
+        if (opts.lookup("timeout")) |s| {
+            if (s.*.isNum() and std.math.isFinite(s.asNum()) and s.asNum() > 0) {
+                const ms: u64 = @intFromFloat(@trunc(s.asNum()));
+                spec.timeout_ms = ms;
+                last_timeout_ms = ms;
+            }
+        }
+        if (opts.lookup("signal")) |s| {
+            if (s.*.isCol() and s.asCol().data.abort_signal != null) {
+                last_signal_col = s.read().asCol();
+            }
+        }
         if (opts.lookup("agent")) |s|
             if ((s.*.isBool() and !s.asBool()) or s.*.isNil()) {
                 spec.agent_mode = .disabled;
             } else if (s.*.isCol() and s.asCol().kind == .object) {
                 spec.agent_mode = .custom;
                 spec.agent_obj = s.asCol();
+                const ag = s.asCol();
+                applyTlsFields(spec, ag, &has_ca, &has_rej);
+                if (ag.lookup("options")) |ao| {
+                    if (ao.*.isCol() and ao.asCol().kind == .object) {
+                        applyTlsFields(spec, ao.asCol(), &has_ca, &has_rej);
+                    }
+                }
             };
 
         return true;

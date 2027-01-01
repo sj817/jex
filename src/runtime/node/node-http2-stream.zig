@@ -107,145 +107,118 @@ pub const NodeHttp2Stream = struct {
         return .undef;
     }
 
+    fn doRespond(st: *StreamState, frame: Frame, comptime act: StAct) V {
+        if (st.f.headers_sent) {
+            if (comptime act == .respond) {
+                return RtHelpers.throwCodeError(
+                    "Error",
+                    "ERR_HTTP2_HEADERS_SENT",
+                    "Response has already been initiated",
+                );
+            } else {
+                return frame.receiver.read();
+            }
+        }
+        if (st.f.closed or st.f.destroyed) {
+            if (comptime act == .respond) {
+                return RtHelpers.throwCodeError(
+                    "Error",
+                    "ERR_HTTP2_INVALID_STREAM",
+                    "The stream has been destroyed",
+                );
+            } else {
+                return frame.receiver.read();
+            }
+        }
+        if (sessionCore(st.sess_id)) |core| {
+            const arg_idx: usize = if (comptime act == .respond) 0 else 1;
+            const pairs = Codec.buildH2Headers(Builtins.arg(frame.args, arg_idx), false, "", "", null, null);
+            if (comptime act == .write_head) {
+                Codec.overrideStatus(pairs, Builtins.arg(frame.args, 0));
+            }
+            const es = if (comptime act == .respond)
+                H2Help.optEndStream(Builtins.arg(frame.args, 1), st.f.write_ended)
+            else
+                false;
+            st.f.headers_sent = true;
+            if (es) st.f.write_ended = true;
+            core.pushCmd(.{
+                .kind = .resp,
+                .local_id = st.stream_id,
+                .headers = pairs,
+                .end_stream = es,
+            });
+        }
+        if (comptime act == .write_head) {
+            return frame.receiver.read();
+        }
+        return .undef;
+    }
+
+    fn doWriteEnd(st: *StreamState, frame: Frame, comptime is_end: bool) V {
+        const w = RtHelpers.parseWriteArgs(frame.args, is_end);
+        if (st.f.write_ended or st.f.closed or st.f.destroyed) {
+            if (comptime !is_end) {
+                return RtHelpers.throwCodeError("Error", "ERR_STREAM_WRITE_AFTER_END", "write after end");
+            }
+            if (w.cb) |cb| RtHelpers.scheduleCallback(cb, null);
+            return frame.receiver.read();
+        }
+        var buf: std.ArrayList(u8) = .empty;
+        defer buf.deinit(allocator);
+        if (!H2Help.appendWriteChunk(&buf, w.chunk, w.enc)) return .undef;
+        const core = sessionCore(st.sess_id) orelse return if (is_end)
+            frame.receiver.read()
+        else
+            boolean(false);
+        if (st.f.is_server and !st.f.headers_sent) {
+            st.f.headers_sent = true;
+            core.pushCmd(.{
+                .kind = .resp,
+                .local_id = st.stream_id,
+                .headers = Codec.buildH2Headers(.undef, false, "", "", null, null),
+                .end_stream = false,
+            });
+        }
+        if (is_end) st.f.write_ended = true;
+        core.pushCmd(.{
+            .kind = .write,
+            .local_id = st.stream_id,
+            .data = RtHelpers.dupeBytes(work_alloc, buf.items),
+            .end_stream = is_end,
+        });
+        if (w.cb) |cb| RtHelpers.scheduleCallback(cb, null);
+        if (is_end) {
+            return frame.receiver.read();
+        }
+        return boolean(true);
+    }
+
     fn StOp(comptime act: StAct) *const fn (Frame) V {
         return &struct {
             fn call(frame: Frame) V {
                 defer Builtins.release(frame.args);
-
                 const st = requireTarget(StreamState, frame) orelse return .undef;
-
                 switch (comptime act) {
                     .session => {
-                        const sess = findById(
-                            SessionState,
-                            sessions.items,
-                            st.sess_id,
-                        ) orelse return .undef;
-
-                        if (!sess.obj.isUndef()) {
-                            return sess.obj.read();
-                        }
+                        const sess = findById(SessionState, sessions.items, st.sess_id) orelse return .undef;
+                        if (!sess.obj.isUndef()) return sess.obj.read();
                         return makeSessionObj(sess.id, sess.f.is_server);
                     },
-                    .respond, .write_head => {
-                        if (st.f.headers_sent) {
-                            if (comptime act == .respond) {
-                                return RtHelpers.throwCodeError(
-                                    "Error",
-                                    "ERR_HTTP2_HEADERS_SENT",
-                                    "Response has already been initiated",
-                                );
-                            } else {
-                                return frame.receiver.read();
-                            }
-                        }
-                        if (st.f.closed or st.f.destroyed) {
-                            if (comptime act == .respond) {
-                                return RtHelpers.throwCodeError(
-                                    "Error",
-                                    "ERR_HTTP2_INVALID_STREAM",
-                                    "The stream has been destroyed",
-                                );
-                            } else {
-                                return frame.receiver.read();
-                            }
-                        }
-                        if (sessionCore(st.sess_id)) |core| {
-                            const pairs = Codec.buildH2Headers(
-                                Builtins.arg(frame.args, if (comptime act == .respond)
-                                    0
-                                else
-                                    1),
-                                false,
-                                "",
-                                "",
-                                null,
-                                null,
-                            );
-
-                            if (comptime act == .write_head) {
-                                Codec.overrideStatus(pairs, Builtins.arg(frame.args, 0));
-                            }
-                            const es = if (comptime act == .respond) H2Help.optEndStream(
-                                Builtins.arg(frame.args, 1),
-                                st.f.write_ended,
-                            ) else false;
-                            st.f.headers_sent = true;
-
-                            if (es) st.f.write_ended = true;
-                            core.pushCmd(.{
-                                .kind = .resp,
-                                .local_id = st.stream_id,
-                                .headers = pairs,
-                                .end_stream = es,
-                            });
-                        }
-                        if (comptime act == .write_head) return frame.receiver.read();
-                    },
-                    .write, .end => {
-                        const is_end = comptime act == .end;
-
-                        const w = RtHelpers.parseWriteArgs(frame.args, is_end);
-
-                        if (st.f.write_ended or st.f.closed or st.f.destroyed) {
-                            if (comptime !is_end) {
-                                return RtHelpers.throwCodeError(
-                                    "Error",
-                                    "ERR_STREAM_WRITE_AFTER_END",
-                                    "write after end",
-                                );
-                            }
-                            if (w.cb) |cb| RtHelpers.scheduleCallback(cb, null);
-
-                            return frame.receiver.read();
-                        }
-                        var buf: std.ArrayList(u8) = .empty;
-                        defer buf.deinit(allocator);
-
-                        if (!H2Help.appendWriteChunk(&buf, w.chunk, w.enc)) return .undef;
-
-                        const core = sessionCore(st.sess_id) orelse return if (is_end)
-                            frame.receiver.read()
-                        else
-                            boolean(false);
-
-                        if (st.f.is_server and !st.f.headers_sent) {
-                            st.f.headers_sent = true;
-                            core.pushCmd(.{
-                                .kind = .resp,
-                                .local_id = st.stream_id,
-                                .headers = Codec.buildH2Headers(.undef, false, "", "", null, null),
-                                .end_stream = false,
-                            });
-                        }
-                        if (is_end) st.f.write_ended = true;
-                        core.pushCmd(.{ .kind = .write, .local_id = st.stream_id, .data = RtHelpers.dupeBytes(
-                            work_alloc,
-                            buf.items,
-                        ), .end_stream = is_end });
-
-                        if (w.cb) |cb| RtHelpers.scheduleCallback(cb, null);
-
-                        if (is_end) {
-                            return frame.receiver.read();
-                        }
-                        return boolean(true);
-                    },
+                    .respond, .write_head => return doRespond(st, frame, act),
+                    .write, .end => return doWriteEnd(st, frame, act == .end),
                     .close => {
                         const a0 = Builtins.arg(frame.args, 0);
-
                         const code = H2Help.parseU32Arg(a0);
                         H2Help.addCloseCb(
                             &st.listeners[3],
                             if (a0.isCall()) a0 else Builtins.arg(frame.args, 1),
                             st.f.closed,
                         );
-
                         if (!st.f.closed) {
                             st.rst_code = code;
                             st.f.write_ended = true;
                             st.f.local_rst = true;
-
                             if (sessionCore(st.sess_id)) |c| {
                                 c.pushCmd(.{ .kind = .rst, .local_id = st.stream_id, .code = code });
                             }
@@ -260,7 +233,6 @@ pub const NodeHttp2Stream = struct {
                                 "TypeError",
                                 "Unknown encoding",
                             );
-
                         return frame.receiver.read();
                     },
                     .push_allowed => return boolean(isPushAllowed(st)),

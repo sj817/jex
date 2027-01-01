@@ -305,205 +305,142 @@ pub const NodeModuleHooksLoad = struct {
         return obj;
     }
 
+    fn defineFns(obj: V, comptime specs: anytype) void {
+        inline for (specs) |m| CollectionOps.define(obj, str(m[0]), wrapFn(m[1], m[2]));
+    }
+
+    fn makeFnNs(comptime specs: anytype) V {
+        const obj = Collection.make(false, &.{});
+        defineFns(obj, specs);
+        return obj;
+    }
+
+    fn loadModuleBuiltin() V {
+        const obj = Collection.make(false, &.{
+            str("builtinModules"), NodeHttpsMod.builtinModules(&.{}),
+            str("wrapper"),        Extra.wrapper(&.{}),
+            str("_extensions"),    getExtensions(),
+            str("_cache"),         getCache(),
+            str("constants"),      Extra.constants(&.{}),
+        });
+        defineFns(obj, .{
+            .{ "isBuiltin", NodeHttpsMod.isBuiltin, 1 },
+            .{ "findPackageJSON", Extra.findPackageJSON, 2 },
+            .{ "createRequire", createRequire, 1 },
+            .{ "wrap", Extra.wrap, 1 },
+            .{ "_nodeModulePaths", Extra.nodeModulePaths, 1 },
+            .{ "_resolveFilename", resolveFilename, 4 },
+            .{ "syncBuiltinESMExports", Extra.noopUndef, 0 },
+            .{ "enableCompileCache", Extra.enableCompileCache, 1 },
+            .{ "getCompileCacheDir", Extra.getCompileCacheDir, 0 },
+            .{ "flushCompileCache", Extra.noopUndef, 0 },
+            .{ "findSourceMap", Extra.noopUndef, 1 },
+            .{ "SourceMap", newSourceMap, 2 },
+            .{ "stripTypeScriptTypes", Extra.stripTypeScriptTypes, 2 },
+            .{ "registerHooks", registerHooks, 1 },
+            .{ "register", register, 3 },
+        });
+        return obj;
+    }
+
+    fn loadProcessBuiltin() V {
+        if (comptime feat.proc_more) return ProcessExtra39.makeProcessObject(&.{});
+        return Collection.make(false, &.{
+            str("platform"), str(ProcessBuiltin.platformName()),
+            str("arch"),     str(ProcessBuiltin.archName()),
+            str("pid"),      ProcessBuiltin.getPid(),
+            str("version"),  ProcessBuiltin.getVersion(),
+            str("versions"), ProcessBuiltin.getVersions(),
+            str("argv"),     ProcessBuiltin.getArgv(),
+            str("env"),      ProcessBuiltin.getEnvObject(),
+            str("cwd"),      wrapFn(ProcessBuiltin.cwd, 0),
+        });
+    }
+
+    fn loadOsBuiltin() V {
+        const obj = Collection.make(false, &.{
+            str("EOL"),     NodeOs.eol(),
+            str("devNull"), NodeOs.devNull(),
+        });
+        defineFns(obj, .{
+            .{ "platform", NodeOs.platform, 0 },
+            .{ "arch", NodeOs.arch, 0 },
+            .{ "type", NodeOs.osType, 0 },
+            .{ "endianness", NodeOs.endianness, 0 },
+            .{ "tmpdir", NodeOs.tmpdir, 0 },
+            .{ "homedir", NodeOs.homedir, 0 },
+            .{ "hostname", NodeOs.hostname, 0 },
+            .{ "cpus", NodeOs.cpus, 0 },
+        });
+        return obj;
+    }
+
     pub fn loadBuiltin(raw_name: []const u8) V {
         if (!NodeHttpsMod.isBuiltinName(raw_name)) return throwNotFound(raw_name);
-        const name = if (std.mem.startsWith(
-            u8,
-            raw_name,
-            "node:",
-        )) raw_name[5..] else raw_name;
-        if (eq(u8, name, "module")) {
-            const obj =
-                Collection.make(
-                    false,
-                    &.{
-                        str("builtinModules"),
-                        NodeHttpsMod.builtinModules(&.{}),
-                        str("wrapper"),
-                        Extra.wrapper(&.{}),
-                        str("_extensions"),
-                        getExtensions(),
-                        str("_cache"),
-                        getCache(),
-                        str("constants"),
-                        Extra.constants(&.{}),
-                    },
-                );
-            inline for (.{
-                .{ "isBuiltin", NodeHttpsMod.isBuiltin, 1 },
-                .{ "findPackageJSON", Extra.findPackageJSON, 2 },
-                .{ "createRequire", createRequire, 1 },
-                .{ "wrap", Extra.wrap, 1 },
-                .{ "_nodeModulePaths", Extra.nodeModulePaths, 1 },
-                .{ "_resolveFilename", resolveFilename, 4 },
-                .{ "syncBuiltinESMExports", Extra.noopUndef, 0 },
-                .{ "enableCompileCache", Extra.enableCompileCache, 1 },
-                .{ "getCompileCacheDir", Extra.getCompileCacheDir, 0 },
-                .{ "flushCompileCache", Extra.noopUndef, 0 },
-                .{ "findSourceMap", Extra.noopUndef, 1 },
-                .{ "SourceMap", newSourceMap, 2 },
-                .{ "stripTypeScriptTypes", Extra.stripTypeScriptTypes, 2 },
-                .{ "registerHooks", registerHooks, 1 },
-                .{ "register", register, 3 },
-            }) |m| CollectionOps.define(obj, str(m[0]), wrapFn(m[1], m[2]));
-            return obj;
-        }
-        if (eq(
-            u8,
-            name,
-            "process",
-        )) {
-            if (comptime feat.proc_more) return ProcessExtra39.makeProcessObject(&.{});
-            return Collection.make(
-                false,
-                &.{
-                    str("platform"),
-                    str(ProcessBuiltin.platformName()),
-                    str("arch"),
-                    str(ProcessBuiltin.archName()),
-                    str("pid"),
-                    ProcessBuiltin.getPid(),
-                    str("version"),
-                    ProcessBuiltin.getVersion(),
-                    str("versions"),
-                    ProcessBuiltin.getVersions(),
-                    str("argv"),
-                    ProcessBuiltin.getArgv(),
-                    str("env"),
-                    ProcessBuiltin.getEnvObject(),
-                    str("cwd"),
-                    wrapFn(ProcessBuiltin.cwd, 0),
-                },
-            );
-        }
-
+        const name = if (std.mem.startsWith(u8, raw_name, "node:"))
+            raw_name[5..]
+        else
+            raw_name;
+        if (eq(u8, name, "module")) return loadModuleBuiltin();
+        if (eq(u8, name, "process")) return loadProcessBuiltin();
         if (eq(u8, name, "path")) return makePathNs(NodePath.native_win, true);
         if (eq(u8, name, "path/posix")) return makePathNs(false, false);
         if (eq(u8, name, "path/win32")) return makePathNs(true, false);
-        if (eq(u8, name, "os")) {
-            return Collection.make(
-                false,
-                &.{
-                    str("EOL"),
-                    NodeOs.eol(),
-                    str("devNull"),
-                    NodeOs.devNull(),
-                    str("platform"),
-                    wrapFn(NodeOs.platform, 0),
-                    str("arch"),
-                    wrapFn(NodeOs.arch, 0),
-                    str("type"),
-                    wrapFn(NodeOs.osType, 0),
-                    str("endianness"),
-                    wrapFn(NodeOs.endianness, 0),
-                    str("tmpdir"),
-                    wrapFn(NodeOs.tmpdir, 0),
-                    str("homedir"),
-                    wrapFn(NodeOs.homedir, 0),
-                    str("hostname"),
-                    wrapFn(NodeOs.hostname, 0),
-                    str("cpus"),
-                    wrapFn(NodeOs.cpus, 0),
-                },
-            );
-        }
+        if (eq(u8, name, "os")) return loadOsBuiltin();
         if (eq(u8, name, "fs")) {
-            return Collection.make(
-                false,
-                &.{
-                    str("readFileSync"),
-                    wrapFn(NodeFs.readFileSync, 2),
-                    str("writeFileSync"),
-                    wrapFn(NodeFs.writeFileSync, 3),
-                    str("existsSync"),
-                    wrapFn(NodeFs.existsSync, 1),
-                    str("statSync"),
-                    wrapFn(NodeFs.statSync, 1),
-                    str("readdirSync"),
-                    wrapFn(NodeFs.readdirSync, 2),
-                    str("mkdirSync"),
-                    wrapFn(NodeFs.mkdirSync, 2),
-                    str("unlinkSync"),
-                    wrapFn(NodeFs.unlinkSync, 1),
-                    str("rmSync"),
-                    wrapFn(NodeFs.rmSync, 2),
-                    str("realpathSync"),
-                    wrapFn(NodeFs.realpathSync, 1),
-                },
-            );
+            return makeFnNs(.{
+                .{ "readFileSync", NodeFs.readFileSync, 2 },
+                .{ "writeFileSync", NodeFs.writeFileSync, 3 },
+                .{ "existsSync", NodeFs.existsSync, 1 },
+                .{ "statSync", NodeFs.statSync, 1 },
+                .{ "readdirSync", NodeFs.readdirSync, 2 },
+                .{ "mkdirSync", NodeFs.mkdirSync, 2 },
+                .{ "unlinkSync", NodeFs.unlinkSync, 1 },
+                .{ "rmSync", NodeFs.rmSync, 2 },
+                .{ "realpathSync", NodeFs.realpathSync, 1 },
+            });
         }
-
-        if (comptime feat.child_proc)
+        if (comptime feat.child_proc) {
             if (eq(u8, name, "child_process")) {
-                const cp =
-                    Collection.make(
-                        false,
-                        &.{
-                            str("spawn"),
-                            wrapFn(NodeChildProcess.spawn, 3),
-                            str("spawnSync"),
-                            wrapFn(NodeChildProcess.spawnSync, 3),
-                            str("exec"),
-                            wrapFn(NodeCpAsync.exec, 3),
-                            str("execFile"),
-                            wrapFn(NodeCpAsync.execFile, 4),
-                            str("execSync"),
-                            wrapFn(NodeChildProcess.execSync, 2),
-                            str("execFileSync"),
-                            wrapFn(NodeChildProcess.execFileSync, 3),
-                        },
-                    );
+                const cp = makeFnNs(.{
+                    .{ "spawn", NodeChildProcess.spawn, 3 },
+                    .{ "spawnSync", NodeChildProcess.spawnSync, 3 },
+                    .{ "exec", NodeCpAsync.exec, 3 },
+                    .{ "execFile", NodeCpAsync.execFile, 4 },
+                    .{ "execSync", NodeChildProcess.execSync, 2 },
+                    .{ "execFileSync", NodeChildProcess.execFileSync, 3 },
+                });
                 if (comptime feat.cp_ipc) {
                     CollectionOps.define(cp, str("fork"), wrapFn(NodeCpIpc.fork, 3));
                 }
                 return cp;
-            };
-        if (eq(u8, name, "url")) {
-            return Collection.make(
-                false,
-                &.{
-                    str("fileURLToPath"),
-                    wrapFn(UrlBuiltin.fileURLToPath, 1),
-                    str("pathToFileURL"),
-                    wrapFn(UrlBuiltin.pathToFileURL, 1),
-                },
-            );
-        }
-
-        if (comptime feat.constants) {
-            if (eq(u8, name, "constants")) {
-                return NodeConstants.allConstants(&.{});
             }
+        }
+        if (eq(u8, name, "url")) {
+            return makeFnNs(.{
+                .{ "fileURLToPath", UrlBuiltin.fileURLToPath, 1 },
+                .{ "pathToFileURL", UrlBuiltin.pathToFileURL, 1 },
+            });
+        }
+        if (comptime feat.constants) {
+            if (eq(u8, name, "constants")) return NodeConstants.allConstants(&.{});
         }
         if (comptime feat.util_web) {
             if (eq(u8, name, "util")) {
-                return Collection.make(
-                    false,
-                    &.{
-                        str("format"),
-                        wrapFn(NodeUtil.format, 64),
-                        str("inspect"),
-                        wrapFn(NodeUtil.inspect, 2),
-                        str("isDeepStrictEqual"),
-                        wrapFn(NodeUtil.isDeepStrictEqual, 2),
-                    },
-                );
+                return makeFnNs(.{
+                    .{ "format", NodeUtil.format, 64 },
+                    .{ "inspect", NodeUtil.inspect, 2 },
+                    .{ "isDeepStrictEqual", NodeUtil.isDeepStrictEqual, 2 },
+                });
             }
         }
-
         if (comptime feat.crypto) {
             if (eq(u8, name, "crypto")) {
-                return Collection.make(
-                    false,
-                    &.{
-                        str("randomUUID"),
-                        wrapFn(NodeCrypto.randomUUID, 0),
-                        str("randomBytes"),
-                        wrapFn(NodeCrypto.randomBytes, 2),
-                        str("hash"),
-                        wrapFn(NodeCrypto.oneShotHash, 3),
-                    },
-                );
+                return makeFnNs(.{
+                    .{ "randomUUID", NodeCrypto.randomUUID, 0 },
+                    .{ "randomBytes", NodeCrypto.randomBytes, 2 },
+                    .{ "hash", NodeCrypto.oneShotHash, 3 },
+                });
             }
         }
         return throwErr(
@@ -512,6 +449,7 @@ pub const NodeModuleHooksLoad = struct {
             "Builtin module is not statically linked in this Jex build",
         );
     }
+
     pub const loadViaExtension = NodeModuleHooksReq.loadViaExtension;
     pub const execLoadHookResult = NodeModuleHooksReq.execLoadHookResult;
     pub const reqCallThunk = NodeModuleHooksReq.reqCallThunk;

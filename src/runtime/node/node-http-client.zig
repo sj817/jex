@@ -89,6 +89,11 @@ pub const HttpClientRuntime = struct {
         stream_mutex: std.Io.Mutex = .init,
         stream_cond: std.Io.Condition = .init,
         write_chunks: std.ArrayList([]u8) = .empty,
+        timeout_ms: u64 = 0,
+        start_ns: i96 = 0,
+        signal_col: ?*Collection = null,
+        aborted_by_signal: std.atomic.Value(bool) = .init(false),
+        timed_out: std.atomic.Value(bool) = .init(false),
         write_ended: bool = false,
         aborted: bool = false,
         active_stream: ?std.Io.net.Stream = null,
@@ -196,21 +201,13 @@ pub const HttpClientRuntime = struct {
     };
 
     const max_workers: usize = 4;
-
     var pool_mutex: std.Io.Mutex = .init;
-
     var pool_cond: std.Io.Condition = .init;
-
     var queue: std.ArrayList(*ClientJob) = .empty;
-
     var workers: [max_workers]?std.Thread = [_]?std.Thread{null} ** max_workers;
-
     var worker_count: usize = 0;
-
     var shutting_down: bool = false;
-
     var jobs: std.ArrayList(*ClientJob) = .empty;
-
     var all_reqs: std.ArrayList(*HttpClientReq) = .empty;
 
     fn workerLoop() void {
@@ -249,7 +246,8 @@ pub const HttpClientRuntime = struct {
 
     fn setJobErr(job: *ClientJob, err: anyerror) void {
         job.ok = false;
-        job.err_code = switch (err) {
+        const eff_err = if (job.timed_out.load(.acquire)) error.Timeout else err;
+        job.err_code = switch (eff_err) {
             error.ConnectionRefused => "ECONNREFUSED",
             error.Timeout => "ETIMEDOUT",
             error.UnknownHostName,
@@ -273,15 +271,13 @@ pub const HttpClientRuntime = struct {
         job.err_msg = std.fmt.allocPrint(
             work_alloc,
             "request failed: {s} ({s})",
-            .{ job.err_code, @errorName(err) },
+            .{ job.err_code, @errorName(eff_err) },
         ) catch @panic("out of memory");
     }
 
     fn startJob(req_col: *Collection, direct_end: bool, is_write: bool, initial_bytes: []const u8) void {
         const req = req_col.data.http_client_req.?;
-
         const U = NodeHttpClient;
-
         const job = work_alloc.create(ClientJob) catch @panic("out of memory");
 
         const bodiless =
@@ -300,8 +296,22 @@ pub const HttpClientRuntime = struct {
             .reject_unauth = req.reject_unauth,
             .ca_pem = U.dupeBytes(work_alloc, req.ca_pem),
             .servername = U.dupeBytes(work_alloc, req.servername),
+            .signal_col = U.last_signal_col,
+            .timeout_ms = U.last_timeout_ms,
+            .start_ns = if (U.last_timeout_ms > 0)
+                std.Io.Clock.awake.now(global_io).nanoseconds
+            else
+                0,
             .write_ended = direct_end,
         };
+        U.last_timeout_ms = 0;
+        U.last_signal_col = null;
+        if (job.signal_col) |sc| {
+            if (sc.data.abort_signal.?.aborted) {
+                job.aborted_by_signal.store(true, .release);
+                job.abort();
+            }
+        }
 
         for (req.headers.items) |h| job.req_headers.append(
             work_alloc,
@@ -350,13 +360,10 @@ pub const HttpClientRuntime = struct {
     fn clientWorker(job: *ClientJob) void {
         defer {
             job.done.store(true, .release);
-
             if (comptime @hasDecl(EventLoop, "wake")) EventLoop.wake();
         }
         const uri = std.Uri.parse(job.url) catch |err| return setJobErr(job, err);
-
         if (uri.host == null) return setJobErr(job, error.UriMissingHost);
-
         if (std.ascii.eqlIgnoreCase(uri.scheme, "http")) {
             return HttpWireClient.executePlainHttp(job, uri);
         }
@@ -385,18 +392,17 @@ pub const HttpClientRuntime = struct {
 
         if (pending != null or req.destroyed) return;
 
-        if (!job.ok) {
-            const err_v = Collection.make(
-                false,
-                &.{
-                    str("name"),
-                    str("Error"),
-                    str("message"),
-                    RtHelpers.makeStr(job.err_msg),
-                    str("code"),
-                    str(job.err_code),
-                },
-            );
+        const sig_ab = job.aborted_by_signal.load(.acquire);
+        if (!job.ok or sig_ab) {
+            const ename = if (sig_ab) "AbortError" else "Error";
+            const emsg = if (sig_ab)
+                str("The operation was aborted")
+            else
+                RtHelpers.makeStr(job.err_msg);
+            const ecode = if (sig_ab) "ABORT_ERR" else job.err_code;
+            const err_v = Collection.make(false, &.{
+                str("name"), str(ename), str("message"), emsg, str("code"), str(ecode),
+            });
             err_v.asCol().is_error = true;
 
             if (req.listeners[1].items.items.len == 0) {
@@ -446,18 +452,25 @@ pub const HttpClientRuntime = struct {
 
         var finished: std.ArrayList(*ClientJob) = .empty;
         defer finished.deinit(allocator);
-
         var i: usize = 0;
-
+        const now_ns = std.Io.Clock.awake.now(global_io).nanoseconds;
         while (i < jobs.items.len) {
-            if (jobs.items[i].done.load(.acquire)) {
+            const j = jobs.items[i];
+            if (j.done.load(.acquire)) {
                 finished.append(allocator, jobs.orderedRemove(i)) catch @panic("out of memory");
             } else {
+                if (j.signal_col) |sc| {
+                    if (sc.data.abort_signal.?.aborted and
+                        !j.aborted_by_signal.swap(true, .acq_rel)) j.abort();
+                }
+                if (j.timeout_ms > 0 and now_ns - j.start_ns >= @as(i96, j.timeout_ms) * 1_000_000 and
+                    !j.timed_out.swap(true, .acq_rel)) j.abort();
                 i += 1;
             }
         }
         for (finished.items) |job| {
             deliverJob(job);
+            if (job.signal_col) |sc| sc.drop();
             job.req_col.drop();
             job.freeWorkMemory();
         }
@@ -486,8 +499,13 @@ pub const HttpClientRuntime = struct {
                 r.active_job = null;
                 NetEventList.clearAll(&r.listeners);
             }
+            if (job.signal_col) |sc| sc.drop();
             job.req_col.drop();
             job.freeWorkMemory();
+        }
+        if (NodeHttpClient.last_signal_col) |sc| {
+            sc.drop();
+            NodeHttpClient.last_signal_col = null;
         }
         jobs.deinit(allocator);
 

@@ -8,6 +8,7 @@ const HttpClientRuntime = _zls.HttpClientRuntime;
 const HttpWireClient = _zls.HttpWireClient;
 const NodeHttpClient = _zls.NodeHttpClient;
 const RtHelpers = _zls.RtHelpers;
+const TlsRuntime = _zls.TlsRuntime;
 const TlsStream = _zls.TlsStream;
 var allocator: std.mem.Allocator = undefined;
 var global_io: std.Io = undefined;
@@ -61,6 +62,7 @@ pub const HttpWireClientRes = struct {
     fn parseResponseHead(reader: *BufReader, job: *HttpClientRuntime.ClientJob) !ResMeta {
         var line: std.ArrayList(u8) = .empty;
         defer line.deinit(work_alloc);
+        var total_head: usize = 0;
 
         while (true) {
             reader.readLine(
@@ -72,6 +74,8 @@ pub const HttpWireClientRes = struct {
                 err;
 
             if (line.items.len == 0) continue;
+            if (line.items.len + 2 > max_head_line -| total_head) return error.InvalidFormat;
+            total_head += line.items.len + 2;
 
             const sp1 = std.mem.indexOfScalar(u8, line.items, ' ') orelse return error.InvalidFormat;
 
@@ -91,6 +95,8 @@ pub const HttpWireClientRes = struct {
                 try reader.readLine(&line, max_head_line);
 
                 if (line.items.len == 0) break;
+                if (line.items.len + 2 > max_head_line -| total_head) return error.InvalidFormat;
+                total_head += line.items.len + 2;
                 parseHdrLine(line.items, &meta, job, code >= 200);
             }
             if (code >= 200) {
@@ -292,6 +298,9 @@ pub const HttpWireClientRes = struct {
                 if (job.ca_pem.len > 0) job.ca_pem else null,
             ) catch |err| return HttpClientRuntime.setJobErr(job, err);
             defer tls.closeAndDeinit();
+            job.setActiveStream(tls.tcp);
+            defer job.setActiveStream(null);
+            if (job.isAborted()) return HttpClientRuntime.setJobErr(job, error.ConnectionResetByPeer);
 
             var dummy = true;
 
@@ -311,7 +320,33 @@ pub const HttpWireClientRes = struct {
         }
     }
 
+    fn shouldUseTlsStream(job: *const HttpClientRuntime.ClientJob) bool {
+        if (comptime !feat.tls) return false;
+        if (job.ca_pem.len > 0 or !job.reject_unauth or job.servername.len > 0) return true;
+        const trimmed = if (job.host.len >= 2 and job.host[0] == 91 and
+            job.host[job.host.len - 1] == 93)
+            job.host[1 .. job.host.len - 1]
+        else
+            job.host;
+        if (std.Io.net.IpAddress.parse(trimmed, 0)) |_| {
+            return true;
+        } else |_| {}
+        var pbuf: [4096]u8 = undefined;
+        if (TlsRuntime.readEnvCaPath("NODE_EXTRA_CA_CERTS", &pbuf)) |ep| {
+            if (ep.len > 0) return true;
+        }
+        if (TlsRuntime.readEnvCaPath("SSL_CERT_FILE", &pbuf)) |ep| {
+            if (ep.len > 0) return true;
+        }
+        return false;
+    }
+
     fn executeStdHttps(job: *HttpClientRuntime.ClientJob, uri: std.Uri, req_body: []const u8) void {
+        if (comptime feat.tls) {
+            if (shouldUseTlsStream(job)) {
+                return executeTls(job, uri, req_body);
+            }
+        }
         const U = NodeHttpClient;
 
         const method = std.meta.stringToEnum(std.http.Method, job.method) orelse {

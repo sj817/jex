@@ -260,6 +260,95 @@ pub const HttpServerRuntime = struct {
         count.* += 1;
     }
 
+    fn collectPollFds(
+        snap: []const *Collection,
+        fds_s: *[64]HttpNbIo.PollFd,
+        ent_s: *[64]PollEntry,
+        fds_h: *std.ArrayList(HttpNbIo.PollFd),
+        ent_h: *std.ArrayList(PollEntry),
+        fd_count: *usize,
+        use_h: *bool,
+    ) bool {
+        var any_pipe = false;
+        for (snap) |srv_col| {
+            const srv = srv_col.data.http_server.?;
+
+            if (srv.has_ready_pipeline) {
+                any_pipe = true;
+                srv.has_ready_pipeline = false;
+            }
+            if (srv.listen_sock != HttpNbIo.invalid_sock) {
+                pushPollFd(
+                    fds_s,
+                    ent_s,
+                    fds_h,
+                    ent_h,
+                    fd_count,
+                    use_h,
+                    .{ .fd = srv.listen_sock, .events = HttpNbIo.ev_in, .revents = 0 },
+                    .{ .srv = srv, .conn = null, .fd_idx = fd_count.* },
+                );
+            }
+            for (srv.conns.items) |c| if (!c.closed and c.sock != HttpNbIo.invalid_sock) {
+                var ev: i16 = if (c.sent_fin or
+                    srv.findWs(c) != null or (c.state != .awaiting_res and
+                    c.state != .closing))
+                    HttpNbIo.ev_in
+                else
+                    0;
+
+                if (c.outLen() > 0) ev |= HttpNbIo.ev_out;
+
+                if (ev != 0) {
+                    c.retain();
+                    pushPollFd(
+                        fds_s,
+                        ent_s,
+                        fds_h,
+                        ent_h,
+                        fd_count,
+                        use_h,
+                        .{ .fd = c.sock, .events = ev, .revents = 0 },
+                        .{ .srv = srv, .conn = c, .fd_idx = fd_count.* },
+                    );
+                }
+            };
+        }
+        return any_pipe;
+    }
+
+    fn finalizePoll(snap: []const *Collection) bool {
+        var did_work = false;
+        const now = EventLoop.monotonicNs();
+
+        for (snap) |srv_col| {
+            const srv = srv_col.data.http_server.?;
+
+            var ci: usize = srv.conns.items.len;
+
+            while (ci > 0) : (ci -= 1) {
+                const c = srv.conns.items[ci - 1];
+
+                if (!c.closed and
+                    c.sent_fin and c.outLen() == 0 and now - c.fin_ns > 5000 * std.time.ns_per_ms)
+                {
+                    c.drainAndClose();
+                }
+            }
+            if (srv.closed and pending == null and srv.checkIdle()) {
+                for (srv.close_listeners.items) |cb| scheduleCallback(cb, null);
+                RtHelpers.dropList(&srv.close_listeners);
+
+                if (std.mem.indexOfScalar(*Collection, active_servers.items, srv_col)) |idx| {
+                    active_servers.orderedRemove(idx).drop();
+                }
+                did_work = true;
+            }
+        }
+
+        return did_work;
+    }
+
     fn pollWait(timeout_ms: i32) bool {
         const n_srv = active_servers.items.len;
 
@@ -286,52 +375,17 @@ pub const HttpServerRuntime = struct {
         defer fds_heap.deinit(allocator);
         defer entries_heap.deinit(allocator);
 
-        var fd_count: usize, var use_heap, var did_work, var any_pipe = .{ 0, false, false, false };
+        var fd_count: usize, var use_heap, var did_work = .{ 0, false, false };
+        const any_pipe = collectPollFds(
+            snap,
+            &fds_stack,
+            &entries_stack,
+            &fds_heap,
+            &entries_heap,
+            &fd_count,
+            &use_heap,
+        );
 
-        for (snap) |srv_col| {
-            const srv = srv_col.data.http_server.?;
-
-            if (srv.has_ready_pipeline) {
-                any_pipe = true;
-                srv.has_ready_pipeline = false;
-            }
-            if (srv.listen_sock != HttpNbIo.invalid_sock) {
-                pushPollFd(
-                    &fds_stack,
-                    &entries_stack,
-                    &fds_heap,
-                    &entries_heap,
-                    &fd_count,
-                    &use_heap,
-                    .{ .fd = srv.listen_sock, .events = HttpNbIo.ev_in, .revents = 0 },
-                    .{ .srv = srv, .conn = null, .fd_idx = fd_count },
-                );
-            }
-            for (srv.conns.items) |c| if (!c.closed and c.sock != HttpNbIo.invalid_sock) {
-                var ev: i16 = if (c.sent_fin or
-                    srv.findWs(c) != null or (c.state != .awaiting_res and
-                    c.state != .closing))
-                    HttpNbIo.ev_in
-                else
-                    0;
-
-                if (c.outLen() > 0) ev |= HttpNbIo.ev_out;
-
-                if (ev != 0) {
-                    c.retain();
-                    pushPollFd(
-                        &fds_stack,
-                        &entries_stack,
-                        &fds_heap,
-                        &entries_heap,
-                        &fd_count,
-                        &use_heap,
-                        .{ .fd = c.sock, .events = ev, .revents = 0 },
-                        .{ .srv = srv, .conn = c, .fd_idx = fd_count },
-                    );
-                }
-            };
-        }
         HttpNbIo.ensureWakePair();
 
         const wake_rx = HttpNbIo.getWakeRx();
@@ -395,33 +449,7 @@ pub const HttpServerRuntime = struct {
                 }
             } else if (rev & HttpNbIo.ev_in != 0 and acceptLoop(e.srv)) did_work = true;
         }
-        const now = EventLoop.monotonicNs();
-
-        for (snap) |srv_col| {
-            const srv = srv_col.data.http_server.?;
-
-            var ci: usize = srv.conns.items.len;
-
-            while (ci > 0) : (ci -= 1) {
-                const c = srv.conns.items[ci - 1];
-
-                if (!c.closed and
-                    c.sent_fin and c.outLen() == 0 and now - c.fin_ns > 5000 * std.time.ns_per_ms)
-                {
-                    c.drainAndClose();
-                }
-            }
-            if (srv.closed and pending == null and srv.checkIdle()) {
-                for (srv.close_listeners.items) |cb| scheduleCallback(cb, null);
-                RtHelpers.dropList(&srv.close_listeners);
-
-                if (std.mem.indexOfScalar(*Collection, active_servers.items, srv_col)) |idx| {
-                    active_servers.orderedRemove(idx).drop();
-                }
-                did_work = true;
-            }
-        }
-
+        if (finalizePoll(snap)) did_work = true;
         return did_work;
     }
 

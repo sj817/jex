@@ -12,6 +12,7 @@ const NetEventList = _zls.NetEventList;
 const NodeCryptoAsym = _zls.NodeCryptoAsym;
 const RtHelpers = _zls.RtHelpers;
 const TlsSocketObj = _zls.TlsSocketObj;
+const TlsStream = _zls.TlsStream;
 const V = _zls.V;
 const addrPort = _zls.addrPort;
 const boolean = _zls.boolean;
@@ -32,7 +33,15 @@ pub const TlsRuntime = struct {
     const work_alloc = std.heap.smp_allocator;
     var active_sockets: std.ArrayList(*Collection) = .empty;
     var all_sockets: std.ArrayList(*TlsSocketObj) = .empty;
+    const WinEnv = if (@import("builtin").os.tag == .windows) struct {
+        extern "kernel32" fn GetEnvironmentVariableA(n: [*:0]const u8, b: [*]u8, s: u32) callconv(.winapi) u32;
+    } else struct {};
+    var bundle_mutex: std.Io.Mutex = .init;
+    var cached_bundle: std.crypto.Certificate.Bundle = .empty;
+    var cached_bundle_lock: std.Io.RwLock = .init;
+    var cached_bundle_loaded: bool = false;
     var cached_roots: std.ArrayList([]u8) = .empty;
+    var cached_roots_pem: []u8 = &.{};
     var cached_roots_loaded: bool = false;
 
     fn hasActive() bool {
@@ -45,26 +54,77 @@ pub const TlsRuntime = struct {
         }
     }
 
+    fn readEnvCaPath(key: [*:0]const u8, buf: *[4096]u8) ?[]const u8 {
+        if (comptime @import("builtin").os.tag == .windows) {
+            const n = WinEnv.GetEnvironmentVariableA(key, buf, buf.len);
+            if (n == 0 or n >= buf.len) return null;
+            return buf[0..n];
+        } else if (comptime @import("builtin").link_libc) {
+            const ptr = std.c.getenv(key) orelse return null;
+            return std.mem.span(ptr);
+        } else return null;
+    }
+
+    fn appendEnvCaFile(bundle: *std.crypto.Certificate.Bundle, key: [*:0]const u8, now_sec: i64) void {
+        var pbuf: [4096]u8 = undefined;
+        const p = readEnvCaPath(key, &pbuf) orelse return;
+        if (p.len == 0) return;
+        const data = std.Io.Dir.cwd().readFileAlloc(
+            global_io,
+            p,
+            work_alloc,
+            .limited(8 * 1024 * 1024),
+        ) catch return;
+        defer work_alloc.free(data);
+        TlsStream.addPemToBundle(bundle, data, now_sec) catch {};
+    }
+
+    fn ensureRootBundleLocked() void {
+        if (cached_bundle_loaded) return;
+        cached_bundle_loaded = true;
+        const now = std.Io.Clock.real.now(global_io);
+        cached_bundle.rescan(work_alloc, global_io, now) catch {};
+        const now_sec = now.toSeconds();
+        appendEnvCaFile(&cached_bundle, "SSL_CERT_FILE", now_sec);
+        appendEnvCaFile(&cached_bundle, "NODE_EXTRA_CA_CERTS", now_sec);
+    }
+
+    fn ensureRootBundle() void {
+        bundle_mutex.lockUncancelable(global_io);
+        defer bundle_mutex.unlock(global_io);
+        ensureRootBundleLocked();
+    }
+
     fn ensureRootCerts() void {
+        bundle_mutex.lockUncancelable(global_io);
+        defer bundle_mutex.unlock(global_io);
         if (cached_roots_loaded) return;
         cached_roots_loaded = true;
-        var bundle: std.crypto.Certificate.Bundle = .empty;
-        defer bundle.deinit(work_alloc);
-        bundle.rescan(work_alloc, global_io, std.Io.Clock.real.now(global_io)) catch return;
-        var it = bundle.map.valueIterator();
-
+        ensureRootBundleLocked();
+        var pem_all: std.ArrayList(u8) = .empty;
+        defer pem_all.deinit(work_alloc);
+        var it = cached_bundle.map.valueIterator();
         while (it.next()) |idx_ptr| {
             const idx = idx_ptr.*;
-            if (idx >= bundle.bytes.items.len) continue;
-            const elem = std.crypto.Certificate.der.Element.parse(bundle.bytes.items, idx) catch continue;
-
-            if (elem.slice.end > bundle.bytes.items.len or elem.slice.end <= idx) continue;
-            cached_roots.append(
-                allocator,
-                NodeCryptoAsym.encodePem("CERTIFICATE", bundle.bytes.items[idx..elem.slice.end]),
-            ) catch
-                @panic("out of memory");
+            if (idx >= cached_bundle.bytes.items.len) continue;
+            const elem = std.crypto.Certificate.der.Element.parse(
+                cached_bundle.bytes.items,
+                idx,
+            ) catch continue;
+            if (elem.slice.end > cached_bundle.bytes.items.len or elem.slice.end <= idx) continue;
+            const der = cached_bundle.bytes.items[idx..elem.slice.end];
+            const pem = NodeCryptoAsym.encodePem("CERTIFICATE", der);
+            cached_roots.append(allocator, pem) catch @panic("out of memory");
+            pem_all.appendSlice(work_alloc, pem) catch @panic("out of memory");
         }
+        if (pem_all.items.len > 0) {
+            cached_roots_pem = pem_all.toOwnedSlice(work_alloc) catch @panic("out of memory");
+        }
+    }
+
+    fn rootCertsPem() []const u8 {
+        ensureRootCerts();
+        return cached_roots_pem;
     }
 
     fn finishSocketClose(sock_col: *Collection, sock: *TlsSocketObj) void {
@@ -175,9 +235,16 @@ pub const TlsRuntime = struct {
         list.deinit(allocator);
         while (all_sockets.pop()) |s| s.clearListeners();
         all_sockets.clearAndFree(allocator);
+        bundle_mutex.lockUncancelable(global_io);
         for (cached_roots.items) |pem| allocator.free(pem);
         cached_roots.clearAndFree(allocator);
+        RtHelpers.freeBytes(work_alloc, cached_roots_pem);
+        cached_roots_pem = &.{};
         cached_roots_loaded = false;
+        cached_bundle.deinit(work_alloc);
+        cached_bundle = .empty;
+        cached_bundle_loaded = false;
+        bundle_mutex.unlock(global_io);
     }
 };
 

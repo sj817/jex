@@ -40,7 +40,7 @@ const X509CertObj = _zls.X509CertObj;
 pub const NodeDispatchWeb = struct {
     const eq = std.mem.eql;
 
-    pub fn callUrlCrypto(comptime name: []const u8, args: []const V) ?V {
+    fn callUrlText(comptime name: []const u8, args: []const V) ?V {
         if (comptime feat.url) {
             if (comptime eq(u8, name, "url_new")) return UrlBuiltin.create(args);
 
@@ -93,6 +93,10 @@ pub const NodeDispatchWeb = struct {
             }
         }
 
+        return null;
+    }
+
+    fn callCrypto(comptime name: []const u8, args: []const V) ?V {
         if (comptime feat.crypto) {
             if (comptime eq(u8, name, "crypto_createHash")) return NodeCrypto.createHash(args);
             if (comptime eq(u8, name, "crypto_createHmac")) return NodeCrypto.createHmac(args);
@@ -214,6 +218,11 @@ pub const NodeDispatchWeb = struct {
         }
 
         return null;
+    }
+
+    pub fn callUrlCrypto(comptime name: []const u8, args: []const V) ?V {
+        if (callUrlText(name, args)) |res| return res;
+        return callCrypto(name, args);
     }
 
     pub fn callHttp(comptime name: []const u8, args: []const V) ?V {

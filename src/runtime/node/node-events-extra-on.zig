@@ -437,7 +437,7 @@ pub const NodeEventsExtraOn = struct {
             if (v.asCol().kind == .object) return attachEmitterOn(v.asCol());
             return null;
         }
-        if (v.isCall()) return attachEmitterOn(CallableProps.ensureProps(v.asCall()));
+        if (v.isCall()) return attachEmitterOn(CallableProps.ensurePropsFor(v));
         return null;
     }
 

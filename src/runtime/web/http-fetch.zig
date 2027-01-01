@@ -36,6 +36,9 @@ pub const FetchRuntime = struct {
     var shutting_down: bool = false;
 
     fn workerLoop() void {
+        var client: std.http.Client = .{ .allocator = work_alloc, .io = global_io };
+        defer client.deinit();
+        var ca_inited = false;
         while (true) {
             mutex.lockUncancelable(global_io);
             while (queue.items.len == 0 and !shutting_down) cond.waitUncancelable(global_io, &mutex);
@@ -45,7 +48,7 @@ pub const FetchRuntime = struct {
 
             const job = queue.orderedRemove(0);
             mutex.unlock(global_io);
-            FetchBuiltin.runJob(job);
+            FetchBuiltin.runJob(job, &client, &ca_inited);
             mutex.lockUncancelable(global_io);
             job.done = true;
             mutex.unlock(global_io);
@@ -131,6 +134,7 @@ pub const FetchRuntime = struct {
                     {
                         const p = job.promise_col.?;
                         job.promise_col = null;
+                        job.cancel();
                         PromiseBuiltin.rejectPromise(p, job.signal_col.?.data.abort_signal.?.reason.read());
                         p.drop();
                         did_abort = true;
@@ -165,6 +169,7 @@ pub const FetchRuntime = struct {
             shutting_down = true;
             queue.deinit(work_alloc);
             queue = .empty;
+            for (jobs.items) |job| job.cancel();
             remaining = jobs;
             jobs = .empty;
             joined = workers;
@@ -190,6 +195,7 @@ pub const FetchBuiltin = struct {
     const work_alloc = std.heap.smp_allocator;
     const eq = std.mem.eql;
     const max_redirects: u16 = 20;
+    const max_body_bytes: usize = 64 * 1024 * 1024;
 
     fn parseMethod(name: []const u8) ?std.http.Method {
         if (eq(u8, name, "GET")) return .GET;
@@ -301,27 +307,36 @@ pub const FetchBuiltin = struct {
         var transfer_buf: [4096]u8 = undefined;
         var decompress: std.http.Decompress = undefined;
         const body_reader = resp.readerDecompressing(&transfer_buf, &decompress, decompress_buf);
-        var body_out: std.Io.Writer.Allocating = .init(work_alloc);
-        defer body_out.deinit();
-        _ = body_reader.streamRemaining(&body_out.writer) catch |err| switch (err) {
-            error.ReadFailed => return resp.bodyErr() orelse error.ReadFailed,
-            else => |e| return e,
-        };
-        job.resp_body = try body_out.toOwnedSlice();
+        var body_out: std.ArrayList(u8) = .empty;
+        errdefer body_out.deinit(work_alloc);
+        while (true) {
+            if (job.isCancelled()) return error.Cancelled;
+            const chunk = body_reader.peekGreedy(1) catch |err| switch (err) {
+                error.EndOfStream => break,
+                error.ReadFailed => return resp.bodyErr() orelse error.ReadFailed,
+            };
+            if (chunk.len > max_body_bytes -| body_out.items.len) return error.ResponseBodyTooLarge;
+            try body_out.appendSlice(work_alloc, chunk);
+            body_reader.toss(chunk.len);
+        }
+        const raw = try body_out.toOwnedSlice(work_alloc);
+        if (encoding == .identity and FetchJob.hasBrotliEncoding(job.resp_headers.items)) {
+            defer work_alloc.free(raw);
+            job.resp_body = try FetchJob.decompressBrotli(raw, max_body_bytes);
+        } else job.resp_body = raw;
     }
 
-    fn performFetch(job: *FetchJob) !void {
+    fn performFetch(job: *FetchJob, client: *std.http.Client, ca_inited: *bool) !void {
         const uri = try std.Uri.parse(job.url);
-        if (!std.ascii.eqlIgnoreCase(uri.scheme, "http") and !std.ascii.eqlIgnoreCase(uri.scheme, "https")) {
-            return error.UnsupportedUriScheme;
+        const is_https = std.ascii.eqlIgnoreCase(uri.scheme, "https");
+        if (!std.ascii.eqlIgnoreCase(uri.scheme, "http") and !is_https) return error.UnsupportedUriScheme;
+        if (is_https and !ca_inited.*) {
+            FetchJob.loadExtraCa(client, global_io);
+            ca_inited.* = true;
         }
-
         const method = parseMethod(job.method) orelse return error.UnsupportedHttpMethod;
         const sends_body = method.requestHasBody();
-        if (!sends_body and job.req_body.len > 0) {
-            return error.BodyNotSupportedForMethod;
-        }
-
+        if (!sends_body and job.req_body.len > 0) return error.BodyNotSupportedForMethod;
         var extra_headers: std.ArrayList(std.http.Header) = .empty;
         defer extra_headers.deinit(work_alloc);
         const std_headers = try buildRequestHeaders(job.req_headers, sends_body, &extra_headers);
@@ -331,16 +346,40 @@ pub const FetchBuiltin = struct {
         else
             try work_alloc.alloc(u8, 16 * 1024);
         defer if (redirect_buf.len > 0) work_alloc.free(redirect_buf);
+        var attempt: usize = 0;
+        while (true) : (attempt += 1) {
+            if (job.isCancelled()) return error.Cancelled;
+            var req = client.request(method, uri, .{
+                .redirect_behavior = redirect_behavior,
+                .headers = std_headers,
+                .extra_headers = extra_headers.items,
+                .keep_alive = attempt == 0,
+            }) catch |err| {
+                if (attempt == 0 and !job.isCancelled() and FetchJob.isRetryErr(err)) continue;
+                return err;
+            };
+            defer req.deinit();
+            const res = performBodyAndHead(job, &req, sends_body, redirect_behavior, redirect_buf);
+            if (res) |_| {
+                job.ok = true;
+                return;
+            } else |err| {
+                if (attempt == 0 and !job.isCancelled() and FetchJob.isRetryErr(err)) {
+                    FetchJob.resetResp(job);
+                    continue;
+                }
+                return err;
+            }
+        }
+    }
 
-        var client: std.http.Client = .{ .allocator = work_alloc, .io = global_io };
-        defer client.deinit();
-        var req = try client.request(method, uri, .{
-            .redirect_behavior = redirect_behavior,
-            .headers = std_headers,
-            .extra_headers = extra_headers.items,
-            .keep_alive = false,
-        });
-        defer req.deinit();
+    fn performBodyAndHead(
+        job: *FetchJob,
+        req: *std.http.Client.Request,
+        sends_body: bool,
+        redir: std.http.Client.Request.RedirectBehavior,
+        redir_buf: []u8,
+    ) !void {
         if (sends_body) {
             req.transfer_encoding = .{ .content_length = job.req_body.len };
             var body_w = try req.sendBodyUnflushed(&.{});
@@ -348,23 +387,18 @@ pub const FetchBuiltin = struct {
             try body_w.end();
             try req.connection.?.flush();
         } else try req.sendBodiless();
-
-        var resp = try req.receiveHead(redirect_buf);
-        const encoding = resp.head.content_encoding;
-        try copyResponseHead(job, &req, &resp.head, redirect_behavior);
-        const has_resp_body = req.method != .HEAD and job.status != 204 and job.status != 304 and
+        var resp = try req.receiveHead(redir_buf);
+        const enc = resp.head.content_encoding;
+        try copyResponseHead(job, req, &resp.head, redir);
+        const has_b = req.method != .HEAD and job.status != 204 and job.status != 304 and
             (job.status < 100 or job.status >= 200);
-        if (has_resp_body) {
-            try readResponseBody(job, &resp, encoding);
-        } else {
-            req.reader.state = .closing;
-        }
-
-        job.ok = true;
+        if (has_b) {
+            try readResponseBody(job, &resp, enc);
+        } else req.reader.state = .closing;
     }
 
-    fn runJob(job: *FetchJob) void {
-        performFetch(job) catch |err| {
+    fn runJob(job: *FetchJob, client: *std.http.Client, ca_inited: *bool) void {
+        performFetch(job, client, ca_inited) catch |err| {
             job.ok = false;
             job.err_msg = std.fmt.allocPrint(work_alloc, "fetch failed: {s}", .{@errorName(err)}) catch &.{};
         };

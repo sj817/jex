@@ -12,6 +12,7 @@ const NetEventList = _zls.NetEventList;
 const NodeHttp2Codec = _zls.NodeHttp2Codec;
 const NodeHttp2Io = _zls.NodeHttp2Io;
 const RtHelpers = _zls.RtHelpers;
+const TlsRuntime = _zls.TlsRuntime;
 const V = _zls.V;
 const formatIp = _zls.formatIp;
 const makeAddrObj = _zls.makeAddrObj;
@@ -309,9 +310,13 @@ pub const NodeHttp2Helpers = struct {
     }
 
     fn openClientTlsCfg(copts: *const NodeHttp2Codec.ConnectOpts) ?*NodeHttp2Io.SharedTlsCfg {
+        var ca_pem: []const u8 = copts.ca_pem;
+        if (ca_pem.len == 0 and copts.reject_unauth and feat.tls) {
+            ca_pem = TlsRuntime.rootCertsPem();
+        }
         const raw = NodeHttp2Io.jex_tls_cli_cfg_new(
-            if (copts.ca_pem.len > 0) copts.ca_pem.ptr else null,
-            copts.ca_pem.len,
+            if (ca_pem.len > 0) ca_pem.ptr else null,
+            ca_pem.len,
             if (copts.reject_unauth) 1 else 0,
             "h2",
         ) orelse return failNull(

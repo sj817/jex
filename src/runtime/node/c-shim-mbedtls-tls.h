@@ -47,6 +47,81 @@ static size_t parse_ipv4_lit(const char *s, uint8_t out[4]) {
   return 4;
 }
 
+static int hex_val(char c) {
+  if (c >= 48 && c <= 57) return c - 48;
+  if (c >= 97 && c <= 102) return 10 + (c - 97);
+  if (c >= 65 && c <= 70) return 10 + (c - 65);
+  return -1;
+}
+
+static size_t parse_ipv6_lit(const char *s, uint8_t out[16]) {
+  if (!s || !*s) return 0;
+  char buf[128];
+  size_t len = strlen(s);
+  if (s[0] == 91 && len >= 2 && s[len - 1] == 93) {
+    s++;
+    len -= 2;
+  }
+  if (len == 0 || len >= sizeof(buf)) return 0;
+  memcpy(buf, s, len);
+  buf[len] = 0;
+  uint16_t words[8];
+  memset(words, 0, sizeof(words));
+  int count = 0;
+  int comp = -1;
+  const char *p = buf;
+  if (*p == 58) {
+    if (p[1] != 58) return 0;
+    comp = 0;
+    p += 2;
+  }
+  while (*p) {
+    if (count >= 8) return 0;
+    if (strchr(p, 46)) {
+      uint8_t v4[4];
+      if (count > 6 || parse_ipv4_lit(p, v4) != 4) return 0;
+      words[count++] = (uint16_t)(((unsigned)v4[0] << 8) | v4[1]);
+      words[count++] = (uint16_t)(((unsigned)v4[2] << 8) | v4[3]);
+      p += strlen(p);
+      break;
+    }
+    unsigned int val = 0;
+    int digits = 0;
+    while (*p && *p != 58) {
+      int hv = hex_val(*p);
+      if (hv < 0 || digits >= 4) return 0;
+      val = (val << 4) | (unsigned int)hv;
+      digits++;
+      p++;
+    }
+    if (digits == 0) return 0;
+    words[count++] = (uint16_t)val;
+    if (*p == 58) {
+      p++;
+      if (*p == 58) {
+        if (comp >= 0) return 0;
+        comp = count;
+        p++;
+      } else if (!*p) {
+        return 0;
+      }
+    }
+  }
+  if (comp >= 0) {
+    int shift = 8 - count;
+    if (shift <= 0) return 0;
+    for (int i = count - 1; i >= comp; i--) words[i + shift] = words[i];
+    for (int i = comp; i < comp + shift; i++) words[i] = 0;
+  } else if (count != 8) {
+    return 0;
+  }
+  for (int i = 0; i < 8; i++) {
+    out[i * 2] = (uint8_t)(words[i] >> 8);
+    out[i * 2 + 1] = (uint8_t)(words[i] & 0xff);
+  }
+  return 16;
+}
+
 static int jex_ip_verify_cb(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flags) {
   JexTlsConn *conn = (JexTlsConn *)ctx;
   if (depth != 0 || conn->ip_len == 0 || !(*flags & MBEDTLS_X509_BADCERT_CN_MISMATCH)) return 0;
@@ -131,14 +206,17 @@ void *jex_tls_cli_cfg_new(const uint8_t *ca_pem, size_t ca_len,
                                        MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
   if (rc != 0) goto fail;
   mbedtls_ssl_conf_rng(&c->conf, jex_rng_cb, NULL);
-  if (verify_peer && ca_pem && ca_len > 0) {
-    uint8_t *cbuf = (uint8_t *)malloc(ca_len + 1);
-    if (!cbuf) goto fail;
-    memcpy(cbuf, ca_pem, ca_len); cbuf[ca_len] = '\0';
-    rc = mbedtls_x509_crt_parse(&c->cert, cbuf, ca_len + 1);
-    free(cbuf);
-    if (rc != 0) goto fail;
-    mbedtls_ssl_conf_ca_chain(&c->conf, &c->cert, NULL);
+  if (verify_peer) {
+    if (ca_pem && ca_len > 0) {
+      uint8_t *cbuf = (uint8_t *)malloc(ca_len + 1);
+      if (!cbuf) goto fail;
+      memcpy(cbuf, ca_pem, ca_len);
+      cbuf[ca_len] = 0;
+      rc = mbedtls_x509_crt_parse(&c->cert, cbuf, ca_len + 1);
+      free(cbuf);
+      if (rc != 0) goto fail;
+      mbedtls_ssl_conf_ca_chain(&c->conf, &c->cert, NULL);
+    }
     mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
   } else {
     mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_NONE);
@@ -193,6 +271,7 @@ void *jex_tls_conn_new(void *cfg_ptr, const char *sni_host,
   }
   if (sni_host && sni_host[0]) {
     conn->ip_len = parse_ipv4_lit(sni_host, conn->ip_bytes);
+    if (conn->ip_len == 0) conn->ip_len = parse_ipv6_lit(sni_host, conn->ip_bytes);
     if (conn->ip_len > 0) {
       mbedtls_ssl_set_verify(&conn->ssl, jex_ip_verify_cb, conn);
     }

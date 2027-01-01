@@ -6,209 +6,77 @@ const Collection = _zls.Collection;
 // @jex-zls:end
 
 pub const NodeDispatchExtraGc = struct {
-    fn dropExtended(self: *Collection) void {
+    inline fn dropOpt(ptr: anytype) void {
+        if (ptr) |p| p.deinit();
+    }
+
+    fn dropIoBinary(self: *Collection) bool {
         switch (self.kind) {
-            .array_buffer => if (comptime feat.binary) {
-                if (self.data.array_buffer) |ab| {
-                    ab.deinit();
-                }
-            },
+            .array_buffer => if (comptime feat.binary) dropOpt(self.data.array_buffer),
+            .typed_array => if (comptime feat.binary) dropOpt(self.data.typed_array),
+            .data_view => if (comptime feat.binary) dropOpt(self.data.data_view),
+            .blob => if (comptime feat.binary) dropOpt(self.data.blob),
+            .string_decoder => if (comptime feat.binary) dropOpt(self.data.string_decoder),
 
-            .typed_array => if (comptime feat.binary) {
-                if (self.data.typed_array) |ta| {
-                    ta.deinit();
-                }
-            },
+            .child_process => if (comptime feat.child_proc) dropOpt(self.data.child_process),
+            .child_stream => if (comptime feat.child_proc) dropOpt(self.data.child_stream),
+            .node_stream => if (comptime feat.streams) dropOpt(self.data.node_stream),
 
-            .data_view => if (comptime feat.binary) {
-                if (self.data.data_view) |dv| {
-                    dv.deinit();
-                }
-            },
+            .net_server => if (comptime feat.net) dropOpt(self.data.net_server),
+            .net_socket => if (comptime feat.net) dropOpt(self.data.net_socket),
+            .dgram_socket => if (comptime feat.net) dropOpt(self.data.dgram_socket),
+            .readline => if (comptime feat.streams) dropOpt(self.data.readline),
+            .web_stream => if (comptime feat.streams) dropOpt(self.data.web_stream),
+            .form_data => if (comptime feat.http_web) dropOpt(self.data.form_data),
+            else => return false,
+        }
+        return true;
+    }
 
-            .blob => if (comptime feat.binary) {
-                if (self.data.blob) |b| {
-                    b.deinit();
-                }
+    fn dropCryptoDiag(self: *Collection) bool {
+        switch (self.kind) {
+            .crypto_cipher => if (comptime feat.crypto) dropOpt(self.data.crypto_cipher),
+            .console_obj => {
+                if (comptime feat.util_web and feat.streams) dropOpt(self.data.console_obj);
             },
+            .crypto_key => if (comptime feat.crypto_asym) dropOpt(self.data.crypto_key),
+            .crypto_sign => if (comptime feat.crypto_asym) dropOpt(self.data.crypto_sign),
+            .crypto_ecdh => if (comptime feat.crypto_asym) dropOpt(self.data.crypto_ecdh),
+            .crypto_dh => if (comptime feat.crypto_asym) dropOpt(self.data.crypto_dh),
+            .x509_cert => if (comptime feat.crypto_asym) dropOpt(self.data.x509_cert),
 
-            .string_decoder => if (comptime feat.binary) {
-                if (self.data.string_decoder) |sd| {
-                    sd.deinit();
-                }
-            },
+            .diag_channel => if (comptime feat.als_diag) dropOpt(self.data.diag_channel),
+            .async_local => if (comptime feat.als_diag) dropOpt(self.data.async_local),
 
-            .child_process => if (comptime feat.child_proc) {
-                if (self.data.child_process) |cp| {
-                    cp.deinit();
-                }
-            },
+            .web_socket => if (comptime feat.ws) dropOpt(self.data.web_socket),
+            .message_channel => if (comptime feat.mc) dropOpt(self.data.message_channel),
+            .message_port => if (comptime feat.mc) dropOpt(self.data.message_port),
+            .tls_socket => if (comptime feat.tls) dropOpt(self.data.tls_socket),
+            else => return false,
+        }
+        return true;
+    }
 
-            .child_stream => if (comptime feat.child_proc) {
-                if (self.data.child_stream) |cs| {
-                    cs.deinit();
-                }
-            },
+    fn dropMisc(self: *Collection) void {
+        switch (self.kind) {
+            .test_ctx => if (comptime feat.test_rt) dropOpt(self.data.test_ctx),
+            .fs_dir => if (comptime feat.fs_os) dropOpt(self.data.fs_dir),
+            .fs_handle => if (comptime feat.fs_os) dropOpt(self.data.fs_handle),
 
-            .node_stream => if (comptime feat.streams) {
-                if (self.data.node_stream) |ns| {
-                    ns.deinit();
-                }
-            },
-
-            .net_server => if (comptime feat.net) {
-                if (self.data.net_server) |ns| {
-                    ns.deinit();
-                }
-            },
-
-            .net_socket => if (comptime feat.net) {
-                if (self.data.net_socket) |ns| {
-                    ns.deinit();
-                }
-            },
-
-            .dgram_socket => if (comptime feat.net) {
-                if (self.data.dgram_socket) |ds| {
-                    ds.deinit();
-                }
-            },
-
-            .readline => if (comptime feat.streams) {
-                if (self.data.readline) |rl| {
-                    rl.deinit();
-                }
-            },
-
-            .web_stream => if (comptime feat.streams) {
-                if (self.data.web_stream) |ws| {
-                    ws.deinit();
-                }
-            },
-
-            .form_data => if (comptime feat.http_web) {
-                if (self.data.form_data) |fd| {
-                    fd.deinit();
-                }
-            },
-
-            .crypto_cipher => if (comptime feat.crypto) {
-                if (self.data.crypto_cipher) |c| {
-                    c.deinit();
-                }
-            },
-
-            .console_obj => if (comptime feat.util_web and feat.streams) {
-                if (self.data.console_obj) |c| {
-                    c.deinit();
-                }
-            },
-
-            .crypto_key => if (comptime feat.crypto_asym) {
-                if (self.data.crypto_key) |k| {
-                    k.deinit();
-                }
-            },
-
-            .crypto_sign => if (comptime feat.crypto_asym) {
-                if (self.data.crypto_sign) |s| {
-                    s.deinit();
-                }
-            },
-
-            .crypto_ecdh => if (comptime feat.crypto_asym) {
-                if (self.data.crypto_ecdh) |e| {
-                    e.deinit();
-                }
-            },
-
-            .crypto_dh => if (comptime feat.crypto_asym) {
-                if (self.data.crypto_dh) |d| {
-                    d.deinit();
-                }
-            },
-            .x509_cert => if (comptime feat.crypto_asym) {
-                if (self.data.x509_cert) |x| {
-                    x.deinit();
-                }
-            },
-            .diag_channel => if (comptime feat.als_diag) {
-                if (self.data.diag_channel) |ch| {
-                    ch.deinit();
-                }
-            },
-            .async_local => if (comptime feat.als_diag) {
-                if (self.data.async_local) |a| {
-                    a.deinit();
-                }
-            },
-            .web_socket => if (comptime feat.ws) {
-                if (self.data.web_socket) |ws| {
-                    ws.deinit();
-                }
-            },
-            .message_channel => if (comptime feat.mc) {
-                if (self.data.message_channel) |mc| {
-                    mc.deinit();
-                }
-            },
-            .message_port => if (comptime feat.mc) {
-                if (self.data.message_port) |mp| {
-                    mp.deinit();
-                }
-            },
-            .tls_socket => if (comptime feat.tls) {
-                if (self.data.tls_socket) |ts| {
-                    ts.deinit();
-                }
-            },
-            .test_ctx => if (comptime feat.test_rt) {
-                if (self.data.test_ctx) |tc| {
-                    tc.deinit();
-                }
-            },
-            .fs_dir => if (comptime feat.fs_os) {
-                if (self.data.fs_dir) |d| {
-                    d.deinit();
-                }
-            },
-            .fs_handle => if (comptime feat.fs_os) {
-                if (self.data.fs_handle) |h| {
-                    h.deinit();
-                }
-            },
-            .mime_type => if (comptime feat.util_web) {
-                if (self.data.mime_type) |m| {
-                    m.deinit();
-                }
-            },
-            .mime_params => if (comptime feat.util_web) {
-                if (self.data.mime_params) |p| {
-                    p.deinit();
-                }
-            },
-            .net_blocklist => if (comptime feat.net) {
-                if (self.data.net_blocklist) |b| {
-                    b.deinit();
-                }
-            },
-            .net_sockaddr => if (comptime feat.net) {
-                if (self.data.net_sockaddr) |s| {
-                    s.deinit();
-                }
-            },
-            .broadcast_channel => if (comptime feat.mc) {
-                if (self.data.broadcast_channel) |bc| {
-                    bc.deinit();
-                }
-            },
-            .test_mock => if (comptime feat.test_rt) {
-                if (self.data.test_mock) |tm| {
-                    tm.deinit();
-                }
-            },
+            .mime_type => if (comptime feat.util_web) dropOpt(self.data.mime_type),
+            .mime_params => if (comptime feat.util_web) dropOpt(self.data.mime_params),
+            .net_blocklist => if (comptime feat.net) dropOpt(self.data.net_blocklist),
+            .net_sockaddr => if (comptime feat.net) dropOpt(self.data.net_sockaddr),
+            .broadcast_channel => if (comptime feat.mc) dropOpt(self.data.broadcast_channel),
+            .test_mock => if (comptime feat.test_rt) dropOpt(self.data.test_mock),
             else => unreachable,
         }
+    }
+
+    fn dropExtended(self: *Collection) void {
+        if (dropIoBinary(self)) return;
+        if (dropCryptoDiag(self)) return;
+        dropMisc(self);
     }
 
     fn reachesExtended(self: *Collection, target: *Collection) bool {
