@@ -209,59 +209,20 @@ function orderByDeps(fns: OxcFunction[], refsMap: Map<string, Set<string>>): Oxc
   return out
 }
 
-export function placeFnDecls(
+function pullTransitiveDecls(
   fnDecls: { fn: OxcFunction; idx: number; name: string }[],
+  fnNames: Set<string>,
+  fnRefs: Map<string, Set<string>>,
   varDeclIdx: Map<string, { idx: number; kind: string; simple: boolean }>,
   stmtRefs: Set<string>[],
-  allAssigned: Set<string>,
-  hoistedVars: Set<string>,
+  placedIdx: Map<string, number>,
+  extFirstUse: Map<string, number>,
 ) {
-  const fnNames = new Set(fnDecls.map((f) => f.name))
-  const fnRefs = new Map<string, Set<string>>()
-
-  for (const f of fnDecls) {
-    fnRefs.set(f.name, stmtRefs[f.idx])
-  }
-
-  const before = new Map<number, OxcFunction[]>()
-  const predeclared = new Set<string>()
-  const mutated = new Set<string>()
-  const placedIdx = new Map<string, number>()
-  const extFirstUse = new Map<string, number>()
-
-  for (const f of fnDecls) {
-    if (allAssigned.has(f.name)) {
-      mutated.add(f.name)
-    }
-    let firstUse = f.idx
-    for (let i = 0; i < f.idx; i++) {
-      if (stmtRefs[i].has(f.name)) {
-        firstUse = i
-        break
-      }
-    }
-    extFirstUse.set(f.name, firstUse)
-    let depIdx = -1
-    for (const r of stmtRefs[f.idx]) {
-      const vd = varDeclIdx.get(r)
-      if (vd && vd.idx < firstUse) {
-        depIdx = Math.max(depIdx, vd.idx)
-      }
-    }
-    const target = firstUse < f.idx ? Math.max(depIdx + 1, 0) : f.idx
-    placedIdx.set(f.name, target)
-  }
-
-  // Pull transitively referenced FunctionDeclarations earlier so hoisted callers
-  // never execute while a nested callee declaration is still undefined.
   const fnIdxByName = new Map<string, number>()
-
   for (const f of fnDecls) {
     fnIdxByName.set(f.name, f.idx)
   }
-
   let pulled = true
-
   while (pulled) {
     pulled = false
     for (const f of fnDecls) {
@@ -291,11 +252,15 @@ export function placeFnDecls(
       }
     }
   }
+}
 
-  // Co-locate mutually referencing FunctionDeclarations at the latest safe target
-  // so they can share one acyclic sibling closure environment.
+function colocateMutualDecls(
+  fnDecls: { fn: OxcFunction; idx: number; name: string }[],
+  fnRefs: Map<string, Set<string>>,
+  placedIdx: Map<string, number>,
+  extFirstUse: Map<string, number>,
+) {
   let changed = true
-
   while (changed) {
     changed = false
     for (const a of fnDecls) {
@@ -320,22 +285,17 @@ export function placeFnDecls(
       }
     }
   }
+}
 
-  for (const f of fnDecls) {
-    const target = placedIdx.get(f.name) ?? f.idx
-    for (const r of stmtRefs[f.idx]) {
-      const vd = varDeclIdx.get(r)
-      if (vd?.simple && vd.idx >= target) {
-        hoistedVars.add(r)
-      }
-    }
-    const bucket = before.get(target) ?? []
-    bucket.push(f.fn)
-    before.set(target, bucket)
-  }
-
+function classifySiblingBuckets(
+  before: Map<number, OxcFunction[]>,
+  fnNames: Set<string>,
+  fnRefs: Map<string, Set<string>>,
+  placedIdx: Map<string, number>,
+  mutated: Set<string>,
+  predeclared: Set<string>,
+): Set<number> {
   const fnSiblingBuckets = new Set<number>()
-
   for (const [idx, bucket] of before) {
     const ordered = orderByDeps(bucket, fnRefs)
     before.set(idx, ordered)
@@ -382,6 +342,68 @@ export function placeFnDecls(
       }
     }
   }
+  return fnSiblingBuckets
+}
 
+export function placeFnDecls(
+  fnDecls: { fn: OxcFunction; idx: number; name: string }[],
+  varDeclIdx: Map<string, { idx: number; kind: string; simple: boolean }>,
+  stmtRefs: Set<string>[],
+  allAssigned: Set<string>,
+  hoistedVars: Set<string>,
+) {
+  const fnNames = new Set(fnDecls.map((f) => f.name))
+  const fnRefs = new Map<string, Set<string>>()
+  for (const f of fnDecls) {
+    fnRefs.set(f.name, stmtRefs[f.idx])
+  }
+  const before = new Map<number, OxcFunction[]>()
+  const predeclared = new Set<string>()
+  const mutated = new Set<string>()
+  const placedIdx = new Map<string, number>()
+  const extFirstUse = new Map<string, number>()
+  for (const f of fnDecls) {
+    if (allAssigned.has(f.name)) {
+      mutated.add(f.name)
+    }
+    let firstUse = f.idx
+    for (let i = 0; i < f.idx; i++) {
+      if (stmtRefs[i].has(f.name)) {
+        firstUse = i
+        break
+      }
+    }
+    extFirstUse.set(f.name, firstUse)
+    let depIdx = -1
+    for (const r of stmtRefs[f.idx]) {
+      const vd = varDeclIdx.get(r)
+      if (vd && vd.idx < firstUse) {
+        depIdx = Math.max(depIdx, vd.idx)
+      }
+    }
+    placedIdx.set(f.name, firstUse < f.idx ? Math.max(depIdx + 1, 0) : f.idx)
+  }
+  pullTransitiveDecls(fnDecls, fnNames, fnRefs, varDeclIdx, stmtRefs, placedIdx, extFirstUse)
+  colocateMutualDecls(fnDecls, fnRefs, placedIdx, extFirstUse)
+  for (const f of fnDecls) {
+    const target = placedIdx.get(f.name) ?? f.idx
+    for (const r of stmtRefs[f.idx]) {
+      const vd = varDeclIdx.get(r)
+      if (vd?.simple && vd.idx >= target) {
+        hoistedVars.add(r)
+      }
+    }
+    const bucket = before.get(target) ?? []
+    bucket.push(f.fn)
+    before.set(target, bucket)
+  }
+  const fnSiblingBuckets = classifySiblingBuckets(
+    before,
+    fnNames,
+    fnRefs,
+    placedIdx,
+    mutated,
+    predeclared,
+  )
   return { before, predeclared, mutated, fnSiblingBuckets }
 }

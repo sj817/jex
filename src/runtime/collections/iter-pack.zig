@@ -17,6 +17,7 @@ const MimeParamsObj = _zls.MimeParamsObj;
 const Objects = _zls.Objects;
 const ProxyHooks = _zls.ProxyHooks;
 const ProxyOps = _zls.ProxyOps;
+const ShapeTable = _zls.ShapeTable;
 const String = _zls.String;
 const SymbolRuntime = _zls.SymbolRuntime;
 const V = _zls.V;
@@ -201,7 +202,6 @@ pub const Iterator = struct {
             }
 
             defer step_v.drop();
-
             if (comptime feat.proxy) {
                 if (ProxyOps.isProxy(step_v)) {
                     return ProxyHooks.nextStepProxy(step_v);
@@ -312,24 +312,10 @@ pub const Iterator = struct {
                 return fail("expected iterable value");
             },
             .headers, .form_data, .mime_params => unreachable,
-            .object, .weak_map, .weak_set, .bigint, .symbol, .date => fail("expected iterable value"),
-            .regexp, .promise, .url, .text_codec, .crypto_hash => fail("expected iterable value"),
-            .crypto_cipher, .console_obj, .crypto_key, .crypto_sign => fail("expected iterable value"),
-            .crypto_ecdh, .crypto_dh, .x509_cert, .diag_channel => fail("expected iterable value"),
-            .async_local, .web_socket, .message_channel => fail("expected iterable value"),
-            .message_port, .broadcast_channel, .tls_socket, .test_ctx => fail("expected iterable value"),
-            .test_mock, .fs_dir, .fs_handle, .mime_type => fail("expected iterable value"),
-            .http_request, .http_response, .http_server => fail("expected iterable value"),
-            .http_incoming, .http_server_res, .http_client_req => fail("expected iterable value"),
-            .event_emitter, .web_event, .event_target, .abort_signal => fail("expected iterable value"),
-            .abort_controller, .array_buffer, .data_view, .blob => fail("expected iterable value"),
-            .string_decoder, .child_process, .child_stream => fail("expected iterable value"),
-            .node_stream, .net_server, .net_socket, .net_blocklist => fail("expected iterable value"),
-            .net_sockaddr, .dgram_socket, .readline, .web_stream => fail("expected iterable value"),
+            else => fail("expected iterable value"),
         }
     }
 };
-
 // Builders transfer their elements into the final collection or call.
 // Only the temporary backing buffer is released after that transfer.
 pub const Pack = struct {
@@ -351,7 +337,6 @@ pub const Pack = struct {
 
         var iter = Iterator.init(v);
         defer iter.deinit();
-
         while (iter.next()) |item| self.add(item);
     }
 
@@ -362,7 +347,6 @@ pub const Pack = struct {
             false;
         const key = if (is_sym or raw_key.isStr()) raw_key else blk: {
             defer raw_key.drop();
-
             break :blk Objects.keyString(raw_key);
         };
         var i: usize = 0;
@@ -386,7 +370,6 @@ pub const Pack = struct {
 
     fn merge(self: *Pack, v: V, excluded: []const V) void {
         defer v.drop();
-
         if (pending != null or v.isNil() or v.isUndef()) return;
         if (comptime feat.proxy) {
             if (ProxyOps.isProxy(v)) {
@@ -396,25 +379,34 @@ pub const Pack = struct {
 
         if (!v.isCol() or v.asCol().kind != .object) fail("expected plain object spread");
         const c = v.asCol();
-        const keys = Objects.ownVisibleKeys(c, c.is_error);
-        defer {
-            Builtins.release(keys);
-            allocator.free(keys);
+        var merged_dense = false;
+        if (excluded.len == 0 and c.isDense() and c.shape_id != 0 and !c.is_error and
+            !c.has_accessor and !c.has_proto)
+        {
+            var kbuf: [ShapeTable.max_dense_props]V = undefined;
+            if (ShapeTable.fillKeys(c.shape_id, kbuf[0..c.items.len]) == c.items.len) {
+                for (c.items, 0..) |val, k| self.field(kbuf[k].read(), val.read());
+                merged_dense = true;
+            }
         }
-
-        fields: for (keys) |kv| {
-            for (excluded) |key| {
-                if (key.isStr() and std.mem.eql(u8, key.asStr().bytes, kv.asStr().bytes)) {
-                    continue :fields;
+        if (!merged_dense) {
+            const keys = Objects.ownVisibleKeys(c, c.is_error);
+            defer {
+                Builtins.release(keys);
+                allocator.free(keys);
+            }
+            fields: for (keys) |kv| {
+                for (excluded) |key| {
+                    if (key.isStr() and std.mem.eql(u8, key.asStr().bytes, kv.asStr().bytes))
+                        continue :fields;
                 }
+                const val = LangOps.readOwnProp(v, kv.asStr().bytes) orelse V.undef;
+                if (pending != null) {
+                    val.drop();
+                    return;
+                }
+                self.field(kv.read(), val);
             }
-            const val = LangOps.readOwnProp(v, kv.asStr().bytes) orelse V.undef;
-            if (pending != null) {
-                val.drop();
-                return;
-            }
-
-            self.field(kv.read(), val);
         }
 
         if (comptime feat.symbol) {
@@ -437,10 +429,22 @@ pub const Pack = struct {
 
     fn omit(v: V, keys: []const V) V {
         defer Builtins.release(keys);
-
+        if (keys.len == 0 and pending == null and v.isCol()) {
+            const c = v.asCol();
+            const pure = c.kind == .object and c.isDense() and c.shape_id != 0 and
+                !c.has_accessor and !c.has_proto and !c.is_error and c.props == null;
+            if (pure) {
+                Collection.next_id += 1;
+                const dst = Collection.createWithCap(.object, c.items.len, c.items.len, Collection.next_id);
+                dst.shape_id = c.shape_id;
+                dst.setDense(true);
+                for (dst.items, c.items) |*d, s| d.* = s.read();
+                v.drop();
+                return V.makeCol(dst);
+            }
+        }
         var pack: Pack = .{};
         defer pack.free();
-
         pack.merge(v, keys);
         if (pending != null) {
             Builtins.release(pack.values.items);
@@ -453,7 +457,6 @@ pub const Pack = struct {
     fn rest(args: []const V, start: usize) V {
         var pack: Pack = .{};
         defer pack.free();
-
         for (args[@min(start, args.len)..]) |item| pack.add(item.read());
         return Collection.make(true, pack.values.items);
     }
@@ -471,7 +474,6 @@ pub const Pack = struct {
             if (Iterator.canIterate(v)) {
                 var pack: Pack = .{};
                 defer pack.free();
-
                 pack.expand(v);
                 if (pending != null) {
                     Builtins.release(pack.values.items);

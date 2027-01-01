@@ -51,7 +51,10 @@ pub const Callable = struct {
         values: []const V,
         kind: FnKind,
     ) V {
-        const env = if (named == 0) Collection.make(true, values).asCol() else null;
+        const env = if (named == 0 and values.len > 0)
+            Collection.make(true, values).asCol()
+        else
+            null;
         return V.makeCall(.{
             .code = code,
             .arity = @intCast(@min(arity, 65535)),
@@ -213,10 +216,11 @@ pub const ValueOps = struct {
 
         if (a.isCall()) {
             const ca, const cb = .{ a.asCall(), b.asCall() };
+            if (ca.named != 0 or cb.named != 0) return ca.named == cb.named;
             if (ca.env) |env| {
                 return cb.env != null and ca.code == cb.code and env.id == cb.env.?.id;
             }
-            return ca.named == cb.named;
+            return false;
         }
 
         return false;

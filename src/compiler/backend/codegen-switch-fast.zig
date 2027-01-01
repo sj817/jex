@@ -74,10 +74,19 @@ pub fn swarKey(s: S) u64 {
 
 fn intLitI32(n: Json) ?i32 {
     if (n != .array or n.array.items.len != 2 or !is(tag(n), "num")) return null;
-    if (at(n, 1) != .integer) return null;
-    const v = at(n, 1).integer;
-    if (v < std.math.minInt(i32) or v > std.math.maxInt(i32)) return null;
-    return @intCast(v);
+    const payload = at(n, 1);
+    if (payload == .integer) {
+        const v = payload.integer;
+        if (v < std.math.minInt(i32) or v > std.math.maxInt(i32)) return null;
+        return @intCast(v);
+    }
+    if (payload == .float) {
+        const f = payload.float;
+        if (!std.math.isFinite(f) or @trunc(f) != f) return null;
+        if (f < -2147483648.0 or f > 2147483647.0) return null;
+        return @intFromFloat(f);
+    }
+    return null;
 }
 
 fn strLitAscii(n: Json) ?S {
@@ -110,8 +119,12 @@ pub fn tryEmitFastSwitch(e: anytype, args: []const Json, id: usize) WriteError!b
         group_count += 1;
     }
 
+    var all_terminate = true;
     for (0..group_count) |g| {
-        if (g + 1 < group_count and !definitelyTerminates(groups[g])) return false;
+        if (g + 1 < group_count and !definitelyTerminates(groups[g])) {
+            all_terminate = false;
+            break;
+        }
     }
 
     var mode: ?Mode = null;
@@ -162,13 +175,28 @@ pub fn tryEmitFastSwitch(e: anytype, args: []const Json, id: usize) WriteError!b
     }
 
     const previous = try e.beginZone();
-    try e.out.print("switch (case{d}) {{\n", .{id});
-    for (0..group_count) |g| {
-        try e.out.print("{d} => {{\n", .{g});
-        try e.emit(groups[g]);
-        try e.put("},\n");
+    if (all_terminate) {
+        try e.out.print("switch (case{d}) {{\n", .{id});
+        for (0..group_count) |g| {
+            try e.out.print("{d} => {{\n", .{g});
+            try e.emit(groups[g]);
+            try e.put("},\n");
+        }
+        try e.put("else => {},\n}\n");
+    } else {
+        for (0..group_count) |g| {
+            if (g == 0) {
+                try e.out.print("if (case{d} <= {d}) {{\n", .{ id, g });
+            } else {
+                try e.out.print(
+                    "if (case{d} <= {d} and flow.kind == .normal) {{\n",
+                    .{ id, g },
+                );
+            }
+            try e.emit(groups[g]);
+            try e.put("}\n");
+        }
     }
-    try e.put("else => {},\n}\n");
     try e.endZone(previous);
     try e.put("if(flow.kind==.stop and flow.label==0)flow.kind=.normal;\n");
     try e.propagate();
@@ -215,10 +243,15 @@ fn emitIntI32Dispatch(e: anytype, cases: []const CaseInfo, default_arm: usize, i
     try e.out.print("const case{d}:usize = if (selector{d}.isNum()) sw{d}: {{\n", .{ id, id, id });
     try e.out.print("const _sf{d} = selector{d}.asNum();\n", .{ id, id });
     try e.out.print(
-        "if (!std.math.isFinite(_sf{d}) or @trunc(_sf{d}) != _sf{d} " ++
-            "or _sf{d} < -2147483648.0 or _sf{d} > 2147483647.0) break :sw{d} {d};\n",
-        .{ id, id, id, id, id, id, default_arm },
+        "if (!std.math.isFinite(_sf{d}) or @trunc(_sf{d}) != _sf{d}) {{\n",
+        .{ id, id, id },
     );
+    try e.out.print("    break :sw{d} {d};\n}}\n", .{ id, default_arm });
+    try e.out.print(
+        "if (_sf{d} < -2147483648.0 or _sf{d} > 2147483647.0) {{\n",
+        .{ id, id },
+    );
+    try e.out.print("    break :sw{d} {d};\n}}\n", .{ id, default_arm });
     try e.out.print("const _si{d}: i32 = @intFromFloat(_sf{d});\n", .{ id, id });
     try e.out.print("break :sw{d} switch (_si{d}) {{\n", .{ id, id });
     for (cases) |c| {
@@ -228,7 +261,8 @@ fn emitIntI32Dispatch(e: anytype, cases: []const CaseInfo, default_arm: usize, i
 }
 
 pub fn emitEach(e: anytype, args: []const Json, id: usize) WriteError!void {
-    const has_lbl = args.len >= 4 and args[args.len - 1] == .array and is(tag(args[args.len - 1]), "loopLabels");
+    const has_lbl = args.len >= 4 and args[args.len - 1] == .array and
+        is(tag(args[args.len - 1]), "loopLabels");
     const labels: []const Json = if (has_lbl)
         args[args.len - 1].array.items[1..]
     else

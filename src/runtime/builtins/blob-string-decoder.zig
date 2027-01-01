@@ -247,7 +247,7 @@ pub const BlobStringDecoderChunk = struct {
                 str("write"), Callable.make(writeThunk, 1, 0, &.{}),
                 str("end"),   Callable.make(endThunk, 1, 0, &.{}),
             });
-            const p = CallableProps.ensureProps(ctor.asCall());
+            const p = CallableProps.ensurePropsFor(ctor);
             p.appendPair(str("prototype"), proto);
             return ctor;
         }

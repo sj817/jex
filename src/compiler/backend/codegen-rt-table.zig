@@ -141,7 +141,7 @@ fn emitFsOsModules(out: *std.Io.Writer, f: Features) WriteError!void {
     }
 }
 
-pub fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
+fn emitCoreOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
     try emitObjExtraModules(out, f);
     if (f.weak) {
         try emitFragment(out, rt_embed.read("collections/weak-collections.zig"));
@@ -240,6 +240,9 @@ pub fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
     } else {
         try emitFragment(out, "const NodeV8 = struct {}; ");
     }
+}
+
+fn emitNetAndCryptoModules(out: *std.Io.Writer, f: Features) WriteError!void {
     try emitFsOsModules(out, f);
     if (f.url) {
         try emitFragment(out, rt_embed.read("web/url-params.zig"));
@@ -316,4 +319,9 @@ pub fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
     }
 
     try rt_node.emitNetStreamModules(out, f);
+}
+
+pub fn emitOptionalModules(out: *std.Io.Writer, f: Features) WriteError!void {
+    try emitCoreOptionalModules(out, f);
+    try emitNetAndCryptoModules(out, f);
 }

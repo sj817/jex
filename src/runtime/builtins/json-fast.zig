@@ -92,7 +92,7 @@ pub const JsonFast = struct {
         return obj;
     }
 
-    const max_ser_prefix_bytes: usize = 320;
+    const max_ser_prefix_bytes: usize = 1024;
     const ShapeSerEntry = struct {
         shape_id: u32 = 0,
         key_count: u8 = 0,
@@ -111,11 +111,11 @@ pub const JsonFast = struct {
         }
     };
 
-    var shape_ser_cache: [256]ShapeSerEntry = [_]ShapeSerEntry{.{}} ** 256;
+    var shape_ser_cache: [128]ShapeSerEntry = [_]ShapeSerEntry{.{}} ** 128;
 
     fn lookupShapeSer(shape_id: u32, count: usize) *ShapeSerEntry {
         const ep = StubCache.curEpoch();
-        const ser_entry = &shape_ser_cache[shape_id & 255];
+        const ser_entry = &shape_ser_cache[shape_id & 127];
         if (ser_entry.valid and
             ser_entry.shape_id == shape_id and
             ser_entry.key_count == count and

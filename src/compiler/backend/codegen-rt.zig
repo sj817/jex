@@ -151,6 +151,94 @@ pub fn emitFragment(out: *std.Io.Writer, raw: []const u8) WriteError!void {
     try writeCompactSlice(out, raw[after..]);
 }
 
+fn emitRuntimeTail(
+    out: *std.Io.Writer,
+    f: Features,
+    has_stack: bool,
+    has_str_extra: bool,
+    has_class: bool,
+) WriteError!void {
+    const minimal_core = isMinimalCore(f, has_stack, has_str_extra, has_class);
+    if (minimal_core) {
+        try emitFragment(out, rt_table.builtins_min_stub);
+    } else {
+        try emitFragment(out, rt_embed.read("builtins/builtins.zig"));
+        try emitFragment(out, rt_embed.read("builtins/builtins-dispatch.zig"));
+        try emitFragment(out, rt_embed.read("builtins/builtins-math.zig"));
+        try emitFragment(out, rt_embed.read("builtins/builtins-math-call.zig"));
+        try emitFragment(out, rt_embed.read("builtins/builtins-str.zig"));
+    }
+    try emitFragment(out, rt_embed.read("builtins/number.zig"));
+    try emitFragment(out, rt_embed.read("builtins/number-conv.zig"));
+    if (has_str_extra) {
+        try emitFragment(out, rt_embed.read("builtins/string-extra.zig"));
+        try emitFragment(out, rt_embed.read("builtins/string-extra-fast.zig"));
+        try emitFragment(out, rt_embed.read("builtins/string-case-pad.zig"));
+        try emitFragment(out, rt_embed.read("builtins/string-split-search.zig"));
+    } else {
+        try out.writeAll("const StringExtra = struct {}; ");
+    }
+    if (f.array_extra) {
+        try emitFragment(out, rt_embed.read("collections/array-extra.zig"));
+    } else {
+        try out.writeAll(rt_stubs.array_extra_stub);
+    }
+    if (minimal_core) {
+        try emitFragment(out, rt_table.collections_min_stub);
+    } else {
+        try emitFragment(out, rt_embed.read("collections/collections.zig"));
+        try emitFragment(out, rt_embed.read("collections/map-set-helpers.zig"));
+    }
+
+    if (minimal_core) try out.writeAll(rt_table.objects_min_stub) else {
+        try emitFragment(out, rt_embed.read("objects/objects-enum.zig"));
+        try emitFragment(out, rt_embed.read("objects/objects-enum-assign.zig"));
+        try emitFragment(out, rt_embed.read("objects/objects.zig"));
+    }
+
+    if (hasProcessBuiltin(f)) {
+        try emitFragment(out, rt_embed.read("builtins/process.zig"));
+    } else {
+        try out.writeAll(rt_stubs.process_builtin_stub);
+    }
+
+    if (f.proc_more) {
+        try emitFragment(out, rt_embed.read("builtins/process-extra.zig"));
+        try emitFragment(out, rt_embed.read("builtins/process-stdin.zig"));
+        try emitFragment(out, rt_embed.read("builtins/process-more.zig"));
+        try emitFragment(out, rt_embed.read("builtins/process-extra39.zig"));
+        try emitFragment(out, rt_embed.read("builtins/process-sys39.zig"));
+    } else {
+        try out.writeAll(rt_stubs.process_more_stub);
+    }
+
+    try rt_table.emitOptionalModules(out, f);
+    if (hasNodeDispatch39(f)) {
+        try emitFragment(out, rt_embed.read("node/node-dispatch-39.zig"));
+    } else {
+        try out.writeAll(rt_stubs.node_dispatch_39_stub);
+    }
+
+    if (hasNodeExtra(f)) {
+        try emitFragment(out, rt_embed.read("node/node-dispatch-extra.zig"));
+        try emitFragment(out, rt_embed.read("node/node-dispatch-extra-gc.zig"));
+        try emitFragment(out, rt_embed.read("node/node-dispatch-extra-calls.zig"));
+        try emitFragment(out, rt_embed.read("node/node-dispatch-extra-web.zig"));
+    } else {
+        try out.writeAll(rt_stubs.node_dispatch_extra_stub);
+    }
+
+    if (hasFullNodeDispatch(f)) {
+        try emitFragment(out, rt_embed.read("node/node-dispatch.zig"));
+        try emitFragment(out, rt_embed.read("node/node-dispatch-core.zig"));
+        try emitFragment(out, rt_embed.read("node/node-dispatch-web.zig"));
+    } else if (hasOnlyNodePath(f)) {
+        try out.writeAll(rt_table.node_path_dispatch_stub);
+    } else {
+        try out.writeAll(rt_stubs.node_dispatch_stub);
+    }
+}
+
 pub fn emitRuntime(
     out: *std.Io.Writer,
     raw_f: Features,
@@ -233,83 +321,5 @@ pub fn emitRuntime(
     } else {
         try out.writeAll(rt_stubs.lang_ops_stub);
     }
-    const minimal_core = isMinimalCore(f, has_stack, has_str_extra, has_class);
-    if (minimal_core) {
-        try emitFragment(out, rt_table.builtins_min_stub);
-    } else {
-        try emitFragment(out, rt_embed.read("builtins/builtins.zig"));
-        try emitFragment(out, rt_embed.read("builtins/builtins-dispatch.zig"));
-        try emitFragment(out, rt_embed.read("builtins/builtins-math.zig"));
-        try emitFragment(out, rt_embed.read("builtins/builtins-math-call.zig"));
-        try emitFragment(out, rt_embed.read("builtins/builtins-str.zig"));
-    }
-    try emitFragment(out, rt_embed.read("builtins/number.zig"));
-    try emitFragment(out, rt_embed.read("builtins/number-conv.zig"));
-    if (has_str_extra) {
-        try emitFragment(out, rt_embed.read("builtins/string-extra.zig"));
-        try emitFragment(out, rt_embed.read("builtins/string-extra-fast.zig"));
-        try emitFragment(out, rt_embed.read("builtins/string-case-pad.zig"));
-        try emitFragment(out, rt_embed.read("builtins/string-split-search.zig"));
-    } else {
-        try out.writeAll("const StringExtra = struct {}; ");
-    }
-    if (f.array_extra) {
-        try emitFragment(out, rt_embed.read("collections/array-extra.zig"));
-    } else {
-        try out.writeAll(rt_stubs.array_extra_stub);
-    }
-    if (minimal_core) {
-        try emitFragment(out, rt_table.collections_min_stub);
-    } else {
-        try emitFragment(out, rt_embed.read("collections/collections.zig"));
-        try emitFragment(out, rt_embed.read("collections/map-set-helpers.zig"));
-    }
-
-    if (minimal_core) try out.writeAll(rt_table.objects_min_stub) else {
-        try emitFragment(out, rt_embed.read("objects/objects-enum.zig"));
-        try emitFragment(out, rt_embed.read("objects/objects-enum-assign.zig"));
-        try emitFragment(out, rt_embed.read("objects/objects.zig"));
-    }
-
-    if (hasProcessBuiltin(f)) {
-        try emitFragment(out, rt_embed.read("builtins/process.zig"));
-    } else {
-        try out.writeAll(rt_stubs.process_builtin_stub);
-    }
-
-    if (f.proc_more) {
-        try emitFragment(out, rt_embed.read("builtins/process-extra.zig"));
-        try emitFragment(out, rt_embed.read("builtins/process-stdin.zig"));
-        try emitFragment(out, rt_embed.read("builtins/process-more.zig"));
-        try emitFragment(out, rt_embed.read("builtins/process-extra39.zig"));
-        try emitFragment(out, rt_embed.read("builtins/process-sys39.zig"));
-    } else {
-        try out.writeAll(rt_stubs.process_more_stub);
-    }
-
-    try rt_table.emitOptionalModules(out, f);
-    if (hasNodeDispatch39(f)) {
-        try emitFragment(out, rt_embed.read("node/node-dispatch-39.zig"));
-    } else {
-        try out.writeAll(rt_stubs.node_dispatch_39_stub);
-    }
-
-    if (hasNodeExtra(f)) {
-        try emitFragment(out, rt_embed.read("node/node-dispatch-extra.zig"));
-        try emitFragment(out, rt_embed.read("node/node-dispatch-extra-gc.zig"));
-        try emitFragment(out, rt_embed.read("node/node-dispatch-extra-calls.zig"));
-        try emitFragment(out, rt_embed.read("node/node-dispatch-extra-web.zig"));
-    } else {
-        try out.writeAll(rt_stubs.node_dispatch_extra_stub);
-    }
-
-    if (hasFullNodeDispatch(f)) {
-        try emitFragment(out, rt_embed.read("node/node-dispatch.zig"));
-        try emitFragment(out, rt_embed.read("node/node-dispatch-core.zig"));
-        try emitFragment(out, rt_embed.read("node/node-dispatch-web.zig"));
-    } else if (hasOnlyNodePath(f)) {
-        try out.writeAll(rt_table.node_path_dispatch_stub);
-    } else {
-        try out.writeAll(rt_stubs.node_dispatch_stub);
-    }
+    try emitRuntimeTail(out, f, has_stack, has_str_extra, has_class);
 }

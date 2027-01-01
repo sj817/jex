@@ -149,6 +149,12 @@ pub const RtHelpers = struct {
     }
 
     fn cloneClosure(code: *const fn (Frame) V, arity: usize, env_slice: []const V, kind: Callable.FnKind) V {
+        if (env_slice.len == 0) return Callable.makeKind(code, arity, 0, &.{}, kind);
+        if (env_slice.len <= 16) {
+            var buf: [16]V = undefined;
+            for (env_slice, 0..) |v, i| buf[i] = v.read();
+            return Callable.makeKind(code, arity, 0, buf[0..env_slice.len], kind);
+        }
         const vals = allocator.alloc(V, env_slice.len) catch @panic("out of memory");
         defer allocator.free(vals);
         for (env_slice, 0..) |v, i| vals[i] = v.read();

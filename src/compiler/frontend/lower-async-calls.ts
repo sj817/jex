@@ -74,15 +74,44 @@ function lowerAsyncCallableMemberCall(
   ]
 }
 
-function lowerAsyncMemberCall(
+const ASYNC_BUILTIN_NS: [string, Set<string>, string][] = [
+  ['Math', mathCalls, 'math'],
+  ['JSON', jsonCalls, 'json_'],
+  ['Object', objectCalls, 'object_'],
+  ['Array', arrayCalls, 'array_'],
+  ['String', stringCalls, 'string_'],
+  ['Number', numberCalls, 'number_'],
+  ['Date', dateCalls, 'date_'],
+  ['Promise', promiseCalls, 'promise_'],
+  ['performance', perfCalls, 'perf_'],
+  ['Uint8Array', uint8Calls, 'uint8_'],
+  ['Buffer', bufferCalls, 'buffer_'],
+  ['ArrayBuffer', arrayBufferCalls, 'arraybuffer_'],
+  ['URL', urlCalls, 'url_'],
+  ['Response', responseCalls, 'response_'],
+  ['AbortSignal', abortSignalCalls, 'abortsignal_'],
+  ['crypto', globalCryptoCalls, 'crypto_'],
+  ['console', consoleCalls, 'console_'],
+  ...typedArraySpecs.map(([ta, tag]): [string, Set<string>, string] => [
+    ta,
+    uint8Calls,
+    `ta_${tag}_`,
+  ]),
+]
+
+const ASYNC_STRICT_NS: [string, Set<string>, string][] = [
+  ['Reflect', reflectCalls, 'reflect_'],
+  ['Iterator', iteratorStaticCalls, 'iter_'],
+]
+
+function lowerAsyncStaticCall(
   ctx: AsyncCtx,
   n: CallExpression,
   c: MemberExpression,
   name: string,
   ops: AsyncCallOps,
-): IR {
+): IR | null {
   const { env } = ctx
-
   if (
     c.object.type === 'MemberExpression' &&
     !c.object.computed &&
@@ -95,14 +124,12 @@ function lowerAsyncMemberCall(
     }
     return ['builtin', `subtle_${name}`, ...ops.lowerArgList(ctx, n.arguments)]
   }
-
   if (env.builtin(c.object, 'Error')) {
     if (name === 'isError' || name === 'captureStackTrace') {
       return ['builtin', `error_${name}`, ...ops.lowerArgList(ctx, n.arguments)]
     }
     env.unit.fail(n, `unsupported Error.${name}`)
   }
-
   if (env.builtin(c.object, 'Intl')) {
     if (name === 'getCanonicalLocales' || name === 'supportedValuesOf') {
       return ['builtin', `intl_${name}`, ...ops.lowerArgList(ctx, n.arguments)]
@@ -112,7 +139,6 @@ function lowerAsyncMemberCall(
     }
     env.unit.fail(n, `unsupported Intl.${name}`)
   }
-
   if (
     name === 'call' &&
     c.object.type === 'MemberExpression' &&
@@ -125,67 +151,32 @@ function lowerAsyncMemberCall(
     c.object.object.property.name === 'prototype' &&
     env.builtin(c.object.object.object, 'Object')
   ) {
-    return [
-      'builtin',
-      c.object.property.name === 'toString' ? 'objproto_toString_call' : 'objproto_hasOwn_call',
-      ...ops.lowerArgList(ctx, n.arguments),
-    ]
+    const fn =
+      c.object.property.name === 'toString' ? 'objproto_toString_call' : 'objproto_hasOwn_call'
+    return ['builtin', fn, ...ops.lowerArgList(ctx, n.arguments)]
   }
-
-  if (env.builtin(c.object, 'Reflect')) {
-    if (!reflectCalls.has(name)) {
-      env.unit.fail(n, `unsupported Reflect.${name}`)
+  for (const [ns, set, prefix] of ASYNC_STRICT_NS) {
+    if (!env.builtin(c.object, ns)) {
+      continue
     }
-    return ['builtin', `reflect_${name}`, ...ops.lowerArgList(ctx, n.arguments)]
-  }
-
-  if (env.builtin(c.object, 'Iterator')) {
-    if (!iteratorStaticCalls.has(name)) {
-      env.unit.fail(n, `unsupported Iterator.${name}`)
+    if (!set.has(name)) {
+      env.unit.fail(n, `unsupported ${ns}.${name}`)
     }
-    return ['builtin', `iter_${name}`, ...ops.lowerArgList(ctx, n.arguments)]
+    return ['builtin', `${prefix}${name}`, ...ops.lowerArgList(ctx, n.arguments)]
   }
-
   if (env.builtin(c.object, 'Proxy')) {
     if (name !== 'revocable') {
       env.unit.fail(n, `unsupported Proxy.${name}`)
     }
     return ['builtin', 'proxy_revocable', ...ops.lowerArgList(ctx, n.arguments)]
   }
-
   if (
     (env.builtin(c.object, 'globalThis') || env.builtin(c.object, 'global')) &&
     globalCalls.has(name)
   ) {
     return ['builtin', `global_${name}`, ...ops.lowerArgList(ctx, n.arguments)]
   }
-
-  const builtins: [string, Set<string>, string][] = [
-    ['Math', mathCalls, 'math'],
-    ['JSON', jsonCalls, 'json_'],
-    ['Object', objectCalls, 'object_'],
-    ['Array', arrayCalls, 'array_'],
-    ['String', stringCalls, 'string_'],
-    ['Number', numberCalls, 'number_'],
-    ['Date', dateCalls, 'date_'],
-    ['Promise', promiseCalls, 'promise_'],
-    ['performance', perfCalls, 'perf_'],
-    ['Uint8Array', uint8Calls, 'uint8_'],
-    ['Buffer', bufferCalls, 'buffer_'],
-    ['ArrayBuffer', arrayBufferCalls, 'arraybuffer_'],
-    ['URL', urlCalls, 'url_'],
-    ['Response', responseCalls, 'response_'],
-    ['AbortSignal', abortSignalCalls, 'abortsignal_'],
-    ['crypto', globalCryptoCalls, 'crypto_'],
-    ['console', consoleCalls, 'console_'],
-    ...typedArraySpecs.map(([ta, tag]): [string, Set<string>, string] => [
-      ta,
-      uint8Calls,
-      `ta_${tag}_`,
-    ]),
-  ]
-
-  for (const [ns, set, prefix] of builtins) {
+  for (const [ns, set, prefix] of ASYNC_BUILTIN_NS) {
     if (!env.builtin(c.object, ns)) {
       continue
     }
@@ -201,45 +192,52 @@ function lowerAsyncMemberCall(
     }
     return ['builtin', `${prefix}${name}`, ...args]
   }
+  return null
+}
 
+function lowerAsyncMemberCall(
+  ctx: AsyncCtx,
+  n: CallExpression,
+  c: MemberExpression,
+  name: string,
+  ops: AsyncCallOps,
+): IR {
+  const { env } = ctx
+  const stat = lowerAsyncStaticCall(ctx, n, c, name, ops)
+  if (stat) {
+    return stat
+  }
   const boundCall = lowerAsyncCallableMemberCall(ctx, n, c, name, ops)
   if (boundCall) {
     return boundCall
   }
-
-  if (!ops.containsAwait(c.object) && !n.arguments.some((a) => ops.containsAwait(a))) {
+  const argsHaveAwait = n.arguments.some((a) => ops.containsAwait(a))
+  if (!ops.containsAwait(c.object) && !argsHaveAwait) {
     const regexCall = lowerRegexLitMemberCall(env, n, c, name)
     if (regexCall) {
       return regexCall
     }
   }
-
   const knownObj = env.state.objectMethods.has(name) || env.state.hasDynamicMethods
-
   if (!methods.has(name) && !env.state.classMethods.has(name) && !knownObj) {
     if (c.optional) {
       const rawCallee = ops.lowerAsyncExpr(ctx, c)
-      const callee = n.arguments.some((a) => ops.containsAwait(a))
-        ? ops.spill(ctx, rawCallee)
-        : rawCallee
+      const callee = argsHaveAwait ? ops.spill(ctx, rawCallee) : rawCallee
       return ['invoke', callee, ...ops.lowerArgList(ctx, n.arguments)]
     }
     if (c.object.type === 'MemberExpression') {
       env.state.control = env.state.exceptions = true
       const rawObj = ops.lowerAsyncExpr(ctx, c.object)
-      const obj = n.arguments.some((a) => ops.containsAwait(a)) ? ops.spill(ctx, rawObj) : rawObj
+      const obj = argsHaveAwait ? ops.spill(ctx, rawObj) : rawObj
       return ['method', name, obj, ...ops.lowerArgList(ctx, n.arguments)]
     }
     env.unit.fail(n, `unsupported method .${name}`)
   }
-
   if (throwingMethods.has(name) || knownObj) {
     env.state.control = env.state.exceptions = true
   }
-
   const rawObj = ops.lowerAsyncExpr(ctx, c.object)
-  const obj = n.arguments.some((a) => ops.containsAwait(a)) ? ops.spill(ctx, rawObj) : rawObj
-
+  const obj = argsHaveAwait ? ops.spill(ctx, rawObj) : rawObj
   return ['method', name, obj, ...ops.lowerArgList(ctx, n.arguments)]
 }
 

@@ -220,6 +220,10 @@ pub fn emitOwnedBinary(e: anytype, op: S, args: []const Json, id: usize) WriteEr
         if (try fm.tryEmitNumPropWrite(e, args[0], at(args[1], 1).string, args[2], id)) return;
     }
 
+    if (!write and !get_op) {
+        if (try @import("codegen-ops-numget.zig").tryEmitNumGetBinary(e, op, args, id)) return;
+    }
+
     if (write) try e.put("{") else try e.out.print("operands{d}: {{", .{id});
     var any_drop = false;
     for (args, 0..) |arg, i| {
@@ -246,6 +250,7 @@ pub fn emitOwnedBinary(e: anytype, op: S, args: []const Json, id: usize) WriteEr
     }
 
     if (any_drop) try e.out.print("sent{d}=true; ", .{id});
+
     if (static_key) {
         if (!write and is(at(args[1], 1).string, "length")) {
             try e.out.print("break :operands{d} Collection.getLength(op{d}_0); }}", .{ id, id });

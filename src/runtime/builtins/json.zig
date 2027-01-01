@@ -305,6 +305,10 @@ pub const JsonBuiltin = struct {
             }
         }
 
+        if (gap.len == 0 and replacer_fn == null and !has_allow) {
+            return stringify1(Builtins.arg(args, 0));
+        }
+
         const use_scratch = !ser_scratch_in_use;
         if (use_scratch) {
             ser_scratch_in_use = true;

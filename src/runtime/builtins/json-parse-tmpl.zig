@@ -5,9 +5,9 @@ const std = _zls.std;
 // @jex-zls:end
 
 pub const JsonParseTmpl = struct {
-    pub const max_keys: usize = 12;
-    pub const max_buf: usize = 256;
-    pub const num_slots: usize = 4;
+    pub const max_keys: usize = 32;
+    pub const max_buf: usize = 768;
+    pub const num_slots: usize = 16;
     pub const pow10_f64 =
         [_]f64{ 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15 };
 

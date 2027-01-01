@@ -266,6 +266,112 @@ function isNumericReduceChain(
   return true
 }
 
+interface ChainPlan {
+  opName: string
+  cbStmts: IR[]
+  cbRet: IR
+  outSlot: number
+}
+
+function planChainStages(
+  input: BuildChainInput,
+  fastBody: IR[],
+  idxSlot: number,
+  initValExpr: IR,
+  unboxNum: boolean,
+): { plans: ChainPlan[]; curValExpr: IR } {
+  const { stages, ctx, helpers } = input
+  const plans: ChainPlan[] = []
+  let curValExpr: IR = initValExpr
+  for (const s of stages) {
+    const slotMap = allocSlotMap(ctx, s.info)
+    const fullParams: IR[] = [cloneIR(curValExpr), ['local', idxSlot]]
+    const paramMap = fullParams.slice(0, s.info.arity)
+    const cbStmts = s.info.bodyStmts.map((st) =>
+      helpers.substIR(st, paramMap, s.info.paramAliases, slotMap, s.captures),
+    )
+    const cbRet = helpers.substIR(
+      s.info.retExpr,
+      paramMap,
+      s.info.paramAliases,
+      slotMap,
+      s.captures,
+    )
+    let outSlot = -1
+    if (s.opName === 'map') {
+      outSlot = ctx.fn[1]++
+      fastBody.push(['init', outSlot, unboxNum ? ['num', 0] : ['undefined']])
+      curValExpr = ['local', outSlot]
+    }
+    plans.push({ opName: s.opName, cbStmts, cbRet, outSlot })
+  }
+  return { plans, curValExpr }
+}
+
+function buildChainInner(
+  input: BuildChainInput,
+  plans: ChainPlan[],
+  curValExpr: IR,
+  slots: { resSlot: number; resNumSlot: number; idxSlot: number; foundSlot: number },
+  unboxNum: boolean,
+): IR {
+  const { termOp, termResolved, ctx, helpers } = input
+  const isReduce = termOp === 'reduce'
+  const isFind = termOp === 'find'
+  const termSlotMap = allocSlotMap(ctx, termResolved.info)
+  const accRef: IR = unboxNum ? ['local', slots.resNumSlot] : ['local', slots.resSlot]
+  const termFullParams: IR[] = isReduce
+    ? [accRef, cloneIR(curValExpr), ['local', slots.idxSlot]]
+    : [cloneIR(curValExpr), ['local', slots.idxSlot]]
+  const termParamMap = termFullParams.slice(0, termResolved.info.arity)
+  const termStmts = termResolved.info.bodyStmts.map((st) =>
+    helpers.substIR(
+      st,
+      termParamMap,
+      termResolved.info.paramAliases,
+      termSlotMap,
+      termResolved.captures,
+    ),
+  )
+  const termRet = helpers.substIR(
+    termResolved.info.retExpr,
+    termParamMap,
+    termResolved.info.paramAliases,
+    termSlotMap,
+    termResolved.captures,
+  )
+  let inner: IR
+  if (isReduce) {
+    inner = ['block', ...termStmts, ['set', unboxNum ? slots.resNumSlot : slots.resSlot, termRet]]
+  } else if (termOp === 'forEach') {
+    inner = ['block', ...termStmts, ['discard', termRet]]
+  } else if (isFind) {
+    inner = [
+      'block',
+      ...termStmts,
+      [
+        'if',
+        termRet,
+        [
+          'block',
+          ['set', slots.foundSlot, ['bool', true]],
+          ['set', slots.resSlot, cloneIR(curValExpr)],
+        ],
+      ],
+    ]
+  } else {
+    inner = ['block', ...termStmts, ['set', slots.resSlot, ['!', ['!', termRet]]]]
+  }
+  for (let i = plans.length - 1; i >= 0; i--) {
+    const plan = plans[i]
+    inner =
+      plan.opName === 'filter'
+        ? ['block', ...plan.cbStmts, ['if', plan.cbRet, inner]]
+        : ['block', ...plan.cbStmts, ['set', plan.outSlot, plan.cbRet], inner]
+  }
+  return inner
+}
+
 function buildChainLoop(input: BuildChainInput): { preStmts: IR[]; retExpr: IR } {
   const { base, stages, termOp, termCb, termResolved, initArg, totalNodes, ctx, helpers } = input
   const isReduce = termOp === 'reduce'
@@ -285,99 +391,29 @@ function buildChainLoop(input: BuildChainInput): { preStmts: IR[]; retExpr: IR }
   const elemNumSlot = unboxNum ? ctx.fn[1]++ : -1
   const resNumSlot = unboxNum ? ctx.fn[1]++ : -1
   const okSlot = unboxNum ? ctx.fn[1]++ : -1
-
   const fastBody: IR[] = [
     ['init', lenSlot, ['|', ['get', ['local', recvSlot], ['str', 'length']], ['num', 0]]],
     ['init', idxSlot, ['num', 0]],
     ['init', elemSlot, ['undefined']],
   ]
-
   if (unboxNum && initArg) {
-    fastBody.push(['init', elemNumSlot, ['num', 0]])
-    fastBody.push(['init', resNumSlot, cloneIR(initArg)])
-    fastBody.push(['init', okSlot, ['bool', true]])
+    fastBody.push(
+      ['init', elemNumSlot, ['num', 0]],
+      ['init', resNumSlot, cloneIR(initArg)],
+      ['init', okSlot, ['bool', true]],
+    )
   } else if (isFind) {
     fastBody.push(['init', foundSlot, ['bool', false]])
   }
-
-  const plans: { opName: string; cbStmts: IR[]; cbRet: IR; outSlot: number }[] = []
-  let curValExpr: IR = unboxNum ? ['local', elemNumSlot] : ['local', elemSlot]
-
-  for (const s of stages) {
-    const slotMap = allocSlotMap(ctx, s.info)
-    const fullParams: IR[] = [cloneIR(curValExpr), ['local', idxSlot]]
-    const paramMap = fullParams.slice(0, s.info.arity)
-    const cbStmts = s.info.bodyStmts.map((st) =>
-      helpers.substIR(st, paramMap, s.info.paramAliases, slotMap, s.captures),
-    )
-    const cbRet = helpers.substIR(
-      s.info.retExpr,
-      paramMap,
-      s.info.paramAliases,
-      slotMap,
-      s.captures,
-    )
-    let outSlot = -1
-
-    if (s.opName === 'map') {
-      outSlot = ctx.fn[1]++
-      fastBody.push(['init', outSlot, unboxNum ? ['num', 0] : ['undefined']])
-      curValExpr = ['local', outSlot]
-    }
-
-    plans.push({ opName: s.opName, cbStmts, cbRet, outSlot })
-  }
-
-  const termSlotMap = allocSlotMap(ctx, termResolved.info)
-  const accRef: IR = unboxNum ? ['local', resNumSlot] : ['local', resSlot]
-  const termFullParams: IR[] = isReduce
-    ? [accRef, cloneIR(curValExpr), ['local', idxSlot]]
-    : [cloneIR(curValExpr), ['local', idxSlot]]
-  const termParamMap = termFullParams.slice(0, termResolved.info.arity)
-  const termStmts = termResolved.info.bodyStmts.map((st) =>
-    helpers.substIR(
-      st,
-      termParamMap,
-      termResolved.info.paramAliases,
-      termSlotMap,
-      termResolved.captures,
-    ),
+  const initValExpr: IR = unboxNum ? ['local', elemNumSlot] : ['local', elemSlot]
+  const { plans, curValExpr } = planChainStages(input, fastBody, idxSlot, initValExpr, unboxNum)
+  const inner = buildChainInner(
+    input,
+    plans,
+    curValExpr,
+    { resSlot, resNumSlot, idxSlot, foundSlot },
+    unboxNum,
   )
-  const termRet = helpers.substIR(
-    termResolved.info.retExpr,
-    termParamMap,
-    termResolved.info.paramAliases,
-    termSlotMap,
-    termResolved.captures,
-  )
-
-  let inner: IR
-  if (isReduce) {
-    inner = ['block', ...termStmts, ['set', unboxNum ? resNumSlot : resSlot, termRet]]
-  } else if (termOp === 'forEach') {
-    inner = ['block', ...termStmts, ['discard', termRet]]
-  } else if (isFind) {
-    inner = [
-      'block',
-      ...termStmts,
-      [
-        'if',
-        termRet,
-        ['block', ['set', foundSlot, ['bool', true]], ['set', resSlot, cloneIR(curValExpr)]],
-      ],
-    ]
-  } else {
-    inner = ['block', ...termStmts, ['set', resSlot, ['!', ['!', termRet]]]]
-  }
-
-  for (let i = plans.length - 1; i >= 0; i--) {
-    const plan = plans[i]
-    inner =
-      plan.opName === 'filter'
-        ? ['block', ...plan.cbStmts, ['if', plan.cbRet, inner]]
-        : ['block', ...plan.cbStmts, ['set', plan.outSlot, plan.cbRet], inner]
-  }
-
   const fullCond: IR = ['<', ['local', idxSlot], ['local', lenSlot]]
   let loopCond: IR = fullCond
   if (isFind) {
@@ -389,7 +425,6 @@ function buildChainLoop(input: BuildChainInput): { preStmts: IR[]; retExpr: IR }
   }
   const loopUpdate: IR = ['set', idxSlot, ['|', ['+', ['local', idxSlot], ['num', 1]], ['num', 0]]]
   const elemLoad: IR = ['set', elemSlot, ['get', ['local', recvSlot], ['local', idxSlot]]]
-
   const bodyStep: IR = unboxNum
     ? [
         'if',
@@ -398,25 +433,22 @@ function buildChainLoop(input: BuildChainInput): { preStmts: IR[]; retExpr: IR }
         ['block', ['set', okSlot, ['bool', false]], ['stop', 0]],
       ]
     : inner
-
-  fastBody.push(['while', loopCond, ['block', elemLoad, bodyStep], loopUpdate])
-  fastBody.push(['set', elemSlot, ['undefined']])
-
+  fastBody.push(
+    ['while', loopCond, ['block', elemLoad, bodyStep], loopUpdate],
+    ['set', elemSlot, ['undefined']],
+  )
   for (const plan of plans) {
     if (plan.outSlot >= 0 && !unboxNum) {
       fastBody.push(['set', plan.outSlot, ['undefined']])
     }
   }
-
   let slowExpr: IR = ['local', recvSlot]
   for (const s of stages) {
     slowExpr = ['method', s.opName, slowExpr, cloneIR(s.cb)]
   }
-
   const slowStmt: IR = isReduce
     ? ['set', resSlot, ['method', termOp, slowExpr, cloneIR(termCb), ['local', resSlot]]]
     : ['set', resSlot, ['method', termOp, slowExpr, cloneIR(termCb)]]
-
   if (unboxNum) {
     fastBody.push([
       'if',
@@ -433,9 +465,7 @@ function buildChainLoop(input: BuildChainInput): { preStmts: IR[]; retExpr: IR }
   } else {
     initRes = ['bool', isEvery]
   }
-
   ctx.addedNodes += totalNodes
-
   return {
     preStmts: [
       ['init', recvSlot, base],

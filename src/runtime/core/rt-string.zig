@@ -332,6 +332,7 @@ pub const String = struct {
             return V.mk(V.TAG_SLICE_STR, @intFromPtr(sl));
         }
 
+        if (sub.len <= 24) return StringExt.internShortAscii(sub);
         return copyAscii(sub);
     }
 
@@ -353,6 +354,7 @@ pub const String = struct {
             return V.mk(V.TAG_SLICE_STR, @intFromPtr(sl));
         }
 
+        if (sub.len >= 3 and sub.len <= 24) return StringExt.internShortUtf8(sub);
         return @call(.never_inline, copy, .{sub});
     }
 

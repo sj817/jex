@@ -72,11 +72,17 @@ pub const node_dispatch_stub =
     "nst u8, _: V, _: []const V) V { unreachable; } };\n";
 
 pub const rt_helpers_stub =
-    "const RtHelpers = struct { fn makeStr(s: []const u8) V { return String.copy(s); } fn cloneClosur" ++
-    "e(code: *const fn (Frame) V, arity: usize, env_slice: []const V, kind: Callable.FnKind) V { cons" ++
-    "t vals = allocator.alloc(V, env_slice.len) catch @panic(\"out of memory\"); defer allocator.free" ++
-    "(vals); for (env_slice, 0..) |v, i| vals[i] = v.read(); return Callable.makeKind(code, arity, 0," ++
-    " vals, kind); } fn selfClosure(code: *const fn (Frame) V, arity: usize, self_env: ?*Collection, " ++
+    "const RtHelpers = struct { fn makeStr(s: []const u8) V { return String.copy(s); } " ++
+    "fn cloneClosure(code: *const fn (Frame) V, arity: usize, env_slice: []const V, " ++
+    "kind: Callable.FnKind) V { " ++
+    "if (env_slice.len == 0) return Callable.makeKind(code, arity, 0, &.{}, kind); " ++
+    "if (env_slice.len <= 16) { var buf: [16]V = undefined; " ++
+    "for (env_slice, 0..) |v, i| buf[i] = v.read(); " ++
+    "return Callable.makeKind(code, arity, 0, buf[0..env_slice.len], kind); } " ++
+    "const vals = allocator.alloc(V, env_slice.len) catch @panic(\"out of memory\"); " ++
+    "defer allocator.free(vals); for (env_slice, 0..) |v, i| vals[i] = v.read(); " ++
+    "return Callable.makeKind(code, arity, 0, vals, kind); } " ++
+    "fn selfClosure(code: *const fn (Frame) V, arity: usize, self_env: ?*Collection, " ++
     "env_slice: []const V, kind: Callable.FnKind) V { return if (self_env) |e| V.makeCall(.{ .code = " ++
     "code, .arity = @intCast(@min(arity, 65535)), .named = 0, .env = e.read().asCol(), .fn_kind = kin" ++
     "d }) else cloneClosure(code, arity, env_slice, kind); } fn bindClosure(code: *const fn (Frame) V" ++

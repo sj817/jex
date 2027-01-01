@@ -1,5 +1,7 @@
 // Zero-IC fast method emission for string/regex/array hot paths.
 const std = @import("std");
+const native = @import("codegen-native.zig");
+const ops_access = @import("codegen-ops-access.zig");
 const Json = std.json.Value;
 const S = []const u8;
 const WriteError = std.Io.Writer.Error;
@@ -27,11 +29,116 @@ fn isBorrowKind(n: Json, allow_str: bool) bool {
     return allow_str and std.mem.eql(u8, t, "str");
 }
 
-pub fn tryEmitFastMethod(e: anytype, args: []const Json) !bool {
-    const base_ok = isBorrowKind(args[1], true);
-    if (!base_ok) return false;
-    const mn = args[0].string;
-    if (args.len == 3 and std.mem.eql(u8, mn, "charCodeAt")) {
+fn isBorrowableStaticGet(e: anytype, n: Json) bool {
+    if (e.has_proxy or e.has_accessors or n != .array or n.array.items.len != 3) return false;
+    if (!is(tag(n), "get")) return false;
+    const kn = at(n, 2);
+    if (kn != .array or kn.array.items.len != 2 or !is(tag(kn), "str")) return false;
+    if (is(at(kn, 1).string, "length")) return false;
+    return ops_access.isBorrowableGetBase(e, at(n, 1), kn);
+}
+
+fn tryEmitStaticCallDirect(e: anytype, args: []const Json) WriteError!bool {
+    if (args.len < 3 or !is(args[0].string, "call")) return false;
+    const callee = args[1];
+    if (callee != .array or callee.array.items.len != 3) return false;
+    const ct = tag(callee);
+    if (!is(ct, "closure") and !is(ct, "named")) return false;
+    if (at(callee, 1) != .integer) return false;
+    const fn_id: usize = @intCast(at(callee, 1).integer);
+    if (!is(e.fnKindTag(fn_id), "normal")) return false;
+    for (args[2..]) |a| {
+        if (a == .array and a.array.items.len > 0 and is(tag(a), "spread")) return false;
+    }
+
+    e.serial += 1;
+    const id = e.serial;
+    try e.out.print("sc{d}: {{ const _sr{d}: V = ", .{ id, id });
+    try e.emit(args[2]);
+    try e.out.print(
+        "; defer _sr{d}.drop(); break :sc{d} jex_fn_{d}(.{{ .receiver = _sr{d}, .args = &.{{",
+        .{ id, id, fn_id, id },
+    );
+    for (args[3..], 0..) |a, i| {
+        if (i > 0) try e.put(", ");
+        try e.emit(a);
+    }
+    try e.put("} }); }");
+    return true;
+}
+
+fn tryEmitCharCodeAtBorrowedGet(e: anytype, args: []const Json) WriteError!bool {
+    if (e.has_proxy or e.has_accessors or e.async_mode) return false;
+    const base_get = isBorrowableStaticGet(e, args[1]);
+    const idx_get = isBorrowableStaticGet(e, args[2]);
+    if (!base_get and !idx_get) return false;
+    const base_ok = base_get or isBorrowKind(args[1], true);
+    const idx_ok = idx_get or native.isProvablyNum(e, args[2]);
+    if (!base_ok or !idx_ok) return false;
+
+    e.serial += 1;
+    const id = e.serial;
+    const ic0 = if (base_get) e.nextIC("prop_ic_count") else 0;
+    const ic1 = if (idx_get) e.nextIC("prop_ic_count") else 0;
+
+    try e.out.print("cc{d}: {{ ", .{id});
+    if (base_get) {
+        try e.out.print("const _cs{d}: ?V = CollectionIcFast.getStrSlotRawIC(", .{id});
+        try e.emitBorrowed(at(args[1], 1));
+        try e.put(", \"");
+        try e.escaped(at(at(args[1], 2), 1).string);
+        try e.out.print("\", &prop_ics[{d}]);\n", .{ic0});
+    } else {
+        try e.out.print("const _cs{d}: ?V = ", .{id});
+        try e.emitBorrowed(args[1]);
+        try e.put(";\n");
+    }
+
+    if (idx_get) {
+        try e.out.print("const _ci{d}: ?f64 = Collection.getStrNumIC(", .{id});
+        try e.emitBorrowed(at(args[2], 1));
+        try e.out.print(", &prop_ics[{d}]);\n", .{ic1});
+    } else {
+        try e.out.print("const _ci{d}: ?f64 = ", .{id});
+        try native.emitNumExpr(e, args[2], false);
+        try e.put(";\n");
+    }
+
+    try e.out.print(
+        "if (_cs{d} != null and _ci{d} != null) {{\n" ++
+            "break :cc{d} Builtins.charCodeAtFast(_cs{d}.?, V.makeNum(_ci{d}.?), false);\n}}\n",
+        .{ id, id, id, id, id },
+    );
+
+    if (base_get) {
+        try e.out.print("const _fb{d}: V = Collection.getStrBorrowedIC(", .{id});
+        try e.emitBorrowed(at(args[1], 1));
+        try e.put(", \"");
+        try e.escaped(at(at(args[1], 2), 1).string);
+        try e.out.print("\", &prop_ics[{d}]); defer _fb{d}.drop();\n", .{ ic0, id });
+    } else {
+        try e.out.print("const _fb{d}: V = ", .{id});
+        try e.emitBorrowed(args[1]);
+        try e.put(";\n");
+    }
+    if (idx_get) {
+        try e.out.print("const _fi{d}: V = Collection.getStrBorrowedIC(", .{id});
+        try e.emitBorrowed(at(args[2], 1));
+        try e.put(", \"");
+        try e.escaped(at(at(args[2], 2), 1).string);
+        try e.out.print("\", &prop_ics[{d}]);\n", .{ic1});
+    } else {
+        try e.out.print("const _fi{d}: V = V.makeNum(", .{id});
+        try native.emitNumExpr(e, args[2], false);
+        try e.put(");\n");
+    }
+    try e.out.print("break :cc{d} Builtins.charCodeAtFast(_fb{d}, _fi{d}, true); }}\n", .{ id, id, id });
+    return true;
+}
+
+fn tryEmitCharCodeAt(e: anytype, args: []const Json) WriteError!bool {
+    if (args.len != 3 or !is(args[0].string, "charCodeAt")) return false;
+    if (isBorrowKind(args[1], true)) {
         const bi = isBorrowKind(args[2], false);
         try e.put("Builtins.charCodeAtFast(");
         try e.emitBorrowed(args[1]);
@@ -40,6 +147,11 @@ pub fn tryEmitFastMethod(e: anytype, args: []const Json) !bool {
         try e.put(if (bi) ", false)" else ", true)");
         return true;
     }
+    return tryEmitCharCodeAtBorrowedGet(e, args);
+}
+
+fn tryEmitRegexTest(e: anytype, args: []const Json) WriteError!bool {
+    const mn = args[0].string;
     if (args.len == 3 and std.mem.eql(u8, mn, "test")) {
         const b_ok = isBorrowKind(args[1], false);
         const a_ok = isBorrowKind(args[2], true);
@@ -71,14 +183,11 @@ pub fn tryEmitFastMethod(e: anytype, args: []const Json) !bool {
             return true;
         }
     }
-    if (args.len == 3 and std.mem.eql(u8, mn, "push")) {
-        try e.put("Builtins.pushFast(");
-        try e.emitBorrowed(args[1]);
-        try e.put(", ");
-        try e.emit(args[2]);
-        try e.put(")");
-        return true;
-    }
+    return false;
+}
+
+fn tryEmitSliceOrIndex(e: anytype, args: []const Json) WriteError!bool {
+    const mn = args[0].string;
     if ((args.len == 3 or args.len == 4) and std.mem.eql(u8, mn, "slice")) {
         const has_end = args.len == 4;
         const bs = isBorrowKind(args[2], false);
@@ -113,6 +222,11 @@ pub fn tryEmitFastMethod(e: anytype, args: []const Json) !bool {
         return true;
     }
 
+    return false;
+}
+
+fn tryEmitSubstring(e: anytype, args: []const Json) WriteError!bool {
+    const mn = args[0].string;
     if ((args.len == 3 or args.len == 4) and std.mem.eql(u8, mn, "substring")) {
         const has_end = args.len == 4;
         const bs = isBorrowKind(args[2], false);
@@ -166,6 +280,11 @@ pub fn tryEmitFastMethod(e: anytype, args: []const Json) !bool {
         return true;
     }
 
+    return false;
+}
+
+fn tryEmitSimpleStrMethod(e: anytype, args: []const Json) WriteError!bool {
+    const mn = args[0].string;
     if (args.len == 2 and std.mem.eql(u8, mn, "trim")) {
         try e.put("StringExtra.trimFast(");
         try e.emitBorrowed(args[1]);
@@ -200,6 +319,24 @@ pub fn tryEmitFastMethod(e: anytype, args: []const Json) !bool {
     }
 
     return false;
+}
+
+pub fn tryEmitFastMethod(e: anytype, args: []const Json) !bool {
+    if (try tryEmitStaticCallDirect(e, args)) return true;
+    if (try tryEmitCharCodeAt(e, args)) return true;
+    if (!isBorrowKind(args[1], true)) return false;
+    if (try tryEmitRegexTest(e, args)) return true;
+    if (args.len == 3 and is(args[0].string, "push")) {
+        try e.put("Builtins.pushFast(");
+        try e.emitBorrowed(args[1]);
+        try e.put(", ");
+        try e.emit(args[2]);
+        try e.put(")");
+        return true;
+    }
+    if (try tryEmitSliceOrIndex(e, args)) return true;
+    if (try tryEmitSubstring(e, args)) return true;
+    return tryEmitSimpleStrMethod(e, args);
 }
 
 pub fn tryEmitPushFastSafe(e: anytype, args: []const Json) !bool {

@@ -217,7 +217,7 @@ fn usesParam(items: []const Json, idx: i64) bool {
 }
 
 pub fn emitSlotDecls(e: anytype, slots: usize) WriteError!void {
-    var has_v_slot = false;
+    var v_len: usize = 0;
     for (0..slots) |s| {
         if (e.isI32Slot(s)) {
             try e.out.print("var i_{d}: i32 = 0; _ = &i_{d};\n", .{ s, s });
@@ -230,13 +230,13 @@ pub fn emitSlotDecls(e: anytype, slots: usize) WriteError!void {
         } else if (e.isNumArrSlot(s)) {
             try e.out.print("var na_{d}: NativeMath.NumArr = .{{}}; _ = &na_{d};\n", .{ s, s });
         } else {
-            has_v_slot = true;
+            v_len = s + 1;
             if (e.isStrSlot(s)) {
                 try e.out.print("var sm_{d}: NativeMath.StrMeta = .{{}}; _ = &sm_{d};\n", .{ s, s });
             }
         }
     }
-    if (has_v_slot) try e.out.print("var vars: [{d}]V = @splat(.undef); _ = &vars;\n", .{slots});
+    if (v_len > 0) try e.out.print("var vars: [{d}]V = @splat(.undef); _ = &vars;\n", .{v_len});
 }
 
 fn isParamRef(n: Json, alias: ?usize) bool {
@@ -342,19 +342,16 @@ fn tryEmitSelfRecSumLoop(e: anytype, body_in: []const Json, slots: usize, id: us
             if (lim >= 0 and lim <= 10 and c1 >= 1 and c2 >= 1 and (bp or bk != null)) {
                 try e.out.print(
                     \\if (p0 >= 0.0 and p0 <= 45.0 and @trunc(p0) == p0) {{
-                    \\const _I = struct {{ fn f(x0: i64) i64 {{
-                    \\var _x = x0; var _a: i64 = 0;
-                    \\while (true) {{ if (_x {s} {d}) return _a + 
+                    \\const _I = struct {{ fn f(x0: i64) align(32) i64 {{
+                    \\if (x0 {s} {d}) return 
                 ,
                     .{ tag(cond), lim },
                 );
-                if (bp) try e.put("_x") else try e.out.print("{d}", .{bk.?});
+                if (bp) try e.put("x0") else try e.out.print("{d}", .{bk.?});
                 try e.out.print(
                     \\;
-                    \\const _nx = _x - {d};
-                    \\_a += f(_x - {d});
-                    \\_x = _nx;
-                    \\}} }} }};
+                    \\return f(x0 - {d}) + f(x0 - {d});
+                    \\}} }};
                     \\return @floatFromInt(_I.f(@intFromFloat(p0)));
                     \\}}
                     \\

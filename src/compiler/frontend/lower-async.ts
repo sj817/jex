@@ -53,11 +53,77 @@ function lowerAsyncBlock(ctx: AsyncCtx, n: Stmt) {
   }
 }
 
+function lowerAsyncVarDecl(ctx: AsyncCtx, n: Extract<Stmt, { type: 'VariableDeclaration' }>) {
+  if (n.declare) {
+    return
+  }
+
+  if (!['const', 'let', 'var'].includes(n.kind)) {
+    ctx.env.unit.fail(n, 'only const, let and var supported')
+  }
+
+  for (const d of n.declarations) {
+    if (n.kind === 'var' && !d.init) {
+      continue
+    }
+
+    const mark = ctx.temps.length
+
+    const val = d.init ? lowerAsyncExpr(ctx, d.init) : (['undefined'] as IR)
+
+    let kind: 'const' | 'let' | 'assign' = 'let'
+
+    if (n.kind === 'var') {
+      kind = 'assign'
+    } else if (n.kind === 'const') {
+      kind = 'const'
+    }
+    for (const st of lowerBind(ctx.env, d.id, val, kind)) {
+      ctx.emit(st)
+    }
+    ctx.clearTemps(mark)
+  }
+}
+
+function lowerAsyncIf(ctx: AsyncCtx, n: Extract<Stmt, { type: 'IfStatement' }>) {
+  if (canStayStructured(ctx, n)) {
+    for (const st of lowerStmt(ctx.env, n)) {
+      ctx.emit(st)
+    }
+    return
+  }
+  const staticGuard = evalStaticTypeofGuard(ctx.env, n.test)
+  if (staticGuard === true) {
+    return lowerAsyncBlock(ctx, n.consequent)
+  }
+  if (staticGuard === false) {
+    return n.alternate ? lowerAsyncBlock(ctx, n.alternate) : undefined
+  }
+  const mark = ctx.temps.length
+  const cond = lowerAsyncExpr(ctx, n.test)
+  const consPc = ctx.newState()
+  const afterPc = ctx.newState()
+  const altPc = n.alternate ? ctx.newState() : afterPc
+  ctx.emitBranch(cond, consPc, altPc, mark)
+  ctx.switchTo(consPc)
+  lowerAsyncBlock(ctx, n.consequent)
+  if (!ctx.isTerminated()) {
+    ctx.emit(['asyncGoto', afterPc])
+  }
+  if (n.alternate) {
+    ctx.switchTo(altPc)
+    lowerAsyncBlock(ctx, n.alternate)
+    if (!ctx.isTerminated()) {
+      ctx.emit(['asyncGoto', afterPc])
+    }
+  }
+  ctx.switchTo(afterPc)
+}
+
 function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
   if (ctx.isTerminated()) {
     return
   }
-
   switch (n.type) {
     case 'TSDeclareFunction':
     case 'TSTypeAliasDeclaration':
@@ -71,39 +137,15 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
     case 'BlockStatement':
       return lowerAsyncBlock(ctx, n)
     case 'VariableDeclaration':
-      if (n.declare) {
-        return
-      }
-      if (!['const', 'let', 'var'].includes(n.kind)) {
-        ctx.env.unit.fail(n, 'only const, let and var supported')
-      }
-      for (const d of n.declarations) {
-        if (n.kind === 'var' && !d.init) {
-          continue
-        }
-        const mark = ctx.temps.length
-        const val = d.init ? lowerAsyncExpr(ctx, d.init) : (['undefined'] as IR)
-        let kind: 'const' | 'let' | 'assign' = 'let'
-        if (n.kind === 'var') {
-          kind = 'assign'
-        } else if (n.kind === 'const') {
-          kind = 'const'
-        }
-        for (const s of lowerBind(ctx.env, d.id, val, kind)) {
-          ctx.emit(s)
-        }
-
-        ctx.clearTemps(mark)
-      }
-      return
+      return lowerAsyncVarDecl(ctx, n)
     case 'ExpressionStatement':
       return lowerAsyncEffect(ctx, n.expression)
     case 'ClassDeclaration':
       if (n.declare) {
         return
       }
-      for (const s of lowerClassDeclaration(ctx.env, n)) {
-        ctx.emit(s)
+      for (const st of lowerClassDeclaration(ctx.env, n)) {
+        ctx.emit(st)
       }
       return
     case 'ExportDefaultDeclaration': {
@@ -143,56 +185,21 @@ function lowerAsyncStmt(ctx: AsyncCtx, n: Stmt) {
       ctx.emit(['asyncThrow', ['local', errSlot]])
       return
     }
-    case 'IfStatement': {
-      if (canStayStructured(ctx, n)) {
-        for (const s of lowerStmt(ctx.env, n)) {
-          ctx.emit(s)
-        }
-        return
-      }
-
-      const staticGuard = evalStaticTypeofGuard(ctx.env, n.test)
-      if (staticGuard === true) {
-        return lowerAsyncBlock(ctx, n.consequent)
-      }
-      if (staticGuard === false) {
-        return n.alternate ? lowerAsyncBlock(ctx, n.alternate) : undefined
-      }
-      const mark = ctx.temps.length
-      const cond = lowerAsyncExpr(ctx, n.test)
-      const consPc = ctx.newState()
-      const afterPc = ctx.newState()
-      const altPc = n.alternate ? ctx.newState() : afterPc
-      ctx.emitBranch(cond, consPc, altPc, mark)
-      ctx.switchTo(consPc)
-      lowerAsyncBlock(ctx, n.consequent)
-      if (!ctx.isTerminated()) {
-        ctx.emit(['asyncGoto', afterPc])
-      }
-      if (n.alternate) {
-        ctx.switchTo(altPc)
-        lowerAsyncBlock(ctx, n.alternate)
-        if (!ctx.isTerminated()) {
-          ctx.emit(['asyncGoto', afterPc])
-        }
-      }
-      ctx.switchTo(afterPc)
-      return
-    }
+    case 'IfStatement':
+      return lowerAsyncIf(ctx, n)
     case 'WhileStatement':
     case 'DoWhileStatement':
       if (canStayStructured(ctx, n)) {
-        for (const s of lowerStmt(ctx.env, n)) {
-          ctx.emit(s)
+        for (const st of lowerStmt(ctx.env, n)) {
+          ctx.emit(st)
         }
         return
       }
-
       return lowerAsyncWhile(ctx, n, lowerAsyncBlock)
     case 'ForStatement':
       if (canStayStructured(ctx, n)) {
-        for (const s of lowerStmt(ctx.env, n)) {
-          ctx.emit(s)
+        for (const st of lowerStmt(ctx.env, n)) {
+          ctx.emit(st)
         }
         return
       }

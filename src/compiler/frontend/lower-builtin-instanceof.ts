@@ -10,14 +10,94 @@ import {
 } from '../midend/ir.ts'
 import type { ScopeEnv } from './scope.ts'
 
-export function lowerInstanceof(
+const BUILTIN_SIMPLE_OPS: [string, string][] = [
+  ['Error', 'isError'],
+  ['DOMException', 'isDomException'],
+  ['Buffer', 'isBuffer'],
+  ['TextEncoder', 'isTextEncoder'],
+  ['TextDecoder', 'isTextDecoder'],
+  ['Event', 'isEvent'],
+  ['CustomEvent', 'isCustomEvent'],
+  ['EventTarget', 'isEventTarget'],
+  ['Blob', 'isBlob'],
+  ['File', 'isFile'],
+]
+
+const IMPORTED_KIND_MAP: [string, string][] = [
+  ['EventEmitter', 'event_emitter'],
+  ['StringDecoder', 'string_decoder'],
+  ['Server', 'net_server'],
+  ['Socket', 'net_socket'],
+  ['BlockList', 'net_blocklist'],
+  ['SocketAddress', 'net_sockaddr'],
+  ['BroadcastChannel', 'broadcast_channel'],
+  ['TLSSocket', 'tls_socket'],
+  ['Console', 'console_obj'],
+  ['AsyncLocalStorage', 'async_local'],
+  ['MIMEType', 'mime_type'],
+  ['MIMEParams', 'mime_params'],
+  ['X509Certificate', 'x509_cert'],
+  ['KeyObject', 'crypto_key'],
+  ['FsDir', 'fs_dir'],
+]
+
+const IMPORTED_TAGGED_LIST = [
+  'FsStats',
+  'FsDirent',
+  'HttpAgent',
+  'HttpsAgent',
+  'HttpServer',
+  'HttpsServer',
+  'TlsServer',
+  'HttpIncoming',
+  'HttpServerRes',
+  'HttpClientReq',
+  'DatabaseSync',
+  'StatementSync',
+  'Session',
+  'AsyncResource',
+  'TtyReadStream',
+  'TtyWriteStream',
+  'NodeModule',
+  'SourceMap',
+  'Worker',
+  'LegacyUrl',
+  'ZlibGzip',
+  'ZlibGunzip',
+  'ZlibDeflate',
+  'ZlibInflate',
+  'ZlibDeflateRaw',
+  'ZlibInflateRaw',
+  'ZlibUnzip',
+  'ZlibZstdCompress',
+  'ZlibZstdDecompress',
+  'ZlibBrotliCompress',
+  'ZlibBrotliDecompress',
+]
+
+const BUILTIN_TAGGED_LIST = [
+  'DisposableStack',
+  'AsyncDisposableStack',
+  'ByteLengthQueuingStrategy',
+  'CountQueuingStrategy',
+  'TextEncoderStream',
+  'TextDecoderStream',
+  'MessageEvent',
+  'CloseEvent',
+  'URLPattern',
+  'PerformanceObserver',
+]
+
+function matchBuiltinInstanceof(
   env: ScopeEnv,
   left: Node,
   right: Node,
   expr: (env: ScopeEnv, n: Node | null) => IR,
-): IR {
-  if (env.builtin(right, 'Error')) {
-    return ['isError', expr(env, left)]
+): IR | null {
+  for (const [name, op] of BUILTIN_SIMPLE_OPS) {
+    if (name === 'Error' && env.builtin(right, 'Error')) {
+      return [op, expr(env, left)]
+    }
   }
 
   for (const errName of errorSubclasses) {
@@ -36,33 +116,10 @@ export function lowerInstanceof(
     }
   }
 
-  if (env.builtin(right, 'Buffer')) {
-    return ['isBuffer', expr(env, left)]
-  }
-  if (env.builtin(right, 'TextEncoder')) {
-    return ['isTextEncoder', expr(env, left)]
-  }
-
-  if (env.builtin(right, 'TextDecoder')) {
-    return ['isTextDecoder', expr(env, left)]
-  }
-
-  if (env.builtin(right, 'Event')) {
-    return ['isEvent', expr(env, left)]
-  }
-  if (env.builtin(right, 'CustomEvent')) {
-    return ['isCustomEvent', expr(env, left)]
-  }
-
-  if (env.builtin(right, 'EventTarget')) {
-    return ['isEventTarget', expr(env, left)]
-  }
-
-  if (env.builtin(right, 'Blob')) {
-    return ['isBlob', expr(env, left)]
-  }
-  if (env.builtin(right, 'File')) {
-    return ['isFile', expr(env, left)]
+  for (const [name, op] of BUILTIN_SIMPLE_OPS) {
+    if (name !== 'Error' && name !== 'DOMException' && env.builtin(right, name)) {
+      return [op, expr(env, left)]
+    }
   }
 
   for (const [name, tag] of typedArraySpecs) {
@@ -71,60 +128,19 @@ export function lowerInstanceof(
     }
   }
 
-  if (env.importedCtor(right, 'EventEmitter')) {
-    return ['isKind', 'event_emitter', expr(env, left)]
-  }
+  return null
+}
 
-  if (env.importedCtor(right, 'StringDecoder')) {
-    return ['isKind', 'string_decoder', expr(env, left)]
-  }
-
-  if (env.importedCtor(right, 'Server')) {
-    return ['isKind', 'net_server', expr(env, left)]
-  }
-
-  if (env.importedCtor(right, 'Socket')) {
-    return ['isKind', 'net_socket', expr(env, left)]
-  }
-
-  if (env.importedCtor(right, 'BlockList')) {
-    return ['isKind', 'net_blocklist', expr(env, left)]
-  }
-
-  if (env.importedCtor(right, 'SocketAddress')) {
-    return ['isKind', 'net_sockaddr', expr(env, left)]
-  }
-
-  if (env.importedCtor(right, 'BroadcastChannel')) {
-    return ['isKind', 'broadcast_channel', expr(env, left)]
-  }
-
-  if (env.importedCtor(right, 'TLSSocket')) {
-    return ['isKind', 'tls_socket', expr(env, left)]
-  }
-
-  if (env.importedCtor(right, 'Console')) {
-    return ['isKind', 'console_obj', expr(env, left)]
-  }
-
-  if (env.importedCtor(right, 'AsyncLocalStorage')) {
-    return ['isKind', 'async_local', expr(env, left)]
-  }
-
-  if (env.importedCtor(right, 'MIMEType')) {
-    return ['isKind', 'mime_type', expr(env, left)]
-  }
-
-  if (env.importedCtor(right, 'MIMEParams')) {
-    return ['isKind', 'mime_params', expr(env, left)]
-  }
-
-  if (env.importedCtor(right, 'X509Certificate')) {
-    return ['isKind', 'x509_cert', expr(env, left)]
-  }
-
-  if (env.importedCtor(right, 'KeyObject')) {
-    return ['isKind', 'crypto_key', expr(env, left)]
+function matchImportedInstanceof(
+  env: ScopeEnv,
+  left: Node,
+  right: Node,
+  expr: (env: ScopeEnv, n: Node | null) => IR,
+): IR | null {
+  for (const [name, kind] of IMPORTED_KIND_MAP) {
+    if (name !== 'FsDir' && env.importedCtor(right, name)) {
+      return ['isKind', kind, expr(env, left)]
+    }
   }
 
   if (env.importedCtor(right, 'AssertionError')) {
@@ -138,86 +154,52 @@ export function lowerInstanceof(
   if (env.importedCtor(right, 'FsDir')) {
     return ['isKind', 'fs_dir', expr(env, left)]
   }
-
   if (env.importedCtor(right, 'FsReadStream')) {
     return ['isStream', 'readable', expr(env, left)]
   }
-
   if (env.importedCtor(right, 'FsWriteStream')) {
     return ['isStream', 'writable', expr(env, left)]
   }
-
-  for (const tag of [
-    'FsStats',
-    'FsDirent',
-    'HttpAgent',
-    'HttpsAgent',
-    'HttpServer',
-    'HttpsServer',
-    'TlsServer',
-    'HttpIncoming',
-    'HttpServerRes',
-    'HttpClientReq',
-    'DatabaseSync',
-    'StatementSync',
-    'Session',
-    'AsyncResource',
-    'TtyReadStream',
-    'TtyWriteStream',
-    'NodeModule',
-    'SourceMap',
-    'Worker',
-    'LegacyUrl',
-    'ZlibGzip',
-    'ZlibGunzip',
-    'ZlibDeflate',
-    'ZlibInflate',
-    'ZlibDeflateRaw',
-    'ZlibInflateRaw',
-    'ZlibUnzip',
-    'ZlibZstdCompress',
-    'ZlibZstdDecompress',
-    'ZlibBrotliCompress',
-    'ZlibBrotliDecompress',
-  ]) {
+  for (const tag of IMPORTED_TAGGED_LIST) {
     if (env.importedCtor(right, tag)) {
       return ['isTagged', tag, expr(env, left)]
     }
   }
+  return null
+}
 
+export function lowerInstanceof(
+  env: ScopeEnv,
+  left: Node,
+  right: Node,
+  expr: (env: ScopeEnv, n: Node | null) => IR,
+): IR {
+  const b = matchBuiltinInstanceof(env, left, right, expr)
+  if (b) {
+    return b
+  }
+  const imp = matchImportedInstanceof(env, left, right, expr)
+  if (imp) {
+    return imp
+  }
   if (env.builtin(right, 'CryptoKey')) {
     return ['isCryptoKey', expr(env, left)]
   }
-
   for (const [name, role] of streamRoles) {
     if (env.importedCtor(right, name)) {
       return ['isStream', role, expr(env, left)]
     }
   }
-
   for (const [name, kind] of webStreamKinds) {
     if (env.builtin(right, name)) {
       return ['isWebStream', kind, expr(env, left)]
     }
   }
-
-  for (const tag of [
-    'DisposableStack',
-    'AsyncDisposableStack',
-    'ByteLengthQueuingStrategy',
-    'CountQueuingStrategy',
-    'TextEncoderStream',
-    'TextDecoderStream',
-    'MessageEvent',
-    'CloseEvent',
-    'URLPattern',
-    'PerformanceObserver',
-  ]) {
+  for (const tag of BUILTIN_TAGGED_LIST) {
     if (env.builtin(right, tag)) {
       return ['isTagged', tag, expr(env, left)]
     }
   }
-
   if (
     right.type === 'MemberExpression' &&
     !right.computed &&
@@ -227,10 +209,8 @@ export function lowerInstanceof(
   ) {
     return ['isTagged', `Intl${right.property.name}`, expr(env, left)]
   }
-
   if (env.builtin(right, 'Object')) {
     return ['isObjectInstance', expr(env, left)]
   }
-
   return ['instance', expr(env, left), expr(env, right)]
 }

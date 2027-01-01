@@ -112,6 +112,70 @@ fn getOrWriteFnName(write: bool, is_str: bool, is_num: bool, borrow: bool) S {
     return if (borrow) "Collection.getBorrowed(" else "Collection.get(";
 }
 
+fn tryEmitChainedGet(e: anytype, args: []const Json) WriteError!bool {
+    if (e.has_accessors or e.has_proxy) return false;
+    var keys: [3]S = undefined;
+    var depth: usize = 1;
+    var cur = args[0];
+    keys[0] = at(args[1], 1).string;
+    while (depth < 3 and cur == .array and cur.array.items.len == 3 and is(tag(cur), "get")) {
+        const kn = at(cur, 2);
+        if (kn != .array or kn.array.items.len != 2 or !is(tag(kn), "str")) return false;
+        const ks = at(kn, 1).string;
+        if (is(ks, "length")) return false;
+        keys[depth] = ks;
+        depth += 1;
+        cur = at(cur, 1);
+    }
+    if (depth < 2 or depth > 3) return false;
+    if (!isBorrowableGetBase(e, cur, args[1])) return false;
+
+    e.serial += 1;
+    const cid = e.serial;
+    var ics: [3]usize = undefined;
+    var i: usize = 0;
+    while (i < depth) : (i += 1) ics[i] = e.nextIC("prop_ic_count");
+
+    try e.out.print("chain{d}: {{ const _cb{d}: V = ", .{ cid, cid });
+    try e.emitBorrowed(cur);
+    try e.put(";\n");
+
+    const top_k = keys[depth - 1];
+    const top_ic = ics[depth - 1];
+    try e.out.print("if (CollectionIcFast.getStrSlotRawIC(_cb{d}, \"", .{cid});
+    try e.escaped(top_k);
+    try e.out.print("\", &prop_ics[{d}])) |_c{d}_0| {{\n", .{ top_ic, cid });
+    if (depth == 2) {
+        try e.out.print("break :chain{d} Collection.getStrBorrowedIC(_c{d}_0, \"", .{ cid, cid });
+        try e.escaped(keys[0]);
+        try e.out.print("\", &prop_ics[{d}]);\n}}\n", .{ics[0]});
+    } else {
+        try e.out.print("if (CollectionIcFast.getStrSlotRawIC(_c{d}_0, \"", .{cid});
+        try e.escaped(keys[1]);
+        try e.out.print("\", &prop_ics[{d}])) |_c{d}_1| {{\n", .{ ics[1], cid });
+        try e.out.print("break :chain{d} Collection.getStrBorrowedIC(_c{d}_1, \"", .{ cid, cid });
+        try e.escaped(keys[0]);
+        try e.out.print("\", &prop_ics[{d}]);\n}}\n}}\n", .{ics[0]});
+    }
+
+    try e.out.print("const _cf{d}_0: V = Collection.getStrBorrowedIC(_cb{d}, \"", .{ cid, cid });
+    try e.escaped(top_k);
+    try e.out.print("\", &prop_ics[{d}]);\n", .{top_ic});
+    if (depth == 2) {
+        try e.out.print("break :chain{d} Collection.getStrIC(_cf{d}_0, \"", .{ cid, cid });
+        try e.escaped(keys[0]);
+        try e.out.print("\", &prop_ics[{d}]); }}\n", .{ics[0]});
+    } else {
+        try e.out.print("const _cf{d}_1: V = Collection.getStrIC(_cf{d}_0, \"", .{ cid, cid });
+        try e.escaped(keys[1]);
+        try e.out.print("\", &prop_ics[{d}]);\n", .{ics[1]});
+        try e.out.print("break :chain{d} Collection.getStrIC(_cf{d}_1, \"", .{ cid, cid });
+        try e.escaped(keys[0]);
+        try e.out.print("\", &prop_ics[{d}]); }}\n", .{ics[0]});
+    }
+    return true;
+}
+
 pub fn emitGetOrWrite(e: anytype, write: bool, args: []const Json) WriteError!void {
     if (try native.tryEmitGetOrWrite(e, write, args)) return;
     if (write and args.len == 3 and args[1] == .array and is(tag(args[1]), "str")) {
@@ -186,6 +250,10 @@ pub fn emitGetOrWrite(e: anytype, write: bool, args: []const Json) WriteError!vo
         if (borrow) try e.emitBorrowed(args[0]) else try e.emit(args[0]);
         try e.put(")");
         return;
+    }
+
+    if (!write and is_str and !borrow and !is(at(args[1], 1).string, "length")) {
+        if (try tryEmitChainedGet(e, args)) return;
     }
 
     const is_num = !is_str and !e.async_mode and native.isProvablyNum(e, args[1]);

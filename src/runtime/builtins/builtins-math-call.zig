@@ -45,7 +45,8 @@ pub const BuiltinsMathCall = struct {
     const eq = std.mem.eql;
     const inList = Builtins.inList;
     const callCoreExtra = BuiltinsMath.callCoreExtra;
-    fn call(comptime name: []const u8, args: []const V) V {
+
+    fn callCoreAndObjects(comptime name: []const u8, args: []const V) ?V {
         if (callCoreExtra(name, args)) |res| return res;
         if (comptime eq(u8, name, "mapNew")) return Collections.mapNew(args);
         if (comptime eq(u8, name, "setNew")) return Collections.setNew(args);
@@ -135,8 +136,10 @@ pub const BuiltinsMathCall = struct {
                 if (comptime eq(u8, name, p[0])) return @field(DateBuiltin, p[1])(args);
             }
         }
+        return null;
+    }
 
-        if (regexCall(name, args)) |res| return res;
+    fn callAsyncAndBinary(comptime name: []const u8, args: []const V) ?V {
         if (comptime feat.async_rt) {
             if (comptime eq(u8, name, "array_fromAsync")) {
                 return AsyncIterOps.arrayFromAsync(args);
@@ -207,7 +210,13 @@ pub const BuiltinsMathCall = struct {
                 return num(BufferVarInt.pool_size);
             }
         }
+        return null;
+    }
 
+    fn call(comptime name: []const u8, args: []const V) V {
+        if (callCoreAndObjects(name, args)) |res| return res;
+        if (regexCall(name, args)) |res| return res;
+        if (callAsyncAndBinary(name, args)) |res| return res;
         if (comptime feat.lang_ops and eq(u8, name, "forin_keys")) {
             return LangOps.forInKeys(args);
         }

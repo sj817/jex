@@ -127,7 +127,7 @@ pub const Es2025Disposable = struct {
         const fn_v = Builtins.arg(args, 0);
         const proto = Builtins.arg(args, 1);
         if (fn_v.isCall()) {
-            const p = CallableProps.ensureProps(fn_v.asCall());
+            const p = CallableProps.ensurePropsFor(fn_v);
             if (p.lookup("prototype") == null) {
                 CallableProps.appendRaw(p, str("prototype"), proto.read());
                 attachBoundCtor(fn_v.asCall(), proto, p);
@@ -318,13 +318,34 @@ pub const Es2025Disposable = struct {
     }
 
     fn setCtorName(ctor: V, comptime name: []const u8) void {
-        const p = CallableProps.ensureProps(ctor.asCall());
+        const p = CallableProps.ensurePropsFor(ctor);
         if (p.lookup("name") == null) {
             CallableProps.appendRaw(p, str("name"), str(name));
         }
     }
 
-    pub fn populateProto(comptime idx: usize, col: *Collection) void {
+    fn addMethods(col: *Collection, comptime names: anytype) void {
+        inline for (names) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+    }
+
+    fn addWrappedCtor(
+        col: *Collection,
+        comptime name: []const u8,
+        comptime f: *const fn ([]const V) V,
+        comptime arity: u16,
+        comptime id: u32,
+    ) void {
+        const c = GlobalStatics.wrapFn(f, arity, id);
+        setCtorName(c, name);
+        CallableProps.appendRaw(col, str("constructor"), c);
+    }
+
+    fn addSizeGetter(col: *Collection, comptime kind: Collection.Kind, comptime msg: []const u8) void {
+        const cb = V.makeCall(.{ .code = tableSizeGetter(kind, msg), .arity = 0, .named = 0, .env = null });
+        CallableProps.appendRaw(col, str("\x00g:size"), cb);
+    }
+
+    fn populateProtoCore(comptime idx: usize, col: *Collection) void {
         if (comptime idx == 0) {
             inline for (.{
                 .{ "toString", objToString, 0, 0 },
@@ -342,99 +363,39 @@ pub const Es2025Disposable = struct {
                 CallableProps.appendRaw(col, str(e[0]), fn_v);
             }
         } else if (comptime idx == 1) {
-            inline for (.{
-                "slice",
-                "flat",
-                "flatMap",
-                "concat",
-                "push",
-                "pop",
-                "shift",
-                "unshift",
-                "splice",
-                "join",
-                "indexOf",
-                "lastIndexOf",
-                "includes",
-                "forEach",
-                "map",
-                "filter",
-                "some",
-                "every",
-                "reduce",
-                "reduceRight",
-                "find",
-                "findIndex",
-                "reverse",
-                "sort",
-                "fill",
-                "at",
-                "keys",
-                "values",
-                "entries",
-            }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
-            CallableProps.appendRaw(
-                col,
-                str("toString"),
-                V.makeCall(.{ .code = arrToString, .arity = 0, .named = 0, .env = null }),
-            );
-            const c = GlobalStatics.wrapFn(Objects.arrayNew, 1, 2);
-            setCtorName(c, "Array");
-            CallableProps.appendRaw(col, str("constructor"), c);
+            addMethods(col, .{
+                "slice",  "flat",  "flatMap", "concat",      "push",     "pop",       "shift",   "unshift",
+                "splice", "join",  "indexOf", "lastIndexOf", "includes", "forEach",   "map",     "filter",
+                "some",   "every", "reduce",  "reduceRight", "find",     "findIndex", "reverse", "sort",
+                "fill",   "at",    "keys",    "values",      "entries",
+            });
+            const ts = V.makeCall(.{ .code = arrToString, .arity = 0, .named = 0, .env = null });
+            CallableProps.appendRaw(col, str("toString"), ts);
+            addWrappedCtor(col, "Array", Objects.arrayNew, 1, 2);
         } else if (comptime idx == 2) {
-            inline for (.{
-                "slice",
-                "split",
-                "trim",
-                "trimStart",
-                "trimEnd",
-                "toLowerCase",
-                "toUpperCase",
-                "indexOf",
-                "lastIndexOf",
-                "replace",
-                "replaceAll",
-                "charAt",
-                "charCodeAt",
-                "codePointAt",
-                "substr",
-                "substring",
-                "startsWith",
-                "endsWith",
-                "includes",
-                "padStart",
-                "padEnd",
-                "repeat",
-                "concat",
-                "at",
-                "toString",
-                "valueOf",
-            }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
-            if (comptime feat.regex) {
-                inline for (.{
-                    "match", "search", "matchAll",
-                }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
-            }
-
-            const c = GlobalStatics.wrapFn(NumberBuiltin.stringCall, 1, 3);
-            setCtorName(c, "String");
-            CallableProps.appendRaw(col, str("constructor"), c);
+            addMethods(col, .{
+                "slice",       "split",       "trim",        "trimStart", "trimEnd",    "toLowerCase",
+                "toUpperCase", "indexOf",     "lastIndexOf", "replace",   "replaceAll", "charAt",
+                "charCodeAt",  "codePointAt", "substr",      "substring", "startsWith", "endsWith",
+                "includes",    "padStart",    "padEnd",      "repeat",    "concat",     "at",
+                "toString",    "valueOf",
+            });
+            if (comptime feat.regex) addMethods(col, .{ "match", "search", "matchAll" });
+            addWrappedCtor(col, "String", NumberBuiltin.stringCall, 1, 3);
         } else if (comptime idx == 3) {
-            inline for (.{ "toString", "toFixed" }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
-            const c = GlobalStatics.wrapFn(NumberBuiltin.numberCall, 1, 4);
-            setCtorName(c, "Number");
-            CallableProps.appendRaw(col, str("constructor"), c);
+            addMethods(col, .{ "toString", "toFixed" });
+            addWrappedCtor(col, "Number", NumberBuiltin.numberCall, 1, 4);
         } else if (comptime idx == 4) {
-            inline for (.{
-                "call", "apply", "bind", "toString",
-            }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+            addMethods(col, .{ "call", "apply", "bind", "toString" });
         } else if (comptime idx == 5) {
             GlobalThisOps.populate(col);
-        } else if (comptime idx == 6) {
+        }
+    }
+
+    fn populateProtoBuiltin(comptime idx: usize, col: *Collection) void {
+        if (comptime idx == 6) {
             if (comptime feat.regex) {
-                inline for (.{
-                    "exec", "test", "toString",
-                }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
+                addMethods(col, .{ "exec", "test", "toString" });
                 const c = V.makeCall(.{
                     .code = GlobalThisOps.regexCtor,
                     .arity = 2,
@@ -446,77 +407,39 @@ pub const Es2025Disposable = struct {
             }
         } else if (comptime idx == 7) {
             if (comptime feat.date) {
-                inline for (.{
+                addMethods(col, .{
                     "toISOString", "getTime", "valueOf", "toString", "toJSON", "toUTCString",
-                }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
-                const c = GlobalStatics.wrapFn(DateBuiltin.dateNew, 7, 9);
-                setCtorName(c, "Date");
-                CallableProps.appendRaw(col, str("constructor"), c);
+                });
+                addWrappedCtor(col, "Date", DateBuiltin.dateNew, 7, 9);
             }
         } else if (comptime idx == 8) {
-            inline for (.{
+            addMethods(col, .{
                 "get", "set", "has", "delete", "clear", "forEach", "keys", "values", "entries",
-            }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
-            CallableProps.appendRaw(
-                col,
-                str("\x00g:size"),
-                V.makeCall(.{
-                    .code = tableSizeGetter(
-                        .map,
-                        "Method get Map.prototype.size called on incompatible receiver",
-                    ),
-                    .arity = 0,
-                    .named = 0,
-                    .env = null,
-                }),
-            );
-            const c = GlobalStatics.wrapFn(Collections.mapNew, 0, 6);
-            setCtorName(c, "Map");
-            CallableProps.appendRaw(col, str("constructor"), c);
+            });
+            addSizeGetter(col, .map, "Method get Map.prototype.size called on incompatible receiver");
+            addWrappedCtor(col, "Map", Collections.mapNew, 0, 6);
         } else if (comptime idx == 9) {
-            inline for (.{
-                "add", "has", "delete", "clear", "forEach", "keys", "values", "entries",
-            }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
-            CallableProps.appendRaw(
-                col,
-                str("\x00g:size"),
-                V.makeCall(.{
-                    .code = tableSizeGetter(
-                        .set,
-                        "Method get Set.prototype.size called on incompatible receiver",
-                    ),
-                    .arity = 0,
-                    .named = 0,
-                    .env = null,
-                }),
-            );
-            const c = GlobalStatics.wrapFn(Collections.setNew, 0, 7);
-            setCtorName(c, "Set");
-            CallableProps.appendRaw(col, str("constructor"), c);
+            addMethods(col, .{ "add", "has", "delete", "clear", "forEach", "keys", "values", "entries" });
+            addSizeGetter(col, .set, "Method get Set.prototype.size called on incompatible receiver");
+            addWrappedCtor(col, "Set", Collections.setNew, 0, 7);
         } else if (comptime idx == 10) {
             if (comptime feat.weak) {
-                inline for (.{
-                    "get", "set", "has", "delete",
-                }) |m| CallableProps.appendRaw(col, str(m), protoMethod(m));
-                if (use_arc) {
-                    const c = GlobalStatics.wrapFn(WeakCollections.weakMapNew, 0, 11);
-                    setCtorName(c, "WeakMap");
-                    CallableProps.appendRaw(col, str("constructor"), c);
-                }
+                addMethods(col, .{ "get", "set", "has", "delete" });
+                if (use_arc) addWrappedCtor(col, "WeakMap", WeakCollections.weakMapNew, 0, 11);
             }
         } else if (comptime idx == 11) {
             if (comptime feat.weak) {
-                inline for (.{ "add", "has", "delete" }) |m| CallableProps.appendRaw(
-                    col,
-                    str(m),
-                    protoMethod(m),
-                );
-                if (use_arc) {
-                    const c = GlobalStatics.wrapFn(WeakCollections.weakSetNew, 0, 12);
-                    setCtorName(c, "WeakSet");
-                    CallableProps.appendRaw(col, str("constructor"), c);
-                }
+                addMethods(col, .{ "add", "has", "delete" });
+                if (use_arc) addWrappedCtor(col, "WeakSet", WeakCollections.weakSetNew, 0, 12);
             }
+        }
+    }
+
+    pub fn populateProto(comptime idx: usize, col: *Collection) void {
+        if (comptime idx <= 5) {
+            populateProtoCore(idx, col);
+        } else {
+            populateProtoBuiltin(idx, col);
         }
     }
 };

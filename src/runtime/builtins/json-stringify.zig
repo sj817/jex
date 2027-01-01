@@ -177,6 +177,8 @@ pub const JsonStringify = struct {
             }
 
             const dense_fast = self.gap.len == 0 and self.replacer_fn == null;
+            var last_shape: u32 = 0;
+            var last_ser_entry: ?*const ShapeSerEntry = null;
             self.putByte('[');
             self.indent_depth += 1;
             for (c.items, 0..) |raw_elem, idx| {
@@ -191,6 +193,34 @@ pub const JsonStringify = struct {
                         self.writePrimitiveFast(raw_elem);
                     }
                     continue;
+                }
+                if (dense_fast and self.property_list == null and raw_elem.isCol()) {
+                    const rc = raw_elem.asCol();
+                    if (rc.kind == .object and
+                        !rc.is_class and
+                        !rc.is_error and
+                        !rc.has_accessor and
+                        !rc.has_proto and
+                        rc.class_id == null and
+                        rc.isDense() and
+                        rc.shape_id != ShapeTable.dict_shape and
+                        rc.items.len <= ShapeTable.max_dense_props)
+                    {
+                        const ser_entry = if (rc.shape_id == last_shape and last_ser_entry != null)
+                            last_ser_entry.?
+                        else blk: {
+                            const e = lookupShapeSer(rc.shape_id, rc.items.len);
+                            last_shape = rc.shape_id;
+                            last_ser_entry = e;
+                            break :blk e;
+                        };
+                        if (ser_entry.is_simple and ser_entry.has_prefixes) {
+                            if (!self.pushAncestor(rc.id)) return false;
+                            defer self.stack_len -= 1;
+                            if (!self.writeObjectCached(rc, ser_entry)) return false;
+                            continue;
+                        }
+                    }
                 }
                 if (self.gap.len > 0) self.writeIndent();
                 if (!self.needsPrepare(raw_elem)) {
